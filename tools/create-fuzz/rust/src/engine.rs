@@ -471,8 +471,7 @@ impl Run {
         // Whatever is written here replaces a catalogue block (`set_state` keeps its own).
         self.vanilla.states.remove(&p);
         if self.w.table.get(old).map(|(b, _)| b) != self.w.table.get(new).map(|(b, _)| b) {
-            self.persisted.kinetics.remove(&(p, 0));
-            self.persisted.kinetics.remove(&(p, 1));
+            self.persisted.kinetics.remove(&p);
             self.persisted.sequences.remove(&p);
             self.persisted.depots.remove(&p);
             self.persisted.belts.remove(&p);

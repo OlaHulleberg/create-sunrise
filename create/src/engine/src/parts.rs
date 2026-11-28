@@ -627,27 +627,23 @@ mod tests {
             ..Settings::default()
         };
         let m = parts(Block::CreativeMotor, &motor, &settings);
-        k.set([0, -1, 0], 0, m.unwrap());
+        k.set([0, -1, 0], m.unwrap());
         let none = info(&[]);
         for p in [[0, 0, 0], [5, 0, 0]] {
-            k.set(p, 0, parts(Block::ChainConveyor, &none, &settings).unwrap());
+            k.set(p, parts(Block::ChainConveyor, &none, &settings).unwrap());
         }
         let mut e = Vec::new();
         k.solve(&mut e);
-        assert_eq!(k.speed([5, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([5, 0, 0]), Some(0.0));
         k.set_far([0, 0, 0], vec![[5, 0, 0]]);
         k.set_far([5, 0, 0], vec![[0, 0, 0]]);
         k.solve(&mut e);
-        assert_eq!(k.speed([0, 0, 0], 0), Some(32.0));
-        assert_eq!(k.speed([5, 0, 0], 0), Some(32.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(32.0));
+        assert_eq!(k.speed([5, 0, 0]), Some(32.0));
         assert_eq!(Block::ChainConveyor.impact(), 1.0);
         k.set_far([5, 0, 0], vec![]);
         k.solve(&mut e);
-        assert_eq!(
-            k.speed([5, 0, 0], 0),
-            Some(0.0),
-            "a chain one side lists only"
-        );
+        assert_eq!(k.speed([5, 0, 0]), Some(0.0), "a chain one side lists only");
     }
 
     #[test]
@@ -662,16 +658,15 @@ mod tests {
                 ..Settings::default()
             },
         );
-        k.set([0, 0, 0], 0, m.unwrap());
+        k.set([0, 0, 0], m.unwrap());
         let shaft = info(&[("axis", "x")]);
         k.set(
             [1, 0, 0],
-            0,
             parts(Block::Shaft, &shaft, &Settings::default()).unwrap(),
         );
         let mut e = Vec::new();
         k.solve(&mut e);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(32.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(32.0));
         assert!(e.iter().all(|x| !matches!(x, Event::Break { .. })));
     }
 
@@ -683,22 +678,20 @@ mod tests {
         let motor = info(&[("facing", "up")]);
         k.set(
             [0, -1, 0],
-            0,
             parts(Block::CreativeMotor, &motor, &Settings::default()).unwrap(),
         );
         let t = parts(Block::Turntable, &info(&[]), &Settings::default()).unwrap();
         assert_eq!((t.axis, t.impact), (Axis::Y, 4.0));
-        k.set([0, 0, 0], 0, t);
+        k.set([0, 0, 0], t);
         k.solve(&mut Vec::new());
-        assert_eq!(k.speed([0, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0));
         // Nothing passes out of its top.
         k.set(
             [0, 1, 0],
-            0,
             parts(Block::Shaft, &info(&[("axis", "y")]), &Settings::default()).unwrap(),
         );
         k.solve(&mut Vec::new());
-        assert_eq!(k.speed([0, 1, 0], 0), Some(0.0));
+        assert_eq!(k.speed([0, 1, 0]), Some(0.0));
         let f = parts(
             Block::Flywheel,
             &info(&[("axis", "x")]),
@@ -723,33 +716,28 @@ mod tests {
         let carriage = info(&[("facing", "up"), ("axis_along_first", "false")]);
         let c = parts(Block::GantryCarriage, &carriage, &st).unwrap();
         assert_eq!(c.axis, Axis::Z);
-        k.set([0, 0, 0], 0, c);
+        k.set([0, 0, 0], c);
         let motor = info(&[("facing", "south")]);
         k.set(
             [0, 0, -1],
-            0,
             parts(Block::CreativeMotor, &motor, &st).unwrap(),
         );
         let shaft = |powered: &str| {
             let s = info(&[("facing", "east"), ("powered", powered)]);
             parts(Block::GantryShaft, &s, &st).unwrap()
         };
-        k.set([0, -1, 0], 0, shaft("false"));
+        k.set([0, -1, 0], shaft("false"));
         k.solve(&mut Vec::new());
         assert_eq!(
-            k.speed([0, 0, 0], 0),
+            k.speed([0, 0, 0]),
             Some(16.0),
             "turned by the motor's shaft"
         );
-        assert_eq!(
-            k.speed([0, -1, 0], 0),
-            Some(0.0),
-            "an unpowered gantry is not"
-        );
+        assert_eq!(k.speed([0, -1, 0]), Some(0.0), "an unpowered gantry is not");
         // Powered, the carriage turns the gantry (`getGantryPinionModifier`: x, pinion up: +1).
-        k.set([0, -1, 0], 0, shaft("true"));
+        k.set([0, -1, 0], shaft("true"));
         k.solve(&mut Vec::new());
-        assert_eq!(k.speed([0, -1, 0], 0), Some(16.0));
+        assert_eq!(k.speed([0, -1, 0]), Some(16.0));
         assert_eq!(
             crate::kinetics::gantry_pinion_modifier(Dir::East, Dir::Down),
             -1.0
@@ -770,7 +758,6 @@ mod tests {
         let motor = info(&[("facing", "east")]);
         k.set(
             [-1, 0, 0],
-            0,
             parts(Block::CreativeMotor, &motor, &Settings::default()).unwrap(),
         );
         // Facing up, along the first axis: its shaft runs along x.
@@ -778,16 +765,15 @@ mod tests {
         let g = parts(Block::Stressometer, &gauge, &Settings::default());
         let g = g.unwrap();
         assert_eq!((g.axis, g.impact), (Axis::X, 0.0));
-        k.set([0, 0, 0], 0, g);
+        k.set([0, 0, 0], g);
         let shaft = info(&[("axis", "x")]);
         k.set(
             [1, 0, 0],
-            0,
             parts(Block::Shaft, &shaft, &Settings::default()).unwrap(),
         );
         k.solve(&mut Vec::new());
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        let (speed, stress, capacity, over) = k.network([0, 0, 0], 0).unwrap();
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        let (speed, stress, capacity, over) = k.network([0, 0, 0]).unwrap();
         assert_eq!((speed, stress, over), (16.0, 0.0, false));
         assert!(capacity > 0.0);
         assert_eq!(Block::Speedometer.impact(), 0.0);
@@ -800,20 +786,18 @@ mod tests {
             let motor = info(&[("facing", "east")]);
             k.set(
                 [-1, 0, 0],
-                0,
                 parts(Block::CreativeMotor, &motor, &Settings::default()).unwrap(),
             );
             let split = info(&[("axis", "x"), ("powered", "true")]);
             let a = parts(block, &split, &Settings::default());
-            k.set([0, 0, 0], 0, a.unwrap());
+            k.set([0, 0, 0], a.unwrap());
             let shaft = info(&[("axis", "x")]);
             k.set(
                 [1, 0, 0],
-                0,
                 parts(Block::Shaft, &shaft, &Settings::default()).unwrap(),
             );
             k.solve(&mut Vec::new());
-            assert_eq!(k.speed([1, 0, 0], 0), Some(expect), "{block:?}");
+            assert_eq!(k.speed([1, 0, 0]), Some(expect), "{block:?}");
         }
     }
 
@@ -857,7 +841,6 @@ mod tests {
         let mut k = Kinetics::new();
         k.set(
             [-1, 0, 0],
-            0,
             parts(
                 Block::CreativeMotor,
                 &info(&[("facing", "east")]),
@@ -871,12 +854,11 @@ mod tests {
         s.current = 0;
         s.duration = 40;
         assert_eq!(s.modifier(), 0);
-        k.set([0, 0, 0], 0, gearshift);
+        k.set([0, 0, 0], gearshift);
         let shaft = parts(Block::Shaft, &info(&[("axis", "x")]), &Settings::default()).unwrap();
-        k.set([1, 0, 0], 0, shaft);
+        k.set([1, 0, 0], shaft);
         k.set(
             [2, 0, 0],
-            0,
             parts(
                 Block::CreativeMotor,
                 &info(&[("facing", "west")]),
@@ -890,18 +872,18 @@ mod tests {
             k.solve(&mut e);
         }
         assert!(e.iter().all(|x| !matches!(x, Event::Break { .. })), "{e:?}");
-        assert_eq!(k.speed([0, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0));
         assert_eq!(k.face_speed([0, 0, 0], Dir::West), Some(16.0));
         assert_eq!(k.face_speed([0, 0, 0], Dir::East), Some(0.0));
         assert_eq!(
-            k.speed([1, 0, 0], 0),
+            k.speed([1, 0, 0]),
             Some(-16.0),
             "the shaft turns with the motor beyond it"
         );
-        let own = k.network_membership([0, 0, 0], 0).unwrap();
+        let own = k.network_membership([0, 0, 0]).unwrap();
         assert_eq!(own, (crate::kinetics::network_id([-1, 0, 0]), 2));
         assert_eq!(
-            k.network_membership([1, 0, 0], 0),
+            k.network_membership([1, 0, 0]),
             Some((crate::kinetics::network_id([2, 0, 0]), 2))
         );
     }

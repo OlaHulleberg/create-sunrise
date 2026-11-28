@@ -1718,9 +1718,9 @@ impl CreateWorld {
         }
         if let Some(part) = part {
             if same {
-                d.kinetics.change_block_state(pos, 0, part, retain_kinetics);
+                d.kinetics.change_block_state(pos, part, retain_kinetics);
             } else {
-                d.kinetics.set(pos, 0, part);
+                d.kinetics.set(pos, part);
             }
         }
     }
@@ -2972,7 +2972,7 @@ impl CreateWorld {
         d.kinetics.take_touched(&mut touched);
         for pos in touched.drain(..) {
             if let Some(g) = d.gauges.get_mut(&pos)
-                && let Some((speed, stress, capacity, over)) = d.kinetics.network(pos, 0)
+                && let Some((speed, stress, capacity, over)) = d.kinetics.network(pos)
                 && g.update(speed, stress, capacity, over)
             {
                 d.gauge_changes.push(pos);
@@ -2987,21 +2987,20 @@ impl CreateWorld {
         std::mem::take(&mut self.dims[dim].gauge_changes)
     }
 
-    /// `KineticBlockEntity.read` of the part `sub` at `pos` (`Kinetics::restore_state`). An
+    /// `KineticBlockEntity.read` of the part at `pos` (`Kinetics::restore_state`). An
     /// encased fan read turning ticks from its first tick on (`EncasedFanBlockEntity.tick` reads
     /// the loaded `getSpeed`), with no speed change to wait for.
     pub fn restore_kinetic_state(
         &mut self,
         dim: usize,
         pos: [i32; 3],
-        sub: u8,
         saved: crate::kinetics::SavedKineticState,
     ) -> bool {
         let d = &mut self.dims[dim];
-        if !d.kinetics.restore_state(pos, sub, saved) {
+        if !d.kinetics.restore_state(pos, saved) {
             return false;
         }
-        if let Some(speed) = d.kinetics.speed(pos, sub)
+        if let Some(speed) = d.kinetics.speed(pos)
             && speed != 0.0
             && let Some(fan) = d.fans.get_mut(&pos)
         {
@@ -3136,7 +3135,7 @@ impl CreateWorld {
                 let shaft = crate::steam::shaft_pos(pos, connected);
                 let available = self.block_at(dim, shaft) == Some(Block::PoweredShaft)
                     && d.shaft_engine.get(&shaft).is_none_or(|e| *e == pos);
-                !available || !d.kinetics.driven_elsewhere(shaft, 0)
+                !available || !d.kinetics.driven_elsewhere(shaft)
             }
             crate::board::Activity::DistributingTunnel => match (info.axis, info.tunnel) {
                 (Some(axis), Some(shape)) => crate::tunnel::distributes(axis, shape, |side| {
@@ -3173,7 +3172,7 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         let turning = d
             .kinetics
-            .theoretical(pos, 0)
+            .theoretical(pos)
             .is_some_and(|(speed, _)| speed != 0.0);
         if turning
             || d.handles
@@ -3210,7 +3209,7 @@ impl CreateWorld {
             run: 0,
         };
         d.kinetics
-            .set_sequence_context(pos, 0, Some((context, context.value / 32.0)));
+            .set_sequence_context(pos, Some((context, context.value / 32.0)));
         self.set_settings(dim, pos, state, Settings { crank, ..old });
         true
     }
@@ -3273,9 +3272,7 @@ impl CreateWorld {
         if let Some((block, info)) = self.table.get(state)
             && let Some(part) = parts(block, info, &settings)
         {
-            self.dims[dim]
-                .kinetics
-                .change_block_state(pos, 0, part, true);
+            self.dims[dim].kinetics.change_block_state(pos, part, true);
         }
     }
 
@@ -5252,7 +5249,7 @@ impl CreateWorld {
             return;
         };
         if let Some(part) = parts(block, info, &settings) {
-            d.kinetics.read_part(pos, 0, part);
+            d.kinetics.read_part(pos, part);
         }
     }
 
@@ -5772,10 +5769,10 @@ impl CreateWorld {
                 crate::steam::conveyed_direction(efficiency, connected, facing, axis, counter);
             // A shaft another source turns the other way turns the engine round to it
             // (`hasSource`, `setValue(1 - ordinal)`).
-            let shaft_speed = d.kinetics.theoretical(shaft, 0).map_or(0.0, |t| t.0);
+            let shaft_speed = d.kinetics.theoretical(shaft).map_or(0.0, |t| t.0);
             if shaft_speed != 0.0
                 && (shaft_speed > 0.0) != (direction > 0)
-                && d.kinetics.driven_elsewhere(shaft, 0)
+                && d.kinetics.driven_elsewhere(shaft)
             {
                 if counter {
                     d.scroll_options.remove(&engine);
@@ -6028,7 +6025,7 @@ impl CreateWorld {
     }
 
     pub fn speed(&self, dim: usize, pos: [i32; 3]) -> Option<f32> {
-        self.dims[dim].kinetics.speed(pos, 0)
+        self.dims[dim].kinetics.speed(pos)
     }
 
     /// Backtanks saved with a column (`BacktankBlockEntity.read`): those already placed take
@@ -6073,7 +6070,7 @@ impl CreateWorld {
         d.backtanks
             .iter()
             .filter_map(|(p, b)| {
-                let speed = d.kinetics.speed(*p, 0)?;
+                let speed = d.kinetics.speed(*p)?;
                 let state = *d.states.get(p)?;
                 let waterlogged = self.table.get(state)?.1.waterlogged;
                 b.ticks(speed, waterlogged).then_some((*p, speed))
@@ -6111,11 +6108,11 @@ fn update_parts_in_place(
     settings: &Settings,
 ) -> bool {
     let part = parts(block, info, settings);
-    if part.is_some() != k.has_part(pos, 0) {
+    if part.is_some() != k.has_part(pos) {
         return false;
     }
     if let Some(part) = part {
-        k.set(pos, 0, part);
+        k.set(pos, part);
     }
     true
 }
@@ -6159,7 +6156,7 @@ impl HandleTick<'_> {
             return;
         }
         // HandCrankBlockEntity.tick: the sequence context goes and the crank stops turning.
-        k.set_sequence_context(pos, 0, None);
+        k.set_sequence_context(pos, None);
         let old = self.settings.get(&pos).copied().unwrap_or_default();
         let settings = Settings { crank: 0, ..old };
         self.settings.insert(pos, settings);
@@ -6811,7 +6808,7 @@ mod tests {
             assert!(d.belt_of.is_empty());
             assert!(d.settings.get(&pos).is_none_or(|s| s.belt.is_none()));
             assert!(d.belts.is_empty());
-            assert!(!d.kinetics.has_part(pos, 0));
+            assert!(!d.kinetics.has_part(pos));
         }
     }
 
@@ -6836,7 +6833,7 @@ mod tests {
         assert_eq!(chain.len(), 1000);
         assert_eq!(chain.first(), Some(&at));
         assert_eq!(chain.last(), Some(&[29_999_999, 2031, -29_999_001]));
-        assert!(d.kinetics.has_part(at, 0));
+        assert!(d.kinetics.has_part(at));
     }
 
     #[test]
@@ -7246,7 +7243,7 @@ mod tests {
         transport_walk(&mut w);
         w.tick(0, &mut Vec::new());
         let size = |w: &CreateWorld, p| {
-            let saved = w.dims[0].kinetics.saved_state(p, 0).unwrap();
+            let saved = w.dims[0].kinetics.saved_state(p).unwrap();
             saved.network.unwrap().size
         };
         assert_eq!(w.belt_chain(0, end).unwrap().len(), 10);
@@ -7278,7 +7275,7 @@ mod tests {
         transport_walk(&mut w);
         assert_eq!(w.speed(0, [0, 8, 0]), Some(32.0));
         assert_eq!(w.speed(0, start_of_second), Some(0.0));
-        let saved = w.dims[0].kinetics.saved_state(start_of_second, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(start_of_second).unwrap();
         assert_eq!((saved.source, saved.network), (None, None));
         assert_eq!(w.belt_chain(0, start_of_second).unwrap().len(), 4);
     }
@@ -8035,7 +8032,7 @@ mod tests {
         w.block_changed(0, e, 0, 12);
         let saved: Vec<_> = [motor, shaft, e]
             .into_iter()
-            .map(|p| (p, w.dims[0].kinetics.saved_state(p, 0)))
+            .map(|p| (p, w.dims[0].kinetics.saved_state(p)))
             .collect();
         // Java's tick 2: the motor and the shaft saved a network of 2, the motor no stress.
         let size = |s: &Option<crate::kinetics::SavedKineticState>| {
@@ -8049,14 +8046,14 @@ mod tests {
         for ((p, saved), state) in saved.into_iter().zip([10, 11, 12]) {
             w.block_loaded(0, p, state);
             if let Some(saved) = saved {
-                assert!(w.dims[0].kinetics.restore_state(p, 0, saved));
+                assert!(w.dims[0].kinetics.restore_state(p, saved));
             }
         }
         walk_ejectors(&mut w, 1);
         w.tick(0, &mut events);
         // Java's tick 3: one network of 3 with the ejector's 2 per rpm, saved by every member.
         for p in [motor, shaft, e] {
-            let saved = w.dims[0].kinetics.saved_state(p, 0).unwrap();
+            let saved = w.dims[0].kinetics.saved_state(p).unwrap();
             let network = saved.network.unwrap();
             assert_eq!((network.size, network.stress), (3, 64.0), "{p:?}");
             assert_eq!(network.capacity, 524288.0, "{p:?}");
@@ -8155,7 +8152,7 @@ mod tests {
                 (
                     p,
                     w.saved_belt_segment(0, p).unwrap(),
-                    w.dims[0].kinetics.saved_state(p, 0).unwrap(),
+                    w.dims[0].kinetics.saved_state(p).unwrap(),
                 )
             })
             .collect();
@@ -8172,7 +8169,7 @@ mod tests {
             };
             w.block_loaded(0, p, state);
             w.restore_belt_segment(0, p, saved);
-            assert!(w.dims[0].kinetics.restore_state(p, 0, kinetic));
+            assert!(w.dims[0].kinetics.restore_state(p, kinetic));
         }
         assert_eq!(
             w.block_entity_ticks(0, 0).next(&mut w),
@@ -8310,7 +8307,7 @@ mod tests {
         for _ in 0..100 {
             w.tick(0, &mut events);
             assert_eq!(w.speed(0, middle), Some(32.0));
-            assert_eq!(w.dims[0].kinetics.network(middle, 0).unwrap().2, 524288.0);
+            assert_eq!(w.dims[0].kinetics.network(middle).unwrap().2, 524288.0);
         }
     }
 
@@ -8339,7 +8336,7 @@ mod tests {
         w.block_changed(0, p, 11, 12);
         w.tick(0, &mut events);
         assert_eq!(w.speed(0, p), Some(0.0));
-        assert_eq!(w.dims[0].kinetics.network(p, 0).unwrap().2, 0.0);
+        assert_eq!(w.dims[0].kinetics.network(p).unwrap().2, 0.0);
     }
 
     #[test]
@@ -8372,7 +8369,7 @@ mod tests {
                 74 => {
                     w.switching_block_state(0, shaft, 13);
                     assert_eq!(
-                        w.dims[0].kinetics.network_membership(motor, 0).unwrap().1,
+                        w.dims[0].kinetics.network_membership(motor).unwrap().1,
                         2,
                         "immediately after switch"
                     );
@@ -8384,7 +8381,7 @@ mod tests {
             if tick >= 4 {
                 let expected = if tick < 74 { 3 } else { 2 };
                 assert_eq!(
-                    w.dims[0].kinetics.network_membership(motor, 0).unwrap().1,
+                    w.dims[0].kinetics.network_membership(motor).unwrap().1,
                     expected,
                     "after tick {tick}"
                 );
@@ -9542,17 +9539,17 @@ mod tests {
             w.tick(0, &mut Vec::new());
         }
         let handle = w.saved_handle(0, pos).unwrap();
-        let kinetic = w.dims[0].kinetics.saved_state(pos, 0).unwrap();
+        let kinetic = w.dims[0].kinetics.saved_state(pos).unwrap();
         w.column_unloaded(0, 0, 0);
         w.block_loaded(0, pos, 10);
         w.restore_handle(0, pos, handle);
-        assert!(w.dims[0].kinetics.restore_state(pos, 0, kinetic));
+        assert!(w.dims[0].kinetics.restore_state(pos, kinetic));
         for _ in 0..handle.in_use {
             w.tick_cranks(0);
             w.tick(0, &mut Vec::new());
         }
         // Create issue #45: super.tick enrolls before expiry, so remove resets the cache.
-        assert_eq!(w.dims[0].kinetics.network(pos, 0).unwrap().2, 0.0);
+        assert_eq!(w.dims[0].kinetics.network(pos).unwrap().2, 0.0);
         if !valve {
             assert!(w.turn_crank(0, pos, true));
             w.tick_cranks(0);
@@ -9560,12 +9557,12 @@ mod tests {
             // Create issue #43: no ghost tick recalculates the retained 256 capacity.
             let net = w.dims[0]
                 .kinetics
-                .saved_state(pos, 0)
+                .saved_state(pos)
                 .unwrap()
                 .network
                 .unwrap();
             assert_eq!((net.capacity, net.size), (256.0, 2));
-            assert_eq!(w.dims[0].kinetics.network_membership(pos, 0).unwrap().1, 1);
+            assert_eq!(w.dims[0].kinetics.network_membership(pos).unwrap().1, 1);
         }
     }
 
@@ -9605,20 +9602,20 @@ mod tests {
                 w.tick(0, &mut Vec::new());
                 let saved = w.saved_handle(0, pos).unwrap();
                 assert_eq!(saved.in_use, if valve { 6 } else { 9 });
-                let kinetic = w.dims[0].kinetics.saved_state(pos, 0).unwrap();
+                let kinetic = w.dims[0].kinetics.saved_state(pos).unwrap();
                 let rpm = if back ^ valve { -32.0 } else { 32.0 };
-                assert_eq!(w.dims[0].kinetics.generated(pos, 0), Some(rpm));
+                assert_eq!(w.dims[0].kinetics.generated(pos), Some(rpm));
                 w.column_unloaded(0, 0, 0);
                 w.block_loaded(0, pos, id);
                 w.restore_handle(0, pos, saved);
-                w.dims[0].kinetics.restore_state(pos, 0, kinetic);
-                assert_eq!(w.dims[0].kinetics.generated(pos, 0), Some(rpm));
+                w.dims[0].kinetics.restore_state(pos, kinetic);
+                assert_eq!(w.dims[0].kinetics.generated(pos), Some(rpm));
                 assert_eq!(w.saved_handle(0, pos), Some(saved));
                 w.tick(0, &mut Vec::new());
                 assert_eq!(w.speed(0, pos), Some(rpm));
                 let network = w.dims[0]
                     .kinetics
-                    .saved_state(pos, 0)
+                    .saved_state(pos)
                     .unwrap()
                     .network
                     .unwrap();
@@ -9626,15 +9623,15 @@ mod tests {
                 // Java getSize counts the old object and the fresh object; the
                 // cached size remains 1 until a changed network total causes sync.
                 assert_eq!(network.size, 1);
-                assert_eq!(w.dims[0].kinetics.network_membership(pos, 0).unwrap().1, 2);
+                assert_eq!(w.dims[0].kinetics.network_membership(pos).unwrap().1, 2);
                 for _ in 1..saved.in_use {
                     w.tick_cranks(0);
                     w.tick(0, &mut Vec::new());
                 }
-                assert_eq!(w.dims[0].kinetics.generated(pos, 0), Some(rpm));
+                assert_eq!(w.dims[0].kinetics.generated(pos), Some(rpm));
                 w.tick_cranks(0);
                 w.tick(0, &mut Vec::new());
-                assert_eq!(w.dims[0].kinetics.generated(pos, 0), Some(0.0));
+                assert_eq!(w.dims[0].kinetics.generated(pos), Some(0.0));
                 if valve {
                     assert!(
                         w.use_valve(0, pos, false, 45),
@@ -9704,7 +9701,7 @@ mod tests {
         assert!(
             w.dims[0]
                 .kinetics
-                .saved_state(idle, 0)
+                .saved_state(idle)
                 .unwrap()
                 .needs_speed_update
         );
@@ -9713,7 +9710,7 @@ mod tests {
         assert!(
             !w.dims[0]
                 .kinetics
-                .saved_state(idle, 0)
+                .saved_state(idle)
                 .unwrap()
                 .needs_speed_update
         );
@@ -9768,10 +9765,7 @@ mod tests {
         // detach the old shaft. Java retains its speed, source and sequence.
         assert_eq!(w.dims[0].handles[&handle].saved.in_use, 0);
         assert_eq!(w.speed(0, shaft), Some(-32.0));
-        assert_eq!(
-            w.dims[0].kinetics.sequence_limit(shaft, 0, false),
-            Some(41.0)
-        );
+        assert_eq!(w.dims[0].kinetics.sequence_limit(shaft, false), Some(41.0));
     }
 
     fn assert_recoloured_valve_reload(backwards: bool) {
@@ -9794,7 +9788,7 @@ mod tests {
         w.tick(0, &mut Vec::new());
         w.block_changed(0, positions[1], 11, 12);
         let handle = w.saved_handle(0, positions[1]).unwrap();
-        let saved = positions.map(|p| w.dims[0].kinetics.saved_state(p, 0).unwrap());
+        let saved = positions.map(|p| w.dims[0].kinetics.saved_state(p).unwrap());
         // KineticBlockEntity.write after clearKineticInformation keeps Sequence,
         // but writes Speed:0 and no Source/Network on the recoloured entity.
         assert_eq!(saved[1].speed, 0.0);
@@ -9807,12 +9801,12 @@ mod tests {
             if p == positions[1] {
                 w.restore_handle(0, p, handle);
             }
-            assert!(w.dims[0].kinetics.restore_state(p, 0, kinetic));
+            assert!(w.dims[0].kinetics.restore_state(p, kinetic));
         }
         w.tick_cranks(0);
         w.tick(0, &mut Vec::new());
         assert_eq!(
-            w.dims[0].kinetics.sequence_limit(positions[2], 0, false),
+            w.dims[0].kinetics.sequence_limit(positions[2], false),
             Some(180.0)
         );
         // Java issue #69 checkpoint 223: the handle is the root at +/-32 RPM.
@@ -9821,21 +9815,16 @@ mod tests {
             Some(if backwards { 32.0 } else { -32.0 })
         );
         assert_eq!(
-            w.dims[0]
-                .kinetics
-                .saved_state(positions[1], 0)
-                .unwrap()
-                .source,
+            w.dims[0].kinetics.saved_state(positions[1]).unwrap().source,
             None
         );
         assert_eq!(
             w.dims[0]
                 .kinetics
-                .saved_state(positions[0], 0)
+                .saved_state(positions[0])
                 .unwrap()
                 .source
-                .unwrap()
-                .pos,
+                .unwrap(),
             positions[1]
         );
     }
@@ -9861,17 +9850,17 @@ mod tests {
         w.tick(0, &mut Vec::new());
         assert!(w.use_valve(0, p, false, -180));
         let handle = w.saved_handle(0, p).unwrap();
-        let kinetic = w.dims[0].kinetics.saved_state(p, 0).unwrap();
+        let kinetic = w.dims[0].kinetics.saved_state(p).unwrap();
         w.column_unloaded(0, 0, 0);
         w.block_loaded(0, p, 10);
         w.restore_handle(0, p, handle);
-        w.dims[0].kinetics.restore_state(p, 0, kinetic);
+        w.dims[0].kinetics.restore_state(p, kinetic);
         w.tick_cranks(0);
         w.tick(0, &mut Vec::new());
         assert_eq!(
             w.dims[0]
                 .kinetics
-                .saved_state(p, 0)
+                .saved_state(p)
                 .unwrap()
                 .sequence
                 .unwrap()
@@ -9897,7 +9886,7 @@ mod tests {
         w.tick(0, &mut Vec::new());
         assert!(w.use_valve(0, p, false, 180));
         let handle = w.saved_handle(0, p).unwrap();
-        let mut kinetic = w.dims[0].kinetics.saved_state(p, 0).unwrap();
+        let mut kinetic = w.dims[0].kinetics.saved_state(p).unwrap();
         // KineticBlockEntity.read reads Sequence independently of angleInput/InUse.
         for sequence in [
             Some((
@@ -9914,7 +9903,7 @@ mod tests {
             w.column_unloaded(0, 0, 0);
             w.block_loaded(0, p, 10);
             w.restore_handle(0, p, handle);
-            assert!(w.dims[0].kinetics.restore_state(p, 0, kinetic));
+            assert!(w.dims[0].kinetics.restore_state(p, kinetic));
             w.tick_cranks(0);
             w.tick(0, &mut Vec::new());
             w.block_changed(0, p, 10, 11);
@@ -9935,7 +9924,7 @@ mod tests {
             w.tick(0, &mut Vec::new());
             assert_eq!(w.speed(0, p), Some(64.0));
             assert_eq!(
-                w.dims[0].kinetics.saved_state(p, 0).unwrap().sequence,
+                w.dims[0].kinetics.saved_state(p).unwrap().sequence,
                 sequence
             );
         }
@@ -9967,7 +9956,7 @@ mod tests {
         assert_eq!(w.speed(0, [1, 0, 0]), Some(-32.0));
         // Every valve handle has the copper one's capacity (8 su/RPM).
         assert_eq!(
-            w.dims[0].kinetics.network([1, 0, 0], 0).map(|n| n.2),
+            w.dims[0].kinetics.network([1, 0, 0]).map(|n| n.2),
             Some(8.0 * 32.0)
         );
         for _ in 0..6 {
@@ -9983,13 +9972,9 @@ mod tests {
             "cooldown does not hide the box"
         );
         // HandCrankBlockEntity.tick clears the valve's Sequence at expiry (issue #19).
-        assert_eq!(w.dims[0].kinetics.sequence_limit([0, 0, 0], 0, false), None);
+        assert_eq!(w.dims[0].kinetics.sequence_limit([0, 0, 0], false), None);
         assert_eq!(
-            w.dims[0]
-                .kinetics
-                .saved_state([0, 0, 0], 0)
-                .unwrap()
-                .sequence,
+            w.dims[0].kinetics.saved_state([0, 0, 0]).unwrap().sequence,
             None
         );
         // The cooldown: 4, counted from the tick it stopped.
@@ -10301,7 +10286,6 @@ mod tests {
         w.tick(0, &mut Vec::new());
         w.dims[0].kinetics.change_block_state(
             drive,
-            0,
             crate::kinetics::Part::shaft(crate::kinetics::Axis::X),
             false,
         );
@@ -10365,7 +10349,7 @@ mod tests {
         );
         let kinetics: Vec<_> = [motor, valve]
             .into_iter()
-            .map(|p| (p, w.dims[0].kinetics.saved_state(p, 0).unwrap()))
+            .map(|p| (p, w.dims[0].kinetics.saved_state(p).unwrap()))
             .collect();
         w.column_unloaded(0, 0, 0);
         w.load_settings(0, [(motor, rpm as i32)].into_iter());
@@ -10374,7 +10358,7 @@ mod tests {
         }
         w.restore_valve_pointer(0, valve, saved);
         for (p, saved) in kinetics {
-            w.dims[0].kinetics.restore_state(p, 0, saved);
+            w.dims[0].kinetics.restore_state(p, saved);
         }
         assert!(w.tick_fluid_entities(0, |_| Some(true)).is_empty());
         assert!(
@@ -10699,7 +10683,7 @@ mod tests {
             let d = &w.dims[0];
             let mut walk = d.block_entities.walk(View::All);
             let level: Vec<[i32; 3]> = std::iter::from_fn(|| walk.next(&d.block_entities))
-                .filter(|p| d.kinetics.has_part(*p, 0))
+                .filter(|p| d.kinetics.has_part(*p))
                 .collect();
             assert_eq!(level, d.kinetics.order());
             level
@@ -10740,14 +10724,14 @@ mod tests {
         w.tick(0, &mut Vec::new());
         let speed = w.speed(0, fan).unwrap();
         assert!(speed != 0.0);
-        let saved = [motor, fan].map(|p| w.dims[0].kinetics.saved_state(p, 0).unwrap());
+        let saved = [motor, fan].map(|p| w.dims[0].kinetics.saved_state(p).unwrap());
         w.column_unloaded(0, 0, 0);
         w.dims[0].kinetics = crate::kinetics::Kinetics::new();
         w.load_settings(0, std::iter::once((motor, 64)));
         w.block_loaded(0, fan, 11);
         w.block_loaded(0, motor, 10);
         for (p, s) in [motor, fan].into_iter().zip(saved) {
-            assert!(w.restore_kinetic_state(0, p, 0, s));
+            assert!(w.restore_kinetic_state(0, p, s));
         }
         assert_eq!(walk_turns(&mut w), [EntityTurn::Fan(fan)]);
         assert_eq!(w.dims[0].fans[&fan].speed, speed);
@@ -10762,7 +10746,7 @@ mod tests {
         while let Some(turn) = turns.next(w) {
             if let EntityTurn::WheelFlow { pos, .. } = turn {
                 assert!(
-                    w.dims[0].kinetics.saved_state(pos, 0).is_some(),
+                    w.dims[0].kinetics.saved_state(pos).is_some(),
                     "the wheel's base tick began"
                 );
                 w.set_wheel_flow(0, pos, flow);
@@ -10867,7 +10851,7 @@ mod tests {
         w.set_wheel_flow(0, wheel, -1);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, wheel), Some(-8.0));
-        let saved = w.dims[0].kinetics.saved_state(wheel, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!(
             saved.network.map(|n| (n.capacity, n.size)),
             Some((256.0, 1))
@@ -10879,12 +10863,12 @@ mod tests {
         // The reloaded case owns a new network space (`NetworkIsolation.reset`).
         w.dims[0].kinetics = crate::kinetics::Kinetics::new();
         w.block_loaded(0, wheel, 10);
-        assert!(w.dims[0].kinetics.restore_state(wheel, 0, saved));
+        assert!(w.dims[0].kinetics.restore_state(wheel, saved));
         // `read` puts the saved score in the entity's field; it is not a runtime change.
         w.restore_wheel_flow(0, wheel, i32::from(flow));
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, wheel), Some(-8.0));
-        let reloaded = w.dims[0].kinetics.saved_state(wheel, 0).unwrap();
+        let reloaded = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!(
             reloaded.network.map(|n| (n.capacity, n.size)),
             Some((256.0, 1)),
@@ -10917,24 +10901,21 @@ mod tests {
         w.block_changed(0, wheel, 0, east);
         w.set_wheel_flow(0, wheel, -1);
         w.tick(0, &mut Vec::new());
-        let saved = w.dims[0].kinetics.saved_state(wheel, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!(saved.network.map(|n| n.capacity), Some(256.0));
         w.column_unloaded(0, 0, 0);
         w.dims[0].kinetics = crate::kinetics::Kinetics::new();
         w.block_loaded(0, wheel, east);
-        assert!(w.dims[0].kinetics.restore_state(wheel, 0, saved));
+        assert!(w.dims[0].kinetics.restore_state(wheel, saved));
         w.restore_wheel_flow(0, wheel, -1);
         // The block tick's flow determination comes before the entity's first tick: the
         // column is gone, so the wheel scores 0 and stops.
         w.set_wheel_flow(0, wheel, 0);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, wheel), Some(0.0));
+        assert_eq!(w.dims[0].kinetics.saved_state(wheel).unwrap().network, None);
         assert_eq!(
-            w.dims[0].kinetics.saved_state(wheel, 0).unwrap().network,
-            None
-        );
-        assert_eq!(
-            w.dims[0].kinetics.network(wheel, 0).map(|n| n.2),
+            w.dims[0].kinetics.network(wheel).map(|n| n.2),
             Some(256.0),
             "Java keeps the restored capacity (`KineticNetwork.remove` finds no member)"
         );
@@ -10943,9 +10924,9 @@ mod tests {
         // the rest (`KineticBlock.updateIndirectNeighbourShapes`).
         w.switching_block_state(0, wheel, south);
         w.block_changed(0, wheel, east, south);
-        let cleared = w.dims[0].kinetics.saved_state(wheel, 0).unwrap();
+        let cleared = w.dims[0].kinetics.saved_state(wheel).unwrap();
         assert_eq!((cleared.speed, cleared.network), (0.0, None));
-        assert_eq!(w.dims[0].kinetics.network(wheel, 0).map(|n| n.2), Some(0.0));
+        assert_eq!(w.dims[0].kinetics.network(wheel).map(|n| n.2), Some(0.0));
     }
 
     #[test]
@@ -10995,7 +10976,7 @@ mod tests {
         w.tick_boilers(0);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, shaft), Some(64.0));
-        let saved = w.dims[0].kinetics.saved_state(shaft, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(shaft).unwrap();
         assert_eq!(
             saved.network.map(|n| (n.capacity, n.size)),
             Some((16384.0, 1))
@@ -11015,7 +10996,7 @@ mod tests {
         }
         w.block_loaded(0, engine, 11);
         w.block_loaded(0, shaft, 13);
-        assert!(w.dims[0].kinetics.restore_state(shaft, 0, saved));
+        assert!(w.dims[0].kinetics.restore_state(shaft, saved));
         // `PoweredShaftBlockEntity.read`: the engine comes back with its power and direction.
         for (p, out) in engine_data {
             w.restore_shaft_steam(0, p, out);
@@ -11029,7 +11010,7 @@ mod tests {
             Some(64.0),
             "the engine keeps driving its shaft"
         );
-        let reloaded = w.dims[0].kinetics.saved_state(shaft, 0).unwrap();
+        let reloaded = w.dims[0].kinetics.saved_state(shaft).unwrap();
         assert_eq!(reloaded.network.map(|n| n.size), Some(1));
     }
 
@@ -11425,11 +11406,11 @@ mod tests {
         // `KineticBlockEntity.read` restores `Speed` 16 and no `onSpeedChanged` comes, so the
         // bearing stays apart (Java: a reloaded powered bearing standing apart keeps whatever
         // is in front of it in the world).
-        let saved = [motor, bearing].map(|p| w.dims[0].kinetics.saved_state(p, 0).unwrap());
+        let saved = [motor, bearing].map(|p| w.dims[0].kinetics.saved_state(p).unwrap());
         w.column_unloaded(0, 0, 0);
         for ((p, state), kinetic) in [motor, bearing].into_iter().zip([10, 11]).zip(saved) {
             w.block_loaded(0, p, state);
-            assert!(w.dims[0].kinetics.restore_state(p, 0, kinetic));
+            assert!(w.dims[0].kinetics.restore_state(p, kinetic));
         }
         for _ in 0..3 {
             w.tick(0, &mut Vec::new());
@@ -11823,7 +11804,7 @@ mod tests {
         w.tick(0, &mut Vec::new());
         w.set_chain_signal(0, positions[1], 3);
         w.tick(0, &mut Vec::new());
-        let saved = positions.map(|p| w.dims[0].kinetics.saved_state(p, 0).unwrap());
+        let saved = positions.map(|p| w.dims[0].kinetics.saved_state(p).unwrap());
         let signal = w.saved_chain_signal(0, positions[1]).unwrap();
         w.column_unloaded(0, 0, -1);
         w.column_unloaded(0, 0, 0);
@@ -11831,7 +11812,7 @@ mod tests {
         for (i, p) in positions.into_iter().enumerate() {
             w.block_loaded(0, p, 10 + i as u32);
             w.restore_chain_signal(0, p, signal);
-            assert!(w.dims[0].kinetics.restore_state(p, 0, saved[i]));
+            assert!(w.dims[0].kinetics.restore_state(p, saved[i]));
         }
         w.set_chain_signal(0, positions[1], 3);
         w.tick(0, &mut Vec::new());
@@ -11888,10 +11869,10 @@ mod tests {
             }],
             false,
         );
-        let mut kinetic = w.dims[0].kinetics.saved_state(pos, 0).unwrap();
+        let mut kinetic = w.dims[0].kinetics.saved_state(pos).unwrap();
         kinetic.speed = 32.0;
-        w.dims[0].kinetics.restore_state(pos, 0, kinetic);
-        let read_state = w.dims[0].kinetics.saved_state(pos, 0).unwrap();
+        w.dims[0].kinetics.restore_state(pos, kinetic);
+        let read_state = w.dims[0].kinetics.saved_state(pos).unwrap();
         // Java c37: completed tick 22 saved these fields; read does not call
         // onSpeedChanged. The unchanged 32 RPM report must leave the timer alone.
         w.restore_sequencer(
@@ -11905,7 +11886,7 @@ mod tests {
                 powered_before: true,
             },
         );
-        assert_eq!(w.dims[0].kinetics.saved_state(pos, 0), Some(read_state));
+        assert_eq!(w.dims[0].kinetics.saved_state(pos), Some(read_state));
         w.dims[0].kinetics.tick_sequencer(pos);
         let s = w.dims[0].kinetics.sequencer(pos).unwrap();
         assert_eq!((s.duration, s.timer), (7, 3));
@@ -11965,7 +11946,7 @@ mod tests {
             assert!(
                 w.dims[0]
                     .kinetics
-                    .saved_state(pos, 0)
+                    .saved_state(pos)
                     .unwrap()
                     .source
                     .is_some()
@@ -12018,7 +11999,7 @@ mod tests {
         }
         assert_eq!(level_tick(&mut w), [(pos, 2)]);
         // Java issue #20 tick 36: DELAY starts with no source or speed.
-        let saved = w.dims[0].kinetics.saved_state(pos, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(pos).unwrap();
         assert_eq!(saved.speed, 0.0);
         assert!(saved.source.is_none());
         let run = w.sequencer_run(0, pos).unwrap();
@@ -12032,7 +12013,7 @@ mod tests {
         assert!(
             w.dims[0]
                 .kinetics
-                .saved_state(pos, 0)
+                .saved_state(pos)
                 .unwrap()
                 .source
                 .is_some()
@@ -12112,7 +12093,7 @@ mod tests {
             .collect();
         let kinetic: Vec<_> = positions
             .iter()
-            .map(|&p| w.dims[0].kinetics.saved_state(p, 0))
+            .map(|&p| w.dims[0].kinetics.saved_state(p))
             .collect();
         let handle = w.saved_handle(0, crank_pos).unwrap();
         w.column_unloaded(0, 0, 0);
@@ -12124,7 +12105,7 @@ mod tests {
                 w.restore_handle(0, p, handle);
             }
             if let Some(saved) = kinetic[i] {
-                assert!(w.dims[0].kinetics.restore_state(p, 0, saved));
+                assert!(w.dims[0].kinetics.restore_state(p, saved));
             }
             if p == gearshift {
                 w.restore_sequencer(0, p, run);
@@ -12139,20 +12120,20 @@ mod tests {
         // `detachKinetics` detaches only the downstream gearshift (`output`).
         assert_eq!(w.speed(0, crank_pos), Some(-32.0));
         assert_eq!(
-            w.dims[0].kinetics.network(crank_pos, 0),
+            w.dims[0].kinetics.network(crank_pos),
             Some((-32.0, 0.0, 256.0, false))
         );
         assert_eq!(w.speed(0, gearshift), Some(-32.0));
         assert_eq!(
-            w.dims[0].kinetics.network(gearshift, 0),
+            w.dims[0].kinetics.network(gearshift),
             Some((-32.0, 0.0, 0.0, false))
         );
         assert_eq!(w.speed(0, output), Some(0.0));
         assert_eq!(
-            w.dims[0].kinetics.network(output, 0),
+            w.dims[0].kinetics.network(output),
             Some((0.0, 0.0, 256.0, false))
         );
-        let saved = w.dims[0].kinetics.saved_state(output, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(output).unwrap();
         assert_eq!(
             (saved.speed, saved.source, saved.network),
             (0.0, None, None)
@@ -12201,13 +12182,9 @@ mod tests {
         assert!(w.tick(0, &mut Vec::new()).1.is_empty());
         assert_eq!(w.speed(0, [1, 0, 0]), Some(0.0));
         // SequencedGearshiftBlockEntity.run(-1): Sequence is absent, including on disk.
-        assert_eq!(w.dims[0].kinetics.sequence_limit([0, 0, 0], 0, false), None);
+        assert_eq!(w.dims[0].kinetics.sequence_limit([0, 0, 0], false), None);
         assert_eq!(
-            w.dims[0]
-                .kinetics
-                .saved_state([0, 0, 0], 0)
-                .unwrap()
-                .sequence,
+            w.dims[0].kinetics.saved_state([0, 0, 0]).unwrap().sequence,
             None
         );
         assert!(
@@ -12329,7 +12306,7 @@ mod tests {
         let run = w.sequencer_run(0, gearshift).unwrap();
         let saved: Vec<_> = [crank, shaft, gearshift]
             .into_iter()
-            .map(|p| (p, w.dims[0].kinetics.saved_state(p, 0)))
+            .map(|p| (p, w.dims[0].kinetics.saved_state(p)))
             .collect();
         let handle = w.saved_handle(0, crank).unwrap();
         let states: Vec<_> = [shaft, gearshift, crank]
@@ -12347,7 +12324,7 @@ mod tests {
         }
         for (p, state) in saved {
             if let Some(state) = state {
-                assert!(w.dims[0].kinetics.restore_state(p, 0, state));
+                assert!(w.dims[0].kinetics.restore_state(p, state));
             }
         }
         w.restore_handle(0, crank, handle);
@@ -12369,9 +12346,9 @@ mod tests {
         assert!((run.progress + 9.6).abs() < 1e-4);
         assert!(run.powered_before);
         assert_eq!(w.speed(0, gearshift), Some(-32.0));
-        let saved = w.dims[0].kinetics.saved_state(gearshift, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(gearshift).unwrap();
         assert_eq!((saved.speed, saved.needs_speed_update), (-32.0, false));
-        assert_eq!(saved.source.map(|s| s.pos), Some(shaft));
+        assert_eq!(saved.source, Some(shaft));
     }
 
     #[test]
@@ -12466,7 +12443,7 @@ mod tests {
         show_writes(&mut w, writes);
         let (_, after) = w.tick(0, &mut Vec::new());
         assert!(after.is_empty(), "the speed loss was delivered once");
-        let saved = w.dims[0].kinetics.saved_state(gearshift, 0).unwrap();
+        let saved = w.dims[0].kinetics.saved_state(gearshift).unwrap();
         assert!(
             !saved.needs_speed_update,
             "the write's `updateSpeed` was cleared by the same tick's attach"

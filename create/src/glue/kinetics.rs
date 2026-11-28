@@ -10,9 +10,7 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
-use create_engine::kinetics::{
-    Axis, Context, Dir, Event, PartLocation, SavedKineticState, SavedNetwork,
-};
+use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::world::keeps_state;
 use mod_api::HostBlockStates;
 use mod_api::{
@@ -385,8 +383,7 @@ fn saved_to_nbt(saved: SavedKineticState) -> Compound {
         ),
     ]);
     if let Some(source) = saved.source {
-        out.insert("Source".into(), Tag::IntArray(source.pos.to_vec()));
-        out.insert("SourcePort".into(), Tag::Byte(source.sub as i8));
+        out.insert("Source".into(), Tag::IntArray(source.to_vec()));
     }
     if let Some(n) = saved.network {
         out.insert(
@@ -435,13 +432,7 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         return None;
     };
     let source = match data.get(&"Source".into()) {
-        Some(Tag::IntArray(p)) if p.len() == 3 => Some(PartLocation {
-            pos: [p[0], p[1], p[2]],
-            sub: match data.get(&"SourcePort".into()) {
-                Some(Tag::Byte(1)) => 1,
-                _ => 0,
-            },
-        }),
+        Some(Tag::IntArray(p)) if p.len() == 3 => Some([p[0], p[1], p[2]]),
         _ => None,
     };
     let network = match data.get(&"Network".into()) {
@@ -479,6 +470,43 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         sequence,
         needs_speed_update: matches!(data.get(&"NeedsSpeedUpdate".into()), Some(Tag::Byte(1))),
     })
+}
+
+/// `KineticState` keeps the entity's fields under `"0"`, the key every build since the
+/// compound was introduced reads.
+const SAVED_ENTITY: &str = "0";
+
+/// The block entity's `KineticState` compound.
+fn saved_kinetics_to_nbt(saved: SavedKineticState) -> Compound {
+    Compound::from([(SAVED_ENTITY.into(), Tag::Compound(saved_to_nbt(saved)))])
+}
+
+/// What a block entity's `KineticState` restores.
+#[derive(Debug, PartialEq)]
+enum SavedKinetics {
+    State(SavedKineticState),
+    /// Saved by a build that split a shaft into two parts at one position: a second part
+    /// (`"1"`), or a part sourced from its own position's other half. The one entity Create has
+    /// there cannot take either half's figures, so the part loads as a save without kinetic
+    /// state and its network rebuilds it.
+    TwoParts,
+    Empty,
+}
+
+/// `KineticState` as any build wrote it. `SourcePort`, the half of the source position that
+/// those builds also wrote, is not read: a source is its position's one entity.
+fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
+    if data.contains_key(&"1".into()) {
+        return SavedKinetics::TwoParts;
+    }
+    match data.get(&SAVED_ENTITY.into()) {
+        Some(Tag::Compound(entity)) => match saved_from_nbt(entity) {
+            Some(saved) if saved.source == Some(pos) => SavedKinetics::TwoParts,
+            Some(saved) => SavedKinetics::State(saved),
+            None => SavedKinetics::Empty,
+        },
+        _ => SavedKinetics::Empty,
+    }
 }
 
 /// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
@@ -673,13 +701,12 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
                 }
                 Event::Speed {
                     pos,
-                    sub,
                     speed,
                     overstressed,
                     theoretical,
                 } => {
                     let mut speeds = current_speeds(lv, pos);
-                    speeds[usize::from(sub & 1)] = speed;
+                    speeds[0] = speed;
                     // `SequencedGearshiftBlockEntity.getRotationSpeedModifier`: its output face
                     // turns at the running instruction's modifier times its speed.
                     if let Some(modifier) =
@@ -687,8 +714,7 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
                     {
                         speeds[1] = speed * modifier;
                     }
-                    let first = (sub == 0).then_some((theoretical, overstressed));
-                    set_speeds(lv, pos, Some(speeds), first);
+                    set_speeds(lv, pos, Some(speeds), Some((theoretical, overstressed)));
                     for s in super::SUBSYSTEMS {
                         s.speed_changed(lv, pos, speed);
                     }
@@ -741,26 +767,15 @@ fn saved_fields(dim: usize, pos: [i32; 3]) -> Vec<(&'static str, Tag)> {
     if let Some(pointer) = with_world(|w| w.saved_valve_pointer(dim, pos)).flatten() {
         fields.push(("Pointer", Tag::Compound(valve_pointer_to_nbt(pointer))));
     }
-    let Some(states) = with_world(|w| {
-        (!w.dims[dim].kinetics.awaiting_legacy_load(pos)).then(|| {
-            [
-                w.dims[dim].kinetics.saved_state(pos, 0),
-                w.dims[dim].kinetics.saved_state(pos, 1),
-            ]
-        })
+    let Some(state) = with_world(|w| {
+        (!w.dims[dim].kinetics.awaiting_legacy_load(pos))
+            .then(|| w.dims[dim].kinetics.saved_state(pos))
     })
     .flatten() else {
         return fields;
     };
-    let ports: Compound = states
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, state)| {
-            state.map(|s| (["0", "1"][i].into(), Tag::Compound(saved_to_nbt(s))))
-        })
-        .collect();
-    if !ports.is_empty() {
-        fields.push((SAVED_KINETICS, Tag::Compound(ports)));
+    if let Some(state) = state {
+        fields.push((SAVED_KINETICS, Tag::Compound(saved_kinetics_to_nbt(state))));
     }
     // `WaterWheelBlockEntity.write`: the flow score its first tick after a load reads back.
     if matches!(
@@ -895,13 +910,12 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
         w.dims[dim]
             .kinetics
             .parts()
-            .filter(|p| p.2 != 0.0)
-            .map(|p| p.0)
+            .filter(|&(_, speed, _)| speed != 0.0)
+            .map(|(pos, ..)| pos)
             .collect()
     })
     .unwrap_or_default();
     turning.sort_unstable();
-    turning.dedup();
     let count = FREEZE_COUNT.get().wrapping_add(1);
     FREEZE_COUNT.set(count);
     for pos in turning {
@@ -1049,20 +1063,21 @@ impl BlockEntityPart for KineticEntity {
             if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
                 w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
             }
-            if let Some(ports) = saved {
-                for sub in 0..2 {
-                    if let Some(Tag::Compound(data)) = ports.get(&["0", "1"][sub as usize].into())
-                        && let Some(saved) = saved_from_nbt(data)
-                    {
-                        w.restore_kinetic_state(dim, pos, sub, saved);
-                    }
+            match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
+                Some(SavedKinetics::State(saved)) => {
+                    w.restore_kinetic_state(dim, pos, saved);
                 }
-            } else if legacy {
-                for sub in 0..2 {
-                    w.dims[dim]
-                        .kinetics
-                        .loading_save_without_kinetic_state(pos, sub);
+                Some(SavedKinetics::TwoParts) => {
+                    crate::create_log!(
+                        "[create] {pos:?} was saved as two kinetic parts, which Create's one \
+                         kinetic block entity cannot hold: its rotation is rebuilt from its \
+                         network instead"
+                    );
+                    w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
                 }
+                Some(SavedKinetics::Empty) => {}
+                None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+                None => {}
             }
         });
         if with_world(|w| w.block_at(dim, pos)).flatten() == Some(Block::SequencedGearshift) {
@@ -1375,10 +1390,7 @@ mod saved_state_tests {
                 },
                 2.5,
             )),
-            source: Some(PartLocation {
-                pos: [-17, 64, 18],
-                sub: 1,
-            }),
+            source: Some([-17, 64, 18]),
             network: Some(SavedNetwork {
                 id: create_engine::kinetics::network_id([-17, 64, 18]),
                 stress: 256.0,
@@ -1399,5 +1411,180 @@ mod saved_state_tests {
         };
         assert_eq!(saved_from_nbt(&saved_to_nbt(stopped)), Some(stopped));
         assert_eq!(saved_from_nbt(&Compound::new()), None);
+    }
+
+    fn float(v: f32) -> Tag {
+        Tag::Float(v.to_bits())
+    }
+
+    /// The `KineticState` main wrote at `e0d06a7b` for the part at `[x, 8, 0]` of a creative
+    /// motor at 32 rpm, a gearshift, a shaft, a clutch and a cogwheel placed east of it a tick
+    /// apart, 30 ticks after the last.
+    fn written_by_main(x: i32) -> Compound {
+        let mut part = Compound::from([
+            ("Speed".into(), float(32.0)),
+            ("NeedsSpeedUpdate".into(), Tag::Byte(0)),
+            (
+                "Network".into(),
+                Tag::Compound(Compound::from([
+                    ("Id".into(), Tag::Long(8)),
+                    ("Stress".into(), float(0.0)),
+                    ("Capacity".into(), float(524288.0)),
+                    ("Size".into(), Tag::Int(x + 1)),
+                    ("AddedStress".into(), float(0.0)),
+                    (
+                        "AddedCapacity".into(),
+                        float(if x == 0 { 16384.0 } else { 0.0 }),
+                    ),
+                ])),
+            ),
+        ]);
+        if x > 0 {
+            part.insert("Source".into(), Tag::IntArray(vec![x - 1, 8, 0]));
+            part.insert("SourcePort".into(), Tag::Byte(0));
+        }
+        Compound::from([("0".into(), Tag::Compound(part))])
+    }
+
+    fn line() -> create_engine::world::CreateWorld {
+        let names = [
+            ("create:creative_motor", vec![("facing", "east")]),
+            (
+                "create:gearshift",
+                vec![("axis", "x"), ("powered", "false")],
+            ),
+            ("create:shaft", vec![("axis", "x")]),
+            ("create:clutch", vec![("axis", "x"), ("powered", "false")]),
+            ("create:cogwheel", vec![("axis", "x")]),
+        ];
+        let mut w = create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        w.load_settings(0, [([0, 8, 0], 32)].into_iter());
+        w
+    }
+
+    fn load(w: &mut create_engine::world::CreateWorld, saves: &[Compound]) {
+        for (x, data) in saves.iter().enumerate() {
+            let pos = [x as i32, 8, 0];
+            w.block_loaded(0, pos, 10 + x as u32);
+            match saved_kinetics_from_nbt(data, pos) {
+                SavedKinetics::State(saved) => assert!(w.restore_kinetic_state(0, pos, saved)),
+                SavedKinetics::TwoParts => {
+                    w.dims[0].kinetics.loading_save_without_kinetic_state(pos);
+                    assert!(w.dims[0].kinetics.awaiting_legacy_load(pos));
+                }
+                SavedKinetics::Empty => panic!("{pos:?} saved nothing"),
+            }
+        }
+        w.column_loaded(0, 0, 0);
+        let mut events = Vec::new();
+        for _ in 0..80 {
+            w.tick(0, &mut events);
+        }
+    }
+
+    fn sources(w: &create_engine::world::CreateWorld) -> Vec<Option<[i32; 3]>> {
+        (0..5)
+            .map(|x| w.dims[0].kinetics.saved_state([x, 8, 0]).unwrap().source)
+            .collect()
+    }
+
+    #[test]
+    fn a_save_written_by_main_loads_and_turns() {
+        let saves: Vec<_> = (0..5).map(written_by_main).collect();
+        let mut w = line();
+        load(&mut w, &saves);
+        for x in 0..5 {
+            assert_eq!(w.speed(0, [x, 8, 0]), Some(32.0), "{x}");
+        }
+        assert_eq!(
+            sources(&w),
+            [
+                None,
+                Some([0, 8, 0]),
+                Some([1, 8, 0]),
+                Some([2, 8, 0]),
+                Some([3, 8, 0])
+            ]
+        );
+        let again = saved_kinetics_to_nbt(w.dims[0].kinetics.saved_state([2, 8, 0]).unwrap());
+        let Some(Tag::Compound(part)) = again.get(&"0".into()) else {
+            panic!("{again:?}");
+        };
+        assert!(!part.contains_key(&"SourcePort".into()));
+    }
+
+    #[test]
+    fn a_source_port_names_its_position_s_one_entity() {
+        let mut saves: Vec<_> = (0..5).map(written_by_main).collect();
+        if let Some(Tag::Compound(part)) = saves[2].get_mut(&"0".into()) {
+            part.insert("SourcePort".into(), Tag::Byte(1));
+        }
+        let SavedKinetics::State(saved) = saved_kinetics_from_nbt(&saves[2], [2, 8, 0]) else {
+            panic!();
+        };
+        assert_eq!(saved.source, Some([1, 8, 0]));
+        let mut w = line();
+        load(&mut w, &saves);
+        assert_eq!(w.speed(0, [4, 8, 0]), Some(32.0));
+        assert_eq!(sources(&w)[2], Some([1, 8, 0]));
+    }
+
+    #[test]
+    fn a_two_part_save_is_rebuilt_whole() {
+        let mut saves: Vec<_> = (0..5).map(written_by_main).collect();
+        let Some(Tag::Compound(first)) = saves[1].get(&"0".into()).cloned() else {
+            panic!();
+        };
+        let mut second = first.clone();
+        second.insert("Speed".into(), float(-16.0));
+        second.insert("Source".into(), Tag::IntArray(vec![1, 8, 0]));
+        second.insert(
+            "Network".into(),
+            Tag::Compound(Compound::from([
+                (
+                    "Id".into(),
+                    Tag::Long(create_engine::kinetics::network_id([9, 8, 0])),
+                ),
+                ("Stress".into(), float(0.0)),
+                ("Capacity".into(), float(262144.0)),
+                ("Size".into(), Tag::Int(4)),
+                ("AddedStress".into(), float(0.0)),
+                ("AddedCapacity".into(), float(0.0)),
+            ])),
+        );
+        saves[1].insert("1".into(), Tag::Compound(second));
+        assert_eq!(
+            saved_kinetics_from_nbt(&saves[1], [1, 8, 0]),
+            SavedKinetics::TwoParts
+        );
+        let mut own = written_by_main(3);
+        if let Some(Tag::Compound(part)) = own.get_mut(&"0".into()) {
+            part.insert("Source".into(), Tag::IntArray(vec![3, 8, 0]));
+            part.insert("SourcePort".into(), Tag::Byte(1));
+        }
+        assert_eq!(
+            saved_kinetics_from_nbt(&own, [3, 8, 0]),
+            SavedKinetics::TwoParts
+        );
+        let mut w = line();
+        load(&mut w, &saves);
+        for x in 0..5 {
+            assert_eq!(w.speed(0, [x, 8, 0]), Some(32.0), "{x}");
+        }
+        assert!(!w.dims[0].kinetics.awaiting_legacy_load([1, 8, 0]));
+        assert_eq!(sources(&w)[1], Some([0, 8, 0]));
+        let network = |x| {
+            w.dims[0]
+                .kinetics
+                .saved_state([x, 8, 0])
+                .unwrap()
+                .network
+                .unwrap()
+                .id
+        };
+        assert!((0..5).all(|x| network(x) == network(0)));
     }
 }

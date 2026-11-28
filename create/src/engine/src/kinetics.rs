@@ -11,7 +11,7 @@ mod scheduling;
 mod state;
 use networks::TorquePropagator;
 use state::KineticState;
-pub use state::{PartLocation, SavedKineticState, SavedNetwork};
+pub use state::{SavedKineticState, SavedNetwork};
 
 use crate::block_entity_order::{BlockEntityOrder, View};
 use std::collections::{HashMap, HashSet};
@@ -461,7 +461,6 @@ pub enum Event {
     /// A part's speed (0 when stopped or overstressed) and whether its network is overstressed.
     Speed {
         pos: [i32; 3],
-        sub: u8,
         speed: f32,
         overstressed: bool,
         /// The speed its network turns it at, overstressed or not (`getTheoreticalSpeed`).
@@ -475,7 +474,6 @@ pub enum Event {
 struct Node {
     pos: [i32; 3],
     entity: u64,
-    sub: u8,
     part: Part,
     /// Incarnation for queued block entity work.
     stamp: u64,
@@ -507,9 +505,9 @@ impl Node {
 pub struct Kinetics {
     nodes: Vec<Node>,
     free: Vec<u32>,
-    /// Nodes at a position: index 0, and a split shaft's second half at 1.
-    at: HashMap<[i32; 3], [u32; 2]>,
-    /// Kinetic entities in level registration order, indexed independently of recycled ports.
+    /// The node of each position's kinetic block entity.
+    at: HashMap<[i32; 3], u32>,
+    /// Kinetic entities in level registration order, indexed independently of recycled node slots.
     order: BlockEntityOrder,
     /// While the level walks its block entities ([`Kinetics::level_walks`]): those registered
     /// since it began, the only ones the solve still ticks.
@@ -561,14 +559,6 @@ pub fn network_id(pos: [i32; 3]) -> i64 {
         | ((pos[2] as i64 & 0x3ffffff) << 12)
         | (pos[1] as i64 & 0xfff)
 }
-fn self_location(n: &Node) -> PartLocation {
-    PartLocation {
-        pos: n.pos,
-        sub: n.sub,
-    }
-}
-
-const NONE: u32 = u32::MAX;
 
 /// The networks a solve looked at, for tests and benchmarks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -578,12 +568,8 @@ pub struct SolveStats {
 }
 
 impl Kinetics {
-    fn resolve_source(&self, source: Option<PartLocation>) -> Option<u32> {
-        let source = source?;
-        self.at
-            .get(&source.pos)
-            .map(|ids| ids[source.sub as usize])
-            .filter(|&id| id != NONE)
+    fn resolve_source(&self, source: Option<[i32; 3]>) -> Option<u32> {
+        self.at.get(&source?).copied()
     }
 
     /// An engine-owned field of a kinetic block entity changed (Java write/sendData).
@@ -597,8 +583,8 @@ impl Kinetics {
     }
 
     /// KineticBlockEntity.write: a portable snapshot, independent of graph slot identities.
-    pub fn saved_state(&self, pos: [i32; 3], sub: u8) -> Option<SavedKineticState> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
+    pub fn saved_state(&self, pos: [i32; 3]) -> Option<SavedKineticState> {
+        let id = *self.at.get(&pos)?;
         let n = self.nodes.get(id as usize)?;
         if n.load_origin == LoadOrigin::Legacy {
             return None;
@@ -621,13 +607,8 @@ impl Kinetics {
 
     /// KineticBlockEntity.read, before the first tick. Source positions may
     /// refer to entities whose columns have not loaded yet.
-    pub fn restore_state(&mut self, pos: [i32; 3], sub: u8, saved: SavedKineticState) -> bool {
-        let Some(id) = self
-            .at
-            .get(&pos)
-            .map(|ids| ids[sub as usize])
-            .filter(|&id| id != NONE)
-        else {
+    pub fn restore_state(&mut self, pos: [i32; 3], saved: SavedKineticState) -> bool {
+        let Some(&id) = self.at.get(&pos) else {
             return false;
         };
         if !self.nodes[id as usize].state.lifecycle.is_new() {
@@ -664,18 +645,8 @@ impl Kinetics {
 
     /// Explicit assignment to KineticBlockEntity.sequenceContext by activate/run/tick.
     /// read restores the same field through restore_state; part settings never replace it.
-    pub fn set_sequence_context(
-        &mut self,
-        pos: [i32; 3],
-        sub: u8,
-        sequence: Option<(Context, f32)>,
-    ) {
-        let Some(id) = self
-            .at
-            .get(&pos)
-            .map(|ids| ids[sub as usize])
-            .filter(|&id| id != NONE)
-        else {
+    pub fn set_sequence_context(&mut self, pos: [i32; 3], sequence: Option<(Context, f32)>) {
+        let Some(&id) = self.at.get(&pos) else {
             return;
         };
         if self.nodes[id as usize].state.seq != sequence {
@@ -771,7 +742,7 @@ impl Kinetics {
                 None => {
                     if !self
                         .loaded_columns
-                        .contains(&(location.pos[0] >> 4, location.pos[2] >> 4))
+                        .contains(&(location[0] >> 4, location[2] >> 4))
                     {
                         return;
                     }
@@ -795,14 +766,14 @@ impl Kinetics {
     pub fn unsolved(&self, pos: [i32; 3]) -> bool {
         self.at
             .get(&pos)
-            .is_some_and(|s| s[0] != NONE && self.nodes[s[0] as usize].fresh)
+            .is_some_and(|&id| self.nodes[id as usize].fresh)
     }
 
     /// The flicker score of the part at `pos` (`getFlickerScore`).
     pub fn flicker_score(&self, pos: [i32; 3]) -> i32 {
         self.at
             .get(&pos)
-            .and_then(|s| (s[0] != NONE).then(|| self.flicker_score_of(s[0])))
+            .map(|&id| self.flicker_score_of(id))
             .unwrap_or(0)
     }
 
@@ -836,13 +807,11 @@ impl Kinetics {
         n.state.flicker_at = through;
     }
 
-    /// Adds or replaces the part at `pos` (`sub` 1 is a split shaft's second half).
-    pub fn set(&mut self, pos: [i32; 3], sub: u8, part: Part) {
-        let part = self.entity_part(pos, sub, part);
+    /// Adds or replaces the part at `pos`.
+    pub fn set(&mut self, pos: [i32; 3], part: Part) {
+        let part = self.entity_part(pos, part);
         self.stamp += 1;
-        let slot = self.at.entry(pos).or_insert([NONE, NONE]);
-        let existing = slot[sub as usize];
-        if existing != NONE {
+        if let Some(&existing) = self.at.get(&pos) {
             if self.nodes[existing as usize].part == part {
                 return;
             }
@@ -881,16 +850,9 @@ impl Kinetics {
             self.dirty.push(existing);
             return;
         }
-        let entity = slot
-            .iter()
-            .copied()
-            .find(|&id| id != NONE)
-            .map(|id| self.nodes[id as usize].entity)
-            .unwrap_or(self.stamp);
         let node = Node {
             pos,
-            entity,
-            sub,
+            entity: self.stamp,
             part,
             stamp: self.stamp,
             state: KineticState::default(),
@@ -909,7 +871,7 @@ impl Kinetics {
                 (self.nodes.len() - 1) as u32
             }
         };
-        slot[sub as usize] = id;
+        self.at.insert(pos, id);
         if let Some(late) = &mut self.late
             && self.order.registration_order(pos).is_none()
         {
@@ -923,26 +885,19 @@ impl Kinetics {
     /// Block entity `read`: install its deserialized configuration without detach,
     /// source removal, notifications or initialization. Kinetic caches remain the
     /// values read by KineticBlockEntity.read until the entity's first tick.
-    pub(crate) fn read_part(&mut self, pos: [i32; 3], sub: u8, part: Part) {
-        let part = self.entity_part(pos, sub, part);
-        if let Some(id) = self.at.get(&pos).map(|ids| ids[sub as usize])
-            && id != NONE
-        {
+    pub(crate) fn read_part(&mut self, pos: [i32; 3], part: Part) {
+        let part = self.entity_part(pos, part);
+        if let Some(&id) = self.at.get(&pos) {
             self.nodes[id as usize].part = part;
         }
     }
 
     /// `KineticBlock.onPlace` / `updateIndirectNeighbourShapes`: retain the entity,
     /// changing its state-derived part without invoking updateGeneratedRotation.
-    pub fn change_block_state(&mut self, pos: [i32; 3], sub: u8, part: Part, equivalent: bool) {
-        let part = self.entity_part(pos, sub, part);
-        let Some(id) = self
-            .at
-            .get(&pos)
-            .map(|ids| ids[sub as usize])
-            .filter(|id| *id != NONE)
-        else {
-            self.set(pos, sub, part);
+    pub fn change_block_state(&mut self, pos: [i32; 3], part: Part, equivalent: bool) {
+        let part = self.entity_part(pos, part);
+        let Some(&id) = self.at.get(&pos) else {
+            self.set(pos, part);
             return;
         };
         self.nodes[id as usize].part = part;
@@ -978,10 +933,7 @@ impl Kinetics {
 
     /// `ChainGearshiftBlockEntity.neighbourChanged`: defer the analog change until its tick.
     pub fn chain_signal_changed(&mut self, pos: [i32; 3], modifier: f32) {
-        if let Some(ids) = self.at.get(&pos)
-            && ids[0] != NONE
-        {
-            let id = ids[0];
+        if let Some(&id) = self.at.get(&pos) {
             self.nodes[id as usize].state.chain_signal = Some(modifier);
             self.dirty.push(id);
         }
@@ -991,13 +943,11 @@ impl Kinetics {
     /// `pos` — what it drives loses its source, while the part itself keeps its speed and
     /// source until it is attached again (`BeltBlock.initBelt`'s `attachKinetics`).
     pub fn detach_kinetics(&mut self, pos: [i32; 3]) {
-        let Some(ids) = self.at.get(&pos).copied() else {
+        let Some(&id) = self.at.get(&pos) else {
             return;
         };
         let mut events = Vec::new();
-        for id in ids.into_iter().filter(|id| *id != NONE) {
-            self.handle_removed(id, &mut events);
-        }
+        self.handle_removed(id, &mut events);
         self.pending_events.extend(events);
     }
 
@@ -1012,14 +962,12 @@ impl Kinetics {
     /// leaves the constructor's `updateSpeed`, so every loaded entity attaches on its first
     /// tick.
     pub fn detach_transmission(&mut self, pos: [i32; 3]) {
-        let Some(ids) = self.at.get(&pos).copied() else {
+        let Some(&id) = self.at.get(&pos) else {
             return;
         };
         let mut events = Vec::new();
-        for id in ids.into_iter().filter(|id| *id != NONE) {
-            self.handle_removed(id, &mut events);
-            self.dirty.push(id);
-        }
+        self.handle_removed(id, &mut events);
+        self.dirty.push(id);
         self.pending_events.extend(events);
     }
 
@@ -1029,7 +977,7 @@ impl Kinetics {
     /// before any entity's own base tick (issue #95: after a reload, the re-attach joins the
     /// still-fresh entities to the network before the first of them initializes it).
     pub(crate) fn reattach_transmission(&mut self, pos: [i32; 3], events: &mut Vec<Event>) {
-        let Some(id) = self.at.get(&pos).map(|ids| ids[0]).filter(|&id| id != NONE) else {
+        let Some(&id) = self.at.get(&pos) else {
             return;
         };
         if !self.nodes[id as usize].live {
@@ -1042,24 +990,22 @@ impl Kinetics {
     /// state; a `GeneratingKineticBlockEntity` (`generating`) reactivates on its next tick,
     /// even for an equivalent rotation.
     pub fn switch_block_state(&mut self, pos: [i32; 3], equivalent: bool, generating: bool) {
-        let Some(ids) = self.at.get(&pos).copied() else {
+        let Some(&id) = self.at.get(&pos) else {
             return;
         };
         let mut events = Vec::new();
-        for id in ids.into_iter().filter(|id| *id != NONE) {
-            if !equivalent {
-                self.leave_network(id);
-                self.handle_removed(id, &mut events);
-                self.remove_source(id);
-                self.nodes[id as usize].state.update_speed = true;
-            }
-            let n = &mut self.nodes[id as usize];
-            if generating {
-                n.state.reactivate_source = true;
-                self.scheduler.reactivate_later(self.now, id, n.stamp);
-            }
-            self.dirty.push(id);
+        if !equivalent {
+            self.leave_network(id);
+            self.handle_removed(id, &mut events);
+            self.remove_source(id);
+            self.nodes[id as usize].state.update_speed = true;
         }
+        let n = &mut self.nodes[id as usize];
+        if generating {
+            n.state.reactivate_source = true;
+            self.scheduler.reactivate_later(self.now, id, n.stamp);
+        }
+        self.dirty.push(id);
         self.pending_events.extend(events);
     }
 
@@ -1070,60 +1016,52 @@ impl Kinetics {
         std::iter::from_fn(|| walk.next(&self.order)).collect()
     }
 
-    /// Whether a part is at `pos` (`sub` 1: a split shaft's second half).
-    pub fn has_part(&self, pos: [i32; 3], sub: u8) -> bool {
-        self.at.get(&pos).is_some_and(|p| p[sub as usize] != NONE)
+    /// Whether a part is at `pos`.
+    pub fn has_part(&self, pos: [i32; 3]) -> bool {
+        self.at.contains_key(&pos)
     }
 
     /// SmartBlockEntity.onChunkUnloaded/setRemoved: invalidate the world identity,
     /// retaining network references until calculateStress/calculateCapacity prune them.
     pub fn unload(&mut self, pos: [i32; 3]) {
-        let Some(ids) = self.at.remove(&pos) else {
+        let Some(id) = self.at.remove(&pos) else {
             return;
         };
         self.order.remove(pos);
-        for id in ids.into_iter().filter(|&id| id != NONE) {
-            self.networks.clear_entity_dirty(id, &self.nodes);
-            self.nodes[id as usize].live = false;
-            self.free.push(id);
-        }
+        self.networks.clear_entity_dirty(id, &self.nodes);
+        self.nodes[id as usize].live = false;
+        self.free.push(id);
         self.removed.push(pos);
     }
 
-    /// Removes every part at `pos`; its neighbours re-solve.
+    /// Removes the part at `pos`; its neighbours re-solve.
     pub fn remove(&mut self, pos: [i32; 3]) {
-        let Some(ids) = self.at.remove(&pos) else {
+        let Some(id) = self.at.remove(&pos) else {
             return;
         };
         self.order.remove(pos);
         // destroyBlock makes the position absent before block entity removal callbacks.
         // Existing propagation frames retain their old entity's speed, as Java references do.
-        for &id in ids.iter().filter(|&&i| i != NONE) {
-            let net = self.nodes[id as usize].state.net;
-            self.networks.remove(net, id, &mut self.nodes);
-            self.networks.clear_entity_dirty(id, &self.nodes);
-            self.nodes[id as usize].live = false;
-        }
+        let net = self.nodes[id as usize].state.net;
+        self.networks.remove(net, id, &mut self.nodes);
+        self.networks.clear_entity_dirty(id, &self.nodes);
+        self.nodes[id as usize].live = false;
         let mut breaks = Vec::new();
-        for &id in ids.iter().filter(|&&i| i != NONE) {
-            self.handle_removed(id, &mut breaks);
-        }
+        self.handle_removed(id, &mut breaks);
         self.pending_events.extend(breaks);
         for p in self.far.get(&pos).into_iter().flatten() {
-            if let Some(n) = self.at.get(p) {
-                self.dirty.extend(n.iter().copied().filter(|&i| i != NONE));
+            if let Some(&n) = self.at.get(p) {
+                self.dirty.push(n);
             }
         }
-        for &id in ids.iter().filter(|&&i| i != NONE) {
-            let part = self.nodes[id as usize].part;
-            for o in neighbour_offsets(&part) {
-                if let Some(n) = self.at.get(&add(pos, o)) {
-                    self.dirty.extend(n.iter().copied().filter(|&i| i != NONE));
-                }
+        let part = self.nodes[id as usize].part;
+        for o in neighbour_offsets(&part) {
+            if let Some(&n) = self.at.get(&add(pos, o)) {
+                self.dirty.push(n);
             }
-            self.nodes[id as usize].live = false;
-            self.free.push(id);
         }
+        self.nodes[id as usize].live = false;
+        self.free.push(id);
         self.removed.push(pos);
     }
 
@@ -1146,20 +1084,19 @@ impl Kinetics {
         out.append(&mut self.touched);
     }
 
-    /// Every part: position, half (`sub`), shown speed and whether its network is overstressed.
-    pub fn parts(&self) -> impl Iterator<Item = ([i32; 3], u8, f32, bool)> + '_ {
+    /// Every part: position, shown speed and whether its network is overstressed.
+    pub fn parts(&self) -> impl Iterator<Item = ([i32; 3], f32, bool)> + '_ {
         self.nodes
             .iter()
             .filter(|n| n.live)
-            .map(|n| (n.pos, n.sub, n.state.speed, n.state.overstressed))
+            .map(|n| (n.pos, n.state.speed, n.state.overstressed))
     }
 
     /// `SequenceContext.getEffectiveValue` of the context the part at `pos` took, when it is a
     /// turn by distance (`distance`) or by angle: what it may turn before it stops
     /// (`sequencedAngleLimit`, `sequencedOffsetLimit`), scaled by its speed against its holder's.
-    pub fn sequence_limit(&self, pos: [i32; 3], sub: u8, distance: bool) -> Option<f32> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        let n = self.nodes.get(id as usize).filter(|_| id != NONE)?;
+    pub fn sequence_limit(&self, pos: [i32; 3], distance: bool) -> Option<f32> {
+        let n = &self.nodes[*self.at.get(&pos)? as usize];
         let (c, relative) = n.state.seq?;
         (c.distance == distance).then(|| (relative * n.state.theoretical).abs())
     }
@@ -1167,16 +1104,16 @@ impl Kinetics {
     /// KineticBlockEntity.calculateStressApplied: return base impact and cache it for
     /// write. Network admission and goggles/tooltips call this even for consumers.
     /// Like Java, the calculation alone does not mark the entity for saving.
-    pub fn calculate_stress_applied(&mut self, pos: [i32; 3], sub: u8) -> Option<f32> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
+    pub fn calculate_stress_applied(&mut self, pos: [i32; 3]) -> Option<f32> {
+        let id = *self.at.get(&pos)?;
         Some(self.nodes.get_mut(id as usize)?.calculate_stress_applied())
     }
 
     /// KineticBlockEntity.calculateAddedStressCapacity: return base capacity and cache
     /// it for write, independently of generated speed or network membership. Generator
     /// goggles/tooltips call this for externally driven generators too.
-    pub fn calculate_added_stress_capacity(&mut self, pos: [i32; 3], sub: u8) -> Option<f32> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
+    pub fn calculate_added_stress_capacity(&mut self, pos: [i32; 3]) -> Option<f32> {
+        let id = *self.at.get(&pos)?;
         Some(
             self.nodes
                 .get_mut(id as usize)?
@@ -1186,28 +1123,22 @@ impl Kinetics {
 
     /// A part's theoretical speed, its network's stress and capacity, and whether it is
     /// overstressed, as of the last solve (what a stressometer reads).
-    pub fn network(&self, pos: [i32; 3], sub: u8) -> Option<(f32, f32, f32, bool)> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        (id != NONE).then(|| {
-            let n = &self.nodes[id as usize];
-            (
-                n.state.theoretical,
-                n.state.stress,
-                n.state.capacity,
-                n.state.overstressed,
-            )
-        })
+    pub fn network(&self, pos: [i32; 3]) -> Option<(f32, f32, f32, bool)> {
+        let n = &self.nodes[*self.at.get(&pos)? as usize];
+        Some((
+            n.state.theoretical,
+            n.state.stress,
+            n.state.capacity,
+            n.state.overstressed,
+        ))
     }
 
     /// Create's `KineticBlockEntity.network` and `KineticNetwork.getSize` for a part.
     /// Returns the source's position-based network id and member count, including unloaded
     /// members restored from saves. Returns `None` for an absent part or one without a network.
     /// Reads the existing TorquePropagator without creating a network or copying its state.
-    pub fn network_membership(&self, pos: [i32; 3], sub: u8) -> Option<(i64, u32)> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        if id == NONE {
-            return None;
-        }
+    pub fn network_membership(&self, pos: [i32; 3]) -> Option<(i64, u32)> {
+        let id = *self.at.get(&pos)?;
         let net = self.nodes[id as usize].state.net?;
         Some((net, self.networks.figures(Some(net)).2))
     }
@@ -1215,61 +1146,47 @@ impl Kinetics {
     /// A part's network stress and capacity, summed over the network's sources and members as
     /// `KineticNetwork.calculateStress` and `calculateCapacity` do at their next run, without
     /// changing the registry.
-    pub fn network_totals(&self, pos: [i32; 3], sub: u8) -> Option<(f32, f32)> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        if id == NONE {
-            return None;
-        }
+    pub fn network_totals(&self, pos: [i32; 3]) -> Option<(f32, f32)> {
+        let id = *self.at.get(&pos)?;
         let net = self.nodes[id as usize].state.net;
         Some(self.networks.totals(net, &self.nodes))
     }
 
     /// The speed a part generates (`getGeneratedSpeed`), 0 for one that does not.
-    pub fn generated(&self, pos: [i32; 3], sub: u8) -> Option<f32> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        (id != NONE).then(|| self.nodes[id as usize].part.generated)
+    pub fn generated(&self, pos: [i32; 3]) -> Option<f32> {
+        Some(self.nodes[*self.at.get(&pos)? as usize].part.generated)
     }
 
-    pub fn speed(&self, pos: [i32; 3], sub: u8) -> Option<f32> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        (id != NONE).then(|| self.nodes[id as usize].state.speed)
+    pub fn speed(&self, pos: [i32; 3]) -> Option<f32> {
+        Some(self.nodes[*self.at.get(&pos)? as usize].state.speed)
     }
 
     /// The speed the part's network turns it at, shown or not (`getTheoreticalSpeed`), and
     /// whether that network is overstressed.
-    pub fn theoretical(&self, pos: [i32; 3], sub: u8) -> Option<(f32, bool)> {
-        let id = *self.at.get(&pos)?.get(sub as usize)?;
-        (id != NONE).then(|| {
-            let n = &self.nodes[id as usize];
-            (n.state.theoretical, n.state.overstressed)
-        })
+    pub fn theoretical(&self, pos: [i32; 3]) -> Option<(f32, bool)> {
+        let n = &self.nodes[*self.at.get(&pos)? as usize];
+        Some((n.state.theoretical, n.state.overstressed))
     }
 
-    /// Whether a generator other than the part at `pos` (`sub`) turns its network, through
+    /// Whether a generator other than the part at `pos` turns its network, through
     /// shafts, cogs and couplings: what `KineticBlockEntity.hasSource` says of a generator that
     /// another source drives. A search of the network: asked only when a generator's own
     /// direction disagrees with its network's.
-    pub fn driven_elsewhere(&self, pos: [i32; 3], sub: u8) -> bool {
-        let Some(&start) = self.at.get(&pos).and_then(|p| p.get(sub as usize)) else {
-            return false;
-        };
-        if start == NONE {
-            return false;
-        }
-        self.nodes[start as usize].state.source.is_some()
+    pub fn driven_elsewhere(&self, pos: [i32; 3]) -> bool {
+        self.at
+            .get(&pos)
+            .is_some_and(|&id| self.nodes[id as usize].state.source.is_some())
     }
 
     /// DirectionalShaftHalvesBlockEntity.getSourceFacing.
     pub fn source_facing(&self, pos: [i32; 3]) -> Option<Dir> {
-        let id = self.at.get(&pos)?[0];
-        let n = self.nodes.get(id as usize)?;
-        Dir::from_offset(sub(n.state.source?.pos, pos))
+        let n = &self.nodes[*self.at.get(&pos)? as usize];
+        Dir::from_offset(sub(n.state.source?, pos))
     }
 
     /// A shaft face's displayed speed, using the entity's source-relative modifier.
     pub fn face_speed(&self, pos: [i32; 3], face: Dir) -> Option<f32> {
-        let id = self.at.get(&pos)?[0];
-        let n = self.nodes.get(id as usize)?;
+        let n = &self.nodes[*self.at.get(&pos)? as usize];
         Some(n.state.speed * n.part.rotation.modifier(self.source_facing(pos), face))
     }
 
@@ -1279,31 +1196,26 @@ impl Kinetics {
         let n = &self.nodes[id as usize];
         let (pos, part) = (n.pos, n.part);
         for o in neighbour_offsets(&part) {
-            let Some(pair) = self.at.get(&add(pos, o)) else {
+            let Some(&m) = self.at.get(&add(pos, o)) else {
                 continue;
             };
-            for &m in pair.iter().filter(|&&m| m != NONE) {
-                let other = &self.nodes[m as usize].part;
-                let mut r = ratio(&part, other, o);
-                if r == 0.0 {
-                    // Create checks both ways (`isConnected(a, b) || isConnected(b, a)`).
-                    let back = ratio(other, &part, sub([0, 0, 0], o));
-                    if back != 0.0 {
-                        r = 1.0 / back;
-                    }
-                }
-                if r != 0.0 {
-                    out.push((m, r));
+            let other = &self.nodes[m as usize].part;
+            let mut r = ratio(&part, other, o);
+            if r == 0.0 {
+                // Create checks both ways (`isConnected(a, b) || isConnected(b, a)`).
+                let back = ratio(other, &part, sub([0, 0, 0], o));
+                if back != 0.0 {
+                    r = 1.0 / back;
                 }
             }
+            if r != 0.0 {
+                out.push((m, r));
+            }
         }
-        if n.sub == 0
-            && let Some(far) = self.far.get(&pos)
-        {
+        if let Some(far) = self.far.get(&pos) {
             for p in far {
                 let joined = self.far.get(p).is_some_and(|b| b.contains(&pos));
-                if let Some(&[m, _]) = self.at.get(p)
-                    && m != NONE
+                if let Some(&m) = self.at.get(p)
                     && joined
                 {
                     out.push((m, 1.0));
@@ -1316,24 +1228,18 @@ impl Kinetics {
     /// other; the networks of all of them solve again.
     pub fn set_far(&mut self, pos: [i32; 3], to: Vec<[i32; 3]>) {
         let mut events = Vec::new();
-        if let Some(ids) = self.at.get(&pos).copied() {
-            for id in ids.into_iter().filter(|&i| i != NONE) {
-                self.handle_removed(id, &mut events);
-            }
+        if let Some(&id) = self.at.get(&pos) {
+            self.handle_removed(id, &mut events);
         }
         self.pending_events.extend(events);
-        if let Some(ids) = self.at.get(&pos).copied() {
-            for id in ids.into_iter().filter(|&i| i != NONE) {
-                self.remove_source(id);
-            }
+        if let Some(&id) = self.at.get(&pos) {
+            self.remove_source(id);
         }
         let old = self.far.remove(&pos).unwrap_or_default();
         for p in old.iter().chain(&to).chain(std::iter::once(&pos)) {
-            if let Some(ids) = self.at.get(p) {
-                for &id in ids.iter().filter(|&&id| id != NONE) {
-                    self.nodes[id as usize].state.update_speed = true;
-                    self.dirty.push(id);
-                }
+            if let Some(&id) = self.at.get(p) {
+                self.nodes[id as usize].state.update_speed = true;
+                self.dirty.push(id);
             }
         }
         if !to.is_empty() {
@@ -1345,7 +1251,7 @@ impl Kinetics {
     /// part that holds the setting; `pull` gets the parts on the other side, to solve with it.
     fn couplings(&self, id: u32, out: &mut Vec<Coupling>, pull: &mut Vec<u32>) {
         let n = &self.nodes[id as usize];
-        let at = |p: [i32; 3]| self.at.get(&p).map(|pair| pair[0]).filter(|&m| m != NONE);
+        let at = |p: [i32; 3]| self.at.get(&p).copied();
         if let Some(Couple::Controller(target)) = n.part.couple
             && let Some(cog) = at(add(n.pos, [0, 1, 0]))
             && controls(&n.part, &self.nodes[cog as usize].part)
@@ -1393,9 +1299,7 @@ impl Kinetics {
             let n = &mut self.nodes[id as usize];
             n.state.overstressed = over;
             n.state.speed = shown;
-            if n.sub == 0 {
-                self.speed_notifications.push((n.pos, shown));
-            }
+            self.speed_notifications.push((n.pos, shown));
             self.mark_changed(id);
             self.on_speed_changed(id, previous);
         }
@@ -1466,16 +1370,6 @@ impl Kinetics {
         }
     }
 
-    /// A split shaft's ports share one entity; retain the former (entity, node id)
-    /// tie order without allocating or sorting a per-tick list.
-    fn ordered_ports(&self, pos: [i32; 3]) -> [u32; 2] {
-        let mut ids = self.at.get(&pos).copied().unwrap_or([NONE; 2]);
-        if ids[0] > ids[1] {
-            ids.swap(0, 1);
-        }
-        ids
-    }
-
     /// Deliver onSpeedChanged before a subclass continues its tick.
     pub(crate) fn take_speed_notifications(&mut self) -> Vec<([i32; 3], f32)> {
         std::mem::take(&mut self.speed_notifications)
@@ -1483,12 +1377,10 @@ impl Kinetics {
 
     /// SmartBlockEntity initializes new entities before the first subclass tick.
     pub fn tick_base_through(&mut self, pos: [i32; 3]) {
-        let Some(ids) = self.at.get(&pos).copied() else {
-            return;
-        };
-        if !ids
-            .into_iter()
-            .any(|id| id != NONE && self.nodes[id as usize].state.lifecycle.is_new())
+        if !self
+            .at
+            .get(&pos)
+            .is_some_and(|&id| self.nodes[id as usize].state.lifecycle.is_new())
         {
             return;
         }
@@ -1497,10 +1389,10 @@ impl Kinetics {
         let mut pending = self.order.walk_through(View::All, pos);
         let mut events = Vec::new();
         while let Some(pos) = pending.next(&self.order) {
-            for id in self.ordered_ports(pos).into_iter().filter(|&id| id != NONE) {
-                if self.nodes[id as usize].state.lifecycle.is_new() {
-                    self.tick_base(id, self.now, &mut events);
-                }
+            if let Some(&id) = self.at.get(&pos)
+                && self.nodes[id as usize].state.lifecycle.is_new()
+            {
+                self.tick_base(id, self.now, &mut events);
             }
         }
         self.pending_events.extend(events);
@@ -1512,7 +1404,7 @@ impl Kinetics {
     pub fn tick_registered_base(&mut self, pos: [i32; 3]) -> bool {
         let mut events = Vec::new();
         let mut ran = false;
-        for id in self.ordered_ports(pos).into_iter().filter(|&id| id != NONE) {
+        if let Some(&id) = self.at.get(&pos) {
             ran |= self.tick_base(id, self.now, &mut events);
         }
         self.pending_events.extend(events);
@@ -1528,7 +1420,7 @@ impl Kinetics {
     /// A turn whose `KineticBlockEntity.tick` does not run: the entity's subclass returned
     /// before its `super.tick()`. It ticks again in the next pass.
     pub fn skip_registered_base(&mut self, pos: [i32; 3]) {
-        for id in self.ordered_ports(pos).into_iter().filter(|&id| id != NONE) {
+        if let Some(&id) = self.at.get(&pos) {
             let through = self.now.saturating_sub(1);
             let n = &mut self.nodes[id as usize];
             if n.live && !n.state.lifecycle.is_new() {
@@ -1540,16 +1432,16 @@ impl Kinetics {
     }
 
     /// KineticBlockEntity.tick up to `SmartBlockEntity.tick`'s lazy tick: `attachKinetics` and
-    /// `initialize`, for each port of the live entity at `pos` that has not ticked in this pass.
+    /// `initialize`, for the live entity at `pos` if it has not ticked in this pass.
     /// Whether one began: [`Kinetics::finish_registered_base`] then ends its tick.
     pub fn begin_registered_base(&mut self, pos: [i32; 3]) -> bool {
         let mut events = Vec::new();
         let mut began = false;
-        for id in self.ordered_ports(pos).into_iter().filter(|&id| id != NONE) {
-            if self.begin_base(id, &mut events) {
-                self.begun.push(id);
-                began = true;
-            }
+        if let Some(&id) = self.at.get(&pos)
+            && self.begin_base(id, &mut events)
+        {
+            self.begun.push(id);
+            began = true;
         }
         self.pending_events.extend(events);
         began
@@ -1633,7 +1525,7 @@ impl Kinetics {
             if let Some(ref sync) = sync {
                 for &member in &sync.members {
                     let n = &self.nodes[member as usize];
-                    if n.sub == 0 && self.watched.contains(&n.pos) {
+                    if self.watched.contains(&n.pos) {
                         self.touched.push(n.pos);
                     }
                 }
@@ -1660,9 +1552,7 @@ impl Kinetics {
 
     /// BeltBlock.initBelt invokes attachKinetics immediately for each chain member.
     pub(crate) fn attach_belt(&mut self, pos: [i32; 3]) {
-        if let Some(id) = self.at.get(&pos).map(|ids| ids[0])
-            && id != NONE
-        {
+        if let Some(&id) = self.at.get(&pos) {
             let mut events = Vec::new();
             self.attach_kinetics(id, &mut events);
             self.pending_events.extend(events);
@@ -1702,7 +1592,7 @@ impl Kinetics {
         // Dirtied members earlier in this order wait until their next base tick.
         let mut turn = |k: &mut Self, pos: [i32; 3], events: &mut Vec<Event>| {
             let mut ran = false;
-            for id in k.ordered_ports(pos).into_iter().filter(|&id| id != NONE) {
+            if let Some(&id) = k.at.get(&pos) {
                 ran |= k.tick_base(id, k.now, events);
             }
             if ran {
@@ -1750,7 +1640,6 @@ impl Kinetics {
             n.fresh = false;
             events.push(Event::Speed {
                 pos: n.pos,
-                sub: n.sub,
                 speed: n.state.speed,
                 theoretical: n.state.theoretical,
                 overstressed: n.state.overstressed,
@@ -1761,7 +1650,7 @@ impl Kinetics {
                 stats.nodes += 1;
                 // KineticBlockEntity.removeSource calls onSpeedChanged after setNetwork(null).
                 // Gauges must read the stopped part even though no network can enumerate it.
-                if n.sub == 0 && self.watched.contains(&n.pos) {
+                if self.watched.contains(&n.pos) {
                     self.touched.push(n.pos);
                 }
             }
@@ -1772,7 +1661,7 @@ impl Kinetics {
             for id in self.networks.members(net, &self.nodes) {
                 let n = &self.nodes[id as usize];
                 stats.nodes += 1;
-                if n.sub == 0 && self.watched.contains(&n.pos) {
+                if self.watched.contains(&n.pos) {
                     self.touched.push(n.pos);
                 }
             }
@@ -1782,23 +1671,20 @@ impl Kinetics {
         stats
     }
 
-    /// `edges`, in the order Create visits neighbours: a split shaft's other half (the same
-    /// block entity in Create), the six faces, the diagonals with x fastest, then far parts.
+    /// `edges`, in the order Create visits neighbours: the six faces, the diagonals with x
+    /// fastest, then far parts.
     fn java_order(&self, id: u32) -> Vec<(u32, f32)> {
         let mut out = Vec::new();
         self.edges(id, &mut out);
         let pos = self.nodes[id as usize].pos;
         let key = |m: u32| {
             let o = sub(self.nodes[m as usize].pos, pos);
-            match o {
-                [0, 0, 0] => -1,
-                _ => match Dir::from_offset(o) {
-                    Some(d) => d as i32,
-                    None if o.iter().all(|c| c.abs() <= 1) => {
-                        6 + (o[2] + 1) * 9 + (o[1] + 1) * 3 + (o[0] + 1)
-                    }
-                    None => 100,
-                },
+            match Dir::from_offset(o) {
+                Some(d) => d as i32,
+                None if o.iter().all(|c| c.abs() <= 1) => {
+                    6 + (o[2] + 1) * 9 + (o[1] + 1) * 3 + (o[0] + 1)
+                }
+                None => 100,
             }
         };
         out.sort_by_key(|&(m, _)| key(m));
@@ -1841,45 +1727,45 @@ mod tests {
         let mut k = Kinetics::new();
         let drive = [1, 0, 0];
         let pump = [2, 0, 0];
-        k.set([0, 0, 0], 0, motor(Dir::East, 64.));
-        k.set(drive, 0, Part::shaft(Axis::X));
-        k.set(pump, 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 64.));
+        k.set(drive, Part::shaft(Axis::X));
+        k.set(pump, Part::shaft(Axis::X));
         solve(&mut k);
         k.advance();
         // onPlace on a retained entity defers attachKinetics until its turn.
-        k.change_block_state(drive, 0, Part::shaft(Axis::X), false);
-        assert_eq!(k.speed(drive, 0), Some(0.));
+        k.change_block_state(drive, Part::shaft(Axis::X), false);
+        assert_eq!(k.speed(drive), Some(0.));
         k.tick_registered_base(drive);
         k.tick_registered_base(pump);
-        assert_eq!(k.speed(drive, 0), Some(64.));
-        assert_eq!(k.speed(pump, 0), Some(64.));
+        assert_eq!(k.speed(drive), Some(64.));
+        assert_eq!(k.speed(pump), Some(64.));
     }
 
     #[test]
     fn source_changed_after_base_callback_waits_for_next_pass() {
         let mut k = Kinetics::new();
         let pos = [0, 0, 0];
-        k.set(pos, 0, motor(Dir::East, 16.0));
+        k.set(pos, motor(Dir::East, 16.0));
         k.tick_base_through(pos);
-        assert_eq!(k.speed(pos, 0), Some(16.0));
+        assert_eq!(k.speed(pos), Some(16.0));
         // KineticBlockEntity.switchToBlockState schedules generator reactivation.
         // Its base callback already ran, so Java waits until the next entity tick.
         k.switch_block_state(pos, false, true);
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed(pos, 0), Some(0.0));
+        assert_eq!(k.speed(pos), Some(0.0));
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed(pos, 0), Some(16.0));
+        assert_eq!(k.speed(pos), Some(16.0));
     }
 
     #[test]
     fn network_dirty_membership_is_cancelled_before_slot_reuse() {
         let mut k = Kinetics::new();
         let pos = [0, 0, 0];
-        k.set(pos, 0, motor(Dir::East, 16.0));
+        k.set(pos, motor(Dir::East, 16.0));
         solve(&mut k);
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         let net = k.nodes[id as usize].state.net;
         assert!(!k.networks.has_dirty());
         k.networks.mark_entity_dirty(id, &k.nodes);
@@ -1893,8 +1779,8 @@ mod tests {
         k.networks.mark_entity_dirty(id, &k.nodes);
         k.unload(pos);
         assert!(!k.networks.has_dirty(), "an unloaded entity cannot tick");
-        k.set(pos, 0, motor(Dir::East, 16.0));
-        assert_eq!(k.at[&pos][0], id, "exercise a recycled node slot");
+        k.set(pos, motor(Dir::East, 16.0));
+        assert_eq!(k.at[&pos], id, "exercise a recycled node slot");
         k.networks.mark_dirty(net, &mut k.nodes);
         assert!(
             !k.networks.has_dirty(),
@@ -1924,41 +1810,40 @@ mod tests {
             impact: 8.0,
             ..Part::shaft(Axis::X)
         };
-        k.set([0, 8, 0], 0, motor);
+        k.set([0, 8, 0], motor);
         solve(&mut k);
-        k.set([1, 8, 0], 0, press);
+        k.set([1, 8, 0], press);
         let motor = Part {
             generated: 32.0,
             ..motor
         };
-        k.set([0, 8, 0], 0, motor);
+        k.set([0, 8, 0], motor);
         let saved = [
-            k.saved_state([0, 8, 0], 0).unwrap(),
-            k.saved_state([1, 8, 0], 0).unwrap(),
+            k.saved_state([0, 8, 0]).unwrap(),
+            k.saved_state([1, 8, 0]).unwrap(),
         ];
         for x in 0..2 {
             k.unload([x, 8, 0]);
         }
         for (x, part) in [motor, press].into_iter().enumerate() {
-            k.set([x as i32, 8, 0], 0, part);
-            k.restore_state([x as i32, 8, 0], 0, saved[x]);
+            k.set([x as i32, 8, 0], part);
+            k.restore_state([x as i32, 8, 0], saved[x]);
         }
         solve(&mut k);
         k.set(
             [2, 8, 0],
-            0,
             Part {
                 speed_changed: SpeedChanged::StressGauge,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut k);
-        let cached = |k: &Kinetics, x| k.saved_state([x, 8, 0], 0).unwrap().network.unwrap();
+        let cached = |k: &Kinetics, x| k.saved_state([x, 8, 0]).unwrap().network.unwrap();
         let m = cached(&k, 0);
         assert_eq!((m.stress, m.capacity, m.size), (0.0, 524288.0, 1));
         let g = cached(&k, 2);
         assert_eq!((g.stress, g.size), (0.0, 3));
-        k.set([3, 8, 0], 0, Part::half(Dir::West));
+        k.set([3, 8, 0], Part::half(Dir::West));
         solve(&mut k);
         for x in 0..4 {
             let m = cached(&k, x);
@@ -1974,18 +1859,17 @@ mod tests {
             for input in Dir::ALL.into_iter().filter(|d| d.axis() != axis) {
                 let mut k = Kinetics::new();
                 let pos = [0, 0, 0];
-                k.set(pos, 0, Part::gearbox(axis));
+                k.set(pos, Part::gearbox(axis));
                 k.set(
                     input.offset(),
-                    0,
                     motor(
                         input.opposite(),
                         convert_to_direction(16.0, input.opposite()),
                     ),
                 );
                 solve(&mut k);
-                assert_eq!(k.speed(pos, 0), Some(16.0));
-                assert_eq!(k.saved_state(pos, 0).unwrap().speed, 16.0);
+                assert_eq!(k.speed(pos), Some(16.0));
+                assert_eq!(k.saved_state(pos).unwrap().speed, 16.0);
                 assert_eq!(k.face_speed(pos, input), Some(16.0));
                 assert_eq!(k.face_speed(pos, input.opposite()), Some(-16.0));
             }
@@ -2001,20 +1885,19 @@ mod tests {
                 for modifier in [0.0, -1.0, 1.0] {
                     let input = Dir::from_axis(axis, positive);
                     let mut k = Kinetics::new();
-                    k.set([0, 0, 0], 0, Part::split_shaft(axis, modifier));
+                    k.set([0, 0, 0], Part::split_shaft(axis, modifier));
                     k.set(
                         input.offset(),
-                        0,
                         motor(
                             input.opposite(),
                             convert_to_direction(16.0, input.opposite()),
                         ),
                     );
-                    k.set(input.opposite().offset(), 0, Part::shaft(axis));
+                    k.set(input.opposite().offset(), Part::shaft(axis));
                     solve(&mut k);
-                    assert_eq!(k.saved_state([0, 0, 0], 0).unwrap().speed, 16.0);
+                    assert_eq!(k.saved_state([0, 0, 0]).unwrap().speed, 16.0);
                     assert_eq!(k.face_speed([0, 0, 0], input), Some(16.0));
-                    assert_eq!(k.speed(input.opposite().offset(), 0), Some(16.0 * modifier));
+                    assert_eq!(k.speed(input.opposite().offset()), Some(16.0 * modifier));
                 }
             }
         }
@@ -2023,22 +1906,22 @@ mod tests {
     #[test]
     fn source_membership_follows_the_immediate_driver() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
-        let middle = k.at[&[1, 0, 0]][0];
-        let end = k.at[&[2, 0, 0]][0];
+        let middle = k.at[&[1, 0, 0]];
+        let end = k.at[&[2, 0, 0]];
         assert_eq!(
             k.nodes[end as usize].state.source,
-            Some(self_location(&k.nodes[middle as usize]))
+            Some(k.nodes[middle as usize].pos)
         );
         assert_eq!(k.nodes[end as usize].state.net, Some(network_id([0, 0, 0])));
         assert_eq!(k.networks.figures(Some(network_id([0, 0, 0]))).2, 3);
         k.remove([1, 0, 0]);
         solve(&mut k);
         assert_eq!(k.nodes[end as usize].state.source, None);
-        assert_eq!(k.speed([2, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(0.0));
         assert_eq!(k.networks.figures(Some(network_id([0, 0, 0]))).2, 1);
     }
 
@@ -2047,52 +1930,51 @@ mod tests {
         // `KineticBlockEntity.validationCountdown` is not touched by a value change: the shaft
         // still validates 61 ticks after its first tick, not 61 after the change.
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         for _ in 0..30 {
             k.advance();
         }
         k.set(
             [1, 0, 0],
-            0,
             Part {
                 impact: 1.0,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
         // Simulate the source disappearing without handleRemoved.
-        let root = k.at[&[0, 0, 0]][0];
+        let root = k.at[&[0, 0, 0]];
         k.nodes[root as usize].live = false;
         for _ in 0..30 {
             k.advance();
         }
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
         k.advance();
         assert!(k.has_dirty());
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0));
     }
 
     #[test]
     fn validation_clears_a_source_whose_block_entity_disappeared() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         // Simulate a source disappearing without handleRemoved (e.g. external unload).
-        let root = k.at[&[0, 0, 0]][0];
+        let root = k.at[&[0, 0, 0]];
         k.nodes[root as usize].live = false;
         for _ in 0..60 {
             k.advance();
         }
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
         k.advance();
         assert!(k.has_dirty());
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0));
     }
 
     #[test]
@@ -2100,9 +1982,9 @@ mod tests {
         // KineticBlockEntity.validateKinetics: no kinetic block entity at `source` clears it
         // when the position is loaded, and waits while it is not (`Level.isLoaded`).
         let mut k = Kinetics::new();
-        k.set([15, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([16, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([17, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([15, 0, 0], motor(Dir::East, 16.0));
+        k.set([16, 0, 0], Part::shaft(Axis::X));
+        k.set([17, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         // The source's column unloads, and the entity it held is gone when it loads again.
         k.unload([15, 0, 0]);
@@ -2111,19 +1993,19 @@ mod tests {
             k.advance();
         }
         solve(&mut k);
-        assert_eq!(k.speed([16, 0, 0], 0), Some(16.0), "unloaded: not checked");
-        let source = k.saved_state([16, 0, 0], 0).unwrap().source;
-        assert_eq!(source.map(|s| s.pos), Some([15, 0, 0]));
+        assert_eq!(k.speed([16, 0, 0]), Some(16.0), "unloaded: not checked");
+        let source = k.saved_state([16, 0, 0]).unwrap().source;
+        assert_eq!(source, Some([15, 0, 0]));
         k.column_loaded(0, 0);
         for _ in 0..61 {
             k.advance();
         }
         solve(&mut k);
-        assert_eq!(k.saved_state([16, 0, 0], 0).unwrap().source, None);
-        assert_eq!(k.speed([16, 0, 0], 0), Some(0.0));
+        assert_eq!(k.saved_state([16, 0, 0]).unwrap().source, None);
+        assert_eq!(k.speed([16, 0, 0]), Some(0.0));
         // removeSource left the shaft at rest, so detachKinetics had nothing to detach; the
         // shaft it drove clears its own source when its turn comes right after.
-        assert_eq!(k.speed([17, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([17, 0, 0]), Some(0.0));
     }
 
     #[test]
@@ -2132,10 +2014,10 @@ mod tests {
         // `speed = 0`: no onSpeedChanged, so no +5 on the tally and no callbacks.
         let mut k = Kinetics::new();
         let pos = [0, 0, 0];
-        k.set(pos, 0, motor(Dir::East, 16.0));
+        k.set(pos, motor(Dir::East, 16.0));
         solve(&mut k);
         // The generator's part stops generating without updateGeneratedRotation.
-        k.read_part(pos, 0, Part::half(Dir::East));
+        k.read_part(pos, Part::half(Dir::East));
         for _ in 0..60 {
             k.advance();
         }
@@ -2143,7 +2025,7 @@ mod tests {
         k.take_speed_notifications();
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed(pos, 0), Some(0.0));
+        assert_eq!(k.speed(pos), Some(0.0));
         assert_eq!(k.flicker_score(pos), 0, "no +5 from the speed reset");
         assert!(k.take_speed_notifications().is_empty());
     }
@@ -2154,22 +2036,22 @@ mod tests {
         // tick already turns when the one behind it checks its source. A batch before all
         // ticks saw it at rest and cleared the source (and flickered the tally).
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         for _ in 0..60 {
             k.advance();
         }
         // The middle shaft's block state is replaced: it re-attaches on its turn this tick.
-        k.change_block_state([1, 0, 0], 0, Part::shaft(Axis::X), false);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0));
+        k.change_block_state([1, 0, 0], Part::shaft(Axis::X), false);
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0));
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        assert_eq!(k.speed([2, 0, 0], 0), Some(16.0));
-        let source = k.saved_state([2, 0, 0], 0).unwrap().source;
-        assert_eq!(source.map(|s| s.pos), Some([1, 0, 0]), "kept by validation");
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(16.0));
+        let source = k.saved_state([2, 0, 0]).unwrap().source;
+        assert_eq!(source, Some([1, 0, 0]), "kept by validation");
         assert_eq!(k.flicker_score([2, 0, 0]), 0, "never stopped");
     }
 
@@ -2185,13 +2067,13 @@ mod tests {
         };
         let pos = [0, 0, 0];
         let mut k = Kinetics::new();
-        k.set(pos, 0, generator(16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set(pos, generator(16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         let mut broke = false;
         for t in 0..200 {
             let before = k.flicker_score(pos);
-            k.set(pos, 0, generator(if t % 2 == 0 { -16.0 } else { 16.0 }));
+            k.set(pos, generator(if t % 2 == 0 { -16.0 } else { 16.0 }));
             k.advance();
             let e = solve(&mut k);
             if e.iter().any(|e| matches!(e, Event::Break { .. })) {
@@ -2213,10 +2095,10 @@ mod tests {
     fn the_flicker_tally_decays_at_the_entitys_turn() {
         let pos = [0, 0, 0];
         let mut k = Kinetics::new();
-        k.set(pos, 0, Part::shaft(Axis::X));
+        k.set(pos, Part::shaft(Axis::X));
         k.advance();
         solve(&mut k);
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         k.advance();
         k.add_flicker(id, 5);
         assert_eq!(k.flicker_score(pos), 5, "before its turn");
@@ -2234,10 +2116,10 @@ mod tests {
     fn a_skipped_turn_keeps_the_flicker_tally() {
         let pos = [0, 0, 0];
         let mut k = Kinetics::new();
-        k.set(pos, 0, Part::shaft(Axis::X));
+        k.set(pos, Part::shaft(Axis::X));
         k.advance();
         solve(&mut k);
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         k.add_flicker(id, 5);
         k.advance();
         k.level_walks();
@@ -2255,11 +2137,11 @@ mod tests {
         // not attach again and the entity saves `NeedsSpeedUpdate` as false.
         let pos = [0, 0, 0];
         let mut k = Kinetics::new();
-        k.set(pos, 0, motor(Dir::East, 16.0));
-        assert!(k.saved_state(pos, 0).unwrap().needs_speed_update);
-        k.set(pos, 0, motor(Dir::East, 32.0));
-        assert_eq!(k.theoretical(pos, 0), Some((32.0, false)));
-        assert!(!k.saved_state(pos, 0).unwrap().needs_speed_update);
+        k.set(pos, motor(Dir::East, 16.0));
+        assert!(k.saved_state(pos).unwrap().needs_speed_update);
+        k.set(pos, motor(Dir::East, 32.0));
+        assert_eq!(k.theoretical(pos), Some((32.0, false)));
+        assert!(!k.saved_state(pos).unwrap().needs_speed_update);
     }
 
     #[test]
@@ -2269,21 +2151,19 @@ mod tests {
         // speed again) and then taking the faster generator's speed adds 5 once more.
         let (source, member, faster) = ([0, 0, 0], [1, 0, 0], [2, 0, 0]);
         let mut k = Kinetics::new();
-        k.set(source, 0, motor(Dir::East, 16.0));
+        k.set(source, motor(Dir::East, 16.0));
         k.set(
             member,
-            0,
             Part {
                 impact: 80.0,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut k);
-        assert_eq!(k.theoretical(member, 0), Some((16.0, true)));
+        assert_eq!(k.theoretical(member), Some((16.0, true)));
         let flicker = k.flicker_score(member);
         k.set(
             faster,
-            0,
             Part {
                 capacity: 16384.0 / 64.0,
                 ..motor(Dir::West, -64.0)
@@ -2291,7 +2171,7 @@ mod tests {
         );
         let e = solve(&mut k);
         assert!(!e.iter().any(|e| matches!(e, Event::Break { .. })), "{e:?}");
-        assert_eq!(k.theoretical(member, 0), Some((64.0, false)));
+        assert_eq!(k.theoretical(member), Some((64.0, false)));
         assert_eq!(k.flicker_score(member), flicker + 10);
     }
 
@@ -2304,7 +2184,7 @@ mod tests {
         let saved = |speed: f32, source: Option<[i32; 3]>, net: [i32; 3]| SavedKineticState {
             speed,
             sequence: None,
-            source: source.map(|pos| PartLocation { pos, sub: 0 }),
+            source,
             network: Some(SavedNetwork {
                 id: network_id(net),
                 stress: 0.0,
@@ -2340,18 +2220,15 @@ mod tests {
             ),
         ];
         for (pos, part, state) in parts {
-            k.set(pos, 0, part);
-            assert!(k.restore_state(pos, 0, state));
+            k.set(pos, part);
+            assert!(k.restore_state(pos, state));
         }
         k.far.insert([-1, 0, 0], vec![[1, 0, 0]]);
         k.far.insert([1, 0, 0], vec![[-1, 0, 0]]);
         k.remove([0, 0, 0]);
-        assert_eq!(k.speed([-1, 0, 0], 0), Some(32.0));
-        assert_eq!(k.speed([1, 0, 0], 0), Some(32.0));
-        assert_eq!(
-            k.saved_state([1, 0, 0], 0).unwrap().source.map(|s| s.pos),
-            Some([-1, 0, 0])
-        );
+        assert_eq!(k.speed([-1, 0, 0]), Some(32.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(32.0));
+        assert_eq!(k.saved_state([1, 0, 0]).unwrap().source, Some([-1, 0, 0]));
     }
 
     #[test]
@@ -2360,34 +2237,34 @@ mod tests {
         // state write. `updateSpeed` stays false; only GearshiftBlock.tick attaches again.
         let mut k = Kinetics::new();
         let gearshift = [0, 0, 0];
-        k.set([-1, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set(gearshift, 0, Part::split_shaft(Axis::X, 1.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([-1, 0, 0], motor(Dir::East, 16.0));
+        k.set(gearshift, Part::split_shaft(Axis::X, 1.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
         k.detach_transmission(gearshift);
-        k.change_block_state(gearshift, 0, Part::split_shaft(Axis::X, -1.0), true);
-        let saved = k.saved_state(gearshift, 0).unwrap();
+        k.change_block_state(gearshift, Part::split_shaft(Axis::X, -1.0), true);
+        let saved = k.saved_state(gearshift).unwrap();
         assert!(!saved.needs_speed_update);
         assert_eq!(saved.speed, 16.0, "its own speed and source stay");
-        assert_eq!(saved.source.map(|s| s.pos), Some([-1, 0, 0]));
+        assert_eq!(saved.source, Some([-1, 0, 0]));
         k.advance();
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0), "no entity tick attaches");
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0), "no entity tick attaches");
         // The scheduled block tick re-attaches with the powered state.
         let mut events = Vec::new();
         k.reattach_transmission(gearshift, &mut events);
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(-16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(-16.0));
         // A reload restores the entity with the constructor's updateSpeed, as `read` does.
-        let saved = k.saved_state(gearshift, 0).unwrap();
+        let saved = k.saved_state(gearshift).unwrap();
         let mut loaded = Kinetics::new();
-        loaded.set(gearshift, 0, Part::split_shaft(Axis::X, -1.0));
-        assert!(loaded.restore_state(gearshift, 0, saved));
+        loaded.set(gearshift, Part::split_shaft(Axis::X, -1.0));
+        assert!(loaded.restore_state(gearshift, saved));
         assert!(
-            loaded.nodes[loaded.at[&gearshift][0] as usize]
+            loaded.nodes[loaded.at[&gearshift] as usize]
                 .state
                 .update_speed
         );
@@ -2396,16 +2273,16 @@ mod tests {
     #[test]
     fn removing_an_overpowered_member_updates_capacity_without_reattaching_the_source() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 0, 0], 0, motor(Dir::West, -8.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], motor(Dir::West, -8.0));
         solve(&mut k);
         k.watch([1, 0, 0], true);
         k.remove([2, 0, 0]);
         let e = solve(&mut k);
         assert!(!e.iter().any(|e| matches!(e, Event::Break { .. })));
-        assert_eq!(k.network([1, 0, 0], 0).unwrap().2, 16.0 * 64.0);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
+        assert_eq!(k.network([1, 0, 0]).unwrap().2, 16.0 * 64.0);
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
         let mut touched = Vec::new();
         k.take_touched(&mut touched);
         assert_eq!(touched, [[1, 0, 0]]);
@@ -2415,10 +2292,9 @@ mod tests {
     fn changing_one_network_leaves_unrelated_networks_and_events_alone() {
         let mut k = Kinetics::new();
         for z in [0, 10] {
-            k.set([0, 0, z], 0, motor(Dir::East, 16.0));
+            k.set([0, 0, z], motor(Dir::East, 16.0));
             k.set(
                 [1, 0, z],
-                0,
                 Part {
                     impact: 8.0,
                     ..Part::shaft(Axis::X)
@@ -2426,11 +2302,11 @@ mod tests {
             );
         }
         solve(&mut k);
-        let untouched = k.network([1, 0, 10], 0);
+        let untouched = k.network([1, 0, 10]);
         k.watch([1, 0, 10], true);
-        k.set([0, 0, 0], 0, motor(Dir::East, 32.0));
+        k.set([0, 0, 0], motor(Dir::East, 32.0));
         let e = solve(&mut k);
-        assert_eq!(k.network([1, 0, 10], 0), untouched);
+        assert_eq!(k.network([1, 0, 10]), untouched);
         assert!(
             e.iter()
                 .all(|e| matches!(e, Event::Speed { pos: [_, _, 0], .. }))
@@ -2444,20 +2320,19 @@ mod tests {
     #[test]
     fn leaving_an_overstressed_network_resets_only_the_departing_member() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
         k.set(
             [1, 0, 0],
-            0,
             Part {
                 impact: 128.0,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut k);
-        assert_eq!(k.theoretical([1, 0, 0], 0), Some((16.0, true)));
+        assert_eq!(k.theoretical([1, 0, 0]), Some((16.0, true)));
         k.remove([1, 0, 0]);
         let e = solve(&mut k);
-        assert_eq!(k.theoretical([0, 0, 0], 0), Some((16.0, false)));
+        assert_eq!(k.theoretical([0, 0, 0]), Some((16.0, false)));
         assert!(e.iter().any(|e| matches!(
             e,
             Event::Speed {
@@ -2466,7 +2341,7 @@ mod tests {
                 ..
             }
         )));
-        assert_eq!(k.network([0, 0, 0], 0).unwrap().1, 0.0);
+        assert_eq!(k.network([0, 0, 0]).unwrap().1, 0.0);
     }
 
     #[test]
@@ -2477,13 +2352,13 @@ mod tests {
             capacity: 16384.0,
             ..motor(face, rpm)
         };
-        k.set(a, 0, motor(Dir::Up, -32.0));
+        k.set(a, motor(Dir::Up, -32.0));
         solve(&mut k);
-        k.set(b, 0, motor(Dir::Down, 16.0));
+        k.set(b, motor(Dir::Down, 16.0));
         solve(&mut k);
-        k.set(a, 0, motor(Dir::Up, 32.0));
-        k.set(b, 0, motor(Dir::Down, 32.0));
-        let saved = k.saved_state(a, 0).unwrap().network.unwrap();
+        k.set(a, motor(Dir::Up, 32.0));
+        k.set(b, motor(Dir::Down, 32.0));
+        let saved = k.saved_state(a).unwrap().network.unwrap();
         assert_eq!(saved.capacity, 524288.0);
         assert_eq!(saved.size, 1);
     }
@@ -2492,12 +2367,12 @@ mod tests {
     fn reapplying_generator_retains_network_identity() {
         let mut k = Kinetics::new();
         let p = [5, 7, -3];
-        k.set(p, 0, motor(Dir::Up, -32.0));
+        k.set(p, motor(Dir::Up, -32.0));
         solve(&mut k);
-        let id = k.at[&p][0];
+        let id = k.at[&p];
         // applyNewSpeed's independent reapply branch does not call setNetwork.
         k.set_network(id, Some(123));
-        k.set(p, 0, motor(Dir::Up, 32.0));
+        k.set(p, motor(Dir::Up, 32.0));
         assert_eq!(k.nodes[id as usize].state.net, Some(123));
     }
 
@@ -2510,17 +2385,17 @@ mod tests {
             motor(Dir::West, 16.0),
         ];
         for (x, part) in parts.into_iter().enumerate() {
-            original.set([x as i32, 0, 0], 0, part);
+            original.set([x as i32, 0, 0], part);
         }
         solve(&mut original);
         let saved = (0..3)
-            .map(|x| original.saved_state([x, 0, 0], 0).unwrap())
+            .map(|x| original.saved_state([x, 0, 0]).unwrap())
             .collect::<Vec<_>>();
         for order in [[0, 1, 2], [2, 1, 0]] {
             let mut loaded = Kinetics::new();
             for x in order {
-                loaded.set([x as i32, 0, 0], 0, parts[x]);
-                assert!(loaded.restore_state([x as i32, 0, 0], 0, saved[x]));
+                loaded.set([x as i32, 0, 0], parts[x]);
+                assert!(loaded.restore_state([x as i32, 0, 0], saved[x]));
                 // A different column may not arrive until a later tick.
                 let events = solve(&mut loaded);
                 assert!(
@@ -2534,8 +2409,8 @@ mod tests {
                 "{events:?}"
             );
             for x in 0..3 {
-                assert_eq!(loaded.speed([x, 0, 0], 0), Some(16.0));
-                let restored = loaded.saved_state([x, 0, 0], 0).unwrap();
+                assert_eq!(loaded.speed([x, 0, 0]), Some(16.0));
+                let restored = loaded.saved_state([x, 0, 0]).unwrap();
                 assert_eq!(restored.source, saved[x as usize].source);
                 assert_eq!(restored.network, saved[x as usize].network);
             }
@@ -2545,42 +2420,36 @@ mod tests {
     #[test]
     fn partial_network_restore_preserves_unloaded_contributions() {
         let mut original = Kinetics::new();
-        original.set([-17, 3, 18], 0, motor(Dir::East, 32.0));
+        original.set([-17, 3, 18], motor(Dir::East, 32.0));
         original.set(
             [-16, 3, 18],
-            0,
             Part {
                 impact: 8.0,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut original);
-        let saved = original.saved_state([-16, 3, 18], 0).unwrap();
+        let saved = original.saved_state([-16, 3, 18]).unwrap();
         assert_eq!(saved.network.unwrap().id, network_id([-17, 3, 18]));
         let mut loaded = Kinetics::new();
         loaded.set(
             [-16, 3, 18],
-            0,
             Part {
                 impact: 8.0,
                 ..Part::shaft(Axis::X)
             },
         );
-        loaded.restore_state([-16, 3, 18], 0, saved);
+        loaded.restore_state([-16, 3, 18], saved);
         solve(&mut loaded);
         assert_eq!(
-            loaded.saved_state([-16, 3, 18], 0).unwrap().network,
+            loaded.saved_state([-16, 3, 18]).unwrap().network,
             saved.network
         );
-        loaded.set([-17, 3, 18], 0, motor(Dir::East, 32.0));
-        loaded.restore_state(
-            [-17, 3, 18],
-            0,
-            original.saved_state([-17, 3, 18], 0).unwrap(),
-        );
+        loaded.set([-17, 3, 18], motor(Dir::East, 32.0));
+        loaded.restore_state([-17, 3, 18], original.saved_state([-17, 3, 18]).unwrap());
         solve(&mut loaded);
         assert_eq!(
-            loaded.saved_state([-16, 3, 18], 0).unwrap().network,
+            loaded.saved_state([-16, 3, 18]).unwrap().network,
             saved.network
         );
     }
@@ -2603,13 +2472,13 @@ mod tests {
     #[test]
     fn scrolling_motor_overspeed_breaks_conveying_cog() {
         let mut k = Kinetics::new();
-        k.set([0, 6, -1], 0, Part::cog(Axis::Y, false));
+        k.set([0, 6, -1], Part::cog(Axis::Y, false));
         solve(&mut k);
-        k.set([1, 6, -2], 0, Part::cog(Axis::Y, true));
+        k.set([1, 6, -2], Part::cog(Axis::Y, true));
         solve(&mut k);
-        k.set([1, 7, -2], 0, motor(Dir::Down, 16.0));
+        k.set([1, 7, -2], motor(Dir::Down, 16.0));
         solve(&mut k);
-        k.set([1, 7, -2], 0, motor(Dir::Down, 183.0));
+        k.set([1, 7, -2], motor(Dir::Down, 183.0));
         let events = solve(&mut k);
         let breaks: Vec<_> = events
             .iter()
@@ -2621,13 +2490,13 @@ mod tests {
     #[test]
     fn a_motor_drives_a_line_of_shafts() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 32.0));
+        k.set([0, 0, 0], motor(Dir::East, 32.0));
         for x in 1..=5 {
-            k.set([x, 0, 0], 0, Part::shaft(Axis::X));
+            k.set([x, 0, 0], Part::shaft(Axis::X));
         }
         solve(&mut k);
         for x in 1..=5 {
-            assert_eq!(k.speed([x, 0, 0], 0), Some(32.0));
+            assert_eq!(k.speed([x, 0, 0]), Some(32.0));
         }
         // A steady network does nothing.
         let mut e = Vec::new();
@@ -2636,20 +2505,19 @@ mod tests {
         // Removing a shaft stops what is past it.
         k.remove([3, 0, 0]);
         solve(&mut k);
-        assert_eq!(k.speed([2, 0, 0], 0), Some(32.0));
-        assert_eq!(k.speed([4, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(32.0));
+        assert_eq!(k.speed([4, 0, 0]), Some(0.0));
     }
 
     #[test]
     fn new_parts_are_reported_even_when_still_and_removals_are_kept() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], Part::shaft(Axis::X));
         let e = solve(&mut k);
         assert_eq!(
             e,
             [Event::Speed {
                 pos: [0, 0, 0],
-                sub: 0,
                 speed: 0.0,
                 overstressed: false,
                 theoretical: 0.0
@@ -2665,51 +2533,51 @@ mod tests {
     #[test]
     fn shafts_on_another_axis_do_not_connect() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::Z));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::Z));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0));
     }
 
     #[test]
     fn cogs_reverse_and_large_cogs_change_speed() {
         let mut k = Kinetics::new();
-        k.set([0, 0, -1], 0, motor(Dir::South, 16.0));
-        k.set([0, 0, 0], 0, Part::cog(Axis::Z, false));
-        k.set([1, 0, 0], 0, Part::cog(Axis::Z, false));
+        k.set([0, 0, -1], motor(Dir::South, 16.0));
+        k.set([0, 0, 0], Part::cog(Axis::Z, false));
+        k.set([1, 0, 0], Part::cog(Axis::Z, false));
         // A large cog diagonal to the second small one: small -> large is -0.5.
-        k.set([2, 1, 0], 0, Part::cog(Axis::Z, true));
+        k.set([2, 1, 0], Part::cog(Axis::Z, true));
         solve(&mut k);
-        assert_eq!(k.speed([0, 0, 0], 0), Some(16.0));
-        assert_eq!(k.speed([1, 0, 0], 0), Some(-16.0));
-        assert_eq!(k.speed([2, 1, 0], 0), Some(8.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(-16.0));
+        assert_eq!(k.speed([2, 1, 0]), Some(8.0));
     }
 
     #[test]
     fn large_cogs_on_crossed_axes_mesh() {
         let mut k = Kinetics::new();
-        k.set([0, -1, 0], 0, motor(Dir::Up, 10.0));
-        k.set([0, 0, 0], 0, Part::cog(Axis::Y, true));
-        k.set([1, 1, 0], 0, Part::cog(Axis::X, true));
+        k.set([0, -1, 0], motor(Dir::Up, 10.0));
+        k.set([0, 0, 0], Part::cog(Axis::Y, true));
+        k.set([1, 1, 0], Part::cog(Axis::X, true));
         solve(&mut k);
         // diff (1, 1, 0): along Y (from) +1, along X (to) +1: same sign, ratio 1.
-        assert_eq!(k.speed([1, 1, 0], 0), Some(10.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(10.0));
     }
 
     #[test]
     fn a_gearbox_turns_the_corner() {
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 20.0));
-        k.set([0, 0, 0], 0, Part::gearbox(Axis::Y));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([0, 0, 1], 0, Part::shaft(Axis::Z));
-        k.set([0, 0, -1], 0, Part::shaft(Axis::Z));
+        k.set([-1, 0, 0], motor(Dir::East, 20.0));
+        k.set([0, 0, 0], Part::gearbox(Axis::Y));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([0, 0, 1], Part::shaft(Axis::Z));
+        k.set([0, 0, -1], Part::shaft(Axis::Z));
         solve(&mut k);
         // RotationPropagator.getAxisModifier with the source on the west face: east (same axis,
         // other side) -1, south (positive, unlike the west source) 1, north (negative like it) -1.
-        assert_eq!(k.speed([1, 0, 0], 0), Some(-20.0));
-        assert_eq!(k.speed([0, 0, 1], 0), Some(20.0));
-        assert_eq!(k.speed([0, 0, -1], 0), Some(-20.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(-20.0));
+        assert_eq!(k.speed([0, 0, 1]), Some(20.0));
+        assert_eq!(k.speed([0, 0, -1]), Some(-20.0));
     }
 
     #[test]
@@ -2725,55 +2593,55 @@ mod tests {
         // its capacity: Create keeps both (create-fuzz `cases/opposing-motors.json`: both at 16,
         // the network's capacity both motors' at 16 rpm).
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 0, 0], 0, motor(Dir::West, 16.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], motor(Dir::West, 16.0));
         let e = solve(&mut k);
         assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
-        assert_eq!(k.speed([2, 0, 0], 0), Some(16.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(16.0));
         assert_eq!(
-            k.network([1, 0, 0], 0).map(|n| n.2),
+            k.network([1, 0, 0]).map(|n| n.2),
             Some(2.0 * 16.0 * (16384.0 / 256.0))
         );
         // Two running the other way apart, joined by a shaft placed between them: the shaft
         // breaks and both motors go on.
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([3, 0, 0], 0, motor(Dir::West, 16.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([3, 0, 0], motor(Dir::West, 16.0));
         solve(&mut k);
-        k.set([2, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
         let e = solve(&mut k);
         assert!(e.contains(&Event::Break { pos: [2, 0, 0] }), "{e:?}");
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        assert_eq!(k.speed([3, 0, 0], 0), Some(-16.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        assert_eq!(k.speed([3, 0, 0]), Some(-16.0));
     }
 
     #[test]
     fn the_faster_motor_drives_and_too_fast_breaks() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         // Facing west, -64 is +64 along X: the same way as the first, and faster.
-        k.set([2, 0, 0], 0, motor(Dir::West, -64.0));
+        k.set([2, 0, 0], motor(Dir::West, -64.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(64.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(64.0));
         // Two large-to-small steps from 128 RPM: 256 is allowed, 512 is not.
         let mut k = Kinetics::new();
-        k.set([0, 0, -1], 0, motor(Dir::South, 128.0));
-        k.set([0, 0, 0], 0, Part::cog(Axis::Z, true));
-        k.set([1, 1, 0], 0, Part::cog(Axis::Z, false));
+        k.set([0, 0, -1], motor(Dir::South, 128.0));
+        k.set([0, 0, 0], Part::cog(Axis::Z, true));
+        k.set([1, 1, 0], Part::cog(Axis::Z, false));
         let e = solve(&mut k);
         assert!(e.is_empty() || !e.iter().any(|x| matches!(x, Event::Break { .. })));
-        assert_eq!(k.speed([1, 1, 0], 0), Some(-256.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(-256.0));
         // A large cog on the small one's shaft turns at -256 and doubles again: 512 is too fast.
-        k.set([1, 1, 1], 0, Part::cog(Axis::Z, true));
-        k.set([2, 2, 1], 0, Part::cog(Axis::Z, false));
+        k.set([1, 1, 1], Part::cog(Axis::Z, true));
+        k.set([2, 2, 1], Part::cog(Axis::Z, false));
         let e = solve(&mut k);
         // RotationPropagator: "if (tooFast || speedChangedTooOften) { world.destroyBlock(pos, true); return; }"
         // The conveying large cog is currentTE, even though the small cog was placed later.
         assert!(e.contains(&Event::Break { pos: [1, 1, 1] }), "{e:?}");
-        assert_eq!(k.speed([2, 2, 1], 0), Some(0.0));
+        assert_eq!(k.speed([2, 2, 1]), Some(0.0));
     }
 
     #[test]
@@ -2787,10 +2655,10 @@ mod tests {
             ..Part::half(Dir::Down)
         };
         let mut k = Kinetics::new();
-        k.set(shaft, 0, Part::shaft(Axis::Y));
-        k.set(handle, 0, valve);
+        k.set(shaft, Part::shaft(Axis::Y));
+        k.set(handle, valve);
         solve(&mut k);
-        let saved = [shaft, handle].map(|p| k.saved_state(p, 0).unwrap());
+        let saved = [shaft, handle].map(|p| k.saved_state(p).unwrap());
         for p in [shaft, handle] {
             k.unload(p);
         }
@@ -2799,21 +2667,20 @@ mod tests {
             .zip([Part::shaft(Axis::Y), valve])
             .zip(saved)
         {
-            k.set(p, 0, part);
-            assert!(k.restore_state(p, 0, saved));
+            k.set(p, part);
+            assert!(k.restore_state(p, saved));
         }
         k.tick_base_through(handle);
         k.set(
             handle,
-            0,
             Part {
                 generated: 0.0,
                 ..valve
             },
         );
         solve(&mut k);
-        assert_eq!(k.network(shaft, 0).unwrap().2, 0.0);
-        assert_eq!(k.network(handle, 0).unwrap().2, 0.0);
+        assert_eq!(k.network(shaft).unwrap().2, 0.0);
+        assert_eq!(k.network(handle).unwrap().2, 0.0);
     }
 
     #[test]
@@ -2834,19 +2701,19 @@ mod tests {
         ];
         let mut k = Kinetics::new();
         for (pos, part) in positions.into_iter().zip(parts) {
-            k.set(pos, 0, part);
+            k.set(pos, part);
             solve(&mut k);
         }
-        let saved = positions.map(|pos| k.saved_state(pos, 0).unwrap());
+        let saved = positions.map(|pos| k.saved_state(pos).unwrap());
         for pos in positions {
             k.unload(pos);
         }
         for ((pos, part), saved) in positions.into_iter().zip(parts).zip(saved) {
-            k.set(pos, 0, part);
-            assert!(k.restore_state(pos, 0, saved));
+            k.set(pos, part);
+            assert!(k.restore_state(pos, saved));
         }
         solve(&mut k);
-        let motor = k.saved_state(positions[0], 0).unwrap().network.unwrap();
+        let motor = k.saved_state(positions[0]).unwrap().network.unwrap();
         assert_eq!(
             (motor.stress, motor.size, motor.capacity),
             (0.0, 1, 524288.0)
@@ -2864,15 +2731,15 @@ mod tests {
             ..motor(Dir::Up, 32.0)
         };
         let mut k = Kinetics::new();
-        k.set(pos, 0, part);
+        k.set(pos, part);
         solve(&mut k);
-        let saved = k.saved_state(pos, 0).unwrap();
+        let saved = k.saved_state(pos).unwrap();
         let net = saved.network.unwrap().id;
         assert_eq!(k.networks.figures(Some(net)), (0.0, 256.0, 1));
         k.unload(pos);
         assert_eq!(k.networks.figures(Some(net)).2, 1);
-        k.set(pos, 0, part);
-        k.restore_state(pos, 0, saved);
+        k.set(pos, part);
+        k.restore_state(pos, saved);
         solve(&mut k);
         assert_eq!(k.networks.figures(Some(net)), (0.0, 256.0, 2));
         assert_eq!(
@@ -2902,11 +2769,10 @@ mod tests {
             ..Part::half(Dir::Up)
         };
         let mut k = Kinetics::new();
-        k.set(pos, 0, crank);
+        k.set(pos, crank);
         solve(&mut k);
         k.set(
             [-5, 9, 2],
-            0,
             Part {
                 capacity: 16384.0,
                 ..motor(Dir::Down, 32.0)
@@ -2914,22 +2780,18 @@ mod tests {
         );
         solve(&mut k);
         assert_eq!(
-            k.saved_state(pos, 0)
-                .unwrap()
-                .network
-                .unwrap()
-                .added_capacity,
+            k.saved_state(pos).unwrap().network.unwrap().added_capacity,
             0.0
         );
-        assert_eq!(k.calculate_added_stress_capacity(pos, 0), Some(8.0));
-        let saved = k.saved_state(pos, 0).unwrap();
+        assert_eq!(k.calculate_added_stress_capacity(pos), Some(8.0));
+        let saved = k.saved_state(pos).unwrap();
         assert_eq!(saved.network.unwrap().added_capacity, 8.0);
         let mut loaded = Kinetics::new();
-        loaded.set(pos, 0, crank);
-        assert!(loaded.restore_state(pos, 0, saved));
+        loaded.set(pos, crank);
+        assert!(loaded.restore_state(pos, saved));
         assert_eq!(
             loaded
-                .saved_state(pos, 0)
+                .saved_state(pos)
                 .unwrap()
                 .network
                 .unwrap()
@@ -2944,17 +2806,16 @@ mod tests {
         let mut k = Kinetics::new();
         k.set(
             pos,
-            0,
             Part {
                 impact: 8.0,
                 ..Part::shaft(Axis::X)
             },
         );
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         assert_eq!(k.nodes[id as usize].state.last_stress, 0.0);
-        assert_eq!(k.calculate_stress_applied(pos, 0), Some(8.0));
+        assert_eq!(k.calculate_stress_applied(pos), Some(8.0));
         assert_eq!(k.nodes[id as usize].state.last_stress, 8.0);
-        assert!(k.calculate_stress_applied([1, 0, 0], 0).is_none());
+        assert!(k.calculate_stress_applied([1, 0, 0]).is_none());
     }
 
     #[test]
@@ -2964,21 +2825,20 @@ mod tests {
         // only syncs all members when stress or capacity changes.
         let mut k = Kinetics::new();
         let pos = [0, 8, -3];
-        k.set(pos, 0, Part::shaft(Axis::X));
+        k.set(pos, Part::shaft(Axis::X));
         solve(&mut k);
         k.set(
             [1, 8, -3],
-            0,
             Part {
                 capacity: 16384.0,
                 ..motor(Dir::West, 32.0)
             },
         );
         solve(&mut k);
-        k.set([-1, 8, -3], 0, Part::shaft(Axis::X));
+        k.set([-1, 8, -3], Part::shaft(Axis::X));
         solve(&mut k);
-        let saved = k.saved_state(pos, 0).unwrap().network.unwrap();
-        assert_eq!(k.network_membership(pos, 0).unwrap().1, 3);
+        let saved = k.saved_state(pos).unwrap().network.unwrap();
+        assert_eq!(k.network_membership(pos).unwrap().1, 3);
         assert_eq!(saved.size, 2);
         assert_eq!(saved.capacity, 524288.0);
         assert_eq!(saved.stress, 0.0);
@@ -2995,7 +2855,6 @@ mod tests {
         let pos = [1, 8, -3];
         k.set(
             pos,
-            0,
             Part {
                 capacity: 16384.0,
                 ..motor(Dir::Up, -32.0)
@@ -3004,7 +2863,6 @@ mod tests {
         solve(&mut k);
         k.change_block_state(
             pos,
-            0,
             Part {
                 capacity: 16384.0,
                 ..motor(Dir::West, -32.0)
@@ -3012,16 +2870,12 @@ mod tests {
             false,
         );
         solve(&mut k);
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         // Rejoin the retained network just as setNetwork does, without a new
         // stress calculation. Java write saves the cleared cache, not config.
         k.set_network(id, Some(network_id(pos)));
         assert_eq!(
-            k.saved_state(pos, 0)
-                .unwrap()
-                .network
-                .unwrap()
-                .added_capacity,
+            k.saved_state(pos).unwrap().network.unwrap().added_capacity,
             0.0
         );
     }
@@ -3036,24 +2890,24 @@ mod tests {
             capacity: 16384.0,
             ..motor(face, rpm)
         };
-        k.set(pos, 0, motor(Dir::Up, -32.0));
+        k.set(pos, motor(Dir::Up, -32.0));
         solve(&mut k);
-        let id = k.at[&pos][0];
+        let id = k.at[&pos];
         let net = k.nodes[id as usize].state.net;
         assert_eq!(k.nodes[id as usize].state.capacity, 524288.0);
-        k.change_block_state(pos, 0, motor(Dir::West, -32.0), false);
+        k.change_block_state(pos, motor(Dir::West, -32.0), false);
         solve(&mut k);
         // KineticNetwork.calculateStress checks entity identity, not network id.
         k.networks.mark_dirty(net, &mut k.nodes);
         solve(&mut k);
         assert_eq!(k.networks.figures(net).2, 1);
-        k.set(pos, 0, motor(Dir::West, 32.0));
+        k.set(pos, motor(Dir::West, 32.0));
         solve(&mut k);
-        assert_eq!(k.speed(pos, 0), Some(-32.0));
+        assert_eq!(k.speed(pos), Some(-32.0));
         assert_eq!(k.nodes[id as usize].state.capacity, 0.0);
         assert_eq!(k.networks.figures(net), (0.0, 524288.0, 1));
         // A real total change subsequently syncs the retained member.
-        k.set(pos, 0, motor(Dir::West, 64.0));
+        k.set(pos, motor(Dir::West, 64.0));
         solve(&mut k);
         assert_eq!(k.nodes[id as usize].state.capacity, 1048576.0);
     }
@@ -3063,11 +2917,11 @@ mod tests {
         // switchToBlockState removes membership before detachKinetics. The entity
         // still has its old network id during the removal callbacks.
         let mut k = Kinetics::new();
-        k.set([0, 8, 0], 0, motor(Dir::East, 32.0));
-        k.set([1, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 8, 0], 0, Part::shaft(Axis::X));
+        k.set([0, 8, 0], motor(Dir::East, 32.0));
+        k.set([1, 8, 0], Part::shaft(Axis::X));
+        k.set([2, 8, 0], Part::shaft(Axis::X));
         solve(&mut k);
-        let id = k.at[&[2, 8, 0]][0];
+        let id = k.at[&[2, 8, 0]];
         let net = k.nodes[id as usize].state.net;
         k.networks.remove(net, id, &mut k.nodes);
         k.change_speed(id, 0.0);
@@ -3080,14 +2934,14 @@ mod tests {
         // other large one: round the loop the speed doubles twice. In Create nothing breaks
         // while nothing turns (`propagateNewSource` skips a pair conveying no speed).
         let mut k = Kinetics::new();
-        k.set([0, 7, 0], 0, Part::cog(Axis::Y, false));
-        k.set([0, 6, 0], 0, Part::cog(Axis::Y, true));
-        k.set([-1, 7, 1], 0, Part::cog(Axis::Y, true));
-        k.set([-1, 6, 1], 0, Part::cog(Axis::Y, false));
+        k.set([0, 7, 0], Part::cog(Axis::Y, false));
+        k.set([0, 6, 0], Part::cog(Axis::Y, true));
+        k.set([-1, 7, 1], Part::cog(Axis::Y, true));
+        k.set([-1, 6, 1], Part::cog(Axis::Y, false));
         let e = solve(&mut k);
         assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
         // A motor under it: now the loop turns, and a part on it breaks.
-        k.set([0, 5, 0], 0, motor(Dir::Up, 16.0));
+        k.set([0, 5, 0], motor(Dir::Up, 16.0));
         let e = solve(&mut k);
         assert!(e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
     }
@@ -3098,11 +2952,11 @@ mod tests {
         // would turn at 366. Create's propagation runs from the motor and breaks the large cog,
         // which conveys the speed (`propagateNewSource` destroys its current block).
         let mut k = Kinetics::new();
-        k.set([0, 6, -1], 0, Part::cog(Axis::Y, false));
+        k.set([0, 6, -1], Part::cog(Axis::Y, false));
         solve(&mut k);
-        k.set([1, 6, -2], 0, Part::cog(Axis::Y, true));
+        k.set([1, 6, -2], Part::cog(Axis::Y, true));
         solve(&mut k);
-        k.set([1, 7, -2], 0, motor(Dir::Down, 183.0));
+        k.set([1, 7, -2], motor(Dir::Down, 183.0));
         let e = solve(&mut k);
         let broken: Vec<_> = e
             .iter()
@@ -3111,10 +2965,10 @@ mod tests {
         assert_eq!(broken, [&Event::Break { pos: [1, 6, -2] }]);
         // Placed onto a large cog that already turns, the small cog breaks itself.
         let mut k = Kinetics::new();
-        k.set([1, 7, -2], 0, motor(Dir::Down, 183.0));
-        k.set([1, 6, -2], 0, Part::cog(Axis::Y, true));
+        k.set([1, 7, -2], motor(Dir::Down, 183.0));
+        k.set([1, 6, -2], Part::cog(Axis::Y, true));
         solve(&mut k);
-        k.set([0, 6, -1], 0, Part::cog(Axis::Y, false));
+        k.set([0, 6, -1], Part::cog(Axis::Y, false));
         let e = solve(&mut k);
         let broken: Vec<_> = e
             .iter()
@@ -3130,13 +2984,13 @@ mod tests {
         // z's call still lists x, at its last speed, disagrees with it again and breaks z too;
         // y is left with nothing turning it.
         let mut k = Kinetics::new();
-        k.set([1, 8, -1], 0, Part::cog(Axis::Z, true));
+        k.set([1, 8, -1], Part::cog(Axis::Z, true));
         solve(&mut k);
-        k.set([1, 7, 0], 0, Part::cog(Axis::Y, true));
+        k.set([1, 7, 0], Part::cog(Axis::Y, true));
         solve(&mut k);
-        k.set([2, 8, 0], 0, Part::cog(Axis::X, true));
+        k.set([2, 8, 0], Part::cog(Axis::X, true));
         solve(&mut k);
-        k.set([1, 8, -2], 0, motor(Dir::South, -47.0));
+        k.set([1, 8, -2], motor(Dir::South, -47.0));
         let e = solve(&mut k);
         let broken: Vec<_> = e
             .iter()
@@ -3149,7 +3003,7 @@ mod tests {
                 &Event::Break { pos: [1, 8, -1] }
             ]
         );
-        assert_eq!(k.speed([1, 7, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 7, 0]), Some(0.0));
     }
 
     #[test]
@@ -3158,17 +3012,17 @@ mod tests {
         // the new one attaches at -256 and, starting its own way (16 > -256), meets a network
         // no slower the other way and breaks (`applyNewSpeed` with a source). The first runs on.
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::North, 16.0));
+        k.set([0, 0, 0], motor(Dir::North, 16.0));
         solve(&mut k);
-        k.set([0, 0, -1], 0, motor(Dir::South, 16.0));
-        k.set([0, 0, 0], 0, motor(Dir::North, 256.0));
+        k.set([0, 0, -1], motor(Dir::South, 16.0));
+        k.set([0, 0, 0], motor(Dir::North, 256.0));
         let e = solve(&mut k);
         let broken: Vec<_> = e
             .iter()
             .filter(|x| matches!(x, Event::Break { .. }))
             .collect();
         assert_eq!(broken, [&Event::Break { pos: [0, 0, -1] }]);
-        assert_eq!(k.speed([0, 0, 0], 0), Some(-256.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(-256.0));
     }
 
     #[test]
@@ -3187,13 +3041,13 @@ mod tests {
                 parts.iter().collect()
             };
             for (p, part) in order {
-                k.set(*p, 0, *part);
+                k.set(*p, *part);
             }
             let e = solve(&mut k);
             // CreativeMotorBlockEntity.initialize: "if (!hasSource() || getGeneratedSpeed() > getTheoreticalSpeed())"
             // compares signed speeds. No saved sources are supplied by this test's set calls.
             assert_eq!(e.contains(&Event::Break { pos: [0, 0, 0] }), flip, "{e:?}");
-            assert_eq!(k.speed([1, 0, 0], 0), Some(if flip { -16.0 } else { 16.0 }));
+            assert_eq!(k.speed([1, 0, 0]), Some(if flip { -16.0 } else { 16.0 }));
         }
     }
 
@@ -3201,30 +3055,30 @@ mod tests {
     fn a_loop_of_four_cogs_agrees() {
         // Four small cogs in a square each reverse the next: the loop agrees, nothing breaks.
         let mut k = Kinetics::new();
-        k.set([0, 0, -1], 0, motor(Dir::South, 8.0));
+        k.set([0, 0, -1], motor(Dir::South, 8.0));
         for p in [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]] {
-            k.set(p, 0, Part::cog(Axis::Z, false));
+            k.set(p, Part::cog(Axis::Z, false));
         }
         let e = solve(&mut k);
         assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
-        assert_eq!(k.speed([1, 1, 0], 0), Some(8.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(8.0));
     }
 
     #[test]
     fn overstress_stops_the_network() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0)); // capacity 64 SU/RPM * 16 = 1024 SU
+        k.set([0, 0, 0], motor(Dir::East, 16.0)); // capacity 64 SU/RPM * 16 = 1024 SU
         let heavy = Part {
             impact: 32.0,
             ..Part::shaft(Axis::X)
         };
-        k.set([1, 0, 0], 0, heavy); // 32 * 16 = 512 SU
+        k.set([1, 0, 0], heavy); // 32 * 16 = 512 SU
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        k.set([2, 0, 0], 0, heavy);
-        k.set([3, 0, 0], 0, heavy); // 1536 SU > 1024 SU
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        k.set([2, 0, 0], heavy);
+        k.set([3, 0, 0], heavy); // 1536 SU > 1024 SU
         let e = solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0));
         assert!(e.iter().any(|x| matches!(
             x,
             Event::Speed {
@@ -3244,26 +3098,26 @@ mod tests {
                 let mut k = Kinetics::new();
                 let pos = [-5, 8, 2];
                 let motor_pos = add(pos, input.offset());
-                k.set(pos, 0, Part::split_shaft(Axis::Y, modifier));
+                k.set(pos, Part::split_shaft(Axis::Y, modifier));
                 solve(&mut k);
-                k.set(motor_pos, 0, motor(input.opposite(), 32.0));
+                k.set(motor_pos, motor(input.opposite(), 32.0));
                 solve(&mut k);
                 let expected = Some((network_id(motor_pos), 2));
-                assert_eq!(k.network_membership(motor_pos, 0), expected);
-                assert_eq!(k.network_membership(pos, 0), expected);
-                assert_eq!(k.saved_state(pos, 0).unwrap().network.unwrap().size, 2);
+                assert_eq!(k.network_membership(motor_pos), expected);
+                assert_eq!(k.network_membership(pos), expected);
+                assert_eq!(k.saved_state(pos).unwrap().network.unwrap().size, 2);
                 let mut restored = Kinetics::new();
-                restored.set(pos, 0, Part::split_shaft(Axis::Y, modifier));
-                restored.set(motor_pos, 0, motor(input.opposite(), 32.0));
-                assert!(restored.restore_state(pos, 0, k.saved_state(pos, 0).unwrap()));
-                assert!(restored.restore_state(motor_pos, 0, k.saved_state(motor_pos, 0).unwrap()));
+                restored.set(pos, Part::split_shaft(Axis::Y, modifier));
+                restored.set(motor_pos, motor(input.opposite(), 32.0));
+                assert!(restored.restore_state(pos, k.saved_state(pos).unwrap()));
+                assert!(restored.restore_state(motor_pos, k.saved_state(motor_pos).unwrap()));
                 solve(&mut restored);
-                assert_eq!(restored.network_membership(pos, 0), expected);
-                assert_eq!(restored.network_membership(motor_pos, 0), expected);
+                assert_eq!(restored.network_membership(pos), expected);
+                assert_eq!(restored.network_membership(motor_pos), expected);
                 k.remove(pos);
                 solve(&mut k);
                 assert_eq!(
-                    k.network_membership(motor_pos, 0),
+                    k.network_membership(motor_pos),
                     Some((network_id(motor_pos), 1))
                 );
             }
@@ -3273,19 +3127,19 @@ mod tests {
     #[test]
     fn split_shafts_cut_or_reverse() {
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 12.0));
-        k.set([0, 0, 0], 0, Part::split_shaft(Axis::X, -1.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([-1, 0, 0], motor(Dir::East, 12.0));
+        k.set([0, 0, 0], Part::split_shaft(Axis::X, -1.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
         assert_eq!(
-            k.speed([1, 0, 0], 0),
+            k.speed([1, 0, 0]),
             Some(-12.0),
             "a powered gearshift reverses"
         );
-        k.set([0, 0, 0], 0, Part::split_shaft(Axis::X, 0.0));
+        k.set([0, 0, 0], Part::split_shaft(Axis::X, 0.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(0.0), "a powered clutch cuts");
-        assert_eq!(k.speed([0, 0, 0], 0), Some(12.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0), "a powered clutch cuts");
+        assert_eq!(k.speed([0, 0, 0]), Some(12.0));
     }
 
     #[test]
@@ -3295,15 +3149,14 @@ mod tests {
         let clutch = |k: &mut Kinetics, on: bool| {
             k.set(
                 [0, 0, 0],
-                0,
                 Part::split_shaft(Axis::X, if on { 0.0 } else { 1.0 }),
             );
         };
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([0, 0, 0], 0, Part::half(Dir::West));
+        k.set([-1, 0, 0], motor(Dir::East, 16.0));
+        k.set([0, 0, 0], Part::half(Dir::West));
         clutch(&mut k, false);
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         k.advance();
         solve(&mut k);
         let mut broke = None;
@@ -3319,13 +3172,13 @@ mod tests {
         // 4 a tick net (5 a change, 1 a tick): past 128 at the start on tick 32.
         let t = broke.expect("the driven shaft breaks");
         assert!((30..=34).contains(&t), "broke at {t}");
-        assert_eq!(k.speed([0, 0, 0], 0), Some(16.0), "the clutch stays");
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0), "the clutch stays");
         // Toggled every 20 ticks it never breaks: the tally falls back to 0 between.
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([0, 0, 0], 0, Part::half(Dir::West));
+        k.set([-1, 0, 0], motor(Dir::East, 16.0));
+        k.set([0, 0, 0], Part::half(Dir::West));
         clutch(&mut k, false);
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         for t in 0..2000 {
             k.advance();
             if t % 20 == 0 {
@@ -3342,13 +3195,13 @@ mod tests {
         let mut k = Kinetics::new();
         for n in 0..3 {
             let z = n * 10;
-            k.set([0, 0, z], 0, motor(Dir::East, 16.0));
+            k.set([0, 0, z], motor(Dir::East, 16.0));
             for x in 1..=100 {
-                k.set([x, 0, z], 0, Part::shaft(Axis::X));
+                k.set([x, 0, z], Part::shaft(Axis::X));
             }
         }
         k.solve(&mut Vec::new());
-        k.set([101, 0, 10], 0, Part::shaft(Axis::X));
+        k.set([101, 0, 10], Part::shaft(Axis::X));
         let stats = k.solve(&mut Vec::new());
         assert_eq!(
             stats,
@@ -3378,12 +3231,12 @@ mod tests {
         // while the far gearshift survives. Placement shapes update the previous
         // drive after the new block's onPlace, retaining its kinetic entity.
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 32.0));
+        k.set([-1, 0, 0], motor(Dir::East, 32.0));
         solve(&mut k);
         for z in 0..5 {
-            k.set([0, 0, z], 0, drive(false, z != 0, 1.0));
+            k.set([0, 0, z], drive(false, z != 0, 1.0));
             if z > 0 {
-                k.change_block_state([0, 0, z - 1], 0, drive(true, z > 1, 1.0), true);
+                k.change_block_state([0, 0, z - 1], drive(true, z > 1, 1.0), true);
             }
             solve(&mut k);
         }
@@ -3399,12 +3252,12 @@ mod tests {
             .nodes
             .iter()
             .filter(|n| n.live)
-            .map(|n| (n.pos, n.part, k.saved_state(n.pos, 0).unwrap()))
+            .map(|n| (n.pos, n.part, k.saved_state(n.pos).unwrap()))
             .collect();
         k = Kinetics::new();
         for (pos, part, saved) in records {
-            k.set(pos, 0, part);
-            k.restore_state(pos, 0, saved);
+            k.set(pos, part);
+            k.restore_state(pos, saved);
         }
         solve(&mut k);
         k.chain_signal_changed([0, 0, 0], 1.25); // signal 3, tick 42
@@ -3415,36 +3268,36 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Break { pos: [0, 0, 0] }))
         );
-        assert!(k.speed([0, 0, 4], 0).is_some());
+        assert!(k.speed([0, 0, 4]).is_some());
     }
 
     #[test]
     fn chain_drives_carry_their_speed_times_the_gearshift_s_modifier() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, drive(true, false, 1.0));
-        k.set([1, 0, 1], 0, drive(true, true, 1.0));
-        k.set([1, 0, 2], 0, drive(false, true, 1.0));
-        k.set([2, 0, 2], 0, Part::shaft(Axis::X));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], drive(true, false, 1.0));
+        k.set([1, 0, 1], drive(true, true, 1.0));
+        k.set([1, 0, 2], drive(false, true, 1.0));
+        k.set([2, 0, 2], Part::shaft(Axis::X));
         // Off the chain's line: a drive beside it on x does not join.
-        k.set([1, 1, 0], 0, drive(true, true, 1.0));
+        k.set([1, 1, 0], drive(true, true, 1.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 2], 0), Some(16.0));
-        assert_eq!(k.speed([2, 0, 2], 0), Some(16.0));
-        assert_eq!(k.speed([1, 1, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 2]), Some(16.0));
+        assert_eq!(k.speed([2, 0, 2]), Some(16.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(0.0));
         // An adjustable chain gearshift at 2 (signal 15) as the first: the chain turns twice as
         // fast (from 2 to 1), its own shaft as the motor.
-        k.set([1, 0, 0], 0, drive(true, false, 2.0));
+        k.set([1, 0, 0], drive(true, false, 2.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        assert_eq!(k.speed([1, 0, 1], 0), Some(32.0));
-        assert_eq!(k.speed([2, 0, 2], 0), Some(32.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        assert_eq!(k.speed([1, 0, 1]), Some(32.0));
+        assert_eq!(k.speed([2, 0, 2]), Some(32.0));
         // Neither going on toward the other (an end, then a start): they do not connect. One
         // toward the other is enough (Create checks both ways).
-        k.set([1, 0, 1], 0, drive(false, true, 1.0));
-        k.set([1, 0, 2], 0, drive(true, false, 1.0));
+        k.set([1, 0, 1], drive(false, true, 1.0));
+        k.set([1, 0, 2], drive(true, false, 1.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 2], 0), Some(0.0));
+        assert_eq!(k.speed([1, 0, 2]), Some(0.0));
     }
 
     fn controller(target: f32) -> Part {
@@ -3457,31 +3310,31 @@ mod tests {
     #[test]
     fn a_speed_controller_sets_the_large_cog_above_it() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, controller(64.0));
-        k.set([1, 1, 0], 0, Part::cog(Axis::Z, true));
-        k.set([2, 2, 0], 0, Part::cog(Axis::Z, false));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], controller(64.0));
+        k.set([1, 1, 0], Part::cog(Axis::Z, true));
+        k.set([2, 2, 0], Part::cog(Axis::Z, false));
         solve(&mut k);
-        assert_eq!(k.speed([1, 0, 0], 0), Some(16.0));
-        assert_eq!(k.speed([1, 1, 0], 0), Some(64.0));
-        assert_eq!(k.speed([2, 2, 0], 0), Some(-128.0));
+        assert_eq!(k.speed([1, 0, 0]), Some(16.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(64.0));
+        assert_eq!(k.speed([2, 2, 0]), Some(-128.0));
         // A cog on the controller's own axis is not set.
         let mut k2 = Kinetics::new();
-        k2.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k2.set([1, 0, 0], 0, controller(64.0));
-        k2.set([1, 1, 0], 0, Part::cog(Axis::X, true));
+        k2.set([0, 0, 0], motor(Dir::East, 16.0));
+        k2.set([1, 0, 0], controller(64.0));
+        k2.set([1, 1, 0], Part::cog(Axis::X, true));
         solve(&mut k2);
-        assert_eq!(k2.speed([1, 1, 0], 0), Some(0.0));
+        assert_eq!(k2.speed([1, 1, 0]), Some(0.0));
         // The controller not turning: nothing turns (getDesiredOutputSpeed: no source, 0).
         k.remove([0, 0, 0]);
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(0.0));
         // Target 0: the cog stays still.
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
         k.remove([1, 0, 0]);
-        k.set([1, 0, 0], 0, controller(0.0));
+        k.set([1, 0, 0], controller(0.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 0], 0), Some(0.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(0.0));
     }
 
     #[test]
@@ -3494,17 +3347,17 @@ mod tests {
         // recalculates and calculateStress prunes the member the world no longer holds
         // (observed create-fuzz ticks 9 and 10).
         let mut k = Kinetics::new();
-        k.set([-1, 8, 0], 0, motor(Dir::East, 32.0));
-        k.set([0, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([3, 8, 0], 0, motor(Dir::West, 32.0));
+        k.set([-1, 8, 0], motor(Dir::East, 32.0));
+        k.set([0, 8, 0], Part::shaft(Axis::X));
+        k.set([2, 8, 0], Part::shaft(Axis::X));
+        k.set([3, 8, 0], motor(Dir::West, 32.0));
         solve(&mut k);
         k.advance();
         solve(&mut k);
         let left = network_id([-1, 8, 0]);
         assert_eq!(k.networks.figures(Some(left)), (0.0, 2048.0, 2));
         // The joining shaft is placed between ticks and attaches at its first tick.
-        k.set([1, 8, 0], 0, Part::shaft(Axis::X));
+        k.set([1, 8, 0], Part::shaft(Axis::X));
         k.advance();
         let events = solve(&mut k);
         assert!(
@@ -3519,7 +3372,7 @@ mod tests {
         k.advance();
         solve(&mut k);
         assert_eq!(k.networks.figures(Some(left)), (0.0, 2048.0, 2));
-        assert!(!k.has_part([1, 8, 0], 0));
+        assert!(!k.has_part([1, 8, 0]));
     }
 
     #[test]
@@ -3531,26 +3384,22 @@ mod tests {
         // create-fuzz break-self-dependent, tick 6: the dependent at 0, the network at 3,
         // then 2).
         let mut k = Kinetics::new();
-        k.set([-1, 8, 0], 0, motor(Dir::East, 32.0));
-        k.set([0, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([2, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([3, 8, 0], 0, motor(Dir::West, 32.0));
-        k.set([1, 9, 0], 0, Part::cog(Axis::X, false));
+        k.set([-1, 8, 0], motor(Dir::East, 32.0));
+        k.set([0, 8, 0], Part::shaft(Axis::X));
+        k.set([2, 8, 0], Part::shaft(Axis::X));
+        k.set([3, 8, 0], motor(Dir::West, 32.0));
+        k.set([1, 9, 0], Part::cog(Axis::X, false));
         solve(&mut k);
         k.advance();
         solve(&mut k);
-        k.set([1, 8, 0], 0, Part::cog(Axis::X, false));
+        k.set([1, 8, 0], Part::cog(Axis::X, false));
         k.advance();
         let events = solve(&mut k);
         assert!(
             events.contains(&Event::Break { pos: [1, 8, 0] }),
             "{events:?}"
         );
-        assert_eq!(
-            k.speed([1, 9, 0], 0),
-            Some(0.0),
-            "the dependent stops at once"
-        );
+        assert_eq!(k.speed([1, 9, 0]), Some(0.0), "the dependent stops at once");
         let left = network_id([-1, 8, 0]);
         assert_eq!(k.networks.figures(Some(left)), (0.0, 2048.0, 3));
         k.advance();
@@ -3566,17 +3415,17 @@ mod tests {
         // large cog breaks and leaves the joiner's network in the same tick, and everything
         // it had overpowered stops (observed create-fuzz break-inwalk, tick 11).
         let mut k = Kinetics::new();
-        k.set([0, 8, 0], 0, motor(Dir::East, 200.0));
-        k.set([1, 8, 0], 0, Part::shaft(Axis::X));
-        k.set([3, 8, 0], 0, Part::cog(Axis::X, true));
-        k.set([3, 9, 1], 0, Part::cog(Axis::X, false));
-        k.set([4, 8, 0], 0, motor(Dir::West, -32.0));
+        k.set([0, 8, 0], motor(Dir::East, 200.0));
+        k.set([1, 8, 0], Part::shaft(Axis::X));
+        k.set([3, 8, 0], Part::cog(Axis::X, true));
+        k.set([3, 9, 1], Part::cog(Axis::X, false));
+        k.set([4, 8, 0], motor(Dir::West, -32.0));
         solve(&mut k);
         k.advance();
         solve(&mut k);
         let left = network_id([0, 8, 0]);
         assert_eq!(k.networks.figures(Some(left)), (0.0, 12800.0, 2));
-        k.set([2, 8, 0], 0, Part::shaft(Axis::X));
+        k.set([2, 8, 0], Part::shaft(Axis::X));
         k.advance();
         let events = solve(&mut k);
         assert!(
@@ -3588,12 +3437,8 @@ mod tests {
             (0.0, 12800.0, 3),
             "the broken conveyer leaves at once: the joiner's network counts three"
         );
-        assert_eq!(k.speed([3, 9, 1], 0), Some(0.0), "its dependent re-solves");
-        assert_eq!(
-            k.speed([4, 8, 0], 0),
-            Some(0.0),
-            "the overpowered motor stops"
-        );
+        assert_eq!(k.speed([3, 9, 1]), Some(0.0), "its dependent re-solves");
+        assert_eq!(k.speed([4, 8, 0]), Some(0.0), "the overpowered motor stops");
         k.advance();
         solve(&mut k);
         assert_eq!(
@@ -3631,14 +3476,13 @@ mod tests {
         ];
         let mut original = Kinetics::new();
         for (pos, part) in positions.into_iter().zip(parts) {
-            original.set(pos, 0, part);
+            original.set(pos, part);
         }
         solve(&mut original);
         // The crank starts turning: everyone joins through its propagation, and the added
         // members' networkDirty recalculations sync one size onto every saved record.
         original.set(
             [-2, 0, 0],
-            0,
             Part {
                 generated: -32.0,
                 ..crank
@@ -3647,7 +3491,7 @@ mod tests {
         solve(&mut original);
         original.advance();
         solve(&mut original);
-        let saved = positions.map(|pos| original.saved_state(pos, 0).unwrap());
+        let saved = positions.map(|pos| original.saved_state(pos).unwrap());
         let net = saved[0].network.unwrap().id;
         assert_eq!(original.networks.figures(Some(net)), (128.0, 256.0, 4));
         assert!(saved.iter().all(|s| s.network.unwrap().size == 4));
@@ -3663,17 +3507,17 @@ mod tests {
             parts[3],
         ];
         for ((pos, part), saved) in positions.into_iter().zip(loaded_parts).zip(&saved) {
-            loaded.set(pos, 0, part);
-            assert!(loaded.restore_state(pos, 0, *saved));
+            loaded.set(pos, part);
+            assert!(loaded.restore_state(pos, *saved));
         }
         // The gearshift powers: neighborChanged detaches, the state commits, and the
         // scheduled tick re-attaches before any of the fresh entities tick.
         loaded.detach_transmission([0, 0, 0]);
-        loaded.change_block_state([0, 0, 0], 0, Part::split_shaft(Axis::X, -1.0), true);
+        loaded.change_block_state([0, 0, 0], Part::split_shaft(Axis::X, -1.0), true);
         // `GearshiftBlock.detachKinetics` only runs `handleRemoved`: `NeedsSpeedUpdate` stays
         // false. A reload re-attaches anyway, since `KineticBlockEntity.read` leaves the
         // constructor's `updateSpeed` (`restore_state`).
-        let detached = positions.map(|pos| loaded.saved_state(pos, 0).unwrap());
+        let detached = positions.map(|pos| loaded.saved_state(pos).unwrap());
         let mut reloaded = Kinetics::new();
         let reloaded_parts = [
             Part {
@@ -3685,13 +3529,13 @@ mod tests {
             parts[3],
         ];
         for ((pos, part), saved) in positions.into_iter().zip(reloaded_parts).zip(&detached) {
-            reloaded.set(pos, 0, part);
-            assert!(reloaded.restore_state(pos, 0, *saved));
+            reloaded.set(pos, part);
+            assert!(reloaded.restore_state(pos, *saved));
         }
         reloaded.advance();
         solve(&mut reloaded);
         assert_eq!(
-            reloaded.speed([1, 0, 0], 0),
+            reloaded.speed([1, 0, 0]),
             Some(32.0),
             "the reloaded gearshift attached on its first tick"
         );
@@ -3702,61 +3546,55 @@ mod tests {
         assert_eq!(loaded.networks.figures(Some(net)), (128.0, 256.0, 4));
         for pos in positions {
             assert_eq!(
-                loaded.saved_state(pos, 0).unwrap().network.unwrap().size,
+                loaded.saved_state(pos).unwrap().network.unwrap().size,
                 4,
                 "{pos:?}"
             );
         }
-        assert_eq!(loaded.speed([1, 0, 0], 0), Some(32.0));
+        assert_eq!(loaded.speed([1, 0, 0]), Some(32.0));
     }
 
     #[test]
     fn a_turning_cog_drives_a_still_controller_at_its_target() {
         let mut k = Kinetics::new();
-        k.set([1, 0, 0], 0, controller(-48.0));
-        k.set([2, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([1, 1, 0], 0, Part::cog(Axis::Z, true));
-        k.set([1, 1, -1], 0, motor(Dir::South, 16.0));
+        k.set([1, 0, 0], controller(-48.0));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
+        k.set([1, 1, 0], Part::cog(Axis::Z, true));
+        k.set([1, 1, -1], motor(Dir::South, 16.0));
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 0], 0), Some(16.0));
-        assert_eq!(k.speed([2, 0, 0], 0), Some(-48.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(16.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(-48.0));
     }
 
     #[test]
     fn a_controlled_cog_shares_its_controller_s_stress() {
         let mut k = Kinetics::new();
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0)); // 1024 SU
-        k.set([1, 0, 0], 0, controller(128.0));
+        k.set([0, 0, 0], motor(Dir::East, 16.0)); // 1024 SU
+        k.set([1, 0, 0], controller(128.0));
         k.set(
             [1, 1, 0],
-            0,
             Part {
                 impact: 8.0, // 8 * 128 = 1024 SU: at capacity
                 ..Part::cog(Axis::Z, true)
             },
         );
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 0], 0), Some(128.0));
+        assert_eq!(k.speed([1, 1, 0]), Some(128.0));
         k.set(
             [1, 1, 1],
-            0,
             Part {
                 impact: 1.0,
                 ..Part::shaft(Axis::Z)
             },
         );
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 0], 0), Some(0.0), "overstressed");
+        assert_eq!(k.speed([1, 1, 0]), Some(0.0), "overstressed");
         assert_eq!(
-            k.theoretical([1, 1, 0], 0),
+            k.theoretical([1, 1, 0]),
             Some((128.0, true)),
             "still turned at its target in theory"
         );
-        assert_eq!(
-            k.speed([1, 0, 0], 0),
-            Some(0.0),
-            "the controller's side too"
-        );
+        assert_eq!(k.speed([1, 0, 0]), Some(0.0), "the controller's side too");
     }
 
     /// A sequenced gearshift on x: one split shaft whose output face turns at `modifier` times
@@ -3764,7 +3602,6 @@ mod tests {
     fn sequencer(k: &mut Kinetics, pos: [i32; 3], modifier: f32) {
         k.set(
             pos,
-            0,
             Part {
                 context: SequenceContextSource::Owned,
                 ..Part::split_shaft(Axis::X, modifier)
@@ -3777,28 +3614,28 @@ mod tests {
         for (m, expect) in [(2.0, 24.0), (-1.0, -12.0), (-2.0, -24.0), (0.0, 0.0)] {
             // Turned from the west.
             let mut k = Kinetics::new();
-            k.set([-1, 0, 0], 0, motor(Dir::East, 12.0));
+            k.set([-1, 0, 0], motor(Dir::East, 12.0));
             sequencer(&mut k, [0, 0, 0], m);
-            k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+            k.set([1, 0, 0], Part::shaft(Axis::X));
             solve(&mut k);
-            assert_eq!(k.speed([1, 0, 0], 0), Some(expect), "west, {m}");
-            assert_eq!(k.speed([0, 0, 0], 0), Some(12.0));
+            assert_eq!(k.speed([1, 0, 0]), Some(expect), "west, {m}");
+            assert_eq!(k.speed([0, 0, 0]), Some(12.0));
             // Turned from the east: the west face turns at the modifier times it too.
             let mut k = Kinetics::new();
-            k.set([1, 0, 0], 0, motor(Dir::West, -12.0));
+            k.set([1, 0, 0], motor(Dir::West, -12.0));
             sequencer(&mut k, [0, 0, 0], m);
-            k.set([-1, 0, 0], 0, Part::shaft(Axis::X));
+            k.set([-1, 0, 0], Part::shaft(Axis::X));
             solve(&mut k);
-            assert_eq!(k.speed([-1, 0, 0], 0), Some(expect), "east, {m}");
-            assert_eq!(k.speed([0, 0, 0], 0), Some(12.0));
+            assert_eq!(k.speed([-1, 0, 0]), Some(expect), "east, {m}");
+            assert_eq!(k.speed([0, 0, 0]), Some(12.0));
             assert_eq!(k.face_speed([0, 0, 0], Dir::East), Some(12.0));
             assert_eq!(k.face_speed([0, 0, 0], Dir::West), Some(expect));
         }
         // Past 256 RPM breaks it.
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 200.0));
+        k.set([-1, 0, 0], motor(Dir::East, 200.0));
         sequencer(&mut k, [0, 0, 0], 2.0);
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         let e = solve(&mut k);
         assert!(e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
     }
@@ -3811,9 +3648,9 @@ mod tests {
             _ => ([1, 0, 0], [-1, 0, 0]),
         };
         let mut k = Kinetics::new();
-        k.set(near, 0, motor(first.opposite(), 16.0));
+        k.set(near, motor(first.opposite(), 16.0));
         sequencer(&mut k, [0, 0, 0], 0.0);
-        k.set(far, 0, motor(first, 16.0));
+        k.set(far, motor(first, 16.0));
         k
     }
 
@@ -3828,18 +3665,18 @@ mod tests {
         assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
         let (gearshift, east, west) = ([0, 0, 0], [1, 0, 0], [-1, 0, 0]);
         assert_eq!(
-            k.network_membership(gearshift, 0),
+            k.network_membership(gearshift),
             Some((network_id(east), 2)),
             "the east network holds the motor and the gearshift"
         );
-        assert_eq!(k.network_membership(east, 0), Some((network_id(east), 2)));
+        assert_eq!(k.network_membership(east), Some((network_id(east), 2)));
         assert_eq!(
-            k.network_membership(west, 0),
+            k.network_membership(west),
             Some((network_id(west), 1)),
             "the gearshift is in no second network"
         );
-        assert_eq!(k.speed(gearshift, 0), Some(-16.0));
-        assert_eq!(k.speed(west, 0), Some(16.0), "the west motor turns alone");
+        assert_eq!(k.speed(gearshift), Some(-16.0));
+        assert_eq!(k.speed(west), Some(16.0), "the west motor turns alone");
         assert_eq!(k.face_speed(gearshift, Dir::East), Some(-16.0));
         assert_eq!(k.face_speed(gearshift, Dir::West), Some(0.0), "dead face");
         assert_eq!(k.source_facing(gearshift), Some(Dir::East));
@@ -3855,15 +3692,12 @@ mod tests {
             k.advance();
             let e = solve(&mut k);
             assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
-            assert_eq!(
-                k.network_membership(gearshift, 0),
-                Some((network_id(west), 2))
-            );
-            assert_eq!(k.network_membership(east, 0), Some((network_id(east), 1)));
+            assert_eq!(k.network_membership(gearshift), Some((network_id(west), 2)));
+            assert_eq!(k.network_membership(east), Some((network_id(east), 1)));
             assert_eq!(k.face_speed(gearshift, Dir::West), Some(16.0));
             assert_eq!(k.face_speed(gearshift, Dir::East), Some(0.0), "dead face");
         }
-        assert_eq!(k.speed(east, 0), Some(-16.0), "the east motor turns alone");
+        assert_eq!(k.speed(east), Some(-16.0), "the east motor turns alone");
         assert!(k.flicker_score(gearshift) <= 5, "turned on once");
     }
 
@@ -3872,26 +3706,20 @@ mod tests {
         let mut k = between_two_motors(Dir::West);
         let (gearshift, east, west) = ([0, 0, 0], [1, 0, 0], [-1, 0, 0]);
         solve(&mut k);
-        assert_eq!(
-            k.network_membership(gearshift, 0),
-            Some((network_id(west), 2))
-        );
+        assert_eq!(k.network_membership(gearshift), Some((network_id(west), 2)));
         // The west motor goes: the gearshift has no source, so both its faces are open again.
         k.remove(west);
         solve(&mut k);
-        assert_eq!(k.speed(gearshift, 0), Some(0.0));
-        assert_eq!(k.network_membership(gearshift, 0), None);
+        assert_eq!(k.speed(gearshift), Some(0.0));
+        assert_eq!(k.network_membership(gearshift), None);
         assert_eq!(k.source_facing(gearshift), None);
-        assert_eq!(k.speed(east, 0), Some(-16.0));
+        assert_eq!(k.speed(east), Some(-16.0));
         // The east motor turns faster (`updateGeneratedRotation`) and reaches it.
-        k.set(east, 0, motor(Dir::West, 32.0));
+        k.set(east, motor(Dir::West, 32.0));
         let e = solve(&mut k);
         assert!(!e.iter().any(|x| matches!(x, Event::Break { .. })), "{e:?}");
-        assert_eq!(k.speed(gearshift, 0), Some(-32.0));
-        assert_eq!(
-            k.network_membership(gearshift, 0),
-            Some((network_id(east), 2))
-        );
+        assert_eq!(k.speed(gearshift), Some(-32.0));
+        assert_eq!(k.network_membership(gearshift), Some((network_id(east), 2)));
         assert_eq!(k.source_facing(gearshift), Some(Dir::East));
         assert_eq!(k.face_speed(gearshift, Dir::West), Some(0.0), "dead face");
     }
@@ -3903,7 +3731,7 @@ mod tests {
         // one less a tick, until it is past 128 and breaks, whichever side turns it.
         for (drive, at) in [(Dir::East, [-1, 0, 0]), (Dir::West, [1, 0, 0])] {
             let mut k = Kinetics::new();
-            k.set(at, 0, motor(drive, 16.0));
+            k.set(at, motor(drive, 16.0));
             sequencer(&mut k, [0, 0, 0], 0.0);
             k.advance();
             solve(&mut k);
@@ -3919,11 +3747,11 @@ mod tests {
             }
             let t = broke.unwrap_or_else(|| panic!("{drive:?}: the gearshift breaks"));
             assert!((10..=25).contains(&t), "{drive:?}: broke at {t}");
-            assert!(!k.has_part([0, 0, 0], 0));
-            assert_eq!(k.speed(at, 0), Some(convert_to_direction(16.0, drive)));
+            assert!(!k.has_part([0, 0, 0]));
+            assert_eq!(k.speed(at), Some(convert_to_direction(16.0, drive)));
             // A new instruction every 20 ticks never does: the tally falls back between.
             let mut k = Kinetics::new();
-            k.set(at, 0, motor(drive, 16.0));
+            k.set(at, motor(drive, 16.0));
             sequencer(&mut k, [0, 0, 0], 0.0);
             for t in 0..400 {
                 k.advance();
@@ -3947,18 +3775,18 @@ mod tests {
         // A gearshift turned from the west running "turn 90 degrees" at double speed: its east
         // side takes it; a large cog geared down from it turns half as far.
         let mut k = Kinetics::new();
-        k.set([-1, 0, 0], 0, motor(Dir::East, 12.0));
+        k.set([-1, 0, 0], motor(Dir::East, 12.0));
         sequencer(&mut k, [0, 0, 0], 2.0);
-        k.set_sequence_context([0, 0, 0], 0, Some((ctx(false, 90.0), 90.0 / 24.0)));
-        k.set([1, 0, 0], 0, Part::cog(Axis::X, false));
-        k.set([1, 1, 1], 0, Part::cog(Axis::X, true));
+        k.set_sequence_context([0, 0, 0], Some((ctx(false, 90.0), 90.0 / 24.0)));
+        k.set([1, 0, 0], Part::cog(Axis::X, false));
+        k.set([1, 1, 1], Part::cog(Axis::X, true));
         solve(&mut k);
-        assert_eq!(k.speed([1, 1, 1], 0), Some(-12.0));
-        assert_eq!(k.sequence_limit([1, 0, 0], 0, false), Some(90.0));
-        assert_eq!(k.sequence_limit([1, 1, 1], 0, false), Some(45.0));
-        assert_eq!(k.sequence_limit([1, 0, 0], 0, true), None, "not a distance");
+        assert_eq!(k.speed([1, 1, 1]), Some(-12.0));
+        assert_eq!(k.sequence_limit([1, 0, 0], false), Some(90.0));
+        assert_eq!(k.sequence_limit([1, 1, 1], false), Some(45.0));
+        assert_eq!(k.sequence_limit([1, 0, 0], true), None, "not a distance");
         assert_eq!(
-            k.sequence_limit([-1, 0, 0], 0, false),
+            k.sequence_limit([-1, 0, 0], false),
             None,
             "the side turning it"
         );
@@ -3967,7 +3795,6 @@ mod tests {
         let mut reattached = Vec::new();
         k.set_sequence_context(
             [0, 0, 0],
-            0,
             Some((
                 Context {
                     run: 2,
@@ -3988,16 +3815,15 @@ mod tests {
         let mut k = Kinetics::new();
         k.set(
             [0, 0, 0],
-            0,
             Part {
                 context: SequenceContextSource::Owned,
                 ..motor(Dir::East, 32.0)
             },
         );
-        k.set_sequence_context([0, 0, 0], 0, Some((ctx(false, 45.0), 45.0 / 32.0)));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
+        k.set_sequence_context([0, 0, 0], Some((ctx(false, 45.0), 45.0 / 32.0)));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
         solve(&mut k);
-        assert_eq!(k.sequence_limit([1, 0, 0], 0, false), Some(45.0));
+        assert_eq!(k.sequence_limit([1, 0, 0], false), Some(45.0));
     }
 
     #[test]
@@ -4007,7 +3833,6 @@ mod tests {
         let mut k = Kinetics::new();
         k.set(
             [-1, 0, 0],
-            0,
             Part {
                 context: SequenceContextSource::Owned,
                 ..motor(Dir::East, 32.0)
@@ -4015,7 +3840,6 @@ mod tests {
         );
         k.set_sequence_context(
             [-1, 0, 0],
-            0,
             Some((
                 Context {
                     distance: false,
@@ -4027,16 +3851,15 @@ mod tests {
         );
         k.set(
             [0, 0, 0],
-            0,
             Part {
                 context: SequenceContextSource::Owned,
                 ..Part::shaft(Axis::X)
             },
         );
         solve(&mut k);
-        assert_eq!(k.speed([0, 0, 0], 0), Some(32.0));
-        assert_eq!(k.sequence_limit([0, 0, 0], 0, false), None);
-        assert_eq!(k.saved_state([0, 0, 0], 0).unwrap().sequence, None);
+        assert_eq!(k.speed([0, 0, 0]), Some(32.0));
+        assert_eq!(k.sequence_limit([0, 0, 0], false), None);
+        assert_eq!(k.saved_state([0, 0, 0]).unwrap().sequence, None);
     }
 
     #[test]
@@ -4044,11 +3867,11 @@ mod tests {
         // Motor -> controller -> small cog -> large cog -> controlled cog.
         let build = |target: f32| {
             let mut k = Kinetics::new();
-            k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-            k.set([1, 0, 0], 0, controller(target));
-            k.set([2, 0, 0], 0, Part::cog(Axis::X, false));
-            k.set([2, 1, 1], 0, Part::cog(Axis::X, true));
-            k.set([1, 1, 0], 0, Part::cog(Axis::Z, true));
+            k.set([0, 0, 0], motor(Dir::East, 16.0));
+            k.set([1, 0, 0], controller(target));
+            k.set([2, 0, 0], Part::cog(Axis::X, false));
+            k.set([2, 1, 1], Part::cog(Axis::X, true));
+            k.set([1, 1, 0], Part::cog(Axis::Z, true));
             let e = solve(&mut k);
             (k, e)
         };
@@ -4065,7 +3888,7 @@ mod tests {
                 "{target}: {e:?}"
             );
             if target == -8.0 {
-                assert_eq!(k.speed([1, 1, 0], 0), Some(-8.0));
+                assert_eq!(k.speed([1, 1, 0]), Some(-8.0));
             }
             if target == 0.0 {
                 assert!(e.contains(&Event::Break { pos: [2, 1, 1] }));
@@ -4078,9 +3901,9 @@ mod tests {
         // Its east face reached around the gearshift by cogs, at the west face's speed.
         for (m, breaks) in [(1.0, false), (2.0, true), (-1.0, true), (0.0, false)] {
             let mut k = Kinetics::new();
-            k.set([-2, 0, 0], 0, motor(Dir::East, 12.0));
+            k.set([-2, 0, 0], motor(Dir::East, 12.0));
             for p in [[-1, 0, 0], [-1, 1, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] {
-                k.set(p, 0, Part::cog(Axis::X, false));
+                k.set(p, Part::cog(Axis::X, false));
             }
             sequencer(&mut k, [0, 0, 0], m);
             let e = solve(&mut k);
@@ -4095,34 +3918,34 @@ mod tests {
     #[test]
     fn membership_reads_the_existing_network_and_its_size() {
         let mut k = Kinetics::new();
-        assert_eq!(k.network_membership([0, 0, 0], 0), None);
-        k.set([0, 0, 0], 0, motor(Dir::East, 16.0));
-        k.set([1, 0, 0], 0, Part::shaft(Axis::X));
-        k.set([0, 0, 10], 0, motor(Dir::East, 16.0));
+        assert_eq!(k.network_membership([0, 0, 0]), None);
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([0, 0, 10], motor(Dir::East, 16.0));
         k.solve(&mut Vec::new());
         assert_eq!(
-            k.network_membership([0, 0, 0], 0),
+            k.network_membership([0, 0, 0]),
             Some((network_id([0, 0, 0]), 2))
         );
         assert_eq!(
-            k.network_membership([1, 0, 0], 0),
-            k.network_membership([0, 0, 0], 0)
+            k.network_membership([1, 0, 0]),
+            k.network_membership([0, 0, 0])
         );
         assert_eq!(
-            k.network_membership([0, 0, 10], 0),
+            k.network_membership([0, 0, 10]),
             Some((network_id([0, 0, 10]), 1))
         );
         k.remove([0, 0, 0]);
         k.solve(&mut Vec::new());
-        assert_eq!(k.network_membership([1, 0, 0], 0), None);
+        assert_eq!(k.network_membership([1, 0, 0]), None);
     }
 
     #[test]
     fn only_watched_parts_of_solved_networks_are_touched() {
         let mut k = Kinetics::new();
         for z in [0, 10] {
-            k.set([0, 0, z], 0, motor(Dir::East, 16.0));
-            k.set([1, 0, z], 0, Part::shaft(Axis::X));
+            k.set([0, 0, z], motor(Dir::East, 16.0));
+            k.set([1, 0, z], Part::shaft(Axis::X));
         }
         k.watch([1, 0, 0], true);
         k.solve(&mut Vec::new());
@@ -4130,18 +3953,18 @@ mod tests {
         k.take_touched(&mut out);
         assert_eq!(out, [[1, 0, 0]]);
         // The other network solves: nothing to read.
-        k.set([2, 0, 10], 0, Part::shaft(Axis::X));
+        k.set([2, 0, 10], Part::shaft(Axis::X));
         k.solve(&mut Vec::new());
         out.clear();
         k.take_touched(&mut out);
         assert!(out.is_empty());
         // Its own does, until it is no longer watched.
-        k.set([2, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
         k.solve(&mut Vec::new());
         k.take_touched(&mut out);
         assert_eq!(out, [[1, 0, 0]]);
         k.watch([1, 0, 0], false);
-        k.set([3, 0, 0], 0, Part::shaft(Axis::X));
+        k.set([3, 0, 0], Part::shaft(Axis::X));
         k.solve(&mut Vec::new());
         out.clear();
         k.take_touched(&mut out);

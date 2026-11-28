@@ -22,9 +22,7 @@ impl Kinetics {
         let pos = self.nodes[id as usize].pos;
         out.sort_by_key(|&(m, _)| {
             let o = sub(self.nodes[m as usize].pos, pos);
-            if o == [0, 0, 0] {
-                -1
-            } else if let Some(d) = Dir::from_offset(o) {
+            if let Some(d) = Dir::from_offset(o) {
                 d as i32
             } else if o.iter().all(|c| c.abs() <= 1) {
                 6 + (o[2] + 1) * 9 + (o[1] + 1) * 3 + o[0] + 1
@@ -54,7 +52,7 @@ impl Kinetics {
                 0.0
             } else if c.state.source.is_none() {
                 if targeting { target } else { 0.0 }
-            } else if c.state.source.is_some_and(|s| s.pos == w.pos) {
+            } else if c.state.source == Some(w.pos) {
                 if targeting {
                     target
                 } else {
@@ -139,14 +137,9 @@ impl Kinetics {
     pub(super) fn speed_changed(&mut self, id: u32, before: f32, changed: bool) {
         let n = &self.nodes[id as usize];
         let shown = n.state.speed;
-        let gain = if n.sub == 0 {
-            flicker_gain(before, shown)
-        } else {
-            0
-        };
-        self.add_flicker(id, gain);
+        self.add_flicker(id, flicker_gain(before, shown));
         let n = &self.nodes[id as usize];
-        if changed && n.sub == 0 {
+        if changed {
             self.speed_notifications.push((n.pos, shown));
         }
         self.on_speed_changed(id, before);
@@ -166,8 +159,7 @@ impl Kinetics {
                     self.update_from_network(id, n.state.capacity, n.state.stress, size);
                 }
             }
-            SpeedChanged::Sequencer if n.sub == 0 => self.sequencer_speed_changed(id, previous),
-            SpeedChanged::Sequencer => {}
+            SpeedChanged::Sequencer => self.sequencer_speed_changed(id, previous),
         }
     }
 
@@ -199,7 +191,7 @@ impl Kinetics {
         let net = self.nodes[source as usize].state.net;
         let seq = self.nodes[source as usize].state.seq;
         let speed = self.nodes[source as usize].state.speed;
-        let location = self_location(&self.nodes[source as usize]);
+        let location = self.nodes[source as usize].pos;
         let n = &mut self.nodes[id as usize];
         if n.state.source != Some(location) {
             self.saved_dirty.insert(n.pos);
@@ -231,12 +223,10 @@ impl Kinetics {
             self.remove_source(id);
             for m in self.get_connected_neighbours(id) {
                 let n = &self.nodes[m as usize];
-                if Some(self_location(&self.nodes[m as usize])) == missing
-                    || n.state.source.is_none()
-                {
+                if Some(self.nodes[m as usize].pos) == missing || n.state.source.is_none() {
                     continue;
                 }
-                if n.state.source != Some(self_location(&self.nodes[id as usize])) {
+                if n.state.source != Some(self.nodes[id as usize].pos) {
                     candidates.push(m);
                     continue;
                 }
@@ -262,17 +252,13 @@ impl Kinetics {
         }
         let n = &self.nodes[id as usize];
         let mut potential = Vec::new();
-        for o in neighbour_offsets(&n.part).chain(std::iter::once([0, 0, 0])) {
-            if let Some(pair) = self.at.get(&add(n.pos, o)) {
-                potential.extend(pair.iter().copied().filter(|&m| m != NONE));
-            }
+        for o in neighbour_offsets(&n.part) {
+            potential.extend(self.at.get(&add(n.pos, o)));
         }
         for pos in self.far.get(&n.pos).into_iter().flatten() {
-            if let Some(pair) = self.at.get(pos) {
-                potential.extend(pair.iter().copied().filter(|&m| m != NONE));
-            }
+            potential.extend(self.at.get(pos));
         }
-        let removed = self_location(n);
+        let removed = n.pos;
         // Java collects the positions once and reads each entity's source at its own turn,
         // after the earlier dependents' propagateMissingSource calls.
         for m in potential {
@@ -336,9 +322,7 @@ impl Kinetics {
                     }
                     continue;
                 }
-                if self.nodes[cur as usize].state.source
-                    == Some(self_location(&self.nodes[m as usize]))
-                {
+                if self.nodes[cur as usize].state.source == Some(self.nodes[m as usize].pos) {
                     self.remove_source(cur);
                 }
             } else if (other - new).abs() <= 1e-4 {
@@ -413,7 +397,7 @@ impl Kinetics {
         id: u32,
         prev: f32,
         generated: f32,
-        source: Option<PartLocation>,
+        source: Option<[i32; 3]>,
         events: &mut Vec<Event>,
     ) {
         if generated == 0.0 {
