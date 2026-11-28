@@ -77,7 +77,7 @@ mod station_draw;
 mod station_screen;
 mod structure;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_server;
 mod tracks;
 mod visuals;
 

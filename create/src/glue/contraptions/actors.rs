@@ -816,6 +816,17 @@ pub(crate) fn with_extras(mut carried: Carried, extras: &Carried) -> Carried {
     carried
 }
 
+fn put_controls(lv: &mut ServerLevel<'_>, pos: [i32; 3], controls: actors::Controls) {
+    with_world(|w| w.dims[lv.dim].controls.insert(pos, controls));
+    super::actor_draw::sync_controls(lv, pos);
+    mark_pos_unsaved(lv.dim, pos);
+}
+
+fn put_roller(dim: usize, pos: [i32; 3], settings: RollerSettings) {
+    with_world(|w| w.dims[dim].rollers.insert(pos, settings));
+    mark_pos_unsaved(dim, pos);
+}
+
 /// What a structure carried besides its blocks goes back where its blocks go, each offset `o`
 /// at `place(o)` (`addBlocksToWorld`): its contraption controls, only into a cell written back
 /// as contraption controls (`placed`), off as the contraption has their kind
@@ -833,9 +844,7 @@ pub(crate) fn release_extras(
         let p = place(o);
         if placed(p) && lv.create_block(p) == Some(Block::ContraptionControls) {
             c.disabled = actors::stays_disabled(&carried.disabled, &c.filter);
-            with_world(|w| w.dims[dim].controls.insert(p, c));
-            super::actor_draw::sync_controls(lv, p);
-            mark_pos_unsaved(dim, p);
+            put_controls(lv, p, c);
         }
     }
     let glued: Vec<Glue> = carried
@@ -1648,6 +1657,25 @@ pub(crate) fn return_refused_stored(
     }
 }
 
+/// What a contraption took from the standing blocks that refused removal as it assembled: their
+/// contraption controls' settings and their rollers' (`carry_extras`, `carry`).
+#[derive(Default)]
+pub(crate) struct RefusedSettings {
+    pub(super) controls: Vec<([i32; 3], actors::Controls)>,
+    pub(super) rollers: Vec<([i32; 3], RollerSettings)>,
+}
+
+/// Put back the settings the standing blocks that refused removal lost to the contraption, as
+/// they were: nothing moved, so a control keeps its `disabled` flag.
+pub(crate) fn return_refused_settings(lv: &mut ServerLevel<'_>, settings: RefusedSettings) {
+    for (p, c) in settings.controls {
+        put_controls(lv, p, c);
+    }
+    for (p, v) in settings.rollers {
+        put_roller(lv.dim, p, v);
+    }
+}
+
 /// Give cargo back to the standing blocks that refused removal. Only cleared cells keep
 /// their cargo on the contraption; carried fluid tanks retain their existing pruning rules.
 pub(crate) fn return_refused_cargo(
@@ -1933,7 +1961,6 @@ pub(super) fn release(
     carried: &mut Carried,
     placed: impl Fn([i32; 3]) -> bool,
 ) {
-    let dim = lv.dim;
     stop_actors(lv, &mut carried.actors);
     cancel_deployers(lv, key, carried);
     let at = |o: [i32; 3]| add(origin, o);
@@ -1941,9 +1968,7 @@ pub(super) fn release(
     for a in carried.actors.iter().filter(|a| a.kind == Kind::Roller) {
         let p = at(a.local);
         if placed(p) && lv.create_block(p) == Some(Block::MechanicalRoller) {
-            let v = (a.filter.clone(), a.mode);
-            with_world(|w| w.dims[dim].rollers.insert(p, v));
-            mark_pos_unsaved(dim, p);
+            put_roller(lv.dim, p, (a.filter.clone(), a.mode));
         }
     }
     release_storage(lv, key, at, &placed);

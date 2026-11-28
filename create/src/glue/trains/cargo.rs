@@ -72,8 +72,8 @@ pub fn expect(
 
 /// Carriage `car` of train `train` assembled with the cells in `refused` (world positions, its
 /// blocks at `origin` plus their offsets) left standing: what it carried for them is dropped from
-/// `blocks` and its controls, and its stored and held cargo goes back to the standing blocks
-/// (`actors::return_refused_cargo`).
+/// `blocks` and its controls, and its stored and held cargo and its controls' settings go back
+/// to the standing blocks (`actors::return_refused_cargo`, `actors::return_refused_settings`).
 pub fn drop_refused(
     lv: &mut ServerLevel<'_>,
     train: u32,
@@ -87,20 +87,18 @@ pub fn drop_refused(
     }
     let dim = lv.dim;
     let k = key(train, car);
-    let had_extras = EXTRAS.with_borrow_mut(|m| {
-        let Some(c) = m.get_mut(&(dim, k)) else {
-            return false;
-        };
-        crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
+    let settings = EXTRAS.with_borrow_mut(|m| {
+        let c = m.get_mut(&(dim, k))?;
+        let settings = crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
         if c.glue.is_empty() && c.controls.is_empty() {
             m.remove(&(dim, k));
         }
-        true
+        Some(settings)
     });
-    if !had_extras {
-        crate::glue::contraptions::drop_refused(origin, refused, blocks, None);
-    }
+    let settings = settings
+        .unwrap_or_else(|| crate::glue::contraptions::drop_refused(origin, refused, blocks, None));
     actors::return_refused_cargo(lv, k, origin, refused);
+    actors::return_refused_settings(lv, settings);
 }
 
 /// A carriage taken apart: its items go back into its storage blocks, each now at
@@ -435,5 +433,67 @@ mod tests {
             assert!(c.disabled.is_empty());
         });
         forget();
+    }
+
+    #[test]
+    fn drop_refused_returns_refused_controls_to_the_world() {
+        use super::super::test_server::{CONTROLS, TestServer, isolated_assembly};
+        use crate::glue::contraptions::num;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::trains::cargo::tests::drop_refused_returns_refused_controls_to_the_world",
+            || {
+                let (train, car, origin) = (7, 1, [10, 64, 20]);
+                let (cleared_at, refused_at) = (origin, [11, 64, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let cleared = Controls {
+                    filter: Some("create:mechanical_saw".into()),
+                    disabled: true,
+                    powered: false,
+                };
+                let refused = Controls {
+                    filter: Some("create:mechanical_drill".into()),
+                    disabled: true,
+                    powered: true,
+                };
+                for (p, c) in [(cleared_at, &cleared), (refused_at, &refused)] {
+                    s.place(p, CONTROLS);
+                    world.dims[0].controls.insert(p, c.clone());
+                }
+                let id = num(s.state(CONTROLS));
+                let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    carry(&mut lv, train, car, origin, &blocks);
+                    assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
+                    assert_eq!(
+                        EXTRAS.with_borrow(|m| m[&(0, key(train, car))].disabled.len()),
+                        2
+                    );
+
+                    drop_refused(
+                        &mut lv,
+                        train,
+                        car,
+                        origin,
+                        &HashSet::from([refused_at]),
+                        &mut blocks,
+                    );
+                    assert_eq!(blocks, vec![([0, 0, 0], id)]);
+                    EXTRAS.with_borrow(|m| {
+                        let c = &m[&(0, key(train, car))];
+                        assert_eq!(c.controls, vec![([0, 0, 0], cleared.clone())]);
+                        assert_eq!(c.disabled, vec![Some("create:mechanical_saw".to_owned())]);
+                    });
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].controls.get(&refused_at), Some(&refused));
+                        assert!(!w.dims[0].controls.contains_key(&cleared_at));
+                    })
+                    .unwrap();
+                });
+                forget();
+            },
+        );
     }
 }

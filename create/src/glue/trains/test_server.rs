@@ -18,18 +18,22 @@ use mod_api::{
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
-pub(super) const MIN_Y: i32 = -64;
-pub(super) const HEIGHT: i32 = 384;
+pub(crate) const MIN_Y: i32 = -64;
+pub(crate) const HEIGHT: i32 = 384;
 
-pub(super) const AIR: &str = "minecraft:air";
-pub(super) const BARREL: &str = "minecraft:barrel";
-pub(super) const STONE: &str = "minecraft:stone";
-pub(super) const ASSEMBLER: &str = "create:cart_assembler";
+pub(crate) const AIR: &str = "minecraft:air";
+pub(crate) const BARREL: &str = "minecraft:barrel";
+pub(crate) const STONE: &str = "minecraft:stone";
+pub(crate) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
-pub(super) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
-pub(super) const MINECART: &str = "minecraft:minecart";
+pub(crate) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
+pub(crate) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
-const CART_STATES: [&str; 6] = [AIR, BARREL, STONE, ASSEMBLER, ANCHOR, BELT];
+pub(crate) const CONTROLS: &str = "create:contraption_controls";
+pub(crate) const ROLLER: &str = "create:mechanical_roller[facing=north]";
+const CART_STATES: [&str; 8] = [
+    AIR, BARREL, STONE, ASSEMBLER, ANCHOR, BELT, CONTROLS, ROLLER,
+];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
 /// attachments (`attachments`) and the plain blocks the cart tests place.
@@ -50,34 +54,34 @@ impl Hooks for CartRegistration {
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
 #[derive(Clone)]
-pub(super) struct FakeCart {
-    pub(super) entity: EntityRef,
-    pub(super) uuid: u128,
-    pub(super) pos: [f64; 3],
+pub(crate) struct FakeCart {
+    pub(crate) entity: EntityRef,
+    pub(crate) uuid: u128,
+    pub(crate) pos: [f64; 3],
 }
 
-pub(super) struct TestServer {
-    pub(super) fake: FakeHost,
+pub(crate) struct TestServer {
+    pub(crate) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
     fill: Option<BlockState>,
-    pub(super) blocks: HashMap<[i32; 3], BlockState>,
-    pub(super) unloaded: HashSet<[i32; 2]>,
-    pub(super) refuse: HashSet<[i32; 3]>,
-    pub(super) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
-    pub(super) glue_present_at_write: bool,
-    pub(super) dropped: Vec<([f64; 3], u32)>,
-    pub(super) carts: Vec<FakeCart>,
-    pub(super) spawned: Vec<String>,
-    pub(super) rider: Option<EntityRef>,
-    pub(super) mounted: Option<(EntityRef, EntityRef)>,
-    pub(super) removed: Vec<(EntityRef, RemovalReason)>,
-    pub(super) teleports: Vec<EntityRef>,
+    pub(crate) blocks: HashMap<[i32; 3], BlockState>,
+    pub(crate) unloaded: HashSet<[i32; 2]>,
+    pub(crate) refuse: HashSet<[i32; 3]>,
+    pub(crate) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
+    pub(crate) glue_present_at_write: bool,
+    pub(crate) dropped: Vec<([f64; 3], u32)>,
+    pub(crate) carts: Vec<FakeCart>,
+    pub(crate) spawned: Vec<String>,
+    pub(crate) rider: Option<EntityRef>,
+    pub(crate) mounted: Option<(EntityRef, EntityRef)>,
+    pub(crate) removed: Vec<(EntityRef, RemovalReason)>,
+    pub(crate) teleports: Vec<EntityRef>,
 }
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
-pub(super) fn isolated_assembly(test: &str, run: impl FnOnce()) {
+pub(crate) fn isolated_assembly(test: &str, run: impl FnOnce()) {
     const CHILD: &str = "CREATE_CART_ASSEMBLY_TEST_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(test) {
         run();
@@ -119,7 +123,7 @@ impl TestServer {
     }
 
     /// A server whose block states are `table`: a name and its ordinal each, all of one block.
-    pub(super) fn with_states(table: &[(&'static str, u16)]) -> Self {
+    pub(crate) fn with_states(table: &[(&'static str, u16)]) -> Self {
         let fake = FakeHost::new();
         let key = mod_api::LevelHost::block_state(&fake, [0, 0, 0])
             .unwrap()
@@ -133,7 +137,7 @@ impl TestServer {
 
     /// A server with the mod registered (`attachments` registers the cart module's own), a
     /// minecart at each of `cart_positions`, and air wherever nothing is placed.
-    pub(super) fn with_carts(
+    pub(crate) fn with_carts(
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
@@ -167,16 +171,16 @@ impl TestServer {
         (server, world)
     }
 
-    pub(super) fn state(&self, name: &str) -> BlockState {
+    pub(crate) fn state(&self, name: &str) -> BlockState {
         self.block_state_id(name).unwrap()
     }
 
-    pub(super) fn place(&mut self, pos: [i32; 3], name: &str) {
+    pub(crate) fn place(&mut self, pos: [i32; 3], name: &str) {
         self.blocks.insert(pos, self.state(name));
         self.fake.level.set_block(pos, states::split(name).0);
     }
 
-    pub(super) fn barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
+    pub(crate) fn barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
         self.place(pos, BARREL);
         let item = self.item_key(&Identifier::parse(DIAMOND).unwrap()).unwrap();
         let stack = ItemStack::new(item, count).unwrap();
@@ -191,11 +195,11 @@ impl TestServer {
         stack
     }
 
-    pub(super) fn barrel_slot(&self, pos: [i32; 3]) -> Option<&ItemStack> {
+    pub(crate) fn barrel_slot(&self, pos: [i32; 3]) -> Option<&ItemStack> {
         self.fake.level.block_entity_at(pos)?.items.as_ref()?.slots[0].as_ref()
     }
 
-    pub(super) fn level(&mut self) -> ServerLevel<'_> {
+    pub(crate) fn level(&mut self) -> ServerLevel<'_> {
         let level = self.fake.level.level();
         ServerLevel {
             host: self,
@@ -596,7 +600,6 @@ impl EntityLifetimeBackendMut for TestServer {
     }
 }
 
-#[cfg(test)]
 mod tests {
     use super::*;
 
