@@ -14,6 +14,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::actors;
 use create_engine::Block;
 use create_engine::actors::Carried;
+use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use mod_api::{Compound, ItemStack, Tag};
 use std::cell::RefCell;
@@ -45,17 +46,23 @@ pub fn train_of(key: [i32; 3]) -> Option<u32> {
     (key[0] == i32::MIN).then_some(key[1] as u32)
 }
 
-/// The storage blocks of a carriage assembling (offsets from `origin`) give their items to it.
+/// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
+/// returns what an assembly that clears nothing puts back: the tank blocks taken, for
+/// `drop_refused`, and the original world-space glue.
 pub fn carry(
     lv: &mut ServerLevel<'_>,
     train: u32,
     car: usize,
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) {
-    actors::carry_storage(lv, key(train, car), origin, blocks);
-    let extras = actors::carry_extras(lv, origin, blocks, |_| false);
+) -> actors::AssemblyRollback {
+    let taken_parts = actors::carry_storage(lv, key(train, car), origin, blocks);
+    let (extras, original_glue) = actors::carry_extras(lv, origin, blocks, |_| false);
     keep_extras(lv.dim, key(train, car), extras);
+    actors::AssemblyRollback {
+        taken_parts,
+        original_glue,
+    }
 }
 
 /// A carriage about to be taken apart: what its other block entities and the engine kept for
@@ -72,14 +79,15 @@ pub fn expect(
 
 /// Carriage `car` of train `train` assembled with the cells in `refused` (world positions, its
 /// blocks at `origin` plus their offsets) left standing: what it carried for them is dropped from
-/// `blocks` and its controls, and its stored and held cargo goes back to the standing blocks
-/// (`actors::return_refused_cargo`).
+/// `blocks` and its controls, and its stored and held cargo and its controls' settings go back
+/// to the standing blocks (`actors::return_refused_cargo`, `actors::return_refused_settings`).
 pub fn drop_refused(
     lv: &mut ServerLevel<'_>,
     train: u32,
     car: usize,
     origin: [i32; 3],
     refused: &std::collections::HashSet<[i32; 3]>,
+    taken_parts: &actors::TakenParts,
     blocks: &mut Vec<([i32; 3], u32)>,
 ) {
     if refused.is_empty() {
@@ -87,20 +95,18 @@ pub fn drop_refused(
     }
     let dim = lv.dim;
     let k = key(train, car);
-    let had_extras = EXTRAS.with_borrow_mut(|m| {
-        let Some(c) = m.get_mut(&(dim, k)) else {
-            return false;
-        };
-        crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
+    let settings = EXTRAS.with_borrow_mut(|m| {
+        let c = m.get_mut(&(dim, k))?;
+        let settings = crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
         if c.glue.is_empty() && c.controls.is_empty() {
             m.remove(&(dim, k));
         }
-        true
+        Some(settings)
     });
-    if !had_extras {
-        crate::glue::contraptions::drop_refused(origin, refused, blocks, None);
-    }
-    actors::return_refused_cargo(lv, k, origin, refused);
+    let settings = settings
+        .unwrap_or_else(|| crate::glue::contraptions::drop_refused(origin, refused, blocks, None));
+    actors::return_refused_cargo(lv, k, origin, blocks, taken_parts, refused);
+    actors::return_refused_settings(lv, settings);
 }
 
 /// A carriage taken apart: its items go back into its storage blocks, each now at
@@ -116,6 +122,20 @@ pub fn release(
     if let Some(mut c) = EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car)))) {
         actors::release_extras(lv, &mut c, &place, &placed);
     }
+}
+
+/// Finishes a zero-cleared carriage rollback after `drop_refused` has returned its cargo
+/// and controls: the shrunk glue goes, the original spans go back.
+pub(super) fn abort(
+    lv: &mut ServerLevel<'_>,
+    train: u32,
+    car: usize,
+    place: impl Fn([i32; 3]) -> [i32; 3],
+    original: Vec<(usize, Glue)>,
+) {
+    actors::release_storage(lv, key(train, car), place, |_| false);
+    EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car))));
+    actors::put_glue(lv.dim, original);
 }
 
 /// Every stack the train's carriages hold.
@@ -336,7 +356,15 @@ mod tests {
             dim: 0,
             dimension: "minecraft:overworld",
         };
-        drop_refused(&mut lv, train, car, origin, refused, blocks);
+        drop_refused(
+            &mut lv,
+            train,
+            car,
+            origin,
+            refused,
+            &actors::TakenParts::new(),
+            blocks,
+        );
     }
 
     fn controls(filter: &str, disabled: bool) -> Controls {
@@ -435,5 +463,72 @@ mod tests {
             assert!(c.disabled.is_empty());
         });
         forget();
+    }
+
+    #[test]
+    fn drop_refused_returns_refused_controls_to_the_world() {
+        use super::super::test_server::{CONTROLS, TestServer, isolated_assembly};
+        use crate::glue::contraptions::num;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::trains::cargo::tests::drop_refused_returns_refused_controls_to_the_world",
+            || {
+                let (train, car, origin) = (7, 1, [10, 64, 20]);
+                let (cleared_at, refused_at) = (origin, [11, 64, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let cleared = Controls {
+                    filter: Some("create:mechanical_saw".into()),
+                    disabled: true,
+                    powered: false,
+                };
+                let refused = Controls {
+                    filter: Some("create:mechanical_drill".into()),
+                    disabled: true,
+                    powered: true,
+                };
+                for (p, c) in [(cleared_at, &cleared), (refused_at, &refused)] {
+                    s.place(p, CONTROLS);
+                    world.dims[0].controls.insert(p, c.clone());
+                }
+                let id = num(s.state(CONTROLS));
+                let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(
+                        carry(&mut lv, train, car, origin, &blocks)
+                            .original_glue
+                            .is_empty()
+                    );
+                    assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
+                    assert_eq!(
+                        EXTRAS.with_borrow(|m| m[&(0, key(train, car))].disabled.len()),
+                        2
+                    );
+
+                    drop_refused(
+                        &mut lv,
+                        train,
+                        car,
+                        origin,
+                        &HashSet::from([refused_at]),
+                        &actors::TakenParts::new(),
+                        &mut blocks,
+                    );
+                    assert_eq!(blocks, vec![([0, 0, 0], id)]);
+                    EXTRAS.with_borrow(|m| {
+                        let c = &m[&(0, key(train, car))];
+                        assert_eq!(c.controls, vec![([0, 0, 0], cleared.clone())]);
+                        assert_eq!(c.disabled, vec![Some("create:mechanical_saw".to_owned())]);
+                    });
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].controls.get(&refused_at), Some(&refused));
+                        assert!(!w.dims[0].controls.contains_key(&cleared_at));
+                    })
+                    .unwrap();
+                });
+                forget();
+            },
+        );
     }
 }

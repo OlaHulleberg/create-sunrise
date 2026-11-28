@@ -607,26 +607,32 @@ fn commit_assembly(
         return false;
     };
     // `MountedStorageManager`: the storage blocks' items ride with their carriage.
-    for (c, (shape, car)) in laid.carriages.iter().zip(&cars).enumerate() {
-        super::cargo::carry(lv, id, c, bogeys[shape.first].1, car);
-    }
+    let rollbacks: Vec<_> = laid
+        .carriages
+        .iter()
+        .zip(&cars)
+        .enumerate()
+        .map(|(c, (shape, car))| super::cargo::carry(lv, id, c, bogeys[shape.first].1, car))
+        .collect();
     for (c, (shape, car)) in laid.carriages.iter().zip(cars.iter_mut()).enumerate() {
         let b = bogeys[shape.first].1;
         let refused = remove_carriage_blocks(lv, b, car, air);
         if !refused.is_empty() {
-            super::cargo::drop_refused(lv, id, c, b, &refused, car);
+            super::cargo::drop_refused(lv, id, c, b, &refused, &rollbacks[c].taken_parts, car);
             prune_refused_riders(b, &refused, &mut riders, c);
         }
     }
     if cars.iter().all(Vec::is_empty) {
-        for (c, shape) in laid.carriages.iter().enumerate() {
+        // Last carriage first: each took its glue out of what the previous ones left, so the
+        // list comes back as it stood.
+        for (c, (shape, rollback)) in laid.carriages.iter().zip(rollbacks).enumerate().rev() {
             let b = bogeys[shape.first].1;
-            super::cargo::release(
+            super::cargo::abort(
                 lv,
                 id,
                 c,
                 |o| [b[0] + o[0], b[1] + o[1], b[2] + o[2]],
-                |_| false,
+                rollback.original_glue,
             );
         }
         return false;
@@ -1036,12 +1042,18 @@ mod tests {
     fn commit_assembly_zero_cleared_bails_out_and_releases_carried_cargo() {
         let _state = AssemblyState::new();
         let AssemblyFixture {
-            world,
+            mut world,
             server: mut s,
             laid,
             cars,
-            car0_glue,
+            ..
         } = assembly_fixture();
+        let past = Glue::span([12, 65, 0], [15, 65, 0]);
+        let apart = Glue::span([24, 65, 0], [25, 65, 0]);
+        let one = Glue::span([20, 65, 0], [21, 65, 0]);
+        // Each carriage takes one, with an untouched area between them: they unwind last first.
+        let glue_standing = vec![past, apart, one];
+        world.dims[0].glue.clone_from(&glue_standing);
         let standing = s.blocks.clone();
         let station = TARGET.station;
         let prior_failure = failure(0, station).unwrap();
@@ -1066,10 +1078,8 @@ mod tests {
                 Some(Some("Express".to_owned()))
             );
             assert_eq!(failure(0, station), Some(prior_failure));
-            assert_eq!(
-                with_world(|w| w.dims[0].glue.clone()),
-                Some(vec![car0_glue])
-            );
+            assert_eq!(s.glue_at_write, vec![Some(vec![apart]); 4]);
+            assert_eq!(with_world(|w| w.dims[0].glue.clone()), Some(glue_standing));
             assert_eq!(s.blocks, standing);
         });
     }

@@ -457,13 +457,21 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
             continue;
         };
         set_exception(lv, pos, None);
-        actors::carry_storage(lv, pos, pos, &blocks);
-        let mut extras = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+        let taken_parts = actors::carry_storage(lv, pos, pos, &blocks);
+        let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
         let refused = take_blocks(lv, pos, &blocks, air);
-        super::drop_refused_for(lv, pos, pos, &refused, &mut blocks, &mut extras);
+        super::drop_refused_for(
+            lv,
+            pos,
+            pos,
+            &refused,
+            &taken_parts,
+            &mut blocks,
+            &mut extras,
+        );
         if blocks.is_empty() {
             actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
-            actors::release_extras(lv, &mut extras, |o| add(pos, o), |_| false);
+            actors::return_original_glue(lv, &mut extras, original_glue);
             continue;
         }
         if !refused.is_empty() {
@@ -739,13 +747,22 @@ pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
                     continue;
                 };
                 set_exception(lv, pos, None);
-                actors::carry_storage(lv, pos, pos, &blocks);
-                let mut extras = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+                let taken_parts = actors::carry_storage(lv, pos, pos, &blocks);
+                let (mut extras, original_glue) =
+                    actors::carry_extras(lv, pos, &blocks, |p| p == pos);
                 let refused = take_blocks(lv, pos, &blocks, air);
-                super::drop_refused_for(lv, pos, pos, &refused, &mut blocks, &mut extras);
+                super::drop_refused_for(
+                    lv,
+                    pos,
+                    pos,
+                    &refused,
+                    &taken_parts,
+                    &mut blocks,
+                    &mut extras,
+                );
                 if blocks.is_empty() {
                     actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
-                    actors::release_extras(lv, &mut extras, |o| add(pos, o), |_| false);
+                    actors::return_original_glue(lv, &mut extras, original_glue);
                     continue;
                 }
                 if !refused.is_empty() {
@@ -906,12 +923,18 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
             continue;
         };
-        let mut carried = actors::carry(lv, c, c, &blocks, |p| p == shaft);
+        let (
+            mut carried,
+            actors::AssemblyRollback {
+                taken_parts,
+                original_glue,
+            },
+        ) = actors::carry(lv, c, c, &blocks, |p| p == shaft);
         let refused = take_blocks(lv, c, &blocks, air);
-        super::drop_refused_for(lv, c, c, &refused, &mut blocks, &mut carried);
+        super::drop_refused_for(lv, c, c, &refused, &taken_parts, &mut blocks, &mut carried);
         if blocks.is_empty() {
             actors::release_storage(lv, c, |o| add(c, o), |_| false);
-            actors::release_extras(lv, &mut carried, |o| add(c, o), |_| false);
+            actors::return_original_glue(lv, &mut carried, original_glue);
             continue;
         }
         crate::glue::advancements::assembled(lv, c, &blocks);
@@ -1346,12 +1369,26 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     };
     set_exception(lv, pos, None);
-    let mut carried = actors::carry(lv, pos, origin, &local, |p| p == pos);
+    let (
+        mut carried,
+        actors::AssemblyRollback {
+            taken_parts,
+            original_glue,
+        },
+    ) = actors::carry(lv, pos, origin, &local, |p| p == pos);
     let refused = super::remove_cells(lv, &cells, air);
-    super::drop_refused_for(lv, pos, origin, &refused, &mut blocks, &mut carried);
+    super::drop_refused_for(
+        lv,
+        pos,
+        origin,
+        &refused,
+        &taken_parts,
+        &mut blocks,
+        &mut carried,
+    );
     if refused.len() == cells.len() {
         actors::release_storage(lv, pos, |o| add(origin, o), |_| false);
-        actors::release_extras(lv, &mut carried, |o| add(origin, o), |_| false);
+        actors::return_original_glue(lv, &mut carried, original_glue);
         return;
     }
     crate::glue::advancements::assembled(lv, pos, &blocks);

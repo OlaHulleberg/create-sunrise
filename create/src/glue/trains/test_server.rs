@@ -3,6 +3,7 @@
 //! assembly tests, the carts and the rider's lifecycle.
 
 use crate::glue::{server::ServerLevel, states, world::with_world};
+use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
 use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
 use mod_api::prelude::*;
@@ -29,7 +30,12 @@ const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(super) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
-const CART_STATES: [&str; 6] = [AIR, BARREL, STONE, ASSEMBLER, ANCHOR, BELT];
+pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
+pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
+pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
+const CART_STATES: [&str; 9] = [
+    AIR, BARREL, STONE, ASSEMBLER, ANCHOR, BELT, CONTROLS, ROLLER, FLUID_TANK,
+];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
 /// attachments (`attachments`) and the plain blocks the cart tests place.
@@ -56,7 +62,7 @@ pub(super) struct FakeCart {
     pub(super) pos: [f64; 3],
 }
 
-pub(super) struct TestServer {
+pub(in crate::glue) struct TestServer {
     pub(super) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
@@ -65,7 +71,8 @@ pub(super) struct TestServer {
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(super) refuse: HashSet<[i32; 3]>,
     pub(super) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
-    pub(super) glue_present_at_write: bool,
+    /// The world's glue before each attempted write, or `None` if no world was open.
+    pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     pub(super) dropped: Vec<([f64; 3], u32)>,
     pub(super) carts: Vec<FakeCart>,
     pub(super) spawned: Vec<String>,
@@ -77,7 +84,7 @@ pub(super) struct TestServer {
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
-pub(super) fn isolated_assembly(test: &str, run: impl FnOnce()) {
+pub(in crate::glue) fn isolated_assembly(test: &str, run: impl FnOnce()) {
     const CHILD: &str = "CREATE_CART_ASSEMBLY_TEST_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(test) {
         run();
@@ -107,7 +114,7 @@ impl TestServer {
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
             writes: Vec::new(),
-            glue_present_at_write: false,
+            glue_at_write: Vec::new(),
             dropped: Vec::new(),
             carts: Vec::new(),
             spawned: Vec::new(),
@@ -133,7 +140,7 @@ impl TestServer {
 
     /// A server with the mod registered (`attachments` registers the cart module's own), a
     /// minecart at each of `cart_positions`, and air wherever nothing is placed.
-    pub(super) fn with_carts(
+    pub(in crate::glue) fn with_carts(
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
@@ -167,11 +174,11 @@ impl TestServer {
         (server, world)
     }
 
-    pub(super) fn state(&self, name: &str) -> BlockState {
+    pub(in crate::glue) fn state(&self, name: &str) -> BlockState {
         self.block_state_id(name).unwrap()
     }
 
-    pub(super) fn place(&mut self, pos: [i32; 3], name: &str) {
+    pub(in crate::glue) fn place(&mut self, pos: [i32; 3], name: &str) {
         self.blocks.insert(pos, self.state(name));
         self.fake.level.set_block(pos, states::split(name).0);
     }
@@ -195,7 +202,7 @@ impl TestServer {
         self.fake.level.block_entity_at(pos)?.items.as_ref()?.slots[0].as_ref()
     }
 
-    pub(super) fn level(&mut self) -> ServerLevel<'_> {
+    pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
         let level = self.fake.level.level();
         ServerLevel {
             host: self,
@@ -402,7 +409,8 @@ impl LevelBlocksBackendMut for TestServer {
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
         self.writes.push((pos, state, flags));
-        self.glue_present_at_write |= with_world(|w| !w.dims[0].glue.is_empty()).unwrap_or(false);
+        self.glue_at_write
+            .push(with_world(|w| w.dims[0].glue.clone()));
         let old = self.level_block_state(level, pos);
         if self.refuse.contains(&pos) || old == Some(state) {
             return Ok(false);
@@ -596,7 +604,6 @@ impl EntityLifetimeBackendMut for TestServer {
     }
 }
 
-#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -5,6 +5,7 @@
 //! as a box of the fluid at its level over the whole tank.
 
 use crate::potion::Contents;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 /// The fluids a tank can hold: vanilla's, Create's honey and chocolate, milk, Create's virtual
@@ -431,39 +432,68 @@ pub fn restore_mounted(
     controller: [i32; 3],
     cells: Vec<[i32; 3]>,
 ) -> Vec<([i32; 3], Option<Multi>)> {
+    restore_mounted_with_remainder(tank, controller, cells).parts
+}
+
+/// The restored cells of a carried tank and the fluid not assigned to them.
+pub struct MountedSplit {
+    pub parts: Vec<([i32; 3], Option<Multi>)>,
+    pub remaining: Tank,
+}
+
+/// As [`restore_mounted`], but also returns the fluid not assigned to the restored cells.
+pub fn restore_mounted_with_remainder(
+    tank: Multi,
+    controller: [i32; 3],
+    cells: Vec<[i32; 3]>,
+) -> MountedSplit {
     if !cells.contains(&controller) {
-        return Vec::new();
+        return MountedSplit {
+            parts: Vec::new(),
+            remaining: tank.tank,
+        };
     }
     let corner = cells.iter().fold(controller, |corner, pos| {
         std::array::from_fn(|i| corner[i].min(pos[i]))
     });
     if blocks(corner, tank.width, tank.height).all(|pos| cells.contains(&pos)) {
-        return cells
+        let parts = cells
             .into_iter()
             .map(|pos| (pos, (pos == corner).then_some(tank)))
             .collect();
+        return MountedSplit {
+            parts,
+            remaining: Tank::default(),
+        };
     }
     let mut remaining = tank.tank;
-    cells
-        .into_iter()
-        .map(|pos| {
-            let part =
-                remaining
-                    .drain_amount(CAPACITY)
-                    .map_or(Tank::default(), |(fluid, amount)| Tank {
-                        fluid: Some(fluid),
-                        amount,
-                    });
-            (
-                pos,
-                Some(Multi {
-                    tank: part,
-                    window: tank.window,
-                    ..Multi::default()
-                }),
-            )
-        })
-        .collect()
+    let parts = split_cells(&mut remaining, tank.window, cells)
+        .map(|(pos, part)| (pos, Some(part)))
+        .collect();
+    MountedSplit { parts, remaining }
+}
+
+fn split_cells<'a>(
+    remaining: &'a mut Tank,
+    window: bool,
+    cells: impl IntoIterator<Item = [i32; 3]> + 'a,
+) -> impl Iterator<Item = ([i32; 3], Multi)> + 'a {
+    cells.into_iter().map(move |pos| {
+        let part = remaining
+            .drain_amount(CAPACITY)
+            .map_or(Tank::default(), |(fluid, amount)| Tank {
+                fluid: Some(fluid),
+                amount,
+            });
+        (
+            pos,
+            Multi {
+                tank: part,
+                window,
+                ..Multi::default()
+            },
+        )
+    })
 }
 
 /// The block states of a tank block (`notifyMultiUpdated`, `setWindows`, `removeController`).
@@ -566,6 +596,19 @@ impl Tanks {
         }
     }
 
+    /// A saved tank `m` stands at `controller`: its loaded blocks rejoin it.
+    fn load_multi(&mut self, controller: [i32; 3], m: Multi) {
+        self.insert_part(controller, controller);
+        self.multis.insert(controller, m);
+        for q in blocks(controller, m.width, m.height) {
+            if q != controller && self.parts.contains_key(&q) {
+                self.multis.remove(&q);
+                self.insert_part(q, controller);
+            }
+            self.touched.push(q);
+        }
+    }
+
     /// The controller of the tank block at `p`, when both are loaded.
     #[inline]
     pub fn controller(&self, p: [i32; 3]) -> Option<[i32; 3]> {
@@ -602,15 +645,7 @@ impl Tanks {
             return;
         }
         if let Some(m) = saved {
-            self.insert_part(p, p);
-            self.multis.insert(p, m);
-            for q in blocks(p, m.width, m.height) {
-                if q != p && self.parts.contains_key(&q) {
-                    self.multis.remove(&q);
-                    self.insert_part(q, p);
-                }
-                self.touched.push(q);
-            }
+            self.load_multi(p, m);
             return;
         }
         // The controller of a loaded tank holding `p`: at most 2 west and north, 31 down. A
@@ -672,13 +707,61 @@ impl Tanks {
 
     /// A moving contraption takes the tank block at `p` with it (`Contraption.addBlock` keeps
     /// its block entity's data): it leaves its tank without splitting it. A controller's tank
-    /// goes with it; None for another block.
-    pub fn take(&mut self, p: [i32; 3]) -> Option<Multi> {
-        let c = self.parts.remove(&p)?.controller;
-        if c != p {
-            return None;
+    /// goes with it; None for another block. The block's own state is returned too, for
+    /// [`Tanks::restore_part`].
+    pub fn take(&mut self, p: [i32; 3]) -> Option<(Part, Option<Multi>)> {
+        let part = self.parts.remove(&p)?;
+        let multi = (part.controller == p)
+            .then(|| self.multis.remove(&p))
+            .flatten();
+        Some((part, multi))
+    }
+
+    /// A tank block a contraption took ([`Tanks::take`]) stands again as it was: still
+    /// pointing at its controller, which may not be loaded, and with no tank of its own. False,
+    /// and nothing changes, when a tank block already stands at `p`.
+    pub fn restore_part(&mut self, p: [i32; 3], part: Part) -> bool {
+        match self.parts.entry(p) {
+            Entry::Vacant(slot) => {
+                slot.insert(part);
+                self.touched.push(p);
+                true
+            }
+            Entry::Occupied(_) => false,
         }
-        self.multis.remove(&p)
+    }
+
+    /// Restore the tank blocks that refused removal, in world coordinates. If the whole tank
+    /// stayed, it stands intact with the member state in `taken`. Otherwise the standing
+    /// blocks take the fluid that [`restore_mounted_with_remainder`] did not assign to the
+    /// moving blocks, and form again on their next tick (`splitMultiAndInvalidate`).
+    pub fn restore_refused(
+        &mut self,
+        tank: Multi,
+        controller: [i32; 3],
+        whole: bool,
+        mut remaining: Tank,
+        refused: &[[i32; 3]],
+        taken: &HashMap<[i32; 3], Part>,
+    ) {
+        if whole {
+            for &p in refused {
+                if let Some(&part) = taken.get(&p) {
+                    self.parts.insert(p, part);
+                } else {
+                    self.insert_part(p, controller);
+                }
+            }
+            self.load_multi(controller, tank);
+            return;
+        }
+        for (p, multi) in split_cells(&mut remaining, tank.window, refused.iter().copied()) {
+            self.load(p, Some(multi));
+            if let Some(part) = self.parts.get_mut(&p) {
+                part.window = tank.window;
+                part.update_connectivity = true;
+            }
+        }
     }
 
     /// A column unloaded: its blocks and controllers go; blocks elsewhere of a tank whose
@@ -1194,8 +1277,15 @@ mod tests {
             .tank
             .fill_amount(Fluid::Water, 5000, 16000);
         // Taken by a contraption: no split, nothing shared out.
-        let taken = t.take([0, 0, 0]);
-        assert_eq!(t.take([0, 1, 0]), None);
+        let taken = t.take([0, 0, 0]).and_then(|(_, multi)| multi);
+        assert!(taken.is_some());
+        let (member, multi) = t.take([0, 1, 0]).unwrap();
+        assert_eq!((member.controller, multi), ([0, 0, 0], None));
+        assert!(t.restore_part([0, 1, 0], member));
+        assert!(!t.restore_part([0, 1, 0], member));
+        assert_eq!(t.parts[&[0, 1, 0]], member);
+        assert!(t.get([0, 1, 0]).is_none());
+        assert_eq!(t.take([0, 1, 0]).map(|(p, _)| p), Some(member));
         t.remove([0, 0, 0]);
         tick_all(&mut t);
         t.remove([0, 1, 0]);

@@ -994,20 +994,30 @@ pub(super) fn drop_refused(
     refused: &HashSet<[i32; 3]>,
     blocks: &mut Vec<Cell>,
     carried: Option<&mut create_engine::actors::Carried>,
-) {
+) -> actors::RefusedSettings {
+    let mut settings = actors::RefusedSettings::default();
     if refused.is_empty() {
-        return;
+        return settings;
     }
     blocks.retain(|(o, _)| !refused.contains(&add(origin, *o)));
     if let Some(carried) = carried {
-        carried
+        let refused_at = |o: [i32; 3]| refused.contains(&add(origin, o));
+        settings.rollers = carried
             .actors
-            .retain(|a| !refused.contains(&add(origin, a.local)));
-        let controls_before = carried.controls.len();
-        carried
-            .controls
-            .retain(|(o, _)| !refused.contains(&add(origin, *o)));
-        if carried.controls.len() != controls_before {
+            .iter()
+            .filter(|a| a.kind == create_engine::actors::Kind::Roller && refused_at(a.local))
+            .map(|a| (add(origin, a.local), (a.filter.clone(), a.mode)))
+            .collect();
+        carried.actors.retain(|a| !refused_at(a.local));
+        let (pruned, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut carried.controls)
+            .into_iter()
+            .partition(|(o, _)| refused_at(*o));
+        carried.controls = kept;
+        settings.controls = pruned
+            .into_iter()
+            .map(|(o, c)| (add(origin, o), c))
+            .collect();
+        if !settings.controls.is_empty() {
             for a in &mut carried.actors {
                 a.disabled = false;
             }
@@ -1015,6 +1025,7 @@ pub(super) fn drop_refused(
             create_engine::actors::start_moving(carried, &controls);
         }
     }
+    settings
 }
 
 pub(super) fn drop_refused_for(
@@ -1022,14 +1033,16 @@ pub(super) fn drop_refused_for(
     key: [i32; 3],
     origin: [i32; 3],
     refused: &HashSet<[i32; 3]>,
+    taken_parts: &actors::TakenParts,
     blocks: &mut Vec<Cell>,
     carried: &mut create_engine::actors::Carried,
 ) {
     if refused.is_empty() {
         return;
     }
-    drop_refused(origin, refused, blocks, Some(carried));
-    actors::return_refused_cargo(lv, key, origin, refused);
+    let settings = drop_refused(origin, refused, blocks, Some(carried));
+    actors::return_refused_cargo(lv, key, origin, blocks, taken_parts, refused);
+    actors::return_refused_settings(lv, settings);
 }
 
 /// A radial chassis as the search reads it: its axis, glued sides and range.
@@ -1640,7 +1653,7 @@ mod tests {
             controls: vec![(A, saw_off.clone()), (B, all_off.clone())],
             ..Default::default()
         };
-        create_engine::actors::start_moving(&mut carried, &[saw_off.clone(), all_off]);
+        create_engine::actors::start_moving(&mut carried, &[saw_off.clone(), all_off.clone()]);
         assert_eq!(
             carried.disabled,
             [Some("create:mechanical_saw".into()), None]
@@ -1660,7 +1673,8 @@ mod tests {
         assert_eq!(attempted, [blocked, kept]);
         assert_eq!(logged, [blocked]);
         assert_eq!(refused, HashSet::from([blocked]));
-        drop_refused(origin, &refused, &mut blocks, Some(&mut carried));
+        let settings = drop_refused(origin, &refused, &mut blocks, Some(&mut carried));
+        assert_eq!(settings.controls, [(blocked, all_off)]);
         assert_eq!(blocks, [(A, 2)]);
         assert_eq!(carried.actors, [Actor::new(A, Kind::Drill, Dir::Up, 0)]);
         assert_eq!(carried.controls, [(A, saw_off)]);
@@ -1789,5 +1803,153 @@ mod tests {
             vec![format!("destroy {A:?}"), format!("set {A:?} 2")]
         );
         assert_eq!(written, HashSet::from([A]));
+    }
+
+    #[test]
+    fn refused_controls_go_back_to_the_world() {
+        use crate::glue::trains::test_server::{CONTROLS, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::actors::Controls;
+
+        isolated_assembly(
+            "glue::contraptions::tests::refused_controls_go_back_to_the_world",
+            || {
+                let (key, origin) = ([10, 64, 20], [10, 64, 20]);
+                let (cleared_at, refused_at) = (origin, [11, 64, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let cleared = Controls {
+                    filter: Some("create:mechanical_saw".into()),
+                    disabled: true,
+                    powered: false,
+                };
+                let refused = Controls {
+                    filter: Some("create:mechanical_drill".into()),
+                    disabled: true,
+                    powered: true,
+                };
+                for (p, c) in [(cleared_at, &cleared), (refused_at, &refused)] {
+                    s.place(p, CONTROLS);
+                    world.dims[0].controls.insert(p, c.clone());
+                }
+                let id = num(s.state(CONTROLS));
+                let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (mut carried, _) =
+                        actors::carry_extras(&mut lv, origin, &blocks, |_| false);
+                    assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
+                    assert_eq!(carried.disabled.len(), 2);
+
+                    drop_refused_for(
+                        &mut lv,
+                        key,
+                        origin,
+                        &HashSet::from([refused_at]),
+                        &actors::TakenParts::new(),
+                        &mut blocks,
+                        &mut carried,
+                    );
+                    assert_eq!(blocks, [([0, 0, 0], id)]);
+                    assert_eq!(carried.controls, [([0, 0, 0], cleared.clone())]);
+                    assert_eq!(carried.disabled, [Some("create:mechanical_saw".to_owned())]);
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].controls.get(&refused_at), Some(&refused));
+                        assert!(!w.dims[0].controls.contains_key(&cleared_at));
+                    })
+                    .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn refused_rollers_go_back_to_the_world() {
+        use crate::glue::trains::test_server::{ROLLER, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::actors::RollingMode;
+
+        isolated_assembly(
+            "glue::contraptions::tests::refused_rollers_go_back_to_the_world",
+            || {
+                let (key, origin) = ([10, 64, 20], [10, 64, 20]);
+                let (cleared_at, refused_at) = (origin, [11, 64, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let cleared = (Some("minecraft:stone".to_owned()), RollingMode::WideFill);
+                let refused = (Some("minecraft:dirt".to_owned()), RollingMode::StraightFill);
+                for (p, v) in [(cleared_at, &cleared), (refused_at, &refused)] {
+                    s.place(p, ROLLER);
+                    world.dims[0].rollers.insert(p, v.clone());
+                }
+                let id = num(s.state(ROLLER));
+                let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (mut carried, actors::AssemblyRollback { taken_parts, .. }) =
+                        actors::carry(&mut lv, key, origin, &blocks, |_| false);
+                    assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
+                    assert_eq!(carried.actors.len(), 2);
+
+                    drop_refused_for(
+                        &mut lv,
+                        key,
+                        origin,
+                        &HashSet::from([refused_at]),
+                        &taken_parts,
+                        &mut blocks,
+                        &mut carried,
+                    );
+                    assert_eq!(blocks, [([0, 0, 0], id)]);
+                    assert_eq!(carried.actors.len(), 1);
+                    assert_eq!(carried.actors[0].local, [0, 0, 0]);
+                    assert_eq!(carried.actors[0].filter, cleared.0);
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].rollers.get(&refused_at), Some(&refused));
+                        assert!(!w.dims[0].rollers.contains_key(&cleared_at));
+                    })
+                    .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn glue_taken_by_an_assembly_that_cleared_nothing_goes_back_whole() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::glue::Glue;
+
+        isolated_assembly(
+            "glue::contraptions::tests::glue_taken_by_an_assembly_that_cleared_nothing_goes_back_whole",
+            || {
+                let origin = [10, 64, 20];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                // One area reaching past the blocks, one holding only one of them (and an air
+                // cell), and two the assembly never touches: one between them, one after.
+                let past = Glue::span(origin, [14, 64, 20]);
+                let apart = Glue::span([30, 64, 30], [31, 64, 30]);
+                let one = Glue::span([11, 64, 20], [12, 64, 20]);
+                let last = Glue::span([40, 64, 40], [41, 64, 40]);
+                let standing = vec![past, apart, one, last];
+                world.dims[0].glue.clone_from(&standing);
+                let blocks = [([0, 0, 0], 0), ([1, 0, 0], 0)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (mut carried, original_glue) =
+                        actors::carry_extras(&mut lv, origin, &blocks, |_| false);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].glue.clone()),
+                        Some(vec![apart, last])
+                    );
+                    // What it would carry is shrunk to its blocks, or gone.
+                    assert_eq!(carried.glue, [Glue::span([0, 0, 0], [1, 0, 0])]);
+                    assert_eq!(original_glue, [(0, past), (2, one)]);
+
+                    actors::return_original_glue(&mut lv, &mut carried, original_glue);
+                    assert!(carried.glue.is_empty());
+                    // Back in the places they left, not after the ones that stayed.
+                    assert_eq!(with_world(|w| w.dims[0].glue.clone()), Some(standing));
+                });
+            },
+        );
     }
 }
