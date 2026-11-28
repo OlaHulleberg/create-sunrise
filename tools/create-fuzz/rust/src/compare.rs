@@ -910,9 +910,10 @@ mod tests {
     }
     #[test]
     fn a_stacks_drops_keep_their_number_unless_chance_decides_it() {
-        // Seed 40653: a broken millstone's input and output gravel, in a case that offered a
-        // rolled recipe's input, so both sides are read by stack.
-        let offered = |input: &str, drops| Snapshot {
+        // A broken millstone's input and output gravel, as in `processing-millstone-destroy`,
+        // in a case that also offered bone, a rolled recipe's input, so both sides are read by
+        // stack.
+        let offered = |machine: &str, input: &str, drops| Snapshot {
             item_outcomes: vec![crate::transport::Outcome {
                 pos: [0, 8, 0],
                 offered: Some(crate::transport::Stack {
@@ -923,33 +924,39 @@ mod tests {
                 taken: vec![],
                 handler: None,
             }],
+            blocks: [(
+                "0,8,0".into(),
+                crate::scenario::BlockSnap {
+                    state: machine.into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
             ..dropping(drops)
         };
-        let java = offered(
-            "minecraft:gravel",
-            vec![
-                dropped(96, "minecraft:gravel", 1, [0.63, 8.4, 0.42], None),
-                dropped(96, "minecraft:gravel", 1, [0.24, 8.47, 0.48], None),
-            ],
-        );
+        let milled = |drops| offered("create:millstone", "minecraft:bone", drops);
+        let java = milled(vec![
+            dropped(96, "minecraft:gravel", 1, [0.63, 8.4, 0.42], None),
+            dropped(96, "minecraft:gravel", 1, [0.24, 8.47, 0.48], None),
+        ]);
+        assert!(crate::processing::Rolls::of(&java, &java).is_some());
         let spilled = Some(Placed::Spread(crate::transport::Spreader::DropItemStack));
-        let rust = |n| {
-            offered(
-                "minecraft:gravel",
-                vec![dropped(96, "minecraft:gravel", 1, [0.5, 8.375, 0.5], spilled); n],
-            )
-        };
+        let driver_drop = dropped(96, "minecraft:gravel", 1, [0.5, 8.375, 0.5], spilled);
+        let rust = |n| milled(vec![driver_drop.clone(); n]);
         assert!(diff(&java, &rust(2)).is_empty());
         assert!(diff(&rust(2), &java).is_empty());
         assert!(!diff(&java, &rust(1)).is_empty());
         assert!(!diff(&java, &rust(3)).is_empty());
         // A counted item's stacks are chance's: two the driver threw are the one Java did.
         let coal = |n, placed| dropped(96, "minecraft:coal", n, [1.55, 7.5, 0.5], placed);
-        let one = offered("minecraft:coal_ore", vec![coal(3, None)]);
-        let two = offered(
-            "minecraft:coal_ore",
-            vec![coal(2, Some(Placed::Exact)), coal(1, Some(Placed::Exact))],
-        );
+        let crusher = "create:crushing_wheel_controller";
+        let crushed = |drops| offered(crusher, "minecraft:coal_ore", drops);
+        let one = crushed(vec![coal(3, None)]);
+        let two = crushed(vec![
+            coal(2, Some(Placed::Exact)),
+            coal(1, Some(Placed::Exact)),
+        ]);
+        assert!(crate::processing::Rolls::of(&one, &one).is_some());
         assert!(diff(&one, &two).is_empty());
     }
     #[test]

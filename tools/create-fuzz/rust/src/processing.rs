@@ -4,11 +4,11 @@
 use crate::{
     actions::{Action, Face},
     generate::Rng,
-    scenario::{Change, Placed, Pos, Scenario, Snapshot},
+    scenario::{Change, Placed, Pos, Scenario, Snapshot, key, parse_state},
     transport::{Input, Stack},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One non-empty slot of a machine's inventory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,27 +123,144 @@ pub fn book(kind: &str) -> create_engine::processing::Book {
     )
 }
 
+/// A machine that runs recipes of the contract on what it is offered, and the kinds of recipe
+/// (`type`) it looks for: the first kind with a recipe for the item takes it. From Create's Java
+/// (`docs/processing-scope.md`): a millstone mills (`MillstoneBlockEntity.tick`,
+/// `AllRecipeTypes.MILLING.find`), a crushing wheel controller crushes and else mills
+/// (`CrushingWheelControllerBlockEntity.findRecipe`), a saw facing up cuts
+/// (`SawBlockEntity.canProcess`, `getRecipes`). A fan's current, a basin under its operator and
+/// a press run no kind the contract lists (`AllFanProcessingTypes`,
+/// `BasinOperatingBlockEntity.getMatchingRecipes`, `MechanicalPressBlockEntity.getRecipe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Machine {
+    Millstone,
+    Crusher,
+    Saw,
+}
+
+impl Machine {
+    /// The machine of a block state, by its block.
+    fn of(state: &str) -> Option<Machine> {
+        let (id, props) = parse_state(state);
+        let up = props.iter().any(|(k, v)| k == "facing" && v == "up");
+        match id.as_str() {
+            "create:millstone" => Some(Machine::Millstone),
+            "create:crushing_wheel_controller" => Some(Machine::Crusher),
+            "create:mechanical_saw" if up => Some(Machine::Saw),
+            _ => None,
+        }
+    }
+
+    fn kinds(self) -> &'static [&'static str] {
+        match self {
+            Machine::Millstone => &["milling"],
+            Machine::Crusher => &["crushing", "milling"],
+            Machine::Saw => &["cutting"],
+        }
+    }
+
+    /// The contract's recipes the machine runs on `input`.
+    fn runs(self, input: &str) -> impl Iterator<Item = &'static ManifestRecipe> {
+        let recipes = &contract().recipes;
+        let kind = self
+            .kinds()
+            .iter()
+            .copied()
+            .find(|k| recipes.iter().any(|r| r.kind == *k && r.input == input));
+        recipes
+            .iter()
+            .filter(move |r| kind == Some(r.kind.as_str()) && r.input == input)
+    }
+
+    /// Whether one of them rolls an output (`ProcessingOutput.rollOutput`).
+    fn rolls(self, input: &str) -> bool {
+        self.runs(input)
+            .any(|r| r.results.iter().any(|o| o.chance < 1.0))
+    }
+
+    /// The most one `input` makes of any one result in the machine: its recipes' results of
+    /// one item added up.
+    fn most(self, input: &str) -> u8 {
+        let mut of_one: BTreeMap<&str, u8> = BTreeMap::new();
+        for r in self.runs(input) {
+            for o in &r.results {
+                *of_one.entry(o.item.as_str()).or_default() += o.count;
+            }
+        }
+        of_one.into_values().max().unwrap_or(0)
+    }
+}
+
 /// What `level.random` decides in a case (`ProcessingRecipe.rollResults`): the results of the
-/// rolled recipes whose input the case offered. An item a rolled recipe makes only by chance may
-/// or may not be there (`maybe`); one it makes for sure is there in a count of chance (`counted`).
+/// rolled recipes the machines ran on what was offered to them. An item a rolled recipe makes
+/// only by chance may or may not be there (`maybe`); one it makes for sure is there in a count
+/// of chance (`counted`).
 #[derive(Debug, Default)]
 pub struct Rolls {
-    counted: std::collections::BTreeSet<String>,
-    maybe: std::collections::BTreeSet<String>,
+    counted: BTreeSet<String>,
+    maybe: BTreeSet<String>,
+}
+
+/// What two snapshots show of a case's offers, checkpoints included.
+#[derive(Default)]
+struct Offers {
+    /// By position and item: the machines that stood where it was offered, at or after the
+    /// offer.
+    straight: BTreeMap<(Pos, String), BTreeSet<Machine>>,
+    /// Every machine in the case.
+    anywhere: BTreeSet<Machine>,
+}
+
+impl Offers {
+    fn see(&mut self, s: &Snapshot) {
+        for o in &s.item_outcomes {
+            let Some(stack) = &o.offered else {
+                continue;
+            };
+            let at = self
+                .straight
+                .entry((o.pos, stack.item.clone()))
+                .or_default();
+            if let Some(m) = s
+                .blocks
+                .get(&key(o.pos))
+                .and_then(|b| Machine::of(&b.state))
+            {
+                at.insert(m);
+            }
+        }
+        for b in s.blocks.values() {
+            if let Some(m) = Machine::of(&b.state) {
+                self.anywhere.insert(m);
+            }
+        }
+        for c in s.checkpoints.values() {
+            self.see(c);
+        }
+    }
 }
 
 impl Rolls {
+    /// An item offered straight to a machine is run by that machine's recipes; offered anywhere
+    /// else, it may have been carried to any machine in the case.
     pub fn of(a: &Snapshot, b: &Snapshot) -> Option<Rolls> {
-        let offered: std::collections::BTreeSet<&str> = a
-            .item_outcomes
+        if ![a, b]
             .iter()
-            .chain(&b.item_outcomes)
-            .filter_map(|o| o.offered.as_ref().map(|s| s.item.as_str()))
-            .collect();
-        let active: Vec<&ManifestRecipe> = contract()
-            .recipes
+            .any(|s| s.item_outcomes.iter().any(|o| o.offered.is_some()))
+        {
+            return None;
+        }
+        let mut offers = Offers::default();
+        for s in [a, b] {
+            offers.see(s);
+        }
+        let active: Vec<&ManifestRecipe> = offers
+            .straight
             .iter()
-            .filter(|r| offered.contains(r.input.as_str()))
+            .flat_map(|((_, item), at)| {
+                let machines = if at.is_empty() { &offers.anywhere } else { at };
+                machines.iter().flat_map(|m| m.runs(item))
+            })
             .collect();
         let mut rolls = Rolls::default();
         for r in active
@@ -330,14 +447,6 @@ impl Rolls {
     }
 }
 
-/// Whether a recipe that takes `input` rolls its results.
-fn rolled(input: &str) -> bool {
-    contract()
-        .recipes
-        .iter()
-        .any(|r| r.input == input && r.results.iter().any(|o| o.chance < 1.0))
-}
-
 /// Equal machine states. An applied `ProcessingInventory` compares its stacks, not where they
 /// sit: Create keeps results after slot 0 and an uncut input in it, the port keeps a list. An
 /// empty saw's time is not compared: Create leaves it applied with none left after handing its
@@ -443,17 +552,6 @@ const SPEEDS: [i32; 7] = [8, 16, 32, 64, 128, 256, -48];
 /// A millstone output slot's limit (`ItemStackHandler.getSlotLimit`).
 const OUTPUT_LIMIT: u8 = 64;
 
-/// The most one `input` makes of any one result: a recipe's results of one item added up.
-fn most(input: &str) -> u8 {
-    let mut of_one: BTreeMap<&str, u8> = BTreeMap::new();
-    for r in contract().recipes.iter().filter(|r| r.input == input) {
-        for o in &r.results {
-            *of_one.entry(o.item.as_str()).or_default() += o.count;
-        }
-    }
-    of_one.into_values().max().unwrap_or(0)
-}
-
 /// The stack an action offers to a machine's input slot 0: dropped on it, or put there.
 fn to_input(a: &Action) -> Option<&Stack> {
     match a {
@@ -495,11 +593,11 @@ pub fn millstone(seed: u64) -> Scenario {
             break;
         }
         let item = r.pick(inputs("millstone")).as_str();
-        let rolled = rolled(item);
+        let rolled = Machine::Millstone.rolls(item);
         let mut count = 1 + r.below(if rolled { 6 } else { 20 }) as u8;
         if rolled {
-            count = count.min(room / most(item));
-            room -= count * most(item);
+            count = count.min(room / Machine::Millstone.most(item));
+            room -= count * Machine::Millstone.most(item);
         }
         let a = match r.below(5) {
             0 | 1 => drop_on(item, count),
@@ -605,12 +703,12 @@ pub fn crushing(seed: u64) -> Scenario {
             break;
         }
         let item = r.pick(inputs("crusher")).as_str();
-        let count = 1 + r.below(if rolled(item) { 4 } else { 16 }) as u8;
+        let count = 1 + r.below(if Machine::Crusher.rolls(item) { 4 } else { 16 }) as u8;
         let slot = r.below(2) as u8;
         if !rolled_left {
             sc.events
                 .push(act(tick, controller, insert(None, slot, item, count)));
-            rolled_left = depot && slot == 0 && rolled(item);
+            rolled_left = depot && slot == 0 && Machine::Crusher.rolls(item);
         }
         sc.checkpoints.extend(tick..tick + 3);
         tick += 40 + r.below(120);
@@ -717,9 +815,9 @@ pub fn saw(seed: u64) -> Scenario {
 
 #[cfg(test)]
 mod tests {
-    use super::{Observation, Slot, Stack};
+    use super::{Machine, Observation, Slot, Stack};
     use crate::observation::BlockSnap;
-    use crate::scenario::Snapshot;
+    use crate::scenario::{Pos, Snapshot};
     use crate::transport::Outcome;
 
     #[test]
@@ -748,7 +846,7 @@ mod tests {
                 .collect();
             if let Some(i) = inserts
                 .iter()
-                .position(|(slot, item)| *slot == 0 && super::rolled(item))
+                .position(|(slot, item)| *slot == 0 && Machine::Crusher.rolls(item))
             {
                 assert_eq!(i, inserts.len() - 1, "seed {seed}");
                 gated += 1;
@@ -892,7 +990,7 @@ mod tests {
                     assert!(!rolled_yet, "seed {seed}, tick {}", e.tick);
                     drawn += 1;
                 }
-                rolled_yet |= super::to_input(a).is_some_and(|s| super::rolled(&s.item));
+                rolled_yet |= super::to_input(a).is_some_and(|s| Machine::Millstone.rolls(&s.item));
             }
             reached += usize::from(rolled_yet);
         }
@@ -900,16 +998,39 @@ mod tests {
     }
 
     #[test]
+    fn an_output_slot_is_drawn_on_after_gravel_reaches_a_millstone() {
+        let mut drawn = 0;
+        for seed in (205..20_000).step_by(256) {
+            let mut gravel_yet = false;
+            for e in super::millstone(seed).events {
+                let Some(a) = &e.action else {
+                    continue;
+                };
+                if let super::Action::Capability {
+                    slot: 1..=9,
+                    extract: Some(_),
+                    ..
+                } = a
+                {
+                    drawn += usize::from(gravel_yet);
+                }
+                gravel_yet |= super::to_input(a).is_some_and(|s| s.item == "minecraft:gravel");
+            }
+        }
+        assert!(drawn > 0);
+    }
+
+    #[test]
     fn a_case_s_rolled_inputs_cannot_fill_a_slot() {
-        assert_eq!(super::most("minecraft:bone"), 6);
+        assert_eq!(Machine::Millstone.most("minecraft:bone"), 6);
         let mut bones_717 = 0;
         for seed in (205..20_000).step_by(256) {
             let mut of_one = 0;
             for e in super::millstone(seed).events {
                 if let Some(s) = e.action.as_ref().and_then(super::to_input)
-                    && super::rolled(&s.item)
+                    && Machine::Millstone.rolls(&s.item)
                 {
-                    of_one += u32::from(s.count) * u32::from(super::most(&s.item));
+                    of_one += u32::from(s.count) * u32::from(Machine::Millstone.most(&s.item));
                     if seed == 717 && s.item == "minecraft:bone" {
                         bones_717 += s.count;
                     }
@@ -921,5 +1042,233 @@ mod tests {
             );
         }
         assert_eq!(bones_717, 10);
+    }
+
+    #[test]
+    fn a_machine_runs_the_kinds_its_block_entity_picks() {
+        let ids = |machine: Machine, input: &str| -> Vec<&str> {
+            machine.runs(input).map(|r| r.id.as_str()).collect()
+        };
+        assert_eq!(
+            ids(Machine::Millstone, "minecraft:gravel"),
+            ["create:milling/gravel"]
+        );
+        assert_eq!(
+            ids(Machine::Crusher, "minecraft:gravel"),
+            ["create:crushing/gravel"]
+        );
+        assert_eq!(
+            ids(Machine::Crusher, "minecraft:wheat"),
+            ["create:milling/wheat"]
+        );
+        assert_eq!(
+            ids(Machine::Saw, "minecraft:oak_log"),
+            ["create:cutting/runtime_generated/compat/minecraft/oak_log_to_stripped_oak_log"]
+        );
+        assert!(ids(Machine::Saw, "minecraft:wheat").is_empty());
+        assert!(!Machine::Millstone.rolls("minecraft:gravel"));
+        assert!(Machine::Crusher.rolls("minecraft:gravel"));
+        assert_eq!(Machine::Millstone.most("minecraft:gravel"), 1);
+        assert_eq!(
+            Machine::of("create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]"),
+            Some(Machine::Saw)
+        );
+        assert_eq!(
+            Machine::of("create:mechanical_saw[axis_along_first=false,facing=north,flipped=false]"),
+            None
+        );
+        assert_eq!(Machine::of("create:basin[facing=down]"), None);
+        assert_eq!(Machine::of("minecraft:air"), None);
+    }
+
+    const MILLSTONE: &str = "create:millstone";
+    const CRUSHER: &str = "create:crushing_wheel_controller";
+    const SAW: &str = "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]";
+
+    fn offered(pos: Pos, item: &str) -> Outcome {
+        Outcome {
+            pos,
+            offered: Some(stack(item, 3)),
+            remainder: None,
+            taken: vec![],
+            handler: None,
+        }
+    }
+
+    /// A machine's observation, `results` from slot 1: a millstone's output slots, else an
+    /// applied `ProcessingInventory`.
+    fn holding(kind: &str, results: Vec<Slot>) -> Observation {
+        let millstone = kind == "millstone";
+        Observation {
+            kind: kind.into(),
+            applied: (!millstone).then_some(true),
+            outputs: millstone.then(|| results.clone()),
+            slots: (!millstone).then_some(results),
+            ..Observation::default()
+        }
+    }
+
+    /// A snapshot offering `offers`, the machine of block `state` and observation `kind` at the
+    /// origin holding `results`.
+    fn case(state: &str, kind: &str, offers: Vec<Outcome>, results: Vec<Slot>) -> Snapshot {
+        let mut s = Snapshot {
+            item_outcomes: offers,
+            ..Snapshot::default()
+        };
+        s.blocks.insert(
+            "0,8,0".into(),
+            BlockSnap {
+                state: state.into(),
+                processing: Some(holding(kind, results)),
+                ..BlockSnap::default()
+            },
+        );
+        s
+    }
+
+    fn same(a: &Snapshot, b: &Snapshot) -> bool {
+        crate::compare::diff(a, b).is_empty()
+    }
+
+    #[test]
+    fn a_rolled_recipe_counts_only_for_the_machines_that_run_its_kind() {
+        let gravel = || vec![offered([0, 8, 0], "minecraft:gravel")];
+        let milled = |n| {
+            case(
+                MILLSTONE,
+                "millstone",
+                gravel(),
+                vec![slot("minecraft:flint", n, 1)],
+            )
+        };
+        assert!(!same(&milled(1), &milled(2)));
+        assert!(!same(
+            &milled(1),
+            &case(MILLSTONE, "millstone", gravel(), vec![])
+        ));
+
+        let crushed = |results| case(CRUSHER, "crusher", gravel(), results);
+        let sand = || vec![slot("minecraft:sand", 1, 1)];
+        assert!(same(
+            &crushed(sand()),
+            &crushed(vec![
+                slot("minecraft:flint", 1, 1),
+                slot("minecraft:sand", 1, 2)
+            ])
+        ));
+        assert!(same(
+            &crushed(vec![
+                slot("minecraft:sand", 1, 1),
+                slot("minecraft:clay_ball", 1, 2)
+            ]),
+            &crushed(sand())
+        ));
+        assert!(!same(&crushed(sand()), &crushed(vec![])));
+    }
+
+    #[test]
+    fn an_input_offered_elsewhere_may_reach_any_machine() {
+        let onto_a_depot = |state: &str, kind: &str, results: Vec<Slot>| {
+            let mut s = case(
+                state,
+                kind,
+                vec![offered([1, 8, 0], "minecraft:gravel")],
+                results,
+            );
+            s.blocks.insert(
+                "1,8,0".into(),
+                BlockSnap {
+                    state: "create:depot[waterlogged=false]".into(),
+                    ..BlockSnap::default()
+                },
+            );
+            s
+        };
+        let flint = || vec![slot("minecraft:flint", 1, 1)];
+        assert!(same(
+            &onto_a_depot(CRUSHER, "crusher", flint()),
+            &onto_a_depot(CRUSHER, "crusher", vec![])
+        ));
+        assert!(!same(
+            &onto_a_depot(MILLSTONE, "millstone", flint()),
+            &onto_a_depot(MILLSTONE, "millstone", vec![])
+        ));
+    }
+
+    #[test]
+    fn a_machine_only_a_checkpoint_shows_still_rolls() {
+        let broken_millstone = |checkpoint: bool, outputs: Vec<Slot>| {
+            let offers = vec![offered([0, 8, 0], "minecraft:bone")];
+            let mut s = Snapshot {
+                item_outcomes: offers.clone(),
+                ..Snapshot::default()
+            };
+            if checkpoint {
+                s.checkpoints.insert(
+                    10,
+                    Snapshot {
+                        item_outcomes: offers,
+                        blocks: [(
+                            "0,8,0".into(),
+                            BlockSnap {
+                                state: MILLSTONE.into(),
+                                processing: Some(holding("millstone", outputs)),
+                                ..BlockSnap::default()
+                            },
+                        )]
+                        .into(),
+                        ..Snapshot::default()
+                    },
+                );
+            }
+            s
+        };
+        let dyed = || {
+            vec![
+                slot("minecraft:bone_meal", 3, 1),
+                slot("minecraft:white_dye", 1, 2),
+            ]
+        };
+        assert!(
+            super::Rolls::of(
+                &broken_millstone(false, dyed()),
+                &broken_millstone(false, dyed())
+            )
+            .is_none()
+        );
+        assert!(
+            super::Rolls::of(
+                &broken_millstone(true, dyed()),
+                &broken_millstone(true, dyed())
+            )
+            .is_some()
+        );
+        assert!(same(
+            &broken_millstone(true, dyed()),
+            &broken_millstone(
+                true,
+                vec![
+                    slot("minecraft:bone_meal", 3, 1),
+                    slot("minecraft:white_dye", 2, 2)
+                ]
+            )
+        ));
+        assert!(same(
+            &broken_millstone(true, dyed()),
+            &broken_millstone(true, vec![slot("minecraft:bone_meal", 3, 1)])
+        ));
+        assert!(!same(
+            &broken_millstone(true, dyed()),
+            &broken_millstone(true, vec![slot("minecraft:white_dye", 1, 2)])
+        ));
+    }
+
+    #[test]
+    fn a_saw_rolls_nothing_the_contract_lists() {
+        let wheat = || vec![offered([0, 8, 0], "minecraft:wheat")];
+        let saw = || case(SAW, "saw", wheat(), vec![]);
+        assert!(super::Rolls::of(&saw(), &saw()).is_none());
+        let milled = || case(MILLSTONE, "millstone", wheat(), vec![]);
+        assert!(super::Rolls::of(&milled(), &milled()).is_some());
     }
 }
