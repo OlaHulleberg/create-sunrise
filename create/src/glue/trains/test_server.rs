@@ -396,17 +396,18 @@ impl LevelBlocksBackend for TestServer {
 impl LevelBlocksBackendMut for TestServer {
     fn level_set_block(
         &mut self,
-        _: LevelRef,
+        level: LevelRef,
         pos: [i32; 3],
         state: BlockState,
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
         self.writes.push((pos, state, flags));
         self.glue_present_at_write |= with_world(|w| !w.dims[0].glue.is_empty()).unwrap_or(false);
-        if self.refuse.contains(&pos) {
+        let old = self.level_block_state(level, pos);
+        if self.refuse.contains(&pos) || old == Some(state) {
             return Ok(false);
         }
-        let old = self.blocks.insert(pos, state);
+        self.blocks.insert(pos, state);
         if let Some(name) = self.block_state_string(state) {
             self.fake.level.set_block(pos, states::split(&name).0);
         }
@@ -592,5 +593,51 @@ impl EntityLifetimeBackendMut for TestServer {
         assert_eq!(self.mounted.take().map(|(rider, _)| rider), Some(entity));
         self.removed.push((entity, reason));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_writes_preserve_blocks_and_block_entities() {
+        let mut server = TestServer::with_states(&[(AIR, 0), (BARREL, 1), (STONE, 2)]);
+        server
+            .fake
+            .registries
+            .resolve_items([Identifier::parse(DIAMOND).unwrap()])
+            .unwrap();
+        let (air, barrel, stone) = (server.state(AIR), server.state(BARREL), server.state(STONE));
+        server.fill = Some(air);
+        let (occupied, untouched) = ([0, 64, 0], [1, 64, 0]);
+        let stack = server.barrel(occupied, 3);
+        let level = server.fake.level.level();
+        let flags = BlockUpdateFlags::CLIENTS;
+
+        assert!(matches!(
+            server.level_set_block(level, occupied, barrel, flags),
+            Ok(false)
+        ));
+        assert_eq!(server.writes, [(occupied, barrel, flags)]);
+        assert_eq!(server.level_block_state(level, occupied), Some(barrel));
+        assert_eq!(server.barrel_slot(occupied), Some(&stack));
+
+        assert!(matches!(
+            server.level_set_block(level, untouched, air, flags),
+            Ok(false)
+        ));
+        assert_eq!(
+            server.writes,
+            [(occupied, barrel, flags), (untouched, air, flags)]
+        );
+        assert!(!server.blocks.contains_key(&untouched));
+
+        assert!(matches!(
+            server.level_set_block(level, occupied, stone, flags),
+            Ok(true)
+        ));
+        assert_eq!(server.level_block_state(level, occupied), Some(stone));
+        assert!(server.fake.level.block_entity_at(occupied).is_none());
     }
 }
