@@ -33,6 +33,24 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## #571 in game on Dev `ba1f24e` (branch `cleanup/two-port-model`, main `e0d06a7b`)
+
+One run on 2026-11-28 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
+socket), with launcher 1.3.7. The mod is `create/` of this branch's #571 commit (only a glue test and a doc changed after the run) plus the one uncommitted tag file of #359
+(`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as `native-ba1f24e-be782473a614`, the
+instance's selected build. The change is structural (one kinetic part per position, as Create; `SourcePort` no longer
+written), so this checks that existing worlds still turn. The world is a copy of the instance's `gameval` world, last
+saved on 2026-11-27 by a build from before this change. Details and screenshots are not kept in the repository.
+
+| Area | Result |
+|---|---|
+| Machines in a world saved by main (#571) | **Turn after load.** A 4 rpm motor, a shaft, a clutch and a shaft at (0..3, 121, 12) each read `Speeds: [4.0f, 0.0f]`, the chain's `Source` naming the block before each. The sequenced gearshift at (2, 121, 8) turns at 4, idle after its `END`, and the clutch past its output face stands still. The 32 rpm motors at (5, 120, 22) and (14, 122, 10) carry a stress of 128 on their networks. The cogwheels move between two screenshots 0.7 s apart. Each `KineticState` is written again as `{0: {...}}` with no `SourcePort`. |
+| Reloading the world this build saved | **Turns.** After save and quit, a second load reads the same speeds and sources. |
+
+The fuzzer ran from this checkout on one dedicated server (7 GB available): `check cases/*.json` 262 matched, 0 differed;
+`fuzz-lane 0 327680 173 256` 1280 matched; `fuzz-lane 0 65536 2 256` 256 matched; `fuzz 0 4000` 4000 matched, 0 differed,
+0 java-unstable, 0 driver-unsupported.
+
 ## #558 in game on Dev `ba1f24e` (branch `fix/motor-paste`, main `21a6e5fb`)
 
 One run on 2026-11-28 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
