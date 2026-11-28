@@ -2,31 +2,25 @@
 use super::Node;
 use std::collections::{HashMap, HashSet};
 
-/// Generation identity of Create's KineticBlockEntity within this dimension. Shaft faces are ports,
-/// not separate entities (`SplitShaftBlockEntity.getRotationSpeedModifier`).
+/// Generation identity of Create's KineticBlockEntity within this dimension: node slots are
+/// recycled, so a retained member is matched by the entity, not by its slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Entity(u64);
 
-/// One Java network member, with all engine ports that must receive its figures.
+/// One Java network member: the node that receives its figures, and its base stress or capacity.
 #[derive(Clone)]
 struct Member {
-    ports: HashSet<u32>,
+    node: u32,
     stress: f32,
 }
 
-/// Whether a port is still the world's block entity of `entity`: the test the Java maps prune by.
-fn live(nodes: &[Node], entity: &Entity, id: u32) -> bool {
-    let n = &nodes[id as usize];
-    n.live && n.entity == entity.0
-}
-
-/// An entry's ports its map's pruning would keep.
-fn live_ports<'a>(
-    entity: &'a Entity,
-    ports: &'a HashSet<u32>,
-    nodes: &'a [Node],
-) -> impl Iterator<Item = u32> + 'a {
-    ports.iter().copied().filter(|&id| live(nodes, entity, id))
+impl Member {
+    /// Whether the node is still the world's block entity of `entity`: the test the Java maps
+    /// prune by.
+    fn live(&self, nodes: &[Node], entity: &Entity) -> bool {
+        let n = &nodes[self.node as usize];
+        n.live && n.entity == entity.0
+    }
 }
 
 /// KineticNetwork stores base stress/capacity; actual contributions use current entity speeds.
@@ -104,11 +98,9 @@ impl KineticNetwork {
         self.members
             .entry(Entity(n.entity))
             .or_insert_with(|| Member {
-                ports: HashSet::new(),
+                node: id,
                 stress: n.part.impact,
-            })
-            .ports
-            .insert(id);
+            });
         // KineticNetwork.add returns before updating sources or syncing an existing entity.
         if enrolled {
             return false;
@@ -119,100 +111,69 @@ impl KineticNetwork {
             self.sources.insert(
                 Entity(n.entity),
                 Member {
-                    ports: HashSet::from([id]),
+                    node: id,
                     stress: n.part.capacity,
                 },
             );
         }
         true
     }
-    /// KineticNetwork.remove: detach a port; the entity leaves only when its last enrolled port
-    /// leaves, and its capacity entry with it only while it is a source (`isSource`).
+    /// KineticNetwork.remove: the entity leaves, and its capacity entry with it only while it is
+    /// a source (`isSource`).
     pub(super) fn remove(&mut self, id: u32, nodes: &[Node]) -> bool {
-        let mut removed = false;
-        let source = nodes[id as usize].part.generated != 0.0;
-        self.members.retain(|entity, member| {
-            if entity.0 != nodes[id as usize].entity {
-                return true;
-            }
-            removed |= member.ports.remove(&id);
-            if member.ports.is_empty() {
-                if source {
-                    self.sources.remove(entity);
-                }
-                false
-            } else {
-                true
-            }
-        });
-        removed
+        let entity = Entity(nodes[id as usize].entity);
+        if self.members.get(&entity).is_none_or(|m| m.node != id) {
+            return false;
+        }
+        self.members.remove(&entity);
+        if nodes[id as usize].part.generated != 0.0 {
+            self.sources.remove(&entity);
+        }
+        true
     }
     pub(super) fn update_capacity_for(&mut self, id: u32, capacity: f32, nodes: &[Node]) {
         self.sources.insert(
             Entity(nodes[id as usize].entity),
             Member {
-                ports: HashSet::from([id]),
+                node: id,
                 stress: capacity,
             },
         );
     }
     pub(super) fn update_stress_for(&mut self, id: u32, stress: f32, nodes: &[Node]) {
         // KineticNetwork.updateStressFor: `members.put(be, stress)`, nothing else.
-        let member = self
-            .members
+        self.members
             .entry(Entity(nodes[id as usize].entity))
-            .or_insert_with(|| Member {
-                ports: HashSet::new(),
-                stress,
-            });
-        member.ports.insert(id);
-        member.stress = stress;
+            .or_insert(Member { node: id, stress })
+            .stress = stress;
     }
     fn calculate_capacity(&mut self, nodes: &[Node]) -> f32 {
         // KineticNetwork.calculateCapacity prunes sources independently of members.
-        self.sources.retain(|entity, source| {
-            source.ports.retain(|&id| live(nodes, entity, id));
-            !source.ports.is_empty()
-        });
+        self.sources
+            .retain(|entity, source| source.live(nodes, entity));
         self.capacity_now(nodes)
     }
     /// KineticNetwork.calculateCapacity, summed over the sources still in the level.
     fn capacity_now(&self, nodes: &[Node]) -> f32 {
         self.sources
             .iter()
-            .map(|(entity, source)| {
-                source.stress
-                    * live_ports(entity, &source.ports, nodes)
-                        .map(|id| nodes[id as usize].part.generated.abs())
-                        .fold(0.0_f32, f32::max)
-            })
+            .filter(|(entity, source)| source.live(nodes, entity))
+            .map(|(_, source)| source.stress * nodes[source.node as usize].part.generated.abs())
             .sum::<f32>()
             + self.unloaded_capacity
     }
     fn calculate_stress(&mut self, nodes: &[Node]) -> f32 {
         // Java compares the world block entity with the retained object reference.
-        self.members.retain(|entity, member| {
-            member.ports.retain(|&id| live(nodes, entity, id));
-            !member.ports.is_empty()
-        });
+        self.members
+            .retain(|entity, member| member.live(nodes, entity));
         self.stress_now(nodes)
     }
     /// KineticNetwork.calculateStress, summed over the members still in the level.
     fn stress_now(&self, nodes: &[Node]) -> f32 {
         self.members
             .iter()
-            .filter_map(|(entity, member)| {
-                // A split shaft has one theoretical speed; face modifiers only affect
-                // conveyed rotation. Prefer its externally driven port to its relay.
-                let id = live_ports(entity, &member.ports, nodes).min_by_key(|&id| {
-                    let n = &nodes[id as usize];
-                    (
-                        n.state.source.is_none_or(|source| source.pos == n.pos),
-                        n.sub,
-                    )
-                })?;
-                Some(member.stress * nodes[id as usize].state.theoretical.abs())
-            })
+            .filter(|(entity, member)| member.live(nodes, entity))
+            .map(|(_, member)| member.stress * nodes[member.node as usize].state.theoretical.abs())
             .sum::<f32>()
             + self.unloaded_stress
     }
@@ -251,11 +212,8 @@ impl KineticNetwork {
             members: self
                 .members
                 .iter()
-                .flat_map(|(entity, m)| {
-                    m.ports.iter().copied().filter(|&id| {
-                        nodes[id as usize].live && nodes[id as usize].entity == entity.0
-                    })
-                })
+                .filter(|(entity, m)| m.live(nodes, entity))
+                .map(|(_, m)| m.node)
                 .collect(),
             stress: self.stress,
             capacity: self.capacity,
@@ -308,13 +266,9 @@ impl TorquePropagator {
         if let Some((&entity, member)) = net
             .and_then(|n| self.networks.get(&n))
             .and_then(|n| n.members.iter().next())
+            && member.live(nodes, &entity)
         {
-            for &id in &member.ports {
-                let n = &nodes[id as usize];
-                if n.live && n.entity == entity.0 {
-                    self.dirty.insert((id, entity));
-                }
-            }
+            self.dirty.insert((member.node, entity));
         }
     }
 
@@ -349,11 +303,10 @@ impl TorquePropagator {
         id.and_then(|id| self.networks.get(&id))
             .into_iter()
             .flat_map(|n| {
-                n.members.iter().flat_map(|(entity, m)| {
-                    m.ports.iter().copied().filter(|&id| {
-                        nodes[id as usize].live && nodes[id as usize].entity == entity.0
-                    })
-                })
+                n.members
+                    .iter()
+                    .filter(|(entity, m)| m.live(nodes, entity))
+                    .map(|(_, m)| m.node)
             })
     }
     pub(super) fn figures(&self, id: Option<i64>) -> (f32, f32, u32) {
@@ -385,7 +338,6 @@ mod tests {
         let mut kinetics = Kinetics::new();
         kinetics.set(
             [1, 8, 0],
-            0,
             Part {
                 generated: 16.0,
                 capacity: 16384.0,
@@ -395,7 +347,6 @@ mod tests {
         );
         kinetics.set(
             [2, 8, 0],
-            0,
             Part {
                 impact: 4.0,
                 ..Part::shaft(Axis::X)
@@ -440,8 +391,8 @@ mod tests {
             ..Part::shaft(Axis::X)
         };
         let mut kinetics = Kinetics::new();
-        kinetics.set([1, 8, 0], 0, generator);
-        kinetics.set([2, 8, 0], 0, Part::shaft(Axis::X));
+        kinetics.set([1, 8, 0], generator);
+        kinetics.set([2, 8, 0], Part::shaft(Axis::X));
         let mut network = KineticNetwork::default();
         network.add(0, &mut kinetics.nodes);
         network.add(1, &mut kinetics.nodes);
@@ -465,7 +416,6 @@ mod tests {
         let mut kinetics = Kinetics::new();
         kinetics.set(
             [1, 8, 0],
-            0,
             Part {
                 impact: 8.0,
                 ..Part::shaft(Axis::X)

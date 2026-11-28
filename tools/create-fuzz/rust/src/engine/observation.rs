@@ -11,7 +11,7 @@ impl Run {
             let state = self.state_at(p);
             let kinetic = self.kinetic(p, id);
             if kinetic.is_some()
-                && let Some((network, size)) = self.w.dims[0].kinetics.network_membership(p, 0)
+                && let Some((network, size)) = self.w.dims[0].kinetics.network_membership(p)
             {
                 groups.entry(network).or_default().push(key(p));
                 sizes.insert(
@@ -38,7 +38,7 @@ impl Run {
                     saved: self
                         .persisted
                         .kinetics
-                        .get(&(p, 0))
+                        .get(&p)
                         .and_then(crate::persistence::codec::saved_from_nbt)
                         .map(Into::into),
                     fluid_tank: self.fluid_tank(p),
@@ -136,10 +136,10 @@ impl Run {
             ..Settings::default()
         };
         let part = parts(block, info, &settings)?;
-        let (theoretical, stress, capacity, overstressed) = k.network(p, 0)?;
-        let (network_stress, network_capacity) = k.network_totals(p, 0)?;
-        let speed = k.speed(p, 0)?;
-        let generated = k.generated(p, 0)?;
+        let (theoretical, stress, capacity, overstressed) = k.network(p)?;
+        let (network_stress, network_capacity) = k.network_totals(p)?;
+        let speed = k.speed(p)?;
+        let generated = k.generated(p)?;
         // A split shaft is one block entity in Create: each face turns at the speed its source
         // gives it (`getRotationSpeedModifier`).
         let faces = matches!(
@@ -169,16 +169,16 @@ impl Run {
             impact: part.impact,
             added_capacity: part.capacity,
             generated,
-            has_source: k.driven_elsewhere(p, 0),
+            has_source: k.driven_elsewhere(p),
             comparator: self.w.dims[0]
                 .gauges
                 .get(&p)
                 .map(|g| create_engine::gauge::analog_output(g.shown.dial)),
-            sequence_angle: k.sequence_limit(p, 0, false),
-            sequence_distance: k.sequence_limit(p, 0, true),
+            sequence_angle: k.sequence_limit(p, false),
+            sequence_distance: k.sequence_limit(p, true),
             valve: self.handles.get(&p).map(|h| {
                 let mut observed = h.observe(info.facing.is_some_and(|f| f.positive()));
-                if h.remaining == 0 && k.driven_elsewhere(p, 0) && speed != 0. {
+                if h.remaining == 0 && k.driven_elsewhere(p) && speed != 0. {
                     observed.angle = None;
                     observed.angle_unavailable =
                         Some("externally driven angle requires client renderer".into());

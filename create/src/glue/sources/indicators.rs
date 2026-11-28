@@ -92,7 +92,7 @@ fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let dim = lv.dim;
     let Some((speed, block, info)) = with_world(|w| {
-        let speed = w.dims[dim].kinetics.speed(pos, 0)?;
+        let speed = w.dims[dim].kinetics.speed(pos)?;
         let (block, info) = w.table.get(w.state_at(dim, pos)?)?;
         Some((speed, block, *info))
     })

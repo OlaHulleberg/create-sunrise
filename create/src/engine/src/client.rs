@@ -646,16 +646,16 @@ pub fn draws_from_source(
 pub const CHANNEL: &str = "create:kinetics";
 const SET: u8 = 1;
 const CLEAR: u8 = 2;
-/// Bytes of one record (kind, position, half, speed), and records per message (mod messages
-/// carry at most 30,000 bytes).
-const RECORD: usize = 1 + 12 + 1 + 4;
+/// Bytes of one record (kind, position, speed), and records per message (mod messages carry at
+/// most 30,000 bytes).
+const RECORD: usize = 1 + 12 + 4;
 pub const PER_MESSAGE: usize = 30_000 / RECORD;
 
 /// A change the client applies: a part's speed (0 when stopped or overstressed), or a block
 /// whose parts are gone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Update {
-    Set { pos: [i32; 3], sub: u8, speed: f32 },
+    Set { pos: [i32; 3], speed: f32 },
     Clear { pos: [i32; 3] },
 }
 
@@ -666,15 +666,14 @@ pub fn encode(updates: &[Update]) -> Vec<Vec<u8>> {
         .map(|chunk| {
             let mut out = Vec::with_capacity(chunk.len() * RECORD);
             for u in chunk {
-                let (kind, pos, sub, speed) = match *u {
-                    Update::Set { pos, sub, speed } => (SET, pos, sub, speed),
-                    Update::Clear { pos } => (CLEAR, pos, 0, 0.0),
+                let (kind, pos, speed) = match *u {
+                    Update::Set { pos, speed } => (SET, pos, speed),
+                    Update::Clear { pos } => (CLEAR, pos, 0.0),
                 };
                 out.push(kind);
                 for c in pos {
                     out.extend_from_slice(&c.to_le_bytes());
                 }
-                out.push(sub);
                 out.extend_from_slice(&speed.to_le_bytes());
             }
             out
@@ -693,8 +692,7 @@ pub fn decode(data: &[u8]) -> Vec<Update> {
             match r[0] {
                 SET => Some(Update::Set {
                     pos,
-                    sub: r[13],
-                    speed: f32::from_le_bytes(r[14..18].try_into().unwrap()),
+                    speed: f32::from_le_bytes(r[13..17].try_into().unwrap()),
                 }),
                 CLEAR => Some(Update::Clear { pos }),
                 _ => None,
@@ -738,7 +736,6 @@ mod tests {
         let updates: Vec<Update> = (0..PER_MESSAGE as i32 + 3)
             .map(|i| Update::Set {
                 pos: [i, -64, -i],
-                sub: (i % 2) as u8,
                 speed: i as f32 * -0.5,
             })
             .chain([Update::Clear { pos: [1, 2, 3] }])

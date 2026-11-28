@@ -10,9 +10,18 @@ settings have loaded. A newly placed block entity has neither old drawing data n
 snapshot, so it follows the normal placement lifecycle. A block with `KineticState`
 follows the normal restore lifecycle. The client update tag still excludes server snapshots.
 
+The port once split a sequenced gearshift into two parts at one position (until `853c57ff`,
+2026-11-25), and a clutch and a gearshift (until `351dccfa`, 2026-11-17). Builds from `d9c888df`
+(2026-11-17), the first to save `KineticState`, to `853c57ff`, none of them released, saved the
+second part under `KineticState."1"`, and `SourcePort` named the half a source was. Create has
+one kinetic block entity there, which cannot take two halves' figures. A `KineticState` holding
+`"1"`, or a part whose `Source` is its own position, therefore loads through this migration as a
+whole, as if it had no snapshot. `SourcePort` is no longer written or read: a `Source` names its
+position's one entity.
+
 Before first attachment, the engine groups connected legacy-loaded parts and any saved
 parts they touch. For an entirely legacy component, candidate generators are tried in
-lexicographic `(x, y, z, port)` order. Each trial infers a source tree using the engine's
+lexicographic `(x, y, z)` order. Each trial infers a source tree using the engine's
 connection and conveyed-speed rules. Ratios around loops must agree, rotation must stay
 within the speed limit, and every other generator must be a valid member at the inferred
 speed under the creative motor initialization rule: `generated <= theoretical`, or

@@ -67,23 +67,23 @@ impl Kinetics {
             return;
         };
         s.restore(run);
-        if let Some(id) = self.at.get(&pos).map(|ids| ids[0]).filter(|&id| id != NONE) {
-            self.nodes[id as usize].part = self.entity_part(pos, 0, self.nodes[id as usize].part);
+        if let Some(&id) = self.at.get(&pos) {
+            self.nodes[id as usize].part = self.entity_part(pos, self.nodes[id as usize].part);
         }
     }
 
     fn sequencer_node(&self, pos: [i32; 3]) -> Option<u32> {
         self.at
             .get(&pos)
-            .map(|ids| ids[0])
-            .filter(|&id| id != NONE && self.nodes[id as usize].live)
+            .copied()
+            .filter(|&id| self.nodes[id as usize].live)
     }
 
     /// `getRotationSpeedModifier` reads the running instruction: the part of a sequenced
     /// gearshift turns its output face at the sequencer's modifier, whatever its block state.
-    pub(super) fn entity_part(&self, pos: [i32; 3], sub: u8, part: Part) -> Part {
+    pub(super) fn entity_part(&self, pos: [i32; 3], part: Part) -> Part {
         match (self.sequencers.get(&pos), part.rotation) {
-            (Some(s), ShaftRotation::Split(_)) if sub == 0 => Part {
+            (Some(s), ShaftRotation::Split(_)) => Part {
                 rotation: ShaftRotation::Split(s.modifier() as f32),
                 ..part
             },
@@ -92,7 +92,7 @@ impl Kinetics {
     }
 
     fn refresh_sequencer_part(&mut self, pos: [i32; 3], id: u32) {
-        let part = self.entity_part(pos, 0, self.nodes[id as usize].part);
+        let part = self.entity_part(pos, self.nodes[id as usize].part);
         if self.nodes[id as usize].part != part {
             self.nodes[id as usize].part = part;
             self.nodes[id as usize].fresh = true;
@@ -211,7 +211,7 @@ impl Kinetics {
             s.timer = 0;
             let signal = s.signal;
             self.refresh_sequencer_part(pos, id);
-            self.set_sequence_context(pos, 0, None);
+            self.set_sequence_context(pos, None);
             if !signal {
                 self.write_sequencer_state(pos, 0);
             } else {
@@ -234,7 +234,7 @@ impl Kinetics {
         });
         s.timer = 0;
         self.refresh_sequencer_part(pos, id);
-        self.set_sequence_context(pos, 0, context);
+        self.set_sequence_context(pos, context);
         self.write_sequencer_state(pos, (index + 1).clamp(0, 5) as u8);
     }
 
@@ -285,11 +285,11 @@ mod tests {
 
     fn line(rpm: f32, instructions: Vec<Instruction>) -> Kinetics {
         let mut k = Kinetics::new();
-        k.set(MOTOR, 0, motor(rpm));
+        k.set(MOTOR, motor(rpm));
         k.add_sequencer(GEARSHIFT, 0);
         k.sequencer_mut(GEARSHIFT).unwrap().instructions = instructions;
-        k.set(GEARSHIFT, 0, gearshift());
-        k.set(OUTPUT, 0, Part::shaft(Axis::X));
+        k.set(GEARSHIFT, gearshift());
+        k.set(OUTPUT, Part::shaft(Axis::X));
         k.solve(&mut Vec::new());
         k
     }
@@ -299,7 +299,7 @@ mod tests {
     }
 
     fn speed(k: &Kinetics, pos: [i32; 3]) -> f32 {
-        k.theoretical(pos, 0).unwrap().0
+        k.theoretical(pos).unwrap().0
     }
 
     #[test]
@@ -343,7 +343,7 @@ mod tests {
         // `detachKinetics` alone: its own speed and source stay, and it owes no attach.
         assert_eq!(speed(&k, GEARSHIFT), 32.0);
         assert_eq!(speed(&k, OUTPUT), 0.0);
-        assert!(!k.saved_state(GEARSHIFT, 0).unwrap().needs_speed_update);
+        assert!(!k.saved_state(GEARSHIFT).unwrap().needs_speed_update);
         // Unpowered while idle and running: state 0.
         k.sequencer_redstone(GEARSHIFT, false, true);
         assert_eq!(k.take_sequencer_writes(), [(GEARSHIFT, 0)]);
@@ -360,7 +360,6 @@ mod tests {
         // 32 RPM, and at that speed the 42° left take ceil(4.375) + 2.
         k.set(
             [2, 0, 0],
-            0,
             Part {
                 generated: FASTER,
                 capacity: 1024.0,
@@ -389,7 +388,7 @@ mod tests {
         // `applyNewSpeed` detaches first: the gearshift loses its source, `run(-1)` ends the
         // turn (unpowered: state 0), and the old turn is timed again against 0 RPM.
         k.set_sequencer_signal(GEARSHIFT, false);
-        k.set(MOTOR, 0, motor(32.0));
+        k.set(MOTOR, motor(32.0));
         let s = k.sequencer(GEARSHIFT).unwrap();
         assert!(s.is_idle());
         assert_eq!(s.duration, i32::MIN + 1);
