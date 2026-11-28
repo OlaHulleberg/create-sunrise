@@ -185,16 +185,24 @@ below chance 1 once per count with `level.random` (`ProcessingOutput.rollOutput`
 millstone (`MillstoneBlockEntity.java:164`), the crushing controller (`:312`) and the saw
 (`:371`). `level.random` is the server's own and nothing reseeds it per case, so where its
 stream stands when a case starts is the batch's: two Java runs of one case roll differently. The
-port rolls the same odds from its own seed. A case whose input has a rolled recipe therefore
-compares what chance decides by structure (`processing::Rolls`): an item a rolled recipe makes
-for sure compares by presence, one it makes only by chance not at all, in machine slots, depots,
-thrown items and items given to a player. A machine's slots are then read by stack on both sides
-whenever either holds a rolled stack: results go to the first slot that fits
-(`MillstoneBlockEntity.java:165`), so a chance result being there or not moves the fixed results
-after it to other slots. Seed 7885's bone left white dye in one Java run and not in another, and
-the cobblestone milled after it sat in output slot 1 or 2. Depots' saved payloads are then not
-compared, nor the comparator of one holding such an item. Inputs, times and fixed recipes'
-results compare exactly.
+port rolls the same odds from its own seed. A case therefore compares what chance decides by
+structure (`processing::Rolls`), for the rolled recipes each machine runs on what it was offered
+(`processing::Machine`): a millstone's milling (`MillstoneBlockEntity.tick`,
+`AllRecipeTypes.MILLING.find`), a crushing wheel controller's crushing and else milling
+(`CrushingWheelControllerBlockEntity.findRecipe`), an upward saw's cutting
+(`SawBlockEntity.getRecipes`; its stonecutting recipes give one fixed result). Gravel milled in a
+millstone makes its flint exactly; crushed, it rolls (`create:crushing/gravel`). An item offered
+anywhere else may be carried to any machine in the case, so their recipes count for it too. A
+fan's current, a basin under its operator and a press run no kind `processing.json` lists
+(`AllFanProcessingTypes`, `BasinOperatingBlockEntity.getMatchingRecipes`,
+`MechanicalPressBlockEntity.getRecipe`). An item a rolled recipe makes for sure compares by
+presence, one it makes only by chance not at all, in machine slots, depots, thrown items and
+items given to a player. A machine's slots are then read by stack on both sides whenever either
+holds a rolled stack: results go to the first slot that fits (`MillstoneBlockEntity.java:165`), so
+a chance result being there or not moves the fixed results after it to other slots. Seed 7885's
+bone left white dye in one Java run and not in another, and the cobblestone milled after it sat in
+output slot 1 or 2. Depots' saved payloads are then not compared, nor the comparator of one
+holding such an item. Inputs, times and fixed recipes' results compare exactly.
 
 Item entities are not slot stacks: two of one stack dropped from one block in a tick are two on
 both sides, the driver's records of them being equal and Java's lying at random spots
@@ -318,10 +326,11 @@ outside the narrower range.
 
 Seed 40653 (`processing-millstone-destroy`) had the port's side drop one gravel of a broken
 millstone's two, its input's and its output's. The port's mirror drops both, as the game spills the
-millstone's ten slots; the comparison read them as one. Once a rolled recipe's input has been
-offered (`Rolls::of`), `Rolls::by_stack` merged equal drop records, and the driver's two drops
-from one block are equal where Java's lie at random spots. Only a stack whose count chance
-decides is merged now.
+millstone's ten slots; the comparison read them as one. Gravel then counted as a rolled recipe's
+input whatever the machine, so a case that offered it was read by stack and `Rolls::by_stack`
+merged equal drop records: the driver's two drops from one block are equal where Java's lie at
+random spots. Only a stack whose count chance decides is merged now, and a millstone's gravel is
+no rolled input ([rolled results](#rolled-results)): the case compares its two drops exactly.
 
 Fixed (#458), each with a case in `cases/`:
 
