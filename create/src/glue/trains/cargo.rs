@@ -14,6 +14,7 @@ use super::super::world::with_world;
 use crate::glue::contraptions::actors;
 use create_engine::Block;
 use create_engine::actors::Carried;
+use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use mod_api::{Compound, ItemStack, Tag};
 use std::cell::RefCell;
@@ -45,19 +46,23 @@ pub fn train_of(key: [i32; 3]) -> Option<u32> {
     (key[0] == i32::MIN).then_some(key[1] as u32)
 }
 
-/// The storage blocks of a carriage assembling (offsets from `origin`) give their items to it.
-/// Returns the tank blocks taken, for `drop_refused` to give back.
+/// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
+/// returns what an assembly that clears nothing puts back: the tank blocks taken, for
+/// `drop_refused`, and the original world-space glue.
 pub fn carry(
     lv: &mut ServerLevel<'_>,
     train: u32,
     car: usize,
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) -> actors::TakenParts {
+) -> actors::AssemblyRollback {
     let taken_parts = actors::carry_storage(lv, key(train, car), origin, blocks);
-    let extras = actors::carry_extras(lv, origin, blocks, |_| false);
+    let (extras, original_glue) = actors::carry_extras(lv, origin, blocks, |_| false);
     keep_extras(lv.dim, key(train, car), extras);
-    taken_parts
+    actors::AssemblyRollback {
+        taken_parts,
+        original_glue,
+    }
 }
 
 /// A carriage about to be taken apart: what its other block entities and the engine kept for
@@ -117,6 +122,20 @@ pub fn release(
     if let Some(mut c) = EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car)))) {
         actors::release_extras(lv, &mut c, &place, &placed);
     }
+}
+
+/// Finishes a zero-cleared carriage rollback after `drop_refused` has returned its cargo
+/// and controls: the shrunk glue goes, the original spans go back.
+pub(super) fn abort(
+    lv: &mut ServerLevel<'_>,
+    train: u32,
+    car: usize,
+    place: impl Fn([i32; 3]) -> [i32; 3],
+    original: Vec<(usize, Glue)>,
+) {
+    actors::release_storage(lv, key(train, car), place, |_| false);
+    EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car))));
+    actors::put_glue(lv.dim, original);
 }
 
 /// Every stack the train's carriages hold.
@@ -476,7 +495,11 @@ mod tests {
                 let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    carry(&mut lv, train, car, origin, &blocks);
+                    assert!(
+                        carry(&mut lv, train, car, origin, &blocks)
+                            .original_glue
+                            .is_empty()
+                    );
                     assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
                     assert_eq!(
                         EXTRAS.with_borrow(|m| m[&(0, key(train, car))].disabled.len()),

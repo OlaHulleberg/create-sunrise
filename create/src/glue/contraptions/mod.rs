@@ -1835,7 +1835,8 @@ mod tests {
                 let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let mut carried = actors::carry_extras(&mut lv, origin, &blocks, |_| false);
+                    let (mut carried, _) =
+                        actors::carry_extras(&mut lv, origin, &blocks, |_| false);
                     assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
                     assert_eq!(carried.disabled.len(), 2);
 
@@ -1883,7 +1884,7 @@ mod tests {
                 let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let (mut carried, taken_parts) =
+                    let (mut carried, actors::AssemblyRollback { taken_parts, .. }) =
                         actors::carry(&mut lv, key, origin, &blocks, |_| false);
                     assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
                     assert_eq!(carried.actors.len(), 2);
@@ -1906,6 +1907,47 @@ mod tests {
                         assert!(!w.dims[0].rollers.contains_key(&cleared_at));
                     })
                     .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn glue_taken_by_an_assembly_that_cleared_nothing_goes_back_whole() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::glue::Glue;
+
+        isolated_assembly(
+            "glue::contraptions::tests::glue_taken_by_an_assembly_that_cleared_nothing_goes_back_whole",
+            || {
+                let origin = [10, 64, 20];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                // One area reaching past the blocks, one holding only one of them (and an air
+                // cell), and two the assembly never touches: one between them, one after.
+                let past = Glue::span(origin, [14, 64, 20]);
+                let apart = Glue::span([30, 64, 30], [31, 64, 30]);
+                let one = Glue::span([11, 64, 20], [12, 64, 20]);
+                let last = Glue::span([40, 64, 40], [41, 64, 40]);
+                let standing = vec![past, apart, one, last];
+                world.dims[0].glue.clone_from(&standing);
+                let blocks = [([0, 0, 0], 0), ([1, 0, 0], 0)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (mut carried, original_glue) =
+                        actors::carry_extras(&mut lv, origin, &blocks, |_| false);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].glue.clone()),
+                        Some(vec![apart, last])
+                    );
+                    // What it would carry is shrunk to its blocks, or gone.
+                    assert_eq!(carried.glue, [Glue::span([0, 0, 0], [1, 0, 0])]);
+                    assert_eq!(original_glue, [(0, past), (2, one)]);
+
+                    actors::return_original_glue(&mut lv, &mut carried, original_glue);
+                    assert!(carried.glue.is_empty());
+                    // Back in the places they left, not after the ones that stayed.
+                    assert_eq!(with_world(|w| w.dims[0].glue.clone()), Some(standing));
                 });
             },
         );

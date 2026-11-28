@@ -1464,7 +1464,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         .collect();
     // `Contraption.superglue`: the glue holding its blocks leaves the world with them, and its
     // contraption controls' settings with their blocks (turning their kinds off).
-    let mut extras = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+    let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
     // What their block entities and the engine keep for its other blocks rides too.
     let key = held_key(nc.uuid);
     let taken_parts = actors::carry_held(lv, key, pos, &blocks);
@@ -1490,12 +1490,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let held = actors::held_to_nbt(lv, key);
     if !refused.is_empty() && blocks.iter().all(|(o, s)| *o == [0, 0, 0] || is_anchor(*s)) {
         // Nothing left the world: its glue goes back and no contraption rides the cart.
-        actors::release_extras(
-            lv,
-            &mut extras,
-            |o| [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]],
-            |_| false,
-        );
+        actors::return_original_glue(lv, &mut extras, original_glue);
         rider.remove(lv.host, RemovalReason::Discarded);
         return;
     }
@@ -3128,8 +3123,9 @@ mod tests {
                     assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
                     assert_eq!(written(&s), removable);
                     assert_eq!(s.blocks, standing);
-                    assert!(
-                        !s.glue_present_at_write,
+                    assert_eq!(
+                        s.glue_at_write,
+                        vec![Some(Vec::<Glue>::new()); removable.len()],
                         "the glue must have been taken first"
                     );
                     assert_eq!(with_world(|w| w.dims[0].glue.clone()), Some(vec![glue]));
@@ -3150,6 +3146,44 @@ mod tests {
                     });
                     assert!(s.teleports.is_empty());
                     assert!(s.carts.iter().map(|cart| cart.pos).eq(positions));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn assemble_all_refused_restores_the_glue_as_it_stood() {
+        isolated_assembly(
+            "glue::trains::carts::tests::assemble_all_refused_restores_the_glue_as_it_stood",
+            || {
+                let positions = [[0.25, 64.0, 0.5], [2.75, 64.0, 0.5]];
+                let (mut s, mut world) = TestServer::with_carts(&positions, register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([2, 64, 0], ASSEMBLER);
+                let removable = [[0, 65, 0], [1, 65, 0], [2, 65, 0]];
+                for pos in removable {
+                    s.place(pos, STONE);
+                }
+                s.refuse.extend(removable);
+                // The area reaches two air cells past the blocks the search takes, which would
+                // shrink it, and a second one holds a single block and an air cell, which would
+                // drop it.
+                let past = Glue::span(ASSEMBLER_POS, [4, 65, 0]);
+                let one = Glue::span([2, 65, 0], [3, 65, 0]);
+                world.dims[0].glue.extend([past, one]);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    assert_eq!(written(&s), removable);
+                    assert_eq!(
+                        s.glue_at_write,
+                        vec![Some(Vec::<Glue>::new()); removable.len()],
+                        "the glue must have been taken first"
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0].glue.clone()),
+                        Some(vec![past, one])
+                    );
                 });
             },
         );

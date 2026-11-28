@@ -721,18 +721,18 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
 /// What a contraption takes besides its blocks as it assembles (`Contraption.addBlock`,
 /// `removeBlocksFromWorld`): its actors (`startMoving`), its storage blocks' items, and the glue
 /// that held it, shrunk to it. `origin` is where offset 0 of `blocks` is in the world; `skip`
-/// names the blocks anchoring it. Called before its blocks leave the world. Also returns the
-/// tank blocks it took out of the tables, for the caller to give back to refused cells.
+/// names the blocks anchoring it. Called before its blocks leave the world. Also returns what
+/// an assembly that clears nothing puts back ([`AssemblyRollback`]).
 pub(super) fn carry(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
     skip: impl Fn([i32; 3]) -> bool,
-) -> (Carried, TakenParts) {
+) -> (Carried, AssemblyRollback) {
     let dim = lv.dim;
     let at = |o: [i32; 3]| add(origin, o);
-    let mut carried = carry_extras(lv, origin, blocks, skip);
+    let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
     for (o, state) in blocks {
         if let Some(mut a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             if a.kind == Kind::Roller
@@ -748,7 +748,13 @@ pub(super) fn carry(
     }
     apply_disabled(&mut carried);
     let taken_parts = carry_storage(lv, key, origin, blocks);
-    (carried, taken_parts)
+    (
+        carried,
+        AssemblyRollback {
+            taken_parts,
+            original_glue,
+        },
+    )
 }
 
 /// What any moving structure takes besides its blocks, actors and storage as it assembles: its
@@ -756,13 +762,15 @@ pub(super) fn carry(
 /// they had turned off (`startMoving`, `disableActorOnStart`), and the glue that held it
 /// (`Contraption.superglue`: the glue entities touching it leave the world, each shrunk to the
 /// blocks it holds, `removeBlocksFromWorld`). Offsets as `blocks`, from `origin`; `skip` names
-/// the blocks anchoring it. Called before its blocks leave the world.
+/// the blocks anchoring it. Called before its blocks leave the world. The second return value
+/// is the unshrunk world-space glue each with its index in the dimension's glue list
+/// (ascending), held by the caller until assembly succeeds or aborts.
 pub(crate) fn carry_extras(
     lv: &mut ServerLevel<'_>,
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
     skip: impl Fn([i32; 3]) -> bool,
-) -> Carried {
+) -> (Carried, Vec<(usize, Glue)>) {
     let dim = lv.dim;
     let at = |o: [i32; 3]| add(origin, o);
     let mut carried = Carried::default();
@@ -779,23 +787,26 @@ pub(crate) fn carry_extras(
     let controls: Vec<actors::Controls> = carried.controls.iter().map(|c| c.1.clone()).collect();
     actors::start_moving(&mut carried, &controls);
     let world: Vec<[i32; 3]> = blocks.iter().map(|(o, _)| at(*o)).collect();
-    let taken = with_world(|w| {
+    let Some((shrunk, original_glue)) = with_world(|w| {
         let areas = &mut w.dims[dim].glue;
         let (used, shrunk) = glue::carried(areas, &world, &skip);
-        let columns: Vec<(i32, i32)> = used.iter().map(|&i| areas[i].column()).collect();
-        for i in used.into_iter().rev() {
-            areas.remove(i);
-        }
-        (shrunk, columns)
-    });
-    if let Some((shrunk, columns)) = taken {
-        let back = [-origin[0], -origin[1], -origin[2]];
-        carried.glue = shrunk.iter().map(|g| g.moved(back)).collect();
-        for (cx, cz) in columns {
-            mark_unsaved(dim, [cx, cz]);
-        }
+        let mut original: Vec<(usize, Glue)> = used
+            .into_iter()
+            .rev()
+            .map(|i| (i, areas.remove(i)))
+            .collect();
+        original.reverse();
+        (shrunk, original)
+    }) else {
+        return (carried, Vec::new());
+    };
+    let back = [-origin[0], -origin[1], -origin[2]];
+    carried.glue = shrunk.iter().map(|g| g.moved(back)).collect();
+    for (_, g) in &original_glue {
+        let (cx, cz) = g.column();
+        mark_unsaved(dim, [cx, cz]);
     }
-    carried
+    (carried, original_glue)
 }
 
 /// The kinds a contraption has turned off are off on its actors (`startMoving`'s
@@ -853,13 +864,32 @@ pub(crate) fn release_extras(
         .drain(..)
         .map(|g| Glue::span(place(g.min), place(g.max)))
         .collect();
-    for g in &glued {
-        let (cx, cz) = g.column();
-        mark_unsaved(dim, [cx, cz]);
-    }
-    if !glued.is_empty() {
-        with_world(|w| w.dims[dim].glue.extend(glued));
-    }
+    put_glue(dim, glued.into_iter().map(|g| (usize::MAX, g)));
+}
+
+/// On zero-cleared assembly, discard the shrunk glue and put the original world-space spans
+/// back at the indices they were taken from.
+pub(crate) fn return_original_glue(
+    lv: &mut ServerLevel<'_>,
+    carried: &mut Carried,
+    original: Vec<(usize, Glue)>,
+) {
+    carried.glue.clear();
+    put_glue(lv.dim, original);
+}
+
+/// Puts glue spans into the dimension's list, each `(index, span)` at its index (past the end
+/// is the end), and saves their columns. Indices ascending, so the spans taken out of a list
+/// go back to the places they left.
+pub(crate) fn put_glue(dim: usize, glued: impl IntoIterator<Item = (usize, Glue)>) {
+    with_world(|w| {
+        let glue = &mut w.dims[dim].glue;
+        for (idx, g) in glued {
+            let (cx, cz) = g.column();
+            mark_unsaved(dim, [cx, cz]);
+            glue.insert(idx.min(glue.len()), g);
+        }
+    });
 }
 
 /// What a moving structure carries besides its blocks and actors, as its save keeps it
@@ -967,6 +997,14 @@ pub(crate) fn take_storage_at(
 /// The tank blocks an assembly took out of the tank tables with their world positions, as they
 /// stood; kept by the assembly alone, to give back the ones that refuse removal.
 pub(crate) type TakenParts = HashMap<[i32; 3], create_engine::tank::Part>;
+
+/// What an assembly that clears nothing puts back: the tank blocks it took out of the tables
+/// and the glue it took, unshrunk. Held by the assembling caller, so a successful assembly
+/// drops it.
+pub(crate) struct AssemblyRollback {
+    pub(crate) taken_parts: TakenParts,
+    pub(crate) original_glue: Vec<(usize, Glue)>,
+}
 
 /// `MountedStorageManager` as a contraption assembles: the items of its storage blocks
 /// (`blocks`, offsets from `origin`) leave them and ride with contraption `key`. Returns the

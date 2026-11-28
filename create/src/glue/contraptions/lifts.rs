@@ -366,7 +366,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     };
     super::set_exception(lv, pos, None);
     let taken_parts = actors::carry_storage(lv, pos, pos, &all);
-    let mut extras = actors::carry_extras(lv, pos, &all, |p| p == pos);
+    let (mut extras, original_glue) = actors::carry_extras(lv, pos, &all, |p| p == pos);
     let refused = take_blocks(lv, pos, &all, air);
     super::drop_refused_for(lv, pos, pos, &refused, &taken_parts, &mut all, &mut extras);
     super::drop_refused(pos, &refused, &mut hands.hour, None);
@@ -378,7 +378,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     }
     if hands.hour.is_empty() && hands.minute.is_none() {
         actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
-        actors::release_extras(lv, &mut extras, |o| add(pos, o), |_| false);
+        actors::return_original_glue(lv, &mut extras, original_glue);
         return;
     }
     if !extras.controls.is_empty() || !extras.glue.is_empty() {
@@ -636,7 +636,13 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         }
     }
     // Its actors, storage, glue and controls ride with it (`Contraption.addBlock`).
-    let (mut carried, taken_parts) = actors::carry(lv, pos, anchor, &p.blocks, |_| false);
+    let (
+        mut carried,
+        actors::AssemblyRollback {
+            taken_parts,
+            original_glue,
+        },
+    ) = actors::carry(lv, pos, anchor, &p.blocks, |_| false);
     let refused = take_blocks(lv, anchor, &p.blocks, air);
     super::drop_refused_for(
         lv,
@@ -649,7 +655,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     );
     if !cleared_rope && !targets.is_empty() && p.blocks.is_empty() {
         actors::release_storage(lv, pos, |o| add(anchor, o), |_| false);
-        actors::release_extras(lv, &mut carried, |o| add(anchor, o), |_| false);
+        actors::return_original_glue(lv, &mut carried, original_glue);
         return;
     }
     if !refused.is_empty() {
@@ -1370,7 +1376,13 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(anchor, *o))) else {
         return;
     };
-    let (mut carried, taken_parts) = actors::carry(lv, pos, anchor, &blocks, |_| false);
+    let (
+        mut carried,
+        actors::AssemblyRollback {
+            taken_parts,
+            original_glue,
+        },
+    ) = actors::carry(lv, pos, anchor, &blocks, |_| false);
     let refused = take_blocks(lv, anchor, &blocks, air);
     super::drop_refused_for(
         lv,
@@ -1383,7 +1395,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     );
     if blocks.is_empty() {
         actors::release_storage(lv, pos, |o| add(anchor, o), |_| false);
-        actors::release_extras(lv, &mut carried, |o| add(anchor, o), |_| false);
+        actors::return_original_glue(lv, &mut carried, original_glue);
         return;
     }
     // An elevator's controls choose floors: none turns its kind off as it starts

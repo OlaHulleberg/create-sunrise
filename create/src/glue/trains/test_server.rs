@@ -3,6 +3,7 @@
 //! assembly tests, the carts and the rider's lifecycle.
 
 use crate::glue::{server::ServerLevel, states, world::with_world};
+use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
 use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
 use mod_api::prelude::*;
@@ -70,7 +71,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(super) refuse: HashSet<[i32; 3]>,
     pub(super) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
-    pub(super) glue_present_at_write: bool,
+    /// The world's glue before each attempted write, or `None` if no world was open.
+    pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     pub(super) dropped: Vec<([f64; 3], u32)>,
     pub(super) carts: Vec<FakeCart>,
     pub(super) spawned: Vec<String>,
@@ -112,7 +114,7 @@ impl TestServer {
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
             writes: Vec::new(),
-            glue_present_at_write: false,
+            glue_at_write: Vec::new(),
             dropped: Vec::new(),
             carts: Vec::new(),
             spawned: Vec::new(),
@@ -407,7 +409,8 @@ impl LevelBlocksBackendMut for TestServer {
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
         self.writes.push((pos, state, flags));
-        self.glue_present_at_write |= with_world(|w| !w.dims[0].glue.is_empty()).unwrap_or(false);
+        self.glue_at_write
+            .push(with_world(|w| w.dims[0].glue.clone()));
         let old = self.level_block_state(level, pos);
         if self.refuse.contains(&pos) || old == Some(state) {
             return Ok(false);
