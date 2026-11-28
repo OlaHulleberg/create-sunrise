@@ -1467,7 +1467,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let mut extras = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
     // What their block entities and the engine keep for its other blocks rides too.
     let key = held_key(nc.uuid);
-    actors::carry_held(lv, key, pos, &blocks);
+    let taken_parts = actors::carry_held(lv, key, pos, &blocks);
     // `removeBlocksFromWorld`: anchors stay. A block that refuses to go stays standing.
     let cells: Vec<([i32; 3], u32)> = blocks
         .iter()
@@ -1477,7 +1477,15 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let refused = super::remove_car_cells(lv, &cells, air, "contraption assembly");
     // What the standing blocks gave up goes back to them, and the cart carries only what
     // left the world.
-    crate::glue::contraptions::drop_refused_for(lv, key, pos, &refused, &mut blocks, &mut extras);
+    crate::glue::contraptions::drop_refused_for(
+        lv,
+        key,
+        pos,
+        &refused,
+        &taken_parts,
+        &mut blocks,
+        &mut extras,
+    );
     actors::return_refused_stored(lv, pos, &refused, &mut storage);
     let held = actors::held_to_nbt(lv, key);
     if !refused.is_empty() && blocks.iter().all(|(o, s)| *o == [0, 0, 0] || is_anchor(*s)) {

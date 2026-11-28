@@ -607,14 +607,18 @@ fn commit_assembly(
         return false;
     };
     // `MountedStorageManager`: the storage blocks' items ride with their carriage.
-    for (c, (shape, car)) in laid.carriages.iter().zip(&cars).enumerate() {
-        super::cargo::carry(lv, id, c, bogeys[shape.first].1, car);
-    }
+    let taken_parts: Vec<_> = laid
+        .carriages
+        .iter()
+        .zip(&cars)
+        .enumerate()
+        .map(|(c, (shape, car))| super::cargo::carry(lv, id, c, bogeys[shape.first].1, car))
+        .collect();
     for (c, (shape, car)) in laid.carriages.iter().zip(cars.iter_mut()).enumerate() {
         let b = bogeys[shape.first].1;
         let refused = remove_carriage_blocks(lv, b, car, air);
         if !refused.is_empty() {
-            super::cargo::drop_refused(lv, id, c, b, &refused, car);
+            super::cargo::drop_refused(lv, id, c, b, &refused, &taken_parts[c], car);
             prune_refused_riders(b, &refused, &mut riders, c);
         }
     }

@@ -46,16 +46,18 @@ pub fn train_of(key: [i32; 3]) -> Option<u32> {
 }
 
 /// The storage blocks of a carriage assembling (offsets from `origin`) give their items to it.
+/// Returns the tank blocks taken, for `drop_refused` to give back.
 pub fn carry(
     lv: &mut ServerLevel<'_>,
     train: u32,
     car: usize,
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) {
-    actors::carry_storage(lv, key(train, car), origin, blocks);
+) -> actors::TakenParts {
+    let taken_parts = actors::carry_storage(lv, key(train, car), origin, blocks);
     let extras = actors::carry_extras(lv, origin, blocks, |_| false);
     keep_extras(lv.dim, key(train, car), extras);
+    taken_parts
 }
 
 /// A carriage about to be taken apart: what its other block entities and the engine kept for
@@ -80,6 +82,7 @@ pub fn drop_refused(
     car: usize,
     origin: [i32; 3],
     refused: &std::collections::HashSet<[i32; 3]>,
+    taken_parts: &actors::TakenParts,
     blocks: &mut Vec<([i32; 3], u32)>,
 ) {
     if refused.is_empty() {
@@ -97,7 +100,7 @@ pub fn drop_refused(
     });
     let settings = settings
         .unwrap_or_else(|| crate::glue::contraptions::drop_refused(origin, refused, blocks, None));
-    actors::return_refused_cargo(lv, k, origin, refused);
+    actors::return_refused_cargo(lv, k, origin, blocks, taken_parts, refused);
     actors::return_refused_settings(lv, settings);
 }
 
@@ -334,7 +337,15 @@ mod tests {
             dim: 0,
             dimension: "minecraft:overworld",
         };
-        drop_refused(&mut lv, train, car, origin, refused, blocks);
+        drop_refused(
+            &mut lv,
+            train,
+            car,
+            origin,
+            refused,
+            &actors::TakenParts::new(),
+            blocks,
+        );
     }
 
     fn controls(filter: &str, disabled: bool) -> Controls {
@@ -478,6 +489,7 @@ mod tests {
                         car,
                         origin,
                         &HashSet::from([refused_at]),
+                        &actors::TakenParts::new(),
                         &mut blocks,
                     );
                     assert_eq!(blocks, vec![([0, 0, 0], id)]);

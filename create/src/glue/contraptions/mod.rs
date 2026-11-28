@@ -1033,6 +1033,7 @@ pub(super) fn drop_refused_for(
     key: [i32; 3],
     origin: [i32; 3],
     refused: &HashSet<[i32; 3]>,
+    taken_parts: &actors::TakenParts,
     blocks: &mut Vec<Cell>,
     carried: &mut create_engine::actors::Carried,
 ) {
@@ -1040,7 +1041,7 @@ pub(super) fn drop_refused_for(
         return;
     }
     let settings = drop_refused(origin, refused, blocks, Some(carried));
-    actors::return_refused_cargo(lv, key, origin, refused);
+    actors::return_refused_cargo(lv, key, origin, blocks, taken_parts, refused);
     actors::return_refused_settings(lv, settings);
 }
 
@@ -1843,6 +1844,7 @@ mod tests {
                         key,
                         origin,
                         &HashSet::from([refused_at]),
+                        &actors::TakenParts::new(),
                         &mut blocks,
                         &mut carried,
                     );
@@ -1881,7 +1883,8 @@ mod tests {
                 let mut blocks = vec![([0, 0, 0], id), ([1, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let mut carried = actors::carry(&mut lv, key, origin, &blocks, |_| false);
+                    let (mut carried, taken_parts) =
+                        actors::carry(&mut lv, key, origin, &blocks, |_| false);
                     assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
                     assert_eq!(carried.actors.len(), 2);
 
@@ -1890,6 +1893,7 @@ mod tests {
                         key,
                         origin,
                         &HashSet::from([refused_at]),
+                        &taken_parts,
                         &mut blocks,
                         &mut carried,
                     );

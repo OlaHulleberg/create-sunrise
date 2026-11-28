@@ -721,14 +721,15 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
 /// What a contraption takes besides its blocks as it assembles (`Contraption.addBlock`,
 /// `removeBlocksFromWorld`): its actors (`startMoving`), its storage blocks' items, and the glue
 /// that held it, shrunk to it. `origin` is where offset 0 of `blocks` is in the world; `skip`
-/// names the blocks anchoring it. Called before its blocks leave the world.
+/// names the blocks anchoring it. Called before its blocks leave the world. Also returns the
+/// tank blocks it took out of the tables, for the caller to give back to refused cells.
 pub(super) fn carry(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
     skip: impl Fn([i32; 3]) -> bool,
-) -> Carried {
+) -> (Carried, TakenParts) {
     let dim = lv.dim;
     let at = |o: [i32; 3]| add(origin, o);
     let mut carried = carry_extras(lv, origin, blocks, skip);
@@ -746,8 +747,8 @@ pub(super) fn carry(
         }
     }
     apply_disabled(&mut carried);
-    carry_storage(lv, key, origin, blocks);
-    carried
+    let taken_parts = carry_storage(lv, key, origin, blocks);
+    (carried, taken_parts)
 }
 
 /// What any moving structure takes besides its blocks, actors and storage as it assembles: its
@@ -963,22 +964,28 @@ pub(crate) fn take_storage_at(
     take_storage(lv, pos)
 }
 
+/// The tank blocks an assembly took out of the tank tables with their world positions, as they
+/// stood; kept by the assembly alone, to give back the ones that refuse removal.
+pub(crate) type TakenParts = HashMap<[i32; 3], create_engine::tank::Part>;
+
 /// `MountedStorageManager` as a contraption assembles: the items of its storage blocks
-/// (`blocks`, offsets from `origin`) leave them and ride with contraption `key`.
+/// (`blocks`, offsets from `origin`) leave them and ride with contraption `key`. Returns the
+/// tank blocks it took.
 pub(crate) fn carry_storage(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) {
+) -> TakenParts {
     let dim = lv.dim;
+    let mut taken_parts = TakenParts::new();
     let mut stored = Vec::new();
     let mut held = Vec::new();
     for (o, _) in blocks {
         let p = add(origin, *o);
         if let Some(s) = take_storage(lv, p) {
             stored.push((*o, s));
-        } else if let Some(d) = take_block_data(lv, p) {
+        } else if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
             held.push((*o, d));
         }
     }
@@ -988,6 +995,7 @@ pub(crate) fn carry_storage(
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert((dim, key), held));
     }
+    taken_parts
 }
 
 /// What the block entities of contraption `key` show its clients (`Contraption.updateTags`,
@@ -1060,27 +1068,29 @@ pub(crate) const SHOWN_CARRIED: &str = "Carried";
 /// What the block entities of a cart's contraption hold (all but its storage blocks, which
 /// the cart keeps, and the anchor at offset 0), taken as it assembles and left in [`HELD`]
 /// under `key`: [`return_refused_cargo`] gives back what a refused cell held, and
-/// [`held_to_nbt`] then keeps the rest with the cart.
+/// [`held_to_nbt`] then keeps the rest with the cart. Returns the tank blocks it took.
 pub(crate) fn carry_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) {
+) -> TakenParts {
     let dim = lv.dim;
+    let mut taken_parts = TakenParts::new();
     let mut held = Vec::new();
     for (o, _) in blocks.iter().filter(|(o, _)| *o != [0, 0, 0]) {
         let p = add(origin, *o);
         if is_storage(lv, p) {
             continue;
         }
-        if let Some(d) = take_block_data(lv, p) {
+        if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
             held.push((*o, d));
         }
     }
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert((dim, key), held));
     }
+    taken_parts
 }
 
 /// What [`carry_held`] left for `key`, out of [`HELD`] and as a save keeps it
@@ -1131,8 +1141,13 @@ fn create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> bool {
 
 /// What the block entity at `pos` held, taken out of it and the engine's tables before its
 /// block leaves (so nothing drops as it goes): its item slots or saved data, a deployer's
-/// state, a tank's part of its tank. None when it held nothing.
-fn take_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
+/// state, a tank's part of its tank (the tank block itself is recorded in `taken_parts`). None
+/// when it held nothing.
+fn take_block_data(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    taken_parts: &mut TakenParts,
+) -> Option<BlockData> {
     let dim = lv.dim;
     let mut out = BlockData::default();
     let block = lv.create_block(pos);
@@ -1141,7 +1156,10 @@ fn take_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData>
             out.deployer = with_world(|w| w.dims[dim].deployers.remove(&pos)).flatten();
         }
         Some(Block::FluidTank) => {
-            out.tank = with_world(|w| w.dims[dim].tanks.take(pos)).flatten();
+            if let Some((part, tank)) = with_world(|w| w.dims[dim].tanks.take(pos)).flatten() {
+                taken_parts.insert(pos, part);
+                out.tank = tank;
+            }
         }
         Some(Block::Belt) => {
             out.staged_belt_length = with_world(|w| w.staged_belt_length(dim, pos)).flatten();
@@ -1581,28 +1599,41 @@ pub(crate) fn release_storage(
 }
 
 /// Splits or drops any carried multiblock fluid tank in `list` whose footprint contains a
-/// cell that refused removal, using `tank::restore_mounted` so surviving blocks keep up to
-/// one cell's capacity each (or nothing when the controller refused).
+/// cell that refused removal, using `tank::restore_mounted_with_remainder` over the cells
+/// that left the world (`cleared_blocks`, offsets from `origin`) so they keep up to one
+/// cell's capacity each (or nothing when the controller refused). Cells in neither
+/// `refused` nor `cleared_blocks` were never gathered and count for neither. Returns the
+/// standing blocks and the fluid not assigned to the moving blocks, for
+/// `Tanks::restore_refused`.
 fn prune_held_tanks<T>(
     list: &mut Vec<([i32; 3], BlockData<T>)>,
     origin: [i32; 3],
+    cleared_blocks: &HashSet<[i32; 3]>,
     refused: &HashSet<[i32; 3]>,
-) {
+) -> Vec<StandingTank> {
     use create_engine::tank;
     let mut added = Vec::new();
+    let mut standing = Vec::new();
     for (o, data) in list.iter_mut() {
         let Some(m) = data.tank else {
             continue;
         };
-        let total = usize::from(m.width) * usize::from(m.width) * usize::from(m.height);
-        let cells: Vec<[i32; 3]> = tank::blocks(*o, m.width, m.height)
-            .filter(|&cell| !refused.contains(&add(origin, cell)))
+        let left: Vec<[i32; 3]> = tank::blocks(*o, m.width, m.height)
+            .filter(|&cell| refused.contains(&add(origin, cell)))
             .collect();
-        if cells.len() == total {
+        if left.is_empty() {
             continue;
         }
+        let cleared: Vec<[i32; 3]> = tank::blocks(*o, m.width, m.height)
+            .filter(|cell| cleared_blocks.contains(cell))
+            .collect();
+        let whole = cleared.is_empty();
+        let tank::MountedSplit { parts, remaining } =
+            tank::restore_mounted_with_remainder(m, *o, cleared);
+        let left_world = left.into_iter().map(|cell| add(origin, cell)).collect();
+        standing.push((m, add(origin, *o), whole, remaining, left_world));
         data.tank = None;
-        for (cell, part) in tank::restore_mounted(m, *o, cells) {
+        for (cell, part) in parts {
             let Some(part) = part else {
                 continue;
             };
@@ -1631,7 +1662,18 @@ fn prune_held_tanks<T>(
             }
         }
     }
+    standing
 }
+
+/// The original tank, its world controller, whether it stayed whole, its unassigned fluid,
+/// and the world positions of the blocks that stayed.
+type StandingTank = (
+    create_engine::tank::Multi,
+    [i32; 3],
+    bool,
+    create_engine::tank::Tank,
+    Vec<[i32; 3]>,
+);
 
 /// Take the cargo of cells that refused removal, in its original order.
 fn take_refused<T>(
@@ -1677,11 +1719,14 @@ pub(crate) fn return_refused_settings(lv: &mut ServerLevel<'_>, settings: Refuse
 }
 
 /// Give cargo back to the standing blocks that refused removal. Only cleared cells keep
-/// their cargo on the contraption; carried fluid tanks retain their existing pruning rules.
+/// their cargo on the contraption; `blocks` are those cells (offsets from `origin`), what
+/// remains of the contraption's blocks once `refused` is dropped from them.
 pub(crate) fn return_refused_cargo(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+    taken_parts: &TakenParts,
     refused: &HashSet<[i32; 3]>,
 ) {
     if refused.is_empty() {
@@ -1701,18 +1746,43 @@ pub(crate) fn return_refused_cargo(
         }
     }
 
-    let mut refused_held = HELD
+    let cleared: HashSet<[i32; 3]> = blocks.iter().map(|(o, _)| *o).collect();
+    let (standing, mut refused_held) = HELD
         .with_borrow_mut(|m| {
             let list = m.get_mut(&(dim, key))?;
-            prune_held_tanks(list, origin, refused);
+            let standing = prune_held_tanks(list, origin, &cleared, refused);
             let out = take_refused(list, origin, refused);
             list.retain(|(_, d)| !d.is_empty());
             if list.is_empty() {
                 m.remove(&(dim, key));
             }
-            Some(out)
+            Some((standing, out))
         })
         .unwrap_or_default();
+    // The tank blocks that stayed are live tank blocks again, with the fluid the contraption
+    // does not keep (`take_block_data` took them out of the tables).
+    with_world(|w| {
+        for (m, controller, whole, remaining, left) in &standing {
+            w.dims[dim].tanks.restore_refused(
+                *m,
+                *controller,
+                *whole,
+                *remaining,
+                left,
+                taken_parts,
+            );
+        }
+    });
+    for p in standing.iter().flat_map(|(_, _, _, _, left)| left) {
+        mark_pos_unsaved(dim, *p);
+    }
+    // A tank block taken without its controller stands as it was, still pointing at the
+    // controller (which may be unloaded), unless the restore above already gave it back.
+    for (&p, &part) in taken_parts.iter().filter(|(p, _)| refused.contains(*p)) {
+        if with_world(|w| w.dims[dim].tanks.restore_part(p, part)) == Some(true) {
+            mark_pos_unsaved(dim, p);
+        }
+    }
     refused_held.retain(|(_, d)| !d.is_empty());
     if !refused_held.is_empty() {
         for (o, data) in &mut refused_held {
@@ -4120,7 +4190,7 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
             .collect::<Vec<_>>()
             .join("; ");
     }
-    let Some(mut d) = take_block_data(lv, pos) else {
+    let Some(mut d) = take_block_data(lv, pos, &mut TakenParts::new()) else {
         return "nothing carried".into();
     };
     let line = show(&[0; 3], &d);
@@ -4482,15 +4552,24 @@ mod tests {
             )]
         };
         let mut list = carried();
-        prune_held_tanks(&mut list, origin, &HashSet::from([[10, 22, 30]]));
+        let cleared = HashSet::from([[0, 0, 0], [0, 1, 0]]);
+        let standing =
+            prune_held_tanks(&mut list, origin, &cleared, &HashSet::from([[10, 22, 30]]));
+        assert_eq!(standing.len(), 1);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].0, [0, 0, 0]);
         assert_eq!(list[0].1.tank, Some(cell()));
         assert_eq!(list[1].0, [0, 1, 0]);
         assert_eq!(list[1].1.tank, Some(cell()));
         let mut list = carried();
-        prune_held_tanks(&mut list, origin, &HashSet::from([origin]));
+        let cleared = HashSet::from([[0, 1, 0], [0, 2, 0]]);
+        prune_held_tanks(&mut list, origin, &cleared, &HashSet::from([origin]));
         assert_eq!(list[0].1.tank, None);
+        // A tank with no refused cell is left as it is.
+        let mut list = carried();
+        let all = HashSet::from([[0, 0, 0], [0, 1, 0], [0, 2, 0]]);
+        assert!(prune_held_tanks(&mut list, origin, &all, &HashSet::new()).is_empty());
+        assert_eq!(list[0].1.tank, Some(tall));
     }
 
     #[test]
@@ -4574,5 +4653,305 @@ mod tests {
         assert_eq!(world.storage_lookups.get(), 1, "one storage lookup");
         assert_eq!(world.restores, 1);
         assert!(world.drops.is_empty());
+    }
+
+    type Standing = Option<([i32; 3], u32, i32, bool)>;
+
+    /// What a refusal of `refused` leaves of a tank `height` blocks high at the origin of a
+    /// contraption, filled with `amount` of water: the fluid the contraption carries, and for
+    /// each block (bottom first) its tank in the world (controller, fluid, size) and whether
+    /// it will form again.
+    fn refused_tank(height: u8, amount: u32, refused: &[[i32; 3]]) -> (u32, Vec<Standing>) {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::{Fluid, Multi, Tank};
+
+        let (key, origin) = ([10, 64, 20], [10, 64, 20]);
+        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let cells: Vec<[i32; 3]> = (0..i32::from(height))
+            .map(|y| add(origin, [0, y, 0]))
+            .collect();
+        for &p in &cells {
+            s.place(p, FLUID_TANK);
+        }
+        let tank = Multi {
+            height,
+            tank: Tank {
+                fluid: Some(Fluid::Water),
+                amount,
+            },
+            ..Multi::default()
+        };
+        world.dims[0].tanks.load(origin, Some(tank));
+        for &p in &cells[1..] {
+            world.dims[0].tanks.load(p, None);
+        }
+        let id = crate::glue::contraptions::num(s.state(FLUID_TANK));
+        let blocks: Vec<([i32; 3], u32)> =
+            (0..i32::from(height)).map(|y| ([0, y, 0], id)).collect();
+        let refused: HashSet<[i32; 3]> = refused.iter().copied().collect();
+        with_test_world(world, || {
+            let mut lv = s.level();
+            let taken_parts = carry_storage(&mut lv, key, origin, &blocks);
+            assert!(with_world(|w| w.dims[0].tanks.parts.is_empty()).unwrap());
+            let cleared: Vec<_> = blocks
+                .iter()
+                .filter(|(o, _)| !refused.contains(&add(origin, *o)))
+                .copied()
+                .collect();
+            return_refused_cargo(&mut lv, key, origin, &cleared, &taken_parts, &refused);
+            let carried =
+                with_carried_tanks(0, key, |t| t.iter().map(|m| m.tank.amount).sum()).unwrap_or(0);
+            let standing = with_world(|w| {
+                let tanks = &w.dims[0].tanks;
+                cells
+                    .iter()
+                    .map(|&p| {
+                        let (c, m) = tanks.get(p)?;
+                        Some((
+                            c,
+                            m.tank.amount,
+                            m.blocks(),
+                            tanks.parts[&p].update_connectivity,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap();
+            (carried, standing)
+        })
+    }
+
+    #[test]
+    fn a_refused_single_block_tank_stands_with_its_fluid() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_refused_single_block_tank_stands_with_its_fluid",
+            || {
+                let amount = create_engine::tank::CAPACITY;
+                let (carried, standing) = refused_tank(1, amount, &[[10, 64, 20]]);
+                assert_eq!(carried, 0);
+                assert_eq!(standing, [Some(([10, 64, 20], amount, 1, false))]);
+            },
+        );
+    }
+
+    #[test]
+    fn zero_cleared_tank_refusal_keeps_pending_connectivity() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::zero_cleared_tank_refusal_keeps_pending_connectivity",
+            || {
+                let removed = [10, 63, 20];
+                let lower = [10, 64, 20];
+                let upper = [10, 65, 20];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                s.place(lower, FLUID_TANK);
+                s.place(upper, FLUID_TANK);
+                let tanks = &mut world.dims[0].tanks;
+                for p in [removed, lower, upper] {
+                    tanks.place(p);
+                }
+                assert_eq!(tanks.controller(upper), Some(removed));
+                tanks.parts.get_mut(&lower).unwrap().window = false;
+                tanks.remove(removed);
+                let pending = tanks.saved(lower).unwrap();
+                assert!(pending.part.update_connectivity);
+                assert_eq!(tanks.controller(upper), Some(upper));
+
+                let id = crate::glue::contraptions::num(s.state(FLUID_TANK));
+                let blocks = [([0, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let taken_parts = carry_storage(&mut lv, lower, lower, &blocks);
+                    assert_eq!(taken_parts, HashMap::from([(lower, pending.part)]));
+                    return_refused_cargo(
+                        &mut lv,
+                        lower,
+                        lower,
+                        &[],
+                        &taken_parts,
+                        &HashSet::from([lower]),
+                    );
+                    with_world(|w| {
+                        let tanks = &mut w.dims[0].tanks;
+                        assert_eq!(tanks.saved(lower), Some(pending));
+                        tanks.tick(lower);
+                        assert_eq!(tanks.controller(upper), Some(lower));
+                        assert_eq!(tanks.multis[&lower].height, 2);
+                    })
+                    .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_wholly_refused_multiblock_tank_stands_whole() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_wholly_refused_multiblock_tank_stands_whole",
+            || {
+                let amount = create_engine::tank::CAPACITY + 1_000;
+                let (carried, standing) = refused_tank(2, amount, &[[10, 64, 20], [10, 65, 20]]);
+                assert_eq!(carried, 0);
+                assert_eq!(
+                    standing,
+                    [
+                        Some(([10, 64, 20], amount, 2, false)),
+                        Some(([10, 64, 20], amount, 2, false)),
+                    ]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_tank_spanning_an_unloaded_column_keeps_its_full_fluid() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::{CAPACITY, Fluid, Multi, Tank};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_refused_tank_spanning_an_unloaded_column_keeps_its_full_fluid",
+            || {
+                let origin = [15, 64, 20];
+                let loaded = [origin, [15, 64, 21]];
+                let unloaded = [[16, 64, 20], [16, 64, 21]];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                for p in loaded {
+                    s.place(p, FLUID_TANK);
+                }
+                let tank = Multi {
+                    width: 2,
+                    tank: Tank {
+                        fluid: Some(Fluid::Water),
+                        amount: CAPACITY + 1_000,
+                    },
+                    ..Multi::default()
+                };
+                let tanks = &mut world.dims[0].tanks;
+                tanks.load(origin, Some(tank));
+                for p in [loaded[1], unloaded[0], unloaded[1]] {
+                    tanks.load(p, None);
+                }
+                tanks.unload_column(1, 1);
+                let id = crate::glue::contraptions::num(s.state(FLUID_TANK));
+                let blocks = [([0, 0, 0], id), ([0, 0, 1], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let taken_parts = carry_storage(&mut lv, origin, origin, &blocks);
+                    return_refused_cargo(
+                        &mut lv,
+                        origin,
+                        origin,
+                        &[],
+                        &taken_parts,
+                        &HashSet::from(loaded),
+                    );
+                    let carried =
+                        with_carried_tanks(0, origin, |t| t.iter().map(|m| m.tank.amount).sum())
+                            .unwrap_or(0);
+                    assert_eq!(carried, 0);
+                    with_world(|w| {
+                        let tanks = &mut w.dims[0].tanks;
+                        for p in loaded {
+                            let (controller, standing) = tanks.get(p).unwrap();
+                            assert_eq!(controller, origin);
+                            assert_eq!(*standing, tank);
+                            assert_eq!(standing.blocks(), 4);
+                        }
+                        for p in unloaded {
+                            assert!(!tanks.parts.contains_key(&p));
+                            tanks.load(p, None);
+                            assert_eq!(tanks.get(p), Some((origin, &tank)));
+                        }
+                    })
+                    .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_member_with_unloaded_controller_keeps_its_controller_pointer() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::{Fluid, Multi, Tank};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_refused_member_with_unloaded_controller_keeps_its_controller_pointer",
+            || {
+                let origin = [15, 64, 20];
+                let member = [16, 64, 20];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                s.place(member, FLUID_TANK);
+                let tank = Multi {
+                    width: 2,
+                    tank: Tank {
+                        fluid: Some(Fluid::Water),
+                        amount: 1_000,
+                    },
+                    ..Multi::default()
+                };
+                let tanks = &mut world.dims[0].tanks;
+                tanks.load(origin, Some(tank));
+                tanks.load(member, None);
+                tanks.unload_column(0, 1);
+                assert_eq!(tanks.parts[&member].controller, origin);
+                assert!(tanks.get(member).is_none());
+                let id = crate::glue::contraptions::num(s.state(FLUID_TANK));
+                let blocks = [([1, 0, 0], id)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let taken_parts = carry_storage(&mut lv, origin, origin, &blocks);
+                    assert!(with_world(|w| !w.dims[0].tanks.parts.contains_key(&member)).unwrap());
+                    return_refused_cargo(
+                        &mut lv,
+                        origin,
+                        origin,
+                        &[],
+                        &taken_parts,
+                        &HashSet::from([member]),
+                    );
+                    with_world(|w| {
+                        let tanks = &mut w.dims[0].tanks;
+                        assert_eq!(tanks.parts[&member].controller, origin);
+                        assert!(!tanks.multis.contains_key(&member));
+                        assert!(tanks.get(member).is_none());
+                        tanks.load(origin, Some(tank));
+                        assert_eq!(tanks.get(member), Some((origin, &tank)));
+                    })
+                    .unwrap();
+                    assert!(!has_test_held(0, origin));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_controller_leaves_all_the_fluid_standing() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_refused_controller_leaves_all_the_fluid_standing",
+            || {
+                let amount = create_engine::tank::CAPACITY / 2;
+                let (carried, standing) = refused_tank(2, amount, &[[10, 64, 20]]);
+                assert_eq!(carried, 0);
+                assert_eq!(standing, [Some(([10, 64, 20], amount, 1, true)), None]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_upper_block_stands_with_the_fluid_the_controller_does_not_keep() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_refused_upper_block_stands_with_the_fluid_the_controller_does_not_keep",
+            || {
+                let cell = create_engine::tank::CAPACITY;
+                let (carried, standing) = refused_tank(2, cell + 1_000, &[[10, 65, 20]]);
+                assert_eq!(carried, cell);
+                assert_eq!(standing, [None, Some(([10, 65, 20], 1_000, 1, true))]);
+            },
+        );
     }
 }
