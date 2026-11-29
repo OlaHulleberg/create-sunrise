@@ -340,8 +340,11 @@ pub trait World {
     fn slots(&mut self, p: &Point) -> usize;
     /// `extract(slot, amount, simulate)`: up to `amount` from slot `slot`.
     fn extract(&mut self, p: &Point, slot: usize, amount: u8, simulate: bool) -> Option<Stack>;
-    /// `insert(stack, simulate)`: the count of the stack left over.
-    fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> u8;
+    /// `insert(stack, simulate)`: what is left in the arm's hand, None when nothing is. Most
+    /// points leave what did not go in, the same item; a point that uses an item up can leave
+    /// another (a blaze burner's lava bucket leaves its bucket, handed back when the arm held
+    /// only that one). Simulating, only the same item's count is told.
+    fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack>;
     /// `depositItem` done by the arm at `arm` (`MECHANICAL_ARM`), `musical` when it put its
     /// whole stack into a jukebox (`MUSICAL_ARM`).
     fn deposited(&mut self, arm: [i32; 3], musical: bool) {
@@ -520,7 +523,7 @@ impl Arm {
         for k in 0..self.outputs.len() {
             let o = self.outputs[k];
             if world.valid(&o) {
-                left = world.insert(&o, &item, left, true);
+                left = world.insert(&o, &item, left, true).map_or(0, |(_, n)| n);
             }
             if left == 0 {
                 break;
@@ -595,7 +598,10 @@ impl Arm {
             if !world.valid(&p) {
                 continue;
             }
-            if world.insert(&p, &item, count, true) == count {
+            if world
+                .insert(&p, &item, count, true)
+                .is_some_and(|(_, n)| n == count)
+            {
                 continue;
             }
             self.select(pos, false, i);
@@ -634,9 +640,8 @@ impl Arm {
             && world.valid(&p)
             && let Some((item, count)) = self.held.take()
         {
-            let left = world.insert(&p, &item, count, false);
-            self.held = (left > 0).then_some((item, left));
-            musical = p.kind == Kind::Jukebox && left == 0;
+            self.held = world.insert(&p, &item, count, false);
+            musical = p.kind == Kind::Jukebox && self.held.is_none();
         }
         world.deposited(pos, musical);
         let phase = if self.held.is_none() {
@@ -1264,10 +1269,10 @@ mod tests {
             }
             Some(out)
         }
-        fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> u8 {
+        fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack> {
             let have = self.stacks.get(&p.pos).cloned();
             if have.as_ref().is_some_and(|h| h.0 != item) {
-                return count;
+                return Some((item.to_owned(), count));
             }
             let room = 64 - have.as_ref().map_or(0, |h| h.1);
             let n = count.min(room);
@@ -1275,10 +1280,42 @@ mod tests {
                 self.stacks
                     .insert(p.pos, (item.to_owned(), have.map_or(0, |h| h.1) + n));
             }
-            count - n
+            (count > n).then(|| (item.to_owned(), count - n))
         }
         fn keep_alive(&mut self, p: &Point) {
             self.locked.push(p.pos);
+        }
+    }
+
+    /// A blaze burner as a world: it uses up one lava bucket at a time, whose bucket it leaves
+    /// (told only when the arm held that one alone).
+    #[derive(Default)]
+    struct Burner {
+        fed: u8,
+    }
+
+    impl World for Burner {
+        fn valid(&mut self, _: &Point) -> bool {
+            true
+        }
+        fn slots(&mut self, _: &Point) -> usize {
+            0
+        }
+        fn extract(&mut self, _: &Point, _: usize, _: u8, _: bool) -> Option<Stack> {
+            None
+        }
+        fn insert(&mut self, _: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack> {
+            if item != "minecraft:lava_bucket" {
+                return Some((item.to_owned(), count));
+            }
+            if !simulate {
+                self.fed += 1;
+            }
+            match count {
+                1 if simulate => None,
+                1 => Some(("minecraft:bucket".into(), 1)),
+                _ => Some((item.to_owned(), count - 1)),
+            }
         }
     }
 
@@ -1346,6 +1383,46 @@ mod tests {
             arm.tick(pos, speed, &mut w);
         }
         assert!(!arm.busy(speed));
+    }
+
+    #[test]
+    fn what_a_point_hands_back_stays_in_the_arms_hand() {
+        let pos = [0, 0, 0];
+        let burner = Point {
+            pos: [2, 0, 0],
+            kind: Kind::BlazeBurner,
+            facing: None,
+        };
+        let at_burner = |held: Stack| {
+            let mut arm = Arm::new(false);
+            arm.set_points(pos, Vec::new(), vec![burner]);
+            arm.phase = Phase::MoveToOutput;
+            arm.index = 0;
+            arm.progress = 1.0;
+            arm.held = Some(held);
+            arm
+        };
+        // The last lava bucket is used up and its bucket is the arm's to carry on.
+        let mut w = Burner::default();
+        let mut arm = at_burner(("minecraft:lava_bucket".into(), 1));
+        assert!(arm.deposit(pos, &mut w));
+        assert_eq!(w.fed, 1);
+        assert_eq!(arm.held, Some(("minecraft:bucket".into(), 1)));
+        assert_eq!((arm.phase, arm.index), (Phase::SearchOutputs, -1));
+        // With more in hand one is used up and the rest stays.
+        let mut arm = at_burner(("minecraft:lava_bucket".into(), 3));
+        assert!(arm.deposit(pos, &mut w));
+        assert_eq!(w.fed, 2);
+        assert_eq!(arm.held, Some(("minecraft:lava_bucket".into(), 2)));
+        assert_eq!(arm.phase, Phase::SearchOutputs);
+        // A point that takes the whole stack leaves the hand empty.
+        let mut w = Depots::default();
+        let mut arm = at_burner(("minecraft:dirt".into(), 5));
+        arm.outputs = vec![depot([-2, 0, 0])];
+        assert!(arm.deposit(pos, &mut w));
+        assert_eq!(arm.held, None);
+        assert_eq!(arm.phase, Phase::SearchInputs);
+        assert_eq!(w.stacks[&[-2, 0, 0]], ("minecraft:dirt".into(), 5));
     }
 
     #[test]

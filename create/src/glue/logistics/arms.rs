@@ -603,22 +603,27 @@ impl arm::World for ArmWorld<'_, '_> {
                 }
                 let up = mod_api::Direction::Up;
                 let record = peek(lv, pos, up)?;
-                let out = (items::key_of(&*lv.host, &record), 1);
-                if !simulate {
-                    items::take_from(lv, pos, up, |_| true, 1, false)?;
-                }
-                Some(out)
+                let record = if simulate {
+                    record
+                } else {
+                    items::take_from(lv, pos, up, |_| true, 1, false)?
+                };
+                Some((
+                    items::key_of(&*lv.host, &record),
+                    record.count().min(1) as u8,
+                ))
             }
             // ComposterPoint.extract: what its bottom gives (the bone meal of a full one).
             Kind::Composter => {
                 let side = mod_api::Direction::Down;
                 let s = peek(lv, pos, side)?;
-                let n = (s.count().min(255) as u8).min(amount);
-                let out = (items::key_of(&*lv.host, &s), n);
-                if !simulate {
-                    items::take_from(lv, pos, side, |_| true, u32::from(n), false)?;
-                }
-                Some(out)
+                let n = s.count().min(u32::from(amount));
+                let s = if simulate {
+                    s
+                } else {
+                    items::take_from(lv, pos, side, |_| true, n, false)?
+                };
+                Some((items::key_of(&*lv.host, &s), s.count().min(n) as u8))
             }
             // DeployerItemHandler: its held stack.
             Kind::Deployer => {
@@ -647,7 +652,74 @@ impl arm::World for ArmWorld<'_, '_> {
         }
     }
 
-    fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> u8 {
+    fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack> {
+        if p.kind == Kind::BlazeBurner {
+            return self.insert_into_burner(p.pos, item, count, simulate);
+        }
+        let left = self.insert_count(p, item, count, simulate);
+        (left > 0).then(|| (item.to_owned(), left))
+    }
+
+    /// BeltPoint.keepAlive: the first item on the segment stays still this tick.
+    fn keep_alive(&mut self, p: &Point) {
+        if p.kind != Kind::Belt {
+            return;
+        }
+        let Some((c, index, _)) = belt_segment(self.lv, p.pos) else {
+            return;
+        };
+        let dim = self.lv.dim;
+        let centre = index as f32 + 0.5;
+        with_world(|w| {
+            if let Some(b) = w.dims[dim].belts.get_mut(&c)
+                && let Some(s) = b
+                    .items
+                    .items
+                    .iter_mut()
+                    .find(|s| (s.position - centre).abs() < 0.51)
+            {
+                s.held_externally = true;
+            }
+        });
+    }
+}
+
+impl ArmWorld<'_, '_> {
+    /// BlazeBurnerPoint.insert: one at a time (`tryInsert` uses one up). A container left over
+    /// (a lava bucket's bucket) comes back to the arm while it held only one, else it drops at
+    /// the burner's centre. Simulating, the container is not told (the stack is used up).
+    fn insert_into_burner(
+        &mut self,
+        pos: [i32; 3],
+        item: &str,
+        count: u8,
+        simulate: bool,
+    ) -> Option<Stack> {
+        let lv = &mut *self.lv;
+        let untouched = (item.to_owned(), count);
+        let Some(one) = items::stack_of(&*lv.host, item, 1) else {
+            return Some(untouched);
+        };
+        let Some(rest) =
+            crate::glue::processing::basin::feed_burner(lv, pos, &one, false, simulate)
+        else {
+            return Some(untouched);
+        };
+        if count > 1 {
+            if !simulate && let Some(r) = rest {
+                let at = pos.map(|v| f64::from(v) + 0.5);
+                items::drop_stack(lv, at, [0.0; 3], r, 10);
+            }
+            return Some((item.to_owned(), count - 1));
+        }
+        if simulate {
+            return None;
+        }
+        rest.map(|r| (items::key_of(&*lv.host, &r), r.count().min(255) as u8))
+    }
+
+    /// `insert` for every point but a blaze burner: the count of the stack left over.
+    fn insert_count(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> u8 {
         let lv = &mut *self.lv;
         let (dim, pos) = (lv.dim, p.pos);
         let max = stack_limit(&*lv.host, item);
@@ -710,23 +782,8 @@ impl arm::World for ArmWorld<'_, '_> {
                 }
                 put_slots(lv, pos, 0..1, item, count, simulate)
             }
-            // BlazeBurnerPoint: one at a time (`tryInsert` uses one up); a container left over
-            // (a lava bucket's) comes back to the arm while it held only one, else drops.
-            Kind::BlazeBurner => {
-                let Some(one) = items::stack_of(&*lv.host, item, 1) else {
-                    return count;
-                };
-                let Some(rest) =
-                    crate::glue::processing::basin::feed_burner(lv, pos, &one, false, simulate)
-                else {
-                    return count;
-                };
-                if !simulate && let Some(r) = rest.filter(|_| count > 1) {
-                    let at = pos.map(f64::from);
-                    items::drop_stack(lv, at, [0.0; 3], r, 10);
-                }
-                count - 1
-            }
+            // BlazeBurnerPoint: `insert_into_burner` (it can hand a container back).
+            Kind::BlazeBurner => count,
             // CrushingWheelPoint: the controller's inventory takes a stack while empty.
             Kind::CrushingWheels => {
                 let empty = with_world(|w| {
@@ -938,29 +995,6 @@ impl arm::World for ArmWorld<'_, '_> {
                 left
             }
         }
-    }
-
-    /// BeltPoint.keepAlive: the first item on the segment stays still this tick.
-    fn keep_alive(&mut self, p: &Point) {
-        if p.kind != Kind::Belt {
-            return;
-        }
-        let Some((c, index, _)) = belt_segment(self.lv, p.pos) else {
-            return;
-        };
-        let dim = self.lv.dim;
-        let centre = index as f32 + 0.5;
-        with_world(|w| {
-            if let Some(b) = w.dims[dim].belts.get_mut(&c)
-                && let Some(s) = b
-                    .items
-                    .items
-                    .iter_mut()
-                    .find(|s| (s.position - centre).abs() < 0.51)
-            {
-                s.held_externally = true;
-            }
-        });
     }
 }
 
