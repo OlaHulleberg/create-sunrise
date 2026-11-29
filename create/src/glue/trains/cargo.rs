@@ -57,7 +57,8 @@ pub fn train_of(key: [i32; 3]) -> Option<u32> {
 
 /// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
 /// returns what an assembly that clears nothing puts back: the tank blocks taken, for
-/// `drop_refused`, and the original world-space glue.
+/// `drop_refused`, the storage blocks that kept their items (left standing), and the original
+/// world-space glue.
 pub fn carry(
     lv: &mut ServerLevel<'_>,
     train: u32,
@@ -65,11 +66,12 @@ pub fn carry(
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
 ) -> actors::AssemblyRollback {
-    let taken_parts = actors::carry_storage(lv, key(train, car), origin, blocks);
+    let (taken_parts, failed_storage) = actors::carry_storage(lv, key(train, car), origin, blocks);
     let (extras, original_glue) = actors::carry_extras(lv, origin, blocks, |_| false);
     keep_extras(lv.dim, key(train, car), extras);
     actors::AssemblyRollback {
         taken_parts,
+        failed_storage,
         original_glue,
     }
 }

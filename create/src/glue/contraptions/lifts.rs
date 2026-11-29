@@ -438,9 +438,9 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
         return;
     };
     super::set_exception(lv, pos, None);
-    let taken_parts = actors::carry_storage(lv, pos, pos, &all);
+    let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &all);
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &all, |p| p == pos);
-    let refused = take_blocks(lv, pos, &all, air);
+    let refused = take_blocks(lv, pos, &all, air, &failed_storage);
     super::drop_refused_for(lv, pos, pos, &refused, &taken_parts, &mut all, &mut extras);
     super::drop_refused(pos, &refused, &mut hands.hour, None);
     if let Some((_, m)) = &mut hands.minute {
@@ -695,10 +695,11 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         mut carried,
         actors::AssemblyRollback {
             taken_parts,
+            failed_storage,
             original_glue,
         },
     ) = actors::carry(lv, pos, anchor, &p.blocks, |_| false);
-    let refused = take_blocks(lv, anchor, &p.blocks, air);
+    let refused = take_blocks(lv, anchor, &p.blocks, air, &failed_storage);
     super::drop_refused_for(
         lv,
         pos,
@@ -1420,10 +1421,11 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         mut carried,
         actors::AssemblyRollback {
             taken_parts,
+            failed_storage,
             original_glue,
         },
     ) = actors::carry(lv, pos, anchor, &blocks, |_| false);
-    let refused = take_blocks(lv, anchor, &blocks, air);
+    let refused = take_blocks(lv, anchor, &blocks, air, &failed_storage);
     super::drop_refused_for(
         lv,
         pos,

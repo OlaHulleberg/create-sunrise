@@ -47,8 +47,8 @@ type Carrying = Vec<([i32; 3], BlockData)>;
 /// to it) and the size a save without a `size` is read as.
 const STORAGE_SLOTS: u32 = 27;
 
-/// The most slots a carried container saves and loads (`storage_from_nbt` clamps a saved `size`
-/// to it): a container with more slots than this is not carried, rather than cut short.
+/// The most slots a saved container is read with (`storage_from_nbt` clamps a saved `size` to
+/// it): a bound on untrusted save data only, never on what a live container carries.
 const STORAGE_SLOTS_MAX: usize = 256;
 
 thread_local! {
@@ -352,9 +352,6 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
     let size = items.size(host);
-    if size > STORAGE_SLOTS_MAX {
-        return Err(());
-    }
     let view: Vec<Option<(mod_api::ItemResource, u32)>> = (0..size)
         .map(|i| {
             items
@@ -827,11 +824,12 @@ pub(super) fn carry(
     }
     apply_rollers(&mut carried);
     apply_disabled(&mut carried);
-    let taken_parts = carry_storage(lv, key, origin, blocks);
+    let (taken_parts, failed_storage) = carry_storage(lv, key, origin, blocks);
     (
         carried,
         AssemblyRollback {
             taken_parts,
+            failed_storage,
             original_glue,
         },
     )
@@ -1118,24 +1116,28 @@ pub(crate) fn take_storage_at(
 pub(crate) type TakenParts = HashMap<[i32; 3], create_engine::tank::Part>;
 
 /// What an assembly that clears nothing puts back: the tank blocks it took out of the tables
-/// and the glue it took, unshrunk. Held by the assembling caller, so a successful assembly
-/// drops it.
+/// and the glue it took, unshrunk, and the storage blocks whose items could not be taken (world
+/// positions), which the assembly must leave standing with them as blocks that refuse to go.
+/// Held by the assembling caller, so a successful assembly drops it.
 pub(crate) struct AssemblyRollback {
     pub(crate) taken_parts: TakenParts,
+    pub(crate) failed_storage: HashSet<[i32; 3]>,
     pub(crate) original_glue: Vec<(usize, Glue)>,
 }
 
 /// `MountedStorageManager` as a contraption assembles: the items of its storage blocks
 /// (`blocks`, offsets from `origin`) leave them and ride with contraption `key`. Returns the
-/// tank blocks it took.
+/// tank blocks it took and the world positions of the storage blocks whose items could not be
+/// taken: those stay as they are with their items, and the assembly must not remove them.
 pub(crate) fn carry_storage(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) -> TakenParts {
+) -> (TakenParts, HashSet<[i32; 3]>) {
     let dim = lv.dim;
     let mut taken_parts = TakenParts::new();
+    let mut failed = HashSet::new();
     let mut stored = Vec::new();
     let mut held = Vec::new();
     for (o, _) in blocks {
@@ -1143,8 +1145,11 @@ pub(crate) fn carry_storage(
         // A storage block whose items could not be taken stays as it is: it is no plain block
         // entity to carry (it would be emptied of what the storage take could not move).
         if let Some(taken) = take_storage(lv, p) {
-            if let Ok(s) = taken {
-                stored.push((*o, s));
+            match taken {
+                Ok(s) => stored.push((*o, s)),
+                Err(()) => {
+                    failed.insert(p);
+                }
             }
         } else if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
             held.push((*o, d));
@@ -1156,7 +1161,7 @@ pub(crate) fn carry_storage(
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert((dim, key), held));
     }
-    taken_parts
+    (taken_parts, failed)
 }
 
 /// What the block entities of contraption `key` show its clients (`Contraption.updateTags`,
@@ -5123,7 +5128,7 @@ mod tests {
         let refused: HashSet<[i32; 3]> = refused.iter().copied().collect();
         with_test_world(world, || {
             let mut lv = s.level();
-            let taken_parts = carry_storage(&mut lv, key, origin, &blocks);
+            let (taken_parts, _) = carry_storage(&mut lv, key, origin, &blocks);
             assert!(with_world(|w| w.dims[0].tanks.parts.is_empty()).unwrap());
             let cleared: Vec<_> = blocks
                 .iter()
@@ -5195,7 +5200,7 @@ mod tests {
                 let blocks = [([0, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let taken_parts = carry_storage(&mut lv, lower, lower, &blocks);
+                    let (taken_parts, _) = carry_storage(&mut lv, lower, lower, &blocks);
                     assert_eq!(taken_parts, HashMap::from([(lower, pending.part)]));
                     return_refused_cargo(
                         &mut lv,
@@ -5271,7 +5276,7 @@ mod tests {
                 let blocks = [([0, 0, 0], id), ([0, 0, 1], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let taken_parts = carry_storage(&mut lv, origin, origin, &blocks);
+                    let (taken_parts, _) = carry_storage(&mut lv, origin, origin, &blocks);
                     return_refused_cargo(
                         &mut lv,
                         origin,
@@ -5335,7 +5340,7 @@ mod tests {
                 let blocks = [([1, 0, 0], id)];
                 with_test_world(world, || {
                     let mut lv = s.level();
-                    let taken_parts = carry_storage(&mut lv, origin, origin, &blocks);
+                    let (taken_parts, _) = carry_storage(&mut lv, origin, origin, &blocks);
                     assert!(with_world(|w| !w.dims[0].tanks.parts.contains_key(&member)).unwrap());
                     return_refused_cargo(
                         &mut lv,
@@ -5587,9 +5592,34 @@ mod tests {
                     let mut lv = s.level();
                     assert!(is_storage(&lv, pos));
                     assert!(matches!(take_storage(&mut lv, pos), Some(Err(()))));
-                    carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    let (_, failed) = carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    assert_eq!(failed, HashSet::from([pos]));
                     assert!(lent_back(0, key).is_empty());
                     assert!(!has_test_held(0, key));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_container_with_more_slots_than_a_save_reads_is_carried_whole() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_container_with_more_slots_than_a_save_reads_is_carried_whole",
+            || {
+                let (key, pos) = ([5, 64, 5], [5, 64, 5]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let stack = s.wide_barrel(pos, 3);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let (_, failed) = carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    assert!(failed.is_empty());
+                    let (_, stored) = lent_back(0, key).pop().unwrap();
+                    assert_eq!(stored.len(), 300);
+                    assert_eq!(stored[299], Some(stack.clone()));
+                    assert!(restore_storage(&mut s.level(), pos, stored).is_empty());
                 });
             },
         );

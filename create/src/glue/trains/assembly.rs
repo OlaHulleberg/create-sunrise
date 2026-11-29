@@ -616,7 +616,7 @@ fn commit_assembly(
         .collect();
     for (c, (shape, car)) in laid.carriages.iter().zip(cars.iter_mut()).enumerate() {
         let b = bogeys[shape.first].1;
-        let refused = remove_carriage_blocks(lv, b, car, air);
+        let refused = remove_carriage_blocks(lv, b, car, air, &rollbacks[c].failed_storage);
         if !refused.is_empty() {
             super::cargo::drop_refused(lv, id, c, b, &refused, &rollbacks[c].taken_parts, car);
             prune_refused_riders(b, &refused, &mut riders, c);
@@ -686,18 +686,20 @@ fn commit_assembly(
 
 /// `Contraption.removeBlocksFromWorld` for a carriage whose blocks (offsets from `origin`) stand
 /// in the world: brittle ones first, each left as air with no drops and no shape updates, so the
-/// other half of a door taken along doesn't break and drop. The cells the world refused.
+/// other half of a door taken along doesn't break and drop. The cells in `standing` (storage
+/// blocks that kept their items) stay; the cells the world refused, and those, are returned.
 fn remove_carriage_blocks(
     lv: &mut ServerLevel<'_>,
     origin: [i32; 3],
     car: &[([i32; 3], u32)],
     air: BlockState,
+    standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
     let cells: Vec<([i32; 3], u32)> = car
         .iter()
         .map(|&(o, s)| ([origin[0] + o[0], origin[1] + o[1], origin[2] + o[2]], s))
         .collect();
-    super::remove_car_cells(lv, &cells, air, "train assembly")
+    super::remove_car_cells(lv, &cells, air, standing, "train assembly")
 }
 
 /// Drops the riders of carriage `car` on seats whose cells the world refused to clear.
@@ -902,11 +904,12 @@ mod tests {
     use mod_api::BlockUpdateFlags;
     use mod_api::{Compound, Tag};
 
-    const ALL: [(&str, u16); 4] = [
+    const ALL: [(&str, u16); 5] = [
         ("minecraft:air", 0),
         ("minecraft:stone", 1),
         ("minecraft:torch", 2),
         ("create:small_bogey", 3),
+        ("minecraft:barrel", 4),
     ];
 
     const TARGET: AssemblyTarget = AssemblyTarget {
@@ -1132,6 +1135,38 @@ mod tests {
             assert_eq!(s.blocks[&[15, 65, 0]], air);
             assert_eq!(s.blocks[&[19, 65, 0]], air);
             assert_eq!(s.blocks[&[20, 65, 0]], stone);
+        });
+    }
+
+    #[test]
+    fn commit_assembly_leaves_a_storage_block_that_kept_its_items_standing() {
+        let _state = AssemblyState::new();
+        let AssemblyFixture {
+            world,
+            server: mut s,
+            laid,
+            mut cars,
+            ..
+        } = assembly_fixture();
+        let air = s.state("minecraft:air");
+        let stone_id = car_id(s.state("minecraft:stone"));
+        let barrel_at = [20, 65, 0];
+        s.handlerless_barrel(barrel_at);
+        cars[1][1].1 = car_id(s.state("minecraft:barrel"));
+
+        with_test_world(world, || {
+            assert!(commit_assembly(
+                &mut s.level(),
+                TARGET,
+                &laid,
+                &BOGEYS,
+                cars
+            ));
+            let carried = with_world(|w| w.dims[0].railway.trains[0].cars[1].clone()).unwrap();
+            assert_eq!(carried, vec![([0, 0, 0], stone_id)]);
+            assert_eq!(s.blocks[&[19, 65, 0]], air);
+            assert_eq!(s.blocks[&barrel_at], s.state("minecraft:barrel"));
+            assert!(s.writes.iter().all(|(p, ..)| *p != barrel_at));
         });
     }
 
@@ -1376,7 +1411,7 @@ mod tests {
         }
         s.refuse.insert([12, 64, 10]);
 
-        let refused = remove_carriage_blocks(&mut s.level(), origin, &car, air);
+        let refused = remove_carriage_blocks(&mut s.level(), origin, &car, air, &HashSet::new());
 
         let flags = update_all()
             | BlockUpdateFlags::KNOWN_SHAPE

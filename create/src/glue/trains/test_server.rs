@@ -23,9 +23,9 @@ use std::ops::ControlFlow;
 pub(super) const MIN_Y: i32 = -64;
 pub(super) const HEIGHT: i32 = 384;
 
-pub(super) const AIR: &str = "minecraft:air";
-pub(super) const BARREL: &str = "minecraft:barrel";
-pub(super) const STONE: &str = "minecraft:stone";
+pub(in crate::glue) const AIR: &str = "minecraft:air";
+pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
+pub(in crate::glue) const STONE: &str = "minecraft:stone";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
@@ -246,6 +246,23 @@ impl TestServer {
             .as_mut()
             .unwrap()
             .slots[0] = Some(stack.clone());
+        stack
+    }
+
+    /// A barrel whose handler has more slots than a saved container is read with
+    /// (`STORAGE_SLOTS_MAX`), holding a stack in its last slot.
+    pub(in crate::glue) fn wide_barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
+        self.place(pos, BARREL);
+        let item = self.item_key(&Identifier::parse(DIAMOND).unwrap()).unwrap();
+        let stack = ItemStack::new(item, count).unwrap();
+        self.fake
+            .level
+            .block_entity(pos)
+            .with_items(300)
+            .items
+            .as_mut()
+            .unwrap()
+            .slots[299] = Some(stack.clone());
         stack
     }
 
