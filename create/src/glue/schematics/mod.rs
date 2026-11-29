@@ -205,6 +205,58 @@ fn now(lv: &ServerLevel<'_>) -> u64 {
     lv.game_time().max(0) as u64
 }
 
+/// A float saved as its bits; 0 when the data holds NaN or an infinity.
+fn finite_f32(bits: u32) -> f32 {
+    let v = f32::from_bits(bits);
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// A double saved as its bits; 0 when the data holds NaN or an infinity.
+fn finite_f64(bits: u64) -> f64 {
+    let v = f64::from_bits(bits);
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Where a cannon's clients find its barrel aimed: `[has a target, x, y, z, resting yaw's bits]`
+/// (`AIM`), else no target and a yaw of 0.
+fn decode_aim(a: &[i32]) -> (Option<[i32; 3]>, f32) {
+    match a {
+        [has, x, y, z, yaw] => ((*has != 0).then_some([*x, *y, *z]), finite_f32(*yaw as u32)),
+        _ => (None, 0.0),
+    }
+}
+
+/// A cannon from its saved numbers (`Nums`: fuel, replace mode, skip missing, replace block
+/// entities, blocks placed, blocks to place, resting yaw's bits). Counts are never negative.
+fn cannon_from_nums(pos: [i32; 3], n: &[i32]) -> Cannon {
+    let num = |i: usize| n.get(i).copied().unwrap_or(0);
+    let mut cannon = Cannon::new(
+        pos,
+        Options {
+            replace_mode: num(1).clamp(0, 3) as u8,
+            skip_missing: num(2) != 0,
+            replace_block_entities: num(3) != 0,
+        },
+    );
+    cannon.fuel = num(0).max(0);
+    cannon.blocks_placed = num(4).max(0);
+    cannon.blocks_to_place = num(5).max(0);
+    cannon.default_yaw = finite_f32(num(6) as u32);
+    cannon
+}
+
+/// The ticks a block in flight has left at `now`, as saved: not past `i32`'s range.
+fn ticks_left(land_at: u64, now: u64) -> i32 {
+    i32::try_from(land_at.saturating_sub(now.saturating_add(1))).unwrap_or(i32::MAX)
+}
+
+/// When a block saved with `left` ticks to go lands, loaded at `now`: never before the next
+/// tick, and never past `u64`'s range.
+fn lands_at(now: u64, left: i32) -> u64 {
+    let left = u64::try_from(left.max(0)).unwrap_or(0);
+    now.saturating_add(left).saturating_add(1)
+}
+
 /// An upload asked for: level, player, table, file.
 type Upload = (usize, String, [i32; 3], body::TableFile);
 
@@ -429,6 +481,7 @@ impl Subsystem for Schematics {
         CANNONS.with_borrow_mut(|c| *c = None);
         EVENTS.with_borrow_mut(Vec::clear);
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
+        UPLOADS.with_borrow_mut(Vec::clear);
     }
 
     /// A cannon placed or gone.
@@ -510,6 +563,7 @@ impl Subsystem for Schematics {
                 d.cannons.remove(&p);
                 d.unwake(p);
                 d.sent.remove(&p);
+                d.sent_data.remove(&p);
             }
         });
     }
@@ -613,7 +667,54 @@ struct World<'a, 'l> {
     access: Access,
     lv: &'a mut ServerLevel<'l>,
     pos: [i32; 3],
-    found: Option<(Vec<Items>, bool)>,
+    found: Option<Found>,
+}
+
+/// The inventories beside a cannon and whether one is a creative crate.
+type Found = (Vec<Items>, bool);
+
+/// `findInventories`, once per tick, kept in `slot`.
+fn inventories<'f>(
+    slot: &'f mut Option<Found>,
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> &'f Found {
+    slot.get_or_insert_with(|| {
+        let mut invs = Vec::new();
+        let mut seen_vaults: Vec<[i32; 3]> = Vec::new();
+        let mut creative = false;
+        for (o, face) in SIDES {
+            let at = packages::add(pos, o);
+            if !loaded_at(lv, at) {
+                continue;
+            }
+            let block = block_of(lv.block(at));
+            if block == Some(Block::CreativeCrate) {
+                creative = true;
+            }
+            // A vault reached from two sides is one inventory.
+            if block == Some(Block::ItemVault) {
+                let dim = lv.dim;
+                let first = super::world::with_world(|w| w.dims[dim].vaults.inventory(at))
+                    .flatten()
+                    .and_then(|parts| parts.iter().min().copied())
+                    .unwrap_or(at);
+                if seen_vaults.contains(&first) {
+                    continue;
+                }
+                seen_vaults.push(first);
+            }
+            if let Some(items) = lv.level.capability(&mut *lv.host, &ITEMS, at, Some(face)) {
+                invs.push(items);
+            }
+        }
+        (invs, creative)
+    })
+}
+
+/// Whether `pos` is inside the world and its column is loaded.
+fn loaded_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.level.in_world_bounds(&*lv.host, pos) == Some(true) && lv.is_loaded(pos)
 }
 
 /// `Iterate.directions`: down, up, north, south, west, east; each the face toward the cannon.
@@ -672,51 +773,13 @@ impl World<'_, '_> {
     }
 
     /// `findInventories`, once per tick.
-    fn found(&mut self) -> &(Vec<Items>, bool) {
-        if self.found.is_none() {
-            let mut invs = Vec::new();
-            let mut seen_vaults: Vec<[i32; 3]> = Vec::new();
-            let mut creative = false;
-            for (o, face) in SIDES {
-                let at = packages::add(self.pos, o);
-                if !CannonWorld::loaded(self, at) {
-                    continue;
-                }
-                let block = block_of(self.lv.block(at));
-                if block == Some(Block::CreativeCrate) {
-                    creative = true;
-                }
-                // A vault reached from two sides is one inventory.
-                if block == Some(Block::ItemVault) {
-                    let dim = self.lv.dim;
-                    let first = super::world::with_world(|w| w.dims[dim].vaults.inventory(at))
-                        .flatten()
-                        .and_then(|parts| parts.iter().min().copied())
-                        .unwrap_or(at);
-                    if seen_vaults.contains(&first) {
-                        continue;
-                    }
-                    seen_vaults.push(first);
-                }
-                if let Some(items) =
-                    self.lv
-                        .level
-                        .capability(&mut *self.lv.host, &ITEMS, at, Some(face))
-                {
-                    invs.push(items);
-                }
-            }
-            self.found = Some((invs, creative));
-        }
-        self.found.as_ref().expect("found was just set")
+    fn found(&mut self) -> &Found {
+        inventories(&mut self.found, &mut *self.lv, self.pos)
     }
 
     /// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
     fn extract(&mut self, i: usize, item: &str, max: u32, simulate: bool) -> u32 {
-        self.found();
-        let Some((invs, _)) = self.found.as_ref() else {
-            return 0;
-        };
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let Some(inv) = invs.get(i) else {
             return 0;
         };
@@ -730,7 +793,7 @@ impl World<'_, '_> {
             }
         }
         if simulate {
-            let have: u32 = matching.iter().map(|m| m.2).sum();
+            let have = matching.iter().fold(0u32, |sum, m| sum.saturating_add(m.2));
             return have.min(max);
         }
         host.transaction(|h, tx| {
@@ -739,9 +802,10 @@ impl World<'_, '_> {
                 if got >= max {
                     break;
                 }
-                got += inv
-                    .extract_at(h, tx, *index, r, max - got)
-                    .map_err(|_| ())?;
+                got = got.saturating_add(
+                    inv.extract_at(h, tx, *index, r, max - got)
+                        .map_err(|_| ())?,
+                );
             }
             Ok::<u32, ()>(got)
         })
@@ -765,7 +829,7 @@ impl CannonWorld for World<'_, '_> {
     }
     fn finish_blueprint(&mut self) {
         let n = self.item(1).map_or(0, |s| s.count());
-        let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, n + 1);
+        let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, n.saturating_add(1));
         set_slots(self.lv, self.pos, &[(0, None), (1, out)]);
     }
     fn expire_blueprint(&mut self) {
@@ -795,7 +859,7 @@ impl CannonWorld for World<'_, '_> {
         load(self.lv, data, Access::Ordinary)
     }
     fn loaded(&mut self, pos: [i32; 3]) -> bool {
-        self.lv.level.in_world_bounds(&*self.lv.host, pos) == Some(true) && self.lv.is_loaded(pos)
+        loaded_at(self.lv, pos)
     }
     fn spot(&mut self, pos: [i32; 3]) -> Spot {
         let Some(state) = self.lv.block_state(pos) else {
@@ -809,7 +873,7 @@ impl CannonWorld for World<'_, '_> {
         let facts = self.lv.host.block_states();
         Spot {
             state: intern(state),
-            unbreakable: facts.destroy_speed(state) == Some(-1.0),
+            unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
             conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
             has_block_entity: facts.has_block_entity(state) == Some(true),
         }
@@ -884,10 +948,7 @@ impl CannonWorld for World<'_, '_> {
 
     /// `updateChecklist`'s gathering: every stack an inventory beside the cannon would give.
     fn inventory_items(&mut self) -> Vec<(String, u32)> {
-        self.found();
-        let Some((invs, _)) = self.found.as_ref() else {
-            return Vec::new();
-        };
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let host = &mut *self.lv.host;
         let mut out = Vec::new();
         for inv in invs {
@@ -916,8 +977,10 @@ impl CannonWorld for World<'_, '_> {
         }) else {
             return;
         };
-        let n = self.item(3).map_or(0, |s| s.count()) + 1;
-        let _ = out.set_count(n);
+        let n = self.item(3).map_or(0, |s| s.count()).saturating_add(1);
+        if out.set_count(n).is_err() {
+            return;
+        }
         set_slots(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
     }
 
@@ -941,7 +1004,7 @@ impl CannonWorld for World<'_, '_> {
         if let Some(Tag::List(r)) = nbt.get(&"Rotation".into()).cloned()
             && let Some(Tag::Float(yaw)) = r.first()
         {
-            let yaw = sch::transform_yaw(f32::from_bits(*yaw), e.mirror, e.rotation);
+            let yaw = sch::transform_yaw(finite_f32(*yaw), e.mirror, e.rotation);
             let mut r = r;
             r[0] = Tag::Float(yaw.to_bits());
             nbt.insert("Rotation".into(), Tag::List(r));
@@ -953,7 +1016,7 @@ impl CannonWorld for World<'_, '_> {
             let Some(Tag::Byte(f)) = nbt.get(&key.into()).cloned() else {
                 continue;
             };
-            let Some(name) = names.get(f as usize) else {
+            let Some(name) = usize::try_from(f).ok().and_then(|f| names.get(f)) else {
                 continue;
             };
             let turned = sch::transform_dir(name, e.mirror, e.rotation);
@@ -1107,10 +1170,11 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
     let (mut name, mut props) = p.into_parts();
     sch::printed_state(&mut name, &mut props);
     let state = resolve_state(host, &name, &props);
+    let is_belt = name == "create:belt";
     let requirement = match &need {
         Need::Nothing => Requirement::Empty,
         // `BeltBlock.getRequiredItems`: a shaft at each end, and the connector at the start.
-        Need::Item { .. } if name == "create:belt" => {
+        Need::Item { .. } if is_belt => {
             let part = props.get("part").map(String::as_str);
             let mut items = Vec::new();
             if part != Some("middle") {
@@ -1139,9 +1203,7 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
     let ignore = sch::ignored(&name, &props, valid.then_some(&need));
     let defer = sch::deferred(&name, &props);
     let other = sch::other_half(&props);
-    let belt = (name == "create:belt")
-        .then(|| belt_piece(host, &props))
-        .flatten();
+    let belt = is_belt.then(|| belt_piece(host, &props)).flatten();
     let plain_air = name == sch::AIR;
     let (mut placed_name, mut placed_props) = (name, props);
     sch::placed_state(&mut placed_name, &mut placed_props);
@@ -1303,7 +1365,7 @@ fn send_screen_data(lv: &mut ServerLevel<'_>, c: &Cannon) {
     OWN_WRITE.set(true);
     let set = be.set_data_slots(&mut *lv.host, data.clone());
     OWN_WRITE.set(false);
-    if matches!(set, Ok(true) | Ok(false)) {
+    if set.is_ok() {
         with(dim, |d| d.sent_data.insert(c.pos, data));
     }
 }
@@ -1550,13 +1612,7 @@ impl BlockEntityPart for SchematicEntity {
             return;
         };
         let a = ints(event.entity.nbt().get(&AIM.into()));
-        let (target, default_yaw) = match a.as_slice() {
-            [has, x, y, z, yaw] => (
-                (*has != 0).then_some([*x, *y, *z]),
-                f32::from_bits(*yaw as u32),
-            ),
-            _ => (None, 0.0),
-        };
+        let (target, default_yaw) = decode_aim(&a);
         let (yaw, pitch) = cn::aim(event.pos, target, default_yaw);
         let turn = (yaw + 90.0).rem_euclid(360.0);
         let draw = &mut *event.draw;
@@ -1745,13 +1801,7 @@ impl BlockPart for CannonBlock {
         if OWN_WRITE.get() {
             return;
         }
-        let Some(dim) = event
-            .level
-            .dimension()
-            .id(&*host)
-            .map(str::to_owned)
-            .and_then(|d| level_index(&d))
-        else {
+        let Some(dim) = event.level.dimension().id(&*host).and_then(level_index) else {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
@@ -1776,13 +1826,7 @@ impl ItemPart for CannonItem {
         let Some(player) = event.placer else {
             return;
         };
-        let Some(dim) = event
-            .level
-            .dimension()
-            .id(&*host)
-            .map(str::to_owned)
-            .and_then(|d| level_index(&d.to_string()))
-        else {
+        let Some(dim) = event.level.dimension().id(&*host).and_then(level_index) else {
             return;
         };
         let yaw = player.entity().rotation(&*host).map_or(0.0, |r| r[0]);
@@ -2140,7 +2184,7 @@ fn entity_requirement(nbt: &Compound) -> Requirement {
 
 /// The stack in the player's selected slot, and that slot.
 fn held(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<(u32, ItemStack)> {
-    let slot = player.selected_slot(&*lv.host)? as u32;
+    let slot = u32::try_from(player.selected_slot(&*lv.host)?).ok()?;
     let stack = player
         .inventory_slots(&*lv.host)?
         .into_iter()
@@ -2355,7 +2399,12 @@ fn deploy(
     data.rotation = rotation;
     data.mirror = mirror;
     body::set_schematic_data(&mut stack, &data);
-    let _ = player.set_inventory_slot(&mut *lv.host, slot, Some(stack));
+    if player
+        .set_inventory_slot(&mut *lv.host, slot, Some(stack))
+        .is_err()
+    {
+        return format!("could not write the deployed schematic of {file} back to the held slot");
+    }
     format!(
         "deployed {file} at {} {} {} {} {}",
         anchor[0],
@@ -2402,7 +2451,12 @@ pub(super) fn synced(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) 
     data.rotation = Rotation::ALL[usize::from(rest[2]) % 4];
     data.mirror = Mirror::ALL[usize::from(rest[3]) % 3];
     body::set_schematic_data(&mut stack, &data);
-    let _ = player.set_inventory_slot(&mut *lv.host, slot, Some(stack));
+    if player
+        .set_inventory_slot(&mut *lv.host, slot, Some(stack))
+        .is_err()
+    {
+        crate::create_log!("[create] a synced schematic could not be written to slot {slot}");
+    }
 }
 
 /// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed at once, each
@@ -2565,7 +2619,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
                     .flying
                     .iter()
                     .map(|f| {
-                        let left = f.land_at.saturating_sub(now + 1) as i32;
+                        let left = ticks_left(f.land_at, now);
                         let mut entity = Vec::new();
                         if let Some(e) = &f.entity {
                             entity.push((
@@ -2598,7 +2652,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
                                             f.target[1],
                                             f.target[2],
                                             left,
-                                            f.total as i32,
+                                            i32::try_from(f.total).unwrap_or(i32::MAX),
                                         ]),
                                     ),
                                     (
@@ -2672,26 +2726,13 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
             let Tag::Compound(c) = t else { return None };
             let p = ints(c.get(&"Pos".into()));
             let pos = [*p.first()?, *p.get(1)?, *p.get(2)?];
-            let n = ints(c.get(&"Nums".into()));
-            let num = |i: usize| n.get(i).copied().unwrap_or(0);
-            let mut cannon = Cannon::new(
-                pos,
-                Options {
-                    replace_mode: num(1).clamp(0, 3) as u8,
-                    skip_missing: num(2) != 0,
-                    replace_block_entities: num(3) != 0,
-                },
-            );
+            let mut cannon = cannon_from_nums(pos, &ints(c.get(&"Nums".into())));
             let state = text(c.get(&"State".into()));
             cannon.state = cn::State::ALL
                 .into_iter()
                 .find(|s| s.name() == state)
                 .unwrap_or_default();
             cannon.status = cn::Status::parse(&text(c.get(&"Status".into()))).unwrap_or_default();
-            cannon.fuel = num(0);
-            cannon.blocks_placed = num(4);
-            cannon.blocks_to_place = num(5);
-            cannon.default_yaw = f32::from_bits(num(6) as u32);
             let missing = text(c.get(&"MissingItem".into()));
             cannon.missing = (!missing.is_empty()).then_some(missing);
             if let Some(Tag::List(f)) = c.get(&"FlyingBlocks".into()) {
@@ -2704,7 +2745,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                             let pos = match e.get(&"Pos".into()) {
                                 Some(Tag::List(l)) if l.len() == 3 => {
                                     let d = |t: &Tag| match t {
-                                        Tag::Double(v) => f64::from_bits(*v),
+                                        Tag::Double(v) => finite_f64(*v),
                                         _ => 0.0,
                                     };
                                     [d(&l[0]), d(&l[1]), d(&l[2])]
@@ -2762,8 +2803,8 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                         stack,
                         data: f.get(&"Data".into()).map(body::to_engine),
                         entity,
-                        total: t[4].max(0) as u32,
-                        land_at: now + t[3].max(0) as u64 + 1,
+                        total: u32::try_from(t[4].max(0)).unwrap_or(0),
+                        land_at: lands_at(now, t[3]),
                     });
                 }
             }
@@ -2893,5 +2934,131 @@ mod menu_tests {
         );
         assert_eq!(moved, None);
         assert!(!written);
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use mod_api::testing::FakeHost;
+
+    #[test]
+    fn saved_floats_that_are_not_finite_read_as_zero() {
+        for bits in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(finite_f32(bits.to_bits()), 0.0);
+        }
+        for bits in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(finite_f64(bits.to_bits()), 0.0);
+        }
+        assert_eq!(finite_f32((-90.5f32).to_bits()), -90.5);
+        assert_eq!(finite_f64(12.25f64.to_bits()), 12.25);
+    }
+
+    #[test]
+    fn aim_data_decodes_only_its_five_numbers_and_a_finite_yaw() {
+        let yaw = 135.0f32.to_bits() as i32;
+        assert_eq!(decode_aim(&[1, 4, -5, 6, yaw]), (Some([4, -5, 6]), 135.0));
+        assert_eq!(decode_aim(&[0, 4, -5, 6, yaw]), (None, 135.0));
+        let nan = f32::NAN.to_bits() as i32;
+        assert_eq!(decode_aim(&[1, 0, 0, 0, nan]), (Some([0, 0, 0]), 0.0));
+        let inf = f32::INFINITY.to_bits() as i32;
+        assert_eq!(decode_aim(&[0, 0, 0, 0, inf]), (None, 0.0));
+        assert_eq!(decode_aim(&[1, 2, 3, 4]), (None, 0.0));
+        assert_eq!(decode_aim(&[]), (None, 0.0));
+    }
+
+    #[test]
+    fn a_saved_cannon_never_has_negative_counts_or_a_non_finite_yaw() {
+        let nan = f32::NAN.to_bits() as i32;
+        let c = cannon_from_nums([1, 2, 3], &[i32::MIN, 9, 1, 1, -7, i32::MIN + 1, nan]);
+        assert_eq!(c.pos, [1, 2, 3]);
+        assert_eq!((c.fuel, c.blocks_placed, c.blocks_to_place), (0, 0, 0));
+        assert_eq!(c.default_yaw, 0.0);
+        assert_eq!(c.options.replace_mode, 3);
+        assert!(c.options.skip_missing && c.options.replace_block_entities);
+
+        let yaw = (-45.0f32).to_bits() as i32;
+        let c = cannon_from_nums([0; 3], &[400, -1, 0, 0, 12, i32::MAX, yaw]);
+        assert_eq!(
+            (c.fuel, c.blocks_placed, c.blocks_to_place),
+            (400, 12, i32::MAX)
+        );
+        assert_eq!(c.default_yaw, -45.0);
+        assert_eq!(c.options.replace_mode, 0);
+
+        let c = cannon_from_nums([0; 3], &[]);
+        assert_eq!((c.fuel, c.blocks_placed, c.blocks_to_place), (0, 0, 0));
+        assert_eq!(c.default_yaw, 0.0);
+    }
+
+    #[test]
+    fn flight_ticks_survive_extreme_clocks_and_saved_values() {
+        assert_eq!(ticks_left(10, 4), 5);
+        assert_eq!(ticks_left(4, 10), 0);
+        assert_eq!(ticks_left(u64::MAX, 0), i32::MAX);
+        assert_eq!(ticks_left(u64::MAX, u64::MAX), 0);
+        assert_eq!(ticks_left(5, u64::MAX), 0);
+
+        assert_eq!(lands_at(100, 7), 108);
+        assert_eq!(lands_at(100, -3), 101);
+        assert_eq!(lands_at(100, i32::MIN), 101);
+        assert_eq!(lands_at(u64::MAX, i32::MAX), u64::MAX);
+        assert_eq!(lands_at(u64::MAX - 1, 5), u64::MAX);
+        assert_eq!(
+            lands_at(0, i32::MAX),
+            u64::from(i32::MAX.unsigned_abs()) + 1
+        );
+    }
+
+    #[test]
+    fn world_closed_forgets_cannons_events_states_and_uploads() {
+        let host = FakeHost::new();
+        let state = mod_api::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
+        assert_eq!(intern(state), 1);
+        with(0, |d| {
+            d.cannons
+                .insert([0; 3], Cannon::new([0; 3], Options::default()));
+        });
+        EVENTS.with_borrow_mut(|e| e.push(Event::Wake(0, [0; 3], true)));
+        UPLOADS.with_borrow_mut(|u| {
+            u.push((
+                0,
+                "p".into(),
+                [0; 3],
+                body::TableFile::Local("a.nbt".into()),
+            ))
+        });
+        assert!(present());
+
+        Schematics.world_closed();
+
+        assert!(!present());
+        assert!(EVENTS.with_borrow(Vec::is_empty));
+        assert!(UPLOADS.with_borrow(Vec::is_empty));
+        assert_eq!(interned(1), None);
+    }
+
+    #[test]
+    fn an_unloaded_column_forgets_what_its_cannons_were_last_given() {
+        let (inside, outside) = ([3, 64, 5], [40, 64, 5]);
+        with(0, |d| {
+            for pos in [inside, outside] {
+                d.cannons.insert(pos, Cannon::new(pos, Options::default()));
+                d.wake(pos, 1);
+                d.sent.insert(pos, None);
+                d.sent_data.insert(pos, vec![1, 2]);
+            }
+        });
+
+        Schematics.chunk_unload(0, [0, 0]);
+
+        with(0, |d| {
+            assert!(!d.cannons.contains_key(&inside));
+            assert!(!d.sent.contains_key(&inside));
+            assert!(!d.sent_data.contains_key(&inside));
+            assert!(!d.wake_of.contains_key(&inside));
+            assert!(d.cannons.contains_key(&outside));
+            assert!(d.sent_data.contains_key(&outside));
+        });
     }
 }
