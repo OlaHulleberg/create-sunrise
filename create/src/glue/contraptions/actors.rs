@@ -2048,9 +2048,11 @@ pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
     })
 }
 
-/// What contraptions no longer kept (`keep(key)` false) carried is forgotten.
+/// What contraptions no longer kept (`keep(key)` false) carried is forgotten: their mounted
+/// storage and the other block entities' data ([`HELD`]) alike.
 pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {
     STORAGE.with_borrow_mut(|m| m.retain(|(d, k), _| *d != dim || keep(*k)));
+    HELD.with_borrow_mut(|m| m.retain(|(d, k), _| *d != dim || keep(*k)));
 }
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
