@@ -517,19 +517,25 @@ pub(super) fn glue_chunk_save(
     }) else {
         return;
     };
-    if areas.is_empty() && controls.is_empty() && rollers.is_empty() && observers.is_empty() {
+    let nothing =
+        areas.is_empty() && controls.is_empty() && rollers.is_empty() && observers.is_empty();
+    if nothing && !matches!(data.get(&"create_glue".into()), Some(Tag::Compound(_))) {
         return;
     }
-    // Others' entries (a track observer's) stay beside these.
+    // Others' entries stay beside these; a section with nothing now drops its stale record.
     let mut own = match data.remove(&"create_glue".into()) {
         Some(Tag::Compound(c)) => c,
         _ => Compound::new(),
     };
-    if !areas.is_empty() {
+    if areas.is_empty() {
+        own.remove(&"areas".into());
+    } else {
         own.insert("areas".into(), Tag::IntArray(areas));
     }
     // Contraption controls (`Filter`, `Disabled`, `Powered`): x, y, z and the two flags.
-    if !controls.is_empty() {
+    if controls.is_empty() {
+        own.remove(&"controls".into());
+    } else {
         let mut c = Compound::new();
         let nums = controls
             .iter()
@@ -548,11 +554,15 @@ pub(super) fn glue_chunk_save(
         own.insert("controls".into(), Tag::Compound(c));
     }
     // Rollers (`Filter`, `ScrollValue`): x, y, z and the mode.
-    if !rollers.is_empty() {
+    if rollers.is_empty() {
+        own.remove(&"rollers".into());
+    } else {
         own.insert("rollers".into(), Tag::Compound(rollers_to_nbt(&rollers)));
     }
     // Track observers' filters: the filter stacks.
-    if !observers.is_empty() {
+    if observers.is_empty() {
+        own.remove(&"observers".into());
+    } else {
         let mut c = Compound::new();
         let pos = observers.iter().flat_map(|(p, _)| *p).collect();
         let items = observers
@@ -563,7 +573,9 @@ pub(super) fn glue_chunk_save(
         c.insert("items".into(), Tag::List(items));
         own.insert("observers".into(), Tag::Compound(c));
     }
-    data.insert("create_glue".into(), Tag::Compound(own));
+    if !own.is_empty() {
+        data.insert("create_glue".into(), Tag::Compound(own));
+    }
 }
 
 /// A column's glue, contraption controls, rollers and track observers' filters back as it
@@ -5317,5 +5329,117 @@ mod tests {
                 assert_eq!(standing, [None, Some(([10, 65, 20], 1_000, 1, true))]);
             },
         );
+    }
+
+    /// A world with one dimension and nothing of the glue's in it.
+    fn empty_world() -> create_engine::world::CreateWorld {
+        create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+            10,
+            [(
+                "create:belt",
+                [
+                    ("facing", "east"),
+                    ("slope", "horizontal"),
+                    ("part", "start"),
+                ]
+                .into_iter(),
+            )]
+            .into_iter(),
+        ))
+    }
+
+    /// A `create_glue` compound as an older save left it: every section, and `other` beside them
+    /// when `with_other`.
+    fn stale_save(with_other: bool) -> Compound {
+        let mut glue = Compound::new();
+        glue.insert("areas".into(), Tag::IntArray(vec![0, 0, 0, 1, 1, 1]));
+        for key in ["controls", "rollers", "observers"] {
+            glue.insert(key.into(), Tag::Compound(Compound::new()));
+        }
+        if with_other {
+            glue.insert("other".into(), Tag::Int(7));
+        }
+        let mut data = Compound::new();
+        data.insert("create_glue".into(), Tag::Compound(glue));
+        data
+    }
+
+    fn save_column(data: &mut Compound) {
+        let host = mod_api::testing::FakeHost::new();
+        glue_chunk_save(&host, 0, [0, 0], data);
+    }
+
+    fn glue_of(data: &Compound) -> Option<&Compound> {
+        match data.get(&"create_glue".into()) {
+            Some(Tag::Compound(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_column_with_no_glue_left_drops_the_whole_create_glue_record() {
+        crate::glue::world::with_test_world(empty_world(), || {
+            let mut data = stale_save(false);
+            save_column(&mut data);
+            assert!(!data.contains_key(&"create_glue".into()));
+        });
+    }
+
+    #[test]
+    fn a_column_with_no_glue_left_keeps_the_entries_of_others() {
+        crate::glue::world::with_test_world(empty_world(), || {
+            let mut data = stale_save(true);
+            save_column(&mut data);
+            let glue = glue_of(&data).expect("the other entry keeps the record");
+            for key in ["areas", "controls", "rollers", "observers"] {
+                assert!(!glue.contains_key(&key.into()), "{key} is stale");
+            }
+            assert!(matches!(glue.get(&"other".into()), Some(Tag::Int(7))));
+        });
+    }
+
+    #[test]
+    fn a_column_with_nothing_to_save_and_no_record_stays_empty() {
+        crate::glue::world::with_test_world(empty_world(), || {
+            let mut data = Compound::new();
+            save_column(&mut data);
+            assert!(data.is_empty());
+        });
+    }
+
+    #[test]
+    fn emptied_sections_drop_their_records_and_the_rest_are_rewritten() {
+        let mut world = empty_world();
+        world.dims[0].glue.push(Glue {
+            min: [1, 64, 1],
+            max: [2, 65, 2],
+        });
+        world.dims[0].controls.insert(
+            [3, 64, 3],
+            actors::Controls {
+                filter: None,
+                disabled: true,
+                powered: false,
+            },
+        );
+        crate::glue::world::with_test_world(world, || {
+            let mut data = stale_save(true);
+            save_column(&mut data);
+            let glue = glue_of(&data).expect("the column still has glue");
+            assert!(!glue.contains_key(&"rollers".into()));
+            assert!(!glue.contains_key(&"observers".into()));
+            assert!(matches!(
+                glue.get(&"areas".into()),
+                Some(Tag::IntArray(v)) if v == &[1, 64, 1, 2, 65, 2]
+            ));
+            let Some(Tag::Compound(controls)) = glue.get(&"controls".into()) else {
+                panic!("the controls are saved");
+            };
+            assert!(matches!(
+                controls.get(&"nums".into()),
+                Some(Tag::IntArray(v)) if v == &[3, 64, 3, 1]
+            ));
+            assert!(matches!(glue.get(&"other".into()), Some(Tag::Int(7))));
+        });
     }
 }
