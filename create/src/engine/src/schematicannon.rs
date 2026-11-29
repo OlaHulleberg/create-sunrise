@@ -7,6 +7,7 @@
 //! a neighbour), or it waits for items, fuel or a loaded target (then at its shot rate). The
 //! ticks it sleeps through are the ones where Create only counts its cooldown down (`settle`).
 
+use crate::pos::checked_add;
 use crate::schematic::{Mirror, Rotation, SchematicData, Structure, transform};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -337,7 +338,10 @@ impl Printer {
         };
         // The anchor is supplied separately from the parsed template. A box that overflows
         // world coordinates cannot be placed; use the same empty path as a refused file.
-        if s.size == [0; 3] || offset(anchor, min).is_none() || offset(anchor, max).is_none() {
+        if s.size == [0; 3]
+            || checked_add(anchor, min).is_none()
+            || checked_add(anchor, max).is_none()
+        {
             p.stage = Stage::Entities;
             return p;
         }
@@ -454,10 +458,6 @@ impl Printer {
         }
         false
     }
-}
-
-fn offset([x, y, z]: [i32; 3], [dx, dy, dz]: [i32; 3]) -> Option<[i32; 3]> {
-    Some([x.checked_add(dx)?, y.checked_add(dy)?, z.checked_add(dz)?])
 }
 
 /// A block in the world as the printer reads it.
@@ -796,7 +796,7 @@ impl Cannon {
     pub fn target(&self) -> Option<[i32; 3]> {
         self.loaded
             .as_ref()
-            .and_then(|l| offset(l.printer.anchor, l.printer.current))
+            .and_then(|l| checked_add(l.printer.anchor, l.printer.current))
     }
 
     /// The ticks from the last one ticked up to `now` (not included) are counted: what Create
@@ -1030,7 +1030,7 @@ impl Cannon {
         }
         let here = w.spot(pos);
         let other = if let Some(delta) = e.other {
-            let Some(other_pos) = offset(pos, delta) else {
+            let Some(other_pos) = checked_add(pos, delta) else {
                 return false;
             };
             Some(w.spot(other_pos))

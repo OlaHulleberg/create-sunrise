@@ -11,6 +11,7 @@ use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
+use create_engine::pos::checked_add;
 use mod_api::{Compound, Tag};
 
 pub(crate) const FILTER: &str = "Filter";
@@ -188,14 +189,6 @@ pub(crate) fn return_standing_belt_items(
     } else {
         data.insert(BELT_ITEMS.into(), super::belts_to_nbt(&kept));
     }
-}
-
-fn checked_add(a: [i32; 3], b: [i32; 3]) -> Option<[i32; 3]> {
-    Some([
-        a[0].checked_add(b[0])?,
-        a[1].checked_add(b[1])?,
-        a[2].checked_add(b[2])?,
-    ])
 }
 
 /// A belt segment leaving with a moving structure: the whole belt leaves its tables the first

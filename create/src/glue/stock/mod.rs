@@ -29,7 +29,7 @@ mod package_filter;
 mod requester;
 pub(crate) mod shop;
 
-use super::packages::{self as packages, add, block_of, body, command_player, coords, feedback};
+use super::packages::{self as packages, block_of, body, command_player, coords, feedback};
 use super::packages::{debug_verb, ints, list, pos_of, text};
 use super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::states;
@@ -40,6 +40,7 @@ use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use create_engine::Block;
 use create_engine::kinetics::Dir;
+use create_engine::pos::{saturating_add as add, saturating_sub as sub};
 use create_engine::steam::Face;
 use create_engine::stock::{
     self as st, InventoryId, LevelNetworks, Network, Order, OrderData, Ownership, Panel, PanelPos,
@@ -291,10 +292,6 @@ pub fn ours(b: Block) -> bool {
         b,
         Block::StockLink | Block::StockTicker | Block::RedstoneRequester | Block::FactoryGauge
     )
-}
-
-fn sub(p: [i32; 3], o: [i32; 3]) -> [i32; 3] {
-    [p[0] - o[0], p[1] - o[1], p[2] - o[2]]
 }
 
 fn block_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Block> {

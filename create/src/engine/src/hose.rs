@@ -9,6 +9,7 @@
 //! Idle costs nothing: a hose ticks only while it moves or a search runs; Create's counters of
 //! ticks (`revalidateIn`) are game times here, compared when the hose is used.
 
+use crate::pos::saturating_add as add;
 use crate::tank::{BUCKET, Fluid, Tank};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
@@ -95,10 +96,6 @@ const SIDES: [[i32; 3]; 6] = [
     [-1, 0, 0],
     [1, 0, 0],
 ];
-
-fn add(p: [i32; 3], o: [i32; 3]) -> [i32; 3] {
-    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
-}
 
 fn dist_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
     (0..3).map(|i| i64::from(a[i] - b[i]).pow(2)).sum()

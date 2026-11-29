@@ -5,6 +5,7 @@
 //! changes.
 
 use crate::kinetics::Dir;
+use crate::pos::closer_than;
 use std::collections::HashMap;
 
 /// `linkRange`.
@@ -32,12 +33,6 @@ pub struct Links {
     /// Transmitters with no block (`IRedstoneLinkable`s: a held linked controller's
     /// `ManualFrequencyEntry`), by id: where, their network and strength.
     virtuals: HashMap<u64, ([i32; 3], Key, i32)>,
-}
-
-/// `Vec3i.closerThan(other, linkRange)`.
-pub fn within_range(a: [i32; 3], b: [i32; 3]) -> bool {
-    let d = |i: usize| f64::from(a[i] - b[i]);
-    d(0) * d(0) + d(1) * d(1) + d(2) * d(2) < f64::from(RANGE) * f64::from(RANGE)
 }
 
 impl Links {
@@ -172,7 +167,7 @@ impl Links {
         };
         let mut power = 0;
         for p in net {
-            if !within_range(actor, *p) {
+            if !closer_than(actor, *p, RANGE) {
                 continue;
             }
             if power < 15
@@ -183,13 +178,13 @@ impl Links {
             }
         }
         for (p, k, strength) in self.virtuals.values() {
-            if power < 15 && k == key && within_range(actor, *p) {
+            if power < 15 && k == key && closer_than(actor, *p, RANGE) {
                 power = power.max(*strength);
             }
         }
         let mut changed = Vec::new();
         for p in net {
-            if !within_range(actor, *p) {
+            if !closer_than(actor, *p, RANGE) {
                 continue;
             }
             if let Some(l) = self.links.get_mut(p)
@@ -399,6 +394,22 @@ mod tests {
         gone.sort();
         assert_eq!(gone, vec![[5, 0, 0], [10, 0, 0]]);
         assert_eq!(l.received([10, 0, 0]), 0);
+    }
+
+    #[test]
+    fn links_at_opposite_ends_of_the_world_are_out_of_range_without_overflowing() {
+        let (min, max) = (i32::MIN, i32::MAX);
+        let mut l = Links::default();
+        l.add([min, 0, 0], link("a", false));
+        l.add([max, max, max], link("a", true));
+        l.add([min + 255, 0, 0], link("a", true));
+        l.add([min + 256, 0, 0], link("a", true));
+        assert_eq!(l.transmit([min, 0, 0], 7), vec![[min + 255, 0, 0]]);
+        assert_eq!(l.received([max, max, max]), 0);
+        assert_eq!(l.received([min + 256, 0, 0]), 0, "256 blocks is not closer");
+        // The far receiver's own update never sees the transmitter either.
+        assert!(l.transmit([min, 0, 0], 9).contains(&[min + 255, 0, 0]));
+        assert_eq!(l.received([max, max, max]), 0);
     }
 
     #[test]

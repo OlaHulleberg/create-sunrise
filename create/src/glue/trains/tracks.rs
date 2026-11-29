@@ -23,6 +23,7 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use create_engine::Block;
 use create_engine::network::Target;
+use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{self, End, Failure, Request, TrackShape};
 use create_engine::track_curves::Saved;
 use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
@@ -852,14 +853,6 @@ fn set_stack_pick(
     items::set_held(lv.host, player, hand, Some(stack));
 }
 
-fn offset_pos(pos: [i32; 3], delta: [i32; 3]) -> Option<[i32; 3]> {
-    Some([
-        pos[0].checked_add(delta[0])?,
-        pos[1].checked_add(delta[1])?,
-        pos[2].checked_add(delta[2])?,
-    ])
-}
-
 /// Where a click on `pos` (holding `here`) places a block: `pos` itself when its block is
 /// replaceable, else the block beside it on the clicked `face`; None if that leaves the
 /// coordinate range.
@@ -872,7 +865,7 @@ fn clicked_pos(
     if lv.host.block_states().replaceable(here) == Some(true) {
         Some(pos)
     } else {
-        offset_pos(pos, face)
+        checked_add(pos, face)
     }
 }
 
@@ -886,7 +879,7 @@ pub fn data_target(pos: [i32; 3], data: &Compound) -> Option<Target> {
     };
     let front = matches!(data.get(&TARGET_DIRECTION.into()), Some(Tag::Byte(b)) if *b != 0);
     Some(Target {
-        track: offset_pos(pos, [x, y, z])?,
+        track: checked_add(pos, [x, y, z])?,
         front,
     })
 }
@@ -1059,14 +1052,11 @@ impl ItemPart for SignalItem {
         let Some(entity) = lv.host.block_entity(lv.level, pos) else {
             return;
         };
-        let Some(rel) = (0..3)
-            .map(|i| target.track[i].checked_sub(pos[i]))
-            .collect::<Option<Vec<i32>>>()
-        else {
+        let Some(rel) = checked_sub(target.track, pos) else {
             return;
         };
         let data = Compound::from([
-            (TARGET_TRACK.into(), Tag::IntArray(rel)),
+            (TARGET_TRACK.into(), Tag::IntArray(rel.to_vec())),
             (TARGET_DIRECTION.into(), Tag::Byte(i8::from(target.front))),
         ]);
         if entity.merge_data(&mut *lv.host, data).is_err() {

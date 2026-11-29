@@ -4,6 +4,7 @@
 
 use crate::belt::{Part, Segment, Slope};
 use crate::kinetics::{Axis, Dir};
+use crate::pos::closer_than;
 
 /// The item.
 pub const ITEM: &str = "create:belt_connector";
@@ -23,12 +24,6 @@ pub trait Ground {
     fn speed(&self, pos: [i32; 3]) -> f32;
     /// `BlockState.canBeReplaced`.
     fn replaceable(&self, pos: [i32; 3]) -> bool;
-}
-
-/// `Vec3i.closerThan`: squared block distance under `d²`.
-pub fn closer_than(a: [i32; 3], b: [i32; 3], d: i32) -> bool {
-    let s: i64 = (0..3).map(|i| i64::from(a[i] - b[i]).pow(2)).sum();
-    s < i64::from(d) * i64::from(d)
 }
 
 fn choose(axis: Axis, v: [i32; 3]) -> i32 {
@@ -415,6 +410,25 @@ mod tests {
         assert!(
             l.iter()
                 .all(|(_, s)| s.facing == Dir::East && s.slope == Slope::Sideways)
+        );
+    }
+
+    #[test]
+    fn shafts_at_opposite_ends_of_the_world_are_too_far_without_overflowing() {
+        let x = Axis::X;
+        let (min, max) = (i32::MIN, i32::MAX);
+        let w = world(&[([min, 0, 0], x), ([max, 0, 0], x), ([max, max, max], x)]);
+        assert!(!can_connect(&w, [min, 0, 0], [max, 0, 0]));
+        assert!(!can_connect(&w, [max, 0, 0], [min, 0, 0]));
+        assert!(!can_connect(&w, [min, min, min], [max, max, max]));
+        // The remembered shaft is forgotten and this one remembered.
+        assert_eq!(
+            click(&w, false, Some([min, 0, 0]), [max, 0, 0], true),
+            Click::Remember
+        );
+        assert_eq!(
+            click(&w, false, Some([max, max, max]), [min, 0, 0], true),
+            Click::Remember
         );
     }
 

@@ -60,6 +60,7 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
 use create_engine::Block;
+use create_engine::pos::{checked_add, saturating_add};
 use create_engine::schematic::{
     self as sch, Class, Mirror, Need, PaletteState, Rotation, SchematicData, Structure,
 };
@@ -684,7 +685,7 @@ fn inventories<'f>(
         let mut seen_vaults: Vec<[i32; 3]> = Vec::new();
         let mut creative = false;
         for (o, face) in SIDES {
-            let at = packages::add(pos, o);
+            let at = saturating_add(pos, o);
             if !loaded_at(lv, at) {
                 continue;
             }
@@ -1306,7 +1307,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         }
         let pos = sch::transform_vec(e.pos, data.mirror, data.rotation, [0; 3]);
         let block = sch::transform(e.block_pos, data.mirror, data.rotation, [0; 3]);
-        let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| block[i].checked_add(anchor[i])) else {
+        let Some(block_pos) = checked_add(block, anchor) else {
             return false;
         };
         let requirement = entity_requirement(&nbt);
@@ -1315,7 +1316,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             cn::PlacedEntity {
                 nbt: body::to_engine(&Tag::Compound(nbt)),
                 pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
-                block_pos: [x, y, z],
+                block_pos,
                 rotation: data.rotation,
                 mirror: data.mirror,
             },
@@ -2514,11 +2515,10 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
             continue;
         }
         if let Some(delta) = entry.other {
-            let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| target[i].checked_add(delta[i]))
-            else {
+            let Some(other) = checked_add(target, delta) else {
                 continue;
             };
-            if w.spot([x, y, z]).unbreakable {
+            if w.spot(other).unbreakable {
                 continue;
             }
         }

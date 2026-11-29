@@ -3,6 +3,7 @@
 //! front of the bearing, as Create gathers it, and the speed its sails give.
 
 use crate::kinetics::Dir;
+use crate::pos::saturating_add as add;
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
@@ -231,10 +232,6 @@ pub const MAX_BLOCKS: usize = 2048;
 /// `kinetics.minimumWindmillSails` and `windmillSailsPerRPM`.
 pub const MIN_SAILS: u32 = 8;
 pub const SAILS_PER_RPM: u32 = 8;
-
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
 
 /// `BlockMovementChecks.isBlockAttachedTowards`: a sail holds on to the blocks beside it in its
 /// own plane; other blocks to the sides they hang on (`Found::attached`).

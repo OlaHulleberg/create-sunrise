@@ -117,6 +117,7 @@ use crate::glue::subsystem::CommandCall;
 use create_engine::Block;
 use create_engine::contraption::{Chassis, Found, Sticky};
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::pos::saturating_add as add;
 use mod_api::{
     BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
     LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
@@ -626,10 +627,6 @@ pub fn state_with(host: &dyn Host, name: &str, props: &[(&str, &str)]) -> Option
 pub fn create_info(id: u32) -> Option<(Block, create_engine::parts::StateInfo)> {
     create_engine::states::index(id)?;
     with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten()
-}
-
-fn add(p: [i32; 3], o: [i32; 3]) -> [i32; 3] {
-    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
 }
 
 fn center(p: [i32; 3]) -> [f64; 3] {
