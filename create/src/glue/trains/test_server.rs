@@ -96,7 +96,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(super) refuse: HashSet<[i32; 3]>,
-    pub(super) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
+    pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     pub(super) dropped: Vec<([f64; 3], u32)>,
@@ -155,7 +155,7 @@ impl TestServer {
     }
 
     /// A server whose block states are `table`: a name and its ordinal each, all of one block.
-    pub(super) fn with_states(table: &[(&'static str, u16)]) -> Self {
+    pub(in crate::glue) fn with_states(table: &[(&'static str, u16)]) -> Self {
         let fake = FakeHost::new();
         let key = mod_api::LevelHost::block_state(&fake, [0, 0, 0])
             .unwrap()
