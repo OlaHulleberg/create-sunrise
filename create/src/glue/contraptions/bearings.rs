@@ -923,6 +923,8 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
             continue;
         };
+        // The carriage is one of its own blocks: `carry` takes its owner with it.
+        let placer = crate::glue::advancements::owner(dim, c);
         let (
             mut carried,
             actors::AssemblyRollback {
@@ -937,7 +939,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             actors::return_original_glue(lv, &mut carried, original_glue);
             continue;
         }
-        crate::glue::advancements::assembled(lv, c, &blocks);
+        crate::glue::advancements::assembled_for(lv, placer, &blocks);
         let limit = sequence_limit(dim, shaft, true);
         with_world(|w| {
             w.dims[dim].gantries.push(Moving {
@@ -1966,5 +1968,90 @@ mod sign_tests {
         assert!(super::sign_changed(16.0, -8.0));
         assert!(!super::sign_changed(16.0, 8.0));
         assert!(!super::sign_changed(0.0, 16.0));
+    }
+}
+
+#[cfg(test)]
+mod gantry_tests {
+    use super::{gantry_carriages_on, tick_gantries};
+    use crate::glue::advancements::{self, Owners};
+    use crate::glue::contraptions::num;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{
+        GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START, MOTOR, ROLLER, TestServer,
+        isolated_assembly,
+    };
+    use crate::glue::world::{with_test_world, with_world};
+    use create_engine::Block;
+    use mod_api::{Compound, Tag};
+
+    /// A gantry carriage is one of the blocks it carries, so `actors::carry` takes its owner
+    /// (`Subsystem::carry_out`) as `tick_gantries` assembles it: its placer, read before that,
+    /// still earns `contraption_actors` for the roller on it. Reading the owner after the
+    /// carry (`advancements::assembled`) finds none and awards nothing.
+    #[test]
+    fn tick_gantries_awards_contraption_actors_to_the_carriages_placer() {
+        isolated_assembly(
+            "glue::contraptions::bearings::gantry_tests::tick_gantries_awards_contraption_actors_to_the_carriages_placer",
+            || {
+                const PLAYER: u128 = 0xfeed;
+                let (carriage, roller, shaft) = ([11, 65, 20], [11, 66, 20], [11, 64, 20]);
+                // A motor turning a line of three gantry shafts along +x, a carriage on the
+                // middle one facing up, and a roller on the carriage.
+                let cells = [
+                    ([9, 64, 20], MOTOR),
+                    ([10, 64, 20], GANTRY_START),
+                    (shaft, GANTRY_MIDDLE),
+                    ([12, 64, 20], GANTRY_END),
+                    (carriage, GANTRY_CARRIAGE),
+                    (roller, ROLLER),
+                ];
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.join(PLAYER);
+                for (pos, name) in cells {
+                    s.place(pos, name);
+                }
+                let placed = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                with_test_world(world, || {
+                    with_world(|w| {
+                        for (pos, id) in placed {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let rpm = with_world(|w| w.speed(0, shaft)).flatten().unwrap_or(0.0);
+                    assert_ne!(rpm, 0.0, "the motor turns the gantry shaft");
+
+                    // The placer, as a saved block entity's `Owner` gives them back.
+                    let owner = Compound::from([(
+                        "Owner".into(),
+                        Tag::IntArray(vec![0, 0, 0, PLAYER as i32]),
+                    )]);
+                    Owners.load_entity(&mut s.level(), carriage, Block::GantryCarriage, &owner);
+                    assert_eq!(advancements::owner(0, carriage), Some(PLAYER));
+
+                    let mut lv = s.level();
+                    gantry_carriages_on(&lv, shaft);
+                    tick_gantries(&mut lv);
+                    assert!(
+                        lv.is_air(carriage) && lv.is_air(roller),
+                        "the structure left"
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0]
+                            .gantries
+                            .iter()
+                            .map(|g| g.start)
+                            .collect::<Vec<_>>()),
+                        Some(vec![carriage]),
+                    );
+                    assert_eq!(advancements::owner(0, carriage), None, "carried off");
+                    assert_eq!(
+                        s.criteria,
+                        [(PLAYER, "create:contraption_actors_builtin".to_owned())],
+                    );
+                });
+            },
+        );
     }
 }

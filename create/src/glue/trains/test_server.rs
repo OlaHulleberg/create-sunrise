@@ -10,11 +10,12 @@ use mod_api::prelude::*;
 use mod_api::testing::FakeHost;
 use mod_api::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
-    BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags, EntityRef,
-    EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier, ItemKey, ItemStack,
+    BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags, CriterionTest,
+    EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier, ItemKey, ItemStack,
     ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry,
-    PlayerRef, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody,
-    StackWriteError, StartRidingRefusal, TransactionContext, TransactionScopeError,
+    NeighbourUpdate, PlayerRef, Registrar, RegistrationContext, RegistryName, RemovalReason,
+    ServerHost, SpawnBody, StackWriteError, StartRidingRefusal, TransactionContext,
+    TransactionScopeError, TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -34,7 +35,17 @@ const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
-const CART_STATES: [(&str, u16); 10] = [
+pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
+/// A gantry along +x: the shaft line's states by place in it, and a carriage on its middle one.
+pub(in crate::glue) const GANTRY_START: &str =
+    "create:gantry_shaft[facing=east,part=start,powered=false]";
+pub(in crate::glue) const GANTRY_MIDDLE: &str =
+    "create:gantry_shaft[facing=east,part=middle,powered=false]";
+pub(in crate::glue) const GANTRY_END: &str =
+    "create:gantry_shaft[facing=east,part=end,powered=false]";
+pub(in crate::glue) const GANTRY_CARRIAGE: &str =
+    "create:gantry_carriage[facing=up,axis_along_first=false]";
+const CART_STATES: [(&str, u16); 15] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -45,6 +56,11 @@ const CART_STATES: [(&str, u16); 10] = [
     (CONTROLS, 0),
     (ROLLER, 0),
     (FLUID_TANK, 0),
+    (MOTOR, 0),
+    (GANTRY_START, 0),
+    (GANTRY_MIDDLE, 1),
+    (GANTRY_END, 2),
+    (GANTRY_CARRIAGE, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -90,6 +106,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     pub(super) teleports: Vec<EntityRef>,
+    /// The mod criteria triggers fired, in order: the player and the trigger's id.
+    pub(in crate::glue) criteria: Vec<(u128, String)>,
 }
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
@@ -132,6 +150,7 @@ impl TestServer {
             mounted: None,
             removed: Vec::new(),
             teleports: Vec::new(),
+            criteria: Vec::new(),
         }
     }
 
@@ -215,6 +234,11 @@ impl TestServer {
         self.fake.level.block_entity_at(pos)?.items.as_ref()?.slots[0].as_ref()
     }
 
+    /// Player `uuid` online in the level.
+    pub(in crate::glue) fn join(&mut self, uuid: u128) {
+        self.fake.join(uuid, 100);
+    }
+
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
         let level = self.fake.level.level();
         ServerLevel {
@@ -228,7 +252,7 @@ impl TestServer {
 
 mod_api::__mod_api_impl_host_areas!(
     TestServer,
-    except(block_entities, block_states, items, mod_state)
+    except(block_entities, block_states, items, mod_state, players)
 );
 mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts));
 mod_api::__mod_api_impl_backend_areas!(
@@ -246,7 +270,8 @@ mod_api::__mod_api_impl_backend_areas!(
         level_dimension,
         level_entities,
         level_time,
-        minecarts
+        minecarts,
+        player_world
     )
 );
 mod_api::__mod_api_impl_backend_mut_areas!(
@@ -256,9 +281,11 @@ mod_api::__mod_api_impl_backend_mut_areas!(
         entity_lifetime,
         entity_position,
         entity_riding,
+        level_block_updates,
         level_blocks,
         level_entities,
-        level_spawning
+        level_spawning,
+        player_progress
     )
 );
 
@@ -289,6 +316,48 @@ impl ServerHost for TestServer {
 impl mod_api::Backend for TestServer {}
 impl mod_api::BackendMut for TestServer {}
 
+impl PlayersHost for TestServer {
+    fn player(&self, uuid: u128) -> Option<PlayerRef> {
+        self.fake.player(uuid)
+    }
+}
+
+impl PlayerWorldBackend for TestServer {
+    fn player_level(&self, player: PlayerRef) -> Option<LevelRef> {
+        PlayerWorldBackend::player_level(&self.fake, player)
+    }
+
+    fn player_dimension(&self, player: PlayerRef) -> Option<Identifier> {
+        PlayerWorldBackend::player_dimension(&self.fake, player)
+    }
+}
+
+/// Records the trigger fired, as a game that has the mod's advancements would test and award it.
+impl PlayerProgressBackendMut for TestServer {
+    fn player_trigger_criterion(
+        &mut self,
+        player: PlayerRef,
+        trigger: &Identifier,
+        _: &mut dyn CriterionTest,
+    ) -> Result<(), TriggerCriterionError> {
+        self.criteria.push((player.uuid(), trigger.to_string()));
+        Ok(())
+    }
+}
+
+/// A fake level has no neighbours to tell.
+impl LevelBlockUpdatesBackendMut for TestServer {
+    fn level_update_neighbors(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: BlockState,
+        _: NeighbourUpdate,
+    ) -> Result<bool, LevelWriteError> {
+        Ok(true)
+    }
+}
+
 impl ModStateHost for TestServer {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         self.fake.attachments()
@@ -316,6 +385,11 @@ impl BlockStatesHost for TestServer {
 }
 
 impl BlockStatesBackend for TestServer {
+    /// Only air can be built over in the fake level.
+    fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
+        Some(self.block_state_string(state)? == AIR)
+    }
+
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
         let first = self.block_state_default(block)?;
         let len = self
