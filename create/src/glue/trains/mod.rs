@@ -210,11 +210,13 @@ pub fn state_parts(host: &dyn Host, state: BlockState) -> Option<(String, Vec<(S
 /// `Contraption.removeBlocksFromWorld` for carriage or cart cells at world positions: brittle
 /// blocks first, each cleared to `air` with `KNOWN_SHAPE | SUPPRESS_DROPS | MOVE_BY_PISTON` so
 /// paired blocks (doors, beds) do not cascade-remove their partner before it is cleared.
-/// Returns the positions whose writes were refused.
+/// The cells in `standing` are left alone and count as refused. Returns the positions whose
+/// writes were refused.
 pub(super) fn remove_car_cells(
     lv: &mut super::server::ServerLevel<'_>,
     cells: &[([i32; 3], u32)],
     air: BlockState,
+    standing: &HashSet<[i32; 3]>,
     context: &str,
 ) -> HashSet<[i32; 3]> {
     let brittle: Vec<bool> = cells
@@ -233,6 +235,7 @@ pub(super) fn remove_car_cells(
     crate::glue::contraptions::remove_cells_with(
         cells,
         &brittle,
+        standing,
         |p| {
             let cleared = lv.set_state(p, air, flags);
             if cleared {

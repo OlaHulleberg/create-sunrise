@@ -457,9 +457,9 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
             continue;
         };
         set_exception(lv, pos, None);
-        let taken_parts = actors::carry_storage(lv, pos, pos, &blocks);
+        let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
         let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
-        let refused = take_blocks(lv, pos, &blocks, air);
+        let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
         super::drop_refused_for(
             lv,
             pos,
@@ -747,10 +747,10 @@ pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
                     continue;
                 };
                 set_exception(lv, pos, None);
-                let taken_parts = actors::carry_storage(lv, pos, pos, &blocks);
+                let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
                 let (mut extras, original_glue) =
                     actors::carry_extras(lv, pos, &blocks, |p| p == pos);
-                let refused = take_blocks(lv, pos, &blocks, air);
+                let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
                 super::drop_refused_for(
                     lv,
                     pos,
@@ -929,10 +929,11 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             mut carried,
             actors::AssemblyRollback {
                 taken_parts,
+                failed_storage,
                 original_glue,
             },
         ) = actors::carry(lv, c, c, &blocks, |p| p == shaft);
-        let refused = take_blocks(lv, c, &blocks, air);
+        let refused = take_blocks(lv, c, &blocks, air, &failed_storage);
         super::drop_refused_for(lv, c, c, &refused, &taken_parts, &mut blocks, &mut carried);
         if blocks.is_empty() {
             actors::release_storage(lv, c, |o| add(c, o), |_| false);
@@ -1375,10 +1376,11 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         mut carried,
         actors::AssemblyRollback {
             taken_parts,
+            failed_storage,
             original_glue,
         },
     ) = actors::carry(lv, pos, origin, &local, |p| p == pos);
-    let refused = super::remove_cells(lv, &cells, air);
+    let refused = super::remove_cells(lv, &cells, air, &failed_storage);
     super::drop_refused_for(
         lv,
         pos,

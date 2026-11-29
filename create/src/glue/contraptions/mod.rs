@@ -928,21 +928,28 @@ pub(super) fn preflight_targets(
     .then_some((air, water))
 }
 
-/// Takes `blocks` (offsets from `base`) out of the world (`removeBlocksFromWorld`).
+/// Takes `blocks` (offsets from `base`) out of the world (`removeBlocksFromWorld`), except the
+/// world positions in `standing`, which stay and count as refused.
 fn take_blocks(
     lv: &mut ServerLevel<'_>,
     base: [i32; 3],
     blocks: &[Cell],
     air: BlockState,
+    standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
     let cells: Vec<Cell> = blocks.iter().map(|(o, s)| (add(base, *o), *s)).collect();
-    remove_cells(lv, &cells, air)
+    remove_cells(lv, &cells, air, standing)
 }
 
 /// `removeBlocksFromWorld` for blocks at world positions: brittle ones first, each left as air
 /// with no drops and no neighbour updates (nothing hanging on them breaks off), then their
-/// neighbours hear of it.
-fn remove_cells(lv: &mut ServerLevel<'_>, cells: &[Cell], air: BlockState) -> HashSet<[i32; 3]> {
+/// neighbours hear of it. The cells in `standing` are not touched and count as refused.
+fn remove_cells(
+    lv: &mut ServerLevel<'_>,
+    cells: &[Cell],
+    air: BlockState,
+    standing: &HashSet<[i32; 3]>,
+) -> HashSet<[i32; 3]> {
     let flags = BlockUpdateFlags::MOVE_BY_PISTON
         | BlockUpdateFlags::SUPPRESS_DROPS
         | BlockUpdateFlags::KNOWN_SHAPE
@@ -954,6 +961,7 @@ fn remove_cells(lv: &mut ServerLevel<'_>, cells: &[Cell], air: BlockState) -> Ha
     let refused = remove_cells_with(
         cells,
         &brittle,
+        standing,
         |p| lv.set_state(p, air, flags),
         |p| {
             crate::create_log!(
@@ -974,13 +982,16 @@ fn remove_cells(lv: &mut ServerLevel<'_>, cells: &[Cell], air: BlockState) -> Ha
 pub(super) fn remove_cells_with(
     cells: &[Cell],
     brittle: &[bool],
+    standing: &HashSet<[i32; 3]>,
     mut set: impl FnMut([i32; 3]) -> bool,
     mut on_refused: impl FnMut([i32; 3]),
 ) -> HashSet<[i32; 3]> {
     let mut refused = HashSet::new();
     for brittles in [true, false] {
         for (&(p, _), &is_brittle) in cells.iter().zip(brittle) {
-            if is_brittle == brittles && !set(p) {
+            if standing.contains(&p) {
+                refused.insert(p);
+            } else if is_brittle == brittles && !set(p) {
                 on_refused(p);
                 refused.insert(p);
             }
@@ -1675,6 +1686,7 @@ mod tests {
         let refused = remove_cells_with(
             &[(kept, 2), (blocked, 1)],
             &[false, true],
+            &HashSet::new(),
             |p| {
                 attempted.push(p);
                 p != blocked
@@ -1868,6 +1880,53 @@ mod tests {
                         assert!(!w.dims[0].controls.contains_key(&cleared_at));
                     })
                     .unwrap();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_assembly_leaves_a_storage_block_that_kept_its_items_standing() {
+        use crate::glue::trains::test_server::{AIR, BARREL, STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::an_assembly_leaves_a_storage_block_that_kept_its_items_standing",
+            || {
+                let (key, origin) = ([10, 64, 20], [10, 64, 20]);
+                let (stone_at, barrel_at) = (origin, [11, 64, 20]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(stone_at, STONE);
+                s.handlerless_barrel(barrel_at);
+                let (stone, barrel) = (num(s.state(STONE)), num(s.state(BARREL)));
+                let mut blocks = vec![([0, 0, 0], stone), ([1, 0, 0], barrel)];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let air = lv.host.block_state_id(AIR).unwrap();
+                    let (
+                        mut carried,
+                        actors::AssemblyRollback {
+                            taken_parts,
+                            failed_storage,
+                            ..
+                        },
+                    ) = actors::carry(&mut lv, key, origin, &blocks, |_| false);
+                    assert_eq!(failed_storage, HashSet::from([barrel_at]));
+
+                    let refused = take_blocks(&mut lv, origin, &blocks, air, &failed_storage);
+                    assert_eq!(refused, HashSet::from([barrel_at]));
+                    drop_refused_for(
+                        &mut lv,
+                        key,
+                        origin,
+                        &refused,
+                        &taken_parts,
+                        &mut blocks,
+                        &mut carried,
+                    );
+                    assert_eq!(blocks, [([0, 0, 0], stone)]);
+                    assert_eq!(lv.block_name(stone_at).as_deref(), Some(AIR));
+                    assert_eq!(lv.block_name(barrel_at).as_deref(), Some(BARREL));
                 });
             },
         );

@@ -1496,10 +1496,8 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         .iter()
         .filter(|(o, s)| *o != [0, 0, 0] && !is_anchor(*s))
         .map(|(o, s)| ([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]], *s))
-        .filter(|(p, _)| !kept_standing.contains(p))
         .collect();
-    let mut refused = super::remove_car_cells(lv, &cells, air, "contraption assembly");
-    refused.extend(kept_standing);
+    let refused = super::remove_car_cells(lv, &cells, air, &kept_standing, "contraption assembly");
     // What the standing blocks gave up goes back to them, and the cart carries only what
     // left the world.
     crate::glue::contraptions::drop_refused_for(
