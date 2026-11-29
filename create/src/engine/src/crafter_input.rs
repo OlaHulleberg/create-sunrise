@@ -23,12 +23,13 @@ impl Default for Input {
     }
 }
 
+/// Saturating: offsets are read from saved data, so they may be extreme.
 fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+    std::array::from_fn(|i| a[i].saturating_add(b[i]))
 }
 
 fn sub(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    std::array::from_fn(|i| a[i].saturating_sub(b[i]))
 }
 
 impl Input {
@@ -215,6 +216,23 @@ mod tests {
         // A broken crafter leaves its group.
         remove(&mut inputs, tl, Dir::South);
         assert!(!inventories(&inputs, bl, Dir::South).contains(&tl));
+    }
+
+    #[test]
+    fn extreme_offsets_saturate_instead_of_overflowing() {
+        let max = i32::MAX;
+        let min = i32::MIN;
+        assert_eq!(add([max, min, 1], [1, -1, 2]), [max, min, 3]);
+        assert_eq!(sub([min, max, 1], [1, -1, 2]), [min, max, -1]);
+        let far = Input {
+            controller: false,
+            data: vec![[max, min, 5]],
+        };
+        assert_eq!(far.controller_of([1, -1, 5]), [max, min, 10]);
+        assert_eq!(far.controller_of([0, 0, 0]), [max, min, 5]);
+        let mut attached = Input::default();
+        attached.attach_to([min, min, min], [max, max, max]);
+        assert_eq!(attached.data, vec![[min, min, min]]);
     }
 
     #[test]

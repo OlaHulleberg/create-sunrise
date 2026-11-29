@@ -75,12 +75,24 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
 /// `ThresholdSwitchBlockEntity.write` of column `chunk`'s block entities.
 /// `AnalogLeverBlockEntity.write`'s `ChangeTimer` at game time `now`.
 fn change_timer(l: &create_engine::lever::Lever, now: i64) -> i32 {
-    l.due.map_or(0, |t| (t - now).clamp(0, 15) as i32)
+    l.due
+        .map_or(0, |t| t.saturating_sub(now).clamp(0, 15) as i32)
 }
 
 /// `SmartObserverBlockEntity.write`'s `TurnOff` at game time `now`.
 fn turn_off(o: &create_engine::observe::Observer, now: i64) -> i32 {
-    o.off_at.map_or(0, |t| (t - now).clamp(0, 64) as i32)
+    o.off_at
+        .map_or(0, |t| t.saturating_sub(now).clamp(0, 64) as i32)
+}
+
+/// The game time a saved countdown of `left` ticks (at most `cap`) ends, from `now`; none at 0.
+fn deadline(now: i64, left: i32, cap: i32) -> Option<i64> {
+    (left > 0).then(|| now.saturating_add(i64::from(left.min(cap))))
+}
+
+/// A threshold switch's saved amount: `-1` is the floor (no inventory), as `update_level` sets.
+fn amount(v: i32) -> i32 {
+    v.max(-1)
 }
 
 /// The timers [`save`] writes, from the live lever or observer at `pos` at game time `now`.
@@ -197,7 +209,7 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             let left = int(CHANGE_TIMER);
             let lever = create_engine::lever::Lever {
                 state: int(STATE).clamp(0, 15) as u8,
-                due: (left > 0).then(|| now + i64::from(left.min(15))),
+                due: deadline(now, left, 15),
             };
             with_world(|w| w.dims[dim].levers.read(pos, lever));
         }
@@ -206,18 +218,18 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             let o = Observer {
                 filter: filter(lv),
                 sustained: None,
-                off_at: (left > 0).then(|| now + i64::from(left.min(64))),
+                off_at: deadline(now, left, 64),
             };
             with_world(|w| w.dims[dim].detectors.read_observer(pos, o));
         }
         Block::StockpileSwitch => {
             let s = Switch {
-                on_above: int(SWITCH_KEYS[1]),
-                off_below: int(SWITCH_KEYS[2]),
+                on_above: amount(int(SWITCH_KEYS[1])),
+                off_below: amount(int(SWITCH_KEYS[2])),
                 inverted: flag(SWITCH_KEYS[3]),
-                level: int(SWITCH_KEYS[4]),
-                min: int(SWITCH_KEYS[5]),
-                max: int(SWITCH_KEYS[6]),
+                level: amount(int(SWITCH_KEYS[4])),
+                min: amount(int(SWITCH_KEYS[5])),
+                max: amount(int(SWITCH_KEYS[6])),
                 in_stacks: flag(SWITCH_KEYS[7]),
                 state: flag(SWITCH_KEYS[8]),
                 powered: flag(SWITCH_KEYS[9]),
@@ -334,7 +346,7 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
             .map(|c| {
                 let lever = create_engine::lever::Lever {
                     state: c[3].clamp(0, 15) as u8,
-                    due: (c[4] > 0).then(|| now + i64::from(c[4].min(15))),
+                    due: deadline(now, c[4], 15),
                 };
                 ([c[0], c[1], c[2]], lever)
             })
@@ -351,7 +363,7 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
                     let o = Observer {
                         filter: filters.get(i).cloned().flatten(),
                         sustained: None,
-                        off_at: (c[3] >= 0).then(|| now + i64::from(c[3])),
+                        off_at: (c[3] >= 0).then(|| now.saturating_add(i64::from(c[3]))),
                     };
                     ([c[0], c[1], c[2]], o)
                 })
@@ -366,15 +378,15 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
                 .enumerate()
                 .map(|(i, c)| {
                     let s = Switch {
-                        on_above: c[3],
-                        off_below: c[4],
+                        on_above: amount(c[3]),
+                        off_below: amount(c[4]),
                         inverted: c[5] & 1 != 0,
                         in_stacks: c[5] & 2 != 0,
                         state: c[5] & 4 != 0,
                         powered: c[5] & 8 != 0,
-                        level: c[6],
-                        min: c[7],
-                        max: c[8],
+                        level: amount(c[6]),
+                        min: amount(c[7]),
+                        max: amount(c[8]),
                         filter: filters.get(i).cloned().flatten(),
                     };
                     ([c[0], c[1], c[2]], s)
@@ -383,4 +395,45 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
         })
         .unwrap_or_default();
     (levers, observers, switches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::lever::Lever;
+
+    #[test]
+    fn timers_saturate_on_extreme_game_times() {
+        let lever = |due| Lever { state: 0, due };
+        assert_eq!(change_timer(&lever(Some(i64::MAX)), i64::MIN), 15);
+        assert_eq!(change_timer(&lever(Some(i64::MIN)), i64::MAX), 0);
+        assert_eq!(change_timer(&lever(Some(10)), 4), 6);
+        assert_eq!(change_timer(&lever(None), 4), 0);
+        let observer = |off_at| Observer {
+            filter: None,
+            sustained: None,
+            off_at,
+        };
+        assert_eq!(turn_off(&observer(Some(i64::MAX)), i64::MIN), 64);
+        assert_eq!(turn_off(&observer(Some(i64::MIN)), i64::MAX), 0);
+        assert_eq!(turn_off(&observer(Some(30)), 10), 20);
+    }
+
+    #[test]
+    fn deadlines_saturate_and_cap() {
+        assert_eq!(deadline(i64::MAX, 15, 15), Some(i64::MAX));
+        assert_eq!(deadline(i64::MIN, i32::MAX, 15), Some(i64::MIN + 15));
+        assert_eq!(deadline(100, 200, 64), Some(164));
+        assert_eq!(deadline(100, 0, 64), None);
+        assert_eq!(deadline(100, i32::MIN, 64), None);
+    }
+
+    #[test]
+    fn switch_amounts_floor_at_minus_one() {
+        assert_eq!(amount(i32::MIN), -1);
+        assert_eq!(amount(-2), -1);
+        assert_eq!(amount(-1), -1);
+        assert_eq!(amount(0), 0);
+        assert_eq!(amount(i32::MAX), i32::MAX);
+    }
 }
