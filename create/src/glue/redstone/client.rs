@@ -87,8 +87,11 @@ pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[
         return true;
     }
     if channel == create_engine::lever::CHANNEL {
+        let Some(levers) = create_engine::lever::decode(data) else {
+            return true;
+        };
         CLIENT.with_borrow_mut(|c| {
-            for (pos, state, face, facing) in create_engine::lever::decode(data) {
+            for (pos, state, face, facing) in levers {
                 match state {
                     Some(s) => {
                         // A lever turned by a click puffs (`AnalogLeverBlock.useWithoutItem` on
