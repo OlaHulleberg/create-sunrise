@@ -92,6 +92,39 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     });
 }
 
+/// The held stack and `ProcessingTicks` [`carry_out`] wrote under `DRAIN_ITEM`. `BeltPosition`
+/// runs 0 to 1 (`drain::Held`): a stored NaN or infinity is no position (as a missing one), and
+/// ticks count down from zero.
+fn held_of(c: &Compound) -> Option<(create_engine::drain::Held, i32)> {
+    let get = |k: &str| c.get(&k.into());
+    let int = |k: &str| match get(k) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let Some(Tag::String(item)) = get("Item") else {
+        return None;
+    };
+    let position = match get("BeltPosition") {
+        Some(Tag::Float(b)) => {
+            let p = f32::from_bits(*b);
+            if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    };
+    let held = create_engine::drain::Held {
+        item: item.to_string_lossy(),
+        count: int("Count").clamp(1, 255) as u8,
+        position,
+        prev: position,
+        from: Dir::ALL[int("From").clamp(0, 5) as usize],
+    };
+    Some((held, int("ProcessingTicks").max(0)))
+}
+
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let dim = lv.dim;
     match block {
@@ -105,32 +138,7 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
                 return;
             };
             let held = match data.get(&DRAIN_ITEM.into()) {
-                Some(Tag::Compound(c)) => {
-                    let get = |k: &str| c.get(&k.into());
-                    let int = |k: &str| match get(k) {
-                        Some(Tag::Int(v)) => *v,
-                        _ => 0,
-                    };
-                    match get("Item") {
-                        Some(Tag::String(item)) => {
-                            let position = match get("BeltPosition") {
-                                Some(Tag::Float(b)) => f32::from_bits(*b),
-                                _ => 0.0,
-                            };
-                            Some((
-                                create_engine::drain::Held {
-                                    item: item.to_string_lossy(),
-                                    count: int("Count").clamp(1, 255) as u8,
-                                    position,
-                                    prev: position,
-                                    from: Dir::ALL[int("From").clamp(0, 5) as usize],
-                                },
-                                int("ProcessingTicks"),
-                            ))
-                        }
-                        _ => None,
-                    }
-                }
+                Some(Tag::Compound(c)) => held_of(c),
                 _ => None,
             };
             with_world(|w| {
@@ -166,5 +174,48 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drain_item(position: Tag, ticks: i32) -> Compound {
+        Compound::from([
+            ("Item".into(), Tag::String("minecraft:water_bucket".into())),
+            ("Count".into(), Tag::Int(1)),
+            ("BeltPosition".into(), position),
+            ("From".into(), Tag::Int(2)),
+            ("ProcessingTicks".into(), Tag::Int(ticks)),
+        ])
+    }
+
+    #[test]
+    fn valid_held_stack_reads_back_unchanged() {
+        let (held, ticks) = held_of(&drain_item(Tag::Float(0.5f32.to_bits()), 17)).unwrap();
+        assert_eq!((held.position, held.prev, ticks), (0.5, 0.5, 17));
+        assert_eq!(
+            (held.item.as_str(), held.count),
+            ("minecraft:water_bucket", 1)
+        );
+    }
+
+    #[test]
+    fn non_finite_belt_position_is_not_stored() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (held, _) = held_of(&drain_item(Tag::Float(bad.to_bits()), 0)).unwrap();
+            assert_eq!((held.position, held.prev), (0.0, 0.0));
+        }
+        let (held, _) = held_of(&drain_item(Tag::Float(9.0f32.to_bits()), 0)).unwrap();
+        assert_eq!(held.position, 1.0);
+    }
+
+    #[test]
+    fn negative_processing_ticks_clamp_to_zero() {
+        for bad in [-1, i32::MIN] {
+            let (_, ticks) = held_of(&drain_item(Tag::Float(0), bad)).unwrap();
+            assert_eq!(ticks, 0);
+        }
     }
 }

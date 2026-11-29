@@ -11,6 +11,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::contraption::Transform;
+use create_engine::world::Dimension;
 use create_engine::{basin, burner, crafter, crafter_input, saw, tank};
 use mod_api::{Compound, Tag};
 
@@ -109,6 +110,99 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     });
 }
 
+/// The burner [`carry_out`] wrote as `[fuel, remaining]` (a creative burner's heat in place of
+/// the burn time). The burn time counts down from zero.
+fn burner_from([kind, value]: [i32; 2]) -> burner::Burner {
+    if kind == CREATIVE_BURNER {
+        burner::Burner {
+            creative: Some(heat_of(value)),
+            ..burner::Burner::default()
+        }
+    } else {
+        burner::Burner {
+            fuel: burner::Fuel::from_index(kind),
+            remaining: value.max(0),
+            ..burner::Burner::default()
+        }
+    }
+}
+
+/// A saw's time left from its saved state's first number (a float's bits). It is negative only
+/// as `-1`, waiting, but never NaN or infinite: that, like a missing one, is `0`.
+fn saw_remaining(state: &[i32]) -> f32 {
+    state
+        .first()
+        .map(|b| f32::from_bits(*b as u32))
+        .filter(|r| r.is_finite())
+        .unwrap_or(0.0)
+}
+
+/// A crafter's joined inputs as [`carry_out`] wrote them, turned with the structure: whether it
+/// controls its group, then each crafter's offset as three ints. A record with ints left over,
+/// or an offset the turn overflows, is no record.
+fn crafter_input_from(v: &[i32], turn: Transform) -> Option<crafter_input::Input> {
+    let (controller, rest) = v.split_first()?;
+    let (offsets, trailing) = rest.as_chunks::<3>();
+    if !trailing.is_empty() {
+        return None;
+    }
+    Some(crafter_input::Input {
+        controller: *controller != 0,
+        data: offsets
+            .iter()
+            .map(|o| turn.checked_vec(*o))
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// A crafter's phase and countdown (`v`) with the grid it held (`data`), as [`carry_out`] wrote
+/// them. The countdown counts down from zero.
+fn crafter_from(v: &[i32], data: &Compound) -> Option<crafter::Crafter> {
+    use crafter::Phase as P;
+    let phase = [
+        P::Idle,
+        P::Accepting,
+        P::Assembling,
+        P::Exporting,
+        P::Waiting,
+        P::Crafting,
+        P::Inserting,
+    ]
+    .get(usize::try_from(*v.first()?).ok()?)
+    .copied()?;
+    let grid = match data.get(&GRID.into()) {
+        Some(Tag::List(l)) => l
+            .iter()
+            .filter_map(|t| {
+                let Tag::Compound(c) = t else { return None };
+                let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::String(id))) =
+                    (c.get(&"x".into()), c.get(&"y".into()), c.get(&"id".into()))
+                else {
+                    return None;
+                };
+                Some(((*x, *y), id.to_string_lossy()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(crafter::Crafter {
+        phase,
+        count_down: v.get(1).copied().unwrap_or(0).max(0),
+        grid,
+        ..crafter::Crafter::default()
+    })
+}
+
+/// A crafter back in its dimension. At work again where it went back (`tick` runs on from its
+/// phase), once: a position already working is not listed twice.
+fn land_crafter(d: &mut Dimension, pos: [i32; 3], c: crafter::Crafter) {
+    if c.phase != crafter::Phase::Idle && !d.crafting.contains(&pos) {
+        d.crafting.push(pos);
+    }
+    d.crafters.insert(pos, c);
+    d.crafter_checks.push(pos);
+}
+
 pub(super) fn carry_in(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -118,27 +212,15 @@ pub(super) fn carry_in(
 ) {
     let dim = lv.dim;
     let ints = |k: &str| match data.get(&k.into()) {
-        Some(Tag::IntArray(v)) => Some(v.clone()),
+        Some(Tag::IntArray(v)) => Some(v.as_slice()),
         _ => None,
     };
     match block {
         Block::BlazeBurner => {
-            let Some([kind, value]) = ints(BURNER).and_then(|v| <[i32; 2]>::try_from(v).ok())
-            else {
+            let Some(&v) = ints(BURNER).and_then(|v| <&[i32; 2]>::try_from(v).ok()) else {
                 return;
             };
-            let b = if kind == CREATIVE_BURNER {
-                burner::Burner {
-                    creative: Some(heat_of(value)),
-                    ..burner::Burner::default()
-                }
-            } else {
-                burner::Burner {
-                    fuel: burner::Fuel::from_index(kind),
-                    remaining: value,
-                    ..burner::Burner::default()
-                }
-            };
+            let b = burner_from(v);
             with_world(|w| w.read_burner(dim, pos, b));
         }
         Block::Basin => {
@@ -178,7 +260,7 @@ pub(super) fn carry_in(
             let state = ints(SAW_STATE).unwrap_or_default();
             let s = saw::Saw {
                 slots,
-                remaining: state.first().map_or(0.0, |b| f32::from_bits(*b as u32)),
+                remaining: saw_remaining(state),
                 applied: state.get(1).is_some_and(|v| *v != 0),
                 index: state.get(2).map_or(0, |v| (*v).max(0) as usize),
                 ..saw::Saw::default()
@@ -187,53 +269,8 @@ pub(super) fn carry_in(
         }
         Block::MechanicalCrafter => {
             let covered = data.contains_key(&COVER.into());
-            let input = ints(INPUT).and_then(|v| {
-                let (c, rest) = v.split_first()?;
-                Some(crafter_input::Input {
-                    controller: *c != 0,
-                    data: rest
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .map(|o| turn.vec(*o))
-                        .collect(),
-                })
-            });
-            let crafting = ints(CRAFTING).and_then(|v| {
-                use crafter::Phase as P;
-                let phase = [
-                    P::Idle,
-                    P::Accepting,
-                    P::Assembling,
-                    P::Exporting,
-                    P::Waiting,
-                    P::Crafting,
-                    P::Inserting,
-                ]
-                .get(usize::try_from(*v.first()?).ok()?)
-                .copied()?;
-                let grid = match data.get(&GRID.into()) {
-                    Some(Tag::List(l)) => l
-                        .iter()
-                        .filter_map(|t| {
-                            let Tag::Compound(c) = t else { return None };
-                            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::String(id))) =
-                                (c.get(&"x".into()), c.get(&"y".into()), c.get(&"id".into()))
-                            else {
-                                return None;
-                            };
-                            Some(((*x, *y), id.to_string_lossy()))
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                Some(crafter::Crafter {
-                    phase,
-                    count_down: v.get(1).copied().unwrap_or(0),
-                    grid,
-                    ..crafter::Crafter::default()
-                })
-            });
+            let input = ints(INPUT).and_then(|v| crafter_input_from(v, turn));
+            let crafting = ints(CRAFTING).and_then(|v| crafter_from(v, data));
             with_world(|w| {
                 let d = &mut w.dims[dim];
                 if covered {
@@ -243,15 +280,85 @@ pub(super) fn carry_in(
                     d.crafter_inputs.insert(pos, i);
                 }
                 if let Some(c) = crafting {
-                    // At work again where it went back (`tick` runs on from its phase).
-                    if c.phase != crafter::Phase::Idle {
-                        d.crafting.push(pos);
-                    }
-                    d.crafters.insert(pos, c);
-                    d.crafter_checks.push(pos);
+                    land_crafter(d, pos, c);
                 }
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quarter_turn() -> Transform {
+        Transform::from_place(|[x, y, z]| [z, y, -x])
+    }
+
+    #[test]
+    fn saw_remaining_rejects_non_finite_and_keeps_waiting() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(saw_remaining(&[bad.to_bits() as i32]), 0.0);
+        }
+        assert_eq!(saw_remaining(&[]), 0.0);
+        assert_eq!(saw_remaining(&[(-1.0f32).to_bits() as i32]), -1.0);
+        assert_eq!(saw_remaining(&[42.5f32.to_bits() as i32]), 42.5);
+    }
+
+    #[test]
+    fn negative_burn_time_and_countdown_clamp_to_zero() {
+        let b = burner_from([1, i32::MIN]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::Normal, 0));
+        let b = burner_from([2, 3200]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::Special, 3200));
+        assert_eq!(burner_from([CREATIVE_BURNER, 4]).creative, Some(heat_of(4)));
+        for bad in [-1, i32::MIN] {
+            let c = crafter_from(&[1, bad], &Compound::new()).unwrap();
+            assert_eq!((c.phase, c.count_down), (crafter::Phase::Accepting, 0));
+        }
+        assert_eq!(
+            crafter_from(&[5, 77], &Compound::new()).unwrap().count_down,
+            77
+        );
+        assert!(crafter_from(&[7], &Compound::new()).is_none());
+    }
+
+    #[test]
+    fn crafter_input_with_trailing_ints_is_rejected() {
+        let whole = [1, 0, 0, 0, 1, 0, 0];
+        let i = crafter_input_from(&whole, Transform::NONE).unwrap();
+        assert_eq!((i.controller, i.data), (true, vec![[0, 0, 0], [1, 0, 0]]));
+        assert!(crafter_input_from(&[1, 0, 0, 0, 1], Transform::NONE).is_none());
+        assert!(crafter_input_from(&[0, 0, 0, 0, 1, 2], Transform::NONE).is_none());
+        assert!(crafter_input_from(&[], Transform::NONE).is_none());
+        let alone = crafter_input_from(&[0], Transform::NONE).unwrap();
+        assert_eq!((alone.controller, alone.data), (false, vec![]));
+    }
+
+    #[test]
+    fn crafter_input_turns_offsets_and_survives_i32_min() {
+        let i = crafter_input_from(&[1, 1, 0, 0], quarter_turn()).unwrap();
+        assert_eq!(i.data, vec![[0, 0, -1]]);
+        assert!(crafter_input_from(&[1, i32::MIN, 0, 0], quarter_turn()).is_none());
+        assert!(crafter_input_from(&[1, 0, 0, i32::MIN, 0, 0, 0], quarter_turn()).is_some());
+    }
+
+    #[test]
+    fn landing_a_working_crafter_twice_lists_it_once() {
+        let mut d = Dimension::default();
+        let pos = [3, 4, 5];
+        let working = || crafter::Crafter {
+            phase: crafter::Phase::Crafting,
+            ..crafter::Crafter::default()
+        };
+        land_crafter(&mut d, pos, working());
+        land_crafter(&mut d, pos, working());
+        assert_eq!(d.crafting, vec![pos]);
+        assert!(d.crafters.contains_key(&pos));
+        let idle = [9, 9, 9];
+        land_crafter(&mut d, idle, crafter::Crafter::default());
+        assert_eq!(d.crafting, vec![pos]);
+        assert!(d.crafters.contains_key(&idle));
     }
 }
