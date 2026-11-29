@@ -454,7 +454,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
         actors::return_original_glue(lv, &mut extras, original_glue);
         return;
     }
-    if !extras.controls.is_empty() || !extras.glue.is_empty() {
+    if !extras.controls.is_empty() || !extras.glue.is_empty() || !extras.rollers.is_empty() {
         PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), extras));
     }
     crate::glue::advancements::clock_assembled(

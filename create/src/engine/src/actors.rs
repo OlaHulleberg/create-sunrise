@@ -158,11 +158,16 @@ enum Pave {
     Success,
 }
 
+/// A roller's block entity settings: its filter (the pave material) and its mode.
+pub type RollerSettings = (Option<String>, RollingMode);
+
 /// What a moving contraption carries besides its blocks (`Contraption.actors`, `superglue`,
 /// `disabledActors`, `stalled`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carried {
     pub actors: Vec<Actor>,
+    /// The settings of the rollers it carries, by their block's offset; their actors take them.
+    pub rollers: Vec<([i32; 3], RollerSettings)>,
     /// The glue it took, offsets as its blocks.
     pub glue: Vec<crate::glue::Glue>,
     /// The contraption controls blocks it carries, by their block's offset.
