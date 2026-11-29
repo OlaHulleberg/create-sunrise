@@ -11,11 +11,11 @@ use mod_api::testing::FakeHost;
 use mod_api::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier,
-    ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError,
-    MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar, RegistrationContext,
-    RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError, StartRidingRefusal,
-    TransactionContext, TransactionScopeError, TriggerCriterionError,
+    CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks, Host,
+    Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
+    LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar,
+    RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
+    StartRidingRefusal, TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -30,6 +30,11 @@ pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
 pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
+pub(in crate::glue) const BELT_EAST: &str = "create:belt[facing=east,part=start,slope=horizontal]";
+pub(in crate::glue) const BELT_MIDDLE_EAST: &str =
+    "create:belt[facing=east,part=middle,slope=horizontal]";
+pub(in crate::glue) const BELT_END_EAST: &str =
+    "create:belt[facing=east,part=end,slope=horizontal]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
@@ -45,7 +50,7 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 15] = [
+const CART_STATES: [(&str, u16); 18] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -61,6 +66,9 @@ const CART_STATES: [(&str, u16); 15] = [
     (GANTRY_MIDDLE, 1),
     (GANTRY_END, 2),
     (GANTRY_CARRIAGE, 0),
+    (BELT_EAST, 2),
+    (BELT_MIDDLE_EAST, 3),
+    (BELT_END_EAST, 4),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -95,12 +103,12 @@ pub(in crate::glue) struct TestServer {
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
-    pub(super) refuse: HashSet<[i32; 3]>,
+    pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
     /// state, as a neighbour update would, while still reporting its own success.
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
     /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
-    pub(super) block_items: Vec<(BlockKey, ItemKey)>,
+    pub(in crate::glue) block_items: Vec<(BlockKey, ItemKey)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The blocks broken with `destroy_block`, in order: where, and whether it dropped.
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
@@ -108,7 +116,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) hollow: HashSet<BlockState>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
-    pub(super) dropped: Vec<([f64; 3], u32)>,
+    /// Each item spawned in the level: where, and its count.
+    pub(in crate::glue) dropped: Vec<([f64; 3], u32)>,
     pub(super) carts: Vec<FakeCart>,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
@@ -447,6 +456,33 @@ impl BlockStatesBackend for TestServer {
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)
+    }
+
+    /// Every state of the fake level breaks as stone does.
+    fn block_state_destroy_speed(&self, state: BlockState) -> Option<f32> {
+        self.block_state_string(state).map(|_| 1.5)
+    }
+
+    /// The fake level holds no fluid.
+    fn block_state_fluid_state(&self, _: BlockState) -> Result<Option<FluidState>, LevelReadError> {
+        Err(LevelReadError::Unavailable)
+    }
+
+    /// A state's property, as its text names it.
+    fn block_metadata_property(
+        &self,
+        state: BlockState,
+        name: &str,
+    ) -> Result<Option<&str>, BlockStateError> {
+        let Some(text) = self
+            .states
+            .iter()
+            .find_map(|&(text, s)| (s == state).then_some(text))
+        else {
+            return Err(BlockStateError::UnknownState);
+        };
+        let (_, props) = states::split(text);
+        Ok(props.into_iter().find(|(k, _)| *k == name).map(|(_, v)| v))
     }
 
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {

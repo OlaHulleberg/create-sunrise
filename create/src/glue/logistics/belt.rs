@@ -683,6 +683,26 @@ pub(super) fn eject_item(
     }
 }
 
+/// `BeltBlock.onRemove`'s replacement of the segment at `b.pos`: the shaft of a segment with a
+/// pulley, else air (`BeltBlock.java:503-506`).
+pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::BeltBreak) {
+    let state = {
+        let facts = lv.host.block_states();
+        match b.shaft {
+            Some(a) => mod_api::BlockState::of(
+                &facts,
+                states::key(create_engine::Block::Shaft),
+                &[StateConstraint::new("axis", axis_name(a))],
+            )
+            .ok(),
+            None => lv.host.block_state_id("minecraft:air"),
+        }
+    };
+    if let Some(state) = state {
+        lv.set_state(b.pos, state, update_all());
+    }
+}
+
 /// World writes for the engine's `BeltBlock.onRemove` cascade.
 struct BeltBreakWorld<'a, 'l>(&'a mut ServerLevel<'l>);
 
@@ -696,25 +716,7 @@ impl belt::BreakWorld for BeltBreakWorld<'_, '_> {
     }
 
     fn replace(&mut self, b: create_engine::world::BeltBreak) {
-        let lv = &mut *self.0;
-        let state = {
-            let facts = lv.host.block_states();
-            match b.shaft {
-                Some(a) => mod_api::BlockState::of(
-                    &facts,
-                    states::key(create_engine::Block::Shaft),
-                    &[StateConstraint::new("axis", axis_name(a))],
-                )
-                .ok(),
-                None => lv
-                    .host
-                    .block_key("minecraft:air")
-                    .and_then(|air| mod_api::BlockState::of(&facts, air, &[]).ok()),
-            }
-        };
-        if let Some(state) = state {
-            lv.set_state(b.pos, state, update_all());
-        }
+        replace_belt(self.0, b);
     }
 }
 
