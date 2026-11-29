@@ -1724,7 +1724,8 @@ impl EntityPart for ContraptionRider {
 /// `AbstractContraptionEntity.disassemble`: each block where the contraption's turn (to the
 /// nearest quarter) puts it, above the block the cart is in (`addBlocksToWorld`); a block whose
 /// place is taken drops. Anchors are not placed (`customBlockPlacement`). Storage blocks take
-/// back what they carried (dropped where none went back).
+/// back what they carried (dropped where none went back). Its actors stop first
+/// (`Contraption.stop`).
 fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], on: OnCart) {
     use crate::glue::contraptions::actors;
     let m = &on.m;
@@ -1759,6 +1760,11 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], on: OnCart
         })
         .collect();
     actors::expect_cart_held(lv, key, on.held.as_ref(), place, |p| free.contains(&p));
+    // `Contraption.stop`: its actors stop before what it held goes back, their cracks gone and
+    // deployers letting go of what they broke (the deployers' state is the staged held data).
+    let mut carried = on.carried;
+    carried.glue = on.glue;
+    actors::cancel_actors(lv, key, &mut carried);
     let mut placed = HashMap::new();
     let mut drops = Vec::new();
     for (p, state) in blocks {
@@ -1800,8 +1806,6 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], on: OnCart
             drops.extend(slots.into_iter().flatten().map(|stack| (p, stack)));
         }
     }
-    let mut carried = on.carried;
-    carried.glue = on.glue;
     actors::release_extras(lv, &mut carried, place, |p| placed.contains_key(&p));
     let drops: Vec<_> = drops
         .into_iter()
@@ -3438,6 +3442,43 @@ mod tests {
                     };
                     assert_eq!(s.blocks[&drop.pos], barrel);
                     assert_eq!(s.blocks[&kept], s.state(STONE));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn put_back_stops_the_actors_it_carried() {
+        isolated_assembly(
+            "glue::trains::carts::tests::put_back_stops_the_actors_it_carried",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let cell = [0, 65, 0];
+                let visited = [5, 70, 5];
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place(cell, ROLLER);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on =
+                        (*payload(&mut s, rider).expect("the roller rides the cart")).clone();
+                    // A moving contact that is looking at a redstone contact when it comes apart.
+                    let [actor] = on.carried.actors.as_mut_slice() else {
+                        panic!("the roller is the one actor it carries");
+                    };
+                    actor.kind = Kind::Contact;
+                    actor.reference = Some(visited);
+                    let waiting = || {
+                        with_world(|w| w.dims[0].lifts.contact_ticks.clone())
+                            .expect("the test world is open")
+                    };
+                    assert!(waiting().is_empty());
+                    put_back(&mut s.level(), rider, nc.pos, on);
+                    // The contact it left looks again a tick later (`deactivateLastVisitedContact`).
+                    assert!(waiting().iter().any(|&(pos, _)| pos == visited));
+                    assert_eq!(s.blocks[&cell], s.state(ROLLER));
                 });
             },
         );
