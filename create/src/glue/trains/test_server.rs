@@ -228,7 +228,13 @@ impl TestServer {
         self.fake.level.set_block(pos, states::split(name).0);
     }
 
-    pub(super) fn barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
+    /// A barrel block with a block entity that exposes no item handler.
+    pub(in crate::glue) fn handlerless_barrel(&mut self, pos: [i32; 3]) {
+        self.place(pos, BARREL);
+        self.fake.level.block_entity(pos);
+    }
+
+    pub(in crate::glue) fn barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
         self.place(pos, BARREL);
         let item = self.item_key(&Identifier::parse(DIAMOND).unwrap()).unwrap();
         let stack = ItemStack::new(item, count).unwrap();
@@ -243,7 +249,7 @@ impl TestServer {
         stack
     }
 
-    pub(super) fn barrel_slot(&self, pos: [i32; 3]) -> Option<&ItemStack> {
+    pub(in crate::glue) fn barrel_slot(&self, pos: [i32; 3]) -> Option<&ItemStack> {
         self.fake.level.block_entity_at(pos)?.items.as_ref()?.slots[0].as_ref()
     }
 

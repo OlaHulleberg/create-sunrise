@@ -43,8 +43,13 @@ type RollerSettings = actors::RollerSettings;
 /// A moving contraption's other block entities: each block's offset and what it held.
 type Carrying = Vec<([i32; 3], BlockData)>;
 
-/// A chest's or barrel's slots.
+/// A chest's or barrel's slots: what a carried container holds at least (a shorter one is padded
+/// to it) and the size a save without a `size` is read as.
 const STORAGE_SLOTS: u32 = 27;
+
+/// The most slots a carried container saves and loads (`storage_from_nbt` clamps a saved `size`
+/// to it): a container with more slots than this is not carried, rather than cut short.
+const STORAGE_SLOTS_MAX: usize = 256;
 
 thread_local! {
     /// Storage blocks' items while their contraption moves, by dimension and contraption (a
@@ -246,20 +251,26 @@ pub(crate) fn is_storage(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 }
 
 /// The slots of the vault or toolbox block entity `e`, taken out of it (left empty, so it
-/// spills nothing when its block goes).
-fn take_slots(lv: &mut ServerLevel<'_>, e: mod_api::BlockEntityRef, size: usize) -> Stored {
-    let stored: Stored = (0..size)
-        .map(|i| e.item_slot(&*lv.host, i as u32).ok().flatten())
-        .collect();
-    let _ = lv.host.transaction(|host, tx| {
-        for (i, s) in stored.iter().enumerate() {
-            if s.is_some() {
-                let _ = e.set_item_slot(host, tx, i as u32, None);
+/// spills nothing when its block goes). A slot that cannot be read or emptied fails the whole
+/// take, which leaves every slot as it was.
+fn take_slots(
+    lv: &mut ServerLevel<'_>,
+    e: mod_api::BlockEntityRef,
+    size: usize,
+) -> Result<Stored, ()> {
+    let slots = u32::try_from(size).map_err(|_| ())?;
+    let stored: Stored = (0..slots)
+        .map(|i| e.item_slot(&*lv.host, i).map_err(|_| ()))
+        .collect::<Result<_, _>>()?;
+    lv.host
+        .transaction(|host, tx| {
+            for (i, _) in (0..slots).zip(&stored).filter(|(_, s)| s.is_some()) {
+                e.set_item_slot(host, tx, i, None).map_err(|_| ())?;
             }
-        }
-        Ok::<(), ()>(())
-    });
-    stored
+            Ok::<(), ()>(())
+        })
+        .map_err(|_| ())?;
+    Ok(stored)
 }
 
 /// Writes `stored` into up to `size` slots of block entity `e`, each stack to its own slot;
@@ -306,17 +317,44 @@ fn items_at(
         .capability(&mut *lv.host, &mod_api::ITEMS, pos, None)
 }
 
+/// Takes `n` of each `view` slot's resource out of the container through `extract`
+/// (slot, resource, amount: what it took). A slot that gives less than was read from it fails
+/// the take, so the transaction around it rolls back rather than commit part of the contents.
+fn extract_exactly<R>(
+    view: &[Option<(R, u32)>],
+    mut extract: impl FnMut(usize, &R, u32) -> Result<u32, ()>,
+) -> Result<(), ()> {
+    for (i, slot) in view.iter().enumerate() {
+        if let Some((r, n)) = slot
+            && extract(i, r, *n)? != *n
+        {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
 /// The items of the chest, trapped chest or barrel at `pos`, taken out of it through its
-/// `ITEMS` handler (it is left empty, so it spills nothing when its block goes); None for any
-/// other block. (A vanilla container's slots are not a mod block entity's own item slots.)
-fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Stored> {
+/// `ITEMS` handler (it is left empty, so it spills nothing when its block goes). None for any
+/// other block; `Some(Err)` for a storage block whose items could not all be taken, which is
+/// then untouched and must not be handled as any other block. (A vanilla container's slots are
+/// not a mod block entity's own item slots.)
+fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored, ()>> {
     let pos = match storage_at(lv, pos)? {
         StorageTarget::Slots(e, size) => return Some(take_slots(lv, e, size)),
         StorageTarget::Container(pos) => pos,
     };
-    let items = items_at(lv, pos)?;
+    Some(take_container(lv, pos))
+}
+
+/// [`take_storage`] of the container at `pos`.
+fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()> {
+    let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
-    let size = items.size(host).min(STORAGE_SLOTS as usize);
+    let size = items.size(host);
+    if size > STORAGE_SLOTS_MAX {
+        return Err(());
+    }
     let view: Vec<Option<(mod_api::ItemResource, u32)>> = (0..size)
         .map(|i| {
             items
@@ -326,22 +364,18 @@ fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Stored> {
         })
         .collect();
     let taken = host.transaction(|host, tx| {
-        let mut out: Stored = Vec::with_capacity(size);
-        for (i, slot) in view.iter().enumerate() {
-            let stack = match slot.as_ref() {
-                Some((r, n)) => {
-                    let got = items.extract_at(host, tx, i, r, *n).map_err(|_| ())?;
-                    r.to_stack(got)
-                }
-                None => None,
-            };
-            out.push(stack);
-        }
-        Ok::<Stored, ()>(out)
+        extract_exactly(&view, |i, r, n| {
+            items.extract_at(host, tx, i, r, n).map_err(|_| ())
+        })?;
+        Ok::<Stored, ()>(
+            view.iter()
+                .map(|slot| slot.as_ref().and_then(|(r, n)| r.to_stack(*n)))
+                .collect(),
+        )
     });
-    let mut stored = taken.ok()?;
-    stored.resize(STORAGE_SLOTS as usize, None);
-    Some(stored)
+    let mut stored = taken.map_err(|_| ())?;
+    stored.resize(stored.len().max(STORAGE_SLOTS as usize), None);
+    Ok(stored)
 }
 
 /// Restore storage only after its block has been placed. Return unaccepted stacks to the caller.
@@ -377,22 +411,38 @@ fn restore_storage_to(
                     continue;
                 };
                 let resource = mod_api::ItemResource::of(stack);
-                let n = stack.count();
-                let mut went = items.insert_at(host, tx, i, &resource, n).map_err(|_| ())?;
-                if went < n {
-                    went += items
-                        .insert(host, tx, &resource, n - went)
-                        .map_err(|_| ())?;
-                }
-                if went < n
-                    && let Some(rest) = resource.to_stack(n - went)
-                {
+                let refused = insert_all(stack.count(), i, |at, n| {
+                    match at {
+                        Some(i) => items.insert_at(host, tx, i, &resource, n),
+                        None => items.insert(host, tx, &resource, n),
+                    }
+                    .map_err(|_| ())
+                })?;
+                if let Some(rest) = resource.to_stack(refused) {
                     left.push(rest);
                 }
             }
             Ok::<Vec<ItemStack>, ()>(left)
         })
         .unwrap_or_else(|_| stored.into_iter().flatten().collect())
+}
+
+/// How many of `n` items neither `insert` into slot `Some(slot)` nor then into any slot (`None`,
+/// for what the first left) took; `insert` is given where and how many, and returns what went
+/// in. Never underflows, whatever a handler says went in, and an empty stack asks for nothing.
+fn insert_all(
+    n: u32,
+    slot: usize,
+    mut insert: impl FnMut(Option<usize>, u32) -> Result<u32, ()>,
+) -> Result<u32, ()> {
+    if n == 0 {
+        return Ok(0);
+    }
+    let mut went = insert(Some(slot), n)?;
+    if went < n {
+        went = went.saturating_add(insert(None, n - went)?);
+    }
+    Ok(n.saturating_sub(went))
 }
 
 /// A chest slot's limit for a stack (`min(64, getMaxStackSize)`).
@@ -1054,11 +1104,12 @@ pub(crate) fn extras_from_nbt(c: &Compound) -> Carried {
 }
 
 /// The items of the storage block at `pos` as a cart's contraption carries them (the cart
-/// keeps them), taken out of it; None for a block that is no storage.
+/// keeps them), taken out of it; None for a block that is no storage, `Some(Err)` for one whose
+/// items could not be taken (they stay in it).
 pub(crate) fn take_storage_at(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-) -> Option<Vec<Option<ItemStack>>> {
+) -> Option<Result<Vec<Option<ItemStack>>, ()>> {
     take_storage(lv, pos)
 }
 
@@ -1089,8 +1140,12 @@ pub(crate) fn carry_storage(
     let mut held = Vec::new();
     for (o, _) in blocks {
         let p = add(origin, *o);
-        if let Some(s) = take_storage(lv, p) {
-            stored.push((*o, s));
+        // A storage block whose items could not be taken stays as it is: it is no plain block
+        // entity to carry (it would be emptied of what the storage take could not move).
+        if let Some(taken) = take_storage(lv, p) {
+            if let Ok(s) = taken {
+                stored.push((*o, s));
+            }
         } else if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
             held.push((*o, d));
         }
@@ -2100,7 +2155,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         };
         let [x, y, z] = p[..] else { continue };
         let size = match b.get(&"size".into()) {
-            Some(Tag::Int(n)) => (*n).clamp(0, 256) as usize,
+            Some(Tag::Int(n)) => (*n).clamp(0, STORAGE_SLOTS_MAX as i32) as usize,
             _ => STORAGE_SLOTS as usize,
         };
         let mut slots: Stored = vec![None; size];
@@ -5441,5 +5496,102 @@ mod tests {
             ));
             assert!(matches!(glue.get(&"other".into()), Some(Tag::Int(7))));
         });
+    }
+
+    #[test]
+    fn a_slot_that_gives_less_than_it_held_fails_the_whole_take() {
+        let view = [Some(("iron", 4)), None, Some(("gold", 7)), Some(("tin", 2))];
+        let mut asked = Vec::new();
+        let short = extract_exactly(&view, |i, r, n| {
+            asked.push((i, *r, n));
+            Ok(if *r == "gold" { n - 1 } else { n })
+        });
+        assert_eq!(short, Err(()));
+        assert_eq!(
+            asked,
+            [(0, "iron", 4), (2, "gold", 7)],
+            "no slot is read after the short one"
+        );
+        assert_eq!(extract_exactly(&view, |_, _, n| Ok(n)), Ok(()));
+        assert_eq!(extract_exactly(&view, |_, _, _| Err(())), Err(()));
+        assert_eq!(
+            extract_exactly::<&str>(&[None, None], |_, _, _| Err(())),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn inserting_back_never_underflows() {
+        let put = |first: Result<u32, ()>, rest: Result<u32, ()>| {
+            move |at: Option<usize>, n: u32| match at {
+                Some(4) => first,
+                Some(_) => panic!("wrong slot"),
+                None => rest.map(|r| r.min(n)),
+            }
+        };
+        assert_eq!(insert_all(0, 4, put(Err(()), Err(()))), Ok(0));
+        assert_eq!(insert_all(5, 4, put(Ok(5), Err(()))), Ok(0));
+        assert_eq!(
+            insert_all(5, 4, put(Ok(9), Err(()))),
+            Ok(0),
+            "more than asked"
+        );
+        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(2))), Ok(1));
+        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(u32::MAX))), Ok(0));
+        assert_eq!(insert_all(5, 4, put(Ok(0), Ok(0))), Ok(5));
+        assert_eq!(insert_all(5, 4, put(Err(()), Ok(5))), Err(()));
+        assert_eq!(insert_all(5, 4, put(Ok(1), Err(()))), Err(()));
+    }
+
+    #[test]
+    fn a_container_is_carried_and_restored_whole() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_container_is_carried_and_restored_whole",
+            || {
+                let (key, pos) = ([5, 64, 5], [5, 64, 5]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let stack = s.barrel(pos, 3);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    let mut carried = lent_back(0, key);
+                    assert_eq!(carried.len(), 1);
+                    let (_, stored) = carried.pop().unwrap();
+                    assert_eq!(stored.len(), STORAGE_SLOTS as usize);
+                    assert_eq!(stored[0], Some(stack.clone()));
+                    assert!(!has_test_held(0, key));
+                    assert_eq!(s.barrel_slot(pos), None, "the barrel is left empty");
+                    let refused = restore_storage(&mut s.level(), pos, stored);
+                    assert!(refused.is_empty());
+                    assert_eq!(s.barrel_slot(pos), Some(&stack));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_storage_block_that_cannot_be_taken_is_not_carried_as_a_plain_block() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_storage_block_that_cannot_be_taken_is_not_carried_as_a_plain_block",
+            || {
+                let (key, pos) = ([5, 64, 5], [5, 64, 5]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.handlerless_barrel(pos);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(is_storage(&lv, pos));
+                    assert!(matches!(take_storage(&mut lv, pos), Some(Err(()))));
+                    carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    assert!(lent_back(0, key).is_empty());
+                    assert!(!has_test_held(0, key));
+                });
+            },
+        );
     }
 }

@@ -1471,14 +1471,20 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         initial = coupling::dir_from_y_rot(d[2].atan2(d[0]).to_degrees());
     }
     // `MountedStorageManager`: the storage blocks' items ride with the contraption.
-    let mut storage: Vec<([i32; 3], Vec<Option<ItemStack>>)> = blocks
-        .iter()
-        .filter(|(o, _)| *o != [0, 0, 0])
-        .filter_map(|(o, _)| {
-            let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-            Some((*o, take_storage_at(lv, p)?))
-        })
-        .collect();
+    let mut storage: Vec<([i32; 3], Vec<Option<ItemStack>>)> = Vec::new();
+    // A storage block whose items could not be taken stays standing with them, as a block that
+    // refuses to go.
+    let mut kept_standing = HashSet::new();
+    for (o, _) in blocks.iter().filter(|(o, _)| *o != [0, 0, 0]) {
+        let p = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        match take_storage_at(lv, p) {
+            Some(Ok(items)) => storage.push((*o, items)),
+            Some(Err(())) => {
+                kept_standing.insert(p);
+            }
+            None => {}
+        }
+    }
     // `Contraption.superglue`: the glue holding its blocks leaves the world with them, and its
     // contraption controls' settings with their blocks (turning their kinds off).
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
@@ -1490,8 +1496,10 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         .iter()
         .filter(|(o, s)| *o != [0, 0, 0] && !is_anchor(*s))
         .map(|(o, s)| ([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]], *s))
+        .filter(|(p, _)| !kept_standing.contains(p))
         .collect();
-    let refused = super::remove_car_cells(lv, &cells, air, "contraption assembly");
+    let mut refused = super::remove_car_cells(lv, &cells, air, "contraption assembly");
+    refused.extend(kept_standing);
     // What the standing blocks gave up goes back to them, and the cart carries only what
     // left the world.
     crate::glue::contraptions::drop_refused_for(
