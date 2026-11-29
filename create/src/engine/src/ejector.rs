@@ -70,7 +70,7 @@ impl Launcher {
 
     /// `clamp(max)`.
     pub fn clamp(&mut self, max: i32) {
-        *self = Launcher::new(self.h.min(max), self.v.signum() * self.v.abs().min(max));
+        *self = Launcher::new(self.h.min(max), self.v.clamp(-max, max));
     }
 
     /// `recalculateTrajectory`.

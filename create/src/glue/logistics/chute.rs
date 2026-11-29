@@ -49,11 +49,13 @@ pub fn chute_stack(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
     items::slot(lv, pos, 0)
 }
 
-pub fn set_chute_stack(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: Option<ItemStack>) {
-    items::set_slot(lv, pos, 0, stack);
+/// Sets the chute's stack; false when the block entity refused the write.
+pub fn set_chute_stack(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: Option<ItemStack>) -> bool {
+    let set = items::set_slot(lv, pos, 0, stack);
     // Arms using the chute look again.
     mark_touched(lv.dim, pos);
     crate::glue::advancements::award_placer(lv, pos, "chute");
+    set
 }
 
 /// `ChuteBlockEntity` taking an item that landed on it (`canAcceptItem`: only while empty; a
