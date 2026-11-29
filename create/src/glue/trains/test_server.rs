@@ -267,7 +267,7 @@ mod_api::__mod_api_impl_host_areas!(
     TestServer,
     except(block_entities, block_states, items, mod_state, players)
 );
-mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts));
+mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
 mod_api::__mod_api_impl_backend_areas!(
     TestServer,
     except(
@@ -283,6 +283,7 @@ mod_api::__mod_api_impl_backend_areas!(
         level_collision,
         level_dimension,
         level_entities,
+        level_ticking,
         level_time,
         minecarts,
         player_world
@@ -333,6 +334,14 @@ impl mod_api::BackendMut for TestServer {}
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
         self.fake.player(uuid)
+    }
+}
+
+/// The fake level has no fake players to make: the deployer's fake player is declined, as a
+/// game that cannot make one answers, and the deployer acts with none.
+impl PlayersServerHost for TestServer {
+    fn fake_player(&mut self, _: LevelRef, _: u128, _: &str) -> Option<PlayerRef> {
+        None
     }
 }
 
@@ -401,6 +410,13 @@ impl BlockStatesHost for TestServer {
         self.block_items
             .iter()
             .find_map(|&(b, item)| (b == block).then_some(item))
+    }
+
+    /// The block a test gave an item (`block_items`); an item with none places no block.
+    fn item_block(&self, item: ItemKey) -> Option<BlockKey> {
+        self.block_items
+            .iter()
+            .find_map(|&(block, i)| (i == item).then_some(block))
     }
 }
 
@@ -485,6 +501,22 @@ impl ItemsBackend for TestServer {
 
     fn creative_stack_key(&self, stack: &ItemStack) -> Option<ItemStack> {
         Some(stack.clone())
+    }
+
+    /// The fake level's entities are plain minecarts: no inventory of their own.
+    fn entity_container_size(&self, entity: u32) -> Option<usize> {
+        ItemsBackend::entity_container_size(&self.fake, entity)
+    }
+
+    fn entity_equipment_size(&self, entity: u32) -> Option<usize> {
+        ItemsBackend::entity_equipment_size(&self.fake, entity)
+    }
+}
+
+/// The fake level is the one in place.
+impl LevelTickingBackend for TestServer {
+    fn level_in_place(&self, level: LevelRef) -> bool {
+        LevelTickingBackend::level_in_place(&self.fake, level)
     }
 }
 
@@ -703,6 +735,10 @@ impl EntityPhysicsBackend for TestServer {
 impl EntityIdentityBackend for TestServer {
     fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
         EntityIdentityBackend::entity_kind(&self.fake, entity)
+    }
+
+    fn entity_level(&self, entity: EntityRef) -> Option<LevelRef> {
+        EntityIdentityBackend::entity_level(&self.fake, entity)
     }
 }
 

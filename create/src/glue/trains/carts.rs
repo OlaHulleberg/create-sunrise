@@ -313,6 +313,7 @@ const CART_INVENTORY: [i32; 3] = [i32::MIN, i32::MIN, i32::MIN];
 /// its cart, `Y(angle - base) Z(pitch) Y(base)`): each actor works where it is. Their drops go
 /// into its storage blocks, then into a chest minecart's own inventory, else to the ground.
 fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
+    use crate::glue::contraptions::actors;
     if !on.carried.actors.is_empty() {
         let dim = lv.dim;
         let uuid = nc.uuid;
@@ -340,19 +341,21 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         if items.is_some() {
             lent.push((CART_INVENTORY, before.clone()));
         }
-        crate::glue::contraptions::actors::lend_storage(dim, key, lent);
+        actors::lend_storage(dim, key, lent);
+        // The block data the cart keeps (its deployers' hands, its tanks) is lent the same way.
+        actors::storage_from_nbt(lv, key, on.held.as_ref());
         // `damageEntities` leaves the cart carrying the structure alone.
-        let stalled = crate::glue::contraptions::actors::on_vehicle(&[nc.entity.id()], || {
-            crate::glue::contraptions::actors::tick_posed_actors(
-                lv,
-                key,
-                &mut on.carried,
-                pivot,
-                &turns,
-            )
+        let stalled = actors::on_vehicle(&[nc.entity.id()], || {
+            actors::tick_posed_actors(lv, key, &mut on.carried, pivot, &turns)
         });
         on.carried.stalled = stalled;
-        let mut back = crate::glue::contraptions::actors::lent_back(dim, key);
+        // Storage first: `held_to_nbt` saves what is lent under the key, and the storage is
+        // the cart's own.
+        let mut back = actors::lent_back(dim, key);
+        let held = actors::held_to_nbt(lv, key);
+        if on.held.is_some() {
+            on.held = held;
+        }
         let after = back
             .iter()
             .position(|(o, _)| *o == CART_INVENTORY)
@@ -2619,6 +2622,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             continue;
         }
         let content_changed = before.storage != on.storage
+            || before.held != on.held
             || before.carried.controls != on.carried.controls
             || before.carried.disabled != on.carried.disabled;
         let on = Arc::new(on);
@@ -3505,6 +3509,92 @@ mod tests {
                     assert_eq!(written(&s), [cell, cell]);
                     assert_eq!(s.blocks[&cell], s.state(STONE));
                     assert!(s.dropped.is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn cart_deployer_acts_on_its_lent_held_record_and_keeps_what_it_ends_with() {
+        isolated_assembly(
+            "glue::trains::carts::tests::cart_deployer_acts_on_its_lent_held_record_and_keeps_what_it_ends_with",
+            || {
+                use create_engine::deployer::Deployer;
+
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let moved = Cart {
+                    pos: [1.5, 64.0, 0.5],
+                    ..nc.clone()
+                };
+                let diamond = s
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                let (storage_at, local) = ([0, 2, 0], [0, 1, 0]);
+                // As `actors::held_to_nbt` saves a cart's block data: one deployer, empty-handed.
+                let saved = |d: Deployer| {
+                    Tag::List(vec![Tag::Compound(Compound::from([
+                        ("pos".into(), Tag::IntArray(local.to_vec())),
+                        ("size".into(), Tag::Int(0)),
+                        ("items".into(), Tag::List(Vec::new())),
+                        (
+                            "held".into(),
+                            Tag::Compound(Compound::from([(
+                                "deployer".into(),
+                                crate::glue::processing::deployers_to_nbt(&[([0; 3], d)]),
+                            )])),
+                        ),
+                    ]))])
+                };
+                let empty_handed = saved(Deployer::default());
+                let mut on = OnCart {
+                    cart: nc.uuid,
+                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
+                    link: None,
+                    storage: vec![(storage_at, vec![ItemStack::new(diamond, 3)])],
+                    glue: Vec::new(),
+                    held: Some(empty_handed.clone()),
+                    carried: create_engine::actors::Carried {
+                        actors: vec![create_engine::actors::Actor::new(
+                            local,
+                            Kind::Deployer,
+                            Dir::Up,
+                            -1,
+                        )],
+                        ..Default::default()
+                    },
+                };
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    // Its first tick only places the actor; the second reaches a new block.
+                    tick_cart_actors(&mut lv, &nc, &mut on);
+                    tick_cart_actors(&mut lv, &moved, &mut on);
+
+                    // The deployer found its record and took one item from the cart's storage.
+                    let [(offset, slots)] = on.storage.as_slice() else {
+                        panic!("the storage block should still ride: {:?}", on.storage);
+                    };
+                    assert_eq!(*offset, storage_at);
+                    assert_eq!(slots[0].as_ref().map(ItemStack::count), Some(2));
+                    // What it ended with was saved back to the cart.
+                    assert_ne!(on.held.as_ref(), Some(&empty_handed));
+                    // Nothing stays lent once the tick is over.
+                    assert!(!actors::has_test_held(0, held_key(nc.uuid)));
+                    assert!(actors::lent_back(0, held_key(nc.uuid)).is_empty());
+
+                    // On the next block it still holds the diamond it kept, so it takes no
+                    // second one: a deployer that came back empty-handed would take another.
+                    let again = Cart {
+                        pos: [2.5, 64.0, 0.5],
+                        ..nc.clone()
+                    };
+                    tick_cart_actors(&mut lv, &again, &mut on);
+                    let [(_, slots)] = on.storage.as_slice() else {
+                        panic!("the storage block should still ride: {:?}", on.storage);
+                    };
+                    assert_eq!(slots[0].as_ref().map(ItemStack::count), Some(2));
                 });
             },
         );

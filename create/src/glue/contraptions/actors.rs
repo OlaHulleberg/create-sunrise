@@ -2038,6 +2038,17 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
                     "deployer".into(),
                     crate::glue::processing::deployers_to_nbt(&[([0; 3], dp.clone())]),
                 );
+                // Not saved with a standing deployer, but a cart's deployer is saved between
+                // its ticks: the block its fake player is breaking goes with it.
+                if let Some(([x, y, z], progress)) = dp.breaking {
+                    held.insert(
+                        "breaking".into(),
+                        Tag::Compound(Compound::from([
+                            ("pos".into(), Tag::IntArray(vec![x, y, z])),
+                            ("progress".into(), Tag::Float(progress.to_bits())),
+                        ])),
+                    );
+                }
             }
             if let Some(t) = d.tank {
                 let mut codes = create_engine::tank::Codes::default();
@@ -2123,6 +2134,14 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                 .into_iter()
                 .next()
                 .map(|e| e.1);
+        }
+        if let Some(Tag::Compound(b)) = h.get(&"breaking".into())
+            && let Some(dp) = &mut d.deployer
+            && let (Some(Tag::IntArray(p)), Some(Tag::Float(progress))) =
+                (b.get(&"pos".into()), b.get(&"progress".into()))
+            && let [x, y, z] = p[..]
+        {
+            dp.breaking = Some(([x, y, z], f32::from_bits(*progress)));
         }
         if let Some(Tag::IntArray(t)) = h.get(&"tank".into())
             && let [w, hh, win, f, n] = t[..]
