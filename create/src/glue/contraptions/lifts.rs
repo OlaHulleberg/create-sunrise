@@ -1913,20 +1913,6 @@ impl BlockPart for ContactPart {
 // ---------------------------------------------------------------------------------------------
 // Saved with the block entities, in the column format an older version kept
 
-/// A direction as saved: its place in [`Dir::ALL`], vanilla's data order (what saves have
-/// always held).
-fn dir_int(d: Dir) -> i32 {
-    Dir::ALL
-        .iter()
-        .position(|x| *x == d)
-        .map_or(0, |i| i as i32)
-}
-
-/// The direction [`dir_int`] saved; none for any other number.
-fn dir_from_int(i: i32) -> Option<Dir> {
-    Dir::ALL.get(usize::try_from(i).ok()?).copied()
-}
-
 /// Running clocks, pulleys and elevators of a column, as an older version saved them under
 /// `create_lifts` and their block entities keep them now (their block states as text): `kind` 0 a clock, 1 a pulley, 2 an elevator, its numbers in `nums` (floats
 /// as their bits), and its blocks. A column with none leaves no key, a stale one included.
@@ -2001,7 +1987,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
                     (
                         0,
                         vec![
-                            dir_int(k.facing),
+                            k.facing.index(),
                             i32::from(k.clock.hands.index()),
                             bits(k.clock.hour),
                             bits(k.clock.minute),
@@ -2029,7 +2015,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
                 }
                 Held::Elevator(e) => {
                     blocks_tags(&mut c, "", &e.blocks);
-                    let y = e.y.to_bits();
+                    let (y_hi, y_lo) = crate::glue::f64_to_halves(e.y);
                     (
                         2,
                         vec![
@@ -2038,14 +2024,14 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
                             e.anchor[2],
                             e.initial,
                             bits(e.offset),
-                            (y >> 32) as i32,
-                            y as i32,
+                            y_hi,
+                            y_lo,
                             bits(e.prev),
                             i32::from(e.arrived),
                             e.range,
                             e.column.x,
                             e.column.z,
-                            dir_int(e.column.side),
+                            e.column.side.index(),
                             e.contact_y,
                             e.min_contact,
                             e.max_contact,
@@ -2077,8 +2063,8 @@ fn saved_blocks(
     let Some(Tag::List(s)) = c.get(&format!("states{suffix}").as_str().into()) else {
         return None;
     };
-    let (offsets, rest) = o.as_chunks::<3>();
-    if !rest.is_empty() || offsets.len() != s.len() {
+    let offsets = crate::glue::records::<3, _>(o)?;
+    if offsets.len() != s.len() {
         return None;
     }
     Some(
@@ -2115,7 +2101,7 @@ fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
     };
     let pos = [x, y, z];
     let at = |i: usize| n.get(i).copied();
-    let f = |i: i32| crate::glue::finite_f32(f32::from_bits(i as u32));
+    let f = crate::glue::f32_from_int_bits;
     let ropes = |i: usize| Some(at(i)?.clamp(0, MAX_ROPE_LENGTH));
     let mut call = None;
     let held = match kind {
@@ -2125,7 +2111,7 @@ fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
                 minute: f(at(3)?),
                 hands: create_engine::clock::Hands::from_index(u8::try_from(at(1)?).ok()?),
             },
-            facing: dir_from_int(at(0)?)?,
+            facing: Dir::from_index(at(0)?)?,
             rpm: f(at(4)?),
             hour: saved_blocks(host, c, "")?,
             // A saved second hand that can't be read fails the whole clock.
@@ -2152,7 +2138,7 @@ fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
             let column = create_engine::elevator::ColumnKey {
                 x: at(10)?,
                 z: at(11)?,
-                side: dir_from_int(at(12)?)?,
+                side: Dir::from_index(at(12)?)?,
             };
             if at(16) == Some(1) {
                 call = Some((column, at(17)?));
@@ -2162,9 +2148,7 @@ fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
                 anchor: [at(0)?, at(1)?, at(2)?],
                 initial: ropes(3)?,
                 offset: f(at(4)?).clamp(0.0, range as f32),
-                y: crate::glue::finite_f64(f64::from_bits(
-                    (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
-                )),
+                y: crate::glue::f64_from_halves(at(5)?, at(6)?),
                 prev: f(at(7)?),
                 arrived: at(8)? != 0,
                 range,

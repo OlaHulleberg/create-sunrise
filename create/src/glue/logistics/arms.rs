@@ -1782,7 +1782,7 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
             d[1],
             d[2],
             i32::from(pt.kind.index()),
-            pt.facing.map_or(-1, |f| f as i32),
+            pt.facing.map_or(-1, Dir::index),
         ])
     };
     let inputs: Vec<[i32; 5]> = a.inputs.iter().filter_map(entry).collect();
@@ -1907,7 +1907,7 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     let pos = [v[0], v[1], v[2]];
     let mut e = ejector_of(v[3], v[4], v[8]);
     e.state = ejector::State::from_index(v[5].clamp(0, 2) as u8);
-    let lid = unit_f32(f32::from_bits(v[6] as u32));
+    let lid = unit_f32(crate::glue::f32_from_int_bits(v[6]));
     e.lid.value = lid;
     e.lid.previous = lid;
     e.lid.target = lid;
@@ -1916,10 +1916,7 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
         Some(Tag::List(l)) => l.iter().map(|t| text(Some(t))).collect(),
         _ => Vec::new(),
     };
-    let (flying, rest) = v[9..].as_chunks::<2>();
-    if !rest.is_empty() {
-        return None;
-    }
+    let flying = crate::glue::records::<2, _>(&v[9..])?;
     for (f, item) in flying.iter().zip(items) {
         let id = e.next_id;
         e.next_id += 1;
@@ -1974,7 +1971,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     a.phase = arm::Phase::from_index(v[3].clamp(0, 4) as u8);
     a.goggles = matches!(c.get(&"Goggles".into()), Some(Tag::Byte(1)));
     a.index = v[4];
-    a.progress = unit_f32(f32::from_bits(v[5] as u32));
+    a.progress = unit_f32(crate::glue::f32_from_int_bits(v[5]));
     a.powered = v[6] != 0;
     a.selection = match v[7] {
         1 => arm::Selection::ForcedRoundRobin,
@@ -1985,10 +1982,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     let n = v[8].clamp(0, 64) as u8;
     a.held = (!held.is_empty() && n > 0).then_some((held, n));
     let inputs = v[9].max(0) as usize;
-    let (saved, rest) = v[10..].as_chunks::<5>();
-    if !rest.is_empty() {
-        return None;
-    }
+    let saved = crate::glue::records::<5, _>(&v[10..])?;
     for (i, pt) in saved.iter().enumerate() {
         let Some(kind) = Kind::from_index(pt[3].clamp(0, 255) as u8) else {
             continue;
@@ -2000,10 +1994,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
         let point = Point {
             pos: at,
             kind,
-            facing: usize::try_from(pt[4])
-                .ok()
-                .and_then(|i| Dir::ALL.get(i))
-                .copied(),
+            facing: Dir::from_index(pt[4]),
         };
         if i < inputs {
             a.inputs.push(point);

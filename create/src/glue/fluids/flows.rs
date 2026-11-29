@@ -88,7 +88,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
             };
             let speed = create_engine::fluids::flow_speed(c.pressure()[usize::from(!f.inbound)]);
             v.extend([
-                Dir::ALL.iter().position(|x| *x == *d).unwrap() as i32,
+                d.index(),
                 codes.code(Some(f.fluid)),
                 i32::from(f.inbound) | (i32::from(matches!(c.source, Some(Source::Open(_)))) << 1),
                 now as i32,

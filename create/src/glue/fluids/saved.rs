@@ -145,7 +145,7 @@ pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
         count: int(h, "Count").clamp(1, MAX_HELD_COUNT) as u8,
         position,
         prev: position,
-        from: create_engine::kinetics::Dir::ALL[int(h, "From").clamp(0, 5) as usize],
+        from: create_engine::kinetics::Dir::from_index(int(h, "From"))?,
     })
 }
 
@@ -266,7 +266,7 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                         ("Item".into(), Tag::String(h.item.as_str().into())),
                         ("Count".into(), Tag::Int(i32::from(h.count))),
                         ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
-                        ("From".into(), Tag::Int(h.from as i32)),
+                        ("From".into(), Tag::Int(h.from.index())),
                     ])),
                 );
             }

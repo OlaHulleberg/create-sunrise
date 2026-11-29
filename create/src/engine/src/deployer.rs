@@ -822,7 +822,7 @@ pub fn encode(list: &[Shown]) -> Vec<u8> {
         for v in s.pos {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        let mut byte = s.facing as u8;
+        let mut byte = s.facing.index() as u8;
         let Some(d) = &s.deployer else {
             out.push(byte | 1 << GONE_BIT);
             continue;
@@ -849,7 +849,7 @@ pub fn decode(mut data: &[u8]) -> Vec<Shown> {
         };
         let int = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
         let byte = head[12];
-        let Some(&facing) = Dir::ALL.get(usize::from(byte & 0x7)) else {
+        let Some(facing) = Dir::from_index(i32::from(byte & 0x7)) else {
             break;
         };
         let pos = [int(0), int(4), int(8)];

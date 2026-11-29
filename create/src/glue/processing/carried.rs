@@ -115,10 +115,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
 /// or an offset the turn overflows, is no record.
 fn crafter_input_from(v: &[i32], turn: Transform) -> Option<crafter_input::Input> {
     let (controller, rest) = v.split_first()?;
-    let (offsets, trailing) = rest.as_chunks::<3>();
-    if !trailing.is_empty() {
-        return None;
-    }
+    let offsets = crate::glue::records::<3, _>(rest)?;
     Some(crafter_input::Input {
         controller: *controller != 0,
         data: offsets
@@ -236,7 +233,7 @@ pub(super) fn carry_in(
                 slots,
                 state
                     .first()
-                    .map_or(0.0, |b| crate::glue::finite_f32(f32::from_bits(*b as u32))),
+                    .map_or(0.0, |b| crate::glue::f32_from_int_bits(*b)),
                 state.get(1).is_some_and(|v| *v != 0),
                 state.get(2).copied().unwrap_or(0),
                 None,

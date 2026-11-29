@@ -627,7 +627,7 @@ fn crushers_from_nbt(data: &Compound) -> Vec<([i32; 3], crusher::Crusher)> {
             let c = crusher::Crusher {
                 entity: None,
                 slots,
-                remaining: crate::glue::finite_f32(f32::from_bits(*pos.get(3)? as u32)),
+                remaining: crate::glue::f32_from_int_bits(*pos.get(3)?),
                 applied: *pos.get(4)? != 0,
             };
             Some(([*pos.first()?, *pos.get(1)?, *pos.get(2)?], c))

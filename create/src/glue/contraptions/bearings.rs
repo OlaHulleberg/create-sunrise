@@ -1568,31 +1568,12 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     });
 }
 
-/// `v` as whole records of `N` numbers; none where a partial record trails.
-fn records<const N: usize>(v: &[i32]) -> Option<&[[i32; N]]> {
-    let (records, rest) = v.as_chunks::<N>();
-    rest.is_empty().then_some(records)
-}
-
 /// The position-and-number records (`chassis`, `modes`) under `key`; none for a missing,
 /// mistyped or ragged array.
 fn quads<'a>(data: &'a Compound, key: &str) -> &'a [[i32; 4]] {
     match data.get(&key.into()) {
-        Some(Tag::IntArray(v)) => records(v).unwrap_or_default(),
+        Some(Tag::IntArray(v)) => crate::glue::records(v).unwrap_or_default(),
         _ => &[],
-    }
-}
-
-/// `tag` under `key`, or no `key` at all for none: a compound written before keeps no entry
-/// that has nothing to say now.
-fn put_or_remove(data: &mut Compound, key: &str, tag: Option<Tag>) {
-    match tag {
-        Some(t) => {
-            data.insert(key.into(), t);
-        }
-        None => {
-            data.remove(&key.into());
-        }
     }
 }
 
@@ -1647,19 +1628,19 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
             )
         })
     };
-    put_or_remove(
+    crate::glue::put_or_remove(
         data,
         "gantries",
         (!gantries.is_empty()).then(|| gantries_to_nbt(lv, &gantries)),
     );
-    put_or_remove(
+    crate::glue::put_or_remove(
         data,
         "pistons",
         (!pistons.is_empty()).then(|| pistons_to_nbt(lv, &pistons)),
     );
-    put_or_remove(data, "modes", rows_tag(modes));
-    put_or_remove(data, "chassis", rows_tag(ranges));
-    put_or_remove(
+    crate::glue::put_or_remove(data, "modes", rows_tag(modes));
+    crate::glue::put_or_remove(data, "chassis", rows_tag(ranges));
+    crate::glue::put_or_remove(
         data,
         "windmills",
         (!windmills.is_empty()).then(|| windmills_to_nbt(lv, &windmills)),
@@ -1743,7 +1724,7 @@ fn structure_from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<Vec<([i32; 3
     let Some(Tag::List(states)) = c.get(&"states".into()) else {
         return None;
     };
-    let offsets = records::<3>(offsets)?;
+    let offsets = crate::glue::records::<3, _>(offsets)?;
     if offsets.len() != states.len() {
         return None;
     }
@@ -1765,7 +1746,7 @@ fn pistons_to_nbt(lv: &ServerLevel<'_>, all: &[([i32; 3], create_engine::world::
     Tag::List(
         all.iter()
             .filter_map(|(p, m)| {
-                let facing = Dir::ALL.iter().position(|d| Some(*d) == m.facing)?;
+                let facing = m.facing?.index();
                 let mut c = Compound::new();
                 c.insert("pos".into(), Tag::IntArray(p.to_vec()));
                 if let Some(t) = actors::storage_to_nbt(lv, *p) {
@@ -1784,7 +1765,7 @@ fn pistons_to_nbt(lv: &ServerLevel<'_>, all: &[([i32; 3], create_engine::world::
                         m.range,
                         m.initial,
                         i32::from(m.waiting),
-                        facing as i32,
+                        facing,
                     ]),
                 );
                 Some(Tag::Compound(c))
@@ -1814,7 +1795,7 @@ fn pistons_from_nbt(
                 return None;
             };
             // Everything is checked before anything is published (storage, loaded limit).
-            let facing = *Dir::ALL.get(usize::try_from(facing).ok()?)?;
+            let facing = Dir::from_index(facing)?;
             if !(1..=create_engine::piston::MAX_POLES).contains(&range) {
                 return None;
             }
@@ -1825,14 +1806,13 @@ fn pistons_from_nbt(
                 &actors::extras_from_nbt(c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             Some((
                 pos,
                 create_engine::world::Moving {
                     anchor: [ax, ay, az],
                     blocks,
-                    offset: crate::glue::finite_f32(f32::from_bits(offset as u32))
-                        .clamp(0.0, range as f32),
+                    offset: crate::glue::f32_from_int_bits(offset).clamp(0.0, range as f32),
                     range,
                     carried,
                     initial: initial.clamp(0, range),
@@ -1850,7 +1830,6 @@ fn pistons_from_nbt(
 /// facings, how far it went, what is left of its sequenced limit, and the blocks. What they
 /// carry is saved and found again as a piston's is.
 fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) -> Tag {
-    let index = |d: Dir| Dir::ALL.iter().position(|x| *x == d).unwrap_or(0) as i32;
     Tag::List(
         all.iter()
             .map(|g| {
@@ -1865,8 +1844,8 @@ fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) 
                 c.insert(
                     "gantry".into(),
                     Tag::IntArray(vec![
-                        index(g.carriage_facing),
-                        index(g.shaft_facing),
+                        g.carriage_facing.index(),
+                        g.shaft_facing.index(),
                         g.offset.to_bits() as i32,
                     ]),
                 );
@@ -1894,8 +1873,8 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                 return None;
             };
             // Everything is checked before anything is published (storage).
-            let carriage_facing = *Dir::ALL.get(usize::try_from(carriage).ok()?)?;
-            let shaft_facing = *Dir::ALL.get(usize::try_from(shaft).ok()?)?;
+            let carriage_facing = Dir::from_index(carriage)?;
+            let shaft_facing = Dir::from_index(shaft)?;
             let blocks = structure_from_nbt(lv, c)?;
             let start = [x, y, z];
             actors::storage_from_nbt(lv, start, c.get(&"storage".into()));
@@ -1903,7 +1882,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                 start,
                 carriage_facing,
                 shaft_facing,
-                offset: crate::glue::finite_f32(f32::from_bits(offset as u32)),
+                offset: crate::glue::f32_from_int_bits(offset),
                 // Shown again at the speed of its first tick.
                 per_tick: 0.0,
                 carried: actors::with_extras(
@@ -1911,7 +1890,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                     &actors::extras_from_nbt(c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
-                limit: super::saved_limit(c).map(crate::glue::finite_f32),
+                limit: super::saved_limit(c),
                 blocks,
             })
         })
@@ -1950,7 +1929,7 @@ fn windmills_from_nbt(
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
             // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
             // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
@@ -1964,14 +1943,14 @@ fn windmills_from_nbt(
                 Some([angle, lo, hi, rpm]) => {
                     let since = (i64::from(hi) << 32) | i64::from(lo as u32);
                     Turn {
-                        angle: crate::glue::finite_f32(f32::from_bits(angle as u32)),
+                        angle: crate::glue::f32_from_int_bits(angle),
                         since: since.min(now),
-                        rpm: crate::glue::finite_f32(f32::from_bits(rpm as u32)),
+                        rpm: crate::glue::f32_from_int_bits(rpm),
                         limit,
                     }
                 }
                 None => Turn {
-                    angle: crate::glue::finite_f32(f32::from_bits(angle as u32)),
+                    angle: crate::glue::f32_from_int_bits(angle),
                     since: now,
                     rpm: 0.0,
                     limit,

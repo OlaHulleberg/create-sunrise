@@ -82,7 +82,7 @@ pub fn shown_steam(data: &Compound) -> create_engine::steam::Output {
     match data.get(&STEAM.into()) {
         Some(Tag::IntArray(v)) if v.len() == 2 => create_engine::steam::Output {
             direction: v[0] as i8,
-            efficiency: crate::glue::finite_f32(f32::from_bits(v[1] as u32)),
+            efficiency: crate::glue::f32_from_int_bits(v[1]),
         },
         _ => create_engine::steam::Output::default(),
     }

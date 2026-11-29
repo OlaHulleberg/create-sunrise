@@ -460,7 +460,7 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
     let Some(Tag::List(list)) = data.get(&"trains".into()) else {
         return Vec::new();
     };
-    let f = |v: i32| f64::from(crate::glue::finite_f32(f32::from_bits(v as u32)));
+    let f = |v: i32| f64::from(crate::glue::f32_from_int_bits(v));
     list.iter()
         .filter_map(|c| {
             let Tag::Compound(c) = c else { return None };

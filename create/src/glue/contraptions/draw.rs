@@ -356,21 +356,21 @@ pub(super) fn show_elevator(
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(ELEVATOR));
     blocks_tags(&mut c, "", lv, anchor, &e.blocks);
-    let y = e.y.to_bits();
+    let (y_hi, y_lo) = crate::glue::f64_to_halves(e.y);
     let nums = vec![
         e.anchor[0],
         e.anchor[1],
         e.anchor[2],
         e.initial,
         e.offset.to_bits() as i32,
-        (y >> 32) as i32,
-        y as i32,
+        y_hi,
+        y_lo,
         e.prev.to_bits() as i32,
         i32::from(e.arrived),
         e.range,
         e.column.x,
         e.column.z,
-        e.column.side as i32,
+        e.column.side.index(),
         e.contact_y,
         e.min_contact,
         e.max_contact,
@@ -557,10 +557,8 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
         ELEVATOR => {
             let n = ints(c, "Nums");
             let at = |i: usize| n.get(i).copied();
-            let f = |i: usize| at(i).map(|v| crate::glue::finite_f32(f32::from_bits(v as u32)));
-            let y = crate::glue::finite_f64(f64::from_bits(
-                (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
-            ));
+            let f = |i: usize| at(i).map(crate::glue::f32_from_int_bits);
+            let y = crate::glue::f64_from_halves(at(5)?, at(6)?);
             let e = Elevator {
                 anchor: [at(0)?, at(1)?, at(2)?],
                 initial: at(3)?,

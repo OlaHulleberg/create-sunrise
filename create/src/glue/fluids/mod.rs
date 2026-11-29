@@ -625,7 +625,7 @@ fn boilers_from_nbt(v: &[i32]) -> Vec<([i32; 3], create_engine::steam::SavedBoil
             (
                 [c[0], c[1], c[2]],
                 create_engine::steam::SavedBoiler {
-                    water_supply: crate::glue::finite_f32(f32::from_bits(c[3] as u32)),
+                    water_supply: crate::glue::f32_from_int_bits(c[3]),
                     active_heat: c[4],
                     passive_heat: c[5] != 0,
                     attached_engines: c[6],

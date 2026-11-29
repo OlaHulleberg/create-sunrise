@@ -464,7 +464,7 @@ fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
 /// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it.
 fn saved_limit(c: &Compound) -> Option<f32> {
     match c.get(&SEQUENCED_LIMIT.into()) {
-        Some(mod_api::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+        Some(mod_api::Tag::Float(bits)) => Some(crate::glue::finite_f32(f32::from_bits(*bits))),
         _ => None,
     }
 }
@@ -1566,6 +1566,21 @@ fn in_click_level<R>(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_saved_limit_that_is_no_number_reads_as_zero() {
+        let saved = |bits: u32| {
+            saved_limit(&Compound::from([(
+                SEQUENCED_LIMIT.into(),
+                mod_api::Tag::Float(bits),
+            )]))
+        };
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(saved(bad.to_bits()), Some(0.0));
+        }
+        assert_eq!(saved(64.0f32.to_bits()), Some(64.0));
+        assert_eq!(saved_limit(&Compound::new()), None);
+    }
 
     /// A level of cells: which are free, unbreakable, refuse breaking or placing, and which
     /// states are brittle; mutations are logged.

@@ -2805,7 +2805,7 @@ pub(super) fn board_from_nums(
                 .copied()
                 .unwrap_or(display::Cycle::Alphabet);
             let mut sec = display::Section::new(
-                crate::glue::finite_f32(f32::from_bits(size as u32)),
+                crate::glue::f32_from_int_bits(size),
                 cycle,
                 f & 1 != 0,
                 f & 2 != 0,

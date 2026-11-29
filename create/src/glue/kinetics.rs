@@ -317,14 +317,12 @@ fn settings_from_nbt(data: &Compound) -> Vec<([i32; 3], i32)> {
     let Some(Tag::IntArray(v)) = data.get(&"motors".into()) else {
         return Vec::new();
     };
-    let (entries, rest) = v.as_chunks::<4>();
-    if !rest.is_empty() {
+    let Some(entries) = crate::glue::records::<4, _>(v) else {
         crate::create_log!(
-            "[create] a column's `motors` ends in {} stray numbers: its speeds were not read",
-            rest.len()
+            "[create] a column's `motors` ends in a partial entry: its speeds were not read"
         );
         return Vec::new();
-    }
+    };
     entries
         .iter()
         .map(|&[x, y, z, rpm]| ([x, y, z], rpm))
@@ -431,8 +429,7 @@ fn source_face(nbt: &Compound) -> Option<Dir> {
     let Some(Tag::Int(n)) = nbt.get(&SOURCE_FACE.into()) else {
         return None;
     };
-    let n = usize::try_from(*n).ok()?;
-    Dir::ALL.get(n).copied()
+    Dir::from_index(*n)
 }
 
 /// KineticBlockEntity.write's server fields.
@@ -970,10 +967,7 @@ fn set_speeds(
         data.insert(OVER.into(), Tag::Byte(i8::from(over)));
     }
     let source = with_world(|w| w.dims[lv.dim].kinetics.source_facing(pos)).flatten();
-    data.insert(
-        SOURCE_FACE.into(),
-        Tag::Int(source.map_or(-1, |d| d as i32)),
-    );
+    data.insert(SOURCE_FACE.into(), Tag::Int(source.map_or(-1, Dir::index)));
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
@@ -1743,7 +1737,7 @@ mod saved_state_tests {
         assert_eq!(face(-1), None);
         assert_eq!(face(i32::MIN), None);
         assert_eq!(face(0), Some(Dir::ALL[0]));
-        assert_eq!(face(Dir::ALL.len() as i32), None);
+        assert_eq!(face(6), None);
         assert_eq!(source_face(&Compound::new()), None);
     }
 
