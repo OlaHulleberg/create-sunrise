@@ -96,12 +96,16 @@ impl Subsystem for Arms {
             (data.get(&CARRIED_ARM.into()), block)
         {
             // Its points turned with it about where it was (`ArmBlockEntity.transform`).
+            // A point whose offset leaves the world's coordinates is dropped.
             if let Some((was, mut a)) = arm_from_tag(c) {
-                for pt in a.inputs.iter_mut().chain(a.outputs.iter_mut()) {
-                    let o = turn.vec([0, 1, 2].map(|i| pt.pos[i] - was[i]));
-                    pt.pos = [0, 1, 2].map(|i| pos[i] + o[i]);
-                    pt.facing = pt.facing.map(|f| turn.dir(f));
-                }
+                let rebase = |points: &[Point]| -> Vec<Point> {
+                    points
+                        .iter()
+                        .filter_map(|pt| rebase_point(pt, was, pos, turn))
+                        .collect()
+                };
+                a.inputs = rebase(&a.inputs);
+                a.outputs = rebase(&a.outputs);
                 let dim = lv.dim;
                 with_world(|w| w.dims[dim].arms.read(pos, a));
             }
@@ -121,6 +125,14 @@ impl Subsystem for Arms {
         e.max_stack = max.clamp(0, 64) as u8;
         let dim = lv.dim;
         with_world(|w| w.read_ejector(dim, pos, e));
+    }
+
+    /// Everything kept for the closed world: the stood-on and chosen-point notes.
+    fn world_closed(&self) {
+        STEPPED.with_borrow_mut(Vec::clear);
+        SELECTION.with_borrow_mut(HashMap::clear);
+        EJECTOR_TARGET.with_borrow_mut(HashMap::clear);
+        EJECTOR_FACING.with_borrow_mut(Vec::clear);
     }
 
     /// The `arms` and `ejectors` an older version kept in the column.
@@ -223,16 +235,9 @@ impl Subsystem for Arms {
         if channel != super::client::EJECTOR_TRIGGER {
             return false;
         }
-        let w: Vec<i32> = data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| i32::from_le_bytes(*b))
-            .collect();
-        let ([x, y, z], Some(at)) = (
-            [w.first(), w.get(1), w.get(2)].map(|v| v.copied().unwrap_or(i32::MIN)),
-            player.entity().position(&*host),
-        ) else {
+        let (Some([x, y, z]), Some(at)) =
+            (ejector_trigger_pos(data), player.entity().position(&*host))
+        else {
             return true;
         };
         let d2 = (at[0] - f64::from(x) - 0.5).powi(2)
@@ -549,6 +554,9 @@ impl arm::World for ArmWorld<'_, '_> {
     }
 
     fn extract(&mut self, p: &Point, slot: usize, amount: u8, simulate: bool) -> Option<Stack> {
+        if amount == 0 {
+            return None;
+        }
         let lv = &mut *self.lv;
         let (dim, pos) = (lv.dim, p.pos);
         match p.kind {
@@ -573,9 +581,14 @@ impl arm::World for ArmWorld<'_, '_> {
             Kind::Chute => {
                 let s = chute_stack(lv, pos)?;
                 let n = (s.count().min(255) as u8).min(amount);
+                if n == 0 {
+                    return None;
+                }
                 let out = (items::key_of(&*lv.host, &s), n);
                 if !simulate {
-                    set_chute_stack(lv, pos, s.shrink(u32::from(n)));
+                    if !set_chute_stack(lv, pos, s.shrink(u32::from(n))) {
+                        return None;
+                    }
                     with_world(|w| w.dims[dim].chute_pulls.wake(pos));
                 }
                 Some(out)
@@ -594,7 +607,8 @@ impl arm::World for ArmWorld<'_, '_> {
             Kind::Crafter => take_slot(lv, pos, 0, amount, simulate),
             Kind::Packager => {
                 let b = crate::glue::packages::arm_extract(lv, pos, simulate)?;
-                Some((items::key_of(&*lv.host, &b), b.count().min(255) as u8))
+                let n = b.count().min(255) as u8;
+                (n > 0).then(|| (items::key_of(&*lv.host, &b), n))
             }
             // JukeboxPoint.extract: the record, while it has one (`removeItem` stops it).
             Kind::Jukebox => {
@@ -608,16 +622,17 @@ impl arm::World for ArmWorld<'_, '_> {
                 } else {
                     items::take_from(lv, pos, up, |_| true, 1, false)?
                 };
-                Some((
-                    items::key_of(&*lv.host, &record),
-                    record.count().min(1) as u8,
-                ))
+                let n = record.count().min(1) as u8;
+                (n > 0).then(|| (items::key_of(&*lv.host, &record), n))
             }
             // ComposterPoint.extract: what its bottom gives (the bone meal of a full one).
             Kind::Composter => {
                 let side = mod_api::Direction::Down;
                 let s = peek(lv, pos, side)?;
                 let n = s.count().min(u32::from(amount));
+                if n == 0 {
+                    return None;
+                }
                 let s = if simulate {
                     s
                 } else {
@@ -642,6 +657,9 @@ impl arm::World for ArmWorld<'_, '_> {
                     return None;
                 }
                 let n = count.min(amount);
+                if n == 0 {
+                    return None;
+                }
                 if !simulate {
                     d.held = (count > n).then(|| (item.clone(), count - n));
                     with_world(|w| w.set_deployer(dim, pos, d));
@@ -653,6 +671,10 @@ impl arm::World for ArmWorld<'_, '_> {
     }
 
     fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack> {
+        // Nothing to put in, nothing left over (the points below take their `count - 1`).
+        if count == 0 {
+            return None;
+        }
         if p.kind == Kind::BlazeBurner {
             return self.insert_into_burner(p.pos, item, count, simulate);
         }
@@ -743,8 +765,14 @@ impl ArmWorld<'_, '_> {
                     return count;
                 }
                 let n = count.min(max);
+                if n == 0 {
+                    return count;
+                }
                 if !simulate {
-                    set_chute_stack(lv, pos, items::stack_of(&*lv.host, item, u32::from(n)));
+                    let stack = items::stack_of(&*lv.host, item, u32::from(n));
+                    if !set_chute_stack(lv, pos, stack) {
+                        return count;
+                    }
                     with_world(|w| w.set_chute_position(dim, pos, 1.0));
                 }
                 count - n
@@ -897,7 +925,9 @@ impl ArmWorld<'_, '_> {
                 let went = if simulate {
                     items::insert_room(lv, pos, up, &one).unwrap_or(0)
                 } else {
-                    1 - items::insert_item(lv, pos, up, one).map_or(0, |l| l.count())
+                    1u32.saturating_sub(
+                        items::insert_item(lv, pos, up, one).map_or(0, |l| l.count()),
+                    )
                 };
                 if went == 0 {
                     return count;
@@ -914,7 +944,9 @@ impl ArmWorld<'_, '_> {
                 }
                 if !simulate {
                     let next = (charge + 1).to_string();
-                    lv.set_property(pos, "charge", &next, crate::glue::server::update_all());
+                    if !lv.set_property(pos, "charge", &next, crate::glue::server::update_all()) {
+                        return count;
+                    }
                     let at = pos.map(|v| f64::from(v) + 0.5);
                     lv.level.play_sound(
                         &mut *lv.host,
@@ -1111,11 +1143,32 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
         );
         with_world(|w| {
             let back = std::mem::replace(&mut w.dims[dim].arms, arms);
-            // Changes reported while they ticked.
+            // What was recorded while they ticked joins them: changes, arms placed or loaded,
+            // the points they watch, and which of them tick or poll.
             let a = &mut w.dims[dim].arms;
             a.changes.extend(back.changes);
             for (p, arm) in back.arms {
                 a.arms.entry(p).or_insert(arm);
+            }
+            a.saved.extend(back.saved);
+            for (at, list) in back.watch {
+                let watching = a.watch.entry(at).or_default();
+                for pos in list {
+                    if !watching.contains(&pos) {
+                        watching.push(pos);
+                    }
+                }
+            }
+            for pos in back.running {
+                a.wake(pos);
+            }
+            for pos in back.pollers {
+                if a.arms.contains_key(&pos)
+                    && !a.running.contains(&pos)
+                    && !a.pollers.contains(&pos)
+                {
+                    a.pollers.push(pos);
+                }
             }
         });
     }
@@ -1155,8 +1208,8 @@ pub fn arms_touched(dim: usize, depots: &[[i32; 3]], belts: &[[i32; 3]]) {
         }
         for c in belts {
             if let Some(b) = d.belts.get(c) {
-                for p in b.chain.clone() {
-                    d.arms.touched(p);
+                for p in &b.chain {
+                    d.arms.touched(*p);
                 }
             }
         }
@@ -1305,7 +1358,7 @@ fn land(
     }
     let is_depot = with_world(|w| w.dims[dim].depots.contains_key(&target)) == Some(true);
     if is_depot {
-        if !depot_items(lv, target).is_empty() || !ejector_accepts(dim, target) {
+        if !depot_items(lv, target).is_empty() {
             return Some(count);
         }
         let n = count.min(stack_limit(&*lv.host, item));
@@ -1475,8 +1528,19 @@ pub(crate) fn tick_ejector(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if before == ejector::State::Charged && e.state == ejector::State::Launching {
         launch_entities(lv, pos, e.launcher.entity_motion(facing));
     }
+    // Its block may have been removed while it ticked: what it still holds drops, as in
+    // `apply_block_change`, and it is not put back.
+    let standing = info_at(lv, pos).is_some_and(|(b, _)| b == Block::WeightedEjector);
     with_world(|w| {
         let d = &mut w.dims[dim];
+        if !standing {
+            for (at, v, fl) in e.drop_flying(pos, facing) {
+                d.ejector_drops.push((at, v, fl.item, fl.count));
+            }
+            d.ejector_changes.push(pos);
+            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+            return;
+        }
         d.ejectors.insert(pos, e);
         if changed {
             d.ejector_changes.push(pos);
@@ -1530,13 +1594,16 @@ fn entities_on_ejectors(lv: &mut ServerLevel<'_>) {
         if s.is_empty() {
             return Vec::new();
         }
-        let (mine, rest) = std::mem::take(s)
-            .into_iter()
-            .partition::<Vec<_>, _>(|e| super::noted_here(lv, None, e.1) == Some(true));
-        *s = rest
-            .into_iter()
-            .filter(|e| super::noted_here(lv, None, e.1).is_some())
-            .collect();
+        let (mut mine, mut rest) = (Vec::new(), Vec::new());
+        for e in std::mem::take(s) {
+            // Entities no longer there are forgotten.
+            match super::noted_here(lv, None, e.1) {
+                Some(true) => mine.push(e),
+                Some(false) => rest.push(e),
+                None => {}
+            }
+        }
+        *s = rest;
         mine
     });
     stepped.sort();
@@ -1600,30 +1667,33 @@ pub fn trigger_ejector(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
+/// The ejector's plate as a box, inset a pixel at the sides.
+fn plate_box(pos: [i32; 3]) -> ([f64; 3], [f64; 3]) {
+    let inset = 1.0 / 16.0;
+    let [x, y, z] = pos.map(f64::from);
+    (
+        [x + inset, y, z + inset],
+        [x + 1.0 - inset, y + 1.0, z + 1.0 - inset],
+    )
+}
+
+/// Whether `e` is dead or one pistons leave alone (`PushReaction.IGNORE`): the plate does not
+/// move it.
+fn unmovable(lv: &ServerLevel<'_>, e: mod_api::EntityRef) -> bool {
+    let dead = lv.host.living(e).and_then(|l| l.alive(&*lv.host)) == Some(false);
+    dead || e.piston_push_reaction(&*lv.host) == Ok(Some(mod_api::PushReaction::IgnoreEntity))
+}
+
 /// `EjectorBlockEntity.nudgeEntities`: what is in the ejector's block (inset a pixel at the
 /// sides) but players goes up 2 pixels.
 fn nudge_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let inset = 1.0 / 16.0;
-    let lo = [
-        f64::from(pos[0]) + inset,
-        f64::from(pos[1]),
-        f64::from(pos[2]) + inset,
-    ];
-    let hi = [
-        f64::from(pos[0] + 1) - inset,
-        f64::from(pos[1] + 1),
-        f64::from(pos[2] + 1) - inset,
-    ];
+    let (lo, hi) = plate_box(pos);
     for e in lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default() {
         let kind = e
             .kind(&*lv.host)
             .map(|k| k.name(&*lv.host))
             .unwrap_or_default();
-        let dead = lv.host.living(e).and_then(|l| l.alive(&*lv.host)) == Some(false);
-        if dead
-            || e.piston_push_reaction(&*lv.host) == Ok(Some(mod_api::PushReaction::IgnoreEntity))
-            || kind.as_str() == "minecraft:player"
-        {
+        if unmovable(lv, e) || kind.as_str() == "minecraft:player" {
             continue;
         }
         let Some(at) = e.position(&*lv.host) else {
@@ -1634,29 +1704,22 @@ fn nudge_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// `activateDeferred`'s entities: what stands on the plate but items and players (whose own
-/// clients throw them) is thrown from its middle (`setPos`, `applyMotion`).
+/// clients throw them) is thrown from its middle (`setPos`, `applyMotion`). The dead and what
+/// pistons leave alone stay, as in `nudge_entities`.
 fn launch_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: [f64; 3]) {
-    let inset = 1.0 / 16.0;
-    let lo = [
-        f64::from(pos[0]) + inset,
-        f64::from(pos[1]),
-        f64::from(pos[2]) + inset,
-    ];
-    let hi = [
-        f64::from(pos[0] + 1) - inset,
-        f64::from(pos[1] + 1),
-        f64::from(pos[2] + 1) - inset,
-    ];
+    let (lo, hi) = plate_box(pos);
     let found = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
     for e in found {
         let kind = e
             .kind(&*lv.host)
             .map(|k| k.name(&*lv.host))
             .unwrap_or_default();
-        if matches!(
-            kind.as_str(),
-            "minecraft:item" | "minecraft:player" | "minecraft:experience_orb"
-        ) {
+        if unmovable(lv, e)
+            || matches!(
+                kind.as_str(),
+                "minecraft:item" | "minecraft:player" | "minecraft:experience_orb"
+            )
+        {
             continue;
         }
         let at = [
@@ -1675,8 +1738,8 @@ fn send_ejectors(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 
     let shown: Vec<ejector::Shown> = list
         .iter()
         .map(|&pos| {
-            let speed = with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0);
             with_world(|w| {
+                let speed = w.speed(dim, pos).unwrap_or(0.0);
                 w.dims[dim]
                     .ejectors
                     .get(&pos)
@@ -1712,10 +1775,66 @@ fn sync_arms(lv: &mut ServerLevel<'_>, player: PlayerRef) {
     send_ejectors(lv, &[player], &ejectors);
 }
 
+/// `a` and `b` joined component by component with `op` (`i32::checked_add`, `checked_sub`), none
+/// when a component overflows.
+fn checked_zip(a: [i32; 3], b: [i32; 3], op: fn(i32, i32) -> Option<i32>) -> Option<[i32; 3]> {
+    Some([op(a[0], b[0])?, op(a[1], b[1])?, op(a[2], b[2])?])
+}
+
+/// A carried arm's point `pt` rebased from the arm's old place `was` to its new one `pos`, its
+/// offset and facing turned with `turn` (`ArmBlockEntity.transform`); none when that leaves the
+/// world's coordinates.
+fn rebase_point(
+    pt: &Point,
+    was: [i32; 3],
+    pos: [i32; 3],
+    turn: create_engine::contraption::Transform,
+) -> Option<Point> {
+    let offset = turn.checked_vec(checked_zip(pt.pos, was, i32::checked_sub)?)?;
+    Some(Point {
+        pos: checked_zip(pos, offset, i32::checked_add)?,
+        kind: pt.kind,
+        facing: pt.facing.map(|f| turn.dir(f)),
+    })
+}
+
+/// A saved progress or lid (`MovementProgress`, `Lid`) from its bits: within 0 to 1, and 0 for
+/// what is no number.
+fn unit_float(bits: u32) -> f32 {
+    let v = f32::from_bits(bits);
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The block an `EjectorTriggerPacket` names: exactly its three little-endian coordinates.
+fn ejector_trigger_pos(data: &[u8]) -> Option<[i32; 3]> {
+    let (chunks, rest) = data.as_chunks::<4>();
+    let ([x, y, z], []) = (chunks, rest) else {
+        return None;
+    };
+    Some([x, y, z].map(|b| i32::from_le_bytes(*b)))
+}
+
 /// An arm as its block entity saves it (`ArmState`): x, y, z, its phase, index, progress, power, selection,
 /// held count, input count, then each point's offset from it, kind and facing; its held item
 /// and goggles.
 fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
+    // A point whose offset from the arm overflows is not saved.
+    let entry = |pt: &Point| {
+        let d = checked_zip(pt.pos, p, i32::checked_sub)?;
+        Some([
+            d[0],
+            d[1],
+            d[2],
+            i32::from(pt.kind.index()),
+            pt.facing.map_or(-1, |f| f as i32),
+        ])
+    };
+    let inputs: Vec<[i32; 5]> = a.inputs.iter().filter_map(entry).collect();
+    let outputs: Vec<[i32; 5]> = a.outputs.iter().filter_map(entry).collect();
     let mut v = vec![
         p[0],
         p[1],
@@ -1726,17 +1845,9 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
         i32::from(a.powered),
         a.selection as i32,
         i32::from(a.held.as_ref().map_or(0, |h| h.1)),
-        a.inputs.len() as i32,
+        inputs.len() as i32,
     ];
-    for pt in a.points() {
-        v.extend([
-            pt.pos[0] - p[0],
-            pt.pos[1] - p[1],
-            pt.pos[2] - p[2],
-            i32::from(pt.kind.index()),
-            pt.facing.map_or(-1, |f| f as i32),
-        ]);
-    }
+    v.extend(inputs.into_iter().chain(outputs).flatten());
     let mut c = Compound::new();
     c.insert("v".into(), Tag::IntArray(v));
     let held = a.held.as_ref().map_or("", |h| h.0.as_str());
@@ -1836,7 +1947,7 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     };
     e.launcher.clamp(ejector::MAX_DISTANCE);
     e.state = ejector::State::from_index(v[5].clamp(0, 2) as u8);
-    let lid = f32::from_bits(v[6] as u32).clamp(0.0, 1.0);
+    let lid = unit_float(v[6] as u32);
     e.lid.value = lid;
     e.lid.previous = lid;
     e.lid.target = lid;
@@ -1846,7 +1957,11 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
         Some(Tag::List(l)) => l.iter().map(|t| text(Some(t))).collect(),
         _ => Vec::new(),
     };
-    for (f, item) in v[9..].as_chunks::<2>().0.iter().zip(items) {
+    let (flying, rest) = v[9..].as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    for (f, item) in flying.iter().zip(items) {
         let id = e.next_id;
         e.next_id += 1;
         e.flying.push(ejector::Flying {
@@ -1865,14 +1980,14 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
             Some(Tag::List(l)) => l
                 .iter()
                 .filter_map(|t| match t {
-                    Tag::Double(b) => Some(f64::from_bits(*b)),
+                    Tag::Double(b) => Some(f64::from_bits(*b)).filter(|v| v.is_finite()),
                     _ => None,
                 })
                 .collect(),
             _ => Vec::new(),
         };
         let time = match c.get(&"time".into()) {
-            Some(Tag::Float(b)) => Some(f32::from_bits(*b)),
+            Some(Tag::Float(b)) => Some(f32::from_bits(*b)).filter(|t| t.is_finite()),
             _ => None,
         };
         let at: Option<[f64; 3]> = at[..].try_into().ok();
@@ -1900,7 +2015,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     a.phase = arm::Phase::from_index(v[3].clamp(0, 4) as u8);
     a.goggles = matches!(c.get(&"Goggles".into()), Some(Tag::Byte(1)));
     a.index = v[4];
-    a.progress = f32::from_bits(v[5] as u32).clamp(0.0, 1.0);
+    a.progress = unit_float(v[5] as u32);
     a.powered = v[6] != 0;
     a.selection = match v[7] {
         1 => arm::Selection::ForcedRoundRobin,
@@ -1911,12 +2026,20 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     let n = v[8].clamp(0, 64) as u8;
     a.held = (!held.is_empty() && n > 0).then_some((held, n));
     let inputs = v[9].max(0) as usize;
-    for (i, pt) in v[10..].as_chunks::<5>().0.iter().enumerate() {
+    let (saved, rest) = v[10..].as_chunks::<5>();
+    if !rest.is_empty() {
+        return None;
+    }
+    for (i, pt) in saved.iter().enumerate() {
         let Some(kind) = Kind::from_index(pt[3].clamp(0, 255) as u8) else {
             continue;
         };
+        // A point whose offset leaves the world's coordinates is skipped.
+        let Some(at) = checked_zip(pos, [pt[0], pt[1], pt[2]], i32::checked_add) else {
+            continue;
+        };
         let point = Point {
-            pos: [pos[0] + pt[0], pos[1] + pt[1], pos[2] + pt[2]],
+            pos: at,
             kind,
             facing: usize::try_from(pt[4])
                 .ok()
@@ -1956,6 +2079,12 @@ fn arms_from_nbt(dim: usize, data: &Compound) {
         d.arms.saved.extend(arms);
         d.ejector_saved.extend(ejectors);
     });
+}
+
+/// A player left: the points and ejector target they chose are forgotten.
+pub(crate) fn player_logged_out(uuid: u128) {
+    SELECTION.with_borrow_mut(|s| s.remove(&uuid));
+    EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&uuid));
 }
 
 const ARM_STATE: &str = "ArmState";
@@ -2178,13 +2307,8 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     };
     send_selection(host, player);
     let pos = [event.pos.x, event.pos.y, event.pos.z];
-    // `BlockPos.closerThan(pos, range)`.
-    let near = |p: [i32; 3]| {
-        let d = [p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]];
-        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < ARM_RANGE * ARM_RANGE
-    };
     let before = chosen.len();
-    chosen.retain(|(p, _)| near(p.pos));
+    chosen.retain(|(p, _)| closer_than_range(p.pos, pos));
     let removed = before - chosen.len();
     let inputs = chosen.iter().filter(|(_, take)| *take).count();
     let line = if removed > 0 {
@@ -2212,11 +2336,11 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     if let Some(line) = line {
         let _ = player.action_bar(host, line);
     }
-    let Some(dim) = placer
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        .and_then(|d| super::super::world::level_index(&d))
-    else {
+    let Some(dim) = placer.level(&*host).and_then(|l| {
+        l.dimension()
+            .id(&*host)
+            .and_then(super::super::world::level_index)
+    }) else {
         return;
     };
     let (inputs, outputs): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|(_, take)| *take);
@@ -2328,11 +2452,22 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> mod_api::Flow {
     mod_api::Flow::Continue
 }
 
+/// `BlockPos.closerThan(pos, range)` of an arm's range, without overflow.
+fn closer_than_range(p: [i32; 3], pos: [i32; 3]) -> bool {
+    let d = [0, 1, 2].map(|i| i64::from(p[i]) - i64::from(pos[i]));
+    let range = i64::from(ARM_RANGE);
+    d.iter().all(|c| c.abs() < range) && d.iter().map(|c| c * c).sum::<i64>() < range * range
+}
+
 /// `EjectorTargetHandler.getValidTargetDirection`: the way an ejector at `pos` faces to throw
 /// at `target`, straight along x or z within the maximum distance, not right above or below.
 fn ejector_direction(pos: [i32; 3], target: [i32; 3]) -> Option<Dir> {
-    let (dx, dz) = (target[0] - pos[0], target[2] - pos[2]);
-    if (dx, dz) == (0, 0) || dx.abs() > MAX_EJECTOR_DISTANCE || dz.abs() > MAX_EJECTOR_DISTANCE {
+    let (dx, dz) = (
+        i64::from(target[0]) - i64::from(pos[0]),
+        i64::from(target[2]) - i64::from(pos[2]),
+    );
+    let max = i64::from(MAX_EJECTOR_DISTANCE);
+    if (dx, dz) == (0, 0) || dx.abs() > max || dz.abs() > max {
         return None;
     }
     match (dx, dz) {
@@ -2368,7 +2503,8 @@ pub fn ejector_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem:
     let target = EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&player.uuid()));
     net::send_to_player(host, player, EJECTOR_TARGET_CHANNEL, &[]);
     let direction = target.and_then(|t| ejector_direction(pos, t));
-    let (Some(target), Some(direction)) = (target, direction) else {
+    let v = target.and_then(|t| t[1].checked_sub(pos[1]));
+    let (Some(target), Some(direction), Some(v)) = (target, direction, v) else {
         let key = if target.is_none() {
             "create.weighted_ejector.no_target"
         } else {
@@ -2389,15 +2525,15 @@ pub fn ejector_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem:
         "green",
     );
     let _ = player.action_bar(host, line);
-    let Some(dim) = placer
-        .level(&*host)
-        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        .and_then(|d| super::super::world::level_index(&d))
-    else {
+    let Some(dim) = placer.level(&*host).and_then(|l| {
+        l.dimension()
+            .id(&*host)
+            .and_then(super::super::world::level_index)
+    }) else {
         return;
     };
-    let h = (target[0] - pos[0] + target[2] - pos[2]).abs();
-    let v = target[1] - pos[1];
+    // Straight along one axis within range, so the distance is small.
+    let h = (target[0].abs_diff(pos[0]) + target[2].abs_diff(pos[2])) as i32;
     let mut e = ejector::Ejector::default();
     e.set_target(h, v);
     with_world(|w| {
@@ -2475,5 +2611,285 @@ mod ejector_save_tests {
         old.insert("early".into(), Tag::End);
         let (_, back) = ejector_from_tag(&old).expect("legacy save");
         assert_eq!(back.early, None);
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use create_engine::contraption::Transform;
+
+    fn tag_with(v: Vec<i32>) -> Compound {
+        let mut c = Compound::new();
+        c.insert("v".into(), Tag::IntArray(v));
+        c
+    }
+
+    fn ints(c: &Compound) -> Vec<i32> {
+        match c.get(&"v".into()) {
+            Some(Tag::IntArray(v)) => v.clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    fn point(pos: [i32; 3]) -> Point {
+        Point {
+            pos,
+            kind: Kind::Depot,
+            facing: None,
+        }
+    }
+
+    #[test]
+    fn a_saved_ejector_with_no_number_for_a_lid_or_early_target_reads_without_them() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut e = ejector::Ejector {
+                max_stack: 1,
+                ..Default::default()
+            };
+            e.lid.value = bad;
+            let (_, back) = ejector_from_tag(&ejector_to_tag([0, 8, 0], &e)).expect("saved");
+            assert_eq!(back.lid.value, 0.0, "lid {bad}");
+            assert_eq!(back.lid.target, 0.0, "lid {bad}");
+        }
+        let early = ejector::Early {
+            at: [1.5, 9.0, 0.5],
+            block: [1, 8, 0],
+            time: 2.0,
+        };
+        for (at, time) in [
+            ([f64::NAN, 9.0, 0.5], 2.0),
+            ([1.5, f64::INFINITY, 0.5], 2.0),
+            ([1.5, 9.0, 0.5], f32::NAN),
+            ([1.5, 9.0, 0.5], f32::NEG_INFINITY),
+        ] {
+            let e = ejector::Ejector {
+                early: Some(ejector::Early { at, time, ..early }),
+                ..Default::default()
+            };
+            let (_, back) = ejector_from_tag(&ejector_to_tag([0, 8, 0], &e)).expect("saved");
+            assert_eq!(back.early, None, "early {at:?} {time}");
+        }
+        let e = ejector::Ejector {
+            early: Some(early),
+            ..Default::default()
+        };
+        let (_, back) = ejector_from_tag(&ejector_to_tag([0, 8, 0], &e)).expect("saved");
+        assert_eq!(back.early, Some(early));
+    }
+
+    #[test]
+    fn a_saved_ejector_aimed_past_the_integer_range_reads_clamped() {
+        let mut v = ints(&ejector_to_tag([0, 8, 0], &ejector::Ejector::default()));
+        (v[3], v[4]) = (i32::MAX, i32::MIN);
+        let (_, back) = ejector_from_tag(&tag_with(v)).expect("read");
+        assert_eq!(
+            (back.launcher.h, back.launcher.v),
+            (ejector::MAX_DISTANCE, -ejector::MAX_DISTANCE)
+        );
+    }
+
+    #[test]
+    fn a_saved_arm_with_no_number_for_its_progress_reads_as_not_begun() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut a = arm::Arm::new(false);
+            a.progress = bad;
+            let (_, back) = arm_from_tag(&arm_to_tag([0, 0, 0], &a)).expect("saved");
+            assert_eq!(back.progress, 0.0, "progress {bad}");
+        }
+        let mut a = arm::Arm::new(false);
+        a.progress = 0.75;
+        let (_, back) = arm_from_tag(&arm_to_tag([0, 0, 0], &a)).expect("saved");
+        assert_eq!(back.progress, 0.75);
+    }
+
+    #[test]
+    fn a_saved_ejector_or_arm_with_a_ragged_tail_is_refused() {
+        let e = ejector::Ejector::default();
+        let mut v = ints(&ejector_to_tag([0, 8, 0], &e));
+        assert!(ejector_from_tag(&tag_with(v.clone())).is_some());
+        v.push(7);
+        assert!(ejector_from_tag(&tag_with(v)).is_none());
+        let mut flying = e.clone();
+        flying.flying.push(ejector::Flying {
+            id: 0,
+            time: 3,
+            item: "minecraft:iron_ingot".into(),
+            count: 1,
+        });
+        let mut v = ints(&ejector_to_tag([0, 8, 0], &flying));
+        v.push(7);
+        assert!(ejector_from_tag(&tag_with(v)).is_none());
+
+        let mut a = arm::Arm::new(false);
+        a.inputs.push(point([1, 0, 0]));
+        let mut v = ints(&arm_to_tag([0, 0, 0], &a));
+        assert_eq!(v.len(), 15);
+        assert!(arm_from_tag(&tag_with(v.clone())).is_some());
+        v.extend([1, 2]);
+        assert!(arm_from_tag(&tag_with(v)).is_none());
+    }
+
+    #[test]
+    fn a_saved_arms_points_that_overflow_are_skipped_not_wrapped() {
+        let depot = i32::from(Kind::Depot.index());
+        // Two entries: one 5 east of an arm at the world's edge, one 1 east.
+        let v = vec![
+            i32::MAX - 1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            5,
+            0,
+            0,
+            depot,
+            -1,
+            1,
+            0,
+            0,
+            depot,
+            -1,
+        ];
+        let (pos, a) = arm_from_tag(&tag_with(v)).expect("read");
+        assert_eq!(pos, [i32::MAX - 1, 0, 0]);
+        assert!(a.inputs.is_empty(), "the overflowing input is gone");
+        assert_eq!(a.outputs, vec![point([i32::MAX, 0, 0])]);
+    }
+
+    #[test]
+    fn an_arms_points_that_overflow_their_offset_are_not_saved() {
+        let mut a = arm::Arm::new(false);
+        a.inputs.push(point([i32::MAX, 0, 0]));
+        a.inputs.push(point([-3, 0, 0]));
+        a.outputs.push(point([i32::MAX, 1, 0]));
+        a.outputs.push(point([-4, 0, 0]));
+        let at = [-5, 0, 0];
+        let tag = arm_to_tag(at, &a);
+        let v = ints(&tag);
+        assert_eq!(v[9], 1, "one input is saved");
+        assert_eq!(v.len(), 10 + 2 * 5);
+        let (pos, back) = arm_from_tag(&tag).expect("read");
+        assert_eq!(pos, at);
+        assert_eq!(back.inputs, vec![point([-3, 0, 0])]);
+        assert_eq!(back.outputs, vec![point([-4, 0, 0])]);
+    }
+
+    #[test]
+    fn an_ejector_trigger_names_exactly_three_coordinates() {
+        let bytes = |v: &[i32]| -> Vec<u8> { v.iter().flat_map(|c| c.to_le_bytes()).collect() };
+        assert_eq!(
+            ejector_trigger_pos(&bytes(&[3, -64, i32::MIN])),
+            Some([3, -64, i32::MIN])
+        );
+        assert_eq!(ejector_trigger_pos(&[]), None);
+        assert_eq!(ejector_trigger_pos(&bytes(&[1, 2])), None);
+        assert_eq!(ejector_trigger_pos(&bytes(&[1, 2, 3])[..11]), None);
+        let mut long = bytes(&[1, 2, 3]);
+        long.push(0);
+        assert_eq!(ejector_trigger_pos(&long), None);
+        assert_eq!(ejector_trigger_pos(&bytes(&[1, 2, 3, 4])), None);
+    }
+
+    #[test]
+    fn arm_range_and_ejector_aim_at_the_edges_of_the_world_do_not_overflow() {
+        let (min, max) = (i32::MIN, i32::MAX);
+        assert!(!closer_than_range([max, max, max], [min, min, min]));
+        assert!(!closer_than_range([max, 0, 0], [min, 0, 0]));
+        assert!(!closer_than_range([min, 0, 0], [max, 0, 0]));
+        assert!(closer_than_range([min, 0, 0], [min + 3, 0, 0]));
+        assert!(closer_than_range(
+            [max, max, max],
+            [max - 2, max - 2, max - 2]
+        ));
+        assert!(!closer_than_range([max, 0, 0], [max - 5, 0, 0]));
+
+        assert_eq!(ejector_direction([min, 0, 0], [max, 0, 0]), None);
+        assert_eq!(ejector_direction([max, 0, 0], [min, 0, 0]), None);
+        assert_eq!(ejector_direction([0, 0, min], [0, 0, max]), None);
+        assert_eq!(
+            ejector_direction([max, 0, 0], [max - 3, 0, 0]),
+            Some(Dir::West)
+        );
+        assert_eq!(
+            ejector_direction([min, 0, 0], [min + 32, 0, 0]),
+            Some(Dir::East)
+        );
+        assert_eq!(ejector_direction([min, 0, 0], [min + 33, 0, 0]), None);
+        assert_eq!(
+            ejector_direction([0, 0, max], [0, 0, max - 1]),
+            Some(Dir::North)
+        );
+        assert_eq!(
+            ejector_direction([0, 0, min], [0, 0, min + 1]),
+            Some(Dir::South)
+        );
+        assert_eq!(ejector_direction([0, 5, 0], [0, 9, 0]), None);
+        assert_eq!(ejector_direction([0, 0, 0], [3, 0, 3]), None);
+    }
+
+    #[test]
+    fn a_carried_arms_points_follow_it_and_those_that_overflow_are_dropped() {
+        let quarter = Transform::from_place(|e| [-e[2], e[1], e[0]]);
+        assert!(quarter.turns());
+        let east = Point {
+            facing: Some(Dir::East),
+            ..point([3, 0, 0])
+        };
+        let moved = rebase_point(&east, [1, 0, 0], [10, 5, 10], quarter).expect("rebased");
+        assert_eq!(moved.pos, [10, 5, 12]);
+        assert_eq!(moved.facing, Some(Dir::South));
+        assert_eq!(moved.kind, Kind::Depot);
+        let slid = rebase_point(&east, [1, 0, 0], [10, 5, 10], Transform::NONE).expect("slid");
+        assert_eq!(slid.pos, [12, 5, 10]);
+        assert_eq!(slid.facing, Some(Dir::East));
+
+        let none = Transform::NONE;
+        // The offset from where it was overflows.
+        assert!(rebase_point(&point([i32::MIN, 0, 0]), [1, 0, 0], [0; 3], none).is_none());
+        assert!(rebase_point(&point([i32::MAX, 0, 0]), [-1, 0, 0], [0; 3], none).is_none());
+        // Turning it overflows (`-i32::MIN`).
+        assert!(rebase_point(&point([0, 0, i32::MIN]), [0; 3], [0; 3], quarter).is_none());
+        // Where it lands is past the world's edge.
+        assert!(rebase_point(&point([2, 0, 0]), [0; 3], [i32::MAX, 0, 0], none).is_none());
+        assert!(rebase_point(&point([-2, 0, 0]), [0; 3], [i32::MIN, 0, 0], none).is_none());
+        assert!(rebase_point(&point([1, 0, 0]), [0; 3], [i32::MAX - 1, 0, 0], none).is_some());
+    }
+
+    #[test]
+    fn a_closed_world_forgets_what_arms_and_ejectors_noted() {
+        ejector_stepped_on([1, 2, 3], 7);
+        SELECTION.with_borrow_mut(|s| {
+            s.insert(1, vec![(point([1, 2, 3]), true)]);
+        });
+        EJECTOR_TARGET.with_borrow_mut(|t| {
+            t.insert(1, [4, 5, 6]);
+        });
+        EJECTOR_FACING.with_borrow_mut(|f| f.push((0, [1, 2, 3], Dir::North)));
+        Arms.world_closed();
+        assert!(STEPPED.with_borrow(|s| s.is_empty()));
+        assert!(SELECTION.with_borrow(|s| s.is_empty()));
+        assert!(EJECTOR_TARGET.with_borrow(|t| t.is_empty()));
+        assert!(EJECTOR_FACING.with_borrow(|f| f.is_empty()));
+    }
+
+    #[test]
+    fn a_player_who_left_forgets_their_points_and_target_only() {
+        for uuid in [1, 2] {
+            SELECTION.with_borrow_mut(|s| {
+                s.insert(uuid, vec![(point([1, 2, 3]), false)]);
+            });
+            EJECTOR_TARGET.with_borrow_mut(|t| {
+                t.insert(uuid, [4, 5, 6]);
+            });
+        }
+        player_logged_out(1);
+        assert!(SELECTION.with_borrow(|s| !s.contains_key(&1) && s.contains_key(&2)));
+        assert!(EJECTOR_TARGET.with_borrow(|t| !t.contains_key(&1) && t.contains_key(&2)));
     }
 }
