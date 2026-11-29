@@ -2049,12 +2049,27 @@ impl CreateWorld {
         if was_creative != is_creative {
             let d = &mut self.dims[dim];
             d.creative_tanks.creative = true;
+            // What `read` staged for a block not placed yet (`read_creative_tank`) is taken
+            // here, before `creative_tanks_touched` gives the block its entry in
+            // `plumbing.creative`, as `block_loaded` takes it: a staged controller's size comes
+            // back with the fluid of its block, any other block forms as placed, then takes it.
+            let mut staged = None;
             if is_creative {
-                d.creative_tanks.place(pos);
+                staged = d.plumbing.creative_saved.remove(&pos);
+                if let Some(mut m) = d.creative_tank_saved.remove(&pos) {
+                    m.tank.fluid = staged.flatten();
+                    d.creative_tanks.load(pos, Some(m));
+                    staged = None;
+                } else {
+                    d.creative_tanks.place(pos);
+                }
             } else {
                 d.creative_tanks.remove(pos);
             }
             self.creative_tanks_touched(dim, true);
+            if let Some(fluid) = staged {
+                self.set_creative_fluid(dim, pos, fluid);
+            }
         }
         // Track, a station or a signal gone (placed ones are added by `place`).
         let rail = |s: u32| {
@@ -13548,6 +13563,64 @@ mod tests {
                 .map(|m| m.tank.fluid),
             Some(water)
         );
+    }
+
+    /// A creative tank whose block entity was read before its block was placed keeps what it
+    /// read when the block lands (`block_changed`), as when its column loads (`block_loaded`).
+    #[test]
+    fn a_staged_creative_tank_fluid_survives_its_block_being_placed() {
+        let mut w = carried_world();
+        let water = Some(crate::tank::Fluid::Water);
+        let (alone, joined) = ([1, 8, 1], [9, 8, 1]);
+        w.read_creative_tank(0, alone, water, None);
+        w.block_changed(0, alone, 0, CARRIED_TANK);
+        assert!(w.dims[0].plumbing.creative_saved.is_empty());
+        assert_eq!(w.dims[0].plumbing.creative.get(&alone), Some(&water));
+        assert_eq!(
+            w.creative_tank(0, alone).map(|(_, m)| m.tank.fluid),
+            Some(water)
+        );
+        assert!(w.dims[0].plumbing.creative_changes.contains(&alone));
+
+        // Staged for a block that then joins a tank of another fluid: the whole tank takes it.
+        w.block_changed(0, joined, 0, CARRIED_TANK);
+        let above = [9, 9, 1];
+        w.read_creative_tank(0, above, water, None);
+        w.block_changed(0, above, 0, CARRIED_TANK);
+        assert!(w.dims[0].plumbing.creative_saved.is_empty());
+        let (controller, _) = w.creative_tank(0, above).unwrap();
+        assert_eq!(w.creative_tank(0, joined).map(|(c, _)| c), Some(controller));
+        for p in [joined, above] {
+            assert_eq!(w.dims[0].plumbing.creative.get(&p), Some(&water));
+        }
+
+        // Nothing staged: placed empty, as before.
+        let empty = [5, 8, 5];
+        w.block_changed(0, empty, 0, CARRIED_TANK);
+        assert_eq!(w.dims[0].plumbing.creative.get(&empty), Some(&None));
+    }
+
+    #[test]
+    fn a_staged_creative_tank_size_survives_its_block_being_placed() {
+        let mut w = carried_world();
+        let water = Some(crate::tank::Fluid::Water);
+        let pos = [1, 8, 1];
+        let saved = crate::tank::Multi {
+            width: 1,
+            height: 2,
+            window: false,
+            ..Default::default()
+        };
+        w.read_creative_tank(0, pos, water, Some(saved));
+        w.block_changed(0, pos, 0, CARRIED_TANK);
+        assert!(w.dims[0].plumbing.creative_saved.is_empty());
+        assert!(w.dims[0].creative_tank_saved.is_empty());
+        let (controller, m) = w.creative_tank(0, pos).unwrap();
+        assert_eq!(controller, pos);
+        assert_eq!((m.width, m.height, m.window), (1, 2, false));
+        assert_eq!(m.tank.fluid, water);
+        assert_eq!(w.dims[0].plumbing.creative.get(&pos), Some(&water));
+        assert!(w.dims[0].plumbing.creative_changes.contains(&pos));
     }
 
     #[test]
