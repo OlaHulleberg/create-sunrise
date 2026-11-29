@@ -13,6 +13,7 @@ use create_engine::actors::Carried;
 use create_engine::collider::Pose;
 use create_engine::contraption::{self, Turn};
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::pos::saturating_sub;
 use mod_api::{BlockPart, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -79,6 +80,7 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
     let radial = own.0 == "create:radial_chassis";
     let axis = axis_of(own.1.as_deref());
     let mut group = vec![pos];
+    let mut seen = HashSet::from([pos]);
     let mut i = 0;
     while i < group.len() && group.len() < 256 {
         let p = group[i];
@@ -88,7 +90,8 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
                 continue;
             }
             let n = add(p, d.offset());
-            if !group.contains(&n) && kind(n).as_ref() == Some(&own) {
+            // Each cell is looked at once, whether or not it joins.
+            if seen.insert(n) && kind(n).as_ref() == Some(&own) {
                 group.push(n);
             }
         }
@@ -180,10 +183,10 @@ fn use_chassis(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    if let Some(new) = state_with(&*lv.host, &name, &p)
-        && Some(new) != lv.state_num(pos)
-    {
-        lv.set_num(pos, new, update_all());
+    let new = state_with(&*lv.host, &name, &p)?;
+    // A refused write is no glue change: the click falls through as unused.
+    if Some(new) != lv.state_num(pos) && !lv.set_num(pos, new, update_all()) {
+        return None;
     }
     Some(InteractionResult::Success)
 }
@@ -215,22 +218,19 @@ impl BlockPart for WindmillPart {
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {
             let dim = lv.dim;
-            let running = with_world(|w| w.dims[dim].windmills.contains_key(&pos)) == Some(true);
+            let running = with_world(|w| w.dims[dim].windmills.contains_key(&pos))?;
             if running {
-                let state = lv.block(pos);
-                if let Some(w) = with_world(|w| w.windmill_disassembled(dim, pos, state)).flatten()
-                {
-                    put_back(lv, pos, &w);
-                }
+                let w = disassemble_bearing(lv, pos)?;
+                put_back(lv, pos, w);
             } else {
                 with_world(|w| {
                     if !w.dims[dim].windmill_assemble.contains(&pos) {
                         w.dims[dim].windmill_assemble.push(pos);
                     }
-                });
+                })?;
             }
-        });
-        Some(InteractionResult::Success)
+            Some(InteractionResult::Success)
+        })?
     }
 }
 
@@ -261,54 +261,58 @@ impl BlockPart for MechanicalBearingPart {
         in_click_level(host, event.click, |lv| {
             let dim = lv.dim;
             let now = lv.game_time();
-            let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
+            let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))?;
             match turn {
                 Some(turn) => {
-                    let Some(facing) = facing_of(lv, pos, Block::MechanicalBearing) else {
-                        return;
-                    };
-                    if let Some(mut c) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos)))
-                    {
-                        actors::cancel_actors(lv, pos, &mut c);
-                    }
+                    let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
                     let quarter = contraption::quarter(turn.angle_at(now));
-                    let state = lv.block(pos);
-                    if let Some(w) =
-                        with_world(|w| w.windmill_disassembled(dim, pos, state)).flatten()
-                    {
-                        put_back_turned(lv, pos, facing, quarter, &w);
-                    }
+                    let w = disassemble_bearing(lv, pos)?;
+                    put_back_turned(lv, pos, facing, quarter, w);
                 }
-                _ => {
-                    with_world(|w| w.dims[dim].bearing_checks.push(pos));
-                }
+                None => with_world(|w| w.dims[dim].bearing_checks.push(pos))?,
             }
-        });
-        Some(InteractionResult::Success)
+            Some(InteractionResult::Success)
+        })?
     }
+}
+
+/// A turning structure's actors stop and are forgotten (`stopMoving`): the entry in
+/// `BEARING_CARRIED` goes with the structure, so none outlives it.
+fn cancel_bearing_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    if let Some(mut c) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
+        actors::cancel_actors(lv, pos, &mut c);
+    }
+}
+
+/// The first steps of `ControlledContraptionEntity.disassemble` for the bearing at `pos`: its
+/// actors stop and are forgotten, then the engine lets go of the structure (None where there
+/// was none).
+fn disassemble_bearing(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+) -> Option<create_engine::world::Windmill> {
+    cancel_bearing_actors(lv, pos);
+    let (dim, state) = (lv.dim, lv.block(pos));
+    with_world(|w| w.windmill_disassembled(dim, pos, state)).flatten()
 }
 
 /// `ControlledContraptionEntity.disassemble` at angle 0 (a windmill turns back first): each
 /// block where it was, or dropped where something else took its place.
-fn put_back(lv: &mut ServerLevel<'_>, bearing: [i32; 3], w: &create_engine::world::Windmill) {
+fn put_back(lv: &mut ServerLevel<'_>, bearing: [i32; 3], mut w: create_engine::world::Windmill) {
     let blocks: Vec<([i32; 3], u32)> = w
         .blocks
         .iter()
         .map(|(o, s)| (add(bearing, *o), *s))
         .collect();
     let place = |o| add(bearing, o);
-    let planned: std::collections::HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
+    let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, place, |p| planned.contains(&p));
     let written = put_back_blocks(lv, &blocks);
     let placed = Pose::translated(bearing.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
     actors::release_storage(lv, bearing, |o| add(bearing, o), |p| written.contains(&p));
-    actors::release_extras(
-        lv,
-        &mut w.extras.clone(),
-        |o| add(bearing, o),
-        |p| written.contains(&p),
-    );
+    actors::release_extras(lv, &mut w.extras, place, |p| written.contains(&p));
 }
 
 /// The facing of the Create block `block` at `pos`.
@@ -321,12 +325,16 @@ fn facing_of(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> Option<Dir> {
 /// Whether a stopped mechanical bearing at `angle` puts its structure back, by its movement
 /// mode (`RotationMode`): always (`ROTATE_PLACE`), near its initial angle
 /// (`ROTATE_PLACE_RETURNED`, `isNearInitialAngle`), or only when the bearing goes
-/// (`ROTATE_NEVER_PLACE`).
+/// (`ROTATE_NEVER_PLACE`). An angle that is no number is near nothing.
 fn may_place(dim: usize, pos: [i32; 3], angle: f32) -> bool {
+    may_place_in_mode(super::option_at(dim, pos), angle)
+}
+
+fn may_place_in_mode(mode: i32, angle: f32) -> bool {
     let a = angle.rem_euclid(360.0);
-    match super::option_at(dim, pos) {
+    match mode {
         0 => true,
-        1 => !(22.5..=360.0 - 22.5).contains(&a),
+        1 => a.is_finite() && !(22.5..=360.0 - 22.5).contains(&a),
         _ => false,
     }
 }
@@ -351,7 +359,6 @@ pub(super) fn set_exception(
 ) {
     use contraption::Refused;
     let c = match refused {
-        Some(Refused::Empty) => return,
         Some(r) => {
             let (key, args, block) = match r {
                 Refused::Unmovable(p) => (
@@ -427,6 +434,8 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
         return;
     };
     for (pos, facing, w) in orphans {
+        // Its actors stop first, and go with it.
+        cancel_bearing_actors(lv, pos);
         // A mechanical bearing broken mid-turn leaves its structure where it had turned to
         // (`remove` → `disassemble`: the entity keeps its angle). A windmill zeroes its angle
         // first (`disassemble`'s `applyRotation`), so its sails go back where they were taken
@@ -434,9 +443,9 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
         match (w.kind, facing) {
             (create_engine::world::BearingKind::Mechanical, Some(facing)) => {
                 let quarter = contraption::quarter(w.turn.angle_at(lv.game_time()));
-                put_back_turned(lv, pos, facing, quarter, &w);
+                put_back_turned(lv, pos, facing, quarter, w);
             }
-            _ => put_back(lv, pos, &w),
+            _ => put_back(lv, pos, w),
         }
     }
     for pos in queued {
@@ -623,13 +632,17 @@ pub(super) fn take_turning(
 /// turns, and to the structure, which saves it and puts it back with its blocks.
 pub(super) fn put_turning(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carried) {
     let dim = lv.dim;
-    with_world(|w| {
-        if let Some(m) = w.dims[dim].windmills.get_mut(&pos) {
-            m.extras.controls.clone_from(&carried.controls);
-            m.extras.disabled.clone_from(&carried.disabled);
-            w.dims[dim].unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        }
-    });
+    let kept = with_world(|w| {
+        let m = w.dims[dim].windmills.get_mut(&pos)?;
+        m.extras.controls.clone_from(&carried.controls);
+        m.extras.disabled.clone_from(&carried.disabled);
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    if kept {
+        super::super::persist::mark_pos_unsaved(dim, pos);
+    }
     BEARING_CARRIED.with_borrow_mut(|c| {
         if let Some(e) = c.get_mut(&(dim, pos)) {
             *e = carried;
@@ -650,6 +663,22 @@ pub(super) fn put_turning(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carr
 fn sign_changed(prev: f32, now: f32) -> bool {
     let signum = |v: f32| if v == 0.0 { 0.0 } else { v.signum() };
     prev != 0.0 && signum(prev) != signum(now)
+}
+
+/// Whether an actor stalls the turning structure of the bearing at `pos`.
+fn is_stalled(dim: usize, pos: [i32; 3]) -> bool {
+    BEARING_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|c| c.stalled))
+}
+
+/// A turning structure's turn as `onSpeedChanged` leaves it at `rpm`: held while an actor
+/// stalls it, with its angle rounded to the nearest degree where the speed changed sign and
+/// it was not stalled ([`sign_changed`]).
+fn rebase_turn(turn: &mut Turn, now: i64, rpm: f32, stalled: bool) {
+    let was = turn.rpm;
+    turn.rebase(now, if stalled { 0.0 } else { rpm });
+    if !stalled && sign_changed(was, rpm) {
+        turn.angle = (turn.angle + 0.5).floor();
+    }
 }
 
 pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
@@ -680,46 +709,32 @@ pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
         if block == Block::WindmillBearing {
             // `getAngularSpeed`: a windmill turns at the speed its network gives its block,
             // and not at all while that stands still; held while an actor stalls it.
-            let stalled =
-                BEARING_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|c| c.stalled));
-            let at = if stalled { 0.0 } else { rpm };
+            let stalled = is_stalled(dim, pos);
             with_world(|w| {
                 if let Some(m) = w.dims[dim]
                     .windmills
                     .get_mut(&pos)
                     .filter(|m| m.kind == create_engine::world::BearingKind::Windmill)
                 {
-                    let was = m.turn.rpm;
-                    m.turn.rebase(now, at);
-                    if !stalled && sign_changed(was, rpm) {
-                        m.turn.angle = (m.turn.angle + 0.5).floor();
-                    }
+                    rebase_turn(&mut m.turn, now, rpm, stalled);
                     w.dims[dim].windmill_changes.push(pos);
                 }
             });
             continue;
         }
-        let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
+        let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))
+            .flatten()
+            .map(|t| (t, t.angle_at(now)));
         match running {
-            Some(turn) if rpm == 0.0 && may_place(dim, pos, turn.angle_at(now)) => {
-                if let Some(mut c) = BEARING_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
-                    actors::cancel_actors(lv, pos, &mut c);
-                }
-                let quarter = contraption::quarter(turn.angle_at(now));
-                if let Some(w) = with_world(|w| w.windmill_disassembled(dim, pos, state)).flatten()
-                {
-                    put_back_turned(lv, pos, facing, quarter, &w);
+            Some((_, angle)) if rpm == 0.0 && may_place(dim, pos, angle) => {
+                let quarter = contraption::quarter(angle);
+                if let Some(w) = disassemble_bearing(lv, pos) {
+                    put_back_turned(lv, pos, facing, quarter, w);
                 }
             }
-            Some(mut turn) => {
+            Some((mut turn, _)) => {
                 // A stalled structure stays still at any speed until its actor is done.
-                let stalled =
-                    BEARING_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|c| c.stalled));
-                let was = turn.rpm;
-                turn.rebase(now, if stalled { 0.0 } else { rpm });
-                if !stalled && sign_changed(was, rpm) {
-                    turn.angle = (turn.angle + 0.5).floor();
-                }
+                rebase_turn(&mut turn, now, rpm, is_stalled(dim, pos));
                 // `onSpeedChanged`: the limit starts again from the context it has now (not
                 // for the speed it is loaded with).
                 if !super::keeps_loaded_limit(dim, pos) {
@@ -797,34 +812,29 @@ fn put_back_turned(
     bearing: [i32; 3],
     facing: Dir,
     quarter: i32,
-    w: &create_engine::world::Windmill,
+    mut w: create_engine::world::Windmill,
 ) {
     let axis = facing.axis();
     let f = facing.offset();
     let anchor = add(bearing, f);
+    let turn = |o: [i32; 3]| {
+        add(
+            anchor,
+            contraption::rotate(saturating_sub(o, f), quarter, axis),
+        )
+    };
     let turned: Vec<([i32; 3], u32)> = w
         .blocks
         .iter()
-        .map(|(o, state)| {
-            let local = [o[0] - f[0], o[1] - f[1], o[2] - f[2]];
-            let r = contraption::rotate(local, quarter, axis);
-            (
-                add(anchor, r),
-                turned_state(&*lv.host, *state, quarter, axis),
-            )
-        })
+        .map(|(o, state)| (turn(*o), turned_state(&*lv.host, *state, quarter, axis)))
         .collect();
-    let turn = |o: [i32; 3]| {
-        let local = [o[0] - f[0], o[1] - f[1], o[2] - f[2]];
-        add(anchor, contraption::rotate(local, quarter, axis))
-    };
-    let planned: std::collections::HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
+    let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, turn, |p| planned.contains(&p));
     let written = put_back_blocks(lv, &turned);
     let placed = Pose::turned(bearing, axis, f64::from(quarter));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
     actors::release_storage(lv, bearing, turn, |p| written.contains(&p));
-    actors::release_extras(lv, &mut w.extras.clone(), turn, |p| written.contains(&p));
+    actors::release_extras(lv, &mut w.extras, turn, |p| written.contains(&p));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -893,8 +903,9 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         let along =
             |d: Dir| gantry_shaft(lv, add(pos, d.offset())).is_some_and(|(f, ..)| f == facing);
         let now = gantry::Part::of(along(facing), along(facing.opposite()));
-        if now != part {
-            lv.set_property(pos, "part", now.name(), update_all());
+        if now != part && !lv.set_property(pos, "part", now.name(), update_all()) {
+            // The shaft keeps its old part until a neighbour update asks again.
+            crate::create_log!("[create] gantry shaft {pos:?}: the write of its part was refused");
         }
     }
     queued.sort();
@@ -1010,15 +1021,14 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             Step::Stop => {
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
-                let shift = [at[0] - g.start[0], at[1] - g.start[1], at[2] - g.start[2]];
+                let shift = saturating_sub(at, g.start);
                 let blocks: Vec<([i32; 3], u32)> = g
                     .blocks
                     .iter()
                     .map(|(o, id)| (add(add(g.start, *o), shift), *id))
                     .collect();
                 let place = |o| add(at, o);
-                let planned: std::collections::HashSet<[i32; 3]> =
-                    blocks.iter().map(|(p, _)| *p).collect();
+                let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
                 actors::expect_back(lv, g.start, place, |p| planned.contains(&p));
                 let written = put_back_blocks(lv, &blocks);
                 let placed = Pose::translated(at.map(f64::from));
@@ -1081,10 +1091,14 @@ fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving, gone
 // ---------------------------------------------------------------------------------------------
 // Mechanical pistons
 
+/// `facing` taken `n` blocks, held at the ends of `i32`.
+fn slide(facing: Dir, n: i32) -> [i32; 3] {
+    facing.offset().map(|v| v.saturating_mul(n))
+}
+
 /// A block's world position on a piston's structure at `offset` blocks out.
 fn piston_world(anchor: [i32; 3], local: [i32; 3], facing: Dir, offset: i32) -> [i32; 3] {
-    let o = facing.offset();
-    [0, 1, 2].map(|a| anchor[a] + local[a] + o[a] * offset)
+    add(add(anchor, local), slide(facing, offset))
 }
 
 /// Mechanical pistons (`LinearActuatorBlockEntity.tick`): a speed change makes a still piston
@@ -1133,7 +1147,7 @@ pub(super) fn tick_pistons(lv: &mut ServerLevel<'_>) {
         let unchanged = PISTONS_STOPPED.with_borrow_mut(|m| {
             let same = m
                 .get(&(dim, pos))
-                .is_some_and(|&(r, t)| r == rpm && now - t <= 3);
+                .is_some_and(|&(r, t)| r == rpm && now.saturating_sub(t) <= 3);
             if !same {
                 m.remove(&(dim, pos));
             }
@@ -1152,7 +1166,7 @@ pub(super) fn tick_pistons(lv: &mut ServerLevel<'_>) {
     }
     for pos in moving {
         // One whose speed changed this tick only answers it (`assembleNextTick` returns).
-        if checks.contains(&pos) || super::unsolved(dim, pos) {
+        if checks.binary_search(&pos).is_ok() || super::unsolved(dim, pos) {
             continue;
         }
         let waiting = with_world(|w| w.dims[dim].pistons.get(&pos).map(|m| m.waiting)).flatten();
@@ -1243,7 +1257,7 @@ fn try_disassemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let mode = super::option_at(dim, pos);
     let keep = with_world(|w| {
         let m = w.dims[dim].pistons.get_mut(&pos)?;
-        let keep = mode == 2 || (mode == 1 && (m.offset + 0.5) as i32 != m.initial);
+        let keep = mode == 2 || (mode == 1 && m.offset.round() as i32 != m.initial);
         m.waiting = keep;
         Some(keep)
     })
@@ -1350,24 +1364,27 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
             return;
         }
     };
-    let o = facing.offset();
+    let back = slide(facing, c.progress);
     let mut blocks: Vec<([i32; 3], u32)> = c
         .poles
         .iter()
         .map(|(l, is_head)| (*l, if *is_head { head } else { pole }))
+        .chain(
+            structure
+                .iter()
+                .map(|(off, s)| (saturating_sub(*off, back), *s)),
+        )
         .collect();
-    for (off, s) in &structure {
-        blocks.push(([0, 1, 2].map(|a| off[a] - o[a] * c.progress), *s));
-    }
     // What rides with it (actors, storage, glue; offsets as the blocks', from the anchor at
     // offset 0), then off the world: everything but the piston.
     let origin = piston_world(c.anchor, [0; 3], facing, c.progress);
-    let local: Vec<([i32; 3], u32)> = blocks
+    let (local, cells): (Vec<_>, Vec<_>) = blocks
         .iter()
-        .filter(|(l, _)| add(origin, *l) != pos)
-        .copied()
-        .collect();
-    let cells: Vec<([i32; 3], u32)> = local.iter().map(|(l, s)| (add(origin, *l), *s)).collect();
+        .filter_map(|(l, s)| {
+            let p = add(origin, *l);
+            (p != pos).then_some(((*l, *s), (p, *s)))
+        })
+        .unzip();
     let Some(air) = super::preflight_cells(lv, cells.iter().map(|(p, _)| *p)) else {
         return;
     };
@@ -1396,26 +1413,25 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     }
     crate::glue::advancements::assembled(lv, pos, &blocks);
-    lv.set_property(pos, "state", "moving", update_all());
+    // Its structure is out of the world whether or not the piston's own state changes (it may
+    // already read moving), so it moves either way.
+    if !lv.set_property(pos, "state", "moving", update_all()) {
+        crate::create_log!("[create] piston {pos:?}: its state did not change to moving");
+    }
     super::super::persist::mark_pos_unsaved(dim, pos);
-    let limit = sequence_limit(dim, pos, true);
-    with_world(|w| {
-        w.dims[dim].pistons.insert(
-            pos,
-            create_engine::world::Moving {
-                anchor: c.anchor,
-                blocks,
-                offset: c.progress as f32,
-                range: c.range,
-                carried,
-                initial: c.progress,
-                facing: Some(facing),
-                waiting: false,
-                limit,
-            },
-        )
-    });
-    show_piston(lv, pos);
+    let moving = create_engine::world::Moving {
+        anchor: c.anchor,
+        blocks,
+        offset: c.progress as f32,
+        range: c.range,
+        carried,
+        initial: c.progress,
+        facing: Some(facing),
+        waiting: false,
+        limit: sequence_limit(dim, pos, true),
+    };
+    show_moving_piston(lv, pos, &moving, facing);
+    with_world(|w| w.dims[dim].pistons.insert(pos, moving));
 }
 
 /// `tryDisassemble`: the structure goes back into the world at the nearest whole offset; the
@@ -1446,20 +1462,23 @@ fn put_back_piston(
         .map(|(l, s)| (piston_world(m.anchor, *l, facing, grid), *s))
         .filter(|(p, _)| *p != pos)
         .collect();
-    let o = facing.offset();
-    let origin = [0, 1, 2].map(|a| m.anchor[a] + o[a] * grid);
+    let origin = piston_world(m.anchor, [0; 3], facing, grid);
     let place = |l| add(origin, l);
-    let planned: std::collections::HashSet<[i32; 3]> = cells.iter().map(|(p, _)| *p).collect();
+    let planned: HashSet<[i32; 3]> = cells.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, pos, place, |p| planned.contains(&p));
     let written = put_back_blocks(lv, &cells);
     let placed = Pose::translated(origin.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(pos, 0), placed);
     if own {
-        let rpm = speed(lv.dim, pos);
-        let now = lv.game_time();
-        PISTONS_STOPPED.with_borrow_mut(|s| s.insert((lv.dim, pos), (rpm, now)));
         let state = if grid > 0 { "extended" } else { "retracted" };
-        lv.set_property(pos, "state", state, update_all());
+        // Only a written state sends the block updates of its stop, which don't start it
+        // again.
+        if lv.set_property(pos, "state", state, update_all()) {
+            let (rpm, now) = (speed(lv.dim, pos), lv.game_time());
+            PISTONS_STOPPED.with_borrow_mut(|s| s.insert((lv.dim, pos), (rpm, now)));
+        } else {
+            crate::create_log!("[create] piston {pos:?}: its state did not change to {state}");
+        }
     }
     actors::release(lv, pos, origin, &mut m.carried, |p| written.contains(&p));
     draw::hide(lv, pos);
@@ -1477,16 +1496,22 @@ fn show_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(facing) = super::create_info(lv.block(pos)).and_then(|(_, i)| i.facing) else {
         return;
     };
+    show_moving_piston(lv, pos, &m, facing);
+}
+
+/// [`show_piston`] for the moving piston `m` of the piston at `pos`, facing `facing`.
+fn show_moving_piston(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    m: &create_engine::world::Moving,
+    facing: Dir,
+) {
     let per_tick = if m.carried.stalled || m.waiting {
         0.0
     } else {
-        m.step(speed(dim, pos), facing)
+        m.step(speed(lv.dim, pos), facing)
     };
-    let origin = [
-        m.anchor[0] - pos[0],
-        m.anchor[1] - pos[1],
-        m.anchor[2] - pos[2],
-    ];
+    let origin = saturating_sub(m.anchor, pos);
     draw::show_glide(
         lv,
         pos,
@@ -1512,47 +1537,63 @@ fn show_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     let dim = lv.dim;
     let windmills = windmills_from_nbt(lv, data);
-    let ranges: Vec<([i32; 3], i32)> = match data.get(&"chassis".into()) {
-        Some(Tag::IntArray(v)) => v
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| ([c[0], c[1], c[2]], c[3].clamp(1, 16)))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let modes: Vec<([i32; 3], u8)> = match data.get(&"modes".into()) {
-        Some(Tag::IntArray(v)) => v
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| ([c[0], c[1], c[2]], c[3].clamp(0, 2) as u8))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let ranges: Vec<([i32; 3], i32)> = quads(data, "chassis")
+        .iter()
+        .map(|c| ([c[0], c[1], c[2]], c[3].clamp(1, 16)))
+        .collect();
+    let modes: Vec<([i32; 3], u8)> = quads(data, "modes")
+        .iter()
+        .map(|c| ([c[0], c[1], c[2]], c[3].clamp(0, 2) as u8))
+        .collect();
     let pistons = pistons_from_nbt(lv, data);
     let gantries = gantries_from_nbt(lv, data);
     with_world(|w| {
+        for (p, m) in windmills {
+            w.read_windmill(dim, p, m);
+        }
         let d = &mut w.dims[dim];
+        d.chassis_range.extend(ranges);
+        d.scroll_options.extend(modes);
         for g in gantries {
             // A column loaded again while its gantry still runs keeps the running one.
             if !d.gantries.iter().any(|m| m.start == g.start) {
                 d.gantries.push(g);
             }
         }
-    });
-    with_world(|w| {
-        for (p, m) in windmills {
-            w.read_windmill(dim, p, m);
-        }
-        w.dims[dim].chassis_range.extend(ranges);
-        w.dims[dim].scroll_options.extend(modes);
         for (p, m) in pistons {
-            w.dims[dim].pistons.insert(p, m);
+            d.pistons.insert(p, m);
             // Clients see it again, and its speed tells it to move on or stop.
-            w.dims[dim].piston_checks.push(p);
+            d.piston_checks.push(p);
         }
     });
+}
+
+/// `v` as whole records of `N` numbers; none where a partial record trails.
+fn records<const N: usize>(v: &[i32]) -> Option<&[[i32; N]]> {
+    let (records, rest) = v.as_chunks::<N>();
+    rest.is_empty().then_some(records)
+}
+
+/// The position-and-number records (`chassis`, `modes`) under `key`; none for a missing,
+/// mistyped or ragged array.
+fn quads<'a>(data: &'a Compound, key: &str) -> &'a [[i32; 4]] {
+    match data.get(&key.into()) {
+        Some(Tag::IntArray(v)) => records(v).unwrap_or_default(),
+        _ => &[],
+    }
+}
+
+/// `tag` under `key`, or no `key` at all for none: a compound written before keeps no entry
+/// that has nothing to say now.
+fn put_or_remove(data: &mut Compound, key: &str, tag: Option<Tag>) {
+    match tag {
+        Some(t) => {
+            data.insert(key.into(), t);
+        }
+        None => {
+            data.remove(&key.into());
+        }
+    }
 }
 
 pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
@@ -1597,29 +1638,32 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
     }) else {
         return;
     };
-    if !gantries.is_empty() {
-        data.insert("gantries".into(), gantries_to_nbt(lv, &gantries));
-    }
-    if !pistons.is_empty() {
-        data.insert("pistons".into(), pistons_to_nbt(lv, &pistons));
-    }
-    if !modes.is_empty() {
-        let v = modes
-            .iter()
-            .flat_map(|(p, m)| [p[0], p[1], p[2], *m])
-            .collect();
-        data.insert("modes".into(), Tag::IntArray(v));
-    }
-    if !ranges.is_empty() {
-        let v = ranges
-            .iter()
-            .flat_map(|(p, r)| [p[0], p[1], p[2], *r])
-            .collect();
-        data.insert("chassis".into(), Tag::IntArray(v));
-    }
-    if !windmills.is_empty() {
-        data.insert("windmills".into(), windmills_to_nbt(lv, &windmills));
-    }
+    let rows_tag = |rows: Vec<([i32; 3], i32)>| {
+        (!rows.is_empty()).then(|| {
+            Tag::IntArray(
+                rows.iter()
+                    .flat_map(|(p, v)| [p[0], p[1], p[2], *v])
+                    .collect(),
+            )
+        })
+    };
+    put_or_remove(
+        data,
+        "gantries",
+        (!gantries.is_empty()).then(|| gantries_to_nbt(lv, &gantries)),
+    );
+    put_or_remove(
+        data,
+        "pistons",
+        (!pistons.is_empty()).then(|| pistons_to_nbt(lv, &pistons)),
+    );
+    put_or_remove(data, "modes", rows_tag(modes));
+    put_or_remove(data, "chassis", rows_tag(ranges));
+    put_or_remove(
+        data,
+        "windmills",
+        (!windmills.is_empty()).then(|| windmills_to_nbt(lv, &windmills)),
+    );
 }
 
 fn windmills_to_nbt(
@@ -1635,36 +1679,19 @@ fn windmills_to_nbt(
                     c.insert("storage".into(), t);
                 }
                 actors::extras_to_nbt(&mut c, &w.extras);
-                c.insert(
-                    "blocks".into(),
-                    Tag::IntArray(w.blocks.iter().flat_map(|(o, _)| *o).collect()),
-                );
-                c.insert(
-                    "states".into(),
-                    Tag::List(
-                        w.blocks
-                            .iter()
-                            .map(|(_, s)| {
-                                let text = state_text(&*lv.host, *s).unwrap_or_default();
-                                Tag::String(text.as_str().into())
-                            })
-                            .collect(),
-                    ),
-                );
+                structure_to_nbt(lv, &mut c, &w.blocks);
                 // Its column is written when its turn changes, not each tick: the turn as it
                 // follows from then (the angle, game time and speed it was set at, and its
                 // sequenced limit, `SequencedAngleLimit`), so a load finds both where they are
                 // at the save's game time. A windmill's as much as a mechanical bearing's
-                // (`write` saves `Angle` for either).
+                // (`write` saves `Angle` for either). The game time is two words, low then high.
                 let t = w.turn;
-                let since = t.since.to_le_bytes();
-                let word = |i: usize| i32::from_le_bytes(since[i..i + 4].try_into().unwrap());
                 c.insert(
                     "turn".into(),
                     Tag::IntArray(vec![
                         t.angle.to_bits() as i32,
-                        word(0),
-                        word(4),
+                        t.since as i32,
+                        (t.since >> 32) as i32,
                         t.rpm.to_bits() as i32,
                     ]),
                 );
@@ -1706,6 +1733,9 @@ fn structure_to_nbt(lv: &ServerLevel<'_>, c: &mut Compound, blocks: &[([i32; 3],
     c.insert("states".into(), Tag::List(states));
 }
 
+/// What [`structure_to_nbt`] wrote. None for offsets that are not whole positions, for a state
+/// per block that is not there for each of them, or for a state that is no text; a state this
+/// game no longer has leaves only its block out.
 fn structure_from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<Vec<([i32; 3], u32)>> {
     let Some(Tag::IntArray(offsets)) = c.get(&"blocks".into()) else {
         return None;
@@ -1713,21 +1743,18 @@ fn structure_from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<Vec<([i32; 3
     let Some(Tag::List(states)) = c.get(&"states".into()) else {
         return None;
     };
-    Some(
-        offsets
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(states)
-            .filter_map(|(o, s)| {
-                let Tag::String(s) = s else { return None };
-                Some((
-                    [o[0], o[1], o[2]],
-                    state_of_text(&*lv.host, &s.to_string_lossy())?,
-                ))
-            })
-            .collect(),
-    )
+    let offsets = records::<3>(offsets)?;
+    if offsets.len() != states.len() {
+        return None;
+    }
+    let mut blocks = Vec::with_capacity(offsets.len());
+    for (o, s) in offsets.iter().zip(states) {
+        let Tag::String(s) = s else { return None };
+        if let Some(id) = state_of_text(&*lv.host, &s.to_string_lossy()) {
+            blocks.push((*o, id));
+        }
+    }
+    Some(blocks)
 }
 
 /// Moving and waiting pistons (`pistons`), as `LinearActuatorBlockEntity` and its contraption
@@ -1782,27 +1809,34 @@ fn pistons_from_nbt(
             let Some(Tag::IntArray(v)) = c.get(&"piston".into()) else {
                 return None;
             };
+            let [x, y, z] = p[..] else { return None };
             let [ax, ay, az, offset, range, initial, waiting, facing] = v[..] else {
                 return None;
             };
+            // Everything is checked before anything is published (storage, loaded limit).
+            let facing = *Dir::ALL.get(usize::try_from(facing).ok()?)?;
+            if !(1..=create_engine::piston::MAX_POLES).contains(&range) {
+                return None;
+            }
             let blocks = structure_from_nbt(lv, c)?;
+            let pos = [x, y, z];
             let carried = actors::with_extras(
                 actors::bearing_actors(&*lv.host, &blocks),
                 &actors::extras_from_nbt(c),
             );
-            let pos = [*p.first()?, *p.get(1)?, *p.get(2)?];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c);
+            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
             Some((
                 pos,
                 create_engine::world::Moving {
                     anchor: [ax, ay, az],
                     blocks,
-                    offset: crate::glue::finite_f32(f32::from_bits(offset as u32)),
+                    offset: crate::glue::finite_f32(f32::from_bits(offset as u32))
+                        .clamp(0.0, range as f32),
                     range,
                     carried,
-                    initial,
-                    facing: Dir::ALL.get(facing as usize).copied(),
+                    initial: initial.clamp(0, range),
+                    facing: Some(facing),
                     waiting: waiting == 1,
                     limit,
                 },
@@ -1855,16 +1889,20 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
             let Some(Tag::IntArray(v)) = c.get(&"gantry".into()) else {
                 return None;
             };
+            let [x, y, z] = p[..] else { return None };
             let [carriage, shaft, offset] = v[..] else {
                 return None;
             };
+            // Everything is checked before anything is published (storage).
+            let carriage_facing = *Dir::ALL.get(usize::try_from(carriage).ok()?)?;
+            let shaft_facing = *Dir::ALL.get(usize::try_from(shaft).ok()?)?;
             let blocks = structure_from_nbt(lv, c)?;
-            let start = [*p.first()?, *p.get(1)?, *p.get(2)?];
+            let start = [x, y, z];
             actors::storage_from_nbt(lv, start, c.get(&"storage".into()));
             Some(create_engine::gantry::Moving {
                 start,
-                carriage_facing: *Dir::ALL.get(carriage as usize)?,
-                shaft_facing: *Dir::ALL.get(shaft as usize)?,
+                carriage_facing,
+                shaft_facing,
                 offset: crate::glue::finite_f32(f32::from_bits(offset as u32)),
                 // Shown again at the speed of its first tick.
                 per_tick: 0.0,
@@ -1873,7 +1911,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                     &actors::extras_from_nbt(c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
-                limit: super::saved_limit(c),
+                limit: super::saved_limit(c).map(crate::glue::finite_f32),
                 blocks,
             })
         })
@@ -1894,55 +1932,46 @@ fn windmills_from_nbt(
             let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
                 return None;
             };
-            let Some(Tag::IntArray(offsets)) = c.get(&"blocks".into()) else {
-                return None;
-            };
-            let Some(Tag::List(states)) = c.get(&"states".into()) else {
-                return None;
-            };
             let Some(Tag::IntArray(sails)) = c.get(&"sails".into()) else {
                 return None;
             };
-            let blocks = offsets
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(states)
-                .filter_map(|(o, s)| {
-                    let Tag::String(s) = s else { return None };
-                    Some((
-                        [o[0], o[1], o[2]],
-                        state_of_text(&*lv.host, &s.to_string_lossy())?,
-                    ))
-                })
-                .collect();
-            let pos = [*p.first()?, *p.get(1)?, *p.get(2)?];
+            let [x, y, z] = p[..] else { return None };
+            let [count, clockwise, angle, mechanical] = sails[..] else {
+                return None;
+            };
+            // `read`'s `Angle` (the `turn` tag, falling back to the angle a save before turns
+            // wrote): four words, or no turn tag at all.
+            let saved_turn = match c.get(&"turn".into()) {
+                Some(Tag::IntArray(t)) => Some(<[i32; 4]>::try_from(t.as_slice()).ok()?),
+                Some(_) => return None,
+                None => None,
+            };
+            // Everything is checked before anything is published (storage, loaded limit).
+            let blocks = structure_from_nbt(lv, c)?;
+            let pos = [x, y, z];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c);
-            // Which bearing it turns on (`isWindmill`), and `read`'s `Angle` (the `turn` tag,
-            // falling back to the angle a save before turns wrote). It turns on at the speed it
-            // was saved turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical
-            // bearing's the `Speed` its block entity loads (`KineticBlockEntity.read`;
-            // `getAngularSpeed` reads `getSpeed`), until an `onSpeedChanged`.
-            let kind = if sails.get(3) == Some(&1) {
+            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
+            // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
+            // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
+            // `getSpeed`), until an `onSpeedChanged`.
+            let kind = if mechanical == 1 {
                 create_engine::world::BearingKind::Mechanical
             } else {
                 create_engine::world::BearingKind::Windmill
             };
-            let turn = match c.get(&"turn".into()) {
-                Some(Tag::IntArray(t)) if t.len() == 4 => {
-                    let since = (i64::from(t[2]) << 32) | i64::from(t[1] as u32);
+            let turn = match saved_turn {
+                Some([angle, lo, hi, rpm]) => {
+                    let since = (i64::from(hi) << 32) | i64::from(lo as u32);
                     Turn {
-                        angle: crate::glue::finite_f32(f32::from_bits(t[0] as u32)),
+                        angle: crate::glue::finite_f32(f32::from_bits(angle as u32)),
                         since: since.min(now),
-                        rpm: crate::glue::finite_f32(f32::from_bits(t[3] as u32)),
+                        rpm: crate::glue::finite_f32(f32::from_bits(rpm as u32)),
                         limit,
                     }
                 }
-                _ => Turn {
-                    angle: crate::glue::finite_f32(f32::from_bits(
-                        sails.get(2).copied().unwrap_or(0) as u32,
-                    )),
+                None => Turn {
+                    angle: crate::glue::finite_f32(f32::from_bits(angle as u32)),
                     since: now,
                     rpm: 0.0,
                     limit,
@@ -1952,8 +1981,8 @@ fn windmills_from_nbt(
                 pos,
                 create_engine::world::Windmill {
                     blocks,
-                    sails: (*sails.first()?).max(0) as u32,
-                    clockwise: sails.get(1) != Some(&0),
+                    sails: count.max(0) as u32,
+                    clockwise: clockwise != 0,
                     kind,
                     turn,
                     extras: actors::extras_from_nbt(c),
@@ -2055,6 +2084,216 @@ mod gantry_tests {
                         [(PLAYER, "create:contraption_actors_builtin".to_owned())],
                     );
                 });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::may_place_in_mode;
+
+    /// `ROTATE_PLACE_RETURNED` puts the structure back only near its initial angle; an angle
+    /// that is no number is near nothing, where `!(22.5..=337.5).contains(&NaN)` would say it
+    /// was.
+    #[test]
+    fn a_returned_mode_places_only_near_the_initial_angle() {
+        assert!(may_place_in_mode(1, 0.0));
+        assert!(may_place_in_mode(1, 22.0));
+        assert!(may_place_in_mode(1, -22.0));
+        assert!(!may_place_in_mode(1, 90.0));
+        assert!(!may_place_in_mode(1, 180.0));
+        assert!(!may_place_in_mode(1, f32::NAN));
+        assert!(!may_place_in_mode(1, f32::INFINITY));
+        assert!(!may_place_in_mode(1, f32::NEG_INFINITY));
+    }
+
+    #[test]
+    fn the_other_modes_ignore_the_angle() {
+        assert!(may_place_in_mode(0, 90.0));
+        assert!(!may_place_in_mode(2, 0.0));
+        assert!(!may_place_in_mode(2, f32::NAN));
+    }
+}
+
+#[cfg(test)]
+mod nbt_tests {
+    use super::*;
+    use crate::glue::contraptions::num;
+    use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::world::{BearingKind, Windmill};
+
+    /// One storage block with nothing in it, as a saved structure's `storage` tag.
+    fn storage_tag() -> Tag {
+        Tag::List(vec![Tag::Compound(Compound::from([
+            ("pos".into(), Tag::IntArray(vec![0, 0, 0])),
+            ("items".into(), Tag::List(Vec::new())),
+        ]))])
+    }
+
+    fn stones(n: usize) -> Tag {
+        Tag::List(vec![Tag::String(STONE.into()); n])
+    }
+
+    /// A piston's saved entry at `[1, 2, 3]` with a storage block.
+    fn piston(blocks: Vec<i32>, states: usize, range: i32, facing: i32) -> Compound {
+        Compound::from([
+            ("pos".into(), Tag::IntArray(vec![1, 2, 3])),
+            (
+                "piston".into(),
+                Tag::IntArray(vec![0, 0, 0, 0, range, 0, 0, facing]),
+            ),
+            ("blocks".into(), Tag::IntArray(blocks)),
+            ("states".into(), stones(states)),
+            ("storage".into(), storage_tag()),
+        ])
+    }
+
+    fn pistons(entry: Compound) -> Compound {
+        Compound::from([("pistons".into(), Tag::List(vec![Tag::Compound(entry)]))])
+    }
+
+    #[test]
+    fn a_piston_entry_is_checked_whole_before_its_storage_is_published() {
+        isolated_assembly(
+            "glue::contraptions::bearings::nbt_tests::a_piston_entry_is_checked_whole_before_its_storage_is_published",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let lv = s.level();
+                let key = [1, 2, 3];
+                let bad = [
+                    // A facing outside the six, either way.
+                    piston(vec![0, 0, 0], 1, 3, 6),
+                    piston(vec![0, 0, 0], 1, 3, -1),
+                    // A range no piston has.
+                    piston(vec![0, 0, 0], 1, 0, 2),
+                    piston(vec![0, 0, 0], 1, 65, 2),
+                    // A ragged offsets array.
+                    piston(vec![0, 0, 0, 1], 1, 3, 2),
+                    // A state missing for a block, or one too many.
+                    piston(vec![0, 0, 0, 0, 1, 0], 1, 3, 2),
+                    piston(vec![0, 0, 0], 2, 3, 2),
+                ];
+                for entry in bad {
+                    assert!(pistons_from_nbt(&lv, &pistons(entry)).is_empty());
+                    assert!(
+                        actors::storage_to_nbt(&lv, key).is_none(),
+                        "a refused entry published its storage"
+                    );
+                }
+                let loaded = pistons_from_nbt(&lv, &pistons(piston(vec![0, 0, 0], 1, 3, 2)));
+                assert_eq!(loaded.len(), 1);
+                assert_eq!(loaded[0].0, key);
+                assert_eq!(loaded[0].1.facing, Some(Dir::ALL[2]));
+                assert_eq!(loaded[0].1.blocks.len(), 1);
+                assert!(actors::storage_to_nbt(&lv, key).is_some());
+            },
+        );
+    }
+
+    #[test]
+    fn chunk_save_drops_the_keys_of_what_is_gone() {
+        isolated_assembly(
+            "glue::contraptions::bearings::nbt_tests::chunk_save_drops_the_keys_of_what_is_gone",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mut data = Compound::new();
+                    for key in [
+                        "gantries",
+                        "pistons",
+                        "modes",
+                        "chassis",
+                        "windmills",
+                        "kept",
+                    ] {
+                        data.insert(key.into(), Tag::Int(1));
+                    }
+                    chunk_save(&lv, [0, 0], &mut data);
+                    for key in ["gantries", "pistons", "modes", "chassis", "windmills"] {
+                        assert!(data.get(&key.into()).is_none(), "{key} stayed");
+                    }
+                    assert!(data.get(&"kept".into()).is_some());
+
+                    with_world(|w| {
+                        w.dims[0].chassis_range.insert([1, 64, 1], 3);
+                        w.dims[0].scroll_options.insert([2, 64, 2], 1);
+                    });
+                    chunk_save(&lv, [0, 0], &mut data);
+                    assert!(data.get(&"chassis".into()) == Some(&Tag::IntArray(vec![1, 64, 1, 3])));
+                    assert!(data.get(&"modes".into()) == Some(&Tag::IntArray(vec![2, 64, 2, 1])));
+
+                    // The same compound reused for another column holds nothing of the first's.
+                    chunk_save(&lv, [1, 0], &mut data);
+                    assert!(data.get(&"chassis".into()).is_none());
+                    assert!(data.get(&"modes".into()).is_none());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_windmill_round_trips_through_the_shared_structure_helpers() {
+        isolated_assembly(
+            "glue::contraptions::bearings::nbt_tests::a_windmill_round_trips_through_the_shared_structure_helpers",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let stone = num(s.state(STONE));
+                let lv = s.level();
+                let key = [4, 5, 6];
+                let saved = Windmill {
+                    blocks: vec![([0, 1, 0], stone), ([0, 2, 0], stone)],
+                    sails: 9,
+                    clockwise: false,
+                    kind: BearingKind::Mechanical,
+                    // A game time past 32 bits, negative, to tell the words apart.
+                    turn: Turn {
+                        angle: 45.5,
+                        since: -(1 << 33) - 7,
+                        rpm: 16.0,
+                        limit: Some(30.0),
+                    },
+                    extras: Default::default(),
+                };
+                let tag = windmills_to_nbt(&lv, &[(key, saved.clone())]);
+                let Tag::List(list) = &tag else {
+                    panic!("windmills are a list");
+                };
+                let Tag::Compound(entry) = &list[0] else {
+                    panic!("a windmill is a compound");
+                };
+                let mut shared = Compound::new();
+                structure_to_nbt(&lv, &mut shared, &saved.blocks);
+                for k in ["blocks", "states"] {
+                    assert!(entry.get(&k.into()) == shared.get(&k.into()));
+                }
+
+                // A partial sails array, a ragged or mismatched structure, and a turn of the
+                // wrong size are refused, without publishing the entry's storage.
+                let bad = |key: &str, tag: Tag| {
+                    let mut c = entry.clone();
+                    c.insert(key.into(), tag);
+                    c.insert("storage".into(), storage_tag());
+                    Compound::from([("windmills".into(), Tag::List(vec![Tag::Compound(c)]))])
+                };
+                let ragged = Tag::IntArray(vec![0, 1, 0, 0]);
+                for data in [
+                    bad("sails", Tag::IntArray(vec![9, 0, 0])),
+                    bad("blocks", ragged),
+                    bad("states", stones(1)),
+                    bad("turn", Tag::IntArray(vec![0, 0, 0])),
+                ] {
+                    assert!(windmills_from_nbt(&lv, &data).is_empty());
+                    assert!(
+                        actors::storage_to_nbt(&lv, key).is_none(),
+                        "a refused entry published its storage"
+                    );
+                }
+
+                let data = Compound::from([("windmills".into(), tag)]);
+                assert_eq!(windmills_from_nbt(&lv, &data), vec![(key, saved)]);
             },
         );
     }
