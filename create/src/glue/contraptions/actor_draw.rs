@@ -476,12 +476,19 @@ pub(super) fn forget() {
 }
 
 /// Puts `tag` (none: takes it away) under `key` in the data of the block entity at `pos`.
-pub(super) fn write_key(lv: &mut ServerLevel<'_>, pos: [i32; 3], key: &str, tag: Option<Tag>) {
+/// Whether the block entity holds it now: false when there is no block entity or data at `pos`
+/// or the write was refused; a key to take away that is already absent counts as done.
+pub(super) fn write_key(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    key: &str,
+    tag: Option<Tag>,
+) -> bool {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
-        return;
+        return false;
     };
     let Some(mut data) = entity.data(&*lv.host) else {
-        return;
+        return false;
     };
     match tag {
         Some(t) => {
@@ -489,11 +496,11 @@ pub(super) fn write_key(lv: &mut ServerLevel<'_>, pos: [i32; 3], key: &str, tag:
         }
         None => {
             if data.remove(&key.into()).is_none() {
-                return;
+                return true;
             }
         }
     }
-    let _ = entity.replace_data(&mut *lv.host, data);
+    entity.replace_data(&mut *lv.host, data).is_ok()
 }
 
 /// A stationary interface at `pos` now has `s`: its clients hear of it when their own run of its
