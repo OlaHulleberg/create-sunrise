@@ -32,6 +32,7 @@ pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slop
 pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
+pub(super) const COAL: &str = "minecraft:coal";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
@@ -203,8 +204,8 @@ impl TestServer {
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
-        let diamond = Identifier::parse(DIAMOND).unwrap();
-        server.fake.registries.resolve_items([diamond]).unwrap();
+        let items = [DIAMOND, COAL].map(|id| Identifier::parse(id).unwrap());
+        server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
             server.fake.level.entity(id, MINECART);
