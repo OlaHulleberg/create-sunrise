@@ -32,12 +32,13 @@ use create_engine::actors::Carried;
 use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
+use create_engine::pos::saturating_sub;
 use mod_api::{
     BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
     IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// An elevator column's floors.
 type Floors = Vec<create_engine::elevator::Floor>;
@@ -97,14 +98,15 @@ pub(super) fn register(r: &mut dyn Registrar) {
     r.block_part(key(Block::ElevatorContact), ContactPart);
 }
 
-/// `DimensionType.natural`: the overworld's and other dimensions' clocks, not the Nether's and
-/// the End's (they run 24 times as fast).
+/// `DimensionType.natural`: the overworld's clocks, not the Nether's and the End's (they run 24
+/// times as fast). The API reads no dimension type, so, as the display sources do, only the
+/// overworld (engine level 0) counts: a mod dimension that is natural in Create is read as not.
 fn natural(dim: usize) -> bool {
     dim == 0
 }
 
 fn below(p: [i32; 3], n: i32) -> [i32; 3] {
-    [p[0], p[1] - n, p[2]]
+    saturating_sub(p, [0, n, 0])
 }
 
 fn speed(dim: usize, pos: [i32; 3]) -> f32 {
@@ -193,14 +195,19 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         if found(lv, c).is_some_and(|f| !f.movable) {
             continue;
         }
-        let wet = lv.block_name(c).is_some_and(|n| n == "minecraft:water");
-        if !wet && !lv.is_air(c) {
+        let here = lv.block_name(c);
+        let wet = here.as_deref() == Some("minecraft:water");
+        // Air, or nothing loaded, is not broken.
+        if !wet && !here.as_deref().is_none_or(|n| super::AIRS.contains(&n)) {
             let drops = lv.shape(c, mod_api::BlockShapeKind::Collision).is_empty();
             lv.destroy_block(c, drops);
         }
         let w = if wet { "true" } else { "false" };
-        if let Some(s) = state_with(&*lv.host, name, &[("waterlogged", w)]) {
-            lv.set_num(c, s, rope_flags());
+        if let Some(s) = state_with(&*lv.host, name, &[("waterlogged", w)])
+            && lv.state_num(c) != Some(s)
+            && !lv.set_num(c, s, rope_flags())
+        {
+            crate::create_log!("[create] refused placing {name} at {c:?} as a pulley stopped");
         }
     }
 }
@@ -222,17 +229,15 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     // `ElevatorContraption.tickStorage`: every 10 ticks each elevator's clients hear of its
     // column's floors when they changed.
-    if lv.game_time() % 10 == 0 {
-        let elevators: Vec<[i32; 3]> =
-            with_world(|w| w.dims[dim].lifts.elevators.keys().copied().collect())
-                .unwrap_or_default();
-        for pos in elevators {
-            send_floors(lv, pos);
-        }
-    }
-    let busy = with_world(|w| {
+    let report = lv.game_time() % 10 == 0;
+    let (elevators, busy) = with_world(|w| {
         let l = &w.dims[dim].lifts;
-        !(l.orphans.is_empty()
+        let elevators: Vec<[i32; 3]> = if report {
+            l.elevators.keys().copied().collect()
+        } else {
+            Vec::new()
+        };
+        let busy = !(l.orphans.is_empty()
             && l.clock_checks.is_empty()
             && l.clocks.is_empty()
             && l.pulley_checks.is_empty()
@@ -244,30 +249,34 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
             && l.contact_ticks.is_empty()
             && l.changes.is_empty()
             && l.names_due.is_empty()
-            && l.contacts_changed.is_empty())
-    });
-    if busy != Some(true) {
+            && l.contacts_changed.is_empty());
+        (elevators, busy)
+    })
+    .unwrap_or_default();
+    for pos in elevators {
+        send_floors(lv, pos);
+    }
+    if !busy {
         return;
     }
     let orphans =
         with_world(|w| std::mem::take(&mut w.dims[dim].lifts.orphans)).unwrap_or_default();
     for (pos, held) in orphans {
         let origin = match &held {
-            Held::Pulley(p) => {
-                Some(p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range)))
-            }
-            Held::Elevator(e) => Some(e.placed_at()),
+            Held::Pulley(p) => p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range)),
+            Held::Elevator(e) => e.placed_at(),
             // A clock's hands go back turned to 0, where they started.
-            Held::Clock(_) => Some(pos),
+            Held::Clock(_) => pos,
         };
-        let written = lift_put_back(lv, pos, origin.unwrap_or(pos), &held.put_back(pos));
+        let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
         // What rode with it (its storage too, kept apart from its actors) goes back.
-        if let Some(origin) = origin {
-            let mut carried = PULLEY_CARRIED
-                .with_borrow_mut(|c| c.remove(&(dim, pos)))
-                .unwrap_or_default();
-            actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
-        }
+        let mut carried = PULLEY_CARRIED
+            .with_borrow_mut(|c| c.remove(&(dim, pos)))
+            .unwrap_or_default();
+        actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
+        ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+        CLOCK_SHOWN.with_borrow_mut(|m| m.remove(&(dim, pos)));
+        VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
         FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
         draw::hide(lv, pos);
         mark_unsaved(lv, pos);
@@ -580,11 +589,12 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
     if !later.is_empty() {
         with_world(|w| w.dims[dim].lifts.pulley_checks.extend(later));
     }
+    let checked: HashSet<[i32; 3]> = checks.into_iter().collect();
     let moving: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].lifts.pulleys.keys().copied().collect()).unwrap_or_default();
     for pos in moving {
         // A pulley told of its speed this tick only answers it (`sendData`).
-        if checks.contains(&pos) || super::unsolved(dim, pos) {
+        if checked.contains(&pos) || super::unsolved(dim, pos) {
             continue;
         }
         let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.remove(&pos)).flatten() else {
@@ -785,19 +795,14 @@ fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     // The magnet and rope are drawn with it (`draw_hanging`).
-    let blocks = p.blocks.clone();
-    let origin = [
-        p.anchor[0] - pos[0],
-        p.anchor[1] + p.initial - pos[1],
-        p.anchor[2] - pos[2],
-    ];
+    let origin = saturating_sub(add(p.anchor, [0, p.initial, 0]), pos);
     draw::show_glide(
         lv,
         pos,
         draw::Glide {
             key: pos,
             origin,
-            blocks: &blocks,
+            blocks: &p.blocks,
             dir: [0, -1, 0],
             offset: p.offset,
             per_tick: if p.waiting { 0.0 } else { p.speed(p.rpm) },
@@ -888,8 +893,10 @@ fn send_floors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             Tag::Compound(c)
         })
         .collect();
-    super::actor_draw::write_key(lv, pos, FLOORS, Some(Tag::List(list)));
-    FLOORS_SENT.with_borrow_mut(|m| m.insert((dim, pos), floors));
+    // Told only once the data is written: a refused write is tried again next time.
+    if super::actor_draw::write_key(lv, pos, FLOORS, Some(Tag::List(list))) {
+        FLOORS_SENT.with_borrow_mut(|m| m.insert((dim, pos), floors));
+    }
 }
 
 /// The floors in an elevator pulley's data ([`FLOORS`]), on its clients.
@@ -939,9 +946,13 @@ pub(super) fn take_lift(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Carried,
 pub(super) fn put_lift(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carried) {
     let dim = lv.dim;
     let empty = carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
-    if !empty {
-        PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
-    }
+    PULLEY_CARRIED.with_borrow_mut(|c| {
+        if empty {
+            c.remove(&(dim, pos));
+        } else {
+            c.insert((dim, pos), carried);
+        }
+    });
     mark_unsaved(lv, pos);
 }
 
@@ -958,13 +969,24 @@ pub(super) fn elevator_controls_clicked(
     target: Option<i32>,
 ) -> bool {
     let dim = lv.dim;
-    let Some(e) = with_world(|w| w.dims[dim].lifts.elevators.get(&key).cloned()).flatten() else {
+    let Some((e, listed)) = with_world(|w| {
+        let l = &w.dims[dim].lifts;
+        let e = l.elevators.get(&key)?.clone();
+        let listed = target.is_some_and(|y| {
+            l.columns
+                .get(&e.column)
+                .is_some_and(|c| c.contacts.contains(&y))
+        });
+        Some((e, listed))
+    })
+    .flatten() else {
         return false;
     };
+    let cell = add(e.anchor, local);
     let at = [
-        f64::from(e.anchor[0] + local[0]) + 0.5,
+        f64::from(cell[0]) + 0.5,
         e.y + f64::from(local[1]) + 0.5,
-        f64::from(e.anchor[2] + local[2]) + 0.5,
+        f64::from(cell[2]) + 0.5,
     ];
     let pos = at.map(|v| v.floor() + 0.5);
     let blocks = mod_api::SoundSource::Blocks;
@@ -994,13 +1016,6 @@ pub(super) fn elevator_controls_clicked(
         .position(&*lv.host)
         .is_some_and(|p| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>() <= 50.0 * 50.0);
     let column = e.column;
-    let listed = with_world(|w| {
-        w.dims[dim]
-            .lifts
-            .columns
-            .get(&column)
-            .is_some_and(|c| c.contacts.contains(&y))
-    }) == Some(true);
     if !near || !listed || y < e.min_contact || y > e.max_contact {
         return true;
     }
@@ -1058,7 +1073,7 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
                 w.dims[dim].lifts.elevators.get(&pos).map(|e| {
                     [
                         f64::from(e.anchor[0]),
-                        f64::from(e.anchor[1] + e.initial) - f64::from(e.offset),
+                        f64::from(e.anchor[1]) + f64::from(e.initial) - f64::from(e.offset),
                         f64::from(e.anchor[2]),
                     ]
                 })
@@ -1229,22 +1244,17 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // `getCurrentTargetY` and the contact there (`contactAt`); its `DoorControlBehaviour`.
     let control = arrived
         .then(|| {
-            let target = with_world(|w| {
-                let c = w.dims[dim].lifts.columns.get(&e.column)?.target;
-                e.reachable(c)
+            let (contact, door) = with_world(|w| {
+                let l = &w.dims[dim].lifts;
+                let target = e.reachable(l.columns.get(&e.column)?.target)?;
+                let contact = [e.column.x, target, e.column.z];
+                Some((contact, l.contacts.get(&contact).map_or(0, |c| c.door)))
             })
             .flatten()?;
-            let contact = [e.column.x, target, e.column.z];
             let Some((Block::ElevatorContact, _)) = create_info(lv.block(contact)) else {
                 return None;
             };
-            with_world(|w| {
-                w.dims[dim]
-                    .lifts
-                    .contacts
-                    .get(&contact)
-                    .map_or(0, |c| c.door)
-            })
+            Some(door)
         })
         .flatten();
     type Door = (usize, [i32; 3], Vec<(String, String)>, String);
@@ -1267,9 +1277,10 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         [m[0].min(o[0]), m[1].min(o[1]), m[2].min(o[2])]
     });
     let hi = e.blocks.iter().fold([i32::MIN; 3], |m, (o, _)| {
-        [m[0].max(o[0] + 1), m[1].max(o[1] + 1), m[2].max(o[2] + 1)]
+        let top = add(*o, [1, 1, 1]);
+        [m[0].max(top[0]), m[1].max(top[1]), m[2].max(top[2])]
     });
-    let center = [0, 1, 2].map(|i| f64::from(lo[i] + hi[i]) / 2.0);
+    let center = [0, 1, 2].map(|i| (f64::from(lo[i]) + f64::from(hi[i])) / 2.0);
     let mut changed = Vec::new();
     let mut sound = None;
     for (i, o, props, name) in &doors {
@@ -1317,24 +1328,27 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         if prop("half") != Some("lower") {
             continue;
         }
-        let here = [
-            e.anchor[0] + o[0],
-            (e.y + f64::from(o[1])).round() as i32,
-            e.anchor[2] + o[2],
-        ];
+        let here = add(
+            [
+                e.anchor[0],
+                (e.y + f64::from(o[1])).round() as i32,
+                e.anchor[2],
+            ],
+            [o[0], 0, o[2]],
+        );
         let world_door = add(here, out.offset());
+        let want = if open { "true" } else { "false" };
         if let Some((n, p)) = lv.name_props(world_door)
             && n.ends_with("_door")
             && p.iter()
                 .find(|(k, _)| k == "facing")
                 .and_then(|(_, v)| super::dir_of(v))
                 .is_some_and(|d| d.axis() == axis)
+            && p.iter().any(|(k, v)| k == "open" && v != want)
+            && !lv.set_property(world_door, "open", want, update_all())
         {
-            lv.set_property(
-                world_door,
-                "open",
-                if open { "true" } else { "false" },
-                update_all(),
+            crate::create_log!(
+                "[create] refused moving the door at {world_door:?} with an elevator"
             );
         }
         if open {
@@ -1459,7 +1473,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let e = Elevator::new(pos[1], anchor, offset, range, column, contact_y, blocks);
     let target = e.floor_now(pos[1]);
     // `ElevatorColumn.gatherAll`: redstone contacts in the column facing it join it.
-    for y in min_y..min_y + height {
+    for y in min_y..min_y.saturating_add(height) {
         let p = [column.x, y, column.z];
         let Some((Block::RedstoneContact, i)) = create_info(lv.block(p)) else {
             continue;
@@ -1472,8 +1486,9 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             &*lv.host,
             "create:elevator_contact",
             &[("facing", dir_name(column.side)), ("powered", powered)],
-        ) {
-            lv.set_num(p, s, update_all());
+        ) && !lv.set_num(p, s, update_all())
+        {
+            crate::create_log!("[create] refused making the contact at {p:?} an elevator contact");
         }
     }
     let here = [column.x, target, column.z];
@@ -1516,6 +1531,7 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let origin = e.placed_at();
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     let held = Held::Elevator(e);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
     // Whatever it carried goes back, even a structure with no actors, controls or glue: its
@@ -1579,13 +1595,16 @@ fn tick_contacts(lv: &mut ServerLevel<'_>) {
         let held = with_world(|w| w.dims[dim].lifts.contact_held.contains(&pos)) == Some(true);
         match block {
             Block::RedstoneContact if info.powered != valid && !(info.powered && held) => {
-                lv.set_flags(pos, &[("powered", valid)], update_all());
+                if !lv.set_flags(pos, &[("powered", valid)], update_all()) {
+                    crate::create_log!("[create] refused powering the contact at {pos:?}");
+                }
             }
             Block::ElevatorContact => {
                 let signal = lv.has_neighbor_signal(pos);
                 if info.powered != signal {
-                    lv.set_flags(pos, &[("powered", signal)], UPDATE_CLIENTS);
-                    if signal && !info.calling {
+                    if !lv.set_flags(pos, &[("powered", signal)], UPDATE_CLIENTS) {
+                        crate::create_log!("[create] refused powering the contact at {pos:?}");
+                    } else if signal && !info.calling {
                         call_contact(lv, pos, facing, true);
                     }
                 }
@@ -1609,8 +1628,8 @@ fn tick_contacts(lv: &mut ServerLevel<'_>) {
             let valid = info
                 .facing
                 .is_some_and(|f| contact_faces_back(|p| lv.info(p), pos, f));
-            if info.powered != valid {
-                lv.set_flags(pos, &[("powered", valid)], update_all());
+            if info.powered != valid && !lv.set_flags(pos, &[("powered", valid)], update_all()) {
+                crate::create_log!("[create] refused powering the contact at {pos:?}");
             }
             continue;
         }
@@ -1627,8 +1646,10 @@ fn tick_contacts(lv: &mut ServerLevel<'_>) {
                 held.remove(&pos);
             }
         });
-        if info.powering || should {
-            lv.set_flags(pos, &[("powering", should)], UPDATE_CLIENTS);
+        // A contact whose light is unchanged writes nothing; one refused tells no neighbour.
+        if info.powering != should && !lv.set_flags(pos, &[("powering", should)], UPDATE_CLIENTS) {
+            crate::create_log!("[create] refused lighting the contact at {pos:?}");
+            continue;
         }
         lv.update_signal_neighbors(pos);
     }
@@ -1638,10 +1659,20 @@ fn tick_contacts(lv: &mut ServerLevel<'_>) {
 /// stop calling and go dark on their next tick, and the column's elevator sets off to it.
 fn call_contact(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, powered: bool) {
     let dim = lv.dim;
-    if powered {
-        lv.set_flags(pos, &[("calling", true), ("powered", true)], UPDATE_CLIENTS);
-    } else {
-        lv.set_flags(pos, &[("calling", true)], UPDATE_CLIENTS);
+    let Some((Block::ElevatorContact, info)) = create_info(lv.block(pos)) else {
+        return;
+    };
+    // A contact already calling (and powered, when it is told so) has nothing to write.
+    if !info.calling || (powered && !info.powered) {
+        let written = if powered {
+            lv.set_flags(pos, &[("calling", true), ("powered", true)], UPDATE_CLIENTS)
+        } else {
+            lv.set_flags(pos, &[("calling", true)], UPDATE_CLIENTS)
+        };
+        if !written {
+            crate::create_log!("[create] refused the call of the contact at {pos:?}");
+            return;
+        }
     }
     lv.update_signal_neighbors(pos);
     let column = create_engine::elevator::column_of(pos, facing);
@@ -1660,10 +1691,12 @@ fn call_contact(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, powered: b
         if p == pos {
             continue;
         }
-        if !matches!(create_info(lv.block(p)), Some((Block::ElevatorContact, _))) {
+        let Some((Block::ElevatorContact, other)) = create_info(lv.block(p)) else {
             continue;
+        };
+        if other.calling && !lv.set_flags(p, &[("calling", false)], UPDATE_CLIENTS) {
+            crate::create_log!("[create] refused ending the call of the contact at {p:?}");
         }
-        lv.set_flags(p, &[("calling", false)], UPDATE_CLIENTS);
         with_world(|w| w.dims[dim].lifts.schedule(p, now));
     }
     with_world(|w| w.dims[dim].lifts.call(column, pos[1]));
@@ -1693,6 +1726,7 @@ impl BlockPart for LiftPart {
         }
         let pos = event.click.pos;
         let block = self.0;
+        // A click answers only when the level was there to take it.
         in_click_level(host, event.click, |lv| {
             let dim = lv.dim;
             match block {
@@ -1712,8 +1746,8 @@ impl BlockPart for LiftPart {
                     with_world(|w| w.dims[dim].lifts.elevator_clicks.push(pos));
                 }
             }
-        });
-        Some(InteractionResult::Success)
+        })
+        .map(|()| InteractionResult::Success)
     }
 }
 
@@ -1756,8 +1790,9 @@ pub(crate) fn contact_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         &*lv.host,
         to,
         &[("facing", dir_name(facing)), ("powered", powered)],
-    ) {
-        lv.set_num(pos, s, update_all());
+    ) && !lv.set_num(pos, s, update_all())
+    {
+        crate::create_log!("[create] refused turning the contact at {pos:?} into {to}");
     }
 }
 
@@ -1780,11 +1815,12 @@ impl BlockPart for ContactPart {
         let cx = event.context;
         let pos = [cx.pos.x, cx.pos.y, cx.pos.z];
         let (yaw, pitch, sneaking) = states::placement_view(cx.source);
+        let clicked_face = *Dir::ALL.get(cx.face as usize)?;
         let ctx = create_engine::place::Context {
             yaw,
             pitch,
             sneaking,
-            clicked_face: Dir::ALL[cx.face as usize],
+            clicked_face,
             operator: false,
         };
         let (facing, powered) = create_engine::place::redstone_contact(ctx, |d| {
@@ -1828,8 +1864,8 @@ impl BlockPart for ContactPart {
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {
             crate::glue::display::contact_screen::open(lv, player, pos);
-        });
-        Some(InteractionResult::Success)
+        })
+        .map(|()| InteractionResult::Success)
     }
 
     /// A contact's signal toward the reader on `face` (`getSignal`).
@@ -1837,7 +1873,9 @@ impl BlockPart for ContactPart {
         let Some((block, info)) = states::id(event.state).and_then(create_info) else {
             return;
         };
-        let face = Dir::ALL[event.face as usize];
+        let Some(face) = Dir::ALL.get(event.face as usize).copied() else {
+            return;
+        };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         match block {
             Block::ElevatorContact => {
@@ -1875,14 +1913,29 @@ impl BlockPart for ContactPart {
 // ---------------------------------------------------------------------------------------------
 // Saved with the block entities, in the column format an older version kept
 
+/// A direction as saved: its place in [`Dir::ALL`], vanilla's data order (what saves have
+/// always held).
+fn dir_int(d: Dir) -> i32 {
+    Dir::ALL
+        .iter()
+        .position(|x| *x == d)
+        .map_or(0, |i| i as i32)
+}
+
+/// The direction [`dir_int`] saved; none for any other number.
+fn dir_from_int(i: i32) -> Option<Dir> {
+    Dir::ALL.get(usize::try_from(i).ok()?).copied()
+}
+
 /// Running clocks, pulleys and elevators of a column, as an older version saved them under
 /// `create_lifts` and their block entities keep them now (their block states as text): `kind` 0 a clock, 1 a pulley, 2 an elevator, its numbers in `nums` (floats
-/// as their bits), and its blocks.
+/// as their bits), and its blocks. A column with none leaves no key, a stale one included.
 pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     let dim = lv.dim;
     let Some((all, targets)) = with_world(|w| {
         let l = &w.dims[dim].lifts;
-        let v = l.column(chunk[0], chunk[1]);
+        let mut v = l.column(chunk[0], chunk[1]);
+        v.sort_by_key(|(p, _)| *p);
         // A column's floor call is kept with its elevator.
         let targets: Vec<Option<i32>> = v
             .iter()
@@ -1896,6 +1949,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
         return;
     };
     if all.is_empty() {
+        data.remove(&"create_lifts".into());
         return;
     }
     let host = &*lv.host;
@@ -1947,7 +2001,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
                     (
                         0,
                         vec![
-                            k.facing as i32,
+                            dir_int(k.facing),
                             i32::from(k.clock.hands.index()),
                             bits(k.clock.hour),
                             bits(k.clock.minute),
@@ -1991,7 +2045,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
                             e.range,
                             e.column.x,
                             e.column.z,
-                            e.column.side as i32,
+                            dir_int(e.column.side),
                             e.contact_y,
                             e.min_contact,
                             e.max_contact,
@@ -2009,139 +2063,171 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
     data.insert("create_lifts".into(), Tag::List(list));
 }
 
+/// A saved structure's blocks (`blocks{suffix}`: offsets, three each; `states{suffix}`: a state
+/// text each). None when either is missing, the offsets are not whole threes or the two differ
+/// in length; a state the game no longer has drops its block.
+fn saved_blocks(
+    host: &dyn mod_api::Host,
+    c: &Compound,
+    suffix: &str,
+) -> Option<Vec<([i32; 3], u32)>> {
+    let Some(Tag::IntArray(o)) = c.get(&format!("blocks{suffix}").as_str().into()) else {
+        return None;
+    };
+    let Some(Tag::List(s)) = c.get(&format!("states{suffix}").as_str().into()) else {
+        return None;
+    };
+    let (offsets, rest) = o.as_chunks::<3>();
+    if !rest.is_empty() || offsets.len() != s.len() {
+        return None;
+    }
+    Some(
+        offsets
+            .iter()
+            .zip(s)
+            .filter_map(|(o, s)| {
+                let Tag::String(s) = s else { return None };
+                Some((*o, state_of_text(host, &s.to_string_lossy())?))
+            })
+            .collect(),
+    )
+}
+
+/// One structure `chunk_save` wrote, read without publishing anything: its position, what it
+/// holds and its column's floor call. None for an entry that is damaged (a missing or ragged
+/// array, a direction or hand arrangement that is none, a rope range out of bounds).
+fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
+    use create_engine::pulley::MAX_ROPE_LENGTH;
+    let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
+        return None;
+    };
+    let Some(Tag::IntArray(n)) = c.get(&"nums".into()) else {
+        return None;
+    };
+    let Some(Tag::IntArray(kind)) = c.get(&"kind".into()) else {
+        return None;
+    };
+    let [kind] = kind[..] else {
+        return None;
+    };
+    let [x, y, z] = p[..] else {
+        return None;
+    };
+    let pos = [x, y, z];
+    let at = |i: usize| n.get(i).copied();
+    let f = |i: i32| crate::glue::finite_f32(f32::from_bits(i as u32));
+    let ropes = |i: usize| Some(at(i)?.clamp(0, MAX_ROPE_LENGTH));
+    let mut call = None;
+    let held = match kind {
+        0 => Held::Clock(create_engine::lifts::RunningClock {
+            clock: create_engine::clock::Clock {
+                hour: f(at(2)?),
+                minute: f(at(3)?),
+                hands: create_engine::clock::Hands::from_index(u8::try_from(at(1)?).ok()?),
+            },
+            facing: dir_from_int(at(0)?)?,
+            rpm: f(at(4)?),
+            hour: saved_blocks(host, c, "")?,
+            // A saved second hand that can't be read fails the whole clock.
+            minute: if c.contains_key(&"blocks2".into()) {
+                Some((at(5).unwrap_or(0), saved_blocks(host, c, "2")?))
+            } else {
+                None
+            },
+        }),
+        1 => {
+            let range = ropes(5)?;
+            let mut x = create_engine::pulley::Pulley::new(
+                [at(0)?, at(1)?, at(2)?],
+                ropes(3)?,
+                range,
+                saved_blocks(host, c, "")?,
+            );
+            x.offset = f(at(4)?).clamp(0.0, range as f32);
+            x.rpm = f(at(6)?);
+            x.waiting = at(7) == Some(1);
+            Held::Pulley(x)
+        }
+        2 => {
+            let column = create_engine::elevator::ColumnKey {
+                x: at(10)?,
+                z: at(11)?,
+                side: dir_from_int(at(12)?)?,
+            };
+            if at(16) == Some(1) {
+                call = Some((column, at(17)?));
+            }
+            let range = ropes(9)?;
+            Held::Elevator(create_engine::elevator::Elevator {
+                anchor: [at(0)?, at(1)?, at(2)?],
+                initial: ropes(3)?,
+                offset: f(at(4)?).clamp(0.0, range as f32),
+                y: crate::glue::finite_f64(f64::from_bits(
+                    (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
+                )),
+                prev: f(at(7)?),
+                arrived: at(8)? != 0,
+                range,
+                column,
+                contact_y: at(13)?,
+                min_contact: at(14)?,
+                max_contact: at(15)?,
+                blocks: saved_blocks(host, c, "")?,
+                lazy: create_engine::block_entity::SmartBlockEntity::new(
+                    create_engine::elevator::LAZY_TICK_RATE,
+                ),
+            })
+        }
+        _ => return None,
+    };
+    Some((pos, held, call))
+}
+
 /// What `chunk_save` wrote: saved structures wait for their blocks; elevators' columns keep
-/// their floor calls (`lifts_from_nbt`, `load_lifts`).
+/// their floor calls (`lifts_from_nbt`, `load_lifts`). A damaged entry is skipped whole, and
+/// publishes nothing (its storage, carried extras and flags stay out).
 pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
-    use create_engine::lifts::RunningClock;
     let Some(Tag::List(list)) = data.get(&"create_lifts".into()) else {
         return;
     };
-    let host = &*lv.host;
-    let blocks = |c: &Compound, suffix: &str| -> Option<Vec<([i32; 3], u32)>> {
-        let Some(Tag::IntArray(o)) = c.get(&format!("blocks{suffix}").as_str().into()) else {
-            return None;
-        };
-        let Some(Tag::List(s)) = c.get(&format!("states{suffix}").as_str().into()) else {
-            return None;
-        };
-        Some(
-            o.as_chunks::<3>()
-                .0
-                .iter()
-                .zip(s)
-                .filter_map(|(o, s)| {
-                    let Tag::String(s) = s else { return None };
-                    Some((
-                        [o[0], o[1], o[2]],
-                        state_of_text(host, &s.to_string_lossy())?,
-                    ))
-                })
-                .collect(),
-        )
-    };
-    let f = |i: i32| crate::glue::finite_f32(f32::from_bits(i as u32));
-    let dir = |i: i32| Dir::ALL[i.clamp(0, 5) as usize];
-    let saved: Vec<Saved> = list
-        .iter()
-        .filter_map(|c| {
-            let Tag::Compound(c) = c else { return None };
-            let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
-                return None;
-            };
-            let Some(Tag::IntArray(n)) = c.get(&"nums".into()) else {
-                return None;
-            };
-            let Some(Tag::IntArray(kind)) = c.get(&"kind".into()) else {
-                return None;
-            };
-            let kind = *kind.first()?;
-            let pos = [*p.first()?, *p.get(1)?, *p.get(2)?];
-            actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            if c.contains_key(&"moved".into()) {
-                ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((lv.dim, pos)));
-            }
-            let at = |i: usize| n.get(i).copied();
-            let mut call = None;
-            let held = match kind {
-                0 => Held::Clock(RunningClock {
-                    clock: create_engine::clock::Clock {
-                        hour: f(at(2)?),
-                        minute: f(at(3)?),
-                        hands: create_engine::clock::Hands::from_index(at(1)? as u8),
-                    },
-                    facing: dir(at(0)?),
-                    rpm: f(at(4)?),
-                    hour: blocks(c, "")?,
-                    minute: blocks(c, "2").map(|b| (at(5).unwrap_or(0), b)),
-                }),
-                1 => {
-                    let mut x = create_engine::pulley::Pulley::new(
-                        [at(0)?, at(1)?, at(2)?],
-                        at(3)?,
-                        at(5)?,
-                        blocks(c, "")?,
-                    );
-                    x.offset = f(at(4)?);
-                    x.rpm = f(at(6)?);
-                    x.waiting = at(7) == Some(1);
-                    x.limit = super::limit_from_nbt(lv.dim, pos, c);
-                    Held::Pulley(x)
-                }
-                2 => {
-                    let column = create_engine::elevator::ColumnKey {
-                        x: at(10)?,
-                        z: at(11)?,
-                        side: dir(at(12)?),
-                    };
-                    if at(16) == Some(1) {
-                        call = Some((column, at(17)?));
-                    }
-                    Held::Elevator(create_engine::elevator::Elevator {
-                        anchor: [at(0)?, at(1)?, at(2)?],
-                        initial: at(3)?,
-                        offset: f(at(4)?),
-                        y: crate::glue::finite_f64(f64::from_bits(
-                            (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
-                        )),
-                        prev: f(at(7)?),
-                        arrived: at(8)? != 0,
-                        range: at(9)?,
-                        column,
-                        contact_y: at(13)?,
-                        min_contact: at(14)?,
-                        max_contact: at(15)?,
-                        blocks: blocks(c, "")?,
-                        lazy: create_engine::block_entity::SmartBlockEntity::new(
-                            create_engine::elevator::LAZY_TICK_RATE,
-                        ),
-                    })
-                }
-                _ => return None,
-            };
-            // Its actors found again from its blocks, with what it carried besides.
-            let extras = actors::extras_from_nbt(c);
-            let carried = match &held {
-                Held::Pulley(x) => {
-                    actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
-                }
-                Held::Elevator(e) => {
-                    actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
-                }
-                Held::Clock(_) => extras,
-            };
-            let empty =
-                carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
-            PULLEY_CARRIED.with_borrow_mut(|m| {
-                if empty {
-                    m.remove(&(lv.dim, pos));
-                } else {
-                    m.insert((lv.dim, pos), carried);
-                }
-            });
-            Some((pos, held, call))
-        })
-        .collect();
     let dim = lv.dim;
+    let mut saved: Vec<Saved> = Vec::with_capacity(list.len());
+    for t in list {
+        let Tag::Compound(c) = t else { continue };
+        let Some((pos, mut held, call)) = decode_saved(&*lv.host, c) else {
+            crate::create_log!("[create] skipped a damaged saved lift in a column");
+            continue;
+        };
+        actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+        if c.contains_key(&"moved".into()) {
+            ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
+        }
+        if let Held::Pulley(x) = &mut held {
+            x.limit =
+                super::limit_from_nbt(dim, pos, c).map(|l| crate::glue::finite_f32(l).max(0.0));
+        }
+        // Its actors found again from its blocks, with what it carried besides.
+        let extras = actors::extras_from_nbt(c);
+        let carried = match &held {
+            Held::Pulley(x) => {
+                actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
+            }
+            Held::Elevator(e) => {
+                actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
+            }
+            Held::Clock(_) => extras,
+        };
+        let empty =
+            carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
+        PULLEY_CARRIED.with_borrow_mut(|m| {
+            if empty {
+                m.remove(&(dim, pos));
+            } else {
+                m.insert((dim, pos), carried);
+            }
+        });
+        saved.push((pos, held, call));
+    }
     with_world(|w| {
         let l = &mut w.dims[dim].lifts;
         let mut held = Vec::with_capacity(saved.len());
@@ -2157,15 +2243,19 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
 
 /// Elevator contacts' names, door setting and floor shown (`ElevatorContactBlockEntity.write`:
 /// `ShortName`, `LongName`, `LastReportedCurrentFloor`, and the door behaviour's `DoorControl`),
-/// as an older version saved them under `create_contacts`.
+/// as an older version saved them under `create_contacts`, by position; none (a stale key
+/// gone) for a column with none.
 pub(super) fn contacts_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     let dim = lv.dim;
     let list: Vec<Tag> = with_world(|w| {
-        w.dims[dim]
+        let mut here: Vec<_> = w.dims[dim]
             .lifts
             .contacts
             .iter()
             .filter(|(p, _)| [p[0] >> 4, p[2] >> 4] == chunk)
+            .collect();
+        here.sort_by_key(|(p, _)| **p);
+        here.into_iter()
             .map(|(p, c)| {
                 let mut t = Compound::new();
                 t.insert("Pos".into(), Tag::IntArray(p.to_vec()));
@@ -2188,7 +2278,9 @@ pub(super) fn contacts_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
             .collect()
     })
     .unwrap_or_default();
-    if !list.is_empty() {
+    if list.is_empty() {
+        data.remove(&"create_contacts".into());
+    } else {
         data.insert("create_contacts".into(), Tag::List(list));
     }
 }
@@ -2387,5 +2479,149 @@ mod tests {
         assert_eq!(s.blocks[&[0, 67, 0]], bedrock);
         assert_eq!(s.blocks[&[0, 68, 0]], bedrock);
         assert_eq!(s.writes, [([0, 69, 0], rope, expected_flags())]);
+    }
+
+    /// A saved clock entry at `[1, 64, 1]`: `blocks` (offsets) and a state text each in `states`.
+    fn clock_entry(blocks: &[i32], states: &[&str], facing: i32, hands: i32) -> Compound {
+        let mut c = Compound::new();
+        c.insert("pos".into(), Tag::IntArray(vec![1, 64, 1]));
+        c.insert("kind".into(), Tag::IntArray(vec![0]));
+        let bits = |f: f32| f.to_bits() as i32;
+        c.insert(
+            "nums".into(),
+            Tag::IntArray(vec![facing, hands, bits(0.0), bits(0.0), bits(8.0), 0]),
+        );
+        c.insert("blocks".into(), Tag::IntArray(blocks.to_vec()));
+        c.insert(
+            "states".into(),
+            Tag::List(states.iter().map(|s| Tag::String((*s).into())).collect()),
+        );
+        c
+    }
+
+    /// `entry` as an elevator that moved (`moved`).
+    fn moved(mut entry: Compound) -> Compound {
+        entry.insert("moved".into(), Tag::Byte(1));
+        entry
+    }
+
+    fn lifts_data(entries: Vec<Compound>) -> Compound {
+        let mut data = Compound::new();
+        data.insert(
+            "create_lifts".into(),
+            Tag::List(entries.into_iter().map(Tag::Compound).collect()),
+        );
+        data
+    }
+
+    fn saved_in_column() -> usize {
+        with_world(|w| w.dims[0].lifts.column(0, 0).len()).unwrap()
+    }
+
+    #[test]
+    fn loading_skips_damaged_entries_and_publishes_nothing_of_them() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::loading_skips_damaged_entries_and_publishes_nothing_of_them",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let one = [0, 0, 0];
+                    let damaged = vec![
+                        // Offsets that are not whole threes.
+                        moved(clock_entry(&[0, 0, 0, 1], &[STONE], 2, 0)),
+                        // More states than blocks.
+                        moved(clock_entry(&one, &[STONE, STONE], 2, 0)),
+                        // A direction that is none.
+                        moved(clock_entry(&one, &[STONE], 6, 0)),
+                        moved(clock_entry(&one, &[STONE], -1, 0)),
+                        // A hand arrangement that is no byte.
+                        moved(clock_entry(&one, &[STONE], 2, 300)),
+                        moved(clock_entry(&one, &[STONE], 2, -1)),
+                    ];
+                    chunk_load(&mut lv, &lifts_data(damaged));
+                    assert!(ELEVATOR_MOVED.with_borrow(HashSet::is_empty));
+                    assert!(PULLEY_CARRIED.with_borrow(HashMap::is_empty));
+                    assert_eq!(saved_in_column(), 0);
+
+                    let good = moved(clock_entry(&one, &[STONE], 2, 1));
+                    chunk_load(&mut lv, &lifts_data(vec![good]));
+                    assert!(ELEVATOR_MOVED.with_borrow(|m| m.contains(&(0, [1, 64, 1]))));
+                    assert_eq!(saved_in_column(), 1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn saving_a_column_with_none_removes_the_stale_keys_and_sorts_contacts() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        use create_engine::lifts::ContactNames;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::saving_a_column_with_none_removes_the_stale_keys_and_sorts_contacts",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mut data = Compound::new();
+                    data.insert("create_lifts".into(), Tag::List(Vec::new()));
+                    data.insert("create_contacts".into(), Tag::List(Vec::new()));
+                    chunk_save(&lv, [0, 0], &mut data);
+                    contacts_save(&lv, [0, 0], &mut data);
+                    assert!(data.is_empty());
+
+                    let at: Vec<[i32; 3]> = (0..12).rev().map(|i| [i, 64, 15 - i]).collect();
+                    with_world(|w| {
+                        for p in &at {
+                            w.dims[0].lifts.contacts.insert(
+                                *p,
+                                ContactNames {
+                                    short: format!("{}", p[0]),
+                                    ..ContactNames::default()
+                                },
+                            );
+                        }
+                    });
+                    contacts_save(&lv, [0, 0], &mut data);
+                    let Some(Tag::List(list)) = data.get(&"create_contacts".into()) else {
+                        panic!("contacts were not saved");
+                    };
+                    let saved: Vec<Vec<i32>> = list
+                        .iter()
+                        .map(|t| match t {
+                            Tag::Compound(c) => match c.get(&"Pos".into()) {
+                                Some(Tag::IntArray(p)) => p.clone(),
+                                _ => panic!("no position"),
+                            },
+                            _ => panic!("not a compound"),
+                        })
+                        .collect();
+                    let mut sorted = saved.clone();
+                    sorted.sort();
+                    assert_eq!(saved.len(), 12);
+                    assert_eq!(saved, sorted);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn putting_back_empty_extras_removes_the_stale_entry() {
+        let mut s = server();
+        let pos = [3, 70, 3];
+        let glue = create_engine::actors::Carried {
+            glue: vec![create_engine::glue::Glue::span([0; 3], [1; 3])],
+            ..Carried::default()
+        };
+        let mut lv = s.level();
+        put_lift(&mut lv, pos, glue);
+        assert!(PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
+        put_lift(&mut lv, pos, Carried::default());
+        assert!(!PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
     }
 }
