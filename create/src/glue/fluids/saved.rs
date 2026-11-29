@@ -117,6 +117,38 @@ fn fluid_tank_of(c: &Compound) -> Option<(Fluid, u32)> {
     fluid_of(c).map(|f| (f, int(c, "Amount").max(0) as u32))
 }
 
+/// What `ItemDrainBlockEntity.write` saved: its fluid, `ProcessingTicks` (never negative) and
+/// `HeldItem`, whose `BeltPosition` is 0 to 1 (0 when not a finite number).
+fn drain_of(c: &Compound) -> create_engine::drain::Drain {
+    let held = match c.get(&"HeldItem".into()) {
+        Some(Tag::Compound(h)) => {
+            let item = match h.get(&"Item".into()) {
+                Some(Tag::String(s)) => s.to_string_lossy(),
+                _ => String::new(),
+            };
+            let position = float(h, "BeltPosition");
+            let position = if position.is_finite() {
+                position.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (!item.is_empty()).then(|| create_engine::drain::Held {
+                item,
+                count: int(h, "Count").clamp(1, 64) as u8,
+                position,
+                prev: position,
+                from: create_engine::kinetics::Dir::ALL[int(h, "From").clamp(0, 5) as usize],
+            })
+        }
+        _ => None,
+    };
+    create_engine::drain::Drain {
+        held,
+        processing: int(c, "ProcessingTicks").max(0),
+        fluid: fluid_tank_of(c),
+    }
+}
+
 /// `FluidTankBlockEntity.write` (with its `BoilerData`), `SmartFluidPipeBlockEntity`'s filter,
 /// `HosePulleyBlockEntity.write`, `CreativeFluidTankBlockEntity`'s fluid,
 /// `SpoutBlockEntity.write`, `ItemDrainBlockEntity.write` and `FluidTransportBehaviour.write` of
@@ -298,30 +330,60 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
             d.spouts.insert(pos, s);
         }
         if let Some(c) = compound(DRAIN) {
-            let dr = d.drains.entry(pos).or_default();
-            dr.fluid = fluid_tank_of(c);
-            dr.processing = int(c, "ProcessingTicks");
-            dr.held = match c.get(&"HeldItem".into()) {
-                Some(Tag::Compound(h)) => {
-                    let item = match h.get(&"Item".into()) {
-                        Some(Tag::String(s)) => s.to_string_lossy(),
-                        _ => String::new(),
-                    };
-                    let position = float(h, "BeltPosition");
-                    (!item.is_empty()).then(|| create_engine::drain::Held {
-                        item,
-                        count: int(h, "Count").clamp(1, 64) as u8,
-                        position,
-                        prev: position,
-                        from: create_engine::kinetics::Dir::ALL
-                            [int(h, "From").clamp(0, 5) as usize],
-                    })
-                }
-                _ => None,
-            };
+            d.drains.insert(pos, drain_of(c));
         }
         if let Some(b) = transport {
             d.fluid_transport.pipes.insert(pos, b);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drain_with(position: Tag, ticks: i32) -> Compound {
+        Compound::from([
+            ("ProcessingTicks".into(), Tag::Int(ticks)),
+            (
+                "HeldItem".into(),
+                Tag::Compound(Compound::from([
+                    ("Item".into(), Tag::String("create:cogwheel".into())),
+                    ("Count".into(), Tag::Int(1)),
+                    ("BeltPosition".into(), position),
+                    ("From".into(), Tag::Int(2)),
+                ])),
+            ),
+        ])
+    }
+
+    fn position(c: &Compound) -> f32 {
+        let held = drain_of(c).held.unwrap();
+        assert_eq!(held.position, held.prev);
+        held.position
+    }
+
+    #[test]
+    fn drain_belt_position_is_finite_and_within_the_belt() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(position(&drain_with(Tag::Float(bad.to_bits()), 0)), 0.0);
+        }
+        let at = |p: f32| position(&drain_with(Tag::Float(p.to_bits()), 0));
+        assert_eq!(at(-3.5), 0.0);
+        assert_eq!(at(7.0), 1.0);
+        assert_eq!(at(0.25), 0.25);
+        assert_eq!(at(1.0), 1.0);
+        // Not a float at all: as before, 0.
+        assert_eq!(position(&drain_with(Tag::Int(5), 0)), 0.0);
+    }
+
+    #[test]
+    fn drain_processing_ticks_are_never_negative() {
+        let ticks = |t: i32| drain_of(&drain_with(Tag::Float(0.5f32.to_bits()), t)).processing;
+        assert_eq!(ticks(i32::MIN), 0);
+        assert_eq!(ticks(-1), 0);
+        assert_eq!(ticks(0), 0);
+        assert_eq!(ticks(17), 17);
+        assert_eq!(ticks(i32::MAX), i32::MAX);
+    }
 }
