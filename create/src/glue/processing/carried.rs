@@ -6,13 +6,13 @@
 //! it holds mid-craft (`Phase`, `CountDown`, `GroupedItems`: they ride and go back rather than
 //! drop). The keys are this module's.
 
-use super::persist::{CREATIVE_BURNER, heat_of};
+use super::persist::{CREATIVE_BURNER, basin_amount, burner_from, slot_count};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::world::Dimension;
-use create_engine::{basin, burner, crafter, crafter_input, saw, tank};
+use create_engine::{basin, crafter, crafter_input, tank};
 use mod_api::{Compound, Tag};
 
 const BURNER: &str = "Burner";
@@ -110,33 +110,6 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     });
 }
 
-/// The burner [`carry_out`] wrote as `[fuel, remaining]` (a creative burner's heat in place of
-/// the burn time). The burn time counts down from zero.
-fn burner_from([kind, value]: [i32; 2]) -> burner::Burner {
-    if kind == CREATIVE_BURNER {
-        burner::Burner {
-            creative: Some(heat_of(value)),
-            ..burner::Burner::default()
-        }
-    } else {
-        burner::Burner {
-            fuel: burner::Fuel::from_index(kind),
-            remaining: value.max(0),
-            ..burner::Burner::default()
-        }
-    }
-}
-
-/// A saw's time left from its saved state's first number (a float's bits). It is negative only
-/// as `-1`, waiting, but never NaN or infinite: that, like a missing one, is `0`.
-fn saw_remaining(state: &[i32]) -> f32 {
-    state
-        .first()
-        .map(|b| f32::from_bits(*b as u32))
-        .filter(|r| r.is_finite())
-        .unwrap_or(0.0)
-}
-
 /// A crafter's joined inputs as [`carry_out`] wrote them, turned with the structure: whether it
 /// controls its group, then each crafter's offset as three ints. A record with ints left over,
 /// or an offset the turn overflows, is no record.
@@ -220,7 +193,7 @@ pub(super) fn carry_in(
             let Some(&v) = ints(BURNER).and_then(|v| <&[i32; 2]>::try_from(v).ok()) else {
                 return;
             };
-            let b = burner_from(v);
+            let b = burner_from(v[0], v[1]);
             with_world(|w| w.read_burner(dim, pos, b));
         }
         Block::Basin => {
@@ -229,7 +202,7 @@ pub(super) fn carry_in(
             };
             let keys = crate::glue::fluids::fluid_keys(data, BASIN);
             let tank = |i: usize| {
-                tank::Codes::fluid(&keys, v[2 * i]).map(|f| (f, v[2 * i + 1].clamp(0, 1000) as u32))
+                tank::Codes::fluid(&keys, v[2 * i]).map(|f| (f, basin_amount(v[2 * i + 1])))
             };
             let t = basin::Tanks {
                 input: [tank(0), tank(1)],
@@ -254,17 +227,18 @@ pub(super) fn carry_in(
                     else {
                         return None;
                     };
-                    Some((id.to_string_lossy(), (*n).clamp(1, 255) as u8))
+                    Some((id.to_string_lossy(), slot_count(*n)))
                 })
                 .collect();
+            // `[remaining's bits, applied, index]`, converted once here; `saw_from` bounds them.
             let state = ints(SAW_STATE).unwrap_or_default();
-            let s = saw::Saw {
+            let s = super::saw::saw_from(
                 slots,
-                remaining: saw_remaining(state),
-                applied: state.get(1).is_some_and(|v| *v != 0),
-                index: state.get(2).map_or(0, |v| (*v).max(0) as usize),
-                ..saw::Saw::default()
-            };
+                state.first().map_or(0.0, |b| f32::from_bits(*b as u32)),
+                state.get(1).is_some_and(|v| *v != 0),
+                state.get(2).copied().unwrap_or(0),
+                None,
+            );
             with_world(|w| w.dims[dim].saws.insert(pos, s));
         }
         Block::MechanicalCrafter => {
@@ -291,28 +265,20 @@ pub(super) fn carry_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::burner;
 
     fn quarter_turn() -> Transform {
         Transform::from_place(|[x, y, z]| [z, y, -x])
     }
 
     #[test]
-    fn saw_remaining_rejects_non_finite_and_keeps_waiting() {
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(saw_remaining(&[bad.to_bits() as i32]), 0.0);
-        }
-        assert_eq!(saw_remaining(&[]), 0.0);
-        assert_eq!(saw_remaining(&[(-1.0f32).to_bits() as i32]), -1.0);
-        assert_eq!(saw_remaining(&[42.5f32.to_bits() as i32]), 42.5);
-    }
-
-    #[test]
     fn negative_burn_time_and_countdown_clamp_to_zero() {
-        let b = burner_from([1, i32::MIN]);
+        use super::super::persist::heat_of;
+        let b = burner_from(1, i32::MIN);
         assert_eq!((b.fuel, b.remaining), (burner::Fuel::Normal, 0));
-        let b = burner_from([2, 3200]);
+        let b = burner_from(2, 3200);
         assert_eq!((b.fuel, b.remaining), (burner::Fuel::Special, 3200));
-        assert_eq!(burner_from([CREATIVE_BURNER, 4]).creative, Some(heat_of(4)));
+        assert_eq!(burner_from(CREATIVE_BURNER, 4).creative, Some(heat_of(4)));
         for bad in [-1, i32::MIN] {
             let c = crafter_from(&[1, bad], &Compound::new()).unwrap();
             assert_eq!((c.phase, c.count_down), (crafter::Phase::Accepting, 0));

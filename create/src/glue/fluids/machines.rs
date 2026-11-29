@@ -7,6 +7,7 @@ use super::super::processing::{self, recipes};
 use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use super::saved;
 use crate::glue::names::Named as _;
 use create_engine::spout::{self, Filling};
 use create_engine::tank::Fluid;
@@ -470,6 +471,24 @@ pub(super) fn give_back_drained(
 /// compound per held stack.
 const KEY: &str = "create_machines";
 
+/// One `drain_items` entry of an older column: the drain's position, then its held stack and
+/// `ProcessingTicks` read by the decoder the save loader and a carried drain share
+/// (`saved::held_of`, `saved::processing_ticks`); none without a three-number `Pos`.
+fn legacy_drain_item(c: &Compound) -> Option<([i32; 3], create_engine::drain::Drain)> {
+    let Some(Tag::IntArray(p)) = c.get(&"Pos".into()) else {
+        return None;
+    };
+    let &[x, y, z] = p.as_slice() else {
+        return None;
+    };
+    let drain = create_engine::drain::Drain {
+        held: saved::held_of(c),
+        processing: saved::processing_ticks(c),
+        fluid: None,
+    };
+    Some(([x, y, z], drain))
+}
+
 /// What an older version saved with a column of its spouts and drains, put back (the blocks
 /// found later keep it).
 pub(super) fn chunk_load(dim: usize, data: &Compound) {
@@ -506,32 +525,83 @@ pub(super) fn chunk_load(dim: usize, data: &Compound) {
             let Tag::Compound(c) = t else {
                 continue;
             };
-            let get = |k: &str| c.get(&k.into());
-            let (Some(Tag::IntArray(p)), Some(Tag::String(item))) = (get("Pos"), get("Item"))
-            else {
+            let Some((pos, drain)) = legacy_drain_item(&c) else {
                 continue;
             };
-            let &[x, y, z] = p.as_slice() else {
-                continue;
-            };
-            let int = |k: &str| match get(k) {
-                Some(Tag::Int(v)) => *v,
-                _ => 0,
-            };
-            let position = match get("BeltPosition") {
-                Some(Tag::Float(b)) => f32::from_bits(*b),
-                _ => 0.0,
-            };
-            let from = create_engine::kinetics::Dir::ALL[int("From").clamp(0, 5) as usize];
-            let dr = d.drains.entry([x, y, z]).or_default();
-            dr.processing = int("ProcessingTicks");
-            dr.held = Some(create_engine::drain::Held {
-                item: item.to_string_lossy(),
-                count: int("Count").clamp(1, 64) as u8,
-                position,
-                prev: position,
-                from,
-            });
+            let dr = d.drains.entry(pos).or_default();
+            dr.processing = drain.processing;
+            dr.held = drain.held;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(pos: Tag, item: Tag, count: i32, belt: Tag, ticks: i32) -> Compound {
+        Compound::from([
+            ("Pos".into(), pos),
+            ("Item".into(), item),
+            ("Count".into(), Tag::Int(count)),
+            ("BeltPosition".into(), belt),
+            ("From".into(), Tag::Int(2)),
+            ("ProcessingTicks".into(), Tag::Int(ticks)),
+        ])
+    }
+
+    fn at(x: i32, y: i32, z: i32) -> Tag {
+        Tag::IntArray(vec![x, y, z])
+    }
+
+    fn cogwheel() -> Tag {
+        Tag::String("create:cogwheel".into())
+    }
+
+    #[test]
+    fn legacy_drain_items_read_through_the_shared_drain_decoder() {
+        let belt = |p: f32| Tag::Float(p.to_bits());
+        let read = |c: &Compound| legacy_drain_item(c).unwrap();
+
+        let (pos, drain) = read(&entry(at(1, -2, 3), cogwheel(), 5, belt(0.25), 17));
+        assert_eq!(pos, [1, -2, 3]);
+        assert_eq!(drain.processing, 17);
+        let held = drain.held.unwrap();
+        assert_eq!((held.count, held.position, held.prev), (5, 0.25, 0.25));
+
+        // A count up to the item stack's 99, a belt position within the belt, ticks not below 0.
+        let (_, drain) = read(&entry(at(0, 0, 0), cogwheel(), 99, belt(7.0), -4));
+        assert_eq!(drain.processing, 0);
+        let held = drain.held.unwrap();
+        assert_eq!((held.count, held.position), (99, 1.0));
+        let (_, drain) = read(&entry(at(0, 0, 0), cogwheel(), 0, belt(f32::NAN), 0));
+        let held = drain.held.unwrap();
+        assert_eq!((held.count, held.position), (1, 0.0));
+
+        // No item: no held stack, as for a carried or saved drain.
+        let empty = Tag::String("".into());
+        assert!(
+            read(&entry(at(0, 0, 0), empty, 1, belt(0.5), 3))
+                .1
+                .held
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn legacy_drain_items_need_a_three_number_position() {
+        let belt = Tag::Float(0);
+        assert!(legacy_drain_item(&entry(at(1, 2, 3), cogwheel(), 1, belt.clone(), 0)).is_some());
+        assert!(
+            legacy_drain_item(&entry(
+                Tag::IntArray(vec![1, 2]),
+                cogwheel(),
+                1,
+                belt.clone(),
+                0
+            ))
+            .is_none()
+        );
+        assert!(legacy_drain_item(&entry(Tag::Int(1), cogwheel(), 1, belt, 0)).is_none());
+    }
 }

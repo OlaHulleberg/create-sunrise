@@ -8,7 +8,6 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
-use create_engine::kinetics::Dir;
 use create_engine::tank::{Codes, Fluid};
 use mod_api::{Compound, Tag};
 
@@ -31,7 +30,7 @@ fn tank_of(data: &Compound, key: &str) -> Option<Option<(Fluid, u32)>> {
     match data.get(&key.into()) {
         Some(Tag::IntArray(v)) if v.len() == 2 => {
             let keys = super::fluid_keys(data, key);
-            Some(Codes::fluid(&keys, v[0]).map(|f| (f, v[1].max(0) as u32)))
+            Some(Codes::fluid(&keys, v[0]).map(|f| (f, super::saved::tank_amount(v[1]))))
         }
         _ => None,
     }
@@ -92,37 +91,11 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     });
 }
 
-/// The held stack and `ProcessingTicks` [`carry_out`] wrote under `DRAIN_ITEM`. `BeltPosition`
-/// runs 0 to 1 (`drain::Held`): a stored NaN or infinity is no position (as a missing one), and
-/// ticks count down from zero.
+/// The held stack and `ProcessingTicks` [`carry_out`] wrote under `DRAIN_ITEM`, read as the
+/// save loader reads a drain's (`saved::held_of`, `saved::processing_ticks`: one decoder, one
+/// set of bounds).
 fn held_of(c: &Compound) -> Option<(create_engine::drain::Held, i32)> {
-    let get = |k: &str| c.get(&k.into());
-    let int = |k: &str| match get(k) {
-        Some(Tag::Int(v)) => *v,
-        _ => 0,
-    };
-    let Some(Tag::String(item)) = get("Item") else {
-        return None;
-    };
-    let position = match get("BeltPosition") {
-        Some(Tag::Float(b)) => {
-            let p = f32::from_bits(*b);
-            if p.is_finite() {
-                p.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
-        _ => 0.0,
-    };
-    let held = create_engine::drain::Held {
-        item: item.to_string_lossy(),
-        count: int("Count").clamp(1, 255) as u8,
-        position,
-        prev: position,
-        from: Dir::ALL[int("From").clamp(0, 5) as usize],
-    };
-    Some((held, int("ProcessingTicks").max(0)))
+    super::saved::held_of(c).map(|h| (h, super::saved::processing_ticks(c)))
 }
 
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
@@ -216,6 +189,30 @@ mod tests {
         for bad in [-1, i32::MIN] {
             let (_, ticks) = held_of(&drain_item(Tag::Float(0), bad)).unwrap();
             assert_eq!(ticks, 0);
+        }
+    }
+
+    /// A drain carried and the same drain saved read back with the same bounds.
+    #[test]
+    fn carried_and_saved_drains_agree_on_every_bound() {
+        let positions = [f32::NAN, f32::INFINITY, -3.5, 0.25, 1.0, 7.0];
+        for count in [i32::MIN, 0, 1, 64, 99, 100, 255, i32::MAX] {
+            for position in positions {
+                for ticks in [i32::MIN, -1, 0, 17, i32::MAX] {
+                    let mut carried = drain_item(Tag::Float(position.to_bits()), ticks);
+                    carried.insert("Count".into(), Tag::Int(count));
+                    let mut held = carried.clone();
+                    held.remove(&"ProcessingTicks".into());
+                    let saved = Compound::from([
+                        ("ProcessingTicks".into(), Tag::Int(ticks)),
+                        ("HeldItem".into(), Tag::Compound(held)),
+                    ]);
+                    let drain = super::super::saved::drain_of(&saved);
+                    let (h, t) = held_of(&carried).unwrap();
+                    assert_eq!(drain.held, Some(h));
+                    assert_eq!(drain.processing, t);
+                }
+            }
         }
     }
 }

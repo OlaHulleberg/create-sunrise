@@ -9,8 +9,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::filter::Filter;
-use create_engine::lever::Lever;
-use create_engine::observe::{Observer, Switch};
+use create_engine::observe::Observer;
 use mod_api::{Compound, Tag};
 
 const LINK: &str = "LinkFrequency";
@@ -71,7 +70,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             })
             .flatten();
             if let Some(l) = lever {
-                let left = lever_left(l.due, now);
+                let left = super::saved::change_timer(&l, now);
                 out.insert(LEVER.into(), Tag::IntArray(vec![i32::from(l.state), left]));
             }
         }
@@ -109,48 +108,16 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
-/// What a lever has left of its change timer at game time `now` (`ChangeTimer`, 0 to 15).
-/// Game times come from the saved world, so the difference saturates.
-fn lever_left(due: Option<i64>, now: i64) -> i32 {
-    due.map_or(0, |t| t.saturating_sub(now).clamp(0, 15) as i32)
-}
-
-/// The lever [`carry_out`] wrote: a state of 0 to 15 and a change pending when `left` is above 0.
-fn lever_from(state: i32, left: i32, now: i64) -> Lever {
-    Lever {
-        state: state.clamp(0, 15) as u8,
-        due: (left > 0).then(|| now.saturating_add(i64::from(left.min(15)))),
-    }
-}
-
 /// A smart observer from the filter it carried, or none when it carried nothing: a block that
-/// rode without a filter keeps what it has where it lands (as the switch and the link do).
-fn observer_from(data: &Compound, filter: impl Fn(&Tag) -> Option<Filter>) -> Option<Observer> {
+/// rode without a filter keeps what it has where it lands (as the switch and the link do). It
+/// carries no countdown, so it is read as the save loader reads one with `TurnOff` 0.
+fn observer_from(
+    data: &Compound,
+    now: i64,
+    filter: impl Fn(&Tag) -> Option<Filter>,
+) -> Option<Observer> {
     let tag = data.get(&OBSERVER.into())?;
-    Some(Observer {
-        filter: filter(tag),
-        ..Observer::default()
-    })
-}
-
-/// The switch [`carry_out`] wrote. Its levels, bounds and thresholds are item or fluid amounts
-/// (`Switch::update_level`, the switch screen's ranges), none below -1 (no inventory read yet).
-fn switch_from(
-    [on_above, off_below, flags, level, min, max]: [i32; 6],
-    filter: Option<Filter>,
-) -> Switch {
-    Switch {
-        on_above: on_above.max(-1),
-        off_below: off_below.max(-1),
-        inverted: flags & 1 != 0,
-        in_stacks: flags & 2 != 0,
-        state: flags & 4 != 0,
-        powered: flags & 8 != 0,
-        filter,
-        level: level.max(-1),
-        min: min.max(-1),
-        max: max.max(-1),
-    }
+    Some(super::saved::observer(filter(tag), 0, now))
 }
 
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
@@ -187,12 +154,12 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
         }
         Block::AnalogLever => {
             if let Some(&[state, left]) = ints(LEVER) {
-                let l = lever_from(state, left, now);
+                let l = super::saved::lever(state, left, now);
                 with_world(|w| w.dims[dim].levers.read(pos, l));
             }
         }
         Block::ContentObserver => {
-            if let Some(o) = observer_from(data, |t| filters::filter_from_nbt(host, t)) {
+            if let Some(o) = observer_from(data, now, |t| filters::filter_from_nbt(host, t)) {
                 with_world(|w| w.dims[dim].detectors.read_observer(pos, o));
             }
         }
@@ -200,7 +167,7 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             let Some(&v) = ints(SWITCH).and_then(|v| <&[i32; 6]>::try_from(v).ok()) else {
                 return;
             };
-            let s = switch_from(v, filter(SWITCH_FILTER));
+            let s = super::saved::switch_from_packed(v, filter(SWITCH_FILTER));
             with_world(|w| w.dims[dim].detectors.read_switch(pos, s));
         }
         _ => {}
@@ -210,39 +177,100 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::observe::Switch;
 
     #[test]
     fn lever_timer_survives_extreme_game_times() {
-        assert_eq!(lever_left(Some(i64::MAX), i64::MIN), 15);
-        assert_eq!(lever_left(Some(i64::MIN), i64::MAX), 0);
-        assert_eq!(lever_left(Some(110), 100), 10);
-        assert_eq!(lever_left(None, i64::MAX), 0);
-        let l = lever_from(7, 15, i64::MAX);
-        assert_eq!((l.state, l.due), (7, Some(i64::MAX)));
-        let l = lever_from(99, i32::MAX, i64::MIN);
-        assert_eq!((l.state, l.due), (15, Some(i64::MIN + 15)));
-        assert_eq!(
-            lever_from(-4, 0, 5),
-            Lever {
-                state: 0,
-                due: None
-            }
-        );
-        assert_eq!(lever_from(3, 6, 100).due, Some(106));
+        use super::super::saved::change_timer;
+        let at = |due| create_engine::lever::Lever { state: 0, due };
+        assert_eq!(change_timer(&at(Some(i64::MAX)), i64::MIN), 15);
+        assert_eq!(change_timer(&at(Some(i64::MIN)), i64::MAX), 0);
+        assert_eq!(change_timer(&at(Some(110)), 100), 10);
+        assert_eq!(change_timer(&at(None), i64::MAX), 0);
     }
 
     #[test]
     fn observer_without_its_key_is_not_read() {
         let stub = |_: &Tag| Some(Filter::item("minecraft:stone"));
-        assert!(observer_from(&Compound::new(), stub).is_none());
+        assert!(observer_from(&Compound::new(), 0, stub).is_none());
         let data = Compound::from([(OBSERVER.into(), Tag::Byte(0))]);
-        assert!(observer_from(&data, stub).is_some_and(|o| o.filter.is_some()));
-        assert!(observer_from(&data, |_| None).is_some_and(|o| o.filter.is_none()));
+        assert!(observer_from(&data, 0, stub).is_some_and(|o| o.filter.is_some()));
+        assert!(observer_from(&data, 0, |_| None).is_some_and(|o| o.filter.is_none()));
+    }
+
+    fn legacy(redstone: Compound, now: i64) -> super::super::saved::Saved {
+        super::super::saved::redstone_from_nbt(now, &redstone, |_| None)
+    }
+
+    /// A lever, observer or switch rides, is saved and sits in an older column under the same
+    /// bounds: each goes through `saved`'s one decoder.
+    #[test]
+    fn carried_saved_and_legacy_countdowns_agree_on_every_cap() {
+        use super::super::saved::{lever, observer};
+        let now = 1_000;
+        for left in [i32::MIN, -1, 0, 1, 15, 16, 64, 65, i32::MAX] {
+            let want = observer(None, left, now);
+            assert!(want.off_at.is_none_or(|t| t > now && t <= now + 64));
+            let nums = Tag::IntArray(vec![1, 2, 3, left]);
+            let observers = Compound::from([("nums".into(), nums)]);
+            let (_, got, _) = legacy(
+                Compound::from([("observers".into(), Tag::Compound(observers))]),
+                now,
+            );
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].1.off_at, want.off_at, "observer countdown {left}");
+            for state in [i32::MIN, -4, 0, 7, 15, 99, i32::MAX] {
+                let want = lever(state, left, now);
+                assert!(want.state <= 15);
+                assert!(want.due.is_none_or(|t| t > now && t <= now + 15));
+                let levers = Tag::IntArray(vec![1, 2, 3, state, left]);
+                let (got, _, _) = legacy(Compound::from([("levers".into(), levers)]), now);
+                assert_eq!(got, vec![([1, 2, 3], want)]);
+            }
+        }
+        let capped = observer(None, i32::MAX, now);
+        assert_eq!(capped.off_at, Some(now + 64));
+        assert_eq!(lever(0, i32::MAX, now).due, Some(now + 15));
+        assert_eq!(observer(None, 0, now).off_at, None);
+    }
+
+    #[test]
+    fn lever_state_and_timer_survive_extreme_game_times() {
+        use super::super::saved::lever;
+        let l = lever(7, 15, i64::MAX);
+        assert_eq!((l.state, l.due), (7, Some(i64::MAX)));
+        let l = lever(99, i32::MAX, i64::MIN);
+        assert_eq!((l.state, l.due), (15, Some(i64::MIN + 15)));
+        let l = lever(-4, 0, 5);
+        assert_eq!((l.state, l.due), (0, None));
+        assert_eq!(lever(3, 6, 100).due, Some(106));
+    }
+
+    #[test]
+    fn carried_and_legacy_switches_agree_on_every_amount_bound() {
+        use super::super::saved::switch_from_packed;
+        let amounts = [i32::MIN, -5, -1, 0, 30, 128, i32::MAX];
+        for a in amounts {
+            let packed = [a, a, 0b1010, a, a, a];
+            let want = switch_from_packed(packed, None);
+            assert_eq!(
+                (want.on_above, want.level, want.max),
+                (a.max(-1), a.max(-1), a.max(-1))
+            );
+            let nums = Tag::IntArray(vec![1, 2, 3, a, a, 0b1010, a, a, a]);
+            let switches = Compound::from([("nums".into(), nums)]);
+            let (_, _, got) = legacy(
+                Compound::from([("switches".into(), Tag::Compound(switches))]),
+                0,
+            );
+            assert_eq!(got, vec![([1, 2, 3], want)]);
+        }
     }
 
     #[test]
     fn switch_settings_never_fall_below_their_floor() {
-        let s = switch_from([i32::MIN, -5, 0b1101, i32::MIN, i32::MIN, i32::MIN], None);
+        let packed = super::super::saved::switch_from_packed;
+        let s = packed([i32::MIN, -5, 0b1101, i32::MIN, i32::MIN, i32::MIN], None);
         assert_eq!(
             (s.on_above, s.off_below, s.level, s.min, s.max),
             (-1, -1, -1, -1, -1)
@@ -251,9 +279,9 @@ mod tests {
             (s.inverted, s.in_stacks, s.state, s.powered),
             (true, false, true, true)
         );
-        let s = switch_from([128, 64, 0, -1, 0, 0], None);
+        let s = packed([128, 64, 0, -1, 0, 0], None);
         assert_eq!(s, Switch::default());
-        let s = switch_from([30, 10, 2, 20, 0, 64], None);
+        let s = packed([30, 10, 2, 20, 0, 64], None);
         assert_eq!((s.on_above, s.off_below, s.level, s.max), (30, 10, 20, 64));
     }
 }

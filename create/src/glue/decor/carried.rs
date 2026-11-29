@@ -8,8 +8,7 @@ use super::with;
 use crate::glue::server::ServerLevel;
 use create_engine::Block;
 use create_engine::contraption::Transform;
-use create_engine::decor::{Bracket, BracketKind};
-use create_engine::kinetics::Dir;
+use create_engine::decor::Bracket;
 use mod_api::{Compound, ItemStack, Tag};
 
 const BRACKET: &str = "Bracket";
@@ -34,11 +33,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
         )
     });
     if let Some(b) = bracket {
-        let kind = match b.kind {
-            BracketKind::Pipe => 0,
-            BracketKind::Cog => 1,
-            BracketKind::Shaft => 2,
-        };
+        let kind = super::saved::bracket_kind(b.kind);
         out.insert(
             BRACKET.into(),
             Tag::IntArray(vec![
@@ -73,13 +68,13 @@ pub(super) fn carry_in(
 ) {
     let host = &*lv.host;
     let bracket = match data.get(&BRACKET.into()) {
-        Some(Tag::IntArray(v)) if v.len() == 4 => Some(Bracket {
-            wooden: v[0] != 0,
-            facing: turn.dir(Dir::ALL[v[1].clamp(0, 5) as usize]),
-            along_first: v[2] != 0,
-            kind: [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft]
-                [v[3].clamp(0, 2) as usize],
-        }),
+        Some(Tag::IntArray(v)) if v.len() == 4 => {
+            let b = super::saved::bracket_of(v[0] != 0, v[1], v[2] != 0, v[3]);
+            Some(Bracket {
+                facing: turn.dir(b.facing),
+                ..b
+            })
+        }
         _ => None,
     };
     let stack = |k: &str| match data.get(&k.into()) {

@@ -4,6 +4,7 @@
 //! Create's `mechanical_saw` and `mechanical_drill` damage types.
 
 use super::{recipes, stacks};
+use crate::glue::finite_f32;
 use crate::glue::logistics::{insert_into_from, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
@@ -819,13 +820,39 @@ pub(super) fn live_saw(dim: usize, pos: [i32; 3], fields: &mut Compound) {
     }
 }
 
+/// A saw's `recipeIndex` as saved or carried: never negative.
+fn recipe_index(i: i32) -> usize {
+    i.max(0) as usize
+}
+
+/// The saw every path reads (the save loader and the carry path): its `slots`, the time it has
+/// `remaining` (negative only as `-1`, waiting; never NaN or infinite, which is `0`, as a
+/// missing one), whether it has cut them, its recipe `index` and the assembly it is `progress`
+/// of.
+pub(super) fn saw_from(
+    slots: Vec<(String, u8)>,
+    remaining: f32,
+    applied: bool,
+    index: i32,
+    progress: Option<sequenced::Progress>,
+) -> saw::Saw {
+    saw::Saw {
+        slots,
+        remaining: finite_f32(remaining),
+        applied,
+        index: recipe_index(index),
+        progress,
+    }
+}
+
 /// `SawBlockEntity.read` of saved fields `tag`: the saw, when it holds stacks, its
 /// `recipeIndex` and its `recipeDuration`.
 fn saw_of(tag: &Compound) -> (Option<saw::Saw>, usize, f32) {
-    let index = match tag.get(&RECIPE_INDEX.into()) {
-        Some(Tag::Int(i)) => (*i).max(0) as usize,
+    let raw_index = match tag.get(&RECIPE_INDEX.into()) {
+        Some(Tag::Int(i)) => *i,
         _ => 0,
     };
+    let index = recipe_index(raw_index);
     let Some(Tag::Compound(inventory)) = tag.get(&INVENTORY.into()) else {
         return (None, index, 0.0);
     };
@@ -852,7 +879,7 @@ fn saw_of(tag: &Compound) -> (Option<saw::Saw>, usize, f32) {
                         Some(Tag::Compound(c)) => stacks::sequenced_of_components(c),
                         _ => None,
                     };
-                    let n = (*n).clamp(1, 255) as u8;
+                    let n = super::persist::slot_count(*n);
                     Some((slot, id.to_string_lossy(), n, progress))
                 })
                 .collect(),
@@ -864,13 +891,13 @@ fn saw_of(tag: &Compound) -> (Option<saw::Saw>, usize, f32) {
         return (None, index, duration);
     }
     let progress = items.iter().find_map(|i| i.3.clone());
-    let s = saw::Saw {
-        slots: items.into_iter().map(|(_, id, n, _)| (id, n)).collect(),
-        remaining: float("ProcessingTime"),
-        applied: matches!(inventory.get(&"AppliedRecipe".into()), Some(Tag::Byte(b)) if *b != 0),
-        index,
+    let s = saw_from(
+        items.into_iter().map(|(_, id, n, _)| (id, n)).collect(),
+        float("ProcessingTime"),
+        matches!(inventory.get(&"AppliedRecipe".into()), Some(Tag::Byte(b)) if *b != 0),
+        raw_index,
         progress,
-    };
+    );
     (Some(s), index, duration)
 }
 
@@ -989,6 +1016,39 @@ mod tests {
             assert_eq!(first, Some(Tag::Int(i32::from(s.applied))));
             assert_eq!(saw_of(&tag), (Some(s.clone()), s.index, duration));
         }
+        // A saw carried, and the same saw saved, read back under the same bounds.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(saw_from(Vec::new(), bad, false, 0, None).remaining, 0.0);
+        }
+        assert_eq!(saw_from(Vec::new(), -1.0, false, 0, None).remaining, -1.0);
+        assert_eq!(saw_from(Vec::new(), 42.5, true, i32::MIN, None).index, 0);
+        let saved = |remaining: f32, index: i32| {
+            let tag = Compound::from([
+                (
+                    INVENTORY.into(),
+                    Tag::Compound(Compound::from([
+                        (
+                            "Items".into(),
+                            Tag::List(vec![Tag::Compound(Compound::from([
+                                ("id".into(), Tag::String("minecraft:stick".into())),
+                                ("count".into(), Tag::Int(i32::MAX)),
+                            ]))]),
+                        ),
+                        ("ProcessingTime".into(), Tag::Float(remaining.to_bits())),
+                    ])),
+                ),
+                (RECIPE_INDEX.into(), Tag::Int(index)),
+            ]);
+            saw_of(&tag).0.unwrap()
+        };
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert_eq!(saved(bad, -3).remaining, 0.0);
+        }
+        assert_eq!(saved(-1.0, -3).index, 0);
+        assert_eq!(
+            saved(5.0, 7).slots,
+            vec![("minecraft:stick".to_string(), 255)]
+        );
         // An empty saw keeps only its recipe index.
         let index = Compound::from([(RECIPE_INDEX.into(), Tag::Int(4))]);
         assert_eq!(saw_of(&index), (None, 4, 0.0));

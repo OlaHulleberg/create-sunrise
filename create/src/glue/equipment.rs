@@ -54,6 +54,16 @@ const CARRIED_AIR: &str = "BacktankAir";
 const KEY: &str = "create_equipment";
 const AIR: &str = "Air";
 
+/// The backtank every path reads (the save loader, the carry path and the older column): its air
+/// and capacity are never negative, and its timer is 0 to 20.
+fn backtank(air: i32, timer: i32, capacity: i32) -> eq::Backtank {
+    eq::Backtank {
+        air: air.max(0),
+        timer: timer.clamp(0, 20),
+        capacity: capacity.max(0),
+    }
+}
+
 fn is_backtank(block: create_engine::Block) -> bool {
     matches!(
         block,
@@ -310,12 +320,8 @@ impl Subsystem for Equipment {
         if let Some(Tag::IntArray(v)) = data.get(&CARRIED_AIR.into())
             && let [air, timer, capacity] = v[..]
         {
-            let b = eq::Backtank {
-                air: air.max(0),
-                timer: timer.clamp(0, 20),
-                capacity: capacity.max(0),
-            };
             let dim = lv.dim;
+            let b = backtank(air, timer, capacity);
             with_world(|w| w.load_backtanks(dim, std::iter::once((pos, b))));
         }
     }
@@ -332,14 +338,7 @@ impl Subsystem for Equipment {
             .as_chunks::<6>()
             .0
             .iter()
-            .map(|c| {
-                let b = eq::Backtank {
-                    air: c[3].max(0),
-                    timer: c[4].clamp(0, 20),
-                    capacity: c[5].max(0),
-                };
-                ([c[0], c[1], c[2]], b)
-            })
+            .map(|c| ([c[0], c[1], c[2]], backtank(c[3], c[4], c[5])))
             .collect();
         let dim = lv.dim;
         with_world(|w| w.load_backtanks(dim, saved.into_iter()));
@@ -379,11 +378,7 @@ impl Subsystem for Equipment {
             Some(Tag::Int(v)) => *v,
             _ => 0,
         };
-        let b = eq::Backtank {
-            air: int(AIR).max(0),
-            timer: int(TIMER).clamp(0, 20),
-            capacity: int(CAPACITY_KEY).max(0),
-        };
+        let b = backtank(int(AIR), int(TIMER), int(CAPACITY_KEY));
         let dim = lv.dim;
         with_world(|w| w.load_backtanks(dim, std::iter::once((pos, b))));
     }
@@ -1623,5 +1618,20 @@ mod grip_render_tests {
         let mut grip = GRIP_RENDER.get();
         grip.for_hand(Hand::Off, 0.25, 0.5, true);
         assert_eq!(grip.pose, (0.0, false));
+    }
+}
+
+#[cfg(test)]
+mod backtank_tests {
+    use super::backtank;
+
+    #[test]
+    fn carried_saved_and_legacy_backtanks_share_their_bounds() {
+        let b = backtank(i32::MIN, i32::MIN, i32::MIN);
+        assert_eq!((b.air, b.timer, b.capacity), (0, 0, 0));
+        let b = backtank(i32::MAX, i32::MAX, i32::MAX);
+        assert_eq!((b.air, b.timer, b.capacity), (i32::MAX, 20, i32::MAX));
+        let b = backtank(300, 7, 1000);
+        assert_eq!((b.air, b.timer, b.capacity), (300, 7, 1000));
     }
 }

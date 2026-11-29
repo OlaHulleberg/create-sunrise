@@ -6,6 +6,7 @@
 use super::connections;
 use crate::glue::entity_data::Entities;
 use crate::glue::server::ServerLevel;
+use crate::glue::unit_f32;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
@@ -113,38 +114,55 @@ fn fluid_tank(fluid: Option<(Fluid, u32)>, processing: Option<i32>) -> Compound 
     c
 }
 
-fn fluid_tank_of(c: &Compound) -> Option<(Fluid, u32)> {
-    fluid_of(c).map(|f| (f, int(c, "Amount").max(0) as u32))
+/// A tank's saved amount: never negative.
+pub(super) fn tank_amount(v: i32) -> u32 {
+    v.max(0) as u32
 }
 
-/// What `ItemDrainBlockEntity.write` saved: its fluid, `ProcessingTicks` (never negative) and
-/// `HeldItem`, whose `BeltPosition` is 0 to 1 (0 when not a finite number).
-fn drain_of(c: &Compound) -> create_engine::drain::Drain {
+fn fluid_tank_of(c: &Compound) -> Option<(Fluid, u32)> {
+    fluid_of(c).map(|f| (f, tank_amount(int(c, "Amount"))))
+}
+
+/// The most a drain's held stack can count: the item stack count's upper bound
+/// (`ItemStack.CODEC`'s `1..=99`), which `TransportedItemStack.read` reads it through
+/// (`ItemStack.parseOptional`). The engine keeps the count in a `u8`.
+pub(super) const MAX_HELD_COUNT: i32 = 99;
+
+/// `TransportedItemStack.read` for a drain's `HeldItem` (the one decoder, shared by the save
+/// loader and a carried drain): none without an item; `Count` is `1..=`[`MAX_HELD_COUNT`] and
+/// `BeltPosition` runs 0 to 1 (0 when not a finite number).
+pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
+    let Some(Tag::String(item)) = h.get(&"Item".into()) else {
+        return None;
+    };
+    let item = item.to_string_lossy();
+    if item.is_empty() {
+        return None;
+    }
+    let position = unit_f32(float(h, "BeltPosition"));
+    Some(create_engine::drain::Held {
+        item,
+        count: int(h, "Count").clamp(1, MAX_HELD_COUNT) as u8,
+        position,
+        prev: position,
+        from: create_engine::kinetics::Dir::ALL[int(h, "From").clamp(0, 5) as usize],
+    })
+}
+
+/// A drain's `ProcessingTicks` in `c`: they count down from zero, so never negative.
+pub(super) fn processing_ticks(c: &Compound) -> i32 {
+    int(c, "ProcessingTicks").max(0)
+}
+
+/// What `ItemDrainBlockEntity.write` saved: its fluid, `ProcessingTicks` and `HeldItem`.
+pub(super) fn drain_of(c: &Compound) -> create_engine::drain::Drain {
     let held = match c.get(&"HeldItem".into()) {
-        Some(Tag::Compound(h)) => {
-            let item = match h.get(&"Item".into()) {
-                Some(Tag::String(s)) => s.to_string_lossy(),
-                _ => String::new(),
-            };
-            let position = float(h, "BeltPosition");
-            let position = if position.is_finite() {
-                position.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (!item.is_empty()).then(|| create_engine::drain::Held {
-                item,
-                count: int(h, "Count").clamp(1, 64) as u8,
-                position,
-                prev: position,
-                from: create_engine::kinetics::Dir::ALL[int(h, "From").clamp(0, 5) as usize],
-            })
-        }
+        Some(Tag::Compound(h)) => held_of(h),
         _ => None,
     };
     create_engine::drain::Drain {
         held,
-        processing: int(c, "ProcessingTicks").max(0),
+        processing: processing_ticks(c),
         fluid: fluid_tank_of(c),
     }
 }
@@ -375,6 +393,39 @@ mod tests {
         assert_eq!(at(1.0), 1.0);
         // Not a float at all: as before, 0.
         assert_eq!(position(&drain_with(Tag::Int(5), 0)), 0.0);
+    }
+
+    #[test]
+    fn drain_held_count_is_bounded_by_the_item_stack_count() {
+        let count = |n: i32| {
+            let mut c = drain_with(Tag::Float(0), 0);
+            let Some(Tag::Compound(h)) = c.get_mut(&"HeldItem".into()) else {
+                unreachable!()
+            };
+            h.insert("Count".into(), Tag::Int(n));
+            drain_of(&c).held.unwrap().count
+        };
+        assert_eq!(count(i32::MIN), 1);
+        assert_eq!(count(0), 1);
+        assert_eq!(count(64), 64);
+        assert_eq!(count(99), 99);
+        assert_eq!(count(100), 99);
+        assert_eq!(count(i32::MAX), 99);
+    }
+
+    #[test]
+    fn drain_held_item_needs_an_item() {
+        let mut c = drain_with(Tag::Float(0), 0);
+        let Some(Tag::Compound(h)) = c.get_mut(&"HeldItem".into()) else {
+            unreachable!()
+        };
+        h.insert("Item".into(), Tag::String("".into()));
+        assert!(drain_of(&c).held.is_none());
+        let Some(Tag::Compound(h)) = c.get_mut(&"HeldItem".into()) else {
+            unreachable!()
+        };
+        h.remove(&"Item".into());
+        assert!(drain_of(&c).held.is_none());
     }
 
     #[test]

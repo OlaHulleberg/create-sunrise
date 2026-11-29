@@ -27,11 +27,24 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     }
 }
 
-fn bracket_kind(kind: BracketKind) -> i32 {
+/// A bracket's kind as saved and carried.
+pub(super) fn bracket_kind(kind: BracketKind) -> i32 {
     match kind {
         BracketKind::Pipe => 0,
         BracketKind::Cog => 1,
         BracketKind::Shaft => 2,
+    }
+}
+
+/// The bracket every path reads (the save loader, the carry path and the older column), from
+/// its saved `facing` (a direction's index, 0 to 5) and `kind` (0 to 2), as [`bracket_kind`]
+/// wrote it. A carried one is turned with its structure afterwards.
+pub(super) fn bracket_of(wooden: bool, facing: i32, along_first: bool, kind: i32) -> Bracket {
+    Bracket {
+        wooden,
+        facing: Dir::ALL[facing.clamp(0, 5) as usize],
+        along_first,
+        kind: [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft][kind.clamp(0, 2) as usize],
     }
 }
 
@@ -127,13 +140,12 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
                 _ => 0,
             };
             let flag = |k: &str| matches!(c.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
-            let bracket = Bracket {
-                wooden: flag("Wooden"),
-                facing: Dir::ALL[int("Facing").clamp(0, 5) as usize],
-                along_first: flag("AlongFirst"),
-                kind: [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft]
-                    [int("Kind").clamp(0, 2) as usize],
-            };
+            let bracket = bracket_of(
+                flag("Wooden"),
+                int("Facing"),
+                flag("AlongFirst"),
+                int("Kind"),
+            );
             d.brackets.insert(pos, bracket);
             d.shown.push(pos);
         }
@@ -166,14 +178,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
         if v.len() != 7 {
             continue;
         }
-        let kind =
-            [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft][v[6].clamp(0, 2) as usize];
-        let bracket = Bracket {
-            wooden: v[3] != 0,
-            facing: Dir::ALL[v[4].clamp(0, 5) as usize],
-            along_first: v[5] != 0,
-            kind,
-        };
+        let bracket = bracket_of(v[3] != 0, v[4], v[5] != 0, v[6]);
         placed.push(([v[0], v[1], v[2]], bracket));
     }
     let mut stacks = Vec::new();
@@ -225,4 +230,23 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
             d.shown.push(p);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bracket_facing_and_kind_are_bounded_for_every_path() {
+        for kind in [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft] {
+            for facing in Dir::ALL {
+                let b = bracket_of(true, facing as i32, false, bracket_kind(kind));
+                assert_eq!((b.facing, b.kind, b.wooden), (facing, kind, true));
+            }
+        }
+        let low = bracket_of(false, i32::MIN, true, i32::MIN);
+        assert_eq!((low.facing, low.kind), (Dir::ALL[0], BracketKind::Pipe));
+        let high = bracket_of(false, i32::MAX, true, i32::MAX);
+        assert_eq!((high.facing, high.kind), (Dir::ALL[5], BracketKind::Shaft));
+    }
 }
