@@ -388,12 +388,13 @@ pub fn belts_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::belt::In
             };
             let positive =
                 matches!(b.get("positive"), Some(Tag::IntArray(v)) if v.first() == Some(&1));
-            let mut items: Vec<create_engine::belt::Item> = numbers
+            // Insertion and assembly metadata refer to the original slots, even if an ID is invalid.
+            let mut items: Vec<Option<create_engine::belt::Item>> = numbers
                 .as_chunks::<5>()
                 .0
                 .iter()
                 .zip(ids)
-                .filter_map(|(n, id)| {
+                .map(|(n, id)| {
                     let Tag::String(id) = id else { return None };
                     let mut item = create_engine::belt::Item::from_saved(
                         id.as_str(),
@@ -408,6 +409,7 @@ pub fn belts_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::belt::In
                 .collect();
             if let Some(Tag::IntArray(context)) = b.get("insertion") {
                 for (item, pair) in items.iter_mut().zip(context.as_chunks::<2>().0) {
+                    let Some(item) = item else { continue };
                     item.inserted_at = pair[0];
                     item.inserted_from = usize::try_from(pair[1])
                         .ok()
@@ -426,7 +428,11 @@ pub fn belts_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::belt::In
                     let (Some(n), Some(step)) = (at.first(), at.get(1)) else {
                         continue;
                     };
-                    if let Some(item) = items.get_mut(*n as usize) {
+                    if let Some(item) = usize::try_from(*n)
+                        .ok()
+                        .and_then(|idx| items.get_mut(idx))
+                        .and_then(Option::as_mut)
+                    {
                         item.progress = Some(create_engine::sequenced::Progress {
                             id: id.to_string(),
                             step: (*step).max(0) as u32,
@@ -434,6 +440,7 @@ pub fn belts_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::belt::In
                     }
                 }
             }
+            let items = items.into_iter().flatten().collect();
             let c = [*pos.first()?, *pos.get(1)?, *pos.get(2)?];
             Some((
                 c,
@@ -671,6 +678,43 @@ mod belt_membership_tests {
             Some(saved)
         );
         assert_eq!(belt_segment_from_nbt(&Compound::new()), None);
+    }
+    #[test]
+    fn malformed_item_id_keeps_metadata_of_later_slots() {
+        let numbers = vec![0, 0, 0, 1, 0, 0, 0, 0, 1, 1];
+        let belt = Compound::from([
+            ("pos".into(), Tag::IntArray(vec![0, 8, 0])),
+            ("items".into(), Tag::IntArray(numbers)),
+            (
+                "ids".into(),
+                Tag::List(vec![
+                    Tag::Int(7),
+                    Tag::String("minecraft:iron_ingot".into()),
+                ]),
+            ),
+            ("insertion".into(), Tag::IntArray(vec![5, 1, 9, 2])),
+            (
+                "assembly".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([
+                    ("at".into(), Tag::IntArray(vec![1, 4])),
+                    ("id".into(), Tag::String("create:recipe".into())),
+                ]))]),
+            ),
+        ]);
+        let data = Compound::from([("belts".into(), Tag::List(vec![Tag::Compound(belt)]))]);
+        let saved = belts_from_nbt(&data);
+        assert_eq!(saved[0].1.items.len(), 1);
+        let item = &saved[0].1.items[0];
+        assert_eq!(item.item, "minecraft:iron_ingot");
+        assert!(item.locked);
+        assert_eq!(item.inserted_at, 9);
+        assert_eq!(
+            item.inserted_from,
+            Some(create_engine::kinetics::Dir::ALL[2])
+        );
+        let progress = item.progress.as_ref().unwrap();
+        assert_eq!(progress.id, "create:recipe");
+        assert_eq!(progress.step, 4);
     }
     #[test]
     fn optional_insertion_pairs_preserve_all_directions_and_legacy_is_readable() {
