@@ -699,9 +699,12 @@ impl Arm {
     /// The points an arm at `pos` may use (`ArmInteractionPointHandler.flushSettings`): closer
     /// than the range, inputs not deposit-only.
     pub fn set_points(&mut self, pos: [i32; 3], inputs: Vec<Point>, outputs: Vec<Point>) {
+        // Per-axis distances are taken in i64 and each checked against the range before squaring,
+        // so neither the subtraction nor the squares overflow at any i32 coordinates.
         let near = |p: &Point| {
-            let d = [0, 1, 2].map(|i| i64::from(p.pos[i] - pos[i]));
-            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < i64::from(RANGE * RANGE)
+            let d = [0, 1, 2].map(|i| i64::from(p.pos[i]) - i64::from(pos[i]));
+            d.iter().all(|c| c.abs() < i64::from(RANGE))
+                && d.iter().map(|c| c * c).sum::<i64>() < i64::from(RANGE * RANGE)
         };
         self.inputs = inputs
             .into_iter()
@@ -1502,6 +1505,31 @@ mod tests {
         // 4² + 3² = 25 is not closer than 5; 9 + 9 + 4 = 22 is.
         assert_eq!(arm.inputs, [depot([3, 3, 2])]);
         assert_eq!(arm.outputs, [funnel]);
+    }
+
+    #[test]
+    fn points_at_extreme_coordinates_neither_overflow_nor_wrap_into_range() {
+        let (lo, hi) = (i32::MIN, i32::MAX);
+        // Distances of 2^32 - 1 per axis: the subtraction and its square both overflow i32/i64.
+        let mut arm = Arm::new(false);
+        arm.set_points(
+            [lo, 0, lo],
+            vec![depot([hi, 0, hi])],
+            vec![depot([hi, 0, hi])],
+        );
+        assert!(arm.inputs.is_empty() && arm.outputs.is_empty());
+        arm.set_points(
+            [hi, 0, hi],
+            vec![depot([lo, 0, lo])],
+            vec![depot([lo, 0, lo])],
+        );
+        assert!(arm.inputs.is_empty() && arm.outputs.is_empty());
+        // Near the boundary a point still counts (9 + 9 = 18 < 25); one 5 away on an axis does not.
+        let near = depot([hi - 3, 0, hi - 3]);
+        let far = depot([hi - 5, 0, hi]);
+        arm.set_points([hi, 0, hi], vec![near, far], vec![near, far]);
+        assert_eq!(arm.inputs, [near]);
+        assert_eq!(arm.outputs, [near]);
     }
 
     #[test]
