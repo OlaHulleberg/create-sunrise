@@ -103,7 +103,7 @@ API, and remove it once the API has it and the port uses it.
   dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
   update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a
   running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
-  `level.tickRateManager().isFrozen()`. Not filed.
+  `level.tickRateManager().isFrozen()`. sunrise#7478.
 
 - **Mod-owned stores joining a host transaction** (`SnapshotJournal` / `RootCommitJournal`,
   `updateSnapshots(tx)` and a root-commit callback): [`BeltItems`](create/src/glue/logistics/handlers.rs#L327)

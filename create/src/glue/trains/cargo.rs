@@ -16,6 +16,7 @@ use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::pos::{saturating_add, saturating_sub};
 use mod_api::{Compound, ItemStack, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -45,20 +46,21 @@ pub(super) fn with_extras(dim: usize, key: [i32; 3], carried: Carried) -> Carrie
 }
 
 /// The mounted storage key of carriage `car` of train `train` (no piston, bearing or gantry
-/// keys its contraption at x = `i32::MIN`).
+/// keys its contraption at x = `i32::MIN`). The train id keeps its 32 bits (ids above
+/// `i32::MAX` wrap to negative), so every id is distinct and [`train_of`] reverses it; a car
+/// index past `i32::MAX` saturates.
 pub fn key(train: u32, car: usize) -> [i32; 3] {
     [
         i32::MIN,
-        i32::try_from(train).unwrap_or(i32::MAX),
+        train.cast_signed(),
         i32::try_from(car).unwrap_or(i32::MAX),
     ]
 }
 
-/// The train a mounted storage key belongs to.
+/// The train a mounted storage key belongs to (the id [`key`] stored in its bits), none for a
+/// key at any other x.
 pub fn train_of(key: [i32; 3]) -> Option<u32> {
-    (key[0] == i32::MIN)
-        .then_some(key[1])
-        .and_then(|t| u32::try_from(t).ok())
+    (key[0] == i32::MIN).then(|| key[1].cast_unsigned())
 }
 
 /// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
@@ -297,7 +299,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
             (centre[a] + f64::from(f[a]) * create_engine::psi::REACH).floor() as i32
         });
         for i in 0..2 {
-            let p: [i32; 3] = std::array::from_fn(|a| ahead[a].saturating_add(f[a] * i));
+            let p = saturating_add(ahead, f.map(|c| c * i));
             let Some((Block::PortableStorageInterface, info)) = create_info(lv.block(p)) else {
                 continue;
             };
@@ -327,7 +329,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                     d.analog_checks.push(p);
                 }
                 if was.connected.is_none() && now.connected.is_some() {
-                    d.chute_pulls.wake([p[0], p[1].saturating_sub(1), p[2]]);
+                    d.chute_pulls.wake(saturating_sub(p, [0, 1, 0]));
                 }
                 if !d.psi_running.contains(&p) {
                     d.psi_running.push(p);
@@ -590,9 +592,17 @@ mod tests {
     fn keys_round_trip_and_reject_what_is_no_train() {
         assert_eq!(key(7, 3), [i32::MIN, 7, 3]);
         assert_eq!(train_of(key(7, 3)), Some(7));
-        assert_eq!(train_of([i32::MIN, -1, 0]), None);
         assert_eq!(train_of([0, 7, 3]), None);
-        assert_eq!(key(u32::MAX, usize::MAX), [i32::MIN, i32::MAX, i32::MAX]);
+        assert_eq!(train_of([i32::MAX, i32::MIN, 0]), None);
+        // Ids above i32::MAX wrap to negative, stay distinct and come back whole.
+        assert_eq!(key(u32::MAX, 0), [i32::MIN, -1, 0]);
+        assert_eq!(key(i32::MAX as u32 + 1, 0), [i32::MIN, i32::MIN, 0]);
+        assert_ne!(key(u32::MAX, 0), key(i32::MAX as u32, 0));
+        for id in [0, 1, i32::MAX as u32, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(train_of(key(id, 3)), Some(id));
+        }
+        // Only the car index saturates.
+        assert_eq!(key(u32::MAX, usize::MAX), [i32::MIN, -1, i32::MAX]);
     }
 
     #[test]

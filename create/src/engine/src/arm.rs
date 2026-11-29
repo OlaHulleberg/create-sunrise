@@ -32,6 +32,11 @@ pub fn shown_name(key: &str) -> &str {
 
 /// `mechanicalArmRange`: points must lie closer than this to the arm.
 pub const RANGE: i32 = 5;
+
+/// Whether `a` is closer than [`RANGE`] to `b` (`BlockPos.closerThan`).
+pub fn in_range(a: [i32; 3], b: [i32; 3]) -> bool {
+    crate::pos::closer_than(a, b, RANGE)
+}
 /// `SmartBlockEntity`'s lazy tick rate: a lazy tick every 11 ticks (the counter runs 10 to 0).
 pub const LAZY_RATE: u8 = 10;
 
@@ -699,13 +704,7 @@ impl Arm {
     /// The points an arm at `pos` may use (`ArmInteractionPointHandler.flushSettings`): closer
     /// than the range, inputs not deposit-only.
     pub fn set_points(&mut self, pos: [i32; 3], inputs: Vec<Point>, outputs: Vec<Point>) {
-        // Per-axis distances are taken in i64 and each checked against the range before squaring,
-        // so neither the subtraction nor the squares overflow at any i32 coordinates.
-        let near = |p: &Point| {
-            let d = [0, 1, 2].map(|i| i64::from(p.pos[i]) - i64::from(pos[i]));
-            d.iter().all(|c| c.abs() < i64::from(RANGE))
-                && d.iter().map(|c| c * c).sum::<i64>() < i64::from(RANGE * RANGE)
-        };
+        let near = |p: &Point| in_range(p.pos, pos);
         self.inputs = inputs
             .into_iter()
             .filter(|p| near(p) && !p.kind.deposit_only())
