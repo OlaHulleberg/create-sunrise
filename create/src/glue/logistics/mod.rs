@@ -1442,9 +1442,14 @@ fn belt_to_tag(inv: &create_engine::belt::Inventory) -> Compound {
 
 /// What `belts_to_nbt` wrote.
 pub(super) fn belts_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::belt::Inventory)> {
-    let Some(Tag::List(list)) = data.get(&"belts".into()) else {
-        return Vec::new();
-    };
+    match data.get(&"belts".into()) {
+        Some(Tag::List(list)) => belts_from_list(list),
+        _ => Vec::new(),
+    }
+}
+
+/// What `belts_to_nbt` wrote, as the list it keeps under `belts`.
+pub(super) fn belts_from_list(list: &[Tag]) -> Vec<([i32; 3], create_engine::belt::Inventory)> {
     list.iter()
         .filter_map(|b| {
             let Tag::Compound(b) = b else { return None };
@@ -1581,8 +1586,15 @@ fn brass_entry_to_tag(b: &create_engine::tunnel::SavedBrass) -> Compound {
 pub(super) fn brass_from_nbt(
     data: &Compound,
 ) -> Vec<([i32; 3], create_engine::tunnel::SavedBrass)> {
-    match data.get(&"brass".into()) {
-        Some(Tag::List(list)) => list
+    data.get(&"brass".into())
+        .map_or_else(Vec::new, brass_from_tag)
+}
+
+/// What `brass_to_nbt` wrote as the tag it keeps under `brass`, plus the legacy packed-int
+/// format.
+pub(super) fn brass_from_tag(tag: &Tag) -> Vec<([i32; 3], create_engine::tunnel::SavedBrass)> {
+    match tag {
+        Tag::List(list) => list
             .iter()
             .filter_map(|tag| {
                 let Tag::Compound(c) = tag else { return None };
@@ -1593,7 +1605,7 @@ pub(super) fn brass_from_nbt(
                 Some((p, brass_entry_from_tag(c)))
             })
             .collect(),
-        Some(Tag::Compound(c)) => brass_from_packed(c),
+        Tag::Compound(c) => brass_from_packed(c),
         _ => Vec::new(),
     }
 }

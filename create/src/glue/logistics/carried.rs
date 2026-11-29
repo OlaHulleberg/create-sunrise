@@ -6,7 +6,7 @@
 //! `Inventory`: the whole belt moves with any of its segments, `Contraption.moveBelt`), kept by
 //! the first of its segments taken, with where its controller was from there.
 
-use super::{brass_from_nbt, brass_to_nbt, tunnel_filters_from_nbt, tunnel_filters_to_nbt};
+use super::{brass_from_tag, brass_to_nbt, tunnel_filters_from_nbt, tunnel_filters_to_nbt};
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
@@ -92,10 +92,7 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
     };
     let brass = match data.get(&BRASS.into()) {
         Some(t) if block == Block::BrassTunnel => {
-            brass_from_nbt(&Compound::from([("brass".into(), t.clone())]))
-                .into_iter()
-                .next()
-                .map(|(_, b)| b)
+            brass_from_tag(t).into_iter().next().map(|(_, b)| b)
         }
         _ => None,
     };
@@ -140,9 +137,8 @@ pub(crate) fn restore_belt_items(
     let Some(Tag::List(list)) = data.get(&BELT_ITEMS.into()) else {
         return Vec::new();
     };
-    let saved = Compound::from([("belts".into(), Tag::List(list.clone()))]);
     let mut drops = Vec::new();
-    for (offset, items) in super::belts_from_nbt(&saved) {
+    for (offset, items) in super::belts_from_list(list) {
         let controller = turn.checked_vec(offset).and_then(|o| checked_add(pos, o));
         if let Some(controller) = controller
             && placed(controller)
@@ -177,9 +173,8 @@ pub(crate) fn return_standing_belt_items(
     let Some(Tag::List(list)) = data.get(&BELT_ITEMS.into()) else {
         return;
     };
-    let saved = Compound::from([("belts".into(), Tag::List(list.clone()))]);
     let mut kept = Vec::new();
-    for (offset, items) in super::belts_from_nbt(&saved) {
+    for (offset, items) in super::belts_from_list(list) {
         match checked_add(pos, offset) {
             Some(controller) if world.table.belt_segment(level_state(controller)).is_some() => {
                 let length = (offset == [0, 0, 0]).then_some(staged_length).flatten();
@@ -259,7 +254,9 @@ fn write_formed_belt(
     controller: [i32; 3],
     belt: &create_engine::world::Belt,
 ) {
-    let offset = [0, 1, 2].map(|i| controller[i] - pos[i]);
+    // Positions sit within the world's bounds: saturating only keeps a malformed one from
+    // overflowing.
+    let offset = [0, 1, 2].map(|i| controller[i].saturating_sub(pos[i]));
     out.insert(
         BELT_ITEMS.into(),
         super::belts_to_nbt(&[(offset, belt.items.to_save())]),
@@ -267,7 +264,7 @@ fn write_formed_belt(
     let shown = create_engine::belt::Contents {
         controller: offset,
         segment: belt.segment,
-        length: belt.chain.len() as u16,
+        length: u16::try_from(belt.chain.len()).unwrap_or(u16::MAX),
         ending: create_engine::belt::Ending::Eject,
         items: belt.items.clone(),
     };
