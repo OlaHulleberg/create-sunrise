@@ -3,7 +3,7 @@
 //! front of the bearing, as Create gathers it, and the speed its sails give.
 
 use crate::kinetics::Dir;
-use crate::pos::{checked_add, saturating_add as add, saturating_sub};
+use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
@@ -86,7 +86,7 @@ pub fn radial_side(axis: crate::kinetics::Axis, face: Dir) -> Option<&'static st
 
 /// `ChassisBlockEntity.getIncludedBlockPositionsRadial`: from each glued side, the blocks in the
 /// chassis' plane reached through blocks that need moving, closer than its range and a half.
-/// The squared distance is taken in `i128` and compared as `4·d² < (2·range + 1)²`, which is
+/// The squared distance ([`dist_sq`]) is compared as `4·d² < (2·range + 1)²`, which is
 /// `d² < (range + ½)²` exactly (`closer_than` has whole-block ranges only).
 fn radial_reach(
     pos: [i32; 3],
@@ -107,11 +107,7 @@ fn radial_reach(
             if visited.contains(&p) {
                 continue;
             }
-            let dist: i128 = [0, 1, 2]
-                .map(|i| (i128::from(p[i]) - i128::from(pos[i])).pow(2))
-                .iter()
-                .sum();
-            if dist * 4 >= limit {
+            if dist_sq(p, pos) * 4 >= limit {
                 continue;
             }
             // `isMovementNecessary`, and nothing brittle.
@@ -311,7 +307,7 @@ pub fn gather_from(
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    search([start], origin, None, skip, at)
+    search([start], origin, None, false, skip, at)
 }
 
 /// `GantryContraption.assemble` (`searchMovedStructure` from the carriage, `moveGantryPinion`):
@@ -325,16 +321,20 @@ pub fn gather_gantry(
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let shaft = add(carriage, facing.opposite().offset());
     let starts = [carriage, add(carriage, facing.offset())];
-    search(starts, carriage, Some(moving), |p| p == shaft, at).map(|(blocks, _)| blocks)
+    search(starts, carriage, Some(moving), false, |p| p == shaft, at).map(|(blocks, _)| blocks)
 }
 
 /// The breadth-first search both gathers share: from `starts`, each block `at` finds joins the
 /// structure with the chassis (reaching along `forced`), sticker, belt segments and neighbours
 /// that hold on to it, never a block `skip` names. Offsets from `origin`, and the sails.
-fn search(
+/// With `pushes`, the block ahead in `forced` joins too unless the face pushes nothing
+/// (`Contraption.moveBlock`'s `forcedDirection`), and an unmovable one there refuses the move
+/// (a piston's push); otherwise `forced` only sets how a chassis reaches.
+pub(crate) fn search(
     starts: impl IntoIterator<Item = [i32; 3]>,
     origin: [i32; 3],
     forced: Option<Dir>,
+    pushes: bool,
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
@@ -370,10 +370,17 @@ fn search(
             let Some(other) = at(next) else {
                 continue;
             };
-            if other.movable
-                && (sticks(&found, &other)
-                    || attached_towards(&other, d.opposite())
-                    || glued_toward(&found, d))
+            let pushed = pushes && Some(d) == forced;
+            if !other.movable {
+                if pushed {
+                    return Err(Refused::Unmovable(next));
+                }
+                continue;
+            }
+            if sticks(&found, &other)
+                || attached_towards(&other, d.opposite())
+                || glued_toward(&found, d)
+                || (pushed && !not_supportive(&found, d))
             {
                 frontier.push_back(next);
             }
