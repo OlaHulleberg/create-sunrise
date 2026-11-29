@@ -27,7 +27,7 @@ pub fn change(state: u8, back: bool) -> u8 {
     if back {
         state.saturating_sub(1)
     } else {
-        (state + 1).min(15)
+        state.saturating_add(1).min(15)
     }
 }
 
@@ -216,6 +216,52 @@ impl Levers {
 /// What clients are told of a lever: its state (None: gone), face and facing.
 pub type Shown = ([i32; 3], Option<u8>, Face, Dir);
 
+/// The wire byte for a lever's state that is gone.
+const GONE: u8 = 255;
+
+/// The wire byte of a face: floor 0, wall 1, ceiling 2.
+fn face_byte(face: Face) -> u8 {
+    match face {
+        Face::Floor => 0,
+        Face::Wall => 1,
+        Face::Ceiling => 2,
+    }
+}
+
+fn face_from_byte(b: u8) -> Option<Face> {
+    match b {
+        0 => Some(Face::Floor),
+        1 => Some(Face::Wall),
+        2 => Some(Face::Ceiling),
+        _ => None,
+    }
+}
+
+/// The wire byte of a facing, in vanilla's data order: down 0, up 1, north 2, south 3, west 4,
+/// east 5.
+fn facing_byte(facing: Dir) -> u8 {
+    match facing {
+        Dir::Down => 0,
+        Dir::Up => 1,
+        Dir::North => 2,
+        Dir::South => 3,
+        Dir::West => 4,
+        Dir::East => 5,
+    }
+}
+
+fn facing_from_byte(b: u8) -> Option<Dir> {
+    match b {
+        0 => Some(Dir::Down),
+        1 => Some(Dir::Up),
+        2 => Some(Dir::North),
+        3 => Some(Dir::South),
+        4 => Some(Dir::West),
+        5 => Some(Dir::East),
+        _ => None,
+    }
+}
+
 /// `[x, y, z]` then the state (255: gone), face and facing, per lever.
 pub fn encode(levers: &[Shown]) -> Vec<u8> {
     let mut out = Vec::with_capacity(levers.len() * 15);
@@ -223,25 +269,35 @@ pub fn encode(levers: &[Shown]) -> Vec<u8> {
         for v in pos {
             out.extend(v.to_le_bytes());
         }
-        out.push(state.unwrap_or(255));
-        out.push(*face as u8);
-        out.push(*facing as u8);
+        out.push(state.unwrap_or(GONE));
+        out.push(face_byte(*face));
+        out.push(facing_byte(*facing));
     }
     out
 }
 
-pub fn decode(data: &[u8]) -> Vec<Shown> {
-    data.as_chunks::<15>()
-        .0
+/// The levers of an [`encode`]d message, or None when it is not one: a length that is not a
+/// whole number of levers, a state other than 0 to 15 or 255, or an unknown face or facing.
+pub fn decode(data: &[u8]) -> Option<Vec<Shown>> {
+    let (chunks, rest) = data.as_chunks::<15>();
+    if !rest.is_empty() {
+        return None;
+    }
+    chunks
         .iter()
-        .filter_map(|c| {
-            let at = |i: usize| i32::from_le_bytes(c[i..i + 4].try_into().unwrap());
-            let face = [Face::Floor, Face::Wall, Face::Ceiling]
-                .get(usize::from(c[13]))
-                .copied()?;
-            let facing = Dir::ALL.get(usize::from(c[14])).copied()?;
-            let state = (c[12] <= 15).then_some(c[12]);
-            Some(([at(0), at(4), at(8)], state, face, facing))
+        .map(|c| {
+            let at = |i: usize| i32::from_le_bytes([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+            let state = match c[12] {
+                GONE => None,
+                s @ 0..=15 => Some(s),
+                _ => return None,
+            };
+            Some((
+                [at(0), at(4), at(8)],
+                state,
+                face_from_byte(c[13])?,
+                facing_from_byte(c[14])?,
+            ))
         })
         .collect()
 }
@@ -361,12 +417,82 @@ mod tests {
             ([1, 2, 3], None, Face::Floor, Dir::North),
         ]);
         assert_eq!(
-            decode(&m),
+            decode(&m).unwrap(),
             [
                 (p, Some(9), Face::Wall, Dir::East),
                 ([1, 2, 3], None, Face::Floor, Dir::North)
             ]
         );
+    }
+
+    #[test]
+    fn changing_the_largest_state_neither_panics_nor_wraps() {
+        assert_eq!(change(u8::MAX, false), 15);
+        assert_eq!(change(15, false), 15);
+        assert_eq!(change(u8::MAX, true), 254);
+        assert_eq!(change(0, true), 0);
+    }
+
+    #[test]
+    fn every_face_facing_and_state_round_trips_with_its_wire_bytes() {
+        let pos = [1, -2, 0x0102_0304];
+        let faces = [(Face::Floor, 0u8), (Face::Wall, 1), (Face::Ceiling, 2)];
+        let facings = [
+            (Dir::Down, 0u8),
+            (Dir::Up, 1),
+            (Dir::North, 2),
+            (Dir::South, 3),
+            (Dir::West, 4),
+            (Dir::East, 5),
+        ];
+        let states = (0..=15).map(Some).chain([None]);
+        for state in states {
+            for (face, fb) in faces {
+                for (facing, gb) in facings {
+                    let m = encode(&[(pos, state, face, facing)]);
+                    let mut want = Vec::new();
+                    want.extend(1i32.to_le_bytes());
+                    want.extend((-2i32).to_le_bytes());
+                    want.extend(0x0102_0304i32.to_le_bytes());
+                    want.extend([state.unwrap_or(255), fb, gb]);
+                    assert_eq!(m, want);
+                    assert_eq!(decode(&m).unwrap(), [(pos, state, face, facing)]);
+                }
+            }
+        }
+        assert_eq!(decode(&[]).unwrap(), []);
+    }
+
+    #[test]
+    fn a_message_with_trailing_bytes_is_rejected() {
+        let one = encode(&[([0, 0, 0], Some(1), Face::Floor, Dir::North)]);
+        assert_eq!(decode(&one).unwrap().len(), 1);
+        let mut longer = one.clone();
+        longer.push(0);
+        assert_eq!(decode(&longer), None);
+        assert_eq!(longer.len(), 16);
+        assert_eq!(decode(&[0]), None);
+        let two = [one.clone(), one].concat();
+        assert_eq!(decode(&two).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_invalid_state_face_or_facing_rejects_the_message() {
+        let ok = encode(&[([0, 0, 0], Some(1), Face::Floor, Dir::North)]);
+        for bad in [16u8, 17, 200, 254] {
+            let mut m = ok.clone();
+            m[12] = bad;
+            assert_eq!(decode(&m), None, "state {bad}");
+        }
+        let mut m = ok.clone();
+        m[12] = 255;
+        assert_eq!(decode(&m).unwrap()[0].1, None);
+        let mut m = ok.clone();
+        m[13] = 3;
+        assert_eq!(decode(&m), None);
+        let mut m = ok;
+        m[14] = 6;
+        assert_eq!(decode(&m), None);
     }
 
     #[test]
