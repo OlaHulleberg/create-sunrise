@@ -3321,21 +3321,13 @@ impl CreateWorld {
         if !self.table.is_kinetic(state) {
             return;
         }
-        match self.table.get(state).map(|(b, _)| b) {
-            Some(b) if follows_power(b) => {
-                self.dims[dim].redstone.push(pos);
-                if b == Block::SmartChute {
-                    // Something above it may have become an inventory.
-                    self.dims[dim].chute_pulls.wake(pos);
-                }
-                if b == Block::GantryShaft {
-                    self.dims[dim].gantry_checks.push(pos);
-                }
-                if b == Block::SteamWhistle {
-                    // `updateShape`: without its tank it breaks.
-                    self.dims[dim].plumbing.whistle_support.push(pos);
-                }
-            }
+        let block = self.table.get(state).map(|(b, _)| b);
+        if block.is_some_and(follows_power) {
+            self.dims[dim].redstone.push(pos);
+        }
+        match block {
+            // `updateShape`: without its tank it breaks.
+            Some(Block::SteamWhistle) => self.dims[dim].plumbing.whistle_support.push(pos),
             // `WhistleExtenderBlock.updateShape`: it joins the one above, or falls.
             Some(Block::SteamWhistleExtension) => {
                 self.dims[dim].plumbing.extension_checks.push(pos)
@@ -3400,7 +3392,8 @@ impl CreateWorld {
                 self.dims[dim].tunnel_checks.push(pos)
             }
             Some(Block::GantryShaft) => self.dims[dim].gantry_checks.push(pos),
-            Some(Block::Chute) => self.dims[dim].chute_pulls.wake(pos),
+            // Something above a smart chute may have become an inventory.
+            Some(Block::Chute | Block::SmartChute) => self.dims[dim].chute_pulls.wake(pos),
             Some(Block::MechanicalArm | Block::WeightedEjector) => {
                 self.dims[dim].arm_signals.push(pos)
             }
@@ -13790,5 +13783,47 @@ mod tests {
         w.block_changed(0, shaft(pending), 0, CARRIED_SHAFT);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, shaft(pending)), Some(128.0));
+    }
+
+    #[test]
+    fn a_funnel_s_neighbour_change_checks_its_power_and_its_shape() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:andesite_funnel", vec![("facing", "north")]),
+            ("create:brass_funnel", vec![("facing", "north")]),
+            ("create:andesite_belt_funnel", vec![("facing", "north")]),
+            (
+                "create:brass_belt_funnel",
+                vec![("facing", "south"), ("shape", "pushing")],
+            ),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        for state in 10..14 {
+            let at = [state as i32, 64, 0];
+            w.neighbor_changed(0, at, state);
+            assert_eq!(w.take_redstone(0), [at], "state {state}: power looked at");
+            assert_eq!(
+                std::mem::take(&mut w.dims[0].funnel_shapes),
+                [at],
+                "state {state}: shape looked at"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gantry_shaft_s_neighbour_change_checks_its_power_and_its_chain() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> =
+            vec![("create:gantry_shaft", vec![("facing", "up")])];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let at = [0, 64, 0];
+        w.neighbor_changed(0, at, 10);
+        assert_eq!(w.take_redstone(0), [at]);
+        assert_eq!(w.dims[0].gantry_checks, [at]);
+        assert!(w.dims[0].funnel_shapes.is_empty());
     }
 }
