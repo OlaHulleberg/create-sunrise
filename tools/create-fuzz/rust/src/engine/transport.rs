@@ -820,7 +820,7 @@ impl Run {
                     moved.side_offset = -moved.side_offset;
                 }
             } else {
-                let extra = if from_belt { 0.26 } else { 0. };
+                let extra = if from_belt { belt::HANDOFF_EXTRA } else { 0. };
                 moved.position = if speed > 0. {
                     index as f32 - extra
                 } else {
