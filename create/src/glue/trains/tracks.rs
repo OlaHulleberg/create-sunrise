@@ -14,7 +14,7 @@
 //! (`TrackTargetingClient`) is not drawn, and a pick on diagonal, sloped or curved track is
 //! refused as invalid (the port binds signals to straight track along x or z only).
 
-use super::super::server::{ServerLevel, update_all};
+use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use super::saved;
@@ -35,7 +35,7 @@ use mod_api::{
     OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseOnEvent,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The key in a track block entity's data holding the curves drawn from it.
 pub const CURVES: &str = "Curves";
@@ -109,8 +109,15 @@ impl ItemPart for TrackItem {
             .id(&*host)
             .map(str::to_owned)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
-        use_track(&mut lv, player, event.pos, event.face)
-            .then_some(InteractionResult::SuccessServer)
+        use_track(
+            &mut lv,
+            player,
+            event.pos,
+            event.face,
+            event.hand,
+            event.stack,
+        )
+        .then_some(InteractionResult::SuccessServer)
     }
 
     /// `TrackBlock.getStateForPlacement` with a player: the straight or diagonal shape nearest
@@ -136,9 +143,19 @@ impl ItemPart for TrackItem {
         if let Some(next) = super::with_props(&*lv.host, event.state, &[("shape", shape.name())])
             && next != event.state
         {
-            lv.set_state(pos, next, update_all());
+            place_state(&mut lv, pos, next);
         }
     }
+}
+
+/// Sets the state at `pos`; whether it holds `state` afterwards (a write that changes nothing
+/// because the block already is `state` counts). A refused write is logged.
+fn place_state(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState) -> bool {
+    let held = lv.set_state(pos, state, update_all()) || lv.block_state(pos) == Some(state);
+    if !held {
+        crate::create_log!("[create] a track block write at {pos:?} was refused");
+    }
+    held
 }
 
 /// `TrackBlock.getStateForPlacement` for `player` placing track at `pos`: the straight or
@@ -161,10 +178,19 @@ fn placement_shape(
         let Some(axis) = straight.axes().first() else {
             return false;
         };
-        let k = if negative { -1.0 } else { 1.0 };
-        let o: [i32; 3] = std::array::from_fn(|i| pos[i] + (axis[i] * k).round() as i32);
-        sturdy(o, BlockFace::Up) && !sturdy([o[0], o[1] + 1, o[2]], BlockFace::Down)
+        let Some(o) = ramp_neighbour(pos, *axis, negative) else {
+            return false;
+        };
+        sturdy(o, BlockFace::Up)
+            && checked_add(o, [0, 1, 0]).is_some_and(|above| !sturdy(above, BlockFace::Down))
     }))
+}
+
+/// The block a ramp toward one side of a track at `pos` along `axis` would rise to: one axis
+/// step on (or, `negative`, against) it; None if that leaves the coordinate range.
+fn ramp_neighbour(pos: [i32; 3], axis: [f64; 3], negative: bool) -> Option<[i32; 3]> {
+    let k = if negative { -1.0 } else { 1.0 };
+    checked_add(pos, std::array::from_fn(|i| (axis[i] * k).round() as i32))
 }
 
 /// `getStateForPlacement`'s look: the horizontal part of the view, normalized; straight up or
@@ -186,12 +212,35 @@ fn say(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, key: &str) {
     );
 }
 
-/// The track item's click; whether it was the track's.
+/// The pick a click with `stack` continues: the end stored for the player, if the stack carries
+/// the marker of that very track (`TRACK_CONNECTING_FROM` is kept on the stack in Create) and
+/// the pick is in this level `dim`. A stack without it starts a fresh pick.
+fn continued_pick(
+    marker: Option<[i32; 3]>,
+    stored: Option<(usize, End)>,
+    dim: usize,
+) -> Option<End> {
+    let (stored_dim, end) = stored?;
+    (stored_dim == dim && marker == Some(end.pos)).then_some(end)
+}
+
+/// The track the stack's marker says it picked.
+fn selection_marker(stack: &mod_api::ItemStack) -> Option<[i32; 3]> {
+    let c = items::custom(stack);
+    let Some(Tag::IntArray(p)) = c.get(&SELECTION.into()) else {
+        return None;
+    };
+    <[i32; 3]>::try_from(p.as_slice()).ok()
+}
+
+/// The track item's click, with `stack` in `hand`; whether it was the track's.
 fn use_track(
     lv: &mut ServerLevel<'_>,
     player: mod_api::PlayerRef,
     pos: [i32; 3],
     face: [i32; 3],
+    hand: mod_api::Hand,
+    stack: &mod_api::ItemStack,
 ) -> bool {
     let uuid = player.uuid();
     let entity = player.entity();
@@ -202,10 +251,11 @@ fn use_track(
         return false;
     };
     let dim = lv.dim;
-    let picked = TRACK_FROM
-        .with_borrow(|m| m.get(&uuid).copied())
-        .filter(|(d, _)| *d == dim)
-        .map(|(_, e)| e);
+    let picked = continued_pick(
+        selection_marker(stack),
+        TRACK_FROM.with_borrow(|m| m.get(&uuid).copied()),
+        dim,
+    );
     let Some(from) = picked else {
         let Some(shape) = shape_of(&*lv.host, here) else {
             return false;
@@ -216,12 +266,12 @@ fn use_track(
         }
         let end = End::select(pos, shape, look);
         TRACK_FROM.with_borrow_mut(|m| m.insert(uuid, (dim, end)));
-        mark_selection(lv, player, Some(pos));
+        mark_selection(lv, player, hand, Some(pos));
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
         TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
-        mark_selection(lv, player, None);
+        mark_selection(lv, player, hand, None);
         say(lv, player, "track.selection_cleared");
         return true;
     }
@@ -245,29 +295,32 @@ fn use_track(
             (p, s)
         }
     };
-    let laid = lay_track(lv, from, pos2, state2, look, player);
+    let laid = lay_track(lv, from, (pos2, state2), look, player, hand, stack.item());
     if let Ok(Some(m)) | Err(Some(m)) = laid {
         say(lv, player, &format!("track.{}", m.key()));
     }
     if laid.is_ok() {
         TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
-        mark_selection(lv, player, None);
+        mark_selection(lv, player, hand, None);
     }
     true
 }
 
 /// `TrackPlacement.tryConnect` and `placeTracks` from end `from` to the track (or the track
-/// state to place) `state2` at `pos2`, picked along `look`: the straight runs and the curve
-/// between them laid. Ok with Create's message, if any; Err with the failure's message when
-/// they can't be joined (None when there is nothing to join).
+/// state to place) `state2` at `pos2` (`to`), picked along `look`: the straight runs and the
+/// curve between them laid, paid for in `item`, the track the player used from `hand`. Ok with
+/// Create's message, if any; Err with the failure's message when they can't be joined (None
+/// when there is nothing to join). The curve is kept only when both its ends were written.
 fn lay_track(
     lv: &mut ServerLevel<'_>,
     from: End,
-    pos2: [i32; 3],
-    state2: BlockState,
+    to: ([i32; 3], BlockState),
     look: [f64; 3],
     player: mod_api::PlayerRef,
+    hand: mod_api::Hand,
+    item: mod_api::ItemKey,
 ) -> Result<Option<Failure>, Option<Failure>> {
+    let (pos2, state2) = to;
     let Some(shape2) = shape_of(&*lv.host, state2) else {
         return Err(None);
     };
@@ -296,32 +349,44 @@ fn lay_track(
         Some(p) => pave(lv, &info, &p),
         None => (Vec::new(), 0),
     };
+    // Each straight run once, read before anything is written: the cells a track goes in (a
+    // replaceable block, or a track already), flagged when they are replaceable.
+    // Replaceable ones are paid for.
+    let runs: [Vec<([i32; 3], bool)>; 2] = {
+        let facts = lv.host.block_states();
+        std::array::from_fn(|i| {
+            info.straight(i)
+                .filter_map(|p| {
+                    let at = lv.block_state(p)?;
+                    let replaceable = facts.replaceable(at) == Some(true);
+                    (replaceable || shape_of(&*lv.host, at).is_some()).then_some((p, replaceable))
+                })
+                .collect()
+        })
+    };
     // `tryConnect` outside creative: the player pays a track for each one laid where the block
     // is replaceable, and half a track per sleeper segment of the curve, from their stacks of
     // the held track (the selected slot after the others, then the off hand), or nothing is
     // laid.
     if player.is_creative(&*lv.host) != Some(true) {
-        let facts = lv.host.block_states();
-        let straight: i32 = (0..2)
-            .flat_map(|i| info.straight(i).collect::<Vec<_>>())
-            .filter(|&p| {
-                lv.block_state(p)
-                    .is_some_and(|s| facts.replaceable(s) == Some(true))
-            })
-            .count() as i32;
-        let need = straight + info.turn_tracks();
+        let straight = runs
+            .iter()
+            .flatten()
+            .filter(|(_, replaceable)| *replaceable);
+        let need = straight.count() as i32 + info.turn_tracks();
         if pavement > 0 && count_offhand_kind(lv, player) < pavement {
             return Err(Some(Failure::NotEnoughPavement));
         }
-        if !pay_tracks(lv, player, need) {
+        let Some(tracks) = pay_tracks(lv, player, hand, item, need) else {
             return Err(Some(Failure::NotEnoughTracks));
-        }
-        if pavement > 0 {
-            pay_offhand_kind(lv, player, pavement);
+        };
+        if pavement > 0 && pay_offhand_kind(lv, player, pavement).is_none() {
+            refund(lv, player, tracks);
+            return Err(Some(Failure::NotEnoughPavement));
         }
     }
     for (p, state) in paving {
-        lv.set_state(p, state, update_all());
+        place_state(lv, p, state);
     }
     // `placeTracks`: each end's state (a T junction's straight part) along its run.
     for (i, state) in [state1, state2].into_iter().enumerate() {
@@ -336,27 +401,27 @@ fn lay_track(
         else {
             continue;
         };
-        for p in info.straight(i).collect::<Vec<_>>() {
-            let Some(at) = lv.block_state(p) else {
-                continue;
-            };
-            let replaceable = lv.host.block_states().replaceable(at) == Some(true);
-            if replaceable || shape_of(&*lv.host, at).is_some() {
-                lv.set_state(p, place, update_all());
-            }
+        for &(p, _) in &runs[i] {
+            place_state(lv, p, place);
         }
     }
     let Some(curve) = info.curve.as_ref() else {
         return Ok(info.message);
     };
+    let mut ends_written = true;
     for (t, state) in info.targets.into_iter().zip([state1, state2]) {
         let base = match lv.block_state(t) {
             Some(at) if shape_of(&*lv.host, at).is_some() => at,
             _ => state,
         };
-        if let Some(s) = super::with_props(&*lv.host, base, &[("turn", "true")]) {
-            lv.set_state(t, s, update_all());
-        }
+        let written = super::with_props(&*lv.host, base, &[("turn", "true")])
+            .is_some_and(|s| place_state(lv, t, s));
+        ends_written &= written;
+    }
+    if !ends_written {
+        // A curve with an end that was not written would be drawn from a track that is not
+        // there.
+        return Ok(info.message);
     }
     let saved = Saved {
         from: info.targets[0],
@@ -399,12 +464,14 @@ fn paver(lv: &ServerLevel<'_>, player: mod_api::PlayerRef, at: [i32; 3]) -> Opti
     let block = host.item_block(stack.item())?;
     let mut state = host.block_state_default(block)?;
     let facts = host.block_states();
-    if facts.has_block_entity(state) == Some(true)
-        || block
-            .name(host)
-            .strip_prefix("create:")
-            .and_then(Block::from_name)
-            .is_some_and(Block::has_block_entity)
+    if facts.has_block_entity(state) == Some(true) {
+        return None;
+    }
+    let name = block.name(host);
+    if name
+        .strip_prefix("create:")
+        .and_then(Block::from_name)
+        .is_some_and(Block::has_block_entity)
     {
         return None;
     }
@@ -419,7 +486,7 @@ fn paver(lv: &ServerLevel<'_>, player: mod_api::PlayerRef, at: [i32; 3]) -> Opti
     if !collides {
         return None;
     }
-    let girder = block.name(host) == "create:metal_girder";
+    let girder = name == "create:metal_girder";
     let slab = super::with_props(host, state, &[("type", "double")]);
     if let Some(double) = slab {
         state = double;
@@ -441,8 +508,34 @@ fn free_for(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Option<Bloc
     if at.block() == state.block() || host.block_states().replaceable(at) != Some(true) {
         return None;
     }
-    let source = super::super::server::is_water_source(host, at);
-    Some(super::super::server::with_waterlogged(host, state, source))
+    Some(with_waterlogged(host, state, is_water_source(host, at)))
+}
+
+/// The items a paved block costs: a double slab two, any other block (a full block, a half
+/// slab) one. `paver_slab`: the paver is a slab; `half`: this block is its half.
+fn block_cost(paver_slab: bool, half: bool) -> i32 {
+    if paver_slab && !half { 2 } else { 1 }
+}
+
+/// A column of a paved curve: the block it paves, whether that is a half slab, and the block
+/// below it (where a half slab's other half goes); None where it leaves the coordinate range.
+struct CurveCell {
+    target: [i32; 3],
+    slab: bool,
+    below: Option<[i32; 3]>,
+}
+
+/// `paveCurve`'s block for the column `key` whose lowest height is `y`: a slab paver's upper half
+/// of a block is a half slab on the block above.
+fn curve_cell(key: [i32; 2], y: f64, paver_slab: bool) -> Option<CurveCell> {
+    let floor = y.floor() as i32;
+    let slab = paver_slab && y - f64::from(floor) >= 0.5;
+    let target = checked_add([key[0], floor, key[1]], [0, i32::from(slab), 0])?;
+    Some(CurveCell {
+        target,
+        slab,
+        below: checked_sub(target, [0, 1, 0]),
+    })
 }
 
 /// `paveTracks`: under each end's straight run (`paveStraight`) and the curve (`paveCurve`),
@@ -456,7 +549,7 @@ fn pave(
 ) -> (Vec<([i32; 3], BlockState)>, i32) {
     let host = &*lv.host;
     let mut out: Vec<([i32; 3], BlockState)> = Vec::new();
-    let mut visited: Vec<[i32; 3]> = Vec::new();
+    let mut visited: HashSet<[i32; 3]> = HashSet::new();
     let mut needed = 0;
     for i in 0..2 {
         let a = info.axes[i];
@@ -482,13 +575,12 @@ fn pave(
             }
         }
         for p in info.pave_straight(i, paver.wall) {
-            if visited.contains(&p) {
+            if !visited.insert(p) {
                 continue;
             }
-            visited.push(p);
             if let Some(s) = free_for(lv, p, state) {
                 out.push((p, s));
-                needed += if paver.slab { 2 } else { 1 };
+                needed += block_cost(paver.slab, false);
             }
         }
     }
@@ -503,32 +595,28 @@ fn pave(
     }
     let half = |t: &str| super::with_props(host, paver.state, &[("type", t)]);
     for (key, y) in curve.pave_levels() {
-        let floor = y.floor() as i32;
-        let slab = paver.slab && y - f64::from(floor) >= 0.5;
-        let target = [key[0], floor + i32::from(slab), key[1]];
-        let state = if slab {
+        let Some(cell) = curve_cell(key, y, paver.slab) else {
+            continue;
+        };
+        let state = if cell.slab {
             half("bottom").unwrap_or(paver.state)
         } else {
             paver.state
         };
-        if visited.contains(&target) {
+        if !visited.insert(cell.target) {
             continue;
         }
-        visited.push(target);
-        if let Some(s) = free_for(lv, target, state) {
-            out.push((target, s));
-            needed += if slab { 1 } else { 2 };
+        if let Some(s) = free_for(lv, cell.target, state) {
+            out.push((cell.target, s));
+            needed += block_cost(paver.slab, cell.slab);
         }
-        if slab {
-            let below = [target[0], target[1] - 1, target[2]];
-            if visited.contains(&below) {
-                continue;
-            }
-            visited.push(below);
-            if let Some(s) = half("top").and_then(|top| free_for(lv, below, top)) {
-                out.push((below, s));
-                needed += 1;
-            }
+        if cell.slab
+            && let Some(below) = cell.below
+            && visited.insert(below)
+            && let Some(s) = half("top").and_then(|top| free_for(lv, below, top))
+        {
+            out.push((below, s));
+            needed += block_cost(paver.slab, true);
         }
     }
     (out, needed)
@@ -551,31 +639,106 @@ fn count_offhand_kind(lv: &ServerLevel<'_>, player: mod_api::PlayerRef) -> i32 {
 }
 
 /// Takes `need` of the off hand's item from `player`: the inventory's stacks of it, then the
-/// off hand (`tryConnect`'s pavement pass).
-fn pay_offhand_kind(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, need: i32) {
-    use items::{held, set_held};
-    use mod_api::Hand;
-    let Some(item) = held(&*lv.host, player, Hand::Off).map(|s| s.item()) else {
-        return;
-    };
+/// off hand (`tryConnect`'s pavement pass). The stacks it took from, as they were, or None
+/// (with nothing taken) when they could not be paid.
+fn pay_offhand_kind(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    need: i32,
+) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
+    let item = items::held(&*lv.host, player, mod_api::Hand::Off)?.item();
+    pay_item(lv, player, item, need, None)
+}
+
+/// Where a stack paid from is: an inventory slot or the off hand.
+#[derive(Clone, Copy)]
+enum Slot {
+    Inventory(u32),
+    Offhand,
+}
+
+/// What to take to make `need` from stacks holding `counts`, in order: the stack's index and
+/// how many from it. None when they hold fewer than `need`.
+fn plan_debit(counts: &[u32], need: u32) -> Option<Vec<(usize, u32)>> {
     let mut left = need;
-    for (i, s) in player
+    let mut plan = Vec::new();
+    for (i, &count) in counts.iter().enumerate() {
+        let take = left.min(count);
+        if take > 0 {
+            plan.push((i, take));
+            left -= take;
+        }
+    }
+    (left == 0).then_some(plan)
+}
+
+/// Writes `stack` into `slot`; whether the game took it.
+fn write_slot(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    slot: Slot,
+    stack: Option<mod_api::ItemStack>,
+) -> bool {
+    match slot {
+        Slot::Inventory(i) => player.set_inventory_slot(&mut *lv.host, i, stack).is_ok(),
+        Slot::Offhand => {
+            let Some(living) = lv.host.living(player.entity()) else {
+                return false;
+            };
+            matches!(
+                living.set_hand_item(&mut *lv.host, mod_api::Hand::Off, stack),
+                Ok(true)
+            )
+        }
+    }
+}
+
+/// Takes `need` of `item` from `player`'s inventory stacks (the one in slot `last` after the
+/// others) and then their off hand, all or nothing: a slot the game refuses puts back what was
+/// taken, and None. Otherwise the stacks taken from, as they were (`refund` gives them back).
+fn pay_item(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    item: mod_api::ItemKey,
+    need: i32,
+    last: Option<u32>,
+) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
+    let mut stacks: Vec<(Slot, mod_api::ItemStack)> = player
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
         .filter(|(_, s)| s.item() == item)
+        .map(|(i, s)| (Slot::Inventory(i), s))
+        .collect();
+    stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == last));
+    if let Some(s) = items::held(&*lv.host, player, mod_api::Hand::Off).filter(|s| s.item() == item)
     {
-        if left <= 0 {
-            return;
-        }
-        let take = left.min(s.count() as i32);
-        left -= take;
-        let _ = player.set_inventory_slot(lv.host, i, s.shrink(take as u32));
+        stacks.push((Slot::Offhand, s));
     }
-    if left > 0
-        && let Some(s) = held(&*lv.host, player, Hand::Off)
-    {
-        set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
+    let counts: Vec<u32> = stacks.iter().map(|(_, s)| s.count()).collect();
+    let plan = plan_debit(&counts, u32::try_from(need).unwrap_or(0))?;
+    let mut taken = Vec::new();
+    for (i, take) in plan {
+        let (slot, original) = &stacks[i];
+        if !write_slot(lv, player, *slot, original.clone().shrink(take)) {
+            refund(lv, player, taken);
+            return None;
+        }
+        taken.push((*slot, original.clone()));
+    }
+    Some(taken)
+}
+
+/// Puts back the stacks a payment took from, the last taken first.
+fn refund(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    taken: Vec<(Slot, mod_api::ItemStack)>,
+) {
+    for (slot, original) in taken.into_iter().rev() {
+        if !write_slot(lv, player, slot, Some(original)) {
+            crate::create_log!("[create] a payment for track items could not be given back");
+        }
     }
 }
 
@@ -628,16 +791,18 @@ impl mod_api::Component for Glint {
     }
 }
 
-/// Marks the track in `player`'s main hand as picking the track at `from`
-/// (`TRACK_CONNECTING_FROM`, which makes it shine), or not.
-fn mark_selection(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, from: Option<[i32; 3]>) {
-    use mod_api::Hand;
-    let Some(mut stack) = items::held(&*lv.host, player, Hand::Main) else {
+/// Marks the track `player` clicked with in `hand` as picking the track at `from`
+/// (`TRACK_CONNECTING_FROM`, which makes it shine), or not. The stack is read again: a join
+/// has paid from it since the click.
+fn mark_selection(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    hand: mod_api::Hand,
+    from: Option<[i32; 3]>,
+) {
+    let Some(mut stack) = items::held(&*lv.host, player, hand) else {
         return;
     };
-    if stack.item().name(&*lv.host) != "create:track" {
-        return;
-    }
     items::set_custom(
         &mut stack,
         &[(SELECTION, from.map(|p| Tag::IntArray(p.to_vec())))],
@@ -647,47 +812,26 @@ fn mark_selection(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, from: Op
     } else {
         stack.remove(&Glint);
     }
-    items::set_held(lv.host, player, Hand::Main, Some(stack));
+    items::set_held(lv.host, player, hand, Some(stack));
 }
 
-/// Takes `need` of the held track item from `player` (`tryConnect`'s two passes: counted first,
-/// then taken from the inventory with the selected slot last, then the off hand). False, with
-/// nothing taken, when they have too few.
-fn pay_tracks(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, need: i32) -> bool {
-    use items::{held, set_held};
-    use mod_api::Hand;
-    let Some(item) = held(&*lv.host, player, Hand::Main).map(|s| s.item()) else {
-        return false;
+/// Takes `need` of the track `item` used from `hand` from `player` (`tryConnect`'s two passes:
+/// counted first, then taken from the inventory with the selected slot last behind a main-hand
+/// click, then the off hand). The stacks taken from (`refund` gives them back), or None, with
+/// nothing taken, when they have too few or the game refuses a slot.
+fn pay_tracks(
+    lv: &mut ServerLevel<'_>,
+    player: mod_api::PlayerRef,
+    hand: mod_api::Hand,
+    item: mod_api::ItemKey,
+    need: i32,
+) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
+    let last = if matches!(hand, mod_api::Hand::Main) {
+        player.selected_slot(&*lv.host).map(|s| s as u32)
+    } else {
+        None
     };
-    let selected = player.selected_slot(&*lv.host).map(|s| s as u32);
-    let mut slots: Vec<(u32, mod_api::ItemStack)> = player
-        .inventory_slots(&*lv.host)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, s)| s.item() == item)
-        .collect();
-    slots.sort_by_key(|(i, _)| Some(*i) == selected);
-    let offhand = held(&*lv.host, player, Hand::Off).filter(|s| s.item() == item);
-    let have: i32 = slots.iter().map(|(_, s)| s.count() as i32).sum::<i32>()
-        + offhand.as_ref().map_or(0, |s| s.count() as i32);
-    if have < need {
-        return false;
-    }
-    let mut left = need;
-    for (i, s) in slots {
-        if left <= 0 {
-            break;
-        }
-        let take = left.min(s.count() as i32);
-        left -= take;
-        let _ = player.set_inventory_slot(lv.host, i, s.shrink(take as u32));
-    }
-    if left > 0
-        && let Some(s) = offhand
-    {
-        set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
-    }
-    true
+    pay_item(lv, player, item, need, last)
 }
 
 /// Curves that changed since the last tick: a track left with none is no longer `turn`
@@ -721,7 +865,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
             && super::property(&*lv.host, state, "turn").as_deref() == Some("true")
             && let Some(s) = super::with_props(&*lv.host, state, &[("turn", "false")])
         {
-            lv.set_state(pos, s, update_all());
+            place_state(lv, pos, s);
         }
         set_curves(lv, pos);
     }
@@ -740,14 +884,16 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
             Some(Block::Track) => set_curves(lv, pos),
             Some(Block::TrackSignal) => {
                 // Its pick, if it was placed with one (else it binds to the track beside it).
-                let target = lv
-                    .host
-                    .block_entity(lv.level, pos)
+                let entity = lv.host.block_entity(lv.level, pos);
+                let target = entity
+                    .as_ref()
                     .and_then(|e| e.data(&*lv.host))
                     .and_then(|d| data_target(pos, &d));
                 with_world(|w| w.dims[dim].railway.set_signal_target(pos, target));
                 let state = with_world(|w| w.dims[dim].railway.lights.get(&pos).copied()).flatten();
-                set_light(lv, pos, state.unwrap_or_default());
+                if let Some(entity) = entity {
+                    set_light(lv.host, entity, state.unwrap_or_default());
+                }
             }
             _ => {}
         }
@@ -830,19 +976,14 @@ fn stack_pick(stack: &mod_api::ItemStack) -> Option<Target> {
     })
 }
 
-/// Sets (or clears) the pick on the signal stack in `player`'s `hand`.
+/// Sets (or clears) the pick on `stack`, the signal stack `player` holds in `hand`.
 fn set_stack_pick(
     lv: &mut ServerLevel<'_>,
     player: mod_api::PlayerRef,
     hand: mod_api::Hand,
+    mut stack: mod_api::ItemStack,
     pick: Option<Target>,
 ) {
-    let Some(mut stack) = items::held(&*lv.host, player, hand) else {
-        return;
-    };
-    if stack.item().name(&*lv.host) != "create:track_signal" {
-        return;
-    }
     items::set_custom(
         &mut stack,
         &[
@@ -943,7 +1084,7 @@ fn use_signal(
     let picked = stack_pick(event.stack);
     if picked.is_some() && player.entity().is_shift_key_down(&*lv.host) == Some(true) {
         say_target(lv, player, "clear", None);
-        set_stack_pick(lv, player, event.hand, None);
+        set_stack_pick(lv, player, event.hand, event.stack.clone(), None);
         click_sound(lv, pos, "create:controller_click", 1.0, 0.5);
         return Some(InteractionResult::SuccessServer);
     }
@@ -968,7 +1109,7 @@ fn use_signal(
             Some(true) => return deny(lv, "occupied"),
             Some(false) => {}
         }
-        set_stack_pick(lv, player, event.hand, Some(target));
+        set_stack_pick(lv, player, event.hand, event.stack.clone(), Some(target));
         say_target(lv, player, "set", None);
         click_sound(lv, pos, "create:controller_click", 1.0, 1.0);
         return Some(InteractionResult::SuccessServer);
@@ -1064,8 +1205,10 @@ impl ItemPart for SignalItem {
         }
         with_world(|w| w.dims[dim].railway.set_signal_target(pos, Some(target)));
         for hand in [mod_api::Hand::Main, mod_api::Hand::Off] {
-            if items::held(&*lv.host, player, hand).is_some_and(|s| stack_pick(&s).is_some()) {
-                set_stack_pick(&mut lv, player, hand, None);
+            if let Some(stack) = items::held(&*lv.host, player, hand)
+                && stack_pick(&stack).is_some()
+            {
+                set_stack_pick(&mut lv, player, hand, stack, None);
             }
         }
         say_target(&mut lv, player, "success", Some("green"));
@@ -1080,15 +1223,12 @@ pub fn blinking(nbt: &Compound) -> bool {
 /// A signal's light into its block entity's data: dark, red or blinking (`SignalRenderer`,
 /// `SignalState::light`), and its whole state (`SIGNAL_STATE`, `SignalState`'s ordinal) for a
 /// nixie tube in front of it.
-fn set_light(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: SignalState) {
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
-        return;
-    };
+fn set_light(host: &mut dyn ServerHost, entity: mod_api::BlockEntityRef, state: SignalState) {
     let data = Compound::from([
         (LIGHT.into(), Tag::Byte(state.light() as i8)),
         (SIGNAL_STATE.into(), Tag::Byte(state.index() as i8)),
     ]);
-    let _ = entity.merge_data(&mut *lv.host, data);
+    let _ = entity.merge_data(host, data);
 }
 
 /// The key of a signal's state in its block entity's data (`SignalBlockEntity.getState`'s
@@ -1106,8 +1246,10 @@ pub fn signal_state_of(data: &Compound) -> SignalState {
 /// Signal lights that changed in the railway's tick (None: the signal is gone).
 pub fn lights_changed(lv: &mut ServerLevel<'_>, lights: &[([i32; 3], Option<SignalState>)]) {
     for &(pos, state) in lights {
-        if let Some(state) = state {
-            set_light(lv, pos, state);
+        if let Some(state) = state
+            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+        {
+            set_light(lv.host, entity, state);
         }
     }
 }
@@ -1136,9 +1278,7 @@ fn lay_fake_track(lv: &mut ServerLevel<'_>) {
     };
     let wet = super::with_props(&*lv.host, dry, &[("waterlogged", "true")]).unwrap_or(dry);
     for (p, lay) in fake {
-        if !lv.is_loaded(p) {
-            continue;
-        }
+        // Nothing is read in an unloaded chunk.
         let Some(here) = lv.block_state(p) else {
             continue;
         };
@@ -1152,7 +1292,7 @@ fn lay_fake_track(lv: &mut ServerLevel<'_>) {
                     "minecraft:air"
                 };
                 if let Some(s) = super::default_state(&*lv.host, name) {
-                    lv.set_state(p, s, update_all());
+                    place_state(lv, p, s);
                 }
             }
             continue;
@@ -1161,15 +1301,12 @@ fn lay_fake_track(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let fluid = here.fluid_state(&lv.host.block_states());
-        let water = lv
-            .host
-            .block_state_string(here)
-            .is_some_and(|t| t == "minecraft:water[level=0]" || t == "minecraft:water");
+        let water = is_water_source(&*lv.host, here);
         let wet_here = fluid.is_some_and(|f| !f.is_empty());
         if (wet_here && !water) || lv.host.block_states().replaceable(here) != Some(true) {
             continue;
         }
-        lv.set_state(p, if water { wet } else { dry }, update_all());
+        place_state(lv, p, if water { wet } else { dry });
     }
 }
 
@@ -1453,9 +1590,118 @@ fn decompose(m: &Mat4) -> ([f32; 3], [f32; 3], f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECTED, Compound, TARGET_DIRECTION, TARGET_TRACK, Tag, connected_of, connected_to_nbt,
-        data_target, decompose, expand_curve_bounds, within_signal_reach,
+        CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, block_cost,
+        connected_of, connected_to_nbt, continued_pick, curve_cell, data_target, decompose,
+        expand_curve_bounds, plan_debit, ramp_neighbour, within_signal_reach,
     };
+
+    #[test]
+    fn a_paved_block_costs_one_item_but_a_double_slab_two() {
+        // A straight run lays the paver's own block: a slab paver's is the double slab.
+        assert_eq!(block_cost(false, false), 1);
+        assert_eq!(block_cost(true, false), 2);
+        // A curve's column: a full block (a paver that is no slab) is one, a half slab one, and
+        // a slab paver's full height the double slab, two.
+        assert_eq!(
+            block_cost(false, curve_cell([0, 0], 64.0, false).unwrap().slab),
+            1
+        );
+        assert_eq!(
+            block_cost(true, curve_cell([0, 0], 64.25, true).unwrap().slab),
+            2
+        );
+        assert_eq!(
+            block_cost(true, curve_cell([0, 0], 64.5, true).unwrap().slab),
+            1
+        );
+        // Even a high column of a full-block paver is no half slab.
+        assert_eq!(
+            block_cost(false, curve_cell([0, 0], 64.75, false).unwrap().slab),
+            1
+        );
+    }
+
+    #[test]
+    fn a_curve_column_pavers_slab_sits_on_the_block_above() {
+        let low = curve_cell([3, -4], 64.25, true).unwrap();
+        assert_eq!(
+            (low.target, low.slab, low.below),
+            ([3, 64, -4], false, Some([3, 63, -4]))
+        );
+        let high = curve_cell([3, -4], 64.5, true).unwrap();
+        assert_eq!(
+            (high.target, high.slab, high.below),
+            ([3, 65, -4], true, Some([3, 64, -4]))
+        );
+        let full = curve_cell([3, -4], 64.5, false).unwrap();
+        assert_eq!((full.target, full.slab), ([3, 64, -4], false));
+    }
+
+    #[test]
+    fn a_curve_column_at_the_edge_of_the_range_leaves_no_cell_instead_of_wrapping() {
+        let top = f64::from(i32::MAX);
+        // The half slab above the highest block, and a height past the range.
+        assert!(curve_cell([0, 0], top + 0.5, true).is_none());
+        assert!(curve_cell([0, 0], 3.0e9, true).is_none());
+        // A full block there fits; the block below the lowest has no place.
+        assert_eq!(
+            curve_cell([0, 0], top + 0.5, false).unwrap().target,
+            [0, i32::MAX, 0]
+        );
+        let bottom = curve_cell([0, 0], f64::from(i32::MIN), true).unwrap();
+        assert_eq!((bottom.target, bottom.below), ([0, i32::MIN, 0], None));
+        let lifted = curve_cell([0, 0], f64::from(i32::MIN) + 0.5, true).unwrap();
+        assert_eq!(
+            (lifted.target, lifted.below),
+            ([0, i32::MIN + 1, 0], Some([0, i32::MIN, 0]))
+        );
+    }
+
+    #[test]
+    fn a_ramp_neighbour_is_one_axis_step_and_none_past_the_range() {
+        let x = [1.0, 0.0, 0.0];
+        assert_eq!(ramp_neighbour([5, 64, 7], x, false), Some([6, 64, 7]));
+        assert_eq!(ramp_neighbour([5, 64, 7], x, true), Some([4, 64, 7]));
+        assert_eq!(
+            ramp_neighbour([i32::MAX - 1, 0, 0], x, false),
+            Some([i32::MAX, 0, 0])
+        );
+        assert_eq!(ramp_neighbour([i32::MAX, 0, 0], x, false), None);
+        assert_eq!(ramp_neighbour([i32::MIN, 0, 0], x, true), None);
+        assert_eq!(
+            ramp_neighbour([i32::MIN, 0, 0], x, false),
+            Some([i32::MIN + 1, 0, 0])
+        );
+        let z = [0.0, 0.0, -1.0];
+        assert_eq!(ramp_neighbour([0, 0, i32::MIN], z, false), None);
+        assert_eq!(ramp_neighbour([0, 0, i32::MAX], z, true), None);
+    }
+
+    #[test]
+    fn a_payment_takes_from_stacks_in_order_and_is_none_when_they_hold_too_few() {
+        assert_eq!(plan_debit(&[4, 4, 4], 6), Some(vec![(0, 4), (1, 2)]));
+        assert_eq!(plan_debit(&[0, 5, 1], 5), Some(vec![(1, 5)]));
+        assert_eq!(plan_debit(&[3, 3], 6), Some(vec![(0, 3), (1, 3)]));
+        assert_eq!(plan_debit(&[3, 3], 7), None);
+        assert_eq!(plan_debit(&[], 1), None);
+        // Nothing to pay takes nothing.
+        assert_eq!(plan_debit(&[3], 0), Some(Vec::new()));
+        assert_eq!(plan_debit(&[], 0), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_click_continues_only_the_pick_its_own_stack_is_marked_with() {
+        let at = [1, 64, 2];
+        let end = End::select(at, TrackShape::Xo, [1.0, 0.0, 0.0]);
+        let stored = Some((0, end));
+        assert_eq!(continued_pick(Some(at), stored, 0), Some(end));
+        // An unmarked stack, or one marked for another track, starts afresh.
+        assert_eq!(continued_pick(None, stored, 0), None);
+        assert_eq!(continued_pick(Some([1, 64, 3]), stored, 0), None);
+        // A pick in another level, or none stored.
+        assert_eq!(continued_pick(Some(at), stored, 1), None);
+        assert_eq!(continued_pick(Some(at), None, 0), None);
+    }
 
     #[test]
     fn a_track_keeps_the_tracks_it_is_connected_to() {
