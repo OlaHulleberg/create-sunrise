@@ -742,6 +742,9 @@ pub struct Arms {
     pub changes: Vec<[i32; 3]>,
     /// Arms loaded, waiting for their block.
     pub saved: HashMap<[i32; 3], Arm>,
+    /// Positions touched while the arms were moved out to tick (`take_for_tick`): this stands
+    /// in for them meanwhile and has no watch map, so it keeps what it is told for `absorb`.
+    deferred: Option<Vec<[i32; 3]>>,
 }
 
 impl Arms {
@@ -840,6 +843,10 @@ impl Arms {
     /// What a point at `at` holds or takes changed: the arms using it wake. A miss is one
     /// lookup in an empty map when no arm is placed.
     pub fn touched(&mut self, at: [i32; 3]) {
+        if let Some(log) = &mut self.deferred {
+            log.push(at);
+            return;
+        }
         if self.watch.is_empty() {
             return;
         }
@@ -848,6 +855,47 @@ impl Arms {
         };
         for pos in list.clone() {
             self.wake(pos);
+        }
+    }
+
+    /// Moves the arms out to tick (their points reach into the world that holds them); what
+    /// `self` is told meanwhile is kept for `absorb`.
+    pub fn take_for_tick(&mut self) -> Arms {
+        let arms = std::mem::take(self);
+        self.deferred = Some(Vec::new());
+        arms
+    }
+
+    /// Joins what the stand-in `interim` (left by `take_for_tick`) recorded while `self` ticked:
+    /// changes, arms placed or loaded, the points they watch, which of them tick or poll, and
+    /// the positions touched, which wake the arms watching them as they would have.
+    pub fn absorb(&mut self, interim: Arms) {
+        self.changes.extend(interim.changes);
+        for (p, arm) in interim.arms {
+            self.arms.entry(p).or_insert(arm);
+        }
+        self.saved.extend(interim.saved);
+        for (at, list) in interim.watch {
+            let watching = self.watch.entry(at).or_default();
+            for pos in list {
+                if !watching.contains(&pos) {
+                    watching.push(pos);
+                }
+            }
+        }
+        for pos in interim.running {
+            self.wake(pos);
+        }
+        for pos in interim.pollers {
+            if self.arms.contains_key(&pos)
+                && !self.running.contains(&pos)
+                && !self.pollers.contains(&pos)
+            {
+                self.pollers.push(pos);
+            }
+        }
+        for at in interim.deferred.into_iter().flatten() {
+            self.touched(at);
         }
     }
 
@@ -1661,5 +1709,43 @@ mod tests {
         // Removed: what it held drops, nothing watches its points any more.
         assert_eq!(arms.removed(pos), Some(("minecraft:dirt".into(), 2)));
         assert!(arms.watch.is_empty());
+    }
+
+    #[test]
+    fn a_point_touched_while_the_arms_tick_still_wakes_its_arms() {
+        let mut arms = Arms::default();
+        let (a, b) = ([0, 0, 0], [0, 0, 8]);
+        for pos in [a, b] {
+            arms.placed(pos, false);
+            arms.set_points(pos, vec![depot([2, 0, 4])], vec![depot([-2, 0, 4])]);
+        }
+        let mut d = Depots::default();
+        for _ in 0..20 {
+            arms.tick(|_| 64.0, &mut d);
+        }
+        assert!(arms.running.is_empty(), "both asleep");
+        // Both are woken by [2, 0, 4]; one is ticking when the point changes.
+        arms.wake(a);
+        let mut ticking = arms.take_for_tick();
+        arms.touched([2, 0, 4]);
+        arms.touched([9, 9, 9]);
+        assert!(
+            arms.running.is_empty() && arms.watch.is_empty(),
+            "kept, not acted on"
+        );
+        ticking.tick(|_| 64.0, &mut d);
+        ticking.running.clear();
+        ticking.absorb(arms);
+        assert!(ticking.running.contains(&a) && ticking.running.contains(&b));
+        assert!(!ticking.arms[&b].idle);
+    }
+
+    #[test]
+    fn arms_that_do_not_tick_record_no_touches() {
+        let mut arms = Arms::default();
+        arms.touched([1, 2, 3]);
+        let mut ticking = arms.take_for_tick();
+        ticking.absorb(arms);
+        assert!(ticking.running.is_empty() && ticking.deferred.is_none());
     }
 }

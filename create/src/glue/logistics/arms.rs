@@ -515,11 +515,12 @@ impl arm::World for ArmWorld<'_, '_> {
         match p.kind {
             // BeltType: a belt that carries items, with no tunnel over it.
             Kind::Belt => {
-                let above = [p.pos[0], p.pos[1] + 1, p.pos[2]];
-                let tunnel = matches!(
-                    info_at(self.lv, above),
-                    Some((Block::AndesiteTunnel | Block::BrassTunnel, _))
-                );
+                let tunnel = checked_add(p.pos, [0, 1, 0]).is_some_and(|above| {
+                    matches!(
+                        info_at(self.lv, above),
+                        Some((Block::AndesiteTunnel | Block::BrassTunnel, _))
+                    )
+                });
                 !tunnel && belt_segment(self.lv, p.pos).is_some_and(|(_, _, seg)| seg.transports())
             }
             // FunnelType: not extracting, not a belt funnel pushing onto its belt.
@@ -1123,7 +1124,7 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
     .unwrap_or(false);
     if running {
         // The arms leave the world while they tick: their points reach into it.
-        let mut arms = with_world(|w| std::mem::take(&mut w.dims[dim].arms)).unwrap_or_default();
+        let mut arms = with_world(|w| w.dims[dim].arms.take_for_tick()).unwrap_or_default();
         let speeds: HashMap<[i32; 3], f32> = arms
             .running
             .iter()
@@ -1139,34 +1140,8 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
             &mut ArmWorld { lv: &mut *lv },
         );
         with_world(|w| {
-            let back = std::mem::replace(&mut w.dims[dim].arms, arms);
-            // What was recorded while they ticked joins them: changes, arms placed or loaded,
-            // the points they watch, and which of them tick or poll.
-            let a = &mut w.dims[dim].arms;
-            a.changes.extend(back.changes);
-            for (p, arm) in back.arms {
-                a.arms.entry(p).or_insert(arm);
-            }
-            a.saved.extend(back.saved);
-            for (at, list) in back.watch {
-                let watching = a.watch.entry(at).or_default();
-                for pos in list {
-                    if !watching.contains(&pos) {
-                        watching.push(pos);
-                    }
-                }
-            }
-            for pos in back.running {
-                a.wake(pos);
-            }
-            for pos in back.pollers {
-                if a.arms.contains_key(&pos)
-                    && !a.running.contains(&pos)
-                    && !a.pollers.contains(&pos)
-                {
-                    a.pollers.push(pos);
-                }
-            }
+            let interim = std::mem::replace(&mut w.dims[dim].arms, arms);
+            w.dims[dim].arms.absorb(interim);
         });
     }
     let (drops, changes) = with_world(|w| {
@@ -1196,9 +1171,6 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
 /// segments) and chutes report it.
 pub fn arms_touched(dim: usize, depots: &[[i32; 3]], belts: &[[i32; 3]]) {
     with_world(|w| {
-        if w.dims[dim].arms.watch.is_empty() {
-            return;
-        }
         let d = &mut w.dims[dim];
         for p in depots {
             d.arms.touched(*p);
@@ -1294,7 +1266,7 @@ impl EjectorWorld<'_, '_> {
     /// getFacing().getOpposite()`), if there is one.
     fn funnel_on_top(&self) -> Option<([i32; 3], super::funnel::FunnelState)> {
         let facing = info_at(self.lv, self.pos)?.1.facing?;
-        let above = [self.pos[0], self.pos[1] + 1, self.pos[2]];
+        let above = checked_add(self.pos, [0, 1, 0])?;
         let f = funnel_at(self.lv, above)?;
         (f.facing == facing.opposite()).then_some((above, f))
     }
