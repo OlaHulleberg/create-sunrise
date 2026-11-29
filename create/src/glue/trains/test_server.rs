@@ -10,12 +10,12 @@ use mod_api::prelude::*;
 use mod_api::testing::FakeHost;
 use mod_api::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
-    BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags, CriterionTest,
-    EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier, ItemKey, ItemStack,
-    ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry,
-    NeighbourUpdate, PlayerRef, Registrar, RegistrationContext, RegistryName, RemovalReason,
-    ServerHost, SpawnBody, StackWriteError, StartRidingRefusal, TransactionContext,
-    TransactionScopeError, TriggerCriterionError,
+    BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
+    CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier,
+    ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError,
+    MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar, RegistrationContext,
+    RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError, StartRidingRefusal,
+    TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -93,7 +93,7 @@ pub(in crate::glue) struct TestServer {
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
     fill: Option<BlockState>,
-    pub(super) blocks: HashMap<[i32; 3], BlockState>,
+    pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(super) refuse: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
@@ -102,6 +102,10 @@ pub(in crate::glue) struct TestServer {
     /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
     pub(super) block_items: Vec<(BlockKey, ItemKey)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
+    /// The blocks broken with `destroy_block`, in order: where, and whether it dropped.
+    pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
+    /// The states with no collision shape; every other state is a full cube.
+    pub(in crate::glue) hollow: HashSet<BlockState>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     pub(super) dropped: Vec<([f64; 3], u32)>,
@@ -149,6 +153,8 @@ impl TestServer {
             replaces: Vec::new(),
             block_items: Vec::new(),
             writes: Vec::new(),
+            destroyed: Vec::new(),
+            hollow: HashSet::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             carts: Vec::new(),
@@ -274,6 +280,7 @@ mod_api::__mod_api_impl_backend_areas!(
         keys,
         level_blocks,
         level_chunks,
+        level_collision,
         level_dimension,
         level_entities,
         level_time,
@@ -509,6 +516,31 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
+    /// Breaks what is at `pos` into air, as `Level.destroyBlock` does; nothing breaks where
+    /// there is air or the write is refused.
+    fn level_destroy_block(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        drop: bool,
+        _: Option<&ItemStack>,
+        _: Option<EntityRef>,
+        _: bool,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+        let (Some(old), Some(air)) = (self.level_block_state(level, pos), self.block_state_id(AIR))
+        else {
+            return Ok(None);
+        };
+        if old == air || self.refuse.contains(&pos) {
+            return Ok(None);
+        }
+        self.destroyed.push((pos, drop));
+        self.blocks.insert(pos, air);
+        self.fake.level.set_block(pos, states::split(AIR).0);
+        self.fake.level.remove_block_entity(pos);
+        Ok(Some(Vec::new()))
+    }
+
     fn level_set_block(
         &mut self,
         level: LevelRef,
@@ -547,6 +579,23 @@ impl LevelBlocksBackendMut for TestServer {
             });
         }
         Ok(true)
+    }
+}
+
+/// The fake level's shapes: a full cube, none for a `hollow` state's collision.
+impl LevelCollisionBackend for TestServer {
+    fn level_visit_block_shape(
+        &self,
+        _: LevelRef,
+        state: BlockState,
+        _: [i32; 3],
+        kind: BlockShapeKind,
+        visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
+    ) -> Option<ControlFlow<()>> {
+        if kind == BlockShapeKind::Collision && self.hollow.contains(&state) {
+            return Some(ControlFlow::Continue(()));
+        }
+        Some(visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]))
     }
 }
 

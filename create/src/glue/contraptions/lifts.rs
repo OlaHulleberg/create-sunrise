@@ -180,7 +180,8 @@ fn remove_ropes(
 
 /// `PulleyBlockEntity.disassemble`'s rope: the magnet at the end of the rope at whole offset
 /// `grid` and rope above it (`shouldCreateRopes`), each unless something that can't be broken
-/// is there, waterlogged where it is in water.
+/// is there, waterlogged where it is in water. What is there breaks first, dropping only if it
+/// has no collision shape (`Level.destroyBlock(pos, shape.isEmpty())`).
 fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     let (rope_cells, magnet) = create_engine::pulley::rope_cells(pos, grid);
     for (c, name) in magnet
@@ -193,6 +194,10 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
             continue;
         }
         let wet = lv.block_name(c).is_some_and(|n| n == "minecraft:water");
+        if !wet && !lv.is_air(c) {
+            let drops = lv.shape(c, mod_api::BlockShapeKind::Collision).is_empty();
+            lv.destroy_block(c, drops);
+        }
         let w = if wet { "true" } else { "false" };
         if let Some(s) = state_with(&*lv.host, name, &[("waterlogged", w)]) {
             lv.set_num(c, s, rope_flags());
@@ -2229,20 +2234,28 @@ mod tests {
     const ROPE: &str = "create:rope[waterlogged=false]";
     const WET_ROPE: &str = "create:rope[waterlogged=true]";
     const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
+    const WET_MAGNET: &str = "create:pulley_magnet[waterlogged=true]";
+    const POPPY: &str = "minecraft:poppy";
+    const STONE: &str = "minecraft:stone";
+    const BEDROCK: &str = "minecraft:bedrock";
 
     fn server() -> TestServer {
-        TestServer::with_states(&[(AIR, 0), (WATER, 1), (ROPE, 2), (WET_ROPE, 3), (MAGNET, 4)])
+        TestServer::with_states(&[
+            (AIR, 0),
+            (WATER, 1),
+            (ROPE, 2),
+            (WET_ROPE, 3),
+            (MAGNET, 4),
+            (WET_MAGNET, 5),
+            (POPPY, 6),
+            (STONE, 7),
+            (BEDROCK, 8),
+        ])
     }
 
     /// `Block.UPDATE_CLIENTS | Block.UPDATE_MOVE_BY_PISTON`, spelled out.
     fn expected_flags() -> BlockUpdateFlags {
         BlockUpdateFlags::CLIENTS | BlockUpdateFlags::MOVE_BY_PISTON
-    }
-
-    #[test]
-    fn rope_flags_are_clients_and_move_by_piston_without_known_shape() {
-        assert_eq!(rope_flags(), expected_flags());
-        assert!(!rope_flags().contains(BlockUpdateFlags::KNOWN_SHAPE));
     }
 
     #[test]
@@ -2300,5 +2313,75 @@ mod tests {
                 .iter()
                 .all(|(.., f)| !f.contains(BlockUpdateFlags::KNOWN_SHAPE))
         );
+    }
+
+    #[test]
+    fn stopping_breaks_a_block_without_collision_with_drops_before_placing() {
+        let mut s = server();
+        s.place([0, 67, 0], POPPY);
+        s.place([0, 68, 0], POPPY);
+        let poppy = s.state(POPPY);
+        s.hollow.insert(poppy);
+        let (magnet, rope) = (s.state(MAGNET), s.state(ROPE));
+        place_ropes(&mut s.level(), [0, 70, 0], 3);
+
+        assert_eq!(s.destroyed, [([0, 67, 0], true), ([0, 68, 0], true)]);
+        assert_eq!(s.blocks[&[0, 67, 0]], magnet);
+        assert_eq!(s.blocks[&[0, 68, 0]], rope);
+    }
+
+    #[test]
+    fn stopping_breaks_a_solid_block_without_drops_before_placing() {
+        let mut s = server();
+        s.place([0, 67, 0], STONE);
+        s.place([0, 69, 0], STONE);
+        let (magnet, rope) = (s.state(MAGNET), s.state(ROPE));
+        place_ropes(&mut s.level(), [0, 70, 0], 3);
+
+        assert_eq!(s.destroyed, [([0, 67, 0], false), ([0, 69, 0], false)]);
+        assert_eq!(s.blocks[&[0, 67, 0]], magnet);
+        assert_eq!(s.blocks[&[0, 69, 0]], rope);
+    }
+
+    #[test]
+    fn stopping_keeps_water_and_waterlogs_the_magnet_and_rope() {
+        let mut s = server();
+        s.place([0, 67, 0], WATER);
+        s.place([0, 68, 0], WATER);
+        let (wet_magnet, wet_rope) = (s.state(WET_MAGNET), s.state(WET_ROPE));
+        place_ropes(&mut s.level(), [0, 70, 0], 3);
+
+        assert!(s.destroyed.is_empty());
+        assert_eq!(s.blocks[&[0, 67, 0]], wet_magnet);
+        assert_eq!(s.blocks[&[0, 68, 0]], wet_rope);
+    }
+
+    #[test]
+    fn stopping_does_not_break_air() {
+        let mut s = server();
+        for y in 67..70 {
+            s.place([0, y, 0], AIR);
+        }
+        let (magnet, rope) = (s.state(MAGNET), s.state(ROPE));
+        place_ropes(&mut s.level(), [0, 70, 0], 3);
+
+        assert!(s.destroyed.is_empty());
+        assert_eq!(s.blocks[&[0, 67, 0]], magnet);
+        assert_eq!(s.blocks[&[0, 68, 0]], rope);
+        assert_eq!(s.blocks[&[0, 69, 0]], rope);
+    }
+
+    #[test]
+    fn stopping_leaves_an_unbreakable_block_alone() {
+        let mut s = server();
+        s.place([0, 67, 0], BEDROCK);
+        s.place([0, 68, 0], BEDROCK);
+        let (bedrock, rope) = (s.state(BEDROCK), s.state(ROPE));
+        place_ropes(&mut s.level(), [0, 70, 0], 3);
+
+        assert!(s.destroyed.is_empty());
+        assert_eq!(s.blocks[&[0, 67, 0]], bedrock);
+        assert_eq!(s.blocks[&[0, 68, 0]], bedrock);
+        assert_eq!(s.writes, [([0, 69, 0], rope, expected_flags())]);
     }
 }
