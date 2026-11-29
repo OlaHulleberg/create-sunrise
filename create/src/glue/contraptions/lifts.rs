@@ -33,8 +33,8 @@ use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use mod_api::{
-    BlockPart, BlockSignalEvent, BlockState, Compound, InteractionResult, IsSignalSourceEvent,
-    LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
+    BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
+    IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -130,6 +130,74 @@ fn lift_put_back(
         colliders::lift_riders(lv, Owner::Anchor(key, n), placed);
     }
     written
+}
+
+/// `Block.UPDATE_CLIENTS | Block.UPDATE_MOVE_BY_PISTON`: how a rope pulley's rope and magnet are
+/// written, assembling and stopping (`PulleyBlockEntity.removeRopes`, `disassemble`). Unlike
+/// the structure's own cells it has no `KNOWN_SHAPE`.
+fn rope_flags() -> BlockUpdateFlags {
+    UPDATE_CLIENTS | BlockUpdateFlags::MOVE_BY_PISTON
+}
+
+/// Whether the block at `p` is a pulley's rope or magnet, and if so whether it is waterlogged.
+fn rope_waterlogged(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<bool> {
+    lv.name_props(p)
+        .filter(|(n, _)| n == "create:rope" || n == "create:pulley_magnet")
+        .map(|(_, props)| super::flag(&props, "waterlogged"))
+}
+
+/// The `offset` rope cells under the pulley at `pos`, bottom up (`removeRopes` walks from the
+/// magnet's end), each with whether it is waterlogged.
+fn ropes_below(lv: &ServerLevel<'_>, pos: [i32; 3], offset: i32) -> Vec<([i32; 3], bool)> {
+    (1..=offset)
+        .rev()
+        .map(|j| {
+            let c = below(pos, j);
+            (c, rope_waterlogged(lv, c) == Some(true))
+        })
+        .collect()
+}
+
+/// `removeRopes`: each rope cell, in the order given, becomes air, or water where it was in
+/// water. Whether any was cleared.
+fn remove_ropes(
+    lv: &mut ServerLevel<'_>,
+    ropes: &[([i32; 3], bool)],
+    air: BlockState,
+    water: Option<BlockState>,
+) -> bool {
+    let mut cleared = false;
+    for &(c, wet) in ropes {
+        let target = if wet { water.unwrap_or(air) } else { air };
+        if lv.set_state(c, target, rope_flags()) {
+            cleared = true;
+        } else {
+            crate::create_log!("[create] refused removing rope at {c:?} during pulley assembly");
+        }
+    }
+    cleared
+}
+
+/// `PulleyBlockEntity.disassemble`'s rope: the magnet at the end of the rope at whole offset
+/// `grid` and rope above it (`shouldCreateRopes`), each unless something that can't be broken
+/// is there, waterlogged where it is in water.
+fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
+    let (rope_cells, magnet) = create_engine::pulley::rope_cells(pos, grid);
+    for (c, name) in magnet
+        .map(|m| (m, "create:pulley_magnet"))
+        .into_iter()
+        .chain(rope_cells.into_iter().map(|r| (r, "create:rope")))
+    {
+        // `getDestroySpeed != -1`: what is there breaks, unless it can't.
+        if found(lv, c).is_some_and(|f| !f.movable) {
+            continue;
+        }
+        let wet = lv.block_name(c).is_some_and(|n| n == "minecraft:water");
+        let w = if wet { "true" } else { "false" };
+        if let Some(s) = state_with(&*lv.host, name, &[("waterlogged", w)]) {
+            lv.set_num(c, s, rope_flags());
+        }
+    }
 }
 
 fn mark_unsaved(lv: &ServerLevel<'_>, pos: [i32; 3]) {
@@ -576,13 +644,8 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
 fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     use create_engine::pulley::{self, MAX_ROPE_LENGTH, Pulley};
     let dim = lv.dim;
-    let rope_at = |lv: &ServerLevel<'_>, p: [i32; 3]| {
-        lv.name_props(p)
-            .filter(|(n, _)| n == "create:rope" || n == "create:pulley_magnet")
-            .map(|(_, props)| super::flag(&props, "waterlogged"))
-    };
     let mut i = 1;
-    while i <= MAX_ROPE_LENGTH && rope_at(lv, below(pos, i)).is_some() {
+    while i <= MAX_ROPE_LENGTH && rope_waterlogged(lv, below(pos, i)).is_some() {
         i += 1;
     }
     let offset = i - 1;
@@ -610,12 +673,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     {
         return;
     }
-    let ropes: Vec<_> = (1..=offset)
-        .map(|j| {
-            let c = below(pos, j);
-            (c, rope_at(lv, c) == Some(true))
-        })
-        .collect();
+    let ropes = ropes_below(lv, pos, offset);
     let targets: Vec<_> = ropes
         .iter()
         .copied()
@@ -625,16 +683,8 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     };
     super::set_exception(lv, pos, None);
-    let mut cleared_rope = false;
     // `removeRopes`: rope in water leaves water.
-    for (c, wet) in ropes {
-        let target = if wet { water.unwrap_or(air) } else { air };
-        if lv.set_state(c, target, UPDATE_CLIENTS) {
-            cleared_rope = true;
-        } else {
-            crate::create_log!("[create] refused removing rope at {c:?} during pulley assembly");
-        }
-    }
+    let cleared_rope = remove_ropes(lv, &ropes, air, water);
     // Its actors, storage, glue and controls ride with it (`Contraption.addBlock`).
     let (
         mut carried,
@@ -706,22 +756,7 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.remove(&pos)).flatten() else {
         return;
     };
-    let (rope_cells, magnet) = create_engine::pulley::rope_cells(pos, grid);
-    for (c, name) in magnet
-        .map(|m| (m, "create:pulley_magnet"))
-        .into_iter()
-        .chain(rope_cells.into_iter().map(|r| (r, "create:rope")))
-    {
-        // `getDestroySpeed != -1`: what is there breaks, unless it can't.
-        if found(lv, c).is_some_and(|f| !f.movable) {
-            continue;
-        }
-        let wet = lv.block_name(c).is_some_and(|n| n == "minecraft:water");
-        let w = if wet { "true" } else { "false" };
-        if let Some(s) = state_with(&*lv.host, name, &[("waterlogged", w)]) {
-            lv.set_num(c, s, UPDATE_CLIENTS);
-        }
-    }
+    place_ropes(lv, pos, grid);
     p.offset = grid as f32;
     draw::set_pulley_rest(lv, pos, grid);
     let origin = p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range));
@@ -2182,4 +2217,88 @@ pub(super) fn contacts_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::TestServer;
+
+    const AIR: &str = "minecraft:air";
+    const WATER: &str = "minecraft:water";
+    const ROPE: &str = "create:rope[waterlogged=false]";
+    const WET_ROPE: &str = "create:rope[waterlogged=true]";
+    const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
+
+    fn server() -> TestServer {
+        TestServer::with_states(&[(AIR, 0), (WATER, 1), (ROPE, 2), (WET_ROPE, 3), (MAGNET, 4)])
+    }
+
+    /// `Block.UPDATE_CLIENTS | Block.UPDATE_MOVE_BY_PISTON`, spelled out.
+    fn expected_flags() -> BlockUpdateFlags {
+        BlockUpdateFlags::CLIENTS | BlockUpdateFlags::MOVE_BY_PISTON
+    }
+
+    #[test]
+    fn rope_flags_are_clients_and_move_by_piston_without_known_shape() {
+        assert_eq!(rope_flags(), expected_flags());
+        assert!(!rope_flags().contains(BlockUpdateFlags::KNOWN_SHAPE));
+    }
+
+    #[test]
+    fn assembly_removes_the_rope_bottom_up_with_clients_and_move_by_piston() {
+        let mut s = server();
+        let pulley = [0, 70, 0];
+        s.place([0, 69, 0], ROPE);
+        s.place([0, 68, 0], WET_ROPE);
+        s.place([0, 67, 0], MAGNET);
+        let (air, water) = (s.state(AIR), s.state(WATER));
+        let mut lv = s.level();
+
+        let ropes = ropes_below(&lv, pulley, 3);
+        assert_eq!(
+            ropes,
+            [([0, 67, 0], false), ([0, 68, 0], true), ([0, 69, 0], false)]
+        );
+        assert!(remove_ropes(&mut lv, &ropes, air, Some(water)));
+
+        let flags = expected_flags();
+        assert_eq!(
+            s.writes,
+            [
+                ([0, 67, 0], air, flags),
+                ([0, 68, 0], water, flags),
+                ([0, 69, 0], air, flags),
+            ]
+        );
+        assert!(
+            s.writes
+                .iter()
+                .all(|(.., f)| !f.contains(BlockUpdateFlags::KNOWN_SHAPE))
+        );
+    }
+
+    #[test]
+    fn stopping_places_the_magnet_and_rope_with_clients_and_move_by_piston() {
+        let mut s = server();
+        let pulley = [0, 70, 0];
+        s.place([0, 68, 0], WATER);
+        let (magnet, rope, wet_rope) = (s.state(MAGNET), s.state(ROPE), s.state(WET_ROPE));
+        place_ropes(&mut s.level(), pulley, 3);
+
+        let flags = expected_flags();
+        assert_eq!(
+            s.writes,
+            [
+                ([0, 67, 0], magnet, flags),
+                ([0, 69, 0], rope, flags),
+                ([0, 68, 0], wet_rope, flags),
+            ]
+        );
+        assert!(
+            s.writes
+                .iter()
+                .all(|(.., f)| !f.contains(BlockUpdateFlags::KNOWN_SHAPE))
+        );
+    }
 }
