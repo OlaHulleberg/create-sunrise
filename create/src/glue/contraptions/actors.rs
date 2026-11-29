@@ -1177,6 +1177,25 @@ fn create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> bool {
         .is_some_and(|k| k.name(&*lv.host).starts_with("create:"))
 }
 
+/// Reads a Create block entity's own carried data and slots, without changing it.
+fn read_create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef, out: &mut BlockData) {
+    if let Some(data) = e.data(&*lv.host) {
+        let own: Compound = data
+            .iter()
+            .filter(|(k, _)| !derived_key(&k.to_string_lossy()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        out.own = (!own.is_empty()).then_some(own);
+    }
+    let mut slots = Vec::new();
+    while let Ok(s) = e.item_slot(&*lv.host, slots.len() as u32) {
+        slots.push(s);
+    }
+    if slots.iter().any(Option::is_some) {
+        out.slots = slots;
+    }
+}
+
 /// What the block entity at `pos` held, taken out of it and the engine's tables before its
 /// block leaves (so nothing drops as it goes): its item slots or saved data, a deployer's
 /// state, a tank's part of its tank (the tank block itself is recorded in `taken_parts`). None
@@ -1219,28 +1238,16 @@ fn take_block_data(
     }
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
         if create_entity(lv, e) {
-            if let Some(data) = e.data(&*lv.host) {
-                let own: Compound = data
-                    .iter()
-                    .filter(|(k, _)| !derived_key(&k.to_string_lossy()))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                out.own = (!own.is_empty()).then_some(own);
-            }
-            let mut slots: Vec<Option<ItemStack>> = Vec::new();
-            while let Ok(s) = e.item_slot(&*lv.host, slots.len() as u32) {
-                slots.push(s);
-            }
-            if slots.iter().any(Option::is_some) {
+            read_create_entity(lv, e, &mut out);
+            if !out.slots.is_empty() {
                 let _ = lv.host.transaction(|host, tx| {
-                    for (i, s) in slots.iter().enumerate() {
+                    for (i, s) in out.slots.iter().enumerate() {
                         if s.is_some() {
                             let _ = e.set_item_slot(host, tx, i as u32, None);
                         }
                     }
                     Ok::<(), ()>(())
                 });
-                out.slots = slots;
             }
         } else if block.is_none()
             && let Some(data) = e.data(&*lv.host)
@@ -1669,7 +1676,13 @@ fn prune_held_tanks<T>(
         let tank::MountedSplit { parts, remaining } =
             tank::restore_mounted_with_remainder(m, *o, cleared);
         let left_world = left.into_iter().map(|cell| add(origin, cell)).collect();
-        standing.push((m, add(origin, *o), whole, remaining, left_world));
+        standing.push(StandingTank {
+            multi: m,
+            controller: add(origin, *o),
+            whole,
+            remaining,
+            refused: left_world,
+        });
         data.tank = None;
         for (cell, part) in parts {
             let Some(part) = part else {
@@ -1703,15 +1716,15 @@ fn prune_held_tanks<T>(
     standing
 }
 
-/// The original tank, its world controller, whether it stayed whole, its unassigned fluid,
-/// and the world positions of the blocks that stayed.
-type StandingTank = (
-    create_engine::tank::Multi,
-    [i32; 3],
-    bool,
-    create_engine::tank::Tank,
-    Vec<[i32; 3]>,
-);
+/// A carried tank that stays standing: the original tank, its world controller, whether it
+/// stayed whole, its unassigned fluid, and the world positions of the blocks that stayed.
+struct StandingTank {
+    multi: create_engine::tank::Multi,
+    controller: [i32; 3],
+    whole: bool,
+    remaining: create_engine::tank::Tank,
+    refused: Vec<[i32; 3]>,
+}
 
 /// Take the cargo of cells that refused removal, in its original order.
 fn take_refused<T>(
@@ -1800,18 +1813,18 @@ pub(crate) fn return_refused_cargo(
     // The tank blocks that stayed are live tank blocks again, with the fluid the contraption
     // does not keep (`take_block_data` took them out of the tables).
     with_world(|w| {
-        for (m, controller, whole, remaining, left) in &standing {
+        for tank in &standing {
             w.dims[dim].tanks.restore_refused(
-                *m,
-                *controller,
-                *whole,
-                *remaining,
-                left,
+                tank.multi,
+                tank.controller,
+                tank.whole,
+                tank.remaining,
+                &tank.refused,
                 taken_parts,
             );
         }
     });
-    for p in standing.iter().flat_map(|(_, _, _, _, left)| left) {
+    for p in standing.iter().flat_map(|tank| &tank.refused) {
         mark_pos_unsaved(dim, *p);
     }
     // A tank block taken without its controller stands as it was, still pointing at the
@@ -4189,8 +4202,8 @@ fn toggle_controls(
 }
 
 /// `/create_debug carried <pos>`: what the moving structure anchored at `pos` carries for its
-/// blocks (each offset, its block, data and the engine's state); for any other block, what a
-/// structure would carry for it, taken and put back where it is.
+/// blocks (each offset, its block, data and the engine's state). For a standing tank, inspect
+/// its live state without detaching it. For other standing blocks, exercise capture and restore.
 fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     let dim = lv.dim;
     fn text(t: &Tag) -> String {
@@ -4227,6 +4240,21 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
             .map(|(o, d)| show(o, d))
             .collect::<Vec<_>>()
             .join("; ");
+    }
+    let tank = crate::glue::world::try_with_world(|w| w.dims[dim].tanks.saved(pos)).flatten();
+    if tank.is_some() || lv.create_block(pos) == Some(Block::FluidTank) {
+        // The mounted tank contains no per-member connectivity state. Do not re-load a
+        // standing tank from that cargo: it would replace the member's pending state.
+        let mut d = BlockData {
+            block: Some(Block::FluidTank),
+            ..BlockData::default()
+        };
+        if let Some(e) = lv.host.block_entity(lv.level, pos)
+            && create_entity(lv, e)
+        {
+            read_create_entity(lv, e, &mut d);
+        }
+        return format!("{} tank={tank:?}", show(&[0; 3], &d));
     }
     let Some(mut d) = take_block_data(lv, pos, &mut TakenParts::new()) else {
         return "nothing carried".into();
@@ -4332,6 +4360,51 @@ pub(super) fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_carried_preserves_standing_tank_state() {
+        use crate::glue::trains::test_server::{FLUID_TANK, TestServer, isolated_assembly};
+        use crate::glue::world::{try_with_world, with_test_world};
+        use create_engine::tank::{Fluid, Multi, Part, SavedTank, Tank};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::debug_carried_preserves_standing_tank_state",
+            || {
+                let pos = [10, 64, 20];
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                s.place(pos, FLUID_TANK);
+                world.dims[0].tanks.restore(
+                    pos,
+                    SavedTank {
+                        part: Part {
+                            controller: pos,
+                            window: false,
+                            update_connectivity: true,
+                        },
+                        multi: Some(Multi {
+                            window: false,
+                            tank: Tank {
+                                fluid: Some(Fluid::Water),
+                                amount: 1_000,
+                            },
+                            ..Multi::default()
+                        }),
+                    },
+                );
+                let before = world.dims[0].tanks.saved(pos);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert_eq!(lv.create_block(pos), Some(Block::FluidTank));
+                    let line = debug_carried(&mut lv, pos);
+                    assert_eq!(
+                        try_with_world(|w| w.dims[0].tanks.saved(pos)).unwrap(),
+                        before
+                    );
+                    assert!(line.contains(&format!("tank={before:?}")), "{line}");
+                });
+            },
+        );
+    }
 
     #[test]
     fn failed_mounted_slot_write_returns_the_exact_stack() {
