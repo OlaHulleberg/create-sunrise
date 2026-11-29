@@ -57,17 +57,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         && !(storage && crate::glue::contraptions::actors::is_storage(lv, p))
         // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
         && !(storage && super::doors::is_sliding_door(&name));
-    let unmovable = matches!(
-        name.as_str(),
-        "minecraft:bedrock"
-            | "minecraft:barrier"
-            | "minecraft:end_portal_frame"
-            | "minecraft:command_block"
-            | "minecraft:chain_command_block"
-            | "minecraft:repeating_command_block"
-            | "minecraft:structure_block"
-            | "minecraft:jigsaw"
-    ) || foreign_entity;
+    let unmovable = crate::glue::contraptions::is_unmovable(&name) || foreign_entity;
     let dim = lv.dim;
     let range = with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
         .flatten()
@@ -186,6 +176,31 @@ mod tests {
 
     fn attached(server: &mut TestServer, p: [i32; 3]) -> u8 {
         found_carrying(&server.level(), p).unwrap().attached
+    }
+
+    const STONE: &str = "minecraft:stone";
+    const WHEEL_CELL: &str = "create:water_wheel_structure";
+
+    fn movable_to_both_searches(name: &str) -> (bool, bool) {
+        let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (WHEEL_CELL, 2)]);
+        s.place([0, 64, 0], name);
+        let lv = s.level();
+        (
+            crate::glue::contraptions::found(&lv, [0, 64, 0])
+                .unwrap()
+                .movable,
+            found_carrying(&lv, [0, 64, 0]).unwrap().movable,
+        )
+    }
+
+    #[test]
+    fn the_water_wheel_structure_is_unmovable_to_every_search() {
+        assert_eq!(movable_to_both_searches(WHEEL_CELL), (false, false));
+    }
+
+    #[test]
+    fn an_ordinary_block_is_movable_to_every_search() {
+        assert_eq!(movable_to_both_searches(STONE), (true, true));
     }
 
     #[test]

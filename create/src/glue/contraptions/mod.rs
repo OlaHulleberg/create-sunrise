@@ -431,7 +431,6 @@ pub fn scroll_option(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
     option_at(dim, pos)
 }
 
-/// The option kept for the block at `pos` (0, the first, when none is).
 /// The key a saved structure keeps what is left of its sequenced turn's limit under
 /// (`SequencedAngleLimit`, `SequencedOffsetLimit`), when it has one.
 const SEQUENCED_LIMIT: &str = "SequencedLimit";
@@ -482,6 +481,7 @@ fn unsolved(dim: usize, pos: [i32; 3]) -> bool {
     with_world(|w| w.dims[dim].kinetics.unsolved(pos)).unwrap_or(false)
 }
 
+/// The option kept for the block at `pos` (0, the first, when none is).
 pub(super) fn option_at(dim: usize, pos: [i32; 3]) -> i32 {
     with_world(|w| w.dims[dim].scroll_options.get(&pos).copied())
         .flatten()
@@ -1083,18 +1083,13 @@ pub(super) fn count_sails(host: &dyn Host, blocks: &[Cell]) -> u32 {
     sails.count() as u32
 }
 
-/// What a structure search finds at `p` (`contraption_found`): None for air and fluids. Blocks
-/// Create can't move (unbreakable ones) are unmovable; block entities ride with what they hold
-/// (`actors::carry_storage`).
-pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
-    let id = lv.state_num(p)?;
-    let (name, props) = name_props(&*lv.host, id)?;
-    if AIRS.contains(&name.as_str()) || name == "minecraft:water" || name == "minecraft:lava" {
-        return None;
-    }
-    let sail_facing = sail_facing(&name, &props);
-    let unmovable = matches!(
-        name.as_str(),
+/// Blocks Create's structure searches never move
+/// (`BlockMovementChecksImpl.isMovementAllowedFallback`): the unbreakable ones
+/// (`getDestroySpeed < 0`) and the water wheel's structural cells, whose block is
+/// `PushReaction.BLOCK`. Shared by every search (`found`, `trains::structure`).
+pub(crate) fn is_unmovable(name: &str) -> bool {
+    matches!(
+        name,
         "minecraft:bedrock"
             | "minecraft:barrier"
             | "minecraft:end_portal_frame"
@@ -1103,7 +1098,21 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
             | "minecraft:repeating_command_block"
             | "minecraft:structure_block"
             | "minecraft:jigsaw"
-    );
+            | "create:water_wheel_structure"
+    )
+}
+
+/// What a structure search finds at `p` (`contraption_found`): None for air and fluids. Blocks
+/// Create can't move (`is_unmovable`) are unmovable; block entities ride with what they hold
+/// (`actors::carry_storage`).
+pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
+    let id = lv.state_num(p)?;
+    let (name, props) = name_props(&*lv.host, id)?;
+    if AIRS.contains(&name.as_str()) || name == "minecraft:water" || name == "minecraft:lava" {
+        return None;
+    }
+    let sail_facing = sail_facing(&name, &props);
+    let unmovable = is_unmovable(&name);
     let sticker = (name == "create:sticker" && flag(&props, "extended"))
         .then(|| prop(&props, "facing").and_then(dir_of))
         .flatten();
