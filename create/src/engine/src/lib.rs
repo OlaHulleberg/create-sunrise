@@ -76,6 +76,7 @@ pub mod piston;
 pub mod place;
 pub mod plumbing;
 pub mod port;
+pub mod pos;
 pub mod postbox;
 pub mod potato;
 pub mod potion;

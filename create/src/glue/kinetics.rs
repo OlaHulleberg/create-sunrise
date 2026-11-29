@@ -11,6 +11,7 @@ use super::world::{level_index, with_world};
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
+use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
 use mod_api::HostBlockStates;
 use mod_api::{
@@ -249,7 +250,7 @@ impl Subsystem for Kinetics {
         if watched == Some(true) {
             BRACKETS.with_borrow_mut(|b| {
                 b.push((dim, pos));
-                if let Some(below) = offset_y(pos, -1) {
+                if let Some(below) = checked_add(pos, [0, -1, 0]) {
                     b.push((dim, below));
                 }
             });
@@ -333,11 +334,6 @@ fn settings_from_nbt(data: &Compound) -> Vec<([i32; 3], i32)> {
 fn finite(bits: u32) -> f32 {
     let value = f32::from_bits(bits);
     if value.is_finite() { value } else { 0.0 }
-}
-
-/// `pos` moved `dy` blocks up, none where that leaves the coordinate range.
-fn offset_y(pos: [i32; 3], dy: i32) -> Option<[i32; 3]> {
-    pos[1].checked_add(dy).map(|y| [pos[0], y, pos[2]])
 }
 
 /// Identifies this port's old persisted format, never a newly placed empty entity.
@@ -698,7 +694,7 @@ fn tick_brackets(lv: &mut ServerLevel<'_>) {
         now.into_iter().map(|(_, p)| p).collect()
     });
     for pos in due {
-        let Some(above) = offset_y(pos, 1) else {
+        let Some(above) = checked_add(pos, [0, 1, 0]) else {
             continue;
         };
         let Some(bracket) = with_world(|w| {
@@ -1806,16 +1802,6 @@ mod saved_state_tests {
         assert!(settings_from_nbt(&data(vec![1, 2, 3, 32, 4])).is_empty());
         assert!(settings_from_nbt(&data(vec![1, 2, 3])).is_empty());
         assert!(settings_from_nbt(&data(Vec::new())).is_empty());
-    }
-
-    #[test]
-    fn the_row_above_stops_at_the_edge_of_the_coordinates() {
-        assert_eq!(offset_y([1, 5, 2], 1), Some([1, 6, 2]));
-        assert_eq!(offset_y([1, 5, 2], -1), Some([1, 4, 2]));
-        assert_eq!(offset_y([1, i32::MAX, 2], 1), None);
-        assert_eq!(offset_y([1, i32::MIN, 2], -1), None);
-        assert_eq!(offset_y([1, i32::MAX, 2], -1), Some([1, i32::MAX - 1, 2]));
-        assert_eq!(offset_y([1, i32::MIN, 2], 1), Some([1, i32::MIN + 1, 2]));
     }
 
     #[test]

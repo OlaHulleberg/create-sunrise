@@ -35,6 +35,7 @@ use create_engine::arm::{self, Kind, Point, Stack};
 use create_engine::depot;
 use create_engine::ejector;
 use create_engine::kinetics::Dir;
+use create_engine::pos::{checked_add, checked_sub};
 use mod_api::{Compound, PlayerRef, ServerHost, Tag};
 use std::collections::HashMap;
 
@@ -1775,12 +1776,6 @@ fn sync_arms(lv: &mut ServerLevel<'_>, player: PlayerRef) {
     send_ejectors(lv, &[player], &ejectors);
 }
 
-/// `a` and `b` joined component by component with `op` (`i32::checked_add`, `checked_sub`), none
-/// when a component overflows.
-fn checked_zip(a: [i32; 3], b: [i32; 3], op: fn(i32, i32) -> Option<i32>) -> Option<[i32; 3]> {
-    Some([op(a[0], b[0])?, op(a[1], b[1])?, op(a[2], b[2])?])
-}
-
 /// A carried arm's point `pt` rebased from the arm's old place `was` to its new one `pos`, its
 /// offset and facing turned with `turn` (`ArmBlockEntity.transform`); none when that leaves the
 /// world's coordinates.
@@ -1790,9 +1785,9 @@ fn rebase_point(
     pos: [i32; 3],
     turn: create_engine::contraption::Transform,
 ) -> Option<Point> {
-    let offset = turn.checked_vec(checked_zip(pt.pos, was, i32::checked_sub)?)?;
+    let offset = turn.checked_vec(checked_sub(pt.pos, was)?)?;
     Some(Point {
-        pos: checked_zip(pos, offset, i32::checked_add)?,
+        pos: checked_add(pos, offset)?,
         kind: pt.kind,
         facing: pt.facing.map(|f| turn.dir(f)),
     })
@@ -1824,7 +1819,7 @@ fn ejector_trigger_pos(data: &[u8]) -> Option<[i32; 3]> {
 fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
     // A point whose offset from the arm overflows is not saved.
     let entry = |pt: &Point| {
-        let d = checked_zip(pt.pos, p, i32::checked_sub)?;
+        let d = checked_sub(pt.pos, p)?;
         Some([
             d[0],
             d[1],
@@ -2035,7 +2030,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
             continue;
         };
         // A point whose offset leaves the world's coordinates is skipped.
-        let Some(at) = checked_zip(pos, [pt[0], pt[1], pt[2]], i32::checked_add) else {
+        let Some(at) = checked_add(pos, [pt[0], pt[1], pt[2]]) else {
             continue;
         };
         let point = Point {
@@ -2089,9 +2084,6 @@ pub(crate) fn player_logged_out(uuid: u128) {
 
 const ARM_STATE: &str = "ArmState";
 const EJECTOR_STATE: &str = "EjectorState";
-
-/// `ArmBlockEntity.getRange()`: Create's default `mechanicalArmRange`.
-const ARM_RANGE: i32 = 5;
 
 thread_local! {
     /// The points each player chose with the arm item in hand (`ArmInteractionPointHandler`'s
@@ -2308,7 +2300,7 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     send_selection(host, player);
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let before = chosen.len();
-    chosen.retain(|(p, _)| closer_than_range(p.pos, pos));
+    chosen.retain(|(p, _)| arm::in_range(p.pos, pos));
     let removed = before - chosen.len();
     let inputs = chosen.iter().filter(|(_, take)| *take).count();
     let line = if removed > 0 {
@@ -2450,13 +2442,6 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> mod_api::Flow {
         return mod_api::Flow::Cancel;
     }
     mod_api::Flow::Continue
-}
-
-/// `BlockPos.closerThan(pos, range)` of an arm's range, without overflow.
-fn closer_than_range(p: [i32; 3], pos: [i32; 3]) -> bool {
-    let d = [0, 1, 2].map(|i| i64::from(p[i]) - i64::from(pos[i]));
-    let range = i64::from(ARM_RANGE);
-    d.iter().all(|c| c.abs() < range) && d.iter().map(|c| c * c).sum::<i64>() < range * range
 }
 
 /// `EjectorTargetHandler.getValidTargetDirection`: the way an ejector at `pos` faces to throw
@@ -2799,15 +2784,12 @@ mod hardening_tests {
     #[test]
     fn arm_range_and_ejector_aim_at_the_edges_of_the_world_do_not_overflow() {
         let (min, max) = (i32::MIN, i32::MAX);
-        assert!(!closer_than_range([max, max, max], [min, min, min]));
-        assert!(!closer_than_range([max, 0, 0], [min, 0, 0]));
-        assert!(!closer_than_range([min, 0, 0], [max, 0, 0]));
-        assert!(closer_than_range([min, 0, 0], [min + 3, 0, 0]));
-        assert!(closer_than_range(
-            [max, max, max],
-            [max - 2, max - 2, max - 2]
-        ));
-        assert!(!closer_than_range([max, 0, 0], [max - 5, 0, 0]));
+        assert!(!arm::in_range([max, max, max], [min, min, min]));
+        assert!(!arm::in_range([max, 0, 0], [min, 0, 0]));
+        assert!(!arm::in_range([min, 0, 0], [max, 0, 0]));
+        assert!(arm::in_range([min, 0, 0], [min + 3, 0, 0]));
+        assert!(arm::in_range([max, max, max], [max - 2, max - 2, max - 2]));
+        assert!(!arm::in_range([max, 0, 0], [max - 5, 0, 0]));
 
         assert_eq!(ejector_direction([min, 0, 0], [max, 0, 0]), None);
         assert_eq!(ejector_direction([max, 0, 0], [min, 0, 0]), None);

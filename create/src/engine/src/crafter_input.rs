@@ -4,6 +4,8 @@
 //! (its own first); the others hold the offset to their controller.
 
 use crate::kinetics::{Axis, Dir};
+// Saturating: offsets are read from saved data, so they may be extreme.
+use crate::pos::{saturating_add as add, saturating_sub as sub};
 use std::collections::HashMap;
 
 /// One crafter's `ConnectedInput`.
@@ -21,15 +23,6 @@ impl Default for Input {
             data: vec![[0, 0, 0]],
         }
     }
-}
-
-/// Saturating: offsets are read from saved data, so they may be extreme.
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    std::array::from_fn(|i| a[i].saturating_add(b[i]))
-}
-
-fn sub(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    std::array::from_fn(|i| a[i].saturating_sub(b[i]))
 }
 
 impl Input {
