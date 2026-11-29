@@ -1004,7 +1004,7 @@ fn draw_saw_items(
         return;
     };
     let float = |k: &str| match c.get(&k.into()) {
-        Some(Tag::Float(v)) => f32::from_bits(*v),
+        Some(Tag::Float(v)) => crate::glue::finite_f32(f32::from_bits(*v)),
         _ => 0.0,
     };
     let applied = matches!(c.get(&"A".into()), Some(Tag::Byte(1)));

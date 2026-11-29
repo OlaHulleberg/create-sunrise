@@ -136,7 +136,7 @@ pub(super) fn wand(stack: &ItemStack) -> Wand {
     let position = match m.get(&"position".into()) {
         Some(Tag::List(v)) if v.len() == 3 => {
             let f = |t: &Tag| match t {
-                Tag::Double(b) => f64::from_bits(*b),
+                Tag::Double(b) => crate::glue::finite_f64(f64::from_bits(*b)),
                 _ => 0.0,
             };
             [f(&v[0]), f(&v[1]), f(&v[2])]
@@ -438,7 +438,7 @@ fn decode(data: &[u8]) -> Option<Vec<Shown>> {
         let f = |i: usize| {
             let mut b = [0u8; 8];
             b.copy_from_slice(&head[2 + 8 * i..10 + 8 * i]);
-            f64::from_le_bytes(b)
+            crate::glue::finite_f64(f64::from_le_bytes(b))
         };
         out.push(Shown {
             kind: *Kind::ALL.get(usize::from(head[0]))?,

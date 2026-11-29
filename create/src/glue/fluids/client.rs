@@ -75,9 +75,11 @@ fn shown_hose(entity: crate::glue::EntityData<'_>) -> Option<(f32, f32, i64)> {
         return None;
     };
     match l.as_slice() {
-        [Tag::Float(o), Tag::Float(v), Tag::Long(t)] => {
-            Some((f32::from_bits(*o), f32::from_bits(*v), *t))
-        }
+        [Tag::Float(o), Tag::Float(v), Tag::Long(t)] => Some((
+            crate::glue::finite_f32(f32::from_bits(*o)),
+            crate::glue::finite_f32(f32::from_bits(*v)),
+            *t,
+        )),
         _ => None,
     }
 }
@@ -538,7 +540,7 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
     let boiler = create_engine::steam::Boiler {
         active_heat: heat,
         passive_heat: passive != 0,
-        water_supply: f32::from_bits(water as u32),
+        water_supply: crate::glue::finite_f32(f32::from_bits(water as u32)),
         attached_engines: engines,
         attached_whistles: whistles,
         ..Default::default()

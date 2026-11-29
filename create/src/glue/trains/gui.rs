@@ -47,7 +47,7 @@ impl Reader<'_> {
     }
     pub fn f32(&mut self) -> Option<f32> {
         self.bytes(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .map(|b| crate::glue::finite_f32(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
     }
     pub fn str(&mut self) -> Option<String> {
         let n = self.bytes(2).map(|b| u16::from_le_bytes([b[0], b[1]]))?;

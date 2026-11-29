@@ -768,7 +768,7 @@ pub(crate) fn let_off(host: &mut dyn ServerHost, rider: u128, at: [f64; 3]) {
     let from: Vec<f64> = from
         .iter()
         .filter_map(|t| match t {
-            Tag::Double(b) => Some(f64::from_bits(*b)),
+            Tag::Double(b) => Some(crate::glue::finite_f64(f64::from_bits(*b))),
             _ => None,
         })
         .collect();

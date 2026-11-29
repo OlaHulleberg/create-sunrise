@@ -2215,7 +2215,10 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                 (b.get(&"pos".into()), b.get(&"progress".into()))
             && let [x, y, z] = p[..]
         {
-            dp.breaking = Some(([x, y, z], f32::from_bits(*progress)));
+            dp.breaking = Some((
+                [x, y, z],
+                crate::glue::finite_f32(f32::from_bits(*progress)),
+            ));
         }
         if let Some(Tag::IntArray(t)) = h.get(&"tank".into())
             && let [w, hh, win, f, n] = t[..]
@@ -3119,7 +3122,7 @@ pub fn thrown(host: &mut dyn mod_api::ClientHost, data: &[u8]) {
         .as_chunks::<8>()
         .0
         .iter()
-        .map(|c| f64::from_le_bytes(*c))
+        .map(|c| crate::glue::finite_f64(f64::from_le_bytes(*c)))
         .collect();
     host.push_player([v[0] as f32, v[1] as f32, v[2] as f32]);
 }

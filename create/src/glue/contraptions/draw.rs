@@ -557,8 +557,10 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
         ELEVATOR => {
             let n = ints(c, "Nums");
             let at = |i: usize| n.get(i).copied();
-            let f = |i: usize| at(i).map(|v| f32::from_bits(v as u32));
-            let y = f64::from_bits((at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64);
+            let f = |i: usize| at(i).map(|v| crate::glue::finite_f32(f32::from_bits(v as u32)));
+            let y = crate::glue::finite_f64(f64::from_bits(
+                (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
+            ));
             let e = Elevator {
                 anchor: [at(0)?, at(1)?, at(2)?],
                 initial: at(3)?,

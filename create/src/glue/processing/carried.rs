@@ -234,7 +234,9 @@ pub(super) fn carry_in(
             let state = ints(SAW_STATE).unwrap_or_default();
             let s = super::saw::saw_from(
                 slots,
-                state.first().map_or(0.0, |b| f32::from_bits(*b as u32)),
+                state
+                    .first()
+                    .map_or(0.0, |b| crate::glue::finite_f32(f32::from_bits(*b as u32))),
                 state.get(1).is_some_and(|v| *v != 0),
                 state.get(2).copied().unwrap_or(0),
                 None,

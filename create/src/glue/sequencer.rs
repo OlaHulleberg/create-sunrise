@@ -130,7 +130,7 @@ fn run_of_tag(data: &Compound) -> Option<seq::Run> {
         _ => None,
     };
     let progress = match data.get(&RUN_KEYS[2].into()) {
-        Some(Tag::Float(bits)) => f32::from_bits(*bits),
+        Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
         _ => 0.0,
     };
     Some(seq::Run {

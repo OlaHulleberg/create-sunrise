@@ -185,7 +185,11 @@ pub fn server_message(data: &[u8]) {
         .0
         .iter()
         .map(|c| {
-            let v = |i: usize| f64::from_le_bytes(c[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]));
+            let v = |i: usize| {
+                crate::glue::finite_f64(f64::from_le_bytes(
+                    c[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]),
+                ))
+            };
             [v(0), v(1), v(2)]
         })
         .collect();

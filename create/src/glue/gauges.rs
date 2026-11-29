@@ -133,7 +133,7 @@ pub fn shown_of(data: &Compound) -> Option<Shown> {
         return None;
     };
     let at = |i: usize| match l.get(i) {
-        Some(Tag::Float(bits)) => f32::from_bits(*bits),
+        Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
         _ => 0.0,
     };
     Some(Shown {
@@ -426,5 +426,36 @@ fn draw_wheel(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, info: 
         crate::glue::states::draw_block(&mut *draw, states::key(Block::Flywheel), &own);
         draw.still();
         draw.keep();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_gauge_reading_that_is_no_number_shows_as_zero() {
+        let data = |values: [f32; 5]| {
+            Compound::from([(
+                GAUGE.into(),
+                Tag::List(values.iter().map(|v| Tag::Float(v.to_bits())).collect()),
+            )])
+        };
+        let shown = shown_of(&data([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            64.0,
+            1.0,
+        ]))
+        .unwrap();
+        assert_eq!(
+            [shown.dial, shown.speed, shown.stress, shown.capacity],
+            [0.0, 0.0, 0.0, 64.0]
+        );
+        assert!(shown.overstressed);
+        let bad_flag = shown_of(&data([0.5, 8.0, 2.0, 4.0, f32::NAN])).unwrap();
+        assert!(!bad_flag.overstressed);
+        assert_eq!(bad_flag.dial, 0.5);
     }
 }

@@ -31,7 +31,7 @@ fn progress(custom: &mod_api::Compound) -> f32 {
         return 0.0;
     };
     match c.get(&"progress".into()) {
-        Some(Tag::Float(bits)) => f32::from_bits(*bits).clamp(0.0, 1.0),
+        Some(Tag::Float(bits)) => crate::glue::unit_f32(f32::from_bits(*bits)),
         _ => 0.0,
     }
 }

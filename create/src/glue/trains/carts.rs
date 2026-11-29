@@ -93,7 +93,9 @@ fn encode_motion(motion: &RiderMotion) -> Result<Compound, mod_api::AttachmentEr
 
 fn decode_motion(saved: &Compound) -> Result<RiderMotion, mod_api::AttachmentError> {
     match get(saved, "Yaw") {
-        Some(Tag::Float(bits)) => Ok(RiderMotion::Saved(f32::from_bits(*bits))),
+        Some(Tag::Float(bits)) => Ok(RiderMotion::Saved(crate::glue::finite_f32(f32::from_bits(
+            *bits,
+        )))),
         _ => Err(mod_api::AttachmentError::Decode),
     }
 }

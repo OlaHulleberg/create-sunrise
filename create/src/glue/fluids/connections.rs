@@ -94,7 +94,7 @@ pub(super) fn decode(data: &Compound) -> Option<FluidTransportBehaviour> {
         let open_end = match d.get(&"OpenEnd".into()) {
             Some(Tag::Compound(o)) => {
                 let amount = match o.get(&"Amount".into()) {
-                    Some(Tag::Int(n)) => (*n).max(0) as u32,
+                    Some(Tag::Int(n)) => super::saved::tank_amount(*n),
                     _ => 0,
                 };
                 Some(OpenEnd {

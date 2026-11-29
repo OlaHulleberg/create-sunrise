@@ -155,7 +155,9 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
                         let v: Vec<f64> = l
                             .iter()
                             .map(|t| match t {
-                                mod_api::Tag::Double(d) => f64::from_bits(*d),
+                                mod_api::Tag::Double(d) => {
+                                    crate::glue::finite_f64(f64::from_bits(*d))
+                                }
                                 _ => 0.0,
                             })
                             .collect();
@@ -634,7 +636,11 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         d = b;
         Some(a)
     };
-    let Some(chain_pos) = take(4).and_then(|b| Some(f32::from_le_bytes(b.try_into().ok()?))) else {
+    let Some(chain_pos) = take(4).and_then(|b| {
+        Some(crate::glue::finite_f32(f32::from_le_bytes(
+            b.try_into().ok()?,
+        )))
+    }) else {
         return;
     };
     let Some(&[flag]) = take(1) else { return };
@@ -649,7 +655,11 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
     let mut at = [0.0; 3];
     for v in &mut at {
-        let Some(f) = take(8).and_then(|b| Some(f64::from_le_bytes(b.try_into().ok()?))) else {
+        let Some(f) = take(8).and_then(|b| {
+            Some(crate::glue::finite_f64(f64::from_le_bytes(
+                b.try_into().ok()?,
+            )))
+        }) else {
             return;
         };
         *v = f;
@@ -662,11 +672,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     };
     let point = Point {
         conveyor: [x, y, z],
-        chain_pos: if chain_pos.is_finite() {
-            chain_pos
-        } else {
-            0.0
-        },
+        chain_pos: crate::glue::finite_f32(chain_pos),
         connection: (ints.len() == 3).then(|| [ints[0], ints[1], ints[2]]),
         at,
     };

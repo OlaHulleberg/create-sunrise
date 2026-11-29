@@ -2039,7 +2039,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
                 .collect(),
         )
     };
-    let f = |i: i32| f32::from_bits(i as u32);
+    let f = |i: i32| crate::glue::finite_f32(f32::from_bits(i as u32));
     let dir = |i: i32| Dir::ALL[i.clamp(0, 5) as usize];
     let saved: Vec<Saved> = list
         .iter()
@@ -2100,7 +2100,9 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
                         anchor: [at(0)?, at(1)?, at(2)?],
                         initial: at(3)?,
                         offset: f(at(4)?),
-                        y: f64::from_bits((at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64),
+                        y: crate::glue::finite_f64(f64::from_bits(
+                            (at(5)? as u32 as u64) << 32 | at(6)? as u32 as u64,
+                        )),
                         prev: f(at(7)?),
                         arrived: at(8)? != 0,
                         range: at(9)?,

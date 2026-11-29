@@ -107,7 +107,7 @@ impl BlockEntityPart for Effects {
         };
         let over = *over != 0;
         let theory = match event.tag.get(&kinetics::THEORY.into()) {
-            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+            Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
             _ => 0.0,
         };
         let update = matches!(event.source, BlockEntityDataSource::UpdatePacket);

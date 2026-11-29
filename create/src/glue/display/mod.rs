@@ -2804,8 +2804,12 @@ pub(super) fn board_from_nums(
                 .get(cycle.clamp(0, display::Cycle::ALL.len() as i32 - 1) as usize)
                 .copied()
                 .unwrap_or(display::Cycle::Alphabet);
-            let mut sec =
-                display::Section::new(f32::from_bits(size as u32), cycle, f & 1 != 0, f & 2 != 0);
+            let mut sec = display::Section::new(
+                crate::glue::finite_f32(f32::from_bits(size as u32)),
+                cycle,
+                f & 1 != 0,
+                f & 2 != 0,
+            );
             sec.right_aligned = f & 4 != 0;
             sec.wide = f & 8 != 0;
             sec.text = (f & 32 != 0).then_some(text);

@@ -262,7 +262,7 @@ impl BlockEntityPart for Listen {
             return;
         };
         let speed = match speeds.first() {
-            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+            Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
             _ => 0.0,
         };
         CLIENT.with_borrow_mut(|c| {
