@@ -30,15 +30,9 @@ pub fn saturating_sub(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 }
 
 /// `BlockPos.closerThan(pos, range)`: `a` is closer to `b` than `range` (never for a range of
-/// 0 or less). Each axis distance is taken in `i64` and checked against the range before
-/// squaring, so neither the subtraction nor the squares overflow.
+/// 0 or less), by [`dist_sq`] so nothing overflows.
 pub fn closer_than(a: [i32; 3], b: [i32; 3], range: i32) -> bool {
-    if range <= 0 {
-        return false;
-    }
-    let range = i64::from(range);
-    let d = [0, 1, 2].map(|i| (i64::from(a[i]) - i64::from(b[i])).abs());
-    d.iter().all(|c| *c < range) && d.iter().map(|c| c * c).sum::<i64>() < range * range
+    range > 0 && dist_sq(a, b) < i128::from(range).pow(2)
 }
 
 /// The squared distance between `a` and `b`, never negative. Each axis difference and its
@@ -141,7 +135,7 @@ mod tests {
         assert!(closer_than([MIN, 0, 0], [MIN + 3, 0, 0], 5));
         assert!(closer_than([MAX, MAX, MAX], [MAX - 2, MAX - 2, MAX - 2], 5));
         assert!(!closer_than([MAX, 0, 0], [MAX - 5, 0, 0], 5));
-        // A huge range squares in i64: one axis fits, two together pass the squared range.
+        // A huge range squares exactly: one axis fits, two together pass the squared range.
         assert!(!closer_than([MAX, 0, 0], [MIN, 0, 0], MAX));
         assert!(!closer_than([MAX, 0, 0], [0, 0, 0], MAX));
         assert!(closer_than([MAX - 1, 0, 0], [0, 0, 0], MAX));

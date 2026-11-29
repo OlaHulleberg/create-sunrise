@@ -3,9 +3,9 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
-use crate::contraption::{Found, MAX_BLOCKS, Refused};
+use crate::contraption::{Found, Refused, search};
 use crate::kinetics::{Axis, Dir};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 /// `maxAllowedPistonPoles` (`kinetics.maxPistonPoles`).
 pub const MAX_POLES: i32 = 64;
@@ -155,7 +155,15 @@ pub fn gather(
     exclude: &[[i32; 3]],
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    search(start, VecDeque::from([start]), Some(forced), exclude, at)
+    search(
+        [start],
+        start,
+        Some(forced),
+        true,
+        |p| exclude.contains(&p),
+        at,
+    )
+    .map(|(blocks, _)| blocks)
 }
 
 /// `kinetics.maxChassisRange`: how far ahead an extending piston pushes a line of blocks.
@@ -174,7 +182,7 @@ pub fn gather_piston(
     exclude: &[[i32; 3]],
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    let mut frontier = VecDeque::new();
+    let mut frontier = Vec::new();
     if retracting && !sticky {
         return Ok(Vec::new());
     }
@@ -196,91 +204,20 @@ pub fn gather_piston(
             }
             return Err(Refused::Unmovable(p));
         }
-        frontier.push_back(p);
+        frontier.push(p);
         if crate::contraption::not_supportive(&f, facing) {
             break;
         }
     }
     search(
-        start,
         frontier,
+        start,
         (!retracting).then_some(facing),
-        exclude,
+        true,
+        |p| exclude.contains(&p),
         at,
     )
-}
-
-/// `Contraption.searchMovedStructure` from `frontier`, pushing ahead in `forced`.
-fn search(
-    start: [i32; 3],
-    mut frontier: VecDeque<[i32; 3]>,
-    forced: Option<Dir>,
-    exclude: &[[i32; 3]],
-    at: impl Fn([i32; 3]) -> Option<Found>,
-) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    let mut visited: HashSet<[i32; 3]> = HashSet::new();
-    let mut blocks = Vec::new();
-    while let Some(pos) = frontier.pop_front() {
-        if !visited.insert(pos) || exclude.contains(&pos) {
-            continue;
-        }
-        let Some(found) = at(pos) else {
-            continue;
-        };
-        if !found.movable {
-            return Err(Refused::Unmovable(pos));
-        }
-        if let Some(c) = found.chassis {
-            for p in crate::contraption::chassis_reach(pos, c, forced, &at) {
-                if !visited.contains(&p) && !exclude.contains(&p) {
-                    frontier.push_back(p);
-                }
-            }
-        }
-        if let Some(p) = crate::contraption::sticker_target(pos, &found)
-            .filter(|p| !visited.contains(p) && !exclude.contains(p))
-        {
-            frontier.push_back(p);
-        }
-        for p in crate::contraption::belt_neighbours(pos, &found) {
-            if !visited.contains(&p) && !exclude.contains(&p) {
-                frontier.push_back(p);
-            }
-        }
-        for d in Dir::ALL {
-            let next = add(pos, d, 1);
-            if visited.contains(&next) || exclude.contains(&next) {
-                continue;
-            }
-            let Some(other) = at(next) else {
-                continue;
-            };
-            if !other.movable {
-                if Some(d) == forced {
-                    return Err(Refused::Unmovable(next));
-                }
-                continue;
-            }
-            // `Contraption.moveBlock`: what sticks, what hangs on to this block, glue, and the
-            // block pushed in front unless this face pushes nothing.
-            use crate::contraption::{attached_towards, glued_toward, not_supportive, sticks};
-            if sticks(&found, &other)
-                || attached_towards(&other, d.opposite())
-                || glued_toward(&found, d)
-                || (Some(d) == forced && !not_supportive(&found, d))
-            {
-                frontier.push_back(next);
-            }
-        }
-        blocks.push((
-            [pos[0] - start[0], pos[1] - start[1], pos[2] - start[2]],
-            found.state,
-        ));
-        if blocks.len() > MAX_BLOCKS {
-            return Err(Refused::TooLarge);
-        }
-    }
-    Ok(blocks)
+    .map(|(blocks, _)| blocks)
 }
 
 /// `MechanicalPistonBlockEntity.getMovementSpeed` on the server: blocks a tick, positive out,
@@ -382,6 +319,30 @@ mod tests {
         assert_eq!(
             gather([1, 0, 0], Dir::East, &[], stuck),
             Err(Refused::Unmovable([1, 1, 0]))
+        );
+    }
+
+    #[test]
+    fn a_push_refuses_an_unmovable_block_ahead_and_leaves_excluded_ones() {
+        // Stone at x 1 and 2, an unmovable block at x 3, pushed east from x 1.
+        let at = |p: [i32; 3]| match p {
+            [1..=2, 0, 0] => Some(Found {
+                state: 1,
+                movable: true,
+                ..Default::default()
+            }),
+            [3, 0, 0] => Some(Found::default()),
+            _ => None,
+        };
+        assert_eq!(
+            gather([1, 0, 0], Dir::East, &[], at),
+            Err(Refused::Unmovable([3, 0, 0]))
+        );
+        // The block at x 2 is not the structure's (the piston's own pole): not taken, and the
+        // push stops there.
+        assert_eq!(
+            gather([1, 0, 0], Dir::East, &[[2, 0, 0]], at),
+            Ok(vec![([0, 0, 0], 1)])
         );
     }
 
