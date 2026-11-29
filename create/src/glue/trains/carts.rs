@@ -39,12 +39,12 @@ use create_engine::kinetics::{Axis, Dir};
 use create_engine::mounted::{self, Mode, Mounted, RailShape};
 use mod_api::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
-    BlockPart, BlockState, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
-    EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow,
-    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
-    HostTransaction, InteractionResult, ItemPart, ItemStack, MinecartPassEvent, Registrar,
-    RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
-    SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
+    BlockPart, BlockState, ClientHost, Compound, EntityInteractEvent, EntityJoinLevelEvent,
+    EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow, GeneralEntityCategory,
+    GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide, HostTransaction,
+    InteractionResult, ItemPart, ItemStack, MinecartPassEvent, Registrar, RegistrationContext,
+    RemovalReason, ServerHost, SoundSource, SpawnBody, SubmitCustomGeometryEvent, Tag, Text,
+    UseItemOnEvent, UseOnEvent,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -476,6 +476,8 @@ pub struct Carts;
 
 static END_ROD: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
 static DUST: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+/// The rail items by `RailType::ALL` order, requested at registration.
+static RAIL_ITEMS: std::sync::OnceLock<[mod_api::ItemKey; 5]> = std::sync::OnceLock::new();
 
 impl Subsystem for Carts {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -500,6 +502,7 @@ impl Subsystem for Carts {
         r.entity_part(CONTRAPTION, ContraptionRider);
         let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
         let _ = DUST.set(r.particle_key("minecraft:dust"));
+        let _ = RAIL_ITEMS.set(RailType::ALL.map(|kind| r.item_key(kind.item())));
         r.block_part(states::key(Block::CartAssembler), AssemblerBlock);
         let item = r.item_key("create:cart_assembler");
         r.item_part(item, AssemblerItem);
@@ -655,27 +658,18 @@ impl Subsystem for Carts {
         interact_entity(host, event)
     }
 
-    /// `CartAssemblerBlock.getDrops`: broken by a player not in creative, its rail drops too.
-    fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        if event.cancelled {
-            return Flow::Continue;
-        }
-        let Some(info) = states::id(event.state).and_then(assembler) else {
-            return Flow::Continue;
-        };
-        let Some(player) = host.players().acting_player() else {
-            return Flow::Continue;
-        };
-        if player.is_creative(&*host) == Some(true) {
-            return Flow::Continue;
-        }
-        let rail = info.rail_type.unwrap_or(RailType::PoweredRail).item();
-        let Some(level) = player.level(&*host) else {
-            return Flow::Continue;
-        };
-        if let Some(stack) = item_stack(&*host, rail, 1) {
-            let p = event.pos.map(|v| f64::from(v) + 0.5);
-            let _ = level.spawn_item(host, p[0], p[1], p[2], stack, 10);
+    /// `CartAssemblerBlock.getDrops`: a broken assembler's drops include its rail. Any break that
+    /// reaches the drops (a player's, a piston's, water's) gets it, and a cancelled break gets none.
+    fn block_drops(
+        &self,
+        _level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::BlockDropsEvent<'_>,
+    ) -> Flow {
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if let Some(drop) = assembler_rail_drop(event.state, pos)
+            && let Err(error) = event.drops.push(drop)
+        {
+            crate::create_log!("[create] the assembler's rail drop was refused: {error:?}");
         }
         Flow::Continue
     }
@@ -840,6 +834,26 @@ fn assembler(state: u32) -> Option<create_engine::parts::StateInfo> {
         (b == Block::CartAssembler).then_some(*info)
     })
     .flatten()
+}
+
+/// The one `kind` rail an assembler broken at `pos` drops, popped from its centre.
+fn rail_drop(kind: RailType, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+    let index = RailType::ALL.iter().position(|k| *k == kind)?;
+    let item = *RAIL_ITEMS.get()?.get(index)?;
+    let [x, y, z] = pos.map(|v| f64::from(v) + 0.5);
+    Some(mod_api::ItemDrop::new(
+        ItemStack::of(item),
+        [x, y, z],
+        [0.0, 0.2, 0.0],
+        10,
+    ))
+}
+
+/// The rail drop of `state` when it is a cart assembler (its `rail_type`, a powered rail for a
+/// state that has none, as everywhere else in this module).
+fn assembler_rail_drop(state: BlockState, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+    let info = states::id(state).and_then(assembler)?;
+    rail_drop(info.rail_type.unwrap_or(RailType::PoweredRail), pos)
 }
 
 /// One of item `id`.
@@ -3439,6 +3453,58 @@ mod tests {
         let reopened = decode_drops(&saved).unwrap();
         assert_eq!(reopened, vec![gold]);
         assert!(unjoined_drops(&reopened, |_| true).is_empty());
+    }
+
+    /// The five rail items' keys, set as registration sets them.
+    fn rail_keys() -> [mod_api::ItemKey; 5] {
+        let mut host = FakeHost::new();
+        let ids = RailType::ALL.map(|kind| Identifier::parse(kind.item()).unwrap());
+        host.registries.resolve_items(ids.clone()).unwrap();
+        ids.map(|id| host.item_key(&id).unwrap())
+    }
+
+    #[test]
+    fn a_broken_assembler_drops_one_rail_of_its_type() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_broken_assembler_drops_one_rail_of_its_type",
+            || {
+                let keys = rail_keys();
+                RAIL_ITEMS.get_or_init(|| keys);
+                for (kind, key) in RailType::ALL.into_iter().zip(keys) {
+                    let drop = rail_drop(kind, [3, 64, -2]).unwrap();
+                    assert_eq!(drop.stack.item(), key, "{kind:?}");
+                    assert_eq!(drop.stack.count(), 1);
+                    assert_eq!(drop.position, [3.5, 64.5, -1.5]);
+                    assert_eq!(drop.pickup_delay, 10);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn only_an_assembler_state_has_a_rail_drop() {
+        isolated_assembly(
+            "glue::trains::carts::tests::only_an_assembler_state_has_a_rail_drop",
+            || {
+                let keys = rail_keys();
+                RAIL_ITEMS.get_or_init(|| keys);
+                let (s, world) = TestServer::with_carts(&[], register_attachments);
+                with_test_world(world, || {
+                    let state = s.state(ASSEMBLER);
+                    let kind = states::id(state)
+                        .and_then(assembler)
+                        .unwrap()
+                        .rail_type
+                        .unwrap_or(RailType::PoweredRail);
+                    let index = RailType::ALL.iter().position(|k| *k == kind).unwrap();
+                    let drop = assembler_rail_drop(state, ASSEMBLER_POS).unwrap();
+                    assert_eq!(drop.stack.item(), keys[index]);
+                    assert_eq!(drop.stack.count(), 1);
+                    assert!(assembler_rail_drop(s.state(STONE), ASSEMBLER_POS).is_none());
+                    assert!(assembler_rail_drop(s.state(AIR), ASSEMBLER_POS).is_none());
+                });
+            },
+        );
     }
 
     #[test]
