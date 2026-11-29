@@ -4,6 +4,7 @@
 //! Also the sticker (`StickerBlock`): extended, it holds on to the block it faces.
 
 use crate::kinetics::Dir;
+use crate::pos::saturating_add as add;
 use std::collections::HashSet;
 
 /// A glue area (`SuperGlueEntity`'s bounding box): the blocks `min..=max` on every axis.
@@ -11,10 +12,6 @@ use std::collections::HashSet;
 pub struct Glue {
     pub min: [i32; 3],
     pub max: [i32; 3],
-}
-
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 impl Glue {

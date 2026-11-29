@@ -9,6 +9,7 @@
 //! `create:shaper_placement_options`, `create:placement_pattern`, `create:shaper_block_used`).
 
 use crate::kinetics::Dir;
+use crate::pos::saturating_add as add;
 use std::collections::BTreeMap;
 
 pub const WORLDSHAPER: &str = "create:handheld_worldshaper";
@@ -303,7 +304,6 @@ pub fn dynamic<G: Ground>(
     let fuzzy = params[2] == 0;
     let replace = tool != Tool::Overlay;
     let range = f64::from(params[0]);
-    let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     let axis = face.axis() as usize;
     let mut offsets = Vec::new();
     for x in -1..=1i32 {

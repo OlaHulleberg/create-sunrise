@@ -2,6 +2,7 @@
 //! leaves that hang on them, the attachments on those), or the stalk of a vertical plant above
 //! the cut (bamboo, cactus, sugar cane, kelp), or the chorus plant above it.
 
+use crate::pos::saturating_add as add;
 use std::collections::{HashSet, VecDeque};
 
 /// What the cutter sees of a block.
@@ -39,10 +40,6 @@ impl Tree {
         let f = self.leaves.iter().map(|p| (*p, 1.0 / 8.0));
         a.chain(l).chain(f)
     }
-}
-
-fn add(p: [i32; 3], d: [i32; 3]) -> [i32; 3] {
-    [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 }
 
 /// `BlockPos.betweenClosed` from `pos + (-1, min_y, -1)` to `pos + (1, max_y, 1)`, x fastest,

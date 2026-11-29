@@ -13,15 +13,8 @@ use create_engine::Block;
 use create_engine::belt::{Inventory, Item, Part, Segment};
 use create_engine::belt_connector::MAX_LENGTH;
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::pos::{saturating_add as add, saturating_sub as sub};
 use mod_api::{HostBlockStates, PlayerRef, SoundSource, StateConstraint};
-
-fn add(p: [i32; 3], v: [i32; 3]) -> [i32; 3] {
-    [p[0] + v[0], p[1] + v[1], p[2] + v[2]]
-}
-
-fn sub(p: [i32; 3], v: [i32; 3]) -> [i32; 3] {
-    [p[0] - v[0], p[1] - v[1], p[2] - v[2]]
-}
 
 /// A boolean property of the block at `pos`.
 fn flag(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> bool {

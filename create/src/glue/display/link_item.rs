@@ -8,6 +8,7 @@ use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
+use create_engine::pos::closer_than;
 use mod_api::{
     Compound, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef, Registrar,
     RightClickBlockEvent, Tag, TriState, UseOnEvent,
@@ -16,7 +17,7 @@ use std::cell::RefCell;
 
 const DATA: &str = "create:click_to_link_data";
 /// `AllConfigs.server().logistics.displayLinkRange`.
-const RANGE: i64 = 64;
+const RANGE: i32 = 64;
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let key = r.item_key("create:display_link");
@@ -116,7 +117,7 @@ impl ItemPart for LinkItem {
                     None => Some(InteractionResult::Success),
                     Some((target, _)) => {
                         let placed = placed_pos(event);
-                        (!within(target, placed)).then_some(InteractionResult::Fail)
+                        (!closer_than(target, placed, RANGE)).then_some(InteractionResult::Fail)
                     }
                 }
             }
@@ -132,11 +133,6 @@ fn placed_pos(event: &UseOnEvent<'_>) -> [i32; 3] {
         event.pos[1] + event.face[1],
         event.pos[2] + event.face[2],
     ]
-}
-
-fn within(a: [i32; 3], b: [i32; 3]) -> bool {
-    let d: i64 = (0..3).map(|i| i64::from(a[i] - b[i]).pow(2)).sum();
-    d < RANGE * RANGE
 }
 
 fn server_use_on(
@@ -161,7 +157,7 @@ fn server_use_on(
         return Some(InteractionResult::SuccessServer);
     };
     let placed = placed_pos(event);
-    if !within(target, placed) || target_dim != dimension {
+    if !closer_than(target, placed, RANGE) || target_dim != dimension {
         too_far(host, player);
         return Some(InteractionResult::Fail);
     }

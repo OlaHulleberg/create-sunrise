@@ -44,6 +44,7 @@ use create_engine::chain_conveyor::{self as chain, Drawn, Parcel};
 use create_engine::kinetics::Dir;
 use create_engine::package;
 use create_engine::port::{Out, Packaging, Target};
+use create_engine::pos::saturating_add as add;
 use inv::Inv;
 use mod_api::{
     AnalogOutputEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost,
@@ -142,10 +143,6 @@ fn is_port(b: Block) -> bool {
 
 pub fn block_of(state: u32) -> Option<Block> {
     with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten()
-}
-
-pub fn add(p: [i32; 3], o: [i32; 3]) -> [i32; 3] {
-    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
 }
 
 fn center(p: [i32; 3]) -> [f64; 3] {

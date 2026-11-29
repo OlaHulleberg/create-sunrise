@@ -17,6 +17,7 @@ use create_engine::Block;
 use create_engine::client::{Draw, Model};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
+use create_engine::pos::saturating_add as add;
 use create_engine::waterwheel::{DEFAULT_WOOD, frame_holds, wood_of_planks};
 use mod_api::{
     BlockEntityPart, BlockPart, BlockState, CanSurviveEvent, ClientHost, Compound, Flow,
@@ -126,10 +127,6 @@ pub(super) fn predict(host: &mut dyn ClientHost, event: &mut RightClickBlockEven
     }
     *event.cancellation_result = InteractionResult::Success;
     Flow::Cancel
-}
-
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// The wood a wheel's block entity data names (spruce when it names none, or one no wheel

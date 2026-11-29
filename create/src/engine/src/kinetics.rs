@@ -14,6 +14,7 @@ use state::KineticState;
 pub use state::{SavedKineticState, SavedNetwork};
 
 use crate::block_entity_order::{BlockEntityOrder, View};
+use crate::pos::{saturating_add as add, saturating_sub as sub};
 use std::collections::{HashMap, HashSet};
 
 /// Create's `maxRotationSpeed` (CKinetics, default 256).
@@ -446,13 +447,6 @@ fn neighbour_offsets(p: &Part) -> impl Iterator<Item = [i32; 3]> {
         .into_iter()
         .flatten();
     faces.chain(diagonals)
-}
-
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn sub(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// What a solve changed, for the game to apply: speeds to show and act on, blocks to break.

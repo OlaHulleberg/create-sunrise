@@ -4,6 +4,7 @@
 use crate::Block;
 use crate::kinetics::{Axis, Dir};
 use crate::parts::StateInfo;
+use crate::pos::saturating_add as add;
 
 /// `WaterWheelBlockEntity.SMALL_OFFSETS`: the four blocks beside a wheel, across its axis.
 pub fn small_offsets(axis: Axis) -> [[i32; 3]; 4] {
@@ -146,10 +147,6 @@ pub fn master(
         (Block::WaterWheelStructure, info) => master(target, info.facing?, info_at),
         (block, info) => Some((target, block, info)),
     }
-}
-
-fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 /// Catnip's `VecHelper.rotate(v, 90, axis)`.

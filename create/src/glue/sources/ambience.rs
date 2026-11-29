@@ -13,6 +13,7 @@
 
 use super::super::kinetics;
 use create_engine::Block;
+use create_engine::pos::closer_than;
 use mod_api::{
     BlockEntityDataReceivedEvent, BlockEntityPart, BlockPart, ClientHost, HostSide,
     OnChunkUnloadedEvent, Registrar, SoundPlay, SoundRef, SoundSource, Tag,
@@ -150,10 +151,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let near: Vec<([i32; 3], f32)> = CLIENT.with_borrow(|c| {
         c.speeds
             .iter()
-            .filter(|(p, _)| {
-                let d = [0, 1, 2].map(|i| i64::from(p[i] - cam_block[i]));
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < i64::from(RANGE * RANGE)
-            })
+            .filter(|(p, _)| closer_than(**p, cam_block, RANGE))
             .map(|(p, s)| (*p, *s))
             .collect()
     });
