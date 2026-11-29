@@ -35,6 +35,15 @@ fn keep_extras(dim: usize, key: [i32; 3], c: Carried) {
     }
 }
 
+/// `carried`, the actors of carriage `key` of level `dim` found again from its blocks, with what
+/// the carriage carries besides them (`actors::with_extras`). Only reads the extras.
+pub(super) fn with_extras(dim: usize, key: [i32; 3], carried: Carried) -> Carried {
+    EXTRAS.with_borrow(|m| match m.get(&(dim, key)) {
+        Some(extras) => actors::with_extras(carried, extras),
+        None => carried,
+    })
+}
+
 /// The mounted storage key of carriage `car` of train `train` (no piston, bearing or gantry
 /// keys its contraption at x = `i32::MIN`).
 pub fn key(train: u32, car: usize) -> [i32; 3] {

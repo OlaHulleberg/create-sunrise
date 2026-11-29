@@ -94,12 +94,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 })
                 .flatten()
                 .unwrap_or_default();
-                let mut carried = actors::structure_actors(&*lv.host, &blocks, super::car_state);
-                // A carriage's interfaces never stall it (`onCarriage`): `cargo` runs them.
-                carried
-                    .actors
-                    .retain(|a| !matches!(a.kind, create_engine::actors::Kind::Interface { .. }));
-                carried
+                carriage_actors(&*lv.host, dim, train, car, &blocks)
             }
         };
         if carried.actors.is_empty() {
@@ -127,6 +122,24 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             }
         }
     });
+}
+
+/// Carriage `car` of train `train`'s actors found again from its `blocks`, with the contraption
+/// controls it carries (`cargo`'s extras) turning their kinds off (`startMoving`). A carriage's
+/// interfaces never stall it (`onCarriage`): `cargo` runs them.
+fn carriage_actors(
+    host: &dyn mod_api::Host,
+    dim: usize,
+    train: u32,
+    car: usize,
+    blocks: &[([i32; 3], u32)],
+) -> Carried {
+    let found = actors::structure_actors(host, blocks, super::car_state);
+    let mut carried = super::cargo::with_extras(dim, super::cargo::key(train, car), found);
+    carried
+        .actors
+        .retain(|a| !matches!(a.kind, create_engine::actors::Kind::Interface { .. }));
+    carried
 }
 
 /// Train `train` comes apart: its actors stop (`Contraption.stop`: their cracks go, deployers
@@ -278,4 +291,54 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
         }
     }
     LAST.with_borrow_mut(|m| m.insert(key, (frame.pivot, now_touching)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::{CONTROLS, ROLLER, TestServer, isolated_assembly};
+    use super::*;
+    use crate::glue::contraptions::num;
+    use crate::glue::world::with_test_world;
+    use create_engine::actors::{Controls, Kind};
+
+    #[test]
+    fn carriage_actors_are_turned_off_by_the_controls_it_carries() {
+        isolated_assembly(
+            "glue::trains::actors::tests::carriage_actors_are_turned_off_by_the_controls_it_carries",
+            || {
+                let (train, car, origin) = (7, 1, [10, 64, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let roller = Some(Kind::Roller.item().to_owned());
+                s.place([11, 64, 20], CONTROLS);
+                world.dims[0].controls.insert(
+                    [11, 64, 20],
+                    Controls {
+                        filter: roller,
+                        disabled: true,
+                        powered: false,
+                    },
+                );
+                let blocks = [
+                    ([0, 0, 0], num(s.state(ROLLER))),
+                    ([1, 0, 0], num(s.state(CONTROLS))),
+                ];
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let enabled = |lv: &ServerLevel<'_>| {
+                        let carried = carriage_actors(&*lv.host, 0, train, car, &blocks);
+                        assert_eq!(carried.actors.len(), 1);
+                        carried.actors[0].disabled
+                    };
+                    assert!(!enabled(&lv));
+
+                    super::super::cargo::carry(&mut lv, train, car, origin, &blocks);
+                    assert!(enabled(&lv));
+                    // Ticks only read the extras: the next carriage rebuild still has them.
+                    assert!(enabled(&lv));
+                    super::super::cargo::forget();
+                    assert!(!enabled(&lv));
+                });
+            },
+        );
+    }
 }
