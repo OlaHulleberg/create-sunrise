@@ -3,7 +3,7 @@
 //! front of the bearing, as Create gathers it, and the speed its sails give.
 
 use crate::kinetics::Dir;
-use crate::pos::saturating_add as add;
+use crate::pos::{checked_add, saturating_add as add, saturating_sub};
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
@@ -86,6 +86,8 @@ pub fn radial_side(axis: crate::kinetics::Axis, face: Dir) -> Option<&'static st
 
 /// `ChassisBlockEntity.getIncludedBlockPositionsRadial`: from each glued side, the blocks in the
 /// chassis' plane reached through blocks that need moving, closer than its range and a half.
+/// The squared distance is taken in `i128` and compared as `4·d² < (2·range + 1)²`, which is
+/// `d² < (range + ½)²` exactly (`closer_than` has whole-block ranges only).
 fn radial_reach(
     pos: [i32; 3],
     c: Chassis,
@@ -93,7 +95,8 @@ fn radial_reach(
     at: &impl Fn([i32; 3]) -> Option<Found>,
 ) -> Vec<[i32; 3]> {
     let mut out = Vec::new();
-    let limit = (f64::from(c.range) + 0.5).powi(2);
+    let mut seen = HashSet::new();
+    let limit = (2 * i128::from(c.range) + 1).pow(2);
     for facing in Dir::ALL {
         if facing.axis() == c.axis || sides & facing.bit() == 0 {
             continue;
@@ -104,9 +107,11 @@ fn radial_reach(
             if visited.contains(&p) {
                 continue;
             }
-            let d: [i32; 3] = std::array::from_fn(|i| p[i] - pos[i]);
-            let dist = f64::from(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            if dist >= limit {
+            let dist: i128 = [0, 1, 2]
+                .map(|i| (i128::from(p[i]) - i128::from(pos[i])).pow(2))
+                .iter()
+                .sum();
+            if dist * 4 >= limit {
                 continue;
             }
             // `isMovementNecessary`, and nothing brittle.
@@ -114,7 +119,7 @@ fn radial_reach(
                 continue;
             };
             visited.insert(p);
-            if p != pos && !out.contains(&p) {
+            if p != pos && seen.insert(p) {
                 out.push(p);
             }
             for offset in Dir::ALL {
@@ -130,6 +135,13 @@ fn radial_reach(
         }
     }
     out
+}
+
+/// `positions` without repeats, in first-seen order.
+fn unique(mut positions: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
+    let mut seen = HashSet::new();
+    positions.retain(|p| seen.insert(*p));
+    positions
 }
 
 /// `ChassisBlockEntity`'s range when not set (`maxChassisRange / 2`).
@@ -153,23 +165,26 @@ pub fn chassis_reach(
                 .into_iter()
                 .find(|d| d.axis() == c.axis && d.positive() == positive)
                 .unwrap_or(Dir::Up);
-            let next = add(pos, d.offset());
+            let Some(next) = checked_add(pos, d.offset()) else {
+                continue;
+            };
+            // Off the plane of the reach, so never one of its blocks already.
             if let Some(Found {
                 chassis: Some(o), ..
             }) = at(next)
                 && o.radial.is_some()
                 && o.axis == c.axis
-                && !out.contains(&next)
             {
                 out.push(next);
             }
         }
-        let _ = forced;
         return out;
     }
     let mut out = Vec::new();
     for d in Dir::ALL {
-        let next = add(pos, d.offset());
+        let Some(next) = checked_add(pos, d.offset()) else {
+            continue;
+        };
         if let Some(Found {
             chassis: Some(o), ..
         }) = at(next)
@@ -195,7 +210,9 @@ pub fn chassis_reach(
         }
         let o = facing.offset();
         for i in 1..=c.range {
-            let current = [pos[0] + o[0] * i, pos[1] + o[1] * i, pos[2] + o[2] * i];
+            let Some(current) = checked_add(pos, o.map(|x| x * i)) else {
+                break;
+            };
             // Up to air, a brittle block, or a face that pushes nothing on.
             let Some(f) = at(current).filter(|f| f.unsupportive != 0x3F) else {
                 break;
@@ -206,7 +223,7 @@ pub fn chassis_reach(
             }
         }
     }
-    out
+    unique(out)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,68 +311,7 @@ pub fn gather_from(
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    let mut frontier = VecDeque::from([start]);
-    let mut visited: HashSet<[i32; 3]> = HashSet::new();
-    let mut blocks = Vec::new();
-    let mut sails = 0;
-    while let Some(pos) = frontier.pop_front() {
-        if !visited.insert(pos) {
-            continue;
-        }
-        if skip(pos) {
-            continue;
-        }
-        let Some(found) = at(pos) else {
-            continue;
-        };
-        if !found.movable {
-            return Err(Refused::Unmovable(pos));
-        }
-        if let Some(c) = found.chassis {
-            for p in chassis_reach(pos, c, None, &at) {
-                if !visited.contains(&p) && !skip(p) {
-                    frontier.push_back(p);
-                }
-            }
-        }
-        if let Some(p) = sticker_target(pos, &found).filter(|p| !visited.contains(p) && !skip(*p)) {
-            frontier.push_back(p);
-        }
-        for p in belt_neighbours(pos, &found) {
-            if !visited.contains(&p) && !skip(p) {
-                frontier.push_back(p);
-            }
-        }
-        for d in Dir::ALL {
-            let next = add(pos, d.offset());
-            if visited.contains(&next) || skip(next) {
-                continue;
-            }
-            let Some(other) = at(next) else {
-                continue;
-            };
-            if !other.movable {
-                continue;
-            }
-            if sticks(&found, &other)
-                || attached_towards(&other, d.opposite())
-                || glued_toward(&found, d)
-            {
-                frontier.push_back(next);
-            }
-        }
-        if found.sail_facing.is_some() {
-            sails += 1;
-        }
-        blocks.push((
-            [pos[0] - origin[0], pos[1] - origin[1], pos[2] - origin[2]],
-            found.state,
-        ));
-        if blocks.len() > MAX_BLOCKS {
-            return Err(Refused::TooLarge);
-        }
-    }
-    Ok((blocks, sails))
+    search([start], origin, None, skip, at)
 }
 
 /// `GantryContraption.assemble` (`searchMovedStructure` from the carriage, `moveGantryPinion`):
@@ -368,11 +324,26 @@ pub fn gather_gantry(
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let shaft = add(carriage, facing.opposite().offset());
-    let mut frontier = VecDeque::from([carriage, add(carriage, facing.offset())]);
+    let starts = [carriage, add(carriage, facing.offset())];
+    search(starts, carriage, Some(moving), |p| p == shaft, at).map(|(blocks, _)| blocks)
+}
+
+/// The breadth-first search both gathers share: from `starts`, each block `at` finds joins the
+/// structure with the chassis (reaching along `forced`), sticker, belt segments and neighbours
+/// that hold on to it, never a block `skip` names. Offsets from `origin`, and the sails.
+fn search(
+    starts: impl IntoIterator<Item = [i32; 3]>,
+    origin: [i32; 3],
+    forced: Option<Dir>,
+    skip: impl Fn([i32; 3]) -> bool,
+    at: impl Fn([i32; 3]) -> Option<Found>,
+) -> Result<Gathered, Refused> {
+    let mut frontier: VecDeque<[i32; 3]> = starts.into_iter().collect();
     let mut visited: HashSet<[i32; 3]> = HashSet::new();
     let mut blocks = Vec::new();
+    let mut sails = 0;
     while let Some(pos) = frontier.pop_front() {
-        if pos == shaft || !visited.insert(pos) {
+        if skip(pos) || !visited.insert(pos) {
             continue;
         }
         let Some(found) = at(pos) else {
@@ -381,25 +352,19 @@ pub fn gather_gantry(
         if !found.movable {
             return Err(Refused::Unmovable(pos));
         }
-        if let Some(c) = found.chassis {
-            for p in chassis_reach(pos, c, Some(moving), &at) {
-                if !visited.contains(&p) && p != shaft {
-                    frontier.push_back(p);
-                }
-            }
-        }
-        if let Some(p) = sticker_target(pos, &found).filter(|p| !visited.contains(p) && *p != shaft)
-        {
-            frontier.push_back(p);
-        }
-        for p in belt_neighbours(pos, &found) {
-            if !visited.contains(&p) && p != shaft {
+        let chassis = found
+            .chassis
+            .into_iter()
+            .flat_map(|c| chassis_reach(pos, c, forced, &at));
+        let sticker = sticker_target(pos, &found);
+        for p in chassis.chain(sticker).chain(belt_neighbours(pos, &found)) {
+            if !visited.contains(&p) && !skip(p) {
                 frontier.push_back(p);
             }
         }
         for d in Dir::ALL {
             let next = add(pos, d.offset());
-            if visited.contains(&next) || next == shaft {
+            if visited.contains(&next) || skip(next) {
                 continue;
             }
             let Some(other) = at(next) else {
@@ -413,19 +378,15 @@ pub fn gather_gantry(
                 frontier.push_back(next);
             }
         }
-        blocks.push((
-            [
-                pos[0] - carriage[0],
-                pos[1] - carriage[1],
-                pos[2] - carriage[2],
-            ],
-            found.state,
-        ));
+        if found.sail_facing.is_some() {
+            sails += 1;
+        }
+        blocks.push((saturating_sub(pos, origin), found.state));
         if blocks.len() > MAX_BLOCKS {
             return Err(Refused::TooLarge);
         }
     }
-    Ok(blocks)
+    Ok((blocks, sails))
 }
 
 /// `WindmillBearingBlockEntity.getGeneratedSpeed`: a sail per 8 gives an rpm, 1 to 16,
@@ -454,11 +415,15 @@ impl Turn {
         (self.angle + self.turned(now)) % 360.0
     }
 
-    /// The degrees turned from `since` to `now`.
+    /// The degrees turned from `since` to `now`. A limit that is NaN or below zero leaves no
+    /// turn (`clamp` panics on both).
     fn turned(&self, now: i64) -> f32 {
-        let d = self.rpm * 0.3 * (now - self.since) as f32;
+        let d = self.rpm * 0.3 * now.saturating_sub(self.since) as f32;
         match self.limit {
-            Some(l) => d.clamp(-l, l),
+            Some(l) => {
+                let l = l.max(0.0);
+                d.clamp(-l, l)
+            }
             None => d,
         }
     }
@@ -474,9 +439,13 @@ impl Turn {
 }
 
 /// `StructureTransform`'s angle: the nearest quarter turn (`Math.round(angle / 90) × 90`, in
-/// -90..270).
+/// -90..270); none (0) for an angle that is not finite. The angle is held under a turn first
+/// (`%` keeps its sign), so the rounding and `× 90` stay in `i32` for any `f32`.
 pub fn quarter(angle: f32) -> i32 {
-    let mut a = ((angle / 90.0 + 0.5).floor() as i32 * 90) % 360;
+    if !angle.is_finite() {
+        return 0;
+    }
+    let mut a = ((angle % 360.0 / 90.0 + 0.5).floor() as i32 * 90) % 360;
     if a < -90 {
         a += 360;
     }
@@ -502,11 +471,25 @@ pub fn rotate(v: [i32; 3], quarter: i32, axis: crate::kinetics::Axis) -> [i32; 3
         270 => (-1, 0),
         _ => (0, 1),
     };
+    // `c` and `s` are 0 or ±1: the products only overflow at `i32::MIN`, held at the ends.
+    let mul = i32::saturating_mul;
     let [x, y, z] = v;
     match axis {
-        Axis::X => [x, y * c - z * s, z * c + y * s],
-        Axis::Y => [x * c + z * s, y, z * c - x * s],
-        Axis::Z => [x * c - y * s, y * c + x * s, z],
+        Axis::X => [
+            x,
+            mul(y, c).saturating_sub(mul(z, s)),
+            mul(z, c).saturating_add(mul(y, s)),
+        ],
+        Axis::Y => [
+            mul(x, c).saturating_add(mul(z, s)),
+            y,
+            mul(z, c).saturating_sub(mul(x, s)),
+        ],
+        Axis::Z => [
+            mul(x, c).saturating_sub(mul(y, s)),
+            mul(y, c).saturating_add(mul(x, s)),
+            z,
+        ],
     }
 }
 
@@ -524,31 +507,38 @@ impl Transform {
     };
 
     /// The turn of `place` (offset in the structure to where it went back), from where it puts
-    /// the three unit offsets; none when that is no quarter-turn rotation.
+    /// the three unit offsets; none when that is no quarter-turn rotation. A difference that
+    /// leaves `i32` is held at its end, which no unit offset is.
     pub fn from_place(place: impl Fn([i32; 3]) -> [i32; 3]) -> Transform {
         let o = place([0; 3]);
-        let col = |e: [i32; 3]| {
-            let p = place(e);
-            [p[0] - o[0], p[1] - o[1], p[2] - o[2]]
-        };
+        let col = |e: [i32; 3]| saturating_sub(place(e), o);
         let cols = [col([1, 0, 0]), col([0, 1, 0]), col([0, 0, 1])];
         let m = [0, 1, 2].map(|r| [0, 1, 2].map(|c| cols[c][r]));
-        let unit = |v: [i32; 3]| v.iter().map(|x| x.abs()).sum::<i32>() == 1;
+        let unit = |v: [i32; 3]| v.iter().map(|x| i64::from(*x).abs()).sum::<i64>() == 1;
         let rows_unit = m.iter().all(|r| unit(*r));
+        if !(cols.iter().all(|c| unit(*c)) && rows_unit) {
+            return Transform::NONE;
+        }
+        // Every entry is 0 or ±1 now, so the determinant stays in `i32`.
         let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-        if cols.iter().all(|c| unit(*c)) && rows_unit && det == 1 {
+        if det == 1 {
             Transform { m }
         } else {
             Transform::NONE
         }
     }
 
-    /// Offset `v` turned.
+    /// Offset `v` turned, a component that leaves `i32` held at its end ([`Self::checked_vec`]
+    /// refuses instead).
     pub fn vec(&self, v: [i32; 3]) -> [i32; 3] {
-        let m = &self.m;
-        [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
+        let row = |r: &[i32; 3]| {
+            r[0].saturating_mul(v[0])
+                .saturating_add(r[1].saturating_mul(v[1]))
+                .saturating_add(r[2].saturating_mul(v[2]))
+        };
+        [row(&self.m[0]), row(&self.m[1]), row(&self.m[2])]
     }
 
     /// Offset `v` turned, or none when a component overflows `i32`.
@@ -729,10 +719,8 @@ mod tests {
             })
         };
         let reach = chassis_reach([0, 0, 0], chassis, None, &at);
-        assert_eq!(
-            reach,
-            vec![[0, 1, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0], [0, 4, 0]]
-        );
+        // The chassis beside it is also the first block along its end: listed once.
+        assert_eq!(reach, vec![[0, 1, 0], [0, 2, 0], [0, 3, 0], [0, 4, 0]]);
         // Moved down, its bottom end goes too.
         assert!(chassis_reach([0, 0, 0], chassis, Some(Dir::Down), &at).contains(&[0, -1, 0]));
         let range = Chassis {
@@ -862,6 +850,284 @@ mod tests {
         assert_eq!(
             chassis_reach([0, 0, 0], chassis, None, &at),
             vec![[0, 0, -1]]
+        );
+    }
+
+    const MAX: i32 = i32::MAX;
+    const MIN: i32 = i32::MIN;
+
+    #[test]
+    fn a_turn_with_an_unusable_limit_or_extreme_times_never_panics() {
+        let turn = |limit| Turn {
+            angle: 0.0,
+            since: 0,
+            rpm: 16.0,
+            limit,
+        };
+        for limit in [f32::NAN, -5.0, f32::NEG_INFINITY, 0.0] {
+            assert_eq!(turn(Some(limit)).angle_at(10).abs(), 0.0, "{limit}");
+            let mut t = turn(Some(limit));
+            t.rebase(10, 8.0);
+            assert_eq!((t.angle.abs(), t.limit), (0.0, Some(0.0)), "{limit}");
+        }
+        // No upper bound to hold it to.
+        assert!((turn(Some(f32::INFINITY)).angle_at(2) - 9.6).abs() < 1e-3);
+        for (since, now) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (i64::MIN, 0)] {
+            for limit in [None, Some(45.0), Some(f32::NAN)] {
+                let t = Turn {
+                    since,
+                    ..turn(limit)
+                };
+                assert!(!t.angle_at(now).is_nan(), "{since} {now} {limit:?}");
+            }
+        }
+        let mut t = Turn {
+            since: i64::MIN,
+            ..turn(Some(30.0))
+        };
+        t.rebase(i64::MAX, 4.0);
+        assert_eq!((t.angle, t.limit, t.since), (30.0, Some(0.0), i64::MAX));
+    }
+
+    #[test]
+    fn a_quarter_of_an_angle_that_is_not_finite_or_is_huge_stays_in_range() {
+        for angle in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(quarter(angle), 0, "{angle}");
+        }
+        for angle in [
+            f32::MAX,
+            f32::MIN,
+            1e10,
+            -1e10,
+            3.5e9,
+            1e20,
+            359.99,
+            -359.99,
+        ] {
+            let q = quarter(angle);
+            assert!((-90..=270).contains(&q) && q % 90 == 0, "{angle}: {q}");
+        }
+        // Whole turns away change nothing.
+        assert_eq!((quarter(720.0 + 96.0), quarter(-720.0 - 100.0)), (90, -90));
+    }
+
+    #[test]
+    fn rotating_and_transforming_at_the_edges_of_i32_holds_at_the_ends() {
+        use crate::kinetics::Axis;
+        assert_eq!(rotate([MIN, MIN, MIN], 90, Axis::Y), [MIN, MIN, MAX]);
+        assert_eq!(rotate([0, MIN, MAX], 180, Axis::X), [0, MAX, -MAX]);
+        assert_eq!(rotate([MIN, MAX, 5], 270, Axis::Z), [MAX, MAX, 5]);
+        assert_eq!(rotate([MIN, MIN, MIN], 0, Axis::Z), [MIN, MIN, MIN]);
+        // A difference that overflows is no unit offset: no turn, and no panic.
+        let wide = Transform::from_place(|o| if o == [0; 3] { [MIN; 3] } else { [MAX; 3] });
+        assert_eq!(wide, Transform::NONE);
+        let unmoved = Transform::from_place(|_| [MAX, MIN, MAX]);
+        assert_eq!(unmoved, Transform::NONE);
+        // A turn placed at the edge is still that turn.
+        let turned = Transform::from_place(|o| {
+            crate::pos::saturating_add(rotate(o, 90, Axis::Y), [MIN, 0, 0])
+        });
+        assert_eq!(turned, Transform::from_place(|o| rotate(o, 90, Axis::Y)));
+        assert_eq!(turned.quarter_axis(), Some((90, Axis::Y)));
+        // `vec` agrees with `rotate` there, and holds at the ends rather than wrapping.
+        assert_eq!(turned.vec([MIN, MIN, MIN]), [MIN, MIN, MAX]);
+        let flip = Transform::from_place(|o| rotate(o, 180, Axis::Z));
+        assert_eq!(flip.vec([MIN, MAX, MIN]), [MAX, -MAX, MIN]);
+        assert_eq!(Transform::NONE.vec([MIN, MAX, MIN]), [MIN, MAX, MIN]);
+    }
+
+    #[test]
+    fn chassis_reach_lists_each_block_once() {
+        use crate::kinetics::Axis;
+        // A radial chassis glued east and west: both sides reach the same floor.
+        let radial = Chassis {
+            secondary: false,
+            axis: Axis::Y,
+            sticky_top: false,
+            sticky_bottom: false,
+            range: 2,
+            radial: Some(Dir::East.bit() | Dir::West.bit()),
+        };
+        let at = |p: [i32; 3]| {
+            let floor = p[1] == 0 && p[0].abs() <= 3 && p[2].abs() <= 3;
+            floor.then(|| Found {
+                movable: true,
+                chassis: (p == [0, 0, 0]).then_some(radial),
+                ..Found::default()
+            })
+        };
+        let reach = chassis_reach([0, 0, 0], radial, None, &at);
+        let set: HashSet<_> = reach.iter().collect();
+        assert_eq!(set.len(), reach.len());
+        assert!(reach.contains(&[2, 0, 0]) && reach.contains(&[-2, 0, 0]));
+        // A linear chassis glued both ends, another chassis of its kind beside it.
+        let linear = Chassis {
+            radial: None,
+            sticky_top: true,
+            sticky_bottom: true,
+            ..radial
+        };
+        let column = |p: [i32; 3]| {
+            (p[0] == 0 && p[2] == 0 && (-2..=2).contains(&p[1])).then(|| Found {
+                movable: true,
+                chassis: (p[1] == 0 || p[1] == 1).then_some(linear),
+                ..Found::default()
+            })
+        };
+        let reach = chassis_reach([0, 0, 0], linear, None, &column);
+        assert_eq!(reach, vec![[0, 1, 0], [0, 2, 0], [0, -1, 0], [0, -2, 0]]);
+    }
+
+    #[test]
+    fn chassis_reach_at_the_edge_of_the_world_does_not_overflow() {
+        use crate::kinetics::Axis;
+        // A linear chassis on x at the positive edge, glued at both ends: the end past the edge
+        // reaches nothing, and the chassis is not its own neighbour.
+        let linear = Chassis {
+            secondary: false,
+            axis: Axis::X,
+            sticky_top: true,
+            sticky_bottom: true,
+            range: CHASSIS_RANGE,
+            radial: None,
+        };
+        let high = [MAX, 0, 0];
+        let at = |p: [i32; 3]| {
+            (p[1] == 0 && p[2] == 0 && p[0] >= MAX - 3).then(|| Found {
+                movable: true,
+                chassis: (p == high).then_some(linear),
+                ..Found::default()
+            })
+        };
+        assert_eq!(
+            chassis_reach(high, linear, None, &at),
+            vec![[MAX - 1, 0, 0], [MAX - 2, 0, 0], [MAX - 3, 0, 0]]
+        );
+        // The same at the negative edge.
+        let low = [MIN, 0, 0];
+        let at = |p: [i32; 3]| {
+            (p[1] == 0 && p[2] == 0 && p[0] <= MIN + 3).then(|| Found {
+                movable: true,
+                chassis: (p == low).then_some(linear),
+                ..Found::default()
+            })
+        };
+        assert_eq!(
+            chassis_reach(low, linear, None, &at),
+            vec![[MIN + 1, 0, 0], [MIN + 2, 0, 0], [MIN + 3, 0, 0]]
+        );
+        // A radial chassis at the edge: its own side is the chassis itself, not a block to take.
+        let radial = Chassis {
+            radial: Some(Dir::West.bit() | Dir::East.bit()),
+            axis: Axis::Y,
+            range: 2,
+            ..linear
+        };
+        let at = |p: [i32; 3]| {
+            (p[1] == 0 && p[2] == 0 && p[0] >= MAX - 3).then(|| Found {
+                movable: true,
+                chassis: (p == high).then_some(radial),
+                ..Found::default()
+            })
+        };
+        assert_eq!(
+            chassis_reach(high, radial, None, &at),
+            vec![[MAX - 1, 0, 0], [MAX - 2, 0, 0]]
+        );
+    }
+
+    #[test]
+    fn a_wide_radial_reach_squares_its_distances_without_overflow() {
+        use crate::kinetics::Axis;
+        // 50,000 blocks along x: a distance of 46,341 squares past `i32`.
+        let radial = Chassis {
+            secondary: false,
+            axis: Axis::Y,
+            sticky_top: false,
+            sticky_bottom: false,
+            range: 100_000,
+            radial: Some(Dir::East.bit()),
+        };
+        let at = |p: [i32; 3]| {
+            (p[1] == 0 && p[2] == 0 && (0..=50_000).contains(&p[0])).then(|| Found {
+                movable: true,
+                chassis: (p == [0, 0, 0]).then_some(radial),
+                ..Found::default()
+            })
+        };
+        let reach = chassis_reach([0, 0, 0], radial, None, &at);
+        assert_eq!(reach.len(), 50_000);
+        assert_eq!(reach.last(), Some(&[50_000, 0, 0]));
+    }
+
+    fn solid(glued: u8) -> Found {
+        Found {
+            state: 3,
+            movable: true,
+            glued,
+            ..Found::default()
+        }
+    }
+
+    #[test]
+    fn gather_from_follows_glue_and_stops_at_what_it_skips() {
+        // A line of glued stone along x from 0 to 4; the block at 3 is skipped.
+        let line =
+            |p: [i32; 3]| (p[1] == 0 && p[2] == 0 && (0..=4).contains(&p[0])).then(|| solid(0x3F));
+        let (blocks, sails) = gather_from([0, 0, 0], [0, 0, 0], |p| p == [3, 0, 0], line).unwrap();
+        assert_eq!(sails, 0);
+        let offsets: Vec<_> = blocks.iter().map(|(o, _)| *o).collect();
+        assert_eq!(offsets, vec![[0, 0, 0], [1, 0, 0], [2, 0, 0]]);
+        // Offsets are from the origin.
+        let (blocks, _) = gather_from([1, 0, 0], [-1, 0, 0], |_| false, line).unwrap();
+        assert_eq!(blocks.first(), Some(&([2, 0, 0], 3)));
+        // Past `MAX_BLOCKS` is too large.
+        let long = |p: [i32; 3]| (p[1] == 0 && p[2] == 0 && p[0] >= 0).then(|| solid(0x3F));
+        assert_eq!(
+            gather_from([0, 0, 0], [0, 0, 0], |_| false, long),
+            Err(Refused::TooLarge)
+        );
+        // An unmovable block in the way refuses.
+        let stuck = |p: [i32; 3]| {
+            (p == [0, 0, 0]).then(|| Found {
+                movable: false,
+                ..solid(0)
+            })
+        };
+        assert_eq!(
+            gather_from([0, 0, 0], [0, 0, 0], |_| false, stuck),
+            Err(Refused::Unmovable([0, 0, 0]))
+        );
+    }
+
+    #[test]
+    fn gather_from_offsets_hold_at_the_edge_of_the_world() {
+        let at = |p: [i32; 3]| (p == [MAX, 0, 0]).then(|| solid(0));
+        let (blocks, _) = gather_from([MAX, 0, 0], [MIN, 0, 0], |_| false, at).unwrap();
+        assert_eq!(blocks, vec![([MAX, 0, 0], 3)]);
+    }
+
+    #[test]
+    fn a_gantry_takes_the_carriage_and_what_is_in_front_but_not_its_shaft() {
+        // A carriage at the origin on a shaft below it, stone glued above it and above that.
+        let at =
+            |p: [i32; 3]| (p[0] == 0 && p[2] == 0 && (-1..=2).contains(&p[1])).then(|| solid(0x3F));
+        let mut blocks = gather_gantry([0, 0, 0], Dir::Up, Dir::Up, at).unwrap();
+        blocks.sort();
+        let offsets: Vec<_> = blocks.iter().map(|(o, _)| *o).collect();
+        assert_eq!(offsets, vec![[0, 0, 0], [0, 1, 0], [0, 2, 0]]);
+        // An unmovable block in front of the carriage refuses.
+        let stuck = |p: [i32; 3]| match p {
+            [0, 0, 0] => Some(solid(0)),
+            [0, 1, 0] => Some(Found {
+                movable: false,
+                ..solid(0)
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            gather_gantry([0, 0, 0], Dir::Up, Dir::Up, stuck),
+            Err(Refused::Unmovable([0, 1, 0]))
         );
     }
 }
