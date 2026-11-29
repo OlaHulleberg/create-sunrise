@@ -121,7 +121,8 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
             .flatten(),
         movable: !unmovable,
         chassis,
-        attached: crate::glue::contraptions::attached_sides(&name, &props),
+        attached: crate::glue::contraptions::attached_sides(&name, &props)
+            | crate::glue::contraptions::joined_sides(dim, p, &name),
         unsupportive: crate::glue::contraptions::unsupportive_faces(&name, &props),
         belt: (name == "create:belt")
             .then(|| {
@@ -159,4 +160,90 @@ pub fn turned_state(host: &dyn Host, state: BlockState, quarter: i32, axis: Axis
         return super::with_props(host, state, &[("axis", name)]).unwrap_or(state);
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::TestServer;
+    use super::*;
+    use crate::glue::{states, world::with_test_world};
+    use create_engine::world::{CreateWorld, StateTable};
+
+    const AIR: &str = "minecraft:air";
+    const TANK: &str = "create:fluid_tank";
+    const VAULT: &str = "create:item_vault";
+
+    fn bits(dirs: &[Dir]) -> u8 {
+        dirs.iter().fold(0, |acc, d| acc | d.bit())
+    }
+
+    fn world() -> CreateWorld {
+        CreateWorld::new(StateTable::new(
+            states::FIRST,
+            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+        ))
+    }
+
+    fn attached(server: &mut TestServer, p: [i32; 3]) -> u8 {
+        found_carrying(&server.level(), p).unwrap().attached
+    }
+
+    #[test]
+    fn a_formed_fluid_tank_is_attached_to_its_own_blocks_only() {
+        let mut s = TestServer::with_states(&[(AIR, 0), (TANK, 1)]);
+        let mut world = world();
+        let square = [[0, 64, 0], [1, 64, 0], [0, 64, 1], [1, 64, 1]];
+        for p in square {
+            world.dims[0].tanks.place(p);
+            world.dims[0].tanks.tick(p);
+        }
+        for p in square.into_iter().chain([[5, 64, 0]]) {
+            s.place(p, TANK);
+        }
+        world.dims[0].tanks.place([5, 64, 0]);
+        assert_eq!(world.dims[0].tanks.get([1, 64, 1]).unwrap().1.width, 2);
+
+        with_test_world(world, || {
+            assert_eq!(attached(&mut s, [0, 64, 0]), bits(&[Dir::East, Dir::South]));
+            assert_eq!(attached(&mut s, [1, 64, 1]), bits(&[Dir::West, Dir::North]));
+            assert_eq!(attached(&mut s, [5, 64, 0]), 0);
+        });
+    }
+
+    #[test]
+    fn a_formed_item_vault_is_attached_to_its_own_blocks_only() {
+        let mut s = TestServer::with_states(&[(AIR, 0), (VAULT, 1)]);
+        let mut world = world();
+        let mut blocks = Vec::new();
+        for y in 0..3 {
+            for x in 0..2 {
+                for z in 0..2 {
+                    blocks.push(create_engine::vault::offset([0, 64, 0], Axis::Z, y, x, z));
+                }
+            }
+        }
+        for &p in &blocks {
+            world.dims[0].vaults.placed(p, Axis::Z, false);
+            world.dims[0].vaults.tick();
+            s.place(p, VAULT);
+        }
+        world.dims[0].vaults.placed([5, 64, 0], Axis::Z, false);
+        s.place([5, 64, 0], VAULT);
+        assert_eq!(
+            world.dims[0].vaults.controller_of([1, 65, 2]),
+            Some([0, 64, 0])
+        );
+
+        with_test_world(world, || {
+            assert_eq!(
+                attached(&mut s, [0, 64, 0]),
+                bits(&[Dir::East, Dir::Up, Dir::South])
+            );
+            assert_eq!(
+                attached(&mut s, [1, 65, 1]),
+                bits(&[Dir::West, Dir::Down, Dir::North, Dir::South])
+            );
+            assert_eq!(attached(&mut s, [5, 64, 0]), 0);
+        });
+    }
 }

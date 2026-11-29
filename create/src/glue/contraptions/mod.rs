@@ -1143,7 +1143,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
 /// `BlockMovementChecksImpl.isBlockAttachedTowardsFallback` for fluid tanks and item vaults
 /// (`ConnectivityHandler.isConnected`): the sides where the block beside is part of the same
 /// tank or vault, a `Dir::bit` each.
-fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
+pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
     let tank = name == "create:fluid_tank";
     if !tank && name != "create:item_vault" {
         return 0;
