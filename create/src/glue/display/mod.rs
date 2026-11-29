@@ -2640,11 +2640,11 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
         match block {
             create_engine::Block::DisplayLink => {
                 let offset = ints("TargetOffset");
-                let link = Link {
-                    target_offset: [0, 1, 2].map(|i| offset.get(i).copied().unwrap_or(0)),
-                    target_line: int("TargetLine"),
-                    source: text("Source").and_then(|s| Source::from_id(&s)),
-                    config: Config {
+                let link = link_of(
+                    [0, 1, 2].map(|i| offset.get(i).copied().unwrap_or(0)),
+                    int("TargetLine"),
+                    text("Source").and_then(|s| Source::from_id(&s)),
+                    Config {
                         label: text("Label").unwrap_or_default(),
                         directional: int("Directional"),
                         mode: int("Mode"),
@@ -2663,15 +2663,8 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                             .map(|_| int("PlatformColumn")),
                         ..Config::default()
                     },
-                    due: None,
-                    last: None,
-                    panels: ints("LinkedGauges")
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|v| ([v[0], v[1], v[2]], v[3].clamp(0, 3) as u8))
-                        .collect(),
-                };
+                    panels_of(&ints("LinkedGauges")),
+                );
                 d.links.insert(pos, link);
                 d.reserved.retain(|_, link| *link != pos);
                 for r in ints("Reserved").as_chunks::<4>().0 {
@@ -2702,6 +2695,37 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
             }
         }
     });
+}
+
+/// A display link's joined gauges as saved and carried (`LinkedGauges`): each a position and a
+/// slot, 0 to 3.
+fn panels_of(gauges: &[i32]) -> Vec<([i32; 3], u8)> {
+    gauges
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| ([v[0], v[1], v[2]], v[3].clamp(0, 3) as u8))
+        .collect()
+}
+
+/// The display link every path reads (the save loader, the carry path and the older column): a
+/// link not yet due and that has shown nothing.
+fn link_of(
+    target_offset: [i32; 3],
+    target_line: i32,
+    source: Option<Source>,
+    config: Config,
+    panels: Vec<([i32; 3], u8)>,
+) -> Link {
+    Link {
+        target_offset,
+        target_line,
+        source,
+        config,
+        due: None,
+        last: None,
+        panels,
+    }
 }
 
 fn saved_key(block: create_engine::Block) -> &'static &'static str {
@@ -2822,11 +2846,11 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
         if let Some((nums, texts)) = part("links") {
             for (i, v) in nums.as_chunks::<13>().0.iter().enumerate() {
                 let start = (i64::from(v[11]) << 32) | i64::from(v[12] as u32);
-                let link = Link {
-                    target_offset: [v[3], v[4], v[5]],
-                    target_line: v[6],
-                    source: texts.get(2 * i).and_then(|s| Source::from_id(s)),
-                    config: Config {
+                let link = link_of(
+                    [v[3], v[4], v[5]],
+                    v[6],
+                    texts.get(2 * i).and_then(|s| Source::from_id(s)),
+                    Config {
                         label: texts.get(2 * i + 1).cloned().unwrap_or_default(),
                         directional: v[7],
                         mode: v[8],
@@ -2834,10 +2858,8 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
                         start_time: (v[10] != 0).then_some(start),
                         ..Config::default()
                     },
-                    due: None,
-                    last: None,
-                    panels: Vec::new(),
-                };
+                    Vec::new(),
+                );
                 d.links.insert([v[0], v[1], v[2]], link);
             }
         }
@@ -2872,12 +2894,7 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
                     l.config.platform_column = Some(*n);
                 }
                 if let Some(Tag::IntArray(g)) = c.get(&"LinkedGauges".into()) {
-                    l.panels = g
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|v| ([v[0], v[1], v[2]], v[3].clamp(0, 3) as u8))
-                        .collect();
+                    l.panels = panels_of(g);
                 }
             }
         }
@@ -2910,8 +2927,15 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ItemStack, count_stacks};
+    use super::{ItemStack, count_stacks, panels_of};
     use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
+
+    /// A carried link's gauges and a saved one's (and the older column's) share one slot bound.
+    #[test]
+    fn linked_gauge_slots_are_bounded_and_a_partial_record_is_dropped() {
+        let panels = panels_of(&[1, 2, 3, i32::MIN, 4, 5, 6, i32::MAX, 7, 8, 9, 2, 1, 1]);
+        assert_eq!(panels, vec![([1, 2, 3], 0), ([4, 5, 6], 3), ([7, 8, 9], 2)]);
+    }
 
     #[test]
     fn an_item_list_counts_components_not_just_the_item_key() {

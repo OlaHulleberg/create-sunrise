@@ -8,6 +8,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::filter::Filter;
+use create_engine::lever::Lever;
 use create_engine::observe::{Observer, Switch};
 use mod_api::{Compound, Tag};
 
@@ -18,7 +19,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
     let links = links_from_nbt(data);
     let diodes = diodes_from_nbt(data);
     let redstone = match data.get(&"create_redstone".into()) {
-        Some(Tag::Compound(c)) => Some(redstone_from_nbt(lv, now, c)),
+        Some(Tag::Compound(c)) => Some(redstone_from_nbt(now, c, |t| filter_from_nbt(lv, t))),
         _ => None,
     };
     with_world(|w| {
@@ -70,19 +71,23 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     }
 }
 
-/// `RedstoneLinkBlockEntity.write`, `BrassDiodeBlockEntity.write`,
-/// `AnalogLeverBlockEntity.write`, `SmartObserverBlockEntity.write` and
-/// `ThresholdSwitchBlockEntity.write` of column `chunk`'s block entities.
+/// The longest an analog lever's change timer runs (`ChangeTimer`, 0 to 15).
+const LEVER_TIMER: i32 = 15;
+/// The longest a smart observer's `TurnOff` countdown runs.
+const OBSERVER_TIMER: i32 = 64;
+
 /// `AnalogLeverBlockEntity.write`'s `ChangeTimer` at game time `now`.
-fn change_timer(l: &create_engine::lever::Lever, now: i64) -> i32 {
-    l.due
-        .map_or(0, |t| t.saturating_sub(now).clamp(0, 15) as i32)
+pub(super) fn change_timer(l: &create_engine::lever::Lever, now: i64) -> i32 {
+    l.due.map_or(0, |t| {
+        t.saturating_sub(now).clamp(0, i64::from(LEVER_TIMER)) as i32
+    })
 }
 
 /// `SmartObserverBlockEntity.write`'s `TurnOff` at game time `now`.
 fn turn_off(o: &create_engine::observe::Observer, now: i64) -> i32 {
-    o.off_at
-        .map_or(0, |t| t.saturating_sub(now).clamp(0, 64) as i32)
+    o.off_at.map_or(0, |t| {
+        t.saturating_sub(now).clamp(0, i64::from(OBSERVER_TIMER)) as i32
+    })
 }
 
 /// The game time a saved countdown of `left` ticks (at most `cap`) ends, from `now`; none at 0.
@@ -93,6 +98,61 @@ fn deadline(now: i64, left: i32, cap: i32) -> Option<i64> {
 /// A threshold switch's saved amount: `-1` is the floor (no inventory), as `update_level` sets.
 fn amount(v: i32) -> i32 {
     v.max(-1)
+}
+
+/// The analog lever every path reads (the save loader, the carry path, the older column): a
+/// state of 0 to 15 and a change pending while `left` is above 0, ending at most
+/// [`LEVER_TIMER`] ticks from `now`.
+pub(super) fn lever(state: i32, left: i32, now: i64) -> Lever {
+    Lever {
+        state: state.clamp(0, 15) as u8,
+        due: deadline(now, left, LEVER_TIMER),
+    }
+}
+
+/// The smart observer every path reads: its filter and a `TurnOff` countdown of `left` ticks
+/// (0 for none), ending at most [`OBSERVER_TIMER`] ticks from `now`.
+pub(super) fn observer(filter: Option<Filter>, left: i32, now: i64) -> Observer {
+    Observer {
+        filter,
+        sustained: None,
+        off_at: deadline(now, left, OBSERVER_TIMER),
+    }
+}
+
+/// The threshold switch every path reads, once its layout is turned into a [`Switch`]: its
+/// levels, bounds and thresholds are item or fluid amounts (`Switch::update_level`, the switch
+/// screen's ranges), none below -1 (no inventory read yet).
+pub(super) fn switch(s: Switch) -> Switch {
+    Switch {
+        on_above: amount(s.on_above),
+        off_below: amount(s.off_below),
+        level: amount(s.level),
+        min: amount(s.min),
+        max: amount(s.max),
+        ..s
+    }
+}
+
+/// A switch from the packed ints of the carry path and the older column
+/// (`on_above, off_below, flags, level, min, max`, flags being inverted, in stacks, state and
+/// powered as bits 0 to 3), through [`switch`].
+pub(super) fn switch_from_packed(
+    [on_above, off_below, flags, level, min, max]: [i32; 6],
+    filter: Option<Filter>,
+) -> Switch {
+    switch(Switch {
+        on_above,
+        off_below,
+        inverted: flags & 1 != 0,
+        in_stacks: flags & 2 != 0,
+        state: flags & 4 != 0,
+        powered: flags & 8 != 0,
+        filter,
+        level,
+        min,
+        max,
+    })
 }
 
 /// The timers [`save`] writes, from the live lever or observer at `pos` at game time `now`.
@@ -125,6 +185,9 @@ pub(super) fn live_fields(
     }
 }
 
+/// `RedstoneLinkBlockEntity.write`, `BrassDiodeBlockEntity.write`,
+/// `AnalogLeverBlockEntity.write`, `SmartObserverBlockEntity.write` and
+/// `ThresholdSwitchBlockEntity.write` of column `chunk`'s block entities.
 pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
     let dim = lv.dim;
     let now = lv.game_time();
@@ -206,35 +269,26 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             with_world(|w| w.read_link(dim, pos, key, transmit));
         }
         Block::AnalogLever => {
-            let left = int(CHANGE_TIMER);
-            let lever = create_engine::lever::Lever {
-                state: int(STATE).clamp(0, 15) as u8,
-                due: deadline(now, left, 15),
-            };
+            let lever = lever(int(STATE), int(CHANGE_TIMER), now);
             with_world(|w| w.dims[dim].levers.read(pos, lever));
         }
         Block::ContentObserver => {
-            let left = int(TURN_OFF);
-            let o = Observer {
-                filter: filter(lv),
-                sustained: None,
-                off_at: deadline(now, left, 64),
-            };
+            let o = observer(filter(lv), int(TURN_OFF), now);
             with_world(|w| w.dims[dim].detectors.read_observer(pos, o));
         }
         Block::StockpileSwitch => {
-            let s = Switch {
-                on_above: amount(int(SWITCH_KEYS[1])),
-                off_below: amount(int(SWITCH_KEYS[2])),
+            let s = switch(Switch {
+                on_above: int(SWITCH_KEYS[1]),
+                off_below: int(SWITCH_KEYS[2]),
                 inverted: flag(SWITCH_KEYS[3]),
-                level: amount(int(SWITCH_KEYS[4])),
-                min: amount(int(SWITCH_KEYS[5])),
-                max: amount(int(SWITCH_KEYS[6])),
+                level: int(SWITCH_KEYS[4]),
+                min: int(SWITCH_KEYS[5]),
+                max: int(SWITCH_KEYS[6]),
                 in_stacks: flag(SWITCH_KEYS[7]),
                 state: flag(SWITCH_KEYS[8]),
                 powered: flag(SWITCH_KEYS[9]),
                 filter: filter(lv),
-            };
+            });
             with_world(|w| w.dims[dim].detectors.read_switch(pos, s));
         }
         b if create_engine::world::diode_kind(b).is_some() => {
@@ -315,15 +369,19 @@ fn filter_from_nbt(lv: &ServerLevel<'_>, tag: &Tag) -> Option<Filter> {
     filters::filter_from_nbt(&*lv.host, tag)
 }
 
-type Saved = (
-    Vec<([i32; 3], create_engine::lever::Lever)>,
+pub(super) type Saved = (
+    Vec<([i32; 3], Lever)>,
     Vec<([i32; 3], Observer)>,
     Vec<([i32; 3], Switch)>,
 );
 
 /// The `create_redstone` an older version saved with the column, for the blocks found as the
 /// column loads (at game time `now`).
-fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
+pub(super) fn redstone_from_nbt(
+    now: i64,
+    data: &Compound,
+    filter_of: impl Fn(&Tag) -> Option<Filter>,
+) -> Saved {
     let part = |key: &str| -> Option<(Vec<i32>, Vec<Option<Filter>>)> {
         let Some(Tag::Compound(c)) = data.get(&key.into()) else {
             return None;
@@ -333,7 +391,7 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
             _ => return None,
         };
         let filters = match c.get(&"filters".into()) {
-            Some(Tag::List(l)) => l.iter().map(|t| filter_from_nbt(lv, t)).collect(),
+            Some(Tag::List(l)) => l.iter().map(&filter_of).collect(),
             _ => Vec::new(),
         };
         Some((nums, filters))
@@ -343,13 +401,7 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
             .as_chunks::<5>()
             .0
             .iter()
-            .map(|c| {
-                let lever = create_engine::lever::Lever {
-                    state: c[3].clamp(0, 15) as u8,
-                    due: deadline(now, c[4], 15),
-                };
-                ([c[0], c[1], c[2]], lever)
-            })
+            .map(|c| ([c[0], c[1], c[2]], lever(c[3], c[4], now)))
             .collect(),
         _ => Vec::new(),
     };
@@ -360,11 +412,7 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let o = Observer {
-                        filter: filters.get(i).cloned().flatten(),
-                        sustained: None,
-                        off_at: (c[3] >= 0).then(|| now.saturating_add(i64::from(c[3]))),
-                    };
+                    let o = observer(filters.get(i).cloned().flatten(), c[3], now);
                     ([c[0], c[1], c[2]], o)
                 })
                 .collect()
@@ -377,18 +425,8 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let s = Switch {
-                        on_above: amount(c[3]),
-                        off_below: amount(c[4]),
-                        inverted: c[5] & 1 != 0,
-                        in_stacks: c[5] & 2 != 0,
-                        state: c[5] & 4 != 0,
-                        powered: c[5] & 8 != 0,
-                        level: amount(c[6]),
-                        min: amount(c[7]),
-                        max: amount(c[8]),
-                        filter: filters.get(i).cloned().flatten(),
-                    };
+                    let filter = filters.get(i).cloned().flatten();
+                    let s = switch_from_packed([c[3], c[4], c[5], c[6], c[7], c[8]], filter);
                     ([c[0], c[1], c[2]], s)
                 })
                 .collect()
@@ -400,7 +438,6 @@ fn redstone_from_nbt(lv: &ServerLevel<'_>, now: i64, data: &Compound) -> Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use create_engine::lever::Lever;
 
     #[test]
     fn timers_saturate_on_extreme_game_times() {

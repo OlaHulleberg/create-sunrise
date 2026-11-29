@@ -3,6 +3,7 @@
 //! network solves once per level tick, and each part's speed reaches clients in its block
 //! entity's data (`Speeds`), from which its renderer turns the part on the animation clock.
 
+use super::finite_f32;
 use super::persist;
 use super::server::ServerLevel;
 use super::states;
@@ -330,12 +331,6 @@ fn settings_from_nbt(data: &Compound) -> Vec<([i32; 3], i32)> {
         .collect()
 }
 
-/// A saved float's value; the NaN or infinity a damaged save holds reads as 0.
-fn finite(bits: u32) -> f32 {
-    let value = f32::from_bits(bits);
-    if value.is_finite() { value } else { 0.0 }
-}
-
 /// Identifies this port's old persisted format, never a newly placed empty entity.
 fn loading_legacy_save(data: &Compound) -> bool {
     !data.contains_key(&SAVED_KINETICS.into())
@@ -352,7 +347,7 @@ fn valve_pointer_to_nbt(pointer: create_engine::fluids::Pointer) -> Compound {
 }
 fn valve_pointer_from_nbt(data: &Compound) -> create_engine::fluids::Pointer {
     let float = |key: &str| match data.get(&key.into()) {
-        Some(Tag::Float(bits)) => finite(*bits),
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
         _ => 0.0,
     };
     create_engine::fluids::Pointer {
@@ -399,7 +394,7 @@ fn engine_from_nbt(data: &Compound) -> create_engine::steam::Output {
         _ => 1,
     };
     let efficiency = match data.get(&"EnginePower".into()) {
-        Some(Tag::Float(bits)) => finite(*bits),
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
         _ => 0.0,
     };
     create_engine::steam::Output {
@@ -485,7 +480,7 @@ fn saved_to_nbt(saved: SavedKineticState) -> Compound {
 fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
     fn float(c: &Compound, k: &str) -> f32 {
         match c.get(&k.into()) {
-            Some(Tag::Float(v)) => finite(*v),
+            Some(Tag::Float(v)) => finite_f32(f32::from_bits(*v)),
             _ => 0.0,
         }
     }
@@ -535,7 +530,7 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         _ => None,
     };
     Some(SavedKineticState {
-        speed: finite(*speed),
+        speed: finite_f32(f32::from_bits(*speed)),
         source,
         network,
         sequence,
@@ -945,7 +940,7 @@ pub fn speeds_of(data: &Compound) -> [f32; 2] {
     match data.get(&SPEEDS.into()) {
         Some(Tag::List(l)) => {
             let at = |i: usize| match l.get(i) {
-                Some(Tag::Float(bits)) => finite(*bits),
+                Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
                 _ => 0.0,
             };
             [at(0), at(1)]
@@ -1035,7 +1030,7 @@ pub fn shown_theory(
         return (0.0, false);
     };
     let theory = match d.get(&THEORY.into()) {
-        Some(Tag::Float(bits)) => finite(*bits),
+        Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
         _ => speeds_of(&d)[0],
     };
     let over = matches!(d.get(&OVER.into()), Some(Tag::Byte(b)) if *b != 0);
@@ -1680,9 +1675,6 @@ mod saved_state_tests {
         assert_eq!(speeds_of(&speeds), [0.0; 2]);
         let good = Compound::from([(SPEEDS.into(), Tag::List(vec![float(8.0), float(-4.0)]))]);
         assert_eq!(speeds_of(&good), [8.0, -4.0]);
-        assert_eq!(finite(f32::NEG_INFINITY.to_bits()), 0.0);
-        assert_eq!(finite(f32::NAN.to_bits()), 0.0);
-        assert_eq!(finite(1.5f32.to_bits()), 1.5);
 
         let pointer = Compound::from([
             ("Value".into(), nan()),

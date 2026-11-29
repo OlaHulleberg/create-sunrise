@@ -21,6 +21,7 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::subsystem::Subsystem;
+use super::super::unit_f32;
 use super::super::world::with_world;
 use super::belt::{belt_segment, put_on_from_above};
 use super::chute::{chute_accepts, chute_at, chute_stack, set_chute_stack};
@@ -118,12 +119,7 @@ impl Subsystem for Arms {
         let (&[h, vertical, max], create_engine::Block::WeightedEjector) = (&v[..], block) else {
             return;
         };
-        let mut e = ejector::Ejector {
-            launcher: ejector::Launcher::new(h, vertical),
-            ..Default::default()
-        };
-        e.launcher.clamp(ejector::MAX_DISTANCE);
-        e.max_stack = max.clamp(0, 64) as u8;
+        let e = ejector_of(h, vertical, max);
         let dim = lv.dim;
         with_world(|w| w.read_ejector(dim, pos, e));
     }
@@ -1793,17 +1789,6 @@ fn rebase_point(
     })
 }
 
-/// A saved progress or lid (`MovementProgress`, `Lid`) from its bits: within 0 to 1, and 0 for
-/// what is no number.
-fn unit_float(bits: u32) -> f32 {
-    let v = f32::from_bits(bits);
-    if v.is_finite() {
-        v.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
 /// The block an `EjectorTriggerPacket` names: exactly its three little-endian coordinates.
 fn ejector_trigger_pos(data: &[u8]) -> Option<[i32; 3]> {
     let (chunks, rest) = data.as_chunks::<4>();
@@ -1923,6 +1908,18 @@ fn ejector_to_tag(pos: [i32; 3], e: &ejector::Ejector) -> Compound {
     c
 }
 
+/// The ejector every path reads (the save loader and the carry path) from its saved
+/// `HorizontalDistance`, `VerticalDistance` (within `MAX_DISTANCE`) and stack size (0 to 64).
+fn ejector_of(horizontal: i32, vertical: i32, max_stack: i32) -> ejector::Ejector {
+    let mut e = ejector::Ejector {
+        launcher: ejector::Launcher::new(horizontal, vertical),
+        ..Default::default()
+    };
+    e.launcher.clamp(ejector::MAX_DISTANCE);
+    e.max_stack = max_stack.clamp(0, 64) as u8;
+    e
+}
+
 /// What [`ejector_to_tag`] wrote: the ejector's position and the ejector.
 fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     let text = |t: Option<&Tag>| match t {
@@ -1936,18 +1933,13 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
         return None;
     }
     let pos = [v[0], v[1], v[2]];
-    let mut e = ejector::Ejector {
-        launcher: ejector::Launcher::new(v[3], v[4]),
-        ..Default::default()
-    };
-    e.launcher.clamp(ejector::MAX_DISTANCE);
+    let mut e = ejector_of(v[3], v[4], v[8]);
     e.state = ejector::State::from_index(v[5].clamp(0, 2) as u8);
-    let lid = unit_float(v[6] as u32);
+    let lid = unit_f32(f32::from_bits(v[6] as u32));
     e.lid.value = lid;
     e.lid.previous = lid;
     e.lid.target = lid;
     e.powered = v[7] != 0;
-    e.max_stack = v[8].clamp(0, 64) as u8;
     let items: Vec<String> = match c.get(&"flying".into()) {
         Some(Tag::List(l)) => l.iter().map(|t| text(Some(t))).collect(),
         _ => Vec::new(),
@@ -2010,7 +2002,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     a.phase = arm::Phase::from_index(v[3].clamp(0, 4) as u8);
     a.goggles = matches!(c.get(&"Goggles".into()), Some(Tag::Byte(1)));
     a.index = v[4];
-    a.progress = unit_float(v[5] as u32);
+    a.progress = unit_f32(f32::from_bits(v[5] as u32));
     a.powered = v[6] != 0;
     a.selection = match v[7] {
         1 => arm::Selection::ForcedRoundRobin,
@@ -2550,6 +2542,23 @@ pub(super) fn turn_placed_ejectors(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod ejector_save_tests {
     use super::*;
+
+    /// A carried ejector and a saved one read their distances and stack size through one bound.
+    #[test]
+    fn carried_and_saved_ejectors_share_distance_and_stack_bounds() {
+        for max in [i32::MIN, -1, 0, 4, 64, 65, i32::MAX] {
+            let carried = ejector_of(i32::MAX, i32::MIN, max);
+            let e = ejector::Ejector {
+                max_stack: carried.max_stack,
+                launcher: carried.launcher,
+                ..Default::default()
+            };
+            let (_, saved) = ejector_from_tag(&ejector_to_tag([0, 8, 0], &e)).unwrap();
+            assert_eq!(saved.max_stack, carried.max_stack);
+            assert_eq!(saved.launcher, carried.launcher);
+            assert_eq!(carried.max_stack, max.clamp(0, 64) as u8);
+        }
+    }
 
     #[test]
     fn an_ejectors_early_target_survives_a_reload() {

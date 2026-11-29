@@ -208,13 +208,7 @@ impl Subsystem for Logistics {
                     .as_chunks::<5>()
                     .0
                     .iter()
-                    .map(|a| {
-                        let amount = create_engine::board::FilterAmount::new(
-                            a[3].clamp(0, 255) as u8,
-                            a[4] != 0,
-                        );
-                        ([a[0], a[1], a[2]], amount)
-                    })
+                    .map(|a| ([a[0], a[1], a[2]], filter_amount(a[3], a[4] != 0)))
                     .collect(),
                 _ => Vec::new(),
             };
@@ -1017,6 +1011,12 @@ const UP_TO: &str = "UpTo";
 const CONTROLLER: &str = "Controller";
 const VAULT_KEYS: [&str; 4] = [CONTROLLER, "Size", "Length", "Uninitialized"];
 
+/// A `FilteringBehaviour`'s amount as saved or carried (the one decoder: the save loader, the
+/// carry path and the older column): `count` is 0 to 255, `up_to` whether it is an upper limit.
+fn filter_amount(count: i32, up_to: bool) -> create_engine::board::FilterAmount {
+    create_engine::board::FilterAmount::new(count.clamp(0, 255) as u8, up_to)
+}
+
 /// The blocks whose `FilteringBehaviour` the engine keeps in `chute_filters` and
 /// `filter_amounts`.
 fn filter_slot(block: Block) -> bool {
@@ -1164,8 +1164,8 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
             .get(&FILTER.into())
             .and_then(|t| filters::filter_from_nbt(&*lv.host, t));
         let amount = match tag.get(&FILTER_AMOUNT.into()) {
-            Some(Tag::Int(n)) => Some(create_engine::board::FilterAmount::new(
-                (*n).clamp(0, 255) as u8,
+            Some(Tag::Int(n)) => Some(filter_amount(
+                *n,
                 matches!(tag.get(&UP_TO.into()), Some(Tag::Byte(b)) if *b != 0),
             )),
             _ => None,

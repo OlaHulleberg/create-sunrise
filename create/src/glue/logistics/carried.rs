@@ -80,10 +80,7 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
         .get(&FILTER.into())
         .and_then(|t| filters::filter_from_nbt(host, t));
     let amount = match data.get(&AMOUNT.into()) {
-        Some(Tag::IntArray(v)) if v.len() == 2 => Some(create_engine::board::FilterAmount::new(
-            v[0].clamp(0, 255) as u8,
-            v[1] != 0,
-        )),
+        Some(Tag::IntArray(v)) if v.len() == 2 => Some(super::filter_amount(v[0], v[1] != 0)),
         _ => None,
     };
     let sides = match data.get(&SIDES.into()) {
@@ -343,6 +340,24 @@ mod tests {
             .iter()
             .map(|(p, i)| (*p, i.item.as_str(), i.count))
             .collect()
+    }
+
+    /// The carried amount, the saved one and the older column's go through one decoder.
+    #[test]
+    fn filter_amount_bounds_are_shared_by_every_path() {
+        for (raw, count) in [
+            (i32::MIN, 0),
+            (-1, 0),
+            (0, 0),
+            (64, 64),
+            (255, 255),
+            (256, 255),
+        ] {
+            let a = super::super::filter_amount(raw, true);
+            assert_eq!((a.count, a.up_to), (count, true));
+        }
+        assert_eq!(super::super::filter_amount(i32::MAX, false).count, 255);
+        assert!(!super::super::filter_amount(3, false).up_to);
     }
 
     #[test]

@@ -55,6 +55,7 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::level_index;
+use super::{finite_f32, finite_f64};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -205,23 +206,14 @@ fn now(lv: &ServerLevel<'_>) -> u64 {
     lv.game_time().max(0) as u64
 }
 
-/// A float saved as its bits; 0 when the data holds NaN or an infinity.
-fn finite_f32(bits: u32) -> f32 {
-    let v = f32::from_bits(bits);
-    if v.is_finite() { v } else { 0.0 }
-}
-
-/// A double saved as its bits; 0 when the data holds NaN or an infinity.
-fn finite_f64(bits: u64) -> f64 {
-    let v = f64::from_bits(bits);
-    if v.is_finite() { v } else { 0.0 }
-}
-
 /// Where a cannon's clients find its barrel aimed: `[has a target, x, y, z, resting yaw's bits]`
 /// (`AIM`), else no target and a yaw of 0.
 fn decode_aim(a: &[i32]) -> (Option<[i32; 3]>, f32) {
     match a {
-        [has, x, y, z, yaw] => ((*has != 0).then_some([*x, *y, *z]), finite_f32(*yaw as u32)),
+        [has, x, y, z, yaw] => (
+            (*has != 0).then_some([*x, *y, *z]),
+            finite_f32(f32::from_bits(*yaw as u32)),
+        ),
         _ => (None, 0.0),
     }
 }
@@ -241,7 +233,7 @@ fn cannon_from_nums(pos: [i32; 3], n: &[i32]) -> Cannon {
     cannon.fuel = num(0).max(0);
     cannon.blocks_placed = num(4).max(0);
     cannon.blocks_to_place = num(5).max(0);
-    cannon.default_yaw = finite_f32(num(6) as u32);
+    cannon.default_yaw = finite_f32(f32::from_bits(num(6) as u32));
     cannon
 }
 
@@ -1004,7 +996,7 @@ impl CannonWorld for World<'_, '_> {
         if let Some(Tag::List(r)) = nbt.get(&"Rotation".into()).cloned()
             && let Some(Tag::Float(yaw)) = r.first()
         {
-            let yaw = sch::transform_yaw(finite_f32(*yaw), e.mirror, e.rotation);
+            let yaw = sch::transform_yaw(finite_f32(f32::from_bits(*yaw)), e.mirror, e.rotation);
             let mut r = r;
             r[0] = Tag::Float(yaw.to_bits());
             nbt.insert("Rotation".into(), Tag::List(r));
@@ -2745,7 +2737,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                             let pos = match e.get(&"Pos".into()) {
                                 Some(Tag::List(l)) if l.len() == 3 => {
                                     let d = |t: &Tag| match t {
-                                        Tag::Double(v) => finite_f64(*v),
+                                        Tag::Double(v) => finite_f64(f64::from_bits(*v)),
                                         _ => 0.0,
                                     };
                                     [d(&l[0]), d(&l[1]), d(&l[2])]
@@ -2941,18 +2933,6 @@ mod menu_tests {
 mod hardening_tests {
     use super::*;
     use mod_api::testing::FakeHost;
-
-    #[test]
-    fn saved_floats_that_are_not_finite_read_as_zero() {
-        for bits in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(finite_f32(bits.to_bits()), 0.0);
-        }
-        for bits in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(finite_f64(bits.to_bits()), 0.0);
-        }
-        assert_eq!(finite_f32((-90.5f32).to_bits()), -90.5);
-        assert_eq!(finite_f64(12.25f64.to_bits()), 12.25);
-    }
 
     #[test]
     fn aim_data_decodes_only_its_five_numbers_and_a_finite_yaw() {

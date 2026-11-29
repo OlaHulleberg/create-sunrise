@@ -147,6 +147,16 @@ fn int(c: &Compound, k: &str) -> i32 {
     }
 }
 
+/// The most a basin tank holds (1000 mB): a saved or carried amount is within 0 and that.
+pub(super) fn basin_amount(v: i32) -> u32 {
+    v.clamp(0, 1000) as u32
+}
+
+/// A crusher's or saw's slot count, as saved or carried: at least one, in the engine's `u8`.
+pub(super) fn slot_count(n: i32) -> u8 {
+    n.clamp(1, 255) as u8
+}
+
 fn fluid_tag(f: Option<(tank::Fluid, u32)>) -> Tag {
     let mut c = Compound::new();
     if let Some((fluid, n)) = f {
@@ -162,7 +172,7 @@ fn fluid_of(t: &Tag) -> Option<(tank::Fluid, u32)> {
         return None;
     };
     let fluid = tank::Fluid::of_key(&name.to_string_lossy())?;
-    Some((fluid, int(c, "Amount").clamp(0, 1000) as u32))
+    Some((fluid, basin_amount(int(c, "Amount"))))
 }
 
 /// What changes in [`save_entities`]' records, from the live block entity at `pos`: the deployer
@@ -342,7 +352,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
                         let Some(Tag::String(id)) = s.get(&"id".into()) else {
                             return None;
                         };
-                        Some((id.to_string_lossy(), int(s, "count").clamp(1, 255) as u8))
+                        Some((id.to_string_lossy(), slot_count(int(s, "count"))))
                     })
                     .collect(),
                 _ => Vec::new(),
@@ -361,20 +371,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
         }
         Block::BlazeBurner => {
             let Some(c) = compound(BURNER) else { return };
-            let (fuel, remaining) = (int(c, "Fuel"), int(c, "Remaining"));
-            let b = if fuel == CREATIVE_BURNER {
-                burner::Burner {
-                    creative: Some(heat_of(remaining)),
-                    ..burner::Burner::default()
-                }
-            } else {
-                burner::Burner {
-                    fuel: burner::Fuel::from_index(fuel),
-                    remaining,
-                    ..burner::Burner::default()
-                }
-            };
-            w.read_burner(dim, pos, b);
+            w.read_burner(dim, pos, burner_from(int(c, "Fuel"), int(c, "Remaining")));
         }
         Block::Basin => {
             let tanks = compound(BASIN).map(|c| {
@@ -623,7 +620,7 @@ fn crushers_from_nbt(data: &Compound) -> Vec<([i32; 3], crusher::Crusher)> {
                 .iter()
                 .zip(counts)
                 .filter_map(|(id, n)| match id {
-                    Tag::String(id) => Some((id.to_string_lossy(), (*n).clamp(1, 255) as u8)),
+                    Tag::String(id) => Some((id.to_string_lossy(), slot_count(*n))),
                     _ => None,
                 })
                 .collect();
@@ -651,6 +648,24 @@ pub(super) fn heat_of(i: i32) -> create_engine::fan::Heat {
     }
 }
 
+/// The burner every path reads (the save loader, the carry path, the older column) from its
+/// fuel type and `remaining`, a creative burner's heat in place of the burn time. The burn time
+/// counts down from zero, so it is never negative.
+pub(super) fn burner_from(kind: i32, value: i32) -> burner::Burner {
+    if kind == CREATIVE_BURNER {
+        burner::Burner {
+            creative: Some(heat_of(value)),
+            ..burner::Burner::default()
+        }
+    } else {
+        burner::Burner {
+            fuel: burner::Fuel::from_index(kind),
+            remaining: value.max(0),
+            ..burner::Burner::default()
+        }
+    }
+}
+
 fn burners_from_nbt(data: &Compound) -> Vec<([i32; 3], burner::Burner)> {
     let Some(Tag::IntArray(v)) = data.get(&"burners".into()) else {
         return Vec::new();
@@ -658,21 +673,7 @@ fn burners_from_nbt(data: &Compound) -> Vec<([i32; 3], burner::Burner)> {
     v.as_chunks::<5>()
         .0
         .iter()
-        .map(|c| {
-            let b = if c[3] == CREATIVE_BURNER {
-                burner::Burner {
-                    creative: Some(heat_of(c[4])),
-                    ..burner::Burner::default()
-                }
-            } else {
-                burner::Burner {
-                    fuel: burner::Fuel::from_index(c[3]),
-                    remaining: c[4],
-                    ..burner::Burner::default()
-                }
-            };
-            ([c[0], c[1], c[2]], b)
-        })
+        .map(|c| ([c[0], c[1], c[2]], burner_from(c[3], c[4])))
         .collect()
 }
 
@@ -686,8 +687,7 @@ fn basins_from_nbt(data: &Compound) -> Vec<([i32; 3], basin::Tanks)> {
         .iter()
         .map(|c| {
             let tank = |i: usize| {
-                tank::Codes::fluid(&keys, c[3 + 2 * i])
-                    .map(|f| (f, c[4 + 2 * i].clamp(0, 1000) as u32))
+                tank::Codes::fluid(&keys, c[3 + 2 * i]).map(|f| (f, basin_amount(c[4 + 2 * i])))
             };
             (
                 [c[0], c[1], c[2]],

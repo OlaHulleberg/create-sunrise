@@ -11,7 +11,7 @@ use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::contraption::Transform;
-use create_engine::display::{Config, Link, Source, is_nixie};
+use create_engine::display::{Config, Source, is_nixie};
 use mod_api::{Compound, Tag};
 
 const NIXIE: &str = "NixieText";
@@ -184,19 +184,14 @@ pub(super) fn carry_in(
         _ => None,
     };
     let panels = match more.get(&"LinkedGauges".into()) {
-        Some(Tag::IntArray(g)) => g
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|v| ([v[0], v[1], v[2]], v[3].clamp(0, 3) as u8))
-            .collect(),
+        Some(Tag::IntArray(g)) => super::panels_of(g),
         _ => Vec::new(),
     };
-    let link = Link {
-        target_offset: turn.vec([ox, oy, oz]),
-        target_line: line,
-        source: Source::from_id(&text(0)),
-        config: Config {
+    let link = super::link_of(
+        turn.vec([ox, oy, oz]),
+        line,
+        Source::from_id(&text(0)),
+        Config {
             label: text(1),
             directional,
             mode,
@@ -213,10 +208,8 @@ pub(super) fn carry_in(
             platform_column: int("PlatformColumn"),
             ..Config::default()
         },
-        due: None,
-        last: None,
         panels,
-    };
+    );
     with_world(|w| w.dims[dim].displays.links.insert(pos, link));
 }
 

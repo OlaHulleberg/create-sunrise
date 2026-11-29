@@ -77,6 +77,26 @@ pub(crate) fn item_name_message(
     })
 }
 
+/// A saved float: the NaN or infinity a damaged save holds reads as 0.
+pub(crate) fn finite_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// A saved double: the NaN or infinity a damaged save holds reads as 0.
+pub(crate) fn finite_f64(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// A saved fraction (a progress, a lid, a position along a belt): within 0 to 1, and 0 for what
+/// is no number.
+pub(crate) fn unit_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Every subsystem, in the order their level ticks run.
 ///
 /// Before the kinetic solve, so that what they change turns in this tick's solve:
@@ -445,5 +465,31 @@ mod item_name_tests {
                 arguments: vec![name],
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::*;
+
+    #[test]
+    fn saved_floats_that_are_not_finite_read_as_zero() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(finite_f32(v), 0.0);
+            assert_eq!(unit_f32(v), 0.0);
+        }
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(finite_f64(v), 0.0);
+        }
+        assert_eq!(finite_f32(-90.5), -90.5);
+        assert_eq!(finite_f64(12.25), 12.25);
+    }
+
+    #[test]
+    fn saved_fractions_stay_within_zero_to_one() {
+        assert_eq!(unit_f32(-3.5), 0.0);
+        assert_eq!(unit_f32(7.0), 1.0);
+        assert_eq!(unit_f32(0.25), 0.25);
+        assert_eq!(unit_f32(1.0), 1.0);
     }
 }
