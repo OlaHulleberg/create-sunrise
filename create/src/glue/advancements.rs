@@ -111,14 +111,19 @@ pub(crate) fn owner(dim: usize, pos: [i32; 3]) -> Option<u128> {
     OWNERS.with_borrow(|o| Some(o.get(&dim)?.get(&pos)?.player))
 }
 
-/// The block's owner when they are in its level (`AdvancementBehaviour.getPlayer`:
+/// The player `uuid` when they are in level `dim` (`AdvancementBehaviour.getPlayer`:
 /// `Level.getPlayerByUUID`).
-fn present_owner(host: &dyn ServerHost, dim: usize, pos: [i32; 3]) -> Option<PlayerRef> {
-    let player = host.player(owner(dim, pos)?)?;
+fn present_player(host: &dyn ServerHost, dim: usize, uuid: u128) -> Option<PlayerRef> {
+    let player = host.player(uuid)?;
     let at = player
         .dimension(host)
         .and_then(|d| level_index(&d.to_string()))?;
     (at == dim).then_some(player)
+}
+
+/// The block's owner when they are in its level.
+fn present_owner(host: &dyn ServerHost, dim: usize, pos: [i32; 3]) -> Option<PlayerRef> {
+    present_player(host, dim, owner(dim, pos)?)
 }
 
 /// `AdvancementBehaviour.awardPlayer` / `SmartBlockEntity.award` / `tryAward`: advancement
@@ -670,13 +675,27 @@ fn breakers(blocks: &[([i32; 3], u32)]) -> bool {
 
 /// The structure the block at `controller` (a bearing, piston, pulley, gantry carriage, cart
 /// assembler or station) just put in motion: `CONTRAPTION_ACTORS` when it breaks blocks.
+/// For a controller that is not one of `blocks`; one that is (a gantry carriage) has its owner
+/// taken with it as the structure is carried, so it is read first and passed to
+/// [`assembled_for`].
 pub(crate) fn assembled(
     lv: &mut ServerLevel<'_>,
     controller: [i32; 3],
     blocks: &[([i32; 3], u32)],
 ) {
-    if owner(lv.dim, controller).is_some() && breakers(blocks) {
-        award_placer(lv, controller, "contraption_actors");
+    assembled_for(lv, owner(lv.dim, controller), blocks);
+}
+
+/// [`assembled`] for a controller whose `owner` was read earlier (by [`owner`]).
+pub(crate) fn assembled_for(
+    lv: &mut ServerLevel<'_>,
+    owner: Option<u128>,
+    blocks: &[([i32; 3], u32)],
+) {
+    if let Some(uuid) = owner.filter(|_| breakers(blocks))
+        && let Some(player) = present_player(&*lv.host, lv.dim, uuid)
+    {
+        award(lv.host, player, "contraption_actors");
     }
 }
 
