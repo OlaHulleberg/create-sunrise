@@ -523,15 +523,62 @@ impl belt::BreakWorld for Run {
         Run::segment(self, pos)
     }
     fn replace(&mut self, b: create_engine::world::BeltBreak) {
-        let s = b.shaft.map(|axis| {
-            format!(
-                "create:shaft[axis={},waterlogged=false]",
+        // `ProperWaterloggedBlock.withWater`: a waterlogged segment leaves water.
+        let water = self
+            .w
+            .table
+            .get(self.at(b.pos))
+            .is_some_and(|(_, i)| i.waterlogged);
+        let id = match (b.shaft, water) {
+            (Some(axis), _) => self.id(&format!(
+                "create:shaft[axis={},waterlogged={water}]",
                 format!("{axis:?}").to_lowercase()
-            )
-        });
-        self.set(b.pos, s.map_or(AIR, |s| self.id(&s)));
+            )),
+            (None, true) => self.id("minecraft:water[level=0]"),
+            (None, false) => AIR,
+        };
+        self.set(b.pos, id);
         self.belt_casing.remove(&b.pos);
         self.belt_covered.remove(&b.pos);
         self.belt_color.remove(&b.pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::world::BeltBreak;
+
+    #[test]
+    fn a_waterlogged_belt_break_leaves_a_waterlogged_shaft_or_water() {
+        let sc: crate::scenario::Scenario =
+            serde_json::from_value(serde_json::json!({"ticks": 1, "blocks": []})).unwrap();
+        let mut r = Run::new(&sc);
+        for (x, part, water, shaft, left) in [
+            (
+                0,
+                "pulley",
+                "true",
+                Some(Axis::Z),
+                "create:shaft[axis=z,waterlogged=true]",
+            ),
+            (
+                3,
+                "pulley",
+                "false",
+                Some(Axis::Z),
+                "create:shaft[axis=z,waterlogged=false]",
+            ),
+            (6, "middle", "true", None, "minecraft:water[level=0]"),
+            (9, "middle", "false", None, "minecraft:air"),
+        ] {
+            let pos = [x, 8, 0];
+            let state = format!(
+                "create:belt[casing=false,facing=east,part={part},slope=horizontal,waterlogged={water}]"
+            );
+            r.set_state(pos, &state);
+            belt::BreakWorld::replace(&mut r, BeltBreak { pos, shaft });
+            assert_eq!(r.name(r.at(pos)), left);
+        }
     }
 }

@@ -4,11 +4,11 @@
 //! thrown off the end; the items clients draw (`create:belt`).
 
 use super::super::net;
-use super::super::server::{ServerLevel, update_all};
+use super::super::server::{ServerLevel, is_water_source, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::arms::{arms_touched, ejector_accepts};
-use super::depot::depot_items;
+use super::depot::depot_is_empty;
 use super::funnel::funnel_at;
 use super::items::{self, face};
 use super::tunnel::tunnel_state;
@@ -19,22 +19,45 @@ use create_engine::belt;
 use create_engine::kinetics::{Axis, Dir};
 use mod_api::{BlockFace, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType};
 
-/// The segment state of the belt block at `pos`.
-pub(super) fn segment_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<belt::Segment> {
-    super::info_at(lv, pos).and_then(|(_, i)| i.belt)
+/// The segment state of a belt block's `state`.
+fn segment_of(state: mod_api::BlockState) -> Option<belt::Segment> {
+    let id = states::id_or_none(state);
+    if id == 0 {
+        return None;
+    }
+    with_world(|w| w.table.get(id).and_then(|(_, i)| i.belt)).flatten()
 }
 
-/// The belt segment at `pos`: its controller, its index along the chain, and its state.
-pub fn belt_segment(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<([i32; 3], i32, belt::Segment)> {
-    let seg = segment_at(lv, pos)?;
+/// The segment state of the belt block at `pos`.
+pub(super) fn segment_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<belt::Segment> {
+    lv.block_state(pos).and_then(segment_of)
+}
+
+/// Whether a belt block's `state` has its casing on.
+fn is_cased(lv: &ServerLevel<'_>, state: mod_api::BlockState) -> bool {
+    state
+        .property(&lv.host.block_states(), "casing")
+        .ok()
+        .flatten()
+        == Some("true")
+}
+
+/// The controller of the belt segment at `pos` and its index along the chain.
+fn chain_slot(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<([i32; 3], i32)> {
     let dim = lv.dim;
-    let (c, index) = with_world(|w| {
+    with_world(|w| {
         let d = &w.dims[dim];
         let c = *d.belt_of.get(&pos)?;
         let index = d.belts.get(&c)?.chain.iter().position(|p| *p == pos)? as i32;
         Some((c, index))
     })
-    .flatten()?;
+    .flatten()
+}
+
+/// The belt segment at `pos`: its controller, its index along the chain, and its state.
+pub fn belt_segment(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<([i32; 3], i32, belt::Segment)> {
+    let seg = segment_at(lv, pos)?;
+    let (c, index) = chain_slot(lv, pos)?;
     Some((c, index, seg))
 }
 
@@ -97,18 +120,19 @@ pub fn use_belt_with(
             } else {
                 "andesite"
             };
-            set_casing(lv, pos, Some(kind));
-            // The casing's place sound (wood), at 0.8 of its pitch.
-            let at = pos.map(|v| f64::from(v) + 0.5);
-            lv.level.play_sound(
-                &mut *lv.host,
-                "minecraft:block.wood.place",
-                at,
-                mod_api::SoundSource::Blocks,
-                1.0,
-                0.8,
-                None,
-            );
+            if set_casing(lv, pos, Some(kind)) {
+                // The casing's place sound (wood), at 0.8 of its pitch.
+                let at = pos.map(|v| f64::from(v) + 0.5);
+                lv.level.play_sound(
+                    &mut *lv.host,
+                    "minecraft:block.wood.place",
+                    at,
+                    mod_api::SoundSource::Blocks,
+                    1.0,
+                    0.8,
+                    None,
+                );
+            }
             true
         }
         _ => false,
@@ -161,27 +185,33 @@ fn apply_color(lv: &mut ServerLevel<'_>, pos: [i32; 3], color: Option<&str>) -> 
 /// `brass`) or takes its casing off (None). The block entity keeps the kind for its clients, who
 /// draw the casing (`client`, as `BeltModel` would) and whether a block covers it
 /// (`updateCoverProperty`). A casing it had breaks with its particles and sound
-/// (`levelEvent(PARTICLES_DESTROY_BLOCK)` of the casing block).
-pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
+/// (`levelEvent(PARTICLES_DESTROY_BLOCK)` of the casing block). Nothing happens where no belt is
+/// or the segment already has that casing; true when the casing changed.
+pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) -> bool {
+    if segment_at(lv, pos).is_none() {
+        return false;
+    }
     let flag = if kind.is_some() { "true" } else { "false" };
-    if let Some(e) = lv.host.block_entity(lv.level, pos) {
-        let had = e
-            .data(&*lv.host)
-            .and_then(|d| match d.get(&super::BELT_CASING.into()) {
-                Some(mod_api::Tag::String(k)) => {
-                    Some(k.to_string_lossy()).filter(|k| !k.is_empty())
-                }
-                _ => None,
-            });
-        if let Some(had) = had
-            && let Some(state) = lv.host.block_state_id(if had == "brass" {
-                "create:brass_casing"
-            } else {
-                "create:andesite_casing"
-            })
-        {
-            lv.destroy_effect(pos, state);
+    let entity = lv.host.block_entity(lv.level, pos);
+    let had = entity.and_then(|e| e.data(&*lv.host)).and_then(|d| {
+        match d.get(&super::BELT_CASING.into()) {
+            Some(mod_api::Tag::String(k)) => Some(k.to_string_lossy()).filter(|k| !k.is_empty()),
+            _ => None,
         }
+    });
+    if had.as_deref() == kind {
+        return false;
+    }
+    if let Some(had) = had
+        && let Some(state) = lv.host.block_state_id(if had == "brass" {
+            "create:brass_casing"
+        } else {
+            "create:andesite_casing"
+        })
+    {
+        lv.destroy_effect(pos, state);
+    }
+    if let Some(e) = entity {
         let tag = mod_api::Tag::String(kind.unwrap_or("").into());
         let _ = e.merge_data(
             &mut *lv.host,
@@ -189,54 +219,49 @@ pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
         );
     }
     crate::glue::items::wrench::switch_property(lv, pos, "casing", flag);
-    update_cover(lv, pos);
+    // An uncased segment is left as it was: `update_cover` returns before touching `covered`.
+    if kind.is_some() {
+        update_cover(lv, pos);
+    }
+    true
 }
 
 /// `BeltBlock.updateCoverProperty`: a cased horizontal segment at `pos` is covered while a block
 /// stands on it whose collision box (`isBlockCoveringBelt`) is at least half a block wide each
 /// way and starts at its bottom, but for funnels not facing up and tunnels.
 pub fn update_cover(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let Some(seg) = segment_at(lv, pos) else {
+    let Some(state) = lv.block_state(pos) else {
         return;
     };
-    let cased = lv.block_state(pos).is_some_and(|s| {
-        s.property(&lv.host.block_states(), "casing").ok().flatten() == Some("true")
-    });
-    if !cased || seg.slope != belt::Slope::Horizontal {
+    let Some(seg) = segment_of(state) else {
+        return;
+    };
+    if !is_cased(lv, state) || seg.slope != belt::Slope::Horizontal {
         return;
     }
     let above = [pos[0], pos[1] + 1, pos[2]];
-    let excluded = match super::info_at(lv, above) {
-        Some((b, i)) => {
-            matches!(
-                b,
-                create_engine::Block::AndesiteTunnel | create_engine::Block::BrassTunnel
-            ) || create_engine::funnel::is_funnel(b) && i.facing != Some(Dir::Up)
-        }
-        None => false,
-    };
-    let cell = [
-        f64::from(above[0]),
-        f64::from(above[1]),
-        f64::from(above[2]),
-        f64::from(above[0]) + 1.0,
-        f64::from(above[1]) + 1.0,
-        f64::from(above[2]) + 1.0,
-    ];
-    let boxes = crate::glue::collision_boxes(lv.level, &*lv.host, cell).unwrap_or_default();
-    let covered = !excluded && !boxes.is_empty() && {
-        let lo = |k: usize| boxes.iter().map(|b| b[k]).fold(f64::MAX, f64::min);
-        let hi = |k: usize| boxes.iter().map(|b| b[k + 3]).fold(f64::MIN, f64::max);
-        hi(0) - lo(0) >= 0.5 && hi(2) - lo(2) >= 0.5 && lo(1) <= cell[1] + 1e-6
+    let excluded = super::info_at(lv, above).is_some_and(|(b, i)| cover_excluded(b, i.facing));
+    let covered = !excluded && {
+        let cell = [
+            f64::from(above[0]),
+            f64::from(above[1]),
+            f64::from(above[2]),
+            f64::from(above[0]) + 1.0,
+            f64::from(above[1]) + 1.0,
+            f64::from(above[2]) + 1.0,
+        ];
+        let boxes = crate::glue::collision_boxes(lv.level, &*lv.host, cell).unwrap_or_default();
+        boxes_cover_belt(&boxes, cell[1])
     };
     let Some(e) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let was = matches!(
-        e.data(&*lv.host)
-            .and_then(|d| d.get(&super::BELT_COVERED.into()).cloned()),
-        Some(mod_api::Tag::Byte(1))
-    );
+    let was = e.data(&*lv.host).is_some_and(|d| {
+        matches!(
+            d.get(&super::BELT_COVERED.into()),
+            Some(mod_api::Tag::Byte(1))
+        )
+    });
     if was != covered {
         let tag = mod_api::Tag::Byte(i8::from(covered));
         let _ = e.merge_data(
@@ -244,6 +269,26 @@ pub fn update_cover(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             mod_api::Compound::from([(super::BELT_COVERED.into(), tag)]),
         );
     }
+}
+
+/// Whether the block `above` a cased belt, facing `facing`, never covers it: tunnels, and
+/// funnels not facing up.
+fn cover_excluded(above: create_engine::Block, facing: Option<Dir>) -> bool {
+    matches!(
+        above,
+        create_engine::Block::AndesiteTunnel | create_engine::Block::BrassTunnel
+    ) || create_engine::funnel::is_funnel(above) && facing != Some(Dir::Up)
+}
+
+/// `isBlockCoveringBelt`: whether collision `boxes` above a belt, whose cell starts at height
+/// `floor`, are at least half a block wide each way and start at the bottom.
+fn boxes_cover_belt(boxes: &[[f64; 6]], floor: f64) -> bool {
+    if boxes.is_empty() {
+        return false;
+    }
+    let lo = |k: usize| boxes.iter().map(|b| b[k]).fold(f64::MAX, f64::min);
+    let hi = |k: usize| boxes.iter().map(|b| b[k + 3]).fold(f64::MIN, f64::max);
+    hi(0) - lo(0) >= 0.5 && hi(2) - lo(2) >= 0.5 && lo(1) <= floor + 1e-6
 }
 
 /// `BeltBlock.onWrenched` after `BeltSlicer.useWrench` passed it on: a casing comes off when a
@@ -255,19 +300,16 @@ pub fn wrench_belt(
     player: mod_api::PlayerRef,
     clicked: Dir,
 ) -> bool {
-    let Some((_, _, seg)) = belt_segment(lv, pos) else {
+    let Some(state) = lv.block_state(pos) else {
         return false;
     };
-    let cased = lv
-        .block_state(pos)
-        .and_then(|s| {
-            s.property(&lv.host.block_states(), "casing")
-                .ok()
-                .flatten()
-                .map(|v| v == "true")
-        })
-        .unwrap_or(false);
-    if cased && clicked != Dir::Up {
+    let Some(seg) = segment_of(state) else {
+        return false;
+    };
+    if chain_slot(lv, pos).is_none() {
+        return false;
+    }
+    if is_cased(lv, state) && clicked != Dir::Up {
         set_casing(lv, pos, None);
         return true;
     }
@@ -447,12 +489,13 @@ pub fn handle_insertion(
         // held stack it slides in on its own (`incoming`).
         let mut item = item.clone();
         let mut rest = 0;
+        let empty = depot_is_empty(lv, next);
         if super::arms::is_ejector(dim, next) {
             let left = super::arms::depot_insert(lv, next, &item.item, item.count, held, true);
             if left == item.count || simulate {
                 return Some(left);
             }
-            if !depot_items(lv, next).is_empty() {
+            if !empty {
                 return Some(super::arms::depot_insert(
                     lv, next, &item.item, item.count, held, false,
                 ));
@@ -463,7 +506,7 @@ pub fn handle_insertion(
         let item = &item;
         // DepotBehaviour.tryInsertingFromSide: only into an empty depot (an ejector's only
         // while charged, `canAcceptItems`).
-        if !depot_items(lv, next).is_empty() || !ejector_accepts(dim, next) {
+        if !empty || !ejector_accepts(dim, next) {
             return Some(item.count);
         }
         let limit = items::stack_limit(&*lv.host, &item.item);
@@ -523,20 +566,21 @@ pub fn handle_insertion(
         moved.locked = false;
         moved.position = index as f32 + 0.5 - speed2.signum() / 16.0;
         // From above or below: in the segment's middle.
-        if side.axis() == Axis::Y {
-        } else if movement2 != side {
-            moved.side_offset = if side.positive() { 0.675 } else { -0.675 };
-            if side.axis() == Axis::X {
-                moved.side_offset = -moved.side_offset;
-            }
-        } else {
-            // A smoother hand-over from the belt behind it.
-            let extra = if from_belt { belt::HANDOFF_EXTRA } else { 0.0 };
-            moved.position = if speed2 > 0.0 {
-                index as f32 - extra
+        if side.axis() != Axis::Y {
+            if movement2 != side {
+                moved.side_offset = if side.positive() { 0.675 } else { -0.675 };
+                if side.axis() == Axis::X {
+                    moved.side_offset = -moved.side_offset;
+                }
             } else {
-                index as f32 + 1.0 + extra
-            };
+                // A smoother hand-over from the belt behind it.
+                let extra = if from_belt { belt::HANDOFF_EXTRA } else { 0.0 };
+                moved.position = if speed2 > 0.0 {
+                    index as f32 - extra
+                } else {
+                    index as f32 + 1.0 + extra
+                };
+            }
         }
         moved.inserted_at = index;
         moved.inserted_from = Some(side);
@@ -683,6 +727,24 @@ pub(super) fn eject_item(
     }
 }
 
+/// What a broken belt segment leaves behind.
+#[derive(Debug, PartialEq, Eq)]
+enum Leftover {
+    Shaft { axis: Axis, waterlogged: bool },
+    Water,
+    Air,
+}
+
+/// `ProperWaterloggedBlock.withWater`: a pulley (`shaft`, its axis) leaves a shaft and any other
+/// segment air, either one in water where the segment was waterlogged.
+fn leftover(shaft: Option<Axis>, water: bool) -> Leftover {
+    match (shaft, water) {
+        (Some(axis), waterlogged) => Leftover::Shaft { axis, waterlogged },
+        (None, true) => Leftover::Water,
+        (None, false) => Leftover::Air,
+    }
+}
+
 /// World writes for the engine's `BeltBlock.onRemove` cascade.
 struct BeltBreakWorld<'a, 'l>(&'a mut ServerLevel<'l>);
 
@@ -697,23 +759,39 @@ impl belt::BreakWorld for BeltBreakWorld<'_, '_> {
 
     fn replace(&mut self, b: create_engine::world::BeltBreak) {
         let lv = &mut *self.0;
+        let Some(old) = lv.block_state(b.pos) else {
+            return;
+        };
+        let water = is_water_source(&*lv.host, old);
         let state = {
             let facts = lv.host.block_states();
-            match b.shaft {
-                Some(a) => mod_api::BlockState::of(
+            match leftover(b.shaft, water) {
+                Leftover::Shaft { axis, waterlogged } => mod_api::BlockState::of(
                     &facts,
                     states::key(create_engine::Block::Shaft),
-                    &[StateConstraint::new("axis", axis_name(a))],
+                    &[
+                        StateConstraint::new("axis", axis_name(axis)),
+                        StateConstraint::new(
+                            "waterlogged",
+                            if waterlogged { "true" } else { "false" },
+                        ),
+                    ],
                 )
                 .ok(),
-                None => lv
+                Leftover::Water => lv
+                    .host
+                    .block_key("minecraft:water")
+                    .and_then(|water| mod_api::BlockState::of(&facts, water, &[]).ok()),
+                Leftover::Air => lv
                     .host
                     .block_key("minecraft:air")
                     .and_then(|air| mod_api::BlockState::of(&facts, air, &[]).ok()),
             }
         };
-        if let Some(state) = state {
-            lv.set_state(b.pos, state, update_all());
+        if let Some(state) = state
+            && lv.set_state(b.pos, state, update_all())
+        {
+            lv.destroy_effect(b.pos, old);
         }
     }
 }
@@ -727,10 +805,8 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// Belts: segments broken next to a broken one become shafts or air, a broken belt's items
-/// drop, then the engine visits depots and belts in level registration order,
-/// applying each transfer before the next entity's turn (`BeltBlockEntity.tick`,
-/// `DepotBehaviour.tick`), including empty inventories' direction updates.
+/// Belts: segments broken next to a broken one become shafts or air (water where they were
+/// waterlogged), with the break particles and sound, and a broken belt's items drop.
 /// `BeltBlock.onRemove`'s break cascade: it runs at block-change time in Java, before any
 /// block entity ticks, so the whole chain (and the tunnels the removals notify) is gone within
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
@@ -747,7 +823,8 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
 /// The level's block entities in `Level.blockEntityTickers` order, each at its turn after its
 /// `KineticBlockEntity.tick` ([`create_engine::world::BlockEntityTicks`]): pipes, tanks, spouts,
 /// drains, depots, ejectors, tunnels, funnels, belts and the processing machines, each applied
-/// before the next entity's turn.
+/// before the next entity's turn (`BeltBlockEntity.tick`, `DepotBehaviour.tick`), including
+/// empty inventories' direction updates.
 pub fn tick_transport(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     crate::glue::fluids::pipes::tick_pipes(lv);
@@ -907,31 +984,28 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         let players = lv.players();
         send_belts(lv, &players, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
-        for c in changed {
-            let members = with_world(|w| {
-                w.dims[dim]
-                    .belts
-                    .get(&c)
-                    .map(|b| b.chain.clone())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-            for pos in members {
-                if let Some(saved) = with_world(|w| w.saved_belt_segment(dim, pos)).flatten() {
-                    lv.write_entity_field(
-                        pos,
-                        "BeltState",
-                        mod_api::Compound::from([
-                            (
-                                "Controller".into(),
-                                mod_api::Tag::IntArray(saved.controller.to_vec()),
-                            ),
-                            ("Index".into(), mod_api::Tag::Int(saved.index)),
-                            ("Length".into(), mod_api::Tag::Int(saved.length)),
-                        ]),
-                    );
-                }
-            }
+        let saved = with_world(|w| {
+            changed
+                .iter()
+                .filter_map(|c| w.dims[dim].belts.get(c))
+                .flat_map(|b| &b.chain)
+                .filter_map(|&pos| Some((pos, w.saved_belt_segment(dim, pos)?)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        for (pos, saved) in saved {
+            lv.write_entity_field(
+                pos,
+                "BeltState",
+                mod_api::Compound::from([
+                    (
+                        "Controller".into(),
+                        mod_api::Tag::IntArray(saved.controller.to_vec()),
+                    ),
+                    ("Index".into(), mod_api::Tag::Int(saved.index)),
+                    ("Length".into(), mod_api::Tag::Int(saved.length)),
+                ]),
+            );
         }
     }
     crate::glue::fluids::pipes::finish_ticks(lv);
@@ -949,17 +1023,26 @@ pub fn cover_check(dim: usize, pos: [i32; 3]) {
     COVER_CHECKS.with_borrow_mut(|c| c.push((dim, pos)));
 }
 
+/// Takes level `dim`'s positions out of `checks`, each once, in the order first noted.
+fn take_cover_checks(checks: &mut Vec<(usize, [i32; 3])>, dim: usize) -> Vec<[i32; 3]> {
+    let mut seen = std::collections::HashSet::new();
+    let mut mine = Vec::new();
+    checks.retain(|&(d, pos)| {
+        if d != dim {
+            return true;
+        }
+        if seen.insert(pos) {
+            mine.push(pos);
+        }
+        false
+    });
+    mine
+}
+
 /// The cover checks of this level (`cover_check`).
 pub fn tick_covers(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mine: Vec<[i32; 3]> = COVER_CHECKS.with_borrow_mut(|c| {
-        if c.is_empty() {
-            return Vec::new();
-        }
-        let mine = c.iter().filter(|e| e.0 == dim).map(|e| e.1).collect();
-        c.retain(|e| e.0 != dim);
-        mine
-    });
+    let mine = COVER_CHECKS.with_borrow_mut(|c| take_cover_checks(c, dim));
     for pos in mine {
         update_cover(lv, pos);
     }
@@ -979,41 +1062,43 @@ pub fn send_belts(lv: &mut ServerLevel<'_>, players: &[PlayerRef], belts: &[[i32
     let all: Vec<belt::Contents> = belts
         .iter()
         .map(|&c| {
-            with_world(|w| w.dims[dim].belts.get(&c).cloned())
-                .flatten()
-                .map_or(
-                    belt::Contents {
-                        controller: c,
-                        segment: belt::Segment {
-                            facing: Dir::North,
-                            slope: belt::Slope::Horizontal,
-                            part: belt::Part::Start,
-                        },
-                        length: 0,
-                        ending: belt::Ending::Eject,
-                        items: belt::Inventory::default(),
+            let found = with_world(|w| {
+                Some((
+                    w.dims[dim].belts.get(&c).cloned()?,
+                    w.speed(dim, c).unwrap_or(0.0),
+                ))
+            })
+            .flatten();
+            let Some((b, rpm)) = found else {
+                return belt::Contents {
+                    controller: c,
+                    segment: belt::Segment {
+                        facing: Dir::North,
+                        slope: belt::Slope::Horizontal,
+                        part: belt::Part::Start,
                     },
-                    |b| {
-                        let rpm = with_world(|w| w.speed(dim, c)).flatten().unwrap_or(0.0);
-                        let speed = belt::direction_aware_speed(rpm, b.segment.facing);
-                        let mut side = BeltSide {
-                            lv: &mut *lv,
-                            controller: c,
-                            segment: b.segment,
-                            length: b.chain.len() as i32,
-                            rpm,
-                            positive: speed > 0.0,
-                        };
-                        let ending = belt::Surroundings::ending(&mut side);
-                        belt::Contents {
-                            controller: c,
-                            segment: b.segment,
-                            length: b.chain.len() as u16,
-                            ending,
-                            items: b.items,
-                        }
-                    },
-                )
+                    length: 0,
+                    ending: belt::Ending::Eject,
+                    items: belt::Inventory::default(),
+                };
+            };
+            let speed = belt::direction_aware_speed(rpm, b.segment.facing);
+            let mut side = BeltSide {
+                lv: &mut *lv,
+                controller: c,
+                segment: b.segment,
+                length: b.chain.len() as i32,
+                rpm,
+                positive: speed > 0.0,
+            };
+            let ending = belt::Surroundings::ending(&mut side);
+            belt::Contents {
+                controller: c,
+                segment: b.segment,
+                length: b.chain.len() as u16,
+                ending,
+                items: b.items,
+            }
         })
         .collect();
     for m in belt::encode(&all) {
@@ -1142,12 +1227,14 @@ impl belt::Surroundings for BeltSide<'_, '_> {
             kept = item.count - n;
             stack = part;
         }
-        let moved = stack.clone();
         let left = items::insert_item(self.lv, behind, face(f.facing), stack);
         let left = left.map_or(0, |l| l.count().min(255) as u8) + kept;
         if left != item.count {
             super::flaps::funnel(self.lv, pos, true);
-            crate::glue::redstone::detectors::funnel_transfer(self.lv, pos, &moved);
+            // Only the item's identity is read, so a fresh stack stands for the one inserted.
+            if let Some(moved) = belt_stack(self.lv, item) {
+                crate::glue::redstone::detectors::funnel_transfer(self.lv, pos, &moved);
+            }
         }
         Some(left)
     }
@@ -1302,14 +1389,16 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         if p.is_empty() {
             return Vec::new();
         }
-        let (mine, rest) = std::mem::take(p)
-            .into_iter()
-            .partition::<Vec<_>, _>(|e| super::noted_here(lv, e.0, e.2) == Some(true));
-        *p = rest
-            .into_iter()
-            .filter(|e| super::noted_here(lv, e.0, e.2).is_some())
-            .collect();
-        mine.into_iter().map(|e| (e.1, e.2, e.3)).collect()
+        let mut mine = Vec::new();
+        p.retain(|e| match super::noted_here(lv, e.0, e.2) {
+            Some(true) => {
+                mine.push((e.1, e.2, e.3));
+                false
+            }
+            Some(false) => true,
+            None => false,
+        });
+        mine
     });
     if mine.is_empty() {
         return;
@@ -1336,17 +1425,15 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         };
         let at = feet.map(|v| v.floor() as i32);
         let below = [at[0], at[1] - 1, at[2]];
-        let pos = if !stepped {
-            pos
-        } else if belt_segment(lv, at).is_some() {
-            at
-        } else if belt_segment(lv, below).is_some() {
-            below
+        let found = if stepped {
+            let on = |p| belt_segment(lv, p).map(|s| (p, s));
+            on(at).or_else(|| on(below))
         } else {
-            // Over the edge of the segment holding it up.
-            pos
+            None
         };
-        let Some((c, _, seg)) = belt_segment(lv, pos) else {
+        // Over the edge of the segment holding it up, the one it was noted on.
+        let Some((pos, (c, _, seg))) = found.or_else(|| belt_segment(lv, pos).map(|s| (pos, s)))
+        else {
             continue;
         };
         let rpm = with_world(|w| w.speed(dim, c)).flatten().unwrap_or(0.0);
@@ -1502,6 +1589,12 @@ fn ignores_blocking(
     Some(other.vehicle(host).is_some() && other.root_vehicle(host) == Some(me))
 }
 
+/// Half a block along `motion`; None while it is zero, which has no direction.
+fn half_block_ahead(motion: [f64; 3]) -> Option<[f64; 3]> {
+    let length = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
+    (length > 0.0).then(|| motion.map(|v| v / length * 0.5))
+}
+
 /// `BeltMovementHandler.transportEntity` for the local player after travel, before its position
 /// report. Use one contact for either flat SELF movement or the legacy slope push.
 pub fn carry_local_player(host: &mut dyn mod_api::ClientHost, player: PlayerRef) {
@@ -1557,12 +1650,12 @@ pub fn carry_local_player(host: &mut dyn mod_api::ClientHost, player: PlayerRef)
     ) else {
         return;
     };
-    if belt::movement_speed(rpm).abs() < 0.5 {
+    if belt::movement_speed(rpm).abs() < 0.5
+        && let Some(ahead) = half_block_ahead(motion)
+    {
         let Some([lo, hi]) = e.bounding_box(&*host) else {
             return;
         };
-        let length = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
-        let ahead = motion.map(|v| v / length * 0.5);
         let from = std::array::from_fn(|i| lo[i] + ahead[i] + ahead[i].abs());
         let to = std::array::from_fn(|i| hi[i] + ahead[i] - ahead[i].abs());
         let blocked = level.entities_in(&*host, from, to).and_then(|entities| {
@@ -1628,5 +1721,71 @@ mod tests {
             Some(([1, 1, 0], slope)),
         );
         assert_eq!(player_belt_contact(at, None, false, || Some(flat)), None);
+    }
+
+    #[test]
+    fn a_waterlogged_break_keeps_its_water() {
+        assert_eq!(
+            leftover(Some(Axis::Z), true),
+            Leftover::Shaft {
+                axis: Axis::Z,
+                waterlogged: true
+            },
+        );
+        assert_eq!(
+            leftover(Some(Axis::X), false),
+            Leftover::Shaft {
+                axis: Axis::X,
+                waterlogged: false
+            },
+        );
+        assert_eq!(leftover(None, true), Leftover::Water);
+        assert_eq!(leftover(None, false), Leftover::Air);
+    }
+
+    #[test]
+    fn only_tunnels_and_funnels_not_facing_up_are_excluded_from_covering() {
+        use create_engine::Block;
+        assert!(cover_excluded(Block::AndesiteTunnel, None));
+        assert!(cover_excluded(Block::BrassTunnel, Some(Dir::Up)));
+        assert!(cover_excluded(Block::BrassFunnel, Some(Dir::North)));
+        assert!(cover_excluded(Block::AndesiteBeltFunnel, None));
+        assert!(!cover_excluded(Block::AndesiteFunnel, Some(Dir::Up)));
+        assert!(!cover_excluded(Block::Shaft, Some(Dir::North)));
+    }
+
+    #[test]
+    fn a_cover_is_half_a_block_wide_each_way_and_starts_at_the_bottom() {
+        let floor = 1.0;
+        assert!(boxes_cover_belt(&[[0.0, 1.0, 0.0, 1.0, 2.0, 1.0]], floor));
+        assert!(boxes_cover_belt(&[[0.0, 1.0, 0.0, 1.0, 1.5, 1.0]], floor));
+        assert!(boxes_cover_belt(
+            &[
+                [0.0, 1.0, 0.0, 0.5, 2.0, 1.0],
+                [0.5, 1.0, 0.0, 1.0, 2.0, 1.0]
+            ],
+            floor,
+        ));
+        assert!(!boxes_cover_belt(&[], floor));
+        assert!(!boxes_cover_belt(&[[0.0, 1.5, 0.0, 1.0, 2.0, 1.0]], floor));
+        assert!(!boxes_cover_belt(&[[0.4, 1.0, 0.0, 0.6, 2.0, 1.0]], floor));
+        assert!(!boxes_cover_belt(&[[0.0, 1.0, 0.4, 1.0, 2.0, 0.6]], floor));
+    }
+
+    #[test]
+    fn each_cover_check_of_a_level_runs_once() {
+        let (a, b, c) = ([0, 1, 0], [1, 1, 0], [2, 1, 0]);
+        let mut checks = vec![(0, a), (1, b), (0, a), (0, c), (1, b), (0, a)];
+        assert_eq!(take_cover_checks(&mut checks, 0), vec![a, c]);
+        assert_eq!(checks, vec![(1, b), (1, b)]);
+        assert_eq!(take_cover_checks(&mut checks, 1), vec![b]);
+        assert!(checks.is_empty());
+    }
+
+    #[test]
+    fn a_player_standing_still_on_a_belt_has_no_direction_to_look_along() {
+        assert_eq!(half_block_ahead([0.0; 3]), None);
+        assert_eq!(half_block_ahead([2.0, 0.0, 0.0]), Some([0.5, 0.0, 0.0]));
+        assert_eq!(half_block_ahead([0.0, -4.0, 0.0]), Some([0.0, -0.5, 0.0]));
     }
 }
