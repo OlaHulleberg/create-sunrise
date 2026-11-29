@@ -2154,19 +2154,18 @@ impl CreateWorld {
                 d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
             }
         }
+        // What the block that was here kept goes with it, whatever replaces it: air, another
+        // mod's block or another of Create's blocks.
+        if kind(old) == Some(Block::Basin) && kind(new) != Some(Block::Basin) {
+            // `BasinBlockEntity.remove` -> `onEmptied`, as when it is simply broken.
+            self.dims[dim].basin_contents.remove(&pos);
+            self.dims[dim].basin_emptied(pos);
+        }
+        if kind(new).and_then(diode_kind).is_none() && kind(old).and_then(diode_kind).is_some() {
+            self.diode_removed(dim, pos);
+        }
+        self.block_entity_removed(dim, pos, old, new);
         if is {
-            let (was_block, is_block) = (
-                self.table.get(old).map(|(b, _)| b),
-                self.table.get(new).map(|(b, _)| b),
-            );
-            if was_block == Some(Block::Basin) && is_block != Some(Block::Basin) {
-                // `BasinBlockEntity.remove` -> `onEmptied`, as when it is simply broken.
-                self.dims[dim].basin_contents.remove(&pos);
-                self.dims[dim].basin_emptied(pos);
-            }
-            if is_block.and_then(diode_kind).is_none() && was_block.and_then(diode_kind).is_some() {
-                self.diode_removed(dim, pos);
-            }
             if self.table.get(new).is_some_and(|(b, _)| follows_power(b))
                 && self.table.get(old).map(|(b, _)| b) != self.table.get(new).map(|(b, _)| b)
             {
@@ -2217,178 +2216,11 @@ impl CreateWorld {
             if let Some(c) = self.engine_of(Some(old)) {
                 self.engine_removed(dim, pos, c);
             }
-            // `WaterWheelStructuralBlock.onRemove`: a cell that still holds its wheel takes
-            // the wheel with it. One that does not just goes; the cells around it are told
-            // by their own `updateShape`.
-            if self.table.get(old).map(|(b, _)| b) == Some(Block::WaterWheelStructure)
-                && self.frame_still_valid(dim, pos, old)
-                && let Some(master) = self.wheel_master(dim, pos, old)
-            {
-                self.dims[dim].broken_wheels.push(master);
-            }
-            match self.table.get(old).map(|(b, _)| b) {
-                Some(Block::FluidTank) => self.dims[dim].boiler_checks.push(pos),
-                Some(Block::BlazeBurner) => {
-                    self.boiler_heat_changed(dim, [pos[0], pos[1] + 1, pos[2]])
-                }
-                _ => {}
-            }
+            // What the block kept is gone already (`block_entity_removed`); what is left is
+            // the position's own: its part, its state and its settings.
             let d = &mut self.dims[dim];
-            d.shaft_engine.remove(&pos);
             d.kinetics.remove(pos);
             d.states.remove(&pos);
-            d.handles.remove(&pos);
-            d.wheels.remove(&pos);
-            d.millstones.remove(&pos);
-            d.basins.remove(&pos);
-            d.presses.remove(&pos);
-            d.backtanks.remove(&pos);
-            self.diode_removed(dim, pos);
-            let d = &mut self.dims[dim];
-            if d.gauges.remove(&pos).is_some() {
-                d.kinetics.watch(pos, false);
-            }
-            if self.table.get(old).map(|(b, _)| b) == Some(Block::CrushingWheel) {
-                d.crusher_checks.push(pos);
-            }
-            if let Some((b, _)) = self.table.get(old)
-                && is_fluid_block(b)
-            {
-                d.fluid_transport
-                    .changed
-                    .push(crate::fluids::runtime::Change::Block(pos));
-                for dir in crate::kinetics::Dir::ALL {
-                    let o = dir.offset();
-                    d.pipe_checks
-                        .push([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]);
-                }
-            }
-            d.fluid_transport.remove(pos);
-            d.chutes.remove(&pos);
-            d.kinetics.remove_sequencer(pos);
-            if let Some(s) = d.saws.remove(&pos) {
-                d.removed_inventories
-                    .insert(pos, crate::processing::inventory_slots(s.slots, s.applied));
-            }
-            d.spouts.remove(&pos);
-            d.drains.remove(&pos);
-            d.funnels.remove(&pos);
-            d.funnel_inv_pending.remove(&pos);
-            if let Some((item, n)) = d.arms.removed(pos) {
-                // `ArmBlockEntity.destroy`: its held stack drops.
-                d.arm_drops.push((pos, item, n));
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            if let Some(mut e) = d.ejectors.remove(&pos) {
-                d.ejector_changes.push(pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-                // `destroy` -> `dropFlyingItems`.
-                if let Some(f) = self.table.get(old).and_then(|(_, i)| i.facing) {
-                    for (at, v, fl) in e.drop_flying(pos, f) {
-                        d.ejector_drops.push((at, v, fl.item, fl.count));
-                    }
-                }
-            }
-            d.mixers.remove(&pos);
-            if self.table.get(old).map(|(b, _)| b) == Some(Block::Basin) {
-                // `BasinBlockEntity.remove` -> `onEmptied`: the operator over it stops at its turn.
-                d.basin_contents.remove(&pos);
-                d.basin_emptied(pos);
-            }
-            if d.links.links.contains_key(&pos) {
-                let changed = d.links.remove(pos);
-                d.link_changes.extend(changed);
-                d.link_shown.push(pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            if d.basin_fluids.remove(&pos).is_some() {
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            if d.chassis_range.remove(&pos).is_some() {
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            // Its side filters go (a filter item drops, `FilteringBehaviour.destroy`).
-            for side in crate::kinetics::Dir::ALL {
-                if d.tunnel_filters.is_empty() {
-                    break;
-                }
-                if let Some(f) = d.tunnel_filters.remove(&(pos, side)) {
-                    d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-                    if f.is_filter_item() {
-                        d.dropped_filters.push((pos, f));
-                    }
-                }
-            }
-            if d.scroll_options.remove(&pos).is_some() {
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            // What it held drops with its block entity's slot (`BrassTunnelBlockEntity.destroy`).
-            d.brass.remove(&pos);
-            if d.crafter_inputs.contains_key(&pos) {
-                match self.table.get(old).and_then(|(_, i)| i.facing) {
-                    Some(f) => crate::crafter_input::remove(&mut d.crafter_inputs, pos, f),
-                    None => {
-                        d.crafter_inputs.remove(&pos);
-                    }
-                }
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            // `onRemove`: its slot cover drops.
-            d.crafter_unpowered.remove(&pos);
-            if d.crafter_covers.remove(&pos) {
-                d.crafter_drops
-                    .push((pos, "create:crafter_slot_cover".to_owned()));
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            if let Some(c) = d.crafters.remove(&pos) {
-                d.crafting.retain(|p| *p != pos);
-                // `ejectWholeGrid` when it breaks: what it held drops (its slot drops with its
-                // block entity).
-                d.crafter_drops
-                    .extend(c.grid.into_iter().map(|(_, item)| (pos, item)));
-            }
-            if let Some(dp) = d.deployers.remove(&pos) {
-                d.deployer_changes.push(pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-                // `DeployerFakePlayer.remove` (`discardPlayer`): its cracks go.
-                if let Some((at, _)) = dp.breaking {
-                    d.deployer_cracks.push((pos, at));
-                }
-                // `DeployerBlockEntity.discardPlayer`: its fake player's stacks drop where it
-                // stands, with their components and wear.
-                d.removed_deployers.insert(pos, dp);
-            }
-            if d.burners.remove(&pos).is_some() {
-                d.burning.retain(|p| *p != pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            if let Some((c, _)) = d.crushers.remove(&pos) {
-                d.running_crushers.retain(|p| *p != pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-                d.removed_inventories
-                    .insert(pos, crate::processing::inventory_slots(c.slots, c.applied));
-            }
-            if d.fans.remove(&pos).is_some() {
-                d.running_fans.remove(&pos);
-            }
-            d.nozzles.remove(&pos);
-            if let Some(m) = d.pistons.remove(&pos) {
-                d.piston_orphans.push((pos, m));
-            }
-            if let Some(w) = d.windmills.remove(&pos) {
-                let facing = self.table.get(old).and_then(|(_, i)| i.facing);
-                d.windmill_orphans.push((pos, facing, w));
-                d.windmill_changes.push(pos);
-                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-            }
-            let d = &mut self.dims[dim];
-            if d.depots.remove(&pos).is_some() {
-                d.sliding.retain(|p| *p != pos);
-                d.depot_changes.push(pos);
-            }
-            for i in d.depot_incoming.remove(&pos).unwrap_or_default() {
-                d.depot_drops.push((pos, i.item, i.count));
-            }
             if d.settings.remove(&pos).is_some() {
                 d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
             }
@@ -2402,6 +2234,183 @@ impl CreateWorld {
             && self.table.get(new).map(|(b, _)| b) != Some(Block::Belt)
         {
             self.belt_removed(dim, pos, seg);
+        }
+    }
+
+    /// What the block entity of the block at `pos` kept goes with it (`BlockEntity.setRemoved`,
+    /// `onRemove`, `destroy`): what it held drops, what it told others is undone. That follows the
+    /// block's identity, not what replaces it: air, another mod's block and another of Create's
+    /// blocks all end it, except one that keeps the same block entity ([`keeps_block_entity`]);
+    /// a state change of the same block (a shaft turned, a funnel powered) keeps everything.
+    /// `place` then makes a block entity of the new block afresh.
+    ///
+    /// What stays with the removal alone is the position's own: its kinetic part, its state, its
+    /// settings (the powered shaft's steam output is set before the swap with a plain shaft) and
+    /// its column. A block placed over another has them written by `place`.
+    fn block_entity_removed(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
+        let Some((gone, facing)) = self.table.get(old).map(|(b, i)| (b, i.facing)) else {
+            return;
+        };
+        let now = self.table.get(new).map(|(b, _)| b);
+        if now.is_some_and(|b| keeps_block_entity(gone, b)) {
+            return;
+        }
+        match gone {
+            // `WaterWheelStructuralBlock.onRemove`: a cell that still holds its wheel takes the
+            // wheel with it. One that does not just goes; the cells around it are told by their
+            // own `updateShape`.
+            Block::WaterWheelStructure => {
+                if self.frame_still_valid(dim, pos, old)
+                    && let Some(master) = self.wheel_master(dim, pos, old)
+                {
+                    self.dims[dim].broken_wheels.push(master);
+                }
+            }
+            Block::FluidTank => self.dims[dim].boiler_checks.push(pos),
+            Block::BlazeBurner => self.boiler_heat_changed(dim, [pos[0], pos[1] + 1, pos[2]]),
+            _ => {}
+        }
+        let d = &mut self.dims[dim];
+        let column = (pos[0] >> 4, pos[2] >> 4);
+        if gone == Block::PoweredShaft {
+            d.shaft_engine.remove(&pos);
+        }
+        d.handles.remove(&pos);
+        d.wheels.remove(&pos);
+        d.millstones.remove(&pos);
+        d.basins.remove(&pos);
+        d.backtanks.remove(&pos);
+        if d.gauges.remove(&pos).is_some() {
+            d.kinetics.watch(pos, false);
+        }
+        if gone == Block::CrushingWheel {
+            d.crusher_checks.push(pos);
+        }
+        if is_fluid_block(gone) {
+            d.fluid_transport
+                .changed
+                .push(crate::fluids::runtime::Change::Block(pos));
+            for dir in crate::kinetics::Dir::ALL {
+                let o = dir.offset();
+                d.pipe_checks
+                    .push([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]);
+            }
+            d.fluid_transport.remove(pos);
+        }
+        // A chute and a smart chute stay one family, as their filters do (`family` in
+        // `apply_block_change`).
+        if !matches!(now, Some(Block::Chute | Block::SmartChute)) {
+            d.chutes.remove(&pos);
+        }
+        if gone == Block::SequencedGearshift {
+            d.kinetics.remove_sequencer(pos);
+        }
+        if let Some((item, n)) = d.arms.removed(pos) {
+            // `ArmBlockEntity.destroy`: its held stack drops.
+            d.arm_drops.push((pos, item, n));
+            d.unsaved.push(column);
+        }
+        if let Some(mut e) = d.ejectors.remove(&pos) {
+            d.ejector_changes.push(pos);
+            d.unsaved.push(column);
+            // `destroy` -> `dropFlyingItems`.
+            if let Some(f) = facing {
+                for (at, v, fl) in e.drop_flying(pos, f) {
+                    d.ejector_drops.push((at, v, fl.item, fl.count));
+                }
+            }
+        }
+        if d.links.links.contains_key(&pos) {
+            let changed = d.links.remove(pos);
+            d.link_changes.extend(changed);
+            d.link_shown.push(pos);
+            d.unsaved.push(column);
+        }
+        if d.basin_fluids.remove(&pos).is_some() {
+            d.unsaved.push(column);
+        }
+        if d.chassis_range.remove(&pos).is_some() {
+            d.unsaved.push(column);
+        }
+        // Its side filters go (a filter item drops, `FilteringBehaviour.destroy`).
+        for side in crate::kinetics::Dir::ALL {
+            if d.tunnel_filters.is_empty() {
+                break;
+            }
+            if let Some(f) = d.tunnel_filters.remove(&(pos, side)) {
+                d.unsaved.push(column);
+                if f.is_filter_item() {
+                    d.dropped_filters.push((pos, f));
+                }
+            }
+        }
+        if d.scroll_options.remove(&pos).is_some() {
+            d.unsaved.push(column);
+        }
+        // What it held drops with its block entity's slot (`BrassTunnelBlockEntity.destroy`).
+        d.brass.remove(&pos);
+        if d.crafter_inputs.contains_key(&pos) {
+            match facing {
+                Some(f) => crate::crafter_input::remove(&mut d.crafter_inputs, pos, f),
+                None => {
+                    d.crafter_inputs.remove(&pos);
+                }
+            }
+            d.unsaved.push(column);
+        }
+        // `onRemove`: its slot cover drops.
+        d.crafter_unpowered.remove(&pos);
+        if d.crafter_covers.remove(&pos) {
+            d.crafter_drops
+                .push((pos, "create:crafter_slot_cover".to_owned()));
+            d.unsaved.push(column);
+        }
+        if let Some(c) = d.crafters.remove(&pos) {
+            d.crafting.retain(|p| *p != pos);
+            // `ejectWholeGrid` when it breaks: what it held drops (its slot drops with its
+            // block entity).
+            d.crafter_drops
+                .extend(c.grid.into_iter().map(|(_, item)| (pos, item)));
+        }
+        if let Some(dp) = d.deployers.remove(&pos) {
+            d.deployer_changes.push(pos);
+            d.unsaved.push(column);
+            // `DeployerFakePlayer.remove` (`discardPlayer`): its cracks go.
+            if let Some((at, _)) = dp.breaking {
+                d.deployer_cracks.push((pos, at));
+            }
+            // `DeployerBlockEntity.discardPlayer`: its fake player's stacks drop where it
+            // stands, with their components and wear.
+            d.removed_deployers.insert(pos, dp);
+        }
+        if d.burners.remove(&pos).is_some() {
+            d.burning.retain(|p| *p != pos);
+            d.unsaved.push(column);
+        }
+        if let Some((c, _)) = d.crushers.remove(&pos) {
+            d.running_crushers.retain(|p| *p != pos);
+            d.unsaved.push(column);
+            d.removed_inventories
+                .insert(pos, crate::processing::inventory_slots(c.slots, c.applied));
+        }
+        if d.fans.remove(&pos).is_some() {
+            d.running_fans.remove(&pos);
+        }
+        d.nozzles.remove(&pos);
+        if let Some(m) = d.pistons.remove(&pos) {
+            d.piston_orphans.push((pos, m));
+        }
+        if let Some(w) = d.windmills.remove(&pos) {
+            d.windmill_orphans.push((pos, facing, w));
+            d.windmill_changes.push(pos);
+            d.unsaved.push(column);
+        }
+        if d.depots.remove(&pos).is_some() {
+            d.sliding.retain(|p| *p != pos);
+            d.depot_changes.push(pos);
+        }
+        for i in d.depot_incoming.remove(&pos).unwrap_or_default() {
+            d.depot_drops.push((pos, i.item, i.count));
         }
     }
 
@@ -13825,5 +13834,236 @@ mod tests {
         assert_eq!(w.take_redstone(0), [at]);
         assert_eq!(w.dims[0].gantry_checks, [at]);
         assert!(w.dims[0].funnel_shapes.is_empty());
+    }
+
+    /// The states the replacement tests place, ids from 10, in this order.
+    const REPLACE_ARM: u32 = 10;
+    const REPLACE_ARM_CEILING: u32 = 11;
+    const REPLACE_EJECTOR: u32 = 12;
+    const REPLACE_EJECTOR_EAST: u32 = 13;
+    const REPLACE_SHAFT: u32 = 14;
+
+    fn replace_world() -> CreateWorld {
+        let names = [
+            ("create:mechanical_arm", vec![("ceiling", "false")]),
+            ("create:mechanical_arm", vec![("ceiling", "true")]),
+            ("create:weighted_ejector", vec![("facing", "north")]),
+            ("create:weighted_ejector", vec![("facing", "east")]),
+            ("create:shaft", vec![("axis", "x")]),
+        ];
+        CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ))
+    }
+
+    #[test]
+    fn an_arm_replaced_by_another_block_of_create_s_is_gone_as_when_it_is_broken() {
+        let (pos, target) = ([1, 8, 1], [1, 8, 3]);
+        let held = ("minecraft:iron_ingot".to_string(), 2);
+        // Replaced by air or by a shaft, it is the same removal.
+        for new in [0, REPLACE_SHAFT] {
+            let mut w = replace_world();
+            w.block_changed(0, pos, 0, REPLACE_ARM);
+            let mut arm = crate::arm::Arm::new(false);
+            arm.held = Some(held.clone());
+            arm.inputs.push(crate::arm::Point {
+                pos: target,
+                kind: crate::arm::Kind::Depot,
+                facing: None,
+            });
+            w.dims[0].arms.read(pos, arm);
+            assert_eq!(w.dims[0].arms.running, [pos]);
+            assert_eq!(w.dims[0].arms.watch[&target], [pos]);
+            w.dims[0].unsaved.clear();
+            w.block_changed(0, pos, REPLACE_ARM, new);
+            assert!(!w.dims[0].arms.arms.contains_key(&pos), "new {new}");
+            assert!(w.dims[0].arms.running.is_empty(), "new {new}");
+            assert!(w.dims[0].arms.watch.is_empty(), "new {new}");
+            assert_eq!(
+                w.dims[0].arm_drops,
+                [(pos, held.0.clone(), held.1)],
+                "new {new}: its held stack drops once"
+            );
+            assert!(w.dims[0].unsaved.contains(&(0, 0)), "new {new}");
+            assert_eq!(w.state_at(0, pos), (new != 0).then_some(new));
+        }
+    }
+
+    #[test]
+    fn an_arm_whose_state_changes_keeps_what_it_holds() {
+        let (pos, target) = ([1, 8, 1], [1, 8, 3]);
+        let held = ("minecraft:iron_ingot".to_string(), 2);
+        let mut w = replace_world();
+        w.block_changed(0, pos, 0, REPLACE_ARM);
+        let mut arm = crate::arm::Arm::new(false);
+        arm.held = Some(held.clone());
+        arm.inputs.push(crate::arm::Point {
+            pos: target,
+            kind: crate::arm::Kind::Depot,
+            facing: None,
+        });
+        w.dims[0].arms.read(pos, arm);
+        // Hung from the ceiling: the same block, so the same arm.
+        w.block_changed(0, pos, REPLACE_ARM, REPLACE_ARM_CEILING);
+        let live = &w.dims[0].arms.arms[&pos];
+        assert_eq!(live.held, Some(held));
+        assert!(live.ceiling);
+        assert_eq!(w.dims[0].arms.watch[&target], [pos]);
+        assert!(w.dims[0].arm_drops.is_empty());
+        assert_eq!(w.state_at(0, pos), Some(REPLACE_ARM_CEILING));
+    }
+
+    #[test]
+    fn an_ejector_replaced_by_another_block_of_create_s_drops_its_stacks_in_flight() {
+        let pos = [1, 8, 1];
+        let mut drops = Vec::new();
+        for new in [0, REPLACE_SHAFT] {
+            let mut w = replace_world();
+            w.block_changed(0, pos, 0, REPLACE_EJECTOR);
+            assert!(w.dims[0].depots.contains_key(&pos));
+            w.dims[0]
+                .ejectors
+                .get_mut(&pos)
+                .unwrap()
+                .flying
+                .push(crate::ejector::Flying {
+                    id: 0,
+                    time: 2,
+                    item: "minecraft:gold_ingot".to_string(),
+                    count: 3,
+                });
+            w.dims[0].ejector_changes.clear();
+            w.dims[0].unsaved.clear();
+            w.block_changed(0, pos, REPLACE_EJECTOR, new);
+            let d = &w.dims[0];
+            assert!(!d.ejectors.contains_key(&pos), "new {new}");
+            assert!(!d.depots.contains_key(&pos), "new {new}");
+            assert!(d.ejector_changes.contains(&pos), "new {new}");
+            assert!(d.unsaved.contains(&(0, 0)), "new {new}");
+            assert_eq!(d.ejector_drops.len(), 1, "new {new}: dropped once");
+            assert_eq!(
+                (&d.ejector_drops[0].2[..], d.ejector_drops[0].3),
+                ("minecraft:gold_ingot", 3)
+            );
+            drops.push(d.ejector_drops.clone());
+        }
+        assert_eq!(drops[0], drops[1], "as when it is broken");
+    }
+
+    #[test]
+    fn an_ejector_whose_state_changes_keeps_its_stacks_in_flight() {
+        let pos = [1, 8, 1];
+        let mut w = replace_world();
+        w.block_changed(0, pos, 0, REPLACE_EJECTOR);
+        w.dims[0]
+            .ejectors
+            .get_mut(&pos)
+            .unwrap()
+            .flying
+            .push(crate::ejector::Flying {
+                id: 0,
+                time: 2,
+                item: "minecraft:gold_ingot".to_string(),
+                count: 3,
+            });
+        w.block_changed(0, pos, REPLACE_EJECTOR, REPLACE_EJECTOR_EAST);
+        assert_eq!(w.dims[0].ejectors[&pos].flying.len(), 1);
+        assert!(w.dims[0].depots.contains_key(&pos));
+        assert!(w.dims[0].ejector_drops.is_empty());
+        assert_eq!(w.state_at(0, pos), Some(REPLACE_EJECTOR_EAST));
+    }
+
+    /// The state each block of Create keeps at its position, by the block that keeps it: it goes
+    /// when another block of Create replaces the block, and stays when its own state changes.
+    #[test]
+    fn what_a_block_keeps_goes_when_another_block_of_create_s_replaces_it() {
+        /// A block of Create, the properties of one of its states, and where it keeps its state.
+        struct Case {
+            name: &'static str,
+            props: &'static [(&'static str, &'static str)],
+            kept: fn(&Dimension, [i32; 3]) -> bool,
+        }
+        let cases = [
+            Case {
+                name: "create:redstone_link",
+                props: &[("receiver", "false")],
+                kept: |d, p| d.links.links.contains_key(&p),
+            },
+            Case {
+                name: "create:millstone",
+                props: &[],
+                kept: |d, p| d.millstones.contains_key(&p),
+            },
+            Case {
+                name: "create:basin",
+                props: &[],
+                kept: |d, p| d.basins.contains_key(&p),
+            },
+            Case {
+                name: "create:blaze_burner",
+                props: &[("blaze", "smouldering")],
+                kept: |d, p| d.burners.contains_key(&p),
+            },
+            Case {
+                name: "create:depot",
+                props: &[],
+                kept: |d, p| d.depots.contains_key(&p),
+            },
+            Case {
+                name: "create:mechanical_crafter",
+                props: &[],
+                kept: |d, p| d.crafters.contains_key(&p),
+            },
+            Case {
+                name: "create:deployer",
+                props: &[],
+                kept: |d, p| d.deployers.contains_key(&p),
+            },
+            Case {
+                name: "create:crushing_wheel_controller",
+                props: &[],
+                kept: |d, p| d.crushers.contains_key(&p),
+            },
+            Case {
+                name: "create:speedometer",
+                props: &[],
+                kept: |d, p| d.gauges.contains_key(&p),
+            },
+            Case {
+                name: "create:copper_backtank",
+                props: &[],
+                kept: |d, p| d.backtanks.contains_key(&p),
+            },
+            Case {
+                name: "create:water_wheel",
+                props: &[("axis", "x")],
+                kept: |d, p| d.wheels.contains_key(&p),
+            },
+            Case {
+                name: "create:brass_tunnel",
+                props: &[("axis", "z"), ("shape", "straight")],
+                kept: |d, p| d.brass.contains_key(&p),
+            },
+        ];
+        let pos = [1, 8, 1];
+        for Case { name, props, kept } in cases {
+            let names = [
+                (name, props.to_vec()),
+                ("create:shaft", vec![("axis", "x")]),
+            ];
+            let mut w = CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ));
+            w.block_changed(0, pos, 0, 10);
+            assert!(kept(&w.dims[0], pos), "{name} is placed");
+            // The same state again: its block entity stays.
+            w.block_changed(0, pos, 10, 10);
+            assert!(kept(&w.dims[0], pos), "{name} stays");
+            w.block_changed(0, pos, 10, 11);
+            assert!(!kept(&w.dims[0], pos), "{name} is replaced by a shaft");
+            assert_eq!(w.state_at(0, pos), Some(11));
+        }
     }
 }
