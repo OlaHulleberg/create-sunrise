@@ -96,6 +96,11 @@ pub(in crate::glue) struct TestServer {
     pub(super) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(super) refuse: HashSet<[i32; 3]>,
+    /// A write that lands at the first position also replaces the block at the second with the
+    /// state, as a neighbour update would, while still reporting its own success.
+    pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
+    /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
+    pub(super) block_items: Vec<(BlockKey, ItemKey)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
@@ -141,6 +146,8 @@ impl TestServer {
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
+            replaces: Vec::new(),
+            block_items: Vec::new(),
             writes: Vec::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
@@ -382,6 +389,12 @@ impl BlockStatesHost for TestServer {
             .iter()
             .find_map(|&(_, state)| (state.block() == block).then_some(state))
     }
+
+    fn block_item(&self, block: BlockKey) -> Option<ItemKey> {
+        self.block_items
+            .iter()
+            .find_map(|&(b, item)| (b == block).then_some(item))
+    }
 }
 
 impl BlockStatesBackend for TestServer {
@@ -506,24 +519,33 @@ impl LevelBlocksBackendMut for TestServer {
         self.writes.push((pos, state, flags));
         self.glue_at_write
             .push(with_world(|w| w.dims[0].glue.clone()));
-        let old = self.level_block_state(level, pos);
-        if self.refuse.contains(&pos) || old == Some(state) {
+        if self.refuse.contains(&pos) || self.level_block_state(level, pos) == Some(state) {
             return Ok(false);
         }
-        self.blocks.insert(pos, state);
-        if let Some(name) = self.block_state_string(state) {
-            self.fake.level.set_block(pos, states::split(&name).0);
+        let mut landed = vec![(pos, state)];
+        landed.extend(
+            self.replaces
+                .iter()
+                .filter(|(at, ..)| *at == pos)
+                .map(|&(_, victim, state)| (victim, state)),
+        );
+        for (pos, state) in landed {
+            let old = self.level_block_state(level, pos);
+            self.blocks.insert(pos, state);
+            if let Some(name) = self.block_state_string(state) {
+                self.fake.level.set_block(pos, states::split(&name).0);
+            }
+            self.fake.level.remove_block_entity(pos);
+            with_world(|w| {
+                w.apply_block_change(
+                    0,
+                    pos,
+                    old.map_or(0, states::id_or_none),
+                    states::id_or_none(state),
+                    flags.contains(BlockUpdateFlags::KNOWN_SHAPE),
+                );
+            });
         }
-        self.fake.level.remove_block_entity(pos);
-        with_world(|w| {
-            w.apply_block_change(
-                0,
-                pos,
-                old.map_or(0, states::id_or_none),
-                states::id_or_none(state),
-                flags.contains(BlockUpdateFlags::KNOWN_SHAPE),
-            );
-        });
         Ok(true)
     }
 }
@@ -688,12 +710,22 @@ impl EntityRidingBackendMut for TestServer {
         assert_eq!(self.mounted.replace((entity, vehicle)), None);
         Ok(())
     }
+
+    fn entity_stop_riding(&mut self, entity: EntityRef) -> bool {
+        if self.mounted.is_some_and(|(rider, _)| rider == entity) {
+            self.mounted = None;
+            return true;
+        }
+        false
+    }
 }
 
 impl EntityLifetimeBackendMut for TestServer {
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool {
         assert_eq!(self.rider, Some(entity));
-        assert_eq!(self.mounted.take().map(|(rider, _)| rider), Some(entity));
+        if self.mounted.is_some_and(|(rider, _)| rider == entity) {
+            self.mounted = None;
+        }
         self.removed.push((entity, reason));
         true
     }
