@@ -4237,6 +4237,10 @@ impl CreateWorld {
 
     /// `BeltBlockEntity.read`: restore membership before restoring kinetic state.
     /// A loaded belt has a nonzero length and does not run `initBelt`/attachKinetics.
+    ///
+    /// The live [`Belt`] forms only once every segment of the saved chain is loaded, from
+    /// whichever segment restores last: the controller's inventory waits in `belt_saved` until
+    /// then, and a controller whose chain is not whole yet is left to `initialize_belt`.
     pub fn restore_belt_segment(
         &mut self,
         dim: usize,
@@ -4256,31 +4260,61 @@ impl CreateWorld {
         let Some(state) = self.dims[dim].states.get(&pos).copied() else {
             return;
         };
-        let Some(mut segment) = self.table.belt_segment(state) else {
+        if self.table.belt_segment(state).is_none() {
+            return;
+        }
+        // The segment's part needs its controller (`parts`), so the kinetic node registers as
+        // the segment is placed; `belt_of` is the live belt's, so a controller waits for it.
+        let d = &mut self.dims[dim];
+        if pos != saved.controller {
+            d.belt_of.insert(pos, saved.controller);
+        }
+        d.settings.entry(pos).or_default().belt = Some(saved.controller);
+        self.form_restored_belt(dim, saved.controller, saved.length);
+        self.place(dim, pos, state, false);
+    }
+
+    /// Forms the belt of the saved `length` whose controller is `controller` when every one of
+    /// its segments is loaded and it is not formed yet, giving it the inventory staged for the
+    /// controller. Like `initialize_belt`, a belt that forms is journalled as changed.
+    fn form_restored_belt(&mut self, dim: usize, controller: [i32; 3], length: i32) {
+        let d = &self.dims[dim];
+        if d.belts.contains_key(&controller) {
+            return;
+        }
+        let segment_at = |p: [i32; 3]| d.states.get(&p).and_then(|s| self.table.belt_segment(*s));
+        let Some(mut segment) = segment_at(controller) else {
             return;
         };
-        let chain = (pos == saved.controller).then(|| {
-            segment.part = crate::belt::Part::Start;
-            let [dx, dy, dz] = segment.vector();
-            (0..saved.length)
-                .map(|i| [pos[0] + i * dx, pos[1] + i * dy, pos[2] + i * dz])
-                .collect()
-        });
-        let d = &mut self.dims[dim];
-        d.belt_of.insert(pos, saved.controller);
-        d.settings.entry(pos).or_default().belt = Some(saved.controller);
-        if let Some(chain) = chain {
-            let items = d.belt_saved.remove(&pos).unwrap_or_default().items;
-            d.belts.insert(
-                pos,
-                Belt {
-                    chain,
-                    segment,
-                    items,
-                },
-            );
+        segment.part = crate::belt::Part::Start;
+        let [dx, dy, dz] = segment.vector();
+        let chain: Vec<[i32; 3]> = (0..length)
+            .map(|i| {
+                [
+                    controller[0] + i * dx,
+                    controller[1] + i * dy,
+                    controller[2] + i * dz,
+                ]
+            })
+            .collect();
+        if !chain.iter().all(|p| segment_at(*p).is_some()) {
+            return;
         }
-        self.place(dim, pos, state, false);
+        let d = &mut self.dims[dim];
+        for p in &chain {
+            d.belt_of.insert(*p, controller);
+            d.settings.entry(*p).or_default().belt = Some(controller);
+        }
+        let items = d.belt_saved.remove(&controller).unwrap_or_default().items;
+        d.belts.insert(
+            controller,
+            Belt {
+                chain,
+                segment,
+                items,
+            },
+        );
+        d.belt_changes.push(controller);
     }
 
     /// `BeltBlockEntity.read` of a controller's `Inventory`: a formed belt's items are replaced
@@ -6821,7 +6855,14 @@ mod tests {
     fn restore_belt_segment_accepts_a_controller_at_the_chain_limit() {
         let at = [29_999_999, 2031, -30_000_000];
         let mut w = belt_states_world();
-        w.dims[0].states.insert(at, BELT_START);
+        for i in 0..1000 {
+            let state = match i {
+                0 => BELT_START,
+                999 => BELT_END,
+                _ => BELT_MIDDLE,
+            };
+            w.dims[0].states.insert([at[0], at[1], at[2] + i], state);
+        }
         w.restore_belt_segment(
             0,
             at,
@@ -6907,9 +6948,8 @@ mod tests {
     const SPLIT_CONTROLLER: [i32; 3] = [15, 8, 0];
     const SPLIT_END: [i32; 3] = [16, 8, 0];
 
-    /// A stopped two-segment belt facing east across columns 0 and 1 (states 10 start,
-    /// 11 end), holding one item on the end segment.
-    fn split_belt_world() -> (CreateWorld, crate::belt::Item) {
+    /// An empty world whose states are the east-facing belt parts of `split_belt_world`.
+    fn split_belt_table_world() -> CreateWorld {
         let belt = |part| {
             (
                 "create:belt",
@@ -6917,10 +6957,114 @@ mod tests {
             )
         };
         let names = [belt("start"), belt("end")];
-        let mut w = CreateWorld::new(StateTable::new(
+        CreateWorld::new(StateTable::new(
             10,
             names.iter().map(|(n, p)| (*n, p.iter().copied())),
-        ));
+        ))
+    }
+
+    const SPLIT_SAVED_CONTROLLER: crate::belt::SavedSegment = crate::belt::SavedSegment {
+        controller: SPLIT_CONTROLLER,
+        index: 0,
+        length: 2,
+    };
+    const SPLIT_SAVED_END: crate::belt::SavedSegment = crate::belt::SavedSegment {
+        controller: SPLIT_CONTROLLER,
+        index: 1,
+        length: 2,
+    };
+
+    fn split_saved_item() -> crate::belt::Item {
+        let mut item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+        item.position = 1.5;
+        item
+    }
+
+    #[test]
+    fn restoring_a_controller_before_its_member_column_keeps_the_inventory_staged() {
+        for restore_member in [true, false] {
+            let mut w = split_belt_table_world();
+            let item = split_saved_item();
+            w.block_loaded(0, SPLIT_CONTROLLER, 10);
+            w.read_belt_items(
+                0,
+                SPLIT_CONTROLLER,
+                crate::belt::Inventory::from_saved(vec![item.clone()], false),
+            );
+            w.restore_belt_segment(0, SPLIT_CONTROLLER, SPLIT_SAVED_CONTROLLER);
+            for _ in 0..3 {
+                transport_walk(&mut w);
+            }
+            let d = &w.dims[0];
+            assert!(d.belts.is_empty());
+            assert!(d.belt_of.is_empty());
+            assert!(d.belt_drops.is_empty());
+            assert_eq!(
+                d.belt_saved[&SPLIT_CONTROLLER].items.items.as_slice(),
+                std::slice::from_ref(&item)
+            );
+            assert_eq!(w.column_belts(0, 0, 0).len(), 1);
+
+            w.block_loaded(0, SPLIT_END, 11);
+            if restore_member {
+                w.restore_belt_segment(0, SPLIT_END, SPLIT_SAVED_END);
+            }
+            transport_walk(&mut w);
+            let d = &w.dims[0];
+            let belt = &d.belts[&SPLIT_CONTROLLER];
+            assert_eq!(belt.chain, [SPLIT_CONTROLLER, SPLIT_END]);
+            assert_eq!(belt.items.items, [item]);
+            assert!(d.belt_saved.is_empty());
+            assert!(d.belt_drops.is_empty());
+            assert_eq!(d.belt_of[&SPLIT_END], SPLIT_CONTROLLER);
+            assert_eq!(d.belt_of[&SPLIT_CONTROLLER], SPLIT_CONTROLLER);
+        }
+    }
+
+    #[test]
+    fn restoring_a_member_column_first_forms_the_belt_with_the_controller() {
+        let mut w = split_belt_table_world();
+        let item = split_saved_item();
+        w.block_loaded(0, SPLIT_END, 11);
+        w.restore_belt_segment(0, SPLIT_END, SPLIT_SAVED_END);
+        assert!(w.dims[0].belts.is_empty());
+        w.block_loaded(0, SPLIT_CONTROLLER, 10);
+        w.restore_belt_segment(0, SPLIT_CONTROLLER, SPLIT_SAVED_CONTROLLER);
+        w.read_belt_items(
+            0,
+            SPLIT_CONTROLLER,
+            crate::belt::Inventory::from_saved(vec![item.clone()], false),
+        );
+        let d = &w.dims[0];
+        let belt = &d.belts[&SPLIT_CONTROLLER];
+        assert_eq!(belt.chain, [SPLIT_CONTROLLER, SPLIT_END]);
+        assert_eq!(belt.items.items, [item]);
+        assert!(d.belt_saved.is_empty());
+    }
+
+    #[test]
+    fn restoring_a_whole_belt_forms_it_with_its_staged_inventory() {
+        let mut w = split_belt_table_world();
+        let item = split_saved_item();
+        w.load_belt_items(
+            0,
+            std::iter::once((
+                SPLIT_CONTROLLER,
+                crate::belt::Inventory::from_saved(vec![item.clone()], false),
+            )),
+        );
+        w.block_loaded(0, SPLIT_CONTROLLER, 10);
+        w.block_loaded(0, SPLIT_END, 11);
+        w.restore_belt_segment(0, SPLIT_CONTROLLER, SPLIT_SAVED_CONTROLLER);
+        let d = &w.dims[0];
+        assert_eq!(d.belts[&SPLIT_CONTROLLER].items.items, [item]);
+        assert!(d.belt_saved.is_empty());
+    }
+
+    /// A stopped two-segment belt facing east across columns 0 and 1 (states 10 start,
+    /// 11 end), holding one item on the end segment.
+    fn split_belt_world() -> (CreateWorld, crate::belt::Item) {
+        let mut w = split_belt_table_world();
         w.block_changed(0, SPLIT_CONTROLLER, 0, 10);
         w.block_changed(0, SPLIT_END, 0, 11);
         transport_walk(&mut w);
