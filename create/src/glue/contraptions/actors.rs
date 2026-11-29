@@ -38,7 +38,7 @@ type Stored = Vec<Option<ItemStack>>;
 type Mounted = Vec<([i32; 3], Stored)>;
 
 /// A roller's settings: its pave material and its mode.
-type RollerSettings = (Option<String>, actors::RollingMode);
+type RollerSettings = actors::RollerSettings;
 
 /// A moving contraption's other block entities: each block's offset and what it held.
 type Carrying = Vec<([i32; 3], BlockData)>;
@@ -499,7 +499,7 @@ pub(super) fn glue_chunk_save(
             .map(|(p, c)| (*p, c.clone()))
             .collect();
         controls.sort_by_key(|e| e.0);
-        let mut rollers: Vec<_> = d
+        let mut rollers: Vec<([i32; 3], RollerSettings)> = d
             .rollers
             .iter()
             .filter(|(p, _)| here(p))
@@ -549,21 +549,7 @@ pub(super) fn glue_chunk_save(
     }
     // Rollers (`Filter`, `ScrollValue`): x, y, z and the mode.
     if !rollers.is_empty() {
-        let mut c = Compound::new();
-        let nums = rollers
-            .iter()
-            .flat_map(|(p, (_, m))| {
-                let mode = actors::RollingMode::ALL
-                    .iter()
-                    .position(|x| x == m)
-                    .unwrap_or(0);
-                [p[0], p[1], p[2], mode as i32]
-            })
-            .collect();
-        c.insert("nums".into(), Tag::IntArray(nums));
-        let items = rollers.iter().map(|(_, (f, _))| text(f)).collect();
-        c.insert("filters".into(), Tag::List(items));
-        own.insert("rollers".into(), Tag::Compound(c));
+        own.insert("rollers".into(), Tag::Compound(rollers_to_nbt(&rollers)));
     }
     // Track observers' filters: the filter stacks.
     if !observers.is_empty() {
@@ -619,22 +605,10 @@ pub(super) fn glue_chunk_load(host: &dyn mod_api::Host, dim: usize, data: &Compo
                 .collect()
         })
         .unwrap_or_default();
-    let rollers: Vec<([i32; 3], RollerSettings)> = list("rollers")
-        .map(|(nums, items)| {
-            nums.as_chunks::<4>()
-                .0
-                .iter()
-                .zip(&items)
-                .map(|(n, f)| {
-                    let mode = actors::RollingMode::ALL
-                        .get(n[3].clamp(0, 2) as usize)
-                        .copied()
-                        .unwrap_or_default();
-                    ([n[0], n[1], n[2]], (text(f), mode))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let rollers = match saved.get(&"rollers".into()) {
+        Some(Tag::Compound(c)) => rollers_from_nbt(c),
+        _ => Vec::new(),
+    };
     let areas: Vec<Glue> = match saved.get(&"areas".into()) {
         Some(Tag::IntArray(v)) => v
             .as_chunks::<6>()
@@ -675,6 +649,54 @@ pub(super) fn glue_chunk_load(host: &dyn mod_api::Host, dim: usize, data: &Compo
             }
         }
     });
+}
+
+/// Rollers' settings (`Filter`, `ScrollValue`) as saves keep them: `nums` (x, y, z and the mode's
+/// place in `RollingMode::ALL`) and `filters` (the pave material's item, "" for none).
+fn rollers_to_nbt(rollers: &[([i32; 3], RollerSettings)]) -> Compound {
+    let nums = rollers
+        .iter()
+        .flat_map(|(p, (_, m))| {
+            let mode = actors::RollingMode::ALL
+                .iter()
+                .position(|x| x == m)
+                .unwrap_or(0);
+            [p[0], p[1], p[2], mode as i32]
+        })
+        .collect();
+    let filters = rollers
+        .iter()
+        .map(|(_, (f, _))| Tag::String(f.as_deref().unwrap_or("").into()))
+        .collect();
+    Compound::from([
+        ("nums".into(), Tag::IntArray(nums)),
+        ("filters".into(), Tag::List(filters)),
+    ])
+}
+
+/// What [`rollers_to_nbt`] wrote.
+fn rollers_from_nbt(c: &Compound) -> Vec<([i32; 3], RollerSettings)> {
+    let (Some(Tag::IntArray(nums)), Some(Tag::List(filters))) =
+        (c.get(&"nums".into()), c.get(&"filters".into()))
+    else {
+        return Vec::new();
+    };
+    nums.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(filters)
+        .map(|(n, f)| {
+            let filter = match f {
+                Tag::String(s) => Some(s.to_string_lossy()).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let mode = actors::RollingMode::ALL
+                .get(n[3].clamp(0, 2) as usize)
+                .copied()
+                .unwrap_or_default();
+            ([n[0], n[1], n[2]], (filter, mode))
+        })
+        .collect()
 }
 
 /// A column's glue leaves with it (its entities unload).
@@ -735,22 +757,13 @@ pub(super) fn carry(
     blocks: &[([i32; 3], u32)],
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
-    let dim = lv.dim;
-    let at = |o: [i32; 3]| add(origin, o);
     let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
     for (o, state) in blocks {
-        if let Some(mut a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
-            if a.kind == Kind::Roller
-                && let Some((filter, mode)) =
-                    with_world(|w| w.dims[dim].rollers.remove(&at(*o))).flatten()
-            {
-                a.filter = filter;
-                a.mode = mode;
-                mark_pos_unsaved(dim, at(*o));
-            }
+        if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             carried.actors.push(a);
         }
     }
+    apply_rollers(&mut carried);
     apply_disabled(&mut carried);
     let taken_parts = carry_storage(lv, key, origin, blocks);
     (
@@ -763,7 +776,7 @@ pub(super) fn carry(
 }
 
 /// What any moving structure takes besides its blocks, actors and storage as it assembles: its
-/// contraption controls' settings (`blockEntityData`, out of the world's table), the kinds
+/// contraption controls' and rollers' settings (`blockEntityData`, out of the world's tables), the kinds
 /// they had turned off (`startMoving`, `disableActorOnStart`), and the glue that held it
 /// (`Contraption.superglue`: the glue entities touching it leave the world, each shrunk to the
 /// blocks it holds, `removeBlocksFromWorld`). Offsets as `blocks`, from `origin`; `skip` names
@@ -788,6 +801,15 @@ pub(crate) fn carry_extras(
             .unwrap_or_default();
         mark_pos_unsaved(dim, at(*o));
         carried.controls.push((*o, c));
+    }
+    for (o, state) in blocks {
+        if create_info(*state).map(|(b, _)| b) != Some(Block::MechanicalRoller) {
+            continue;
+        }
+        if let Some(settings) = with_world(|w| w.dims[dim].rollers.remove(&at(*o))).flatten() {
+            mark_pos_unsaved(dim, at(*o));
+            carried.rollers.push((*o, settings));
+        }
     }
     let controls: Vec<actors::Controls> = carried.controls.iter().map(|c| c.1.clone()).collect();
     actors::start_moving(&mut carried, &controls);
@@ -823,9 +845,21 @@ pub(crate) fn apply_disabled(carried: &mut Carried) {
     }
 }
 
+/// The rollers' actors take the settings their block carried.
+fn apply_rollers(carried: &mut Carried) {
+    for a in carried.actors.iter_mut().filter(|a| a.kind == Kind::Roller) {
+        if let Some((_, (filter, mode))) = carried.rollers.iter().find(|(o, _)| *o == a.local) {
+            a.filter.clone_from(filter);
+            a.mode = *mode;
+        }
+    }
+}
+
 /// A structure's actors found again from its blocks (`bearing_actors`) with what it carried
-/// besides them (`extras`: its controls, the kinds turned off and its glue).
+/// besides them (`extras`: its controls and rollers' settings, the kinds turned off and its glue).
 pub(crate) fn with_extras(mut carried: Carried, extras: &Carried) -> Carried {
+    carried.rollers.clone_from(&extras.rollers);
+    apply_rollers(&mut carried);
     carried.controls.clone_from(&extras.controls);
     carried.disabled.clone_from(&extras.disabled);
     carried.glue.clone_from(&extras.glue);
@@ -845,7 +879,8 @@ fn put_roller(dim: usize, pos: [i32; 3], settings: RollerSettings) {
 }
 
 /// What a structure carried besides its blocks goes back where its blocks go, each offset `o`
-/// at `place(o)` (`addBlocksToWorld`): its contraption controls, only into a cell written back
+/// at `place(o)` (`addBlocksToWorld`): its rollers' settings, only into a cell written back as a
+/// roller (`placed`), its contraption controls, only into a cell written back
 /// as contraption controls (`placed`), off as the contraption has their kind
 /// (`ContraptionControlsMovement.stopMoving`), and its glue, its corners placed as its blocks
 /// are (turned with a turning structure), whether or not its blocks were (the glue entities
@@ -857,6 +892,12 @@ pub(crate) fn release_extras(
     placed: impl Fn([i32; 3]) -> bool,
 ) {
     let dim = lv.dim;
+    for (o, settings) in std::mem::take(&mut carried.rollers) {
+        let p = place(o);
+        if placed(p) && lv.create_block(p) == Some(Block::MechanicalRoller) {
+            put_roller(dim, p, settings);
+        }
+    }
     for (o, mut c) in std::mem::take(&mut carried.controls) {
         let p = place(o);
         if placed(p) && lv.create_block(p) == Some(Block::ContraptionControls) {
@@ -899,8 +940,9 @@ pub(crate) fn put_glue(dim: usize, glued: impl IntoIterator<Item = (usize, Glue)
 
 /// What a moving structure carries besides its blocks and actors, as its save keeps it
 /// (`Contraption.writeNBT`'s `Superglue`, `DisabledActors`, and the controls' `Filter`,
-/// `Disabled` and `Powered`): `Glue` corners, `Controls` (x, y, z and the flags, with `Filters`)
-/// and `Off` (the kinds turned off, "*" for all).
+/// `Disabled` and `Powered`): `Glue` corners, `Controls` (x, y, z and the flags, with `Filters`),
+/// `Rollers` (the rollers' settings, [`rollers_to_nbt`]; absent in saves from before they were
+/// kept, which load with the rollers' defaults) and `Off` (the kinds turned off, "*" for all).
 pub(crate) fn extras_to_nbt(c: &mut Compound, carried: &Carried) {
     let text = |s: &Option<String>| Tag::String(s.as_deref().unwrap_or("").into());
     if !carried.glue.is_empty() {
@@ -931,6 +973,12 @@ pub(crate) fn extras_to_nbt(c: &mut Compound, carried: &Carried) {
             .map(|(_, x)| text(&x.filter))
             .collect();
         c.insert("Filters".into(), Tag::List(items));
+    }
+    if !carried.rollers.is_empty() {
+        c.insert(
+            "Rollers".into(),
+            Tag::Compound(rollers_to_nbt(&carried.rollers)),
+        );
     }
     if !carried.disabled.is_empty() {
         let off = carried
@@ -974,6 +1022,9 @@ pub(crate) fn extras_from_nbt(c: &Compound) -> Carried {
                 ([n[0], n[1], n[2]], c)
             })
             .collect();
+    }
+    if let Some(Tag::Compound(r)) = c.get(&"Rollers".into()) {
+        carried.rollers = rollers_from_nbt(r);
     }
     if let Some(Tag::List(off)) = c.get(&"Off".into()) {
         carried.disabled = off
@@ -2114,13 +2165,6 @@ pub(super) fn release(
     stop_actors(lv, &mut carried.actors);
     cancel_deployers(lv, key, carried);
     let at = |o: [i32; 3]| add(origin, o);
-    // Rollers' settings back with the blocks put back.
-    for a in carried.actors.iter().filter(|a| a.kind == Kind::Roller) {
-        let p = at(a.local);
-        if placed(p) && lv.create_block(p) == Some(Block::MechanicalRoller) {
-            put_roller(lv.dim, p, (a.filter.clone(), a.mode));
-        }
-    }
     release_storage(lv, key, at, &placed);
     release_extras(lv, carried, at, placed);
 }

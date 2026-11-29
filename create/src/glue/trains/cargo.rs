@@ -30,7 +30,7 @@ pub fn forget() {
 }
 
 fn keep_extras(dim: usize, key: [i32; 3], c: Carried) {
-    if !c.glue.is_empty() || !c.controls.is_empty() {
+    if !c.glue.is_empty() || !c.controls.is_empty() || !c.rollers.is_empty() {
         EXTRAS.with_borrow_mut(|m| m.insert((dim, key), c));
     }
 }
@@ -98,7 +98,7 @@ pub fn drop_refused(
     let settings = EXTRAS.with_borrow_mut(|m| {
         let c = m.get_mut(&(dim, k))?;
         let settings = crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
-        if c.glue.is_empty() && c.controls.is_empty() {
+        if c.glue.is_empty() && c.controls.is_empty() && c.rollers.is_empty() {
             m.remove(&(dim, k));
         }
         Some(settings)

@@ -2962,8 +2962,9 @@ mod tests {
     use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     use super::super::test_server::{
-        AIR, ASSEMBLER, BARREL, BELT, MINECART, STONE, TestServer, isolated_assembly,
+        AIR, ASSEMBLER, BARREL, BELT, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
     };
+    use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
     const ASSEMBLER_POS: [i32; 3] = [0, 64, 0];
 
@@ -3215,6 +3216,132 @@ mod tests {
                     assert_eq!(
                         with_world(|w| w.dims[0].glue.clone()),
                         Some(vec![past, one])
+                    );
+                });
+            },
+        );
+    }
+
+    /// The configured settings the roller tests give their rollers.
+    fn configured(filter: &str, mode: RollingMode) -> RollerSettings {
+        (Some(filter.to_owned()), mode)
+    }
+
+    #[test]
+    fn a_configured_roller_keeps_its_settings_through_assembly_saving_and_put_back() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_configured_roller_keeps_its_settings_through_assembly_saving_and_put_back",
+            || {
+                let (mut s, mut world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let cell = [0, 65, 0];
+                let settings = configured("minecraft:stone", RollingMode::WideFill);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place(cell, ROLLER);
+                world.dims[0].rollers.insert(cell, settings.clone());
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let on = payload(&mut s, rider).expect("the contraption rides the cart");
+                    assert_eq!(s.blocks[&cell], s.state(AIR));
+                    // The settings left the world with the block and ride with its actor.
+                    assert!(with_world(|w| w.dims[0].rollers.is_empty()).unwrap());
+                    assert_eq!(on.carried.rollers, [([0, 1, 0], settings.clone())]);
+                    let [roller] = on.carried.actors.as_slice() else {
+                        panic!(
+                            "the roller should be the only actor: {:?}",
+                            on.carried.actors
+                        );
+                    };
+                    assert_eq!(roller.kind, Kind::Roller);
+                    assert_eq!((roller.filter.clone(), roller.mode), settings);
+
+                    // A saved rider keeps them; a save from before they were kept loads the
+                    // roller with its defaults.
+                    let body = encode_payload(&s, &on, |id| super::super::car_text(&s, id));
+                    assert!(body.contains_key(&"Rollers".into()));
+                    let state = |name: &str| super::super::car_of_text(&s, name);
+                    let reloaded = decode_payload(&s, &body, state).unwrap();
+                    assert_eq!(reloaded.carried.rollers, on.carried.rollers);
+                    assert_eq!(reloaded.carried.actors[0].filter, settings.0);
+                    assert_eq!(reloaded.carried.actors[0].mode, settings.1);
+                    let mut old = body;
+                    old.remove(&"Rollers".into());
+                    let old = decode_payload(&s, &old, state).unwrap();
+                    assert!(old.carried.rollers.is_empty());
+                    assert_eq!(old.carried.actors[0].filter, None);
+                    assert_eq!(old.carried.actors[0].mode, RollingMode::default());
+
+                    put_back(&mut s.level(), rider, nc.pos, reloaded);
+                    assert_eq!(s.blocks[&cell], s.state(ROLLER));
+                    assert_eq!(
+                        with_world(|w| w.dims[0].rollers.clone()),
+                        Some(HashMap::from([(cell, settings)]))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_roller_keeps_its_settings_in_the_world_and_the_cleared_one_rides() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_refused_roller_keeps_its_settings_in_the_world_and_the_cleared_one_rides",
+            || {
+                let (mut s, mut world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let (cleared, refused) = ([0, 65, 0], [1, 65, 0]);
+                let cleared_settings = configured("minecraft:stone", RollingMode::WideFill);
+                let refused_settings = configured("minecraft:dirt", RollingMode::StraightFill);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                for (pos, settings) in [(cleared, &cleared_settings), (refused, &refused_settings)]
+                {
+                    s.place(pos, ROLLER);
+                    world.dims[0].rollers.insert(pos, settings.clone());
+                }
+                s.refuse.insert(refused);
+                world.dims[0].glue.push(Glue::span(cleared, refused));
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let on = payload(&mut s, rider).expect("the cleared roller rides the cart");
+                    assert_eq!(s.blocks[&refused], s.state(ROLLER));
+                    assert_eq!(on.carried.rollers, [([0, 1, 0], cleared_settings)]);
+                    assert_eq!(on.carried.actors.len(), 1);
+                    // Only the standing roller's settings are in the world, as they were.
+                    assert_eq!(
+                        with_world(|w| w.dims[0].rollers.clone()),
+                        Some(HashMap::from([(refused, refused_settings)]))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn assemble_all_refused_leaves_the_rollers_settings_in_the_world() {
+        isolated_assembly(
+            "glue::trains::carts::tests::assemble_all_refused_leaves_the_rollers_settings_in_the_world",
+            || {
+                let (mut s, mut world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let cell = [0, 65, 0];
+                let settings = configured("minecraft:dirt", RollingMode::StraightFill);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place(cell, ROLLER);
+                s.refuse.insert(cell);
+                world.dims[0].rollers.insert(cell, settings.clone());
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    assert_eq!(s.removed, [(rider, RemovalReason::Discarded)]);
+                    assert_eq!(s.blocks[&cell], s.state(ROLLER));
+                    assert_eq!(
+                        with_world(|w| w.dims[0].rollers.clone()),
+                        Some(HashMap::from([(cell, settings)]))
                     );
                 });
             },

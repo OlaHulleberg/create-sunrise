@@ -1002,11 +1002,13 @@ pub(super) fn drop_refused(
     blocks.retain(|(o, _)| !refused.contains(&add(origin, *o)));
     if let Some(carried) = carried {
         let refused_at = |o: [i32; 3]| refused.contains(&add(origin, o));
-        settings.rollers = carried
-            .actors
-            .iter()
-            .filter(|a| a.kind == create_engine::actors::Kind::Roller && refused_at(a.local))
-            .map(|a| (add(origin, a.local), (a.filter.clone(), a.mode)))
+        let (pruned, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut carried.rollers)
+            .into_iter()
+            .partition(|(o, _)| refused_at(*o));
+        carried.rollers = kept;
+        settings.rollers = pruned
+            .into_iter()
+            .map(|(o, r)| (add(origin, o), r))
             .collect();
         carried.actors.retain(|a| !refused_at(a.local));
         let (pruned, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut carried.controls)
