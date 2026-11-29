@@ -456,7 +456,15 @@ pub fn restore_mounted_with_remainder(
     let corner = cells.iter().fold(controller, |corner, pos| {
         std::array::from_fn(|i| corner[i].min(pos[i]))
     });
-    if blocks(corner, tank.width, tank.height).all(|pos| cells.contains(&pos)) {
+    // The footprint is intact when every one of its `volume` distinct positions is among the
+    // cells. Fewer cells than that cannot cover it, so no set is built for those; more may
+    // hold duplicates or positions outside it, so membership is still checked per position.
+    let volume = usize::try_from(tank.blocks()).unwrap_or(0);
+    let intact = cells.len() >= volume && {
+        let present: HashSet<[i32; 3]> = cells.iter().copied().collect();
+        blocks(corner, tank.width, tank.height).all(|pos| present.contains(&pos))
+    };
+    if intact {
         let parts = cells
             .into_iter()
             .map(|pos| (pos, (pos == corner).then_some(tank)))
@@ -1176,6 +1184,74 @@ mod tests {
             restore_mounted(partly_filled, bottom, vec![bottom, top]),
             vec![(bottom, Some(cell)), (top, Some(rest))]
         );
+    }
+
+    #[test]
+    fn mounted_max_size_tank_restores_intact() {
+        let corner = [-3, 10, 7];
+        let full = Multi {
+            width: 3,
+            height: 32,
+            window: false,
+            tank: water(CAPACITY * 288),
+        };
+        let cells: Vec<_> = blocks(corner, 3, 32).collect();
+        assert_eq!(cells.len(), 288);
+        let parts = restore_mounted(full, corner, cells.clone());
+        assert_eq!(parts.len(), 288);
+        for (part, pos) in parts.iter().zip(&cells) {
+            assert_eq!(part.0, *pos);
+            assert_eq!(part.1, (*pos == corner).then_some(full));
+        }
+        let split = restore_mounted_with_remainder(full, corner, cells);
+        assert_eq!(split.remaining, Tank::default());
+    }
+
+    #[test]
+    fn mounted_tank_with_duplicate_cells_is_not_intact() {
+        let corner = [0, 0, 0];
+        let full = Multi {
+            width: 2,
+            height: 2,
+            window: false,
+            tank: water(CAPACITY * 8),
+        };
+        let mut cells: Vec<_> = blocks(corner, 2, 2).collect();
+        let missing = cells.pop().unwrap();
+        cells.push(corner);
+        assert_eq!(cells.len(), 8);
+        assert!(!cells.contains(&missing));
+        let parts = restore_mounted(full, corner, cells.clone());
+        assert_eq!(parts.len(), 8);
+        let cell = Multi {
+            width: 1,
+            height: 1,
+            window: false,
+            tank: water(CAPACITY),
+        };
+        assert!(parts.iter().all(|part| part.1 == Some(cell)));
+        let split = restore_mounted_with_remainder(full, corner, cells);
+        assert_eq!(split.remaining.amount, 0);
+    }
+
+    #[test]
+    fn mounted_partial_footprint_keeps_one_cell_each() {
+        let corner = [5, 5, 5];
+        let full = Multi {
+            width: 3,
+            height: 32,
+            window: false,
+            tank: water(CAPACITY * 288 + 5),
+        };
+        let mut cells: Vec<_> = blocks(corner, 3, 32).collect();
+        cells.pop();
+        let split = restore_mounted_with_remainder(full, corner, cells);
+        assert_eq!(split.parts.len(), 287);
+        assert!(split.parts.iter().all(|part| {
+            part.1
+                .is_some_and(|m| m.tank == water(CAPACITY) && m.width == 1)
+        }));
+        assert_eq!(split.remaining, water(CAPACITY + 5));
     }
 
     fn tick_all(t: &mut Tanks) {
