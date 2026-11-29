@@ -27,14 +27,24 @@ pub(super) const BARREL: &str = "minecraft:barrel";
 pub(super) const STONE: &str = "minecraft:stone";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
-pub(super) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
+pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
+pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
-const CART_STATES: [&str; 9] = [
-    AIR, BARREL, STONE, ASSEMBLER, ANCHOR, BELT, CONTROLS, ROLLER, FLUID_TANK,
+const CART_STATES: [(&str, u16); 10] = [
+    (AIR, 0),
+    (BARREL, 0),
+    (STONE, 0),
+    (ASSEMBLER, 0),
+    (ANCHOR, 0),
+    (BELT, 0),
+    (BELT_END, 1),
+    (CONTROLS, 0),
+    (ROLLER, 0),
+    (FLUID_TANK, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -151,9 +161,12 @@ impl TestServer {
         .unwrap();
         let states = CART_STATES
             .into_iter()
-            .map(|text| {
+            .map(|(text, ordinal)| {
                 let key = mod_api::__private::part_tests::block_key(states::split(text).0);
-                (text, mod_api::__private::block_state_from_ordinal(key, 0))
+                (
+                    text,
+                    mod_api::__private::block_state_from_ordinal(key, ordinal),
+                )
             })
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
@@ -304,7 +317,15 @@ impl BlockStatesHost for TestServer {
 
 impl BlockStatesBackend for TestServer {
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
-        BlockStateRange::new(self.block_state_default(block)?, 1).ok()
+        let first = self.block_state_default(block)?;
+        let len = self
+            .states
+            .iter()
+            .filter(|(_, state)| state.block() == block)
+            .count()
+            .try_into()
+            .ok()?;
+        BlockStateRange::new(first, len).ok()
     }
 
     fn block_metadata_with(

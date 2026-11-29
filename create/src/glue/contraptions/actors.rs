@@ -4202,8 +4202,9 @@ fn toggle_controls(
 }
 
 /// `/create_debug carried <pos>`: what the moving structure anchored at `pos` carries for its
-/// blocks (each offset, its block, data and the engine's state). For a standing tank, inspect
-/// its live state without detaching it. For other standing blocks, exercise capture and restore.
+/// blocks (each offset, its block, data and the engine's state). A standing tank or belt is
+/// inspected in place, without detaching it. For other standing blocks, exercise capture and
+/// restore.
 fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     let dim = lv.dim;
     fn text(t: &Tag) -> String {
@@ -4220,6 +4221,19 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
             Tag::IntArray(v) => format!("{v:?}"),
             other => format!("{other:?}"),
         }
+    }
+    /// The Create block entity of the standing `block` at `pos`, read where it stands.
+    fn observe_standing_block(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> BlockData {
+        let mut d = BlockData {
+            block: Some(block),
+            ..BlockData::default()
+        };
+        if let Some(e) = lv.host.block_entity(lv.level, pos)
+            && create_entity(lv, e)
+        {
+            read_create_entity(lv, e, &mut d);
+        }
+        d
     }
     let show = |o: &[i32; 3], d: &BlockData| {
         let slots = d.slots.iter().filter(|s| s.is_some()).count();
@@ -4245,37 +4259,23 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     if tank.is_some() || lv.create_block(pos) == Some(Block::FluidTank) {
         // The mounted tank contains no per-member connectivity state. Do not re-load a
         // standing tank from that cargo: it would replace the member's pending state.
-        let mut d = BlockData {
-            block: Some(Block::FluidTank),
-            ..BlockData::default()
-        };
-        if let Some(e) = lv.host.block_entity(lv.level, pos)
-            && create_entity(lv, e)
-        {
-            read_create_entity(lv, e, &mut d);
-        }
+        let d = observe_standing_block(lv, pos, Block::FluidTank);
         return format!("{} tank={tank:?}", show(&[0; 3], &d));
     }
-    let Some(mut d) = take_block_data(lv, pos, &mut TakenParts::new()) else {
+    if lv.create_block(pos) == Some(Block::Belt) {
+        // Capture would detach the whole belt; read it where it stands.
+        let mut d = observe_standing_block(lv, pos, Block::Belt);
+        let mut engine = Compound::new();
+        crate::glue::logistics::carried::inspect_belt(dim, pos, &mut engine);
+        if !engine.is_empty() {
+            d.engine = Some(engine);
+        }
+        return show(&[0; 3], &d);
+    }
+    let Some(d) = take_block_data(lv, pos, &mut TakenParts::new()) else {
         return "nothing carried".into();
     };
     let line = show(&[0; 3], &d);
-    if d.block == Some(Block::Belt)
-        && let Some(engine) = d.engine.as_mut()
-    {
-        with_world(|w| {
-            // No block was removed, so a later break must still drop its inventory.
-            w.cancel_belt_quiet(dim, pos);
-            crate::glue::logistics::carried::return_standing_belt_items(
-                w,
-                dim,
-                pos,
-                engine,
-                d.staged_belt_length.take(),
-                |q| lv.block(q),
-            );
-        });
-    }
     let key = [i32::MIN + 1, pos[1], i32::MIN + 1];
     HELD.with_borrow_mut(|m| m.insert((dim, key), vec![([0; 3], d)]));
     expect_back(lv, key, |o| add(pos, o), |_| true);
@@ -4401,6 +4401,55 @@ mod tests {
                         before
                     );
                     assert!(line.contains(&format!("tank={before:?}")), "{line}");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn debug_carried_leaves_standing_belt_breakable() {
+        use crate::glue::trains::test_server::{BELT, BELT_END, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::belt::{Inventory, Item};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::debug_carried_leaves_standing_belt_breakable",
+            || {
+                let (controller, end) = ([10, 64, 20], [10, 64, 21]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                for (pos, state) in [(controller, BELT), (end, BELT_END)] {
+                    s.place(pos, state);
+                    world.block_loaded(0, pos, states::id(s.state(state)).unwrap());
+                }
+                let mut turns = world.block_entity_ticks(0, 0);
+                while turns.next(&mut world).is_some() {}
+                assert_eq!(world.belt_chain(0, end), Some(vec![controller, end]));
+                let item = Item::new("minecraft:iron_ingot", 3, 0, false);
+                world.read_belt_items(0, controller, Inventory::fresh(vec![item.clone()]));
+                let start_state = states::id(s.state(BELT)).unwrap();
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert_eq!(lv.create_block(end), Some(Block::Belt));
+                    let line = debug_carried(&mut lv, end);
+                    assert!(line.contains("BeltItems:"), "{line}");
+                    assert!(line.contains("minecraft:iron_ingot"), "{line}");
+                    assert!(line.contains("BeltShown:"), "{line}");
+                    with_world(|w| {
+                        // Inspection never detached the belt, so no tick restores it.
+                        assert_eq!(w.belt_chain(0, end), Some(vec![controller, end]));
+                        // This reaches belt_removed via the same path as a real block break.
+                        w.apply_block_change(0, controller, start_state, 0, false);
+                        let d = &w.dims[0];
+                        let [(at, _, length, dropped)] = d.belt_drops.as_slice() else {
+                            panic!("the controller should drop its item after inspection");
+                        };
+                        assert_eq!((*at, *length, dropped), (controller, 2, &item));
+                        assert!(d.belt_of.is_empty());
+                        assert!(d.belts.is_empty());
+                        assert_eq!(d.belt_breaks, [end]);
+                    })
+                    .unwrap();
                 });
             },
         );

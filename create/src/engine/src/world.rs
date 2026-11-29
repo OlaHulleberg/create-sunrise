@@ -4083,6 +4083,11 @@ impl CreateWorld {
         self.dims[dim].belt_saved.get(&pos)?.length
     }
 
+    /// The inventory the controller at `pos` keeps while its chain is not whole, left in place.
+    pub fn staged_belt_items(&self, dim: usize, pos: [i32; 3]) -> Option<&crate::belt::Inventory> {
+        Some(&self.dims[dim].belt_saved.get(&pos)?.items)
+    }
+
     /// The inventory of the controller at `pos` while its chain is not whole (a member's column is
     /// unloaded), for a structure carrying the controller away.
     pub fn take_staged_belt_items(
@@ -7176,6 +7181,17 @@ mod tests {
         assert_eq!(taken.items, [item]);
         assert!(w.dims[0].belt_saved.is_empty());
         assert!(w.take_staged_belt_items(0, SPLIT_CONTROLLER).is_none());
+    }
+
+    #[test]
+    fn staged_belt_items_reads_the_inventory_without_taking_it() {
+        let (mut w, item) = split_belt_world();
+        assert!(w.staged_belt_items(0, SPLIT_CONTROLLER).is_none());
+        w.column_unloaded(0, 1, 0);
+        let staged = w.staged_belt_items(0, SPLIT_CONTROLLER).unwrap();
+        assert_eq!(staged.items, [item]);
+        assert_eq!(w.dims[0].belt_saved.len(), 1);
+        assert!(w.staged_belt_items(0, [0, 0, 0]).is_none());
     }
 
     /// Java #130: `BeltSlicer` sets the clicked START to air, which runs

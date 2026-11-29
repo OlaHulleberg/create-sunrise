@@ -162,7 +162,7 @@ pub(crate) fn restore_belt_items(
     drops
 }
 
-/// A staged controller that never left (its removal was refused, or a debug carry put it back)
+/// A staged controller that never left (its removal was refused)
 /// takes its items straight back: it still stands as a belt segment, so they need no whole chain
 /// (its member column may be unloaded). Its former length applies only to the controller at `pos`.
 /// Items whose controller no longer stands as a belt stay in `data` for `restore_belt_items` to drop.
@@ -220,13 +220,45 @@ fn carry_belt(dim: usize, pos: [i32; 3], out: &mut Compound) {
     let Some((controller, belt)) = taken else {
         // A controller whose chain was not whole (a member's column unloaded) still holds its items.
         if let Some(items) = with_world(|w| w.take_staged_belt_items(dim, pos)).flatten() {
-            out.insert(
-                BELT_ITEMS.into(),
-                super::belts_to_nbt(&[([0, 0, 0], items.to_save())]),
-            );
+            write_staged_belt(out, &items);
         }
         return;
     };
+    write_formed_belt(out, pos, controller, &belt);
+}
+
+/// What a standing belt segment carries, read without changing the belt (`/create_debug carried`):
+/// the same record `carry_belt` writes, while the belt keeps its tables, kinetics and
+/// membership, so nothing needs putting back.
+pub(crate) fn inspect_belt(dim: usize, pos: [i32; 3], out: &mut Compound) {
+    out.insert(BELT_SEGMENT.into(), Tag::Byte(1));
+    with_world(|w| {
+        let d = &w.dims[dim];
+        if let Some(&controller) = d.belt_of.get(&pos)
+            && let Some(belt) = d.belts.get(&controller)
+        {
+            write_formed_belt(out, pos, controller, belt);
+        } else if let Some(items) = w.staged_belt_items(dim, pos) {
+            write_staged_belt(out, items);
+        }
+    });
+}
+
+/// A controller with no whole chain keeps its items, at no offset from itself.
+fn write_staged_belt(out: &mut Compound, items: &create_engine::belt::Inventory) {
+    out.insert(
+        BELT_ITEMS.into(),
+        super::belts_to_nbt(&[([0, 0, 0], items.to_save())]),
+    );
+}
+
+/// A formed belt as seen from its segment at `pos`: its items, and how clients draw it.
+fn write_formed_belt(
+    out: &mut Compound,
+    pos: [i32; 3],
+    controller: [i32; 3],
+    belt: &create_engine::world::Belt,
+) {
     let offset = [0, 1, 2].map(|i| controller[i] - pos[i]);
     out.insert(
         BELT_ITEMS.into(),
@@ -237,7 +269,7 @@ fn carry_belt(dim: usize, pos: [i32; 3], out: &mut Compound) {
         segment: belt.segment,
         length: belt.chain.len() as u16,
         ending: create_engine::belt::Ending::Eject,
-        items: belt.items,
+        items: belt.items.clone(),
     };
     if let Some(bytes) = create_engine::belt::encode(&[shown]).into_iter().next() {
         out.insert(BELT_SHOWN.into(), Tag::ByteArray(bytes));
