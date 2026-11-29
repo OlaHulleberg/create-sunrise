@@ -9,7 +9,7 @@
 //! Idle costs nothing: a hose ticks only while it moves or a search runs; Create's counters of
 //! ticks (`revalidateIn`) are game times here, compared when the hose is used.
 
-use crate::pos::saturating_add as add;
+use crate::pos::{dist_sq, saturating_add as add};
 use crate::tank::{BUCKET, Fluid, Tank};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
@@ -97,10 +97,6 @@ const SIDES: [[i32; 3]; 6] = [
     [1, 0, 0],
 ];
 
-fn dist_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
-    (0..3).map(|i| i64::from(a[i] - b[i]).pow(2)).sum()
-}
-
 /// A queued block (`BlockPosEntry`) in the order its queue takes them (`comparePositions`):
 /// draining takes the highest, then the farthest by steps, then by distance from the root;
 /// filling the lowest, nearest first.
@@ -108,7 +104,7 @@ fn dist_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
 struct Entry {
     pos: [i32; 3],
     distance: i32,
-    key: (i32, i32, i64),
+    key: (i32, i32, i128),
 }
 
 impl Entry {
@@ -151,7 +147,7 @@ fn search(
     mut found: impl FnMut([i32; 3], i32),
     downward: bool,
 ) -> Result<Option<Fluid>, NotLoaded> {
-    let range_sq = i64::from(RANGE) * i64::from(RANGE);
+    let range_sq = i128::from(RANGE) * i128::from(RANGE);
     let mut i = 0;
     while i < SEARCHED_PER_TICK
         && !frontier.is_empty()
@@ -668,7 +664,7 @@ impl Filler {
             level.effect(root, fluid, false, evaporate);
             return true;
         }
-        let range_sq = i64::from(RANGE) * i64::from(RANGE);
+        let range_sq = i128::from(RANGE) * i128::from(RANGE);
         let mut success = false;
         let mut i = 0;
         while !success && i < SEARCHED_PER_TICK {
@@ -1141,6 +1137,19 @@ mod tests {
             Dir::East,
         );
         assert_eq!(pipe_side(f), Dir::South);
+    }
+
+    #[test]
+    fn queue_order_keys_do_not_overflow_at_the_edges_of_the_world() {
+        let (min, max) = (i32::MIN, i32::MAX);
+        let far = Entry::new([max, max, max], 0, [min, min, min], true);
+        let near = Entry::new([max, max, max], 0, [max - 1, max, max], true);
+        assert!(far.key.2 > near.key.2 && near.key.2 > 0);
+        // Filling takes the nearest first: its key is the larger.
+        let far = Entry::new([max, 0, 0], 0, [min, 0, 0], false);
+        let near = Entry::new([min + 1, 0, 0], 0, [min, 0, 0], false);
+        assert!(far.key.2 < near.key.2 && far.key.2 < 0);
+        assert!(near > far);
     }
 
     #[test]

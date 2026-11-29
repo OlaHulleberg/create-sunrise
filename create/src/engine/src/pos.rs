@@ -41,6 +41,14 @@ pub fn closer_than(a: [i32; 3], b: [i32; 3], range: i32) -> bool {
     d.iter().all(|c| *c < range) && d.iter().map(|c| c * c).sum::<i64>() < range * range
 }
 
+/// The squared distance between `a` and `b`, never negative. Each axis difference and its
+/// square are taken in `i128`, so neither overflows for any `i32` positions.
+pub fn dist_sq(a: [i32; 3], b: [i32; 3]) -> i128 {
+    (0..3)
+        .map(|i| (i128::from(a[i]) - i128::from(b[i])).pow(2))
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +146,16 @@ mod tests {
         assert!(!closer_than([MAX, 0, 0], [0, 0, 0], MAX));
         assert!(closer_than([MAX - 1, 0, 0], [0, 0, 0], MAX));
         assert!(!closer_than([MAX - 1, MAX - 1, 0], [0, 0, 0], MAX));
+    }
+
+    #[test]
+    fn dist_sq_is_exact_and_never_negative_at_the_edges_of_the_world() {
+        assert_eq!(dist_sq([1, 2, 3], [4, 6, 3]), 25);
+        assert_eq!(dist_sq([MAX, 0, 0], [MIN, 0, 0]), 0xFFFF_FFFF_i128.pow(2));
+        assert_eq!(
+            dist_sq([MIN, MIN, MIN], [MAX, MAX, MAX]),
+            3 * 0xFFFF_FFFF_i128.pow(2)
+        );
+        assert_eq!(dist_sq([MAX, MIN, 0], [MAX, MIN, 0]), 0);
     }
 }
