@@ -11,7 +11,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::glue::contraptions::actors;
+use crate::glue::contraptions::{actors, create_info};
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::glue::Glue;
@@ -47,12 +47,18 @@ pub(super) fn with_extras(dim: usize, key: [i32; 3], carried: Carried) -> Carrie
 /// The mounted storage key of carriage `car` of train `train` (no piston, bearing or gantry
 /// keys its contraption at x = `i32::MIN`).
 pub fn key(train: u32, car: usize) -> [i32; 3] {
-    [i32::MIN, train as i32, car as i32]
+    [
+        i32::MIN,
+        i32::try_from(train).unwrap_or(i32::MAX),
+        i32::try_from(car).unwrap_or(i32::MAX),
+    ]
 }
 
 /// The train a mounted storage key belongs to.
 pub fn train_of(key: [i32; 3]) -> Option<u32> {
-    (key[0] == i32::MIN).then_some(key[1] as u32)
+    (key[0] == i32::MIN)
+        .then_some(key[1])
+        .and_then(|t| u32::try_from(t).ok())
 }
 
 /// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
@@ -159,6 +165,7 @@ pub fn stacks(dim: usize, train: u32, cars: usize) -> Vec<ItemStack> {
 pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
     let list: Vec<Tag> = (0..cars)
         .filter_map(|c| {
+            let car = i32::try_from(c).ok()?;
             let storage = actors::storage_to_nbt(lv, key(train, c));
             let mut extras = Compound::new();
             EXTRAS.with_borrow(|m| {
@@ -170,7 +177,7 @@ pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
                 return None;
             }
             let mut k = Compound::new();
-            k.insert("Car".into(), Tag::Int(c as i32));
+            k.insert("Car".into(), Tag::Int(car));
             if let Some(s) = storage {
                 k.insert("Storage".into(), s);
             }
@@ -193,7 +200,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
         let Some(Tag::Int(c)) = k.get(&"Car".into()) else {
             continue;
         };
-        let car = key(train, (*c).max(0) as usize);
+        let car = key(train, usize::try_from(*c).unwrap_or(0));
         actors::storage_from_nbt(lv, car, k.get(&"Storage".into()));
         if let Some(Tag::Compound(e)) = k.get(&"Extras".into()) {
             keep_extras(lv.dim, car, actors::extras_from_nbt(e));
@@ -201,7 +208,8 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
     }
 }
 
-/// Cargo of trains this level no longer has (unloaded with their column) is forgotten.
+/// Cargo of trains this level no longer has (unloaded with their column) is forgotten: the
+/// storage, the other block entities' data and the extras each carriage kept.
 pub fn prune(lv: &ServerLevel<'_>) {
     let dim = lv.dim;
     let alive: Vec<u32> = with_world(|w| w.dims[dim].railway.trains.iter().map(|t| t.id).collect())
@@ -235,7 +243,6 @@ fn dir_of(v: [i32; 3]) -> Option<Dir> {
 /// (`PortableStorageInterfaceMovement.visitNewPosition`, `findInterface`, `tick`).
 pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let host = &*lv.host;
     // Each slow carriage's interfaces: carriage key, world position of the block's centre, and
     // facing.
     let found: Vec<([i32; 3], [f64; 3], Dir)> = with_world(|w| {
@@ -246,13 +253,14 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             for (c, car) in t.cars.iter().enumerate() {
-                let interfaces: Vec<&([i32; 3], u32)> = car
+                let interfaces: Vec<([i32; 3], Dir)> = car
                     .iter()
-                    .filter(|(_, s)| {
-                        create_engine::states::index(*s).is_some()
-                            && w.table
-                                .get(*s)
-                                .is_some_and(|(b, _)| b == Block::PortableStorageInterface)
+                    .filter_map(|(o, s)| {
+                        let (block, info) = w.table.get(*s)?;
+                        if block != Block::PortableStorageInterface {
+                            return None;
+                        }
+                        Some((*o, info.facing?))
                     })
                     .collect();
                 if interfaces.is_empty() {
@@ -261,10 +269,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                 let (pivot, front) = t.train.carriage_pose(&r.net.graph, c);
                 let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
                 let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
-                for (o, s) in interfaces {
-                    let Some(facing) = w.table.get(*s).and_then(|(_, i)| i.facing) else {
-                        continue;
-                    };
+                for (o, facing) in interfaces {
                     let turned =
                         create_engine::contraption::rotate(facing.offset(), quarter, Axis::Y);
                     let Some(facing) = dir_of(turned) else {
@@ -284,29 +289,17 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
         out
     })
     .unwrap_or_default();
-    let _ = host;
     for (k, centre, facing) in found {
         let f = facing.offset();
-        let ahead = [
-            (centre[0] + f64::from(f[0]) * create_engine::psi::REACH).floor() as i32,
-            (centre[1] + f64::from(f[1]) * create_engine::psi::REACH).floor() as i32,
-            (centre[2] + f64::from(f[2]) * create_engine::psi::REACH).floor() as i32,
-        ];
+        let ahead: [i32; 3] = std::array::from_fn(|a| {
+            (centre[a] + f64::from(f[a]) * create_engine::psi::REACH).floor() as i32
+        });
         for i in 0..2 {
-            let p = [
-                ahead[0] + f[0] * i,
-                ahead[1] + f[1] * i,
-                ahead[2] + f[2] * i,
-            ];
-            if lv.create_block(p) != Some(Block::PortableStorageInterface) {
+            let p: [i32; 3] = std::array::from_fn(|a| ahead[a].saturating_add(f[a] * i));
+            let Some((Block::PortableStorageInterface, info)) = create_info(lv.block(p)) else {
                 continue;
-            }
-            let state = lv.block(p);
-            let faces_back = with_world(|w| {
-                w.table.get(state).and_then(|(_, info)| info.facing) == Some(facing.opposite())
-            })
-            .unwrap_or(false);
-            if !faces_back {
+            };
+            if info.facing != Some(facing.opposite()) {
                 continue;
             }
             // `findInterface`: the distance between their faces along the facing.
@@ -332,7 +325,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                     d.analog_checks.push(p);
                 }
                 if was.connected.is_none() && now.connected.is_some() {
-                    d.chute_pulls.wake([p[0], p[1] - 1, p[2]]);
+                    d.chute_pulls.wake([p[0], p[1].saturating_sub(1), p[2]]);
                 }
                 if !d.psi_running.contains(&p) {
                     d.psi_running.push(p);
@@ -535,6 +528,96 @@ mod tests {
                         assert!(!w.dims[0].controls.contains_key(&cleared_at));
                     })
                     .unwrap();
+                });
+                forget();
+            },
+        );
+    }
+
+    /// A saved train's `held` tag for one chest-less block entity at offset 0.
+    fn held_tag() -> Tag {
+        let held = Compound::from([("data".into(), Tag::Compound(Compound::new()))]);
+        Tag::List(vec![Tag::Compound(Compound::from([
+            ("pos".into(), Tag::IntArray(vec![0, 0, 0])),
+            ("items".into(), Tag::List(Vec::new())),
+            ("held".into(), Tag::Compound(held)),
+        ]))])
+    }
+
+    fn train_on_track(id: u32) -> create_engine::trains::TrainOnTrack {
+        use create_engine::schedule::Runtime;
+        use create_engine::trains::{Train, TrainOnTrack};
+        TrainOnTrack {
+            id,
+            train: Train {
+                points: Vec::new(),
+                bogeys: Vec::new(),
+                carriages: Vec::new(),
+                spacing: Vec::new(),
+                double_ended: false,
+                speed: 0.0,
+                nav: None,
+                at_station: None,
+                manual: None,
+                throttle: 1.0,
+                reserved: Vec::new(),
+                placed: Vec::new(),
+                bound: false,
+                stalled: false,
+                speed_before_stall: None,
+                derailed: false,
+                backwards: false,
+            },
+            cars: Vec::new(),
+            heading: [1, 0],
+            schedule: None,
+            runtime: Runtime::new(),
+            idle: 0,
+            column: (0, 0),
+            sent_tick: 0,
+            sent_edge: usize::MAX,
+            fresh: true,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn keys_round_trip_and_reject_what_is_no_train() {
+        assert_eq!(key(7, 3), [i32::MIN, 7, 3]);
+        assert_eq!(train_of(key(7, 3)), Some(7));
+        assert_eq!(train_of([i32::MIN, -1, 0]), None);
+        assert_eq!(train_of([0, 7, 3]), None);
+        assert_eq!(key(u32::MAX, usize::MAX), [i32::MIN, i32::MAX, i32::MAX]);
+    }
+
+    #[test]
+    fn prune_forgets_held_data_of_trains_the_level_lost() {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::trains::cargo::tests::prune_forgets_held_data_of_trains_the_level_lost",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                world.dims[0].railway.trains.push(train_on_track(1));
+                let piston = [4, 70, 9];
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for k in [key(1, 0), key(2, 0), piston] {
+                        actors::storage_from_nbt(&lv, k, Some(&held_tag()));
+                        assert!(actors::has_test_held(0, k));
+                    }
+                    keep_extras(0, key(2, 0), carried());
+
+                    prune(&lv);
+
+                    assert!(actors::has_test_held(0, key(1, 0)));
+                    assert!(!actors::has_test_held(0, key(2, 0)));
+                    assert!(actors::has_test_held(0, piston));
+                    assert!(EXTRAS.with_borrow(|m| !m.contains_key(&(0, key(2, 0)))));
                 });
                 forget();
             },
