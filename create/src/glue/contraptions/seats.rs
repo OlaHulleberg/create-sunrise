@@ -440,7 +440,7 @@ fn turn_local_player(host: &mut dyn ClientHost) {
         .and_then(|b| b.data(&*host))
         .map_or(0.0, |d| match d.get(&"Speeds".into()) {
             Some(mod_api::Tag::List(l)) => match l.first() {
-                Some(mod_api::Tag::Float(bits)) => f32::from_bits(*bits),
+                Some(mod_api::Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
                 _ => 0.0,
             },
             _ => 0.0,

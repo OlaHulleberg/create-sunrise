@@ -512,7 +512,7 @@ fn motion_from_nbt(h: &mod_api::Compound) -> depot::Held {
         _ => 0,
     };
     let float = |k: &str| match h.get(&k.into()) {
-        Some(Tag::Float(v)) => f32::from_bits(*v),
+        Some(Tag::Float(v)) => crate::glue::finite_f32(f32::from_bits(*v)),
         _ => 0.0,
     };
     depot::Held {

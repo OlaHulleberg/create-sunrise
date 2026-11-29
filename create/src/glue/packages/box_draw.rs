@@ -243,8 +243,8 @@ fn flag_of(nbt: &Compound) -> Option<Flag> {
     match super::super::kinetics::synced(nbt, FLAG) {
         Some(Tag::List(l)) => match l.as_slice() {
             [Tag::Float(t), Tag::Float(f), Tag::Long(s)] => Some(Flag {
-                target: f32::from_bits(*t),
-                from: f32::from_bits(*f),
+                target: crate::glue::finite_f32(f32::from_bits(*t)),
+                from: crate::glue::finite_f32(f32::from_bits(*f)),
                 since: *s,
             }),
             _ => None,

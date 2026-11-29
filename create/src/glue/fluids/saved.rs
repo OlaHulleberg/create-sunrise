@@ -69,7 +69,7 @@ fn int(c: &Compound, k: &str) -> i32 {
 
 fn float(c: &Compound, k: &str) -> f32 {
     match c.get(&k.into()) {
-        Some(Tag::Float(v)) => f32::from_bits(*v),
+        Some(Tag::Float(v)) => crate::glue::finite_f32(f32::from_bits(*v)),
         _ => 0.0,
     }
 }
@@ -97,7 +97,7 @@ fn multi_of(c: &Compound) -> Multi {
     Multi {
         tank: Tank {
             fluid: fluid_of(c),
-            amount: int(c, "Amount").max(0) as u32,
+            amount: tank_amount(int(c, "Amount")),
         },
         width: int(c, "Size").clamp(1, MAX_WIDTH) as u8,
         height: int(c, "Height").clamp(1, MAX_HEIGHT) as u8,
@@ -152,6 +152,14 @@ pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
 /// A drain's `ProcessingTicks` in `c`: they count down from zero, so never negative.
 pub(super) fn processing_ticks(c: &Compound) -> i32 {
     int(c, "ProcessingTicks").max(0)
+}
+
+/// What `SpoutBlockEntity.write` saved: its fluid and `ProcessingTicks`.
+fn spout_of(c: &Compound) -> create_engine::spout::Spout {
+    create_engine::spout::Spout {
+        fluid: fluid_tank_of(c),
+        processing: processing_ticks(c),
+    }
 }
 
 /// What `ItemDrainBlockEntity.write` saved: its fluid, `ProcessingTicks` and `HeldItem`.
@@ -341,11 +349,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
         }
         let d = &mut w.dims[dim];
         if let Some(c) = compound(SPOUT) {
-            let s = create_engine::spout::Spout {
-                fluid: fluid_tank_of(c),
-                processing: int(c, "ProcessingTicks"),
-            };
-            d.spouts.insert(pos, s);
+            d.spouts.insert(pos, spout_of(c));
         }
         if let Some(c) = compound(DRAIN) {
             d.drains.insert(pos, drain_of(c));
@@ -426,6 +430,36 @@ mod tests {
         };
         h.remove(&"Item".into());
         assert!(drain_of(&c).held.is_none());
+    }
+
+    #[test]
+    fn spout_processing_ticks_and_amount_are_never_negative() {
+        let spout = |ticks: i32, amount: i32| {
+            spout_of(&Compound::from([
+                ("FluidName".into(), Tag::String(Fluid::ALL[0].id().into())),
+                ("Amount".into(), Tag::Int(amount)),
+                ("ProcessingTicks".into(), Tag::Int(ticks)),
+            ]))
+        };
+        assert_eq!(spout(i32::MIN, 1).processing, 0);
+        assert_eq!(spout(-1, 1).processing, 0);
+        assert_eq!(spout(20, 1).processing, 20);
+        assert_eq!(spout(0, i32::MIN).fluid.map(|f| f.1), Some(0));
+        assert_eq!(spout(0, 250).fluid.map(|f| f.1), Some(250));
+    }
+
+    #[test]
+    fn saved_floats_that_are_no_number_read_as_zero() {
+        let supply = |v: f32| {
+            float(
+                &Compound::from([("Supply".into(), Tag::Float(v.to_bits()))]),
+                "Supply",
+            )
+        };
+        assert_eq!(supply(f32::NAN), 0.0);
+        assert_eq!(supply(f32::INFINITY), 0.0);
+        assert_eq!(supply(f32::NEG_INFINITY), 0.0);
+        assert_eq!(supply(12.5), 12.5);
     }
 
     #[test]

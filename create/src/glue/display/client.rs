@@ -251,7 +251,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
 fn speed_of(nbt: &mod_api::Compound) -> f32 {
     match nbt.get(&"Speeds".into()) {
         Some(Tag::List(l)) => match l.first() {
-            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+            Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
             _ => 0.0,
         },
         _ => 0.0,

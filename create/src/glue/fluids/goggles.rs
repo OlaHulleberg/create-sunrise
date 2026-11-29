@@ -71,7 +71,7 @@ pub(super) fn boiler_at(
     Some(create_engine::steam::Boiler {
         active_heat: heat,
         passive_heat: passive != 0,
-        water_supply: f32::from_bits(water as u32),
+        water_supply: crate::glue::finite_f32(f32::from_bits(water as u32)),
         attached_engines: engines,
         attached_whistles: whistles,
         ..Default::default()
@@ -136,7 +136,7 @@ pub(super) fn tooltip(
             };
             let tank = Tank {
                 fluid: create_engine::tank::Codes::fluid(&super::fluid_keys(&data, TANK), fluid),
-                amount: amount.max(0) as u32,
+                amount: super::saved::tank_amount(amount),
             };
             lines.extend(create_engine::tank::tooltip(tank, capacity.max(0) as u32));
         }

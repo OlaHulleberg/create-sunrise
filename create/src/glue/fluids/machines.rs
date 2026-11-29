@@ -500,8 +500,9 @@ pub(super) fn chunk_load(dim: usize, data: &Compound) {
         _ => Vec::new(),
     };
     let keys = super::fluid_keys(own, KEY);
-    let fluid =
-        |c: &[i32]| create_engine::tank::Codes::fluid(&keys, c[3]).map(|f| (f, c[4].max(0) as u32));
+    let fluid = |c: &[i32]| {
+        create_engine::tank::Codes::fluid(&keys, c[3]).map(|f| (f, saved::tank_amount(c[4])))
+    };
     let (legacy, spouts, drains) = (ints("spouts"), ints("spout_records"), ints("drains"));
     let items = match own.get(&"drain_items".into()) {
         Some(Tag::List(l)) => l.clone(),

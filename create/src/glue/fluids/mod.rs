@@ -625,7 +625,7 @@ fn boilers_from_nbt(v: &[i32]) -> Vec<([i32; 3], create_engine::steam::SavedBoil
             (
                 [c[0], c[1], c[2]],
                 create_engine::steam::SavedBoiler {
-                    water_supply: f32::from_bits(c[3] as u32),
+                    water_supply: crate::glue::finite_f32(f32::from_bits(c[3] as u32)),
                     active_heat: c[4],
                     passive_heat: c[5] != 0,
                     attached_engines: c[6],
@@ -658,7 +658,7 @@ fn tanks_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::tank::SavedT
                         multi: (c[13] != 0).then_some(Multi {
                             tank: Tank {
                                 fluid: Codes::fluid(&keys, c[3]),
-                                amount: c[4].max(0) as u32,
+                                amount: saved::tank_amount(c[4]),
                             },
                             width: c[5] as u8,
                             height: c[6] as u8,
@@ -672,7 +672,7 @@ fn tanks_from_nbt(data: &Compound) -> Vec<([i32; 3], create_engine::tank::SavedT
     let keys = fluid_keys(data, "tank_multis");
     let tank = |c: &[i32]| Tank {
         fluid: Codes::fluid(&keys, c[3]),
-        amount: c[4].max(0) as u32,
+        amount: saved::tank_amount(c[4]),
     };
     let mut out = Vec::new();
     if let Some(Tag::IntArray(v)) = data.get(&"tank_multis".into()) {
@@ -770,7 +770,7 @@ fn tank_in(data: &Compound) -> Option<Multi> {
     Some(Multi {
         tank: Tank {
             fluid: Codes::fluid(&fluid_keys(data, TANK), fluid),
-            amount: amount.max(0) as u32,
+            amount: saved::tank_amount(amount),
         },
         width: width.clamp(1, MAX_WIDTH) as u8,
         height: height.clamp(1, MAX_HEIGHT) as u8,

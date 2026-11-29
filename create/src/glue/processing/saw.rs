@@ -857,7 +857,7 @@ fn saw_of(tag: &Compound) -> (Option<saw::Saw>, usize, f32) {
         return (None, index, 0.0);
     };
     let float = |k: &str| match inventory.get(&k.into()) {
-        Some(Tag::Float(b)) => f32::from_bits(*b),
+        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     };
     let mut items: Vec<(i32, String, u8, Option<sequenced::Progress>)> =

@@ -358,7 +358,7 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
                 _ => Vec::new(),
             };
             let remaining = match c.get(&"Remaining".into()) {
-                Some(Tag::Float(b)) => f32::from_bits(*b),
+                Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
                 _ => 0.0,
             };
             let crusher = crusher::Crusher {
@@ -627,7 +627,7 @@ fn crushers_from_nbt(data: &Compound) -> Vec<([i32; 3], crusher::Crusher)> {
             let c = crusher::Crusher {
                 entity: None,
                 slots,
-                remaining: f32::from_bits(*pos.get(3)? as u32),
+                remaining: crate::glue::finite_f32(f32::from_bits(*pos.get(3)? as u32)),
                 applied: *pos.get(4)? != 0,
             };
             Some(([*pos.first()?, *pos.get(1)?, *pos.get(2)?], c))

@@ -360,7 +360,7 @@ fn bearing_hint(host: &dyn ClientHost, pos: [i32; 3], block: create_engine::Bloc
     };
     let speed = match data.get(&super::super::kinetics::SPEEDS.into()) {
         Some(mod_api::Tag::List(l)) => match l.first() {
-            Some(mod_api::Tag::Float(bits)) => f32::from_bits(*bits),
+            Some(mod_api::Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
             _ => 0.0,
         },
         _ => 0.0,

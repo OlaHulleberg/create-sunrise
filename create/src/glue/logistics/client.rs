@@ -440,7 +440,7 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
         // A windowed chute's stack moves (`chute::CHUTE_MOTION`).
         Block::Chute => matches!(
             entity.nbt().get(&super::chute::CHUTE_MOTION.into()),
-            Some(Tag::Float(b)) if f32::from_bits(*b) != 0.0
+            Some(Tag::Float(b)) if crate::glue::finite_f32(f32::from_bits(*b)) != 0.0
         ),
         Block::AndesiteFunnel
         | Block::BrassFunnel
@@ -604,7 +604,7 @@ fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: 
         return;
     }
     let float = |k: &str| match nbt.get(&k.into()) {
-        Some(Tag::Float(b)) => f32::from_bits(*b),
+        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     };
     let at = float(super::chute::CHUTE_POSITION);
@@ -1134,7 +1134,7 @@ fn speeds_of(data: &Compound) -> [f32; 2] {
     match data.get(&"Speeds".into()) {
         Some(Tag::List(l)) => {
             let at = |i: usize| match l.get(i) {
-                Some(Tag::Float(bits)) => f32::from_bits(*bits),
+                Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
                 _ => 0.0,
             };
             [at(0), at(1)]

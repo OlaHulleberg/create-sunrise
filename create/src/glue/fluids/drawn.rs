@@ -89,8 +89,8 @@ fn shown(entity: crate::glue::EntityData<'_>) -> Option<(String, u32, f32, f32, 
     Some((
         item.to_string_lossy(),
         (*count).max(1) as u32,
-        f32::from_bits(*position),
-        f32::from_bits(*prev),
+        crate::glue::finite_f32(f32::from_bits(*position)),
+        crate::glue::finite_f32(f32::from_bits(*prev)),
         Dir::ALL[(*from).clamp(0, 5) as usize],
     ))
 }

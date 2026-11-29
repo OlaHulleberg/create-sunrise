@@ -2829,7 +2829,7 @@ pub fn text(t: Option<&Tag>) -> String {
 
 fn float(t: Option<&Tag>) -> f32 {
     match t {
-        Some(Tag::Double(bits)) => f64::from_bits(*bits) as f32,
+        Some(Tag::Double(bits)) => crate::glue::finite_f32(f64::from_bits(*bits) as f32),
         _ => 0.0,
     }
 }

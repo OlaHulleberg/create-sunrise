@@ -542,7 +542,7 @@ fn interface_timer(nbt: &Compound, game_time: i64) -> Option<(i32, i32, f32)> {
         _ => return None,
     };
     let distance = match c.get(&"Distance".into()) {
-        Some(Tag::Float(b)) => f32::from_bits(*b),
+        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     };
     let since = match c.get(&"Since".into()) {
@@ -843,7 +843,7 @@ pub fn view(nbt: &Compound) -> Option<View> {
         return None;
     };
     let float = |c: &Compound, k: &str| match c.get(&k.into()) {
-        Some(Tag::Float(b)) => f32::from_bits(*b),
+        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     };
     let chases = match c.get(&"Psi".into()) {

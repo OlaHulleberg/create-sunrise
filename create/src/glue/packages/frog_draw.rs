@@ -392,7 +392,7 @@ fn model(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, file: &'s
 
 fn get_f(c: &Compound, k: &str) -> f32 {
     match c.get(&k.into()) {
-        Some(Tag::Float(v)) => f32::from_bits(*v),
+        Some(Tag::Float(v)) => crate::glue::finite_f32(f32::from_bits(*v)),
         _ => 0.0,
     }
 }
@@ -429,7 +429,7 @@ impl BlockEntityPart for FrogDraw {
                 let v: Vec<f64> = l
                     .iter()
                     .map(|t| match t {
-                        Tag::Double(d) => f64::from_bits(*d),
+                        Tag::Double(d) => crate::glue::finite_f64(f64::from_bits(*d)),
                         _ => 0.0,
                     })
                     .collect();

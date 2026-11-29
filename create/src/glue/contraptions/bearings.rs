@@ -1798,7 +1798,7 @@ fn pistons_from_nbt(
                 create_engine::world::Moving {
                     anchor: [ax, ay, az],
                     blocks,
-                    offset: f32::from_bits(offset as u32),
+                    offset: crate::glue::finite_f32(f32::from_bits(offset as u32)),
                     range,
                     carried,
                     initial,
@@ -1865,7 +1865,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                 start,
                 carriage_facing: *Dir::ALL.get(carriage as usize)?,
                 shaft_facing: *Dir::ALL.get(shaft as usize)?,
-                offset: f32::from_bits(offset as u32),
+                offset: crate::glue::finite_f32(f32::from_bits(offset as u32)),
                 // Shown again at the speed of its first tick.
                 per_tick: 0.0,
                 carried: actors::with_extras(
@@ -1933,14 +1933,16 @@ fn windmills_from_nbt(
                 Some(Tag::IntArray(t)) if t.len() == 4 => {
                     let since = (i64::from(t[2]) << 32) | i64::from(t[1] as u32);
                     Turn {
-                        angle: f32::from_bits(t[0] as u32),
+                        angle: crate::glue::finite_f32(f32::from_bits(t[0] as u32)),
                         since: since.min(now),
-                        rpm: f32::from_bits(t[3] as u32),
+                        rpm: crate::glue::finite_f32(f32::from_bits(t[3] as u32)),
                         limit,
                     }
                 }
                 _ => Turn {
-                    angle: f32::from_bits(sails.get(2).copied().unwrap_or(0) as u32),
+                    angle: crate::glue::finite_f32(f32::from_bits(
+                        sails.get(2).copied().unwrap_or(0) as u32,
+                    )),
                     since: now,
                     rpm: 0.0,
                     limit,

@@ -527,7 +527,12 @@ fn chutes_from_nbt(data: &Compound) -> Vec<([i32; 3], f32)> {
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|c| ([c[0], c[1], c[2]], f32::from_bits(c[3] as u32)))
+            .map(|c| {
+                (
+                    [c[0], c[1], c[2]],
+                    crate::glue::finite_f32(f32::from_bits(c[3] as u32)),
+                )
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -1223,7 +1228,7 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
         }
         Block::Chute | Block::SmartChute => {
             if let Some(Tag::Float(bits)) = tag.get(&ITEM_POSITION.into()) {
-                let at = f32::from_bits(*bits);
+                let at = crate::glue::finite_f32(f32::from_bits(*bits));
                 with_world(|w| w.read_chute(dim, pos, at));
             }
         }
@@ -1485,7 +1490,10 @@ fn belt_from_tag(b: &Compound) -> Option<create_engine::belt::Inventory> {
                 n[3],
                 n[2],
                 false,
-                [f32::from_bits(n[0] as u32), f32::from_bits(n[1] as u32)],
+                [
+                    crate::glue::finite_f32(f32::from_bits(n[0] as u32)),
+                    crate::glue::finite_f32(f32::from_bits(n[1] as u32)),
+                ],
             );
             item.locked = n[4] != 0;
             Some(item)

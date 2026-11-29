@@ -42,12 +42,12 @@ fn decode(data: &[u8]) -> Vec<Coupling> {
         .iter()
         .map(|c| {
             let f = |i: usize| {
-                f64::from(f32::from_le_bytes([
+                f64::from(crate::glue::finite_f32(f32::from_le_bytes([
                     c[4 * i],
                     c[4 * i + 1],
                     c[4 * i + 2],
                     c[4 * i + 3],
-                ]))
+                ])))
             };
             ([f(0), f(1), f(2)], [f(3), f(4), f(5)], f(6))
         })

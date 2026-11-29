@@ -82,7 +82,7 @@ pub fn shown_steam(data: &Compound) -> create_engine::steam::Output {
     match data.get(&STEAM.into()) {
         Some(Tag::IntArray(v)) if v.len() == 2 => create_engine::steam::Output {
             direction: v[0] as i8,
-            efficiency: f32::from_bits(v[1] as u32),
+            efficiency: crate::glue::finite_f32(f32::from_bits(v[1] as u32)),
         },
         _ => create_engine::steam::Output::default(),
     }
@@ -158,7 +158,7 @@ pub(crate) fn engine_sourced(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// The shaft speed an engine's data shows.
 pub(super) fn shown_speed(nbt: &Compound) -> f32 {
     match nbt.get(&ENGINE_SPEED.into()) {
-        Some(Tag::Float(b)) => f32::from_bits(*b),
+        Some(Tag::Float(b)) => crate::glue::finite_f32(f32::from_bits(*b)),
         _ => 0.0,
     }
 }
