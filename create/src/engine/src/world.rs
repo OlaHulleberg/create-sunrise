@@ -4020,8 +4020,33 @@ impl CreateWorld {
         let Some((segment, chain)) = crate::belt::whole_chain(controller, segment_at) else {
             return;
         };
+        // `initBelt` leaves the controller's inventory alone: one the controller already had
+        // survives the chain changing under it (a join keeps the clicked belt's, F4).
+        let items = match self.dims[dim].belts.remove(&controller) {
+            Some(old) => old.items,
+            None => {
+                self.dims[dim]
+                    .belt_saved
+                    .remove(&controller)
+                    .unwrap_or_default()
+                    .items
+            }
+        };
+        self.form_belt(dim, controller, &chain, segment, items);
+    }
+
+    /// `BeltBlock.initBelt`'s loop over the chain (`BeltBlock.java:449-468`): every segment
+    /// joins the belt of `controller`, which keeps `items`.
+    fn form_belt(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        chain: &[[i32; 3]],
+        segment: crate::belt::Segment,
+        items: crate::belt::Inventory,
+    ) {
         let d = &mut self.dims[dim];
-        for p in &chain {
+        for p in chain {
             d.belt_of.insert(*p, controller);
             // `initBelt` points every segment at `currentPos`; a segment that was a controller
             // is one no longer, and its inventory (`BeltBlockEntity.inventory`) is orphaned
@@ -4030,37 +4055,64 @@ impl CreateWorld {
                 d.belts.remove(p);
             }
         }
-        // `initBelt` leaves the controller's inventory alone: one the controller already had
-        // survives the chain changing under it (a join keeps the clicked belt's, F4).
-        let items = match d.belts.remove(&controller) {
-            Some(old) => old.items,
-            None => d.belt_saved.remove(&controller).unwrap_or_default().items,
-        };
         d.belts.insert(
             controller,
             Belt {
-                chain: chain.clone(),
+                chain: chain.to_vec(),
                 segment,
                 items,
             },
         );
         self.belt_mutated(dim, controller);
         for p in chain {
-            let Some(&state) = self.dims[dim].states.get(&p) else {
+            let Some(&state) = self.dims[dim].states.get(p) else {
                 continue;
             };
-            let old = self.dims[dim].settings.get(&p).copied().unwrap_or_default();
+            let old = self.dims[dim].settings.get(p).copied().unwrap_or_default();
             self.dims[dim].settings.insert(
-                p,
+                *p,
                 Settings {
                     belt: Some(controller),
                     ..old
                 },
             );
-            self.place(dim, p, state, false);
+            self.place(dim, *p, state, false);
             // BeltBlock.initBelt attaches each member before inventory.tick.
-            self.dims[dim].kinetics.attach_belt(p);
+            self.dims[dim].kinetics.attach_belt(*p);
         }
+    }
+
+    /// `Contraption.addBlocksToWorld` landing a belt a refused segment cut: `BeltBlock.initBelt`
+    /// over the `lead` the landing wrote from its controller ([`crate::belt::init_belt`]),
+    /// formed here rather than at the segments' turns, where the walk would go on into
+    /// whatever stands at the refused cell. Two segments or more from a `Part::Start`, all
+    /// belts; otherwise nothing forms and `items` comes back.
+    pub fn land_belt(
+        &mut self,
+        dim: usize,
+        lead: &[[i32; 3]],
+        items: crate::belt::Inventory,
+    ) -> Option<crate::belt::Inventory> {
+        let [controller, rest @ ..] = lead else {
+            return Some(items);
+        };
+        let segment_at = |p: [i32; 3]| {
+            self.dims[dim]
+                .states
+                .get(&p)
+                .and_then(|s| self.table.belt_segment(*s))
+        };
+        let Some(segment) = segment_at(*controller) else {
+            return Some(items);
+        };
+        if rest.is_empty()
+            || segment.part != crate::belt::Part::Start
+            || !rest.iter().all(|p| segment_at(*p).is_some())
+        {
+            return Some(items);
+        }
+        self.form_belt(dim, *controller, lead, segment, items);
+        None
     }
 
     /// `BeltBlock.getBeltChain` of the belt segment `pos` belongs to.
@@ -6897,6 +6949,66 @@ mod tests {
         assert_eq!(chain.first(), Some(&at));
         assert_eq!(chain.last(), Some(&[29_999_999, 2031, -29_999_001]));
         assert!(d.kinetics.has_part(at));
+    }
+
+    #[test]
+    fn a_cut_belt_lands_as_its_lead_and_never_joins_what_stands_beside_it() {
+        let (start, middle, refused, beyond) = ([0, 8, 0], [0, 8, 1], [0, 8, 2], [0, 8, 3]);
+        let mut w = belt_states_world();
+        // A standing belt where the cut belt's END was refused, and one past its own END.
+        w.block_changed(0, refused, 0, BELT_START);
+        w.block_changed(0, beyond, 0, BELT_END);
+        transport_walk(&mut w);
+        let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+        w.dims[0].belts.get_mut(&refused).unwrap().items =
+            crate::belt::Inventory::from_saved(vec![item.clone()], false);
+        w.block_changed(0, start, 0, BELT_START);
+        w.block_changed(0, middle, 0, BELT_MIDDLE);
+        let landed = crate::belt::Item::new("minecraft:gold_ingot", 2, 0, false);
+        assert!(
+            w.land_belt(
+                0,
+                &[start, middle],
+                crate::belt::Inventory::fresh(vec![landed.clone()]),
+            )
+            .is_none()
+        );
+        // The segments' turns find both belts formed: the walk never reaches the standing one.
+        transport_walk(&mut w);
+        let d = &w.dims[0];
+        assert_eq!(d.belts[&start].chain, [start, middle]);
+        assert_eq!(d.belts[&start].items.items, [landed]);
+        assert_eq!(d.belts[&refused].chain, [refused, beyond]);
+        assert_eq!(d.belts[&refused].items.items, [item]);
+        assert_eq!(d.belt_of[&middle], start);
+        assert_eq!(d.belt_of[&beyond], refused);
+    }
+
+    #[test]
+    fn a_belt_lands_only_as_two_segments_or_more_from_a_start() {
+        let (start, middle, beyond) = ([0, 8, 0], [0, 8, 1], [0, 8, 2]);
+        let item = || crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+        let items = || crate::belt::Inventory::fresh(vec![item()]);
+        let mut w = belt_states_world();
+        w.block_changed(0, start, 0, BELT_START);
+        w.block_changed(0, middle, 0, BELT_MIDDLE);
+        w.block_changed(0, beyond, 0, BELT_END);
+        // A lone controller, and a lead whose second cell is no belt.
+        for lead in [vec![start], vec![start, [0, 9, 1]]] {
+            assert_eq!(w.land_belt(0, &lead, items()).unwrap().items, [item()]);
+        }
+        // A lead not from a START.
+        let mut ends = belt_states_world();
+        ends.block_changed(0, beyond, 0, BELT_END);
+        ends.block_changed(0, [0, 8, 3], 0, BELT_MIDDLE);
+        assert!(ends.land_belt(0, &[beyond, [0, 8, 3]], items()).is_some());
+        assert!(ends.land_belt(0, &[], items()).is_some());
+        for w in [&mut w, &mut ends] {
+            let d = &w.dims[0];
+            assert!(d.belts.is_empty());
+            assert!(d.belt_of.is_empty());
+            assert!(d.belt_saved.is_empty());
+        }
     }
 
     #[test]

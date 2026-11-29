@@ -1293,7 +1293,7 @@ pub(crate) fn release_cart_held(
     let Some(list) = HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key))) else {
         return Vec::new();
     };
-    held_list_drops(lv, list, place, placed)
+    held_list_drops(lv, list, place, placed, Back::Landed)
 }
 
 /// Whether the block entity at `pos` is one of Create's (its state the engine's, its stacks
@@ -1431,47 +1431,6 @@ fn restore_engine_data(
     }
 }
 
-/// Belt inventories go only to a controller this landing wrote as a belt; the items of any other
-/// are returned as stacks to drop where they fell (`BeltBlockEntity.read` loads `Inventory` on
-/// the controller only; Create loses these items, the port drops them).
-fn restore_landed_belts(
-    lv: &ServerLevel<'_>,
-    list: &[([i32; 3], BlockData)],
-    place: impl Fn([i32; 3]) -> [i32; 3],
-    turn: create_engine::contraption::Transform,
-    placed: impl Fn([i32; 3]) -> bool,
-) -> Vec<([i32; 3], ItemStack)> {
-    if !list
-        .iter()
-        .any(|(_, d)| d.block == Some(Block::Belt) && d.engine.is_some())
-    {
-        return Vec::new();
-    }
-    let dim = lv.dim;
-    let unplaced = with_world(|world| {
-        let mut unplaced = Vec::new();
-        for (offset, data) in list {
-            if let (Some(Block::Belt), Some(engine)) = (data.block, &data.engine) {
-                unplaced.extend(crate::glue::logistics::carried::restore_belt_items(
-                    world,
-                    dim,
-                    place(*offset),
-                    engine,
-                    turn,
-                    &placed,
-                    |p| lv.block(p),
-                ));
-            }
-        }
-        unplaced
-    })
-    .unwrap_or_default();
-    unplaced
-        .into_iter()
-        .filter_map(|(p, item)| Some((p, crate::glue::logistics::belt_stack(lv, &item)?)))
-        .collect()
-}
-
 fn stage_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
@@ -1514,10 +1473,11 @@ fn stage_held(
     });
 }
 
-/// What contraption `key`'s other block entities held, back in theirs now at `place(offset)`:
-/// the engine's state for each block written (`placed`), slots into a Create block entity's
-/// slots, saved data loaded into another's; a deployer's stack, a belt's items on no written
-/// belt, or slots with nowhere to go (or no block of theirs written), drop there.
+/// What contraption `key`'s other block entities held, back in theirs now at `place(offset)`: its
+/// belts landed as the blocks they were ([`crate::glue::logistics::carried::land_belts`]), the
+/// engine's state for each block written (`placed`), slots into a Create block entity's
+/// slots, saved data loaded into another's; a deployer's stack, or slots with nowhere to go
+/// (or no block of theirs written), drop there.
 fn release_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
@@ -1525,7 +1485,7 @@ fn release_held(
     placed: impl Fn([i32; 3]) -> bool,
 ) {
     if let Some(list) = HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key))) {
-        release_held_list(lv, list, place, placed);
+        release_held_list(lv, list, place, placed, Back::Landed);
     }
 }
 
@@ -1536,8 +1496,9 @@ fn release_held_list(
     list: Vec<([i32; 3], BlockData)>,
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
+    back: Back,
 ) {
-    for (pos, stack) in held_list_drops(lv, list, place, placed) {
+    for (pos, stack) in held_list_drops(lv, list, place, placed, back) {
         lv.drop_stack(center(pos), [0.0; 3], stack, 10);
     }
 }
@@ -1652,17 +1613,40 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     }
 }
 
-/// The one restore pipeline for a taken list of held data: the engine's state, the landed belts'
-/// items, then the held data itself. Returns the stacks to drop and where.
+/// How a list of held data goes back: to the cells a landing wrote
+/// (`Contraption.addBlocksToWorld`), or to blocks that refused to leave with an assembly and
+/// stand as they were.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Back {
+    Landed,
+    Standing,
+}
+
+/// The one restore pipeline for a taken list of held data: the engine's state, the belts, then
+/// the held data itself. Returns the stacks to drop and where.
 fn held_list_drops(
     lv: &mut ServerLevel<'_>,
     list: Vec<([i32; 3], BlockData)>,
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
+    back: Back,
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
     restore_engine_data(lv, &list, &place, turn, &placed);
-    let mut drops = restore_landed_belts(lv, &list, &place, turn, &placed);
+    let belts: Vec<crate::glue::logistics::carried::CarriedBelt<'_>> = list
+        .iter()
+        .filter(|(_, d)| d.block == Some(Block::Belt))
+        .filter_map(|(o, d)| {
+            Some(crate::glue::logistics::carried::CarriedBelt {
+                at: place(*o),
+                engine: d.engine.as_ref()?,
+            })
+        })
+        .collect();
+    let mut drops = match back {
+        Back::Landed => crate::glue::logistics::carried::land_belts(lv, &belts, turn, &placed),
+        Back::Standing => crate::glue::logistics::carried::dropped_belt_items(lv, &belts, turn),
+    };
     drops.extend(release_held_data(&mut ServerHeld(lv), list, place, placed));
     drops
 }
@@ -1998,7 +1982,7 @@ pub(crate) fn return_refused_cargo(
                 && let Some(engine) = data.engine.as_mut()
             {
                 // The standing controller takes its items back even with its member column
-                // unloaded; `restore_belt_items` would need a whole chain.
+                // unloaded; what its cell can no longer take, `Back::Standing` drops.
                 with_world(|w| {
                     crate::glue::logistics::carried::return_standing_belt_items(
                         w,
@@ -2012,7 +1996,7 @@ pub(crate) fn return_refused_cargo(
                 mark_pos_unsaved(dim, p);
             }
         }
-        release_held_list(lv, refused_held, place, |_| true);
+        release_held_list(lv, refused_held, place, |_| true, Back::Standing);
     }
 }
 
