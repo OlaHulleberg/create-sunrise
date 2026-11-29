@@ -99,6 +99,12 @@ API, and remove it once the API has it and the port uses it.
   block's middle, where Create scatters them a quarter block each way. Create uses: calls vanilla
   `Block.popResource` ([`BasinBlockEntity.java:228`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlockEntity.java#L228)). Not filed.
 
+- **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
+  dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
+  update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a
+  running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
+  `level.tickRateManager().isFrozen()`. Not filed.
+
 - **Mod-owned stores joining a host transaction** (`SnapshotJournal` / `RootCommitJournal`,
   `updateSnapshots(tx)` and a root-commit callback): [`BeltItems`](create/src/glue/logistics/handlers.rs#L327)
   `insert_at` and `extract_at` ignore `TransactionContext` and write directly to the engine's belt inventory.

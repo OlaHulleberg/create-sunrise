@@ -185,7 +185,8 @@ impl Subsystem for Kinetics {
         }
         if let Some(Tag::Int(rpm)) = tag.get(&SCROLL_VALUE.into()) {
             let dim = lv.dim;
-            with_world(|w| w.load_settings(dim, std::iter::once((pos, *rpm))));
+            // A creative motor or speed controller already placed turns to it at once.
+            with_world(|w| w.read_motor_setting(dim, pos, *rpm));
         }
     }
 
@@ -248,7 +249,9 @@ impl Subsystem for Kinetics {
         if watched == Some(true) {
             BRACKETS.with_borrow_mut(|b| {
                 b.push((dim, pos));
-                b.push((dim, [pos[0], pos[1] - 1, pos[2]]));
+                if let Some(below) = offset_y(pos, -1) {
+                    b.push((dim, below));
+                }
             });
         }
     }
@@ -306,16 +309,35 @@ fn has_speed_setting(block: Block) -> bool {
 
 /// The settings an older version saved with a column: `motors` holds x, y, z and speed for each
 /// creative motor.
+/// An array that is not whole entries is damaged: none of it is read, since its entries would
+/// be misaligned.
 fn settings_from_nbt(data: &Compound) -> Vec<([i32; 3], i32)> {
-    match data.get(&"motors".into()) {
-        Some(Tag::IntArray(v)) => v
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| ([c[0], c[1], c[2]], c[3]))
-            .collect(),
-        _ => Vec::new(),
+    let Some(Tag::IntArray(v)) = data.get(&"motors".into()) else {
+        return Vec::new();
+    };
+    let (entries, rest) = v.as_chunks::<4>();
+    if !rest.is_empty() {
+        crate::create_log!(
+            "[create] a column's `motors` ends in {} stray numbers: its speeds were not read",
+            rest.len()
+        );
+        return Vec::new();
     }
+    entries
+        .iter()
+        .map(|&[x, y, z, rpm]| ([x, y, z], rpm))
+        .collect()
+}
+
+/// A saved float's value; the NaN or infinity a damaged save holds reads as 0.
+fn finite(bits: u32) -> f32 {
+    let value = f32::from_bits(bits);
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// `pos` moved `dy` blocks up, none where that leaves the coordinate range.
+fn offset_y(pos: [i32; 3], dy: i32) -> Option<[i32; 3]> {
+    pos[1].checked_add(dy).map(|y| [pos[0], y, pos[2]])
 }
 
 /// Identifies this port's old persisted format, never a newly placed empty entity.
@@ -334,7 +356,7 @@ fn valve_pointer_to_nbt(pointer: create_engine::fluids::Pointer) -> Compound {
 }
 fn valve_pointer_from_nbt(data: &Compound) -> create_engine::fluids::Pointer {
     let float = |key: &str| match data.get(&key.into()) {
-        Some(Tag::Float(bits)) => f32::from_bits(*bits),
+        Some(Tag::Float(bits)) => finite(*bits),
         _ => 0.0,
     };
     create_engine::fluids::Pointer {
@@ -373,6 +395,55 @@ fn handle_from_nbt(data: &Compound) -> create_engine::valve::SavedHandle {
     }
 }
 
+/// `PoweredShaftBlockEntity.read`: a direction that is not an `i8` is damaged and reads as the
+/// constructor's.
+fn engine_from_nbt(data: &Compound) -> create_engine::steam::Output {
+    let direction = match data.get(&"Direction".into()) {
+        Some(Tag::Int(v)) => i8::try_from(*v).unwrap_or(1),
+        _ => 1,
+    };
+    let efficiency = match data.get(&"EnginePower".into()) {
+        Some(Tag::Float(bits)) => finite(*bits),
+        _ => 0.0,
+    };
+    create_engine::steam::Output {
+        direction,
+        efficiency,
+    }
+}
+
+/// `BeltBlockEntity.read`'s `Controller`, `Index` and `Length`; none unless the three are there
+/// and the index is inside the length.
+fn belt_segment_from_nbt(data: &Compound) -> Option<create_engine::belt::SavedSegment> {
+    let (Some(Tag::IntArray(c)), Some(Tag::Int(index)), Some(Tag::Int(length))) = (
+        data.get(&"Controller".into()),
+        data.get(&"Index".into()),
+        data.get(&"Length".into()),
+    ) else {
+        return None;
+    };
+    let &[x, y, z] = c.as_slice() else {
+        return None;
+    };
+    if !(0..*length).contains(index) {
+        return None;
+    }
+    Some(create_engine::belt::SavedSegment {
+        controller: [x, y, z],
+        index: *index,
+        length: *length,
+    })
+}
+
+/// The face a source turns the block from, in an update tag; none for a value that is no face.
+fn source_face(nbt: &Compound) -> Option<Dir> {
+    let Some(Tag::Int(n)) = nbt.get(&SOURCE_FACE.into()) else {
+        return None;
+    };
+    let n = usize::try_from(*n).ok()?;
+    Dir::ALL.get(n).copied()
+}
+
 /// KineticBlockEntity.write's server fields.
 fn saved_to_nbt(saved: SavedKineticState) -> Compound {
     let mut out = Compound::from([
@@ -407,7 +478,7 @@ fn saved_to_nbt(saved: SavedKineticState) -> Compound {
             Tag::Compound(Compound::from([
                 ("Distance".into(), Tag::Byte(i8::from(context.distance))),
                 ("Value".into(), Tag::Float(context.value.to_bits())),
-                ("Run".into(), Tag::Long(context.run as i64)),
+                ("Run".into(), Tag::Long(i64::from(context.run))),
                 ("RelativeValue".into(), Tag::Float(relative.to_bits())),
             ])),
         );
@@ -418,7 +489,7 @@ fn saved_to_nbt(saved: SavedKineticState) -> Compound {
 fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
     fn float(c: &Compound, k: &str) -> f32 {
         match c.get(&k.into()) {
-            Some(Tag::Float(v)) => f32::from_bits(*v),
+            Some(Tag::Float(v)) => finite(*v),
             _ => 0.0,
         }
     }
@@ -449,22 +520,26 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         },
         _ => None,
     };
+    // A run count a `u32` cannot hold is damaged: the sequence is not restored.
     let sequence = match data.get(&"Sequence".into()) {
-        Some(Tag::Compound(c)) => Some((
-            Context {
-                distance: matches!(c.get(&"Distance".into()), Some(Tag::Byte(1))),
-                value: float(c, "Value"),
-                run: match c.get(&"Run".into()) {
-                    Some(Tag::Long(v)) => *v as u32,
-                    _ => 0,
-                },
-            },
-            float(c, "RelativeValue"),
-        )),
+        Some(Tag::Compound(c)) => {
+            let run = match c.get(&"Run".into()) {
+                Some(Tag::Long(v)) => u32::try_from(*v).ok(),
+                _ => Some(0),
+            };
+            run.map(|run| {
+                let context = Context {
+                    distance: matches!(c.get(&"Distance".into()), Some(Tag::Byte(1))),
+                    value: float(c, "Value"),
+                    run,
+                };
+                (context, float(c, "RelativeValue"))
+            })
+        }
         _ => None,
     };
     Some(SavedKineticState {
-        speed: f32::from_bits(*speed),
+        speed: finite(*speed),
         source,
         network,
         sequence,
@@ -559,26 +634,30 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
         let Some(was) = with_world(|w| w.powered(state)).flatten() else {
             continue;
         };
+        let reads_signal = with_world(|w| w.reads_signal(state)) == Some(true);
         let now = lv.has_neighbor_signal(pos);
         if now != was {
             let value = if now { "true" } else { "false" };
-            if with_world(|w| w.reads_signal(state)) == Some(true) {
-                if let Some(next) = lv
-                    .block_state(pos)
+            // The block now has the other value, so a write that changes nothing was refused.
+            let written = if reads_signal {
+                lv.block_state(pos)
                     .and_then(|s| s.with(&lv.host.block_states(), "powered", value).ok())
-                {
-                    lv.set_state(
-                        pos,
-                        next,
-                        super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE,
-                    );
-                }
+                    .is_some_and(|next| {
+                        lv.set_state(
+                            pos,
+                            next,
+                            super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE,
+                        )
+                    })
             } else {
-                lv.set_property(pos, "powered", value, super::server::UPDATE_CLIENTS);
+                lv.set_property(pos, "powered", value, super::server::UPDATE_CLIENTS)
+            };
+            if !written {
+                crate::create_log!("[create] the powered state of {pos:?} was not written");
             }
         }
         // `ChainGearshiftBlockEntity.neighbourChanged`: the signal's strength sets its chain.
-        if with_world(|w| w.reads_signal(state)) == Some(true) {
+        if reads_signal {
             let signal = lv.best_neighbor_signal(pos);
             with_world(|w| w.set_chain_signal(dim, pos, signal));
         }
@@ -602,6 +681,8 @@ fn apply_chain_shapes(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     for (pos, drive) in with_world(|w| w.take_chain_shapes(dim)).unwrap_or_default() {
         let along = if drive.along_first { "true" } else { "false" };
+        // Each write stands alone and a drive already in its shape writes nothing, so a false
+        // result is no failure that a later step depends on.
         lv.set_property(pos, "axis_along_first", along, super::server::update_all());
         lv.set_property(pos, "part", drive.part.name(), super::server::update_all());
     }
@@ -617,9 +698,12 @@ fn tick_brackets(lv: &mut ServerLevel<'_>) {
         now.into_iter().map(|(_, p)| p).collect()
     });
     for pos in due {
+        let Some(above) = offset_y(pos, 1) else {
+            continue;
+        };
         let Some(bracket) = with_world(|w| {
             (w.block_at(dim, pos) == Some(Block::RotationSpeedController)).then(|| {
-                w.state_at(dim, [pos[0], pos[1] + 1, pos[2]])
+                w.state_at(dim, above)
                     .and_then(|s| w.table.get(s))
                     .is_some_and(|(b, i)| {
                         b == Block::LargeCogwheel && i.axis.is_some_and(|a| a != Axis::Y)
@@ -696,8 +780,11 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
             match e {
                 // Create's `world.destroyBlock(pos, true)`: the block breaks with its drops.
                 Event::Break { pos } => {
-                    lv.destroy_block(pos, true);
-                    apply_chain_shapes(lv);
+                    // A block that was not broken changed no neighbouring drive's shape; any
+                    // shape the engine queued is applied by the next `tick_inputs`.
+                    if lv.destroy_block(pos, true) {
+                        apply_chain_shapes(lv);
+                    }
                 }
                 Event::Speed {
                     pos,
@@ -764,38 +851,47 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
 /// publication and the save hook.
 fn saved_fields(dim: usize, pos: [i32; 3]) -> Vec<(&'static str, Tag)> {
     let mut fields = Vec::new();
-    if let Some(pointer) = with_world(|w| w.saved_valve_pointer(dim, pos)).flatten() {
-        fields.push(("Pointer", Tag::Compound(valve_pointer_to_nbt(pointer))));
-    }
-    let Some(state) = with_world(|w| {
-        (!w.dims[dim].kinetics.awaiting_legacy_load(pos))
-            .then(|| w.dims[dim].kinetics.saved_state(pos))
-    })
-    .flatten() else {
+    // One look at the world for every field.
+    let Some((pointer, state, flow, steam, signal)) = with_world(|w| {
+        let pointer = w.saved_valve_pointer(dim, pos);
+        if w.dims[dim].kinetics.awaiting_legacy_load(pos) {
+            return (pointer, None, None, None, None);
+        }
+        let block = w.block_at(dim, pos);
+        let flow = matches!(block, Some(Block::WaterWheel | Block::LargeWaterWheel))
+            .then(|| w.wheel_flow(dim, pos))
+            .flatten();
+        let steam = (block == Some(Block::PoweredShaft)).then(|| w.shaft_steam(dim, pos));
+        (
+            pointer,
+            w.dims[dim].kinetics.saved_state(pos),
+            flow,
+            steam,
+            w.saved_chain_signal(dim, pos),
+        )
+    }) else {
         return fields;
     };
+    if let Some(pointer) = pointer {
+        fields.push(("Pointer", Tag::Compound(valve_pointer_to_nbt(pointer))));
+    }
     if let Some(state) = state {
         fields.push((SAVED_KINETICS, Tag::Compound(saved_kinetics_to_nbt(state))));
     }
     // `WaterWheelBlockEntity.write`: the flow score its first tick after a load reads back.
-    if matches!(
-        with_world(|w| w.block_at(dim, pos)).flatten(),
-        Some(Block::WaterWheel | Block::LargeWaterWheel)
-    ) && let Some(flow) = with_world(|w| w.wheel_flow(dim, pos)).flatten()
-    {
+    if let Some(flow) = flow {
         let flow = Compound::from([("FlowScore".into(), Tag::Int(i32::from(flow)))]);
         fields.push((WHEEL, Tag::Compound(flow)));
     }
     // `PoweredShaftBlockEntity.write`: the engine it is powered by.
-    if with_world(|w| w.block_at(dim, pos)).flatten() == Some(Block::PoweredShaft) {
-        let out = with_world(|w| w.shaft_steam(dim, pos)).unwrap_or_default();
+    if let Some(out) = steam {
         let engine = Compound::from([
             ("Direction".into(), Tag::Int(i32::from(out.direction))),
             ("EnginePower".into(), Tag::Float(out.efficiency.to_bits())),
         ]);
         fields.push((ENGINE, Tag::Compound(engine)));
     }
-    if let Some(signal) = with_world(|w| w.saved_chain_signal(dim, pos)).flatten() {
+    if let Some(signal) = signal {
         fields.push(("Signal", Tag::Int(signal)));
     }
     fields
@@ -853,7 +949,7 @@ pub fn speeds_of(data: &Compound) -> [f32; 2] {
     match data.get(&SPEEDS.into()) {
         Some(Tag::List(l)) => {
             let at = |i: usize| match l.get(i) {
-                Some(Tag::Float(bits)) => f32::from_bits(*bits),
+                Some(Tag::Float(bits)) => finite(*bits),
                 _ => 0.0,
             };
             [at(0), at(1)]
@@ -929,6 +1025,7 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
 /// The world closed: the next one starts unfrozen.
 pub fn forget_freeze() {
     FROZEN_SHOWN.with_borrow_mut(Vec::clear);
+    BRACKETS.with_borrow_mut(Vec::clear);
 }
 
 /// The theoretical speed of the first part of the block entity at `pos` of `level`, and whether
@@ -942,7 +1039,7 @@ pub fn shown_theory(
         return (0.0, false);
     };
     let theory = match d.get(&THEORY.into()) {
-        Some(Tag::Float(bits)) => f32::from_bits(*bits),
+        Some(Tag::Float(bits)) => finite(*bits),
         _ => speeds_of(&d)[0],
     };
     let over = matches!(d.get(&OVER.into()), Some(Tag::Byte(b)) if *b != 0);
@@ -1002,7 +1099,7 @@ impl BlockEntityPart for KineticEntity {
         // Previous builds persisted drawing state but no kinetic snapshot. A brand-new
         // player's block entity has neither: it must retain Create's placement lifecycle.
         let legacy = loading_legacy_save(&data);
-        with_world(|w| {
+        let block = with_world(|w| {
             w.block_loaded(dim, pos, state);
             // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
             // the entity's before its first tick, so its part turns as it did when saved.
@@ -1012,22 +1109,7 @@ impl BlockEntityPart for KineticEntity {
                 w.restore_wheel_flow(dim, pos, *flow);
             }
             if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
-                let direction = match engine.get(&"Direction".into()) {
-                    Some(Tag::Int(v)) => *v as i8,
-                    _ => 1,
-                };
-                let efficiency = match engine.get(&"EnginePower".into()) {
-                    Some(Tag::Float(bits)) => f32::from_bits(*bits),
-                    _ => 0.0,
-                };
-                w.restore_shaft_steam(
-                    dim,
-                    pos,
-                    create_engine::steam::Output {
-                        direction,
-                        efficiency,
-                    },
-                );
+                w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
             }
             let signal = match data.get(&"Signal".into()) {
                 Some(Tag::Int(signal)) => *signal,
@@ -1037,22 +1119,9 @@ impl BlockEntityPart for KineticEntity {
             // BeltBlockEntity.read restores Controller/Index/Length before initialize.
             // Register the saved kinetic part before asking restore_state to read it.
             if let Some(Tag::Compound(belt)) = data.get(&"BeltState".into())
-                && let (Some(Tag::IntArray(c)), Some(Tag::Int(index)), Some(Tag::Int(length))) = (
-                    belt.get(&"Controller".into()),
-                    belt.get(&"Index".into()),
-                    belt.get(&"Length".into()),
-                )
-                && let [x, y, z] = c.as_slice()
+                && let Some(segment) = belt_segment_from_nbt(belt)
             {
-                w.restore_belt_segment(
-                    dim,
-                    pos,
-                    create_engine::belt::SavedSegment {
-                        controller: [*x, *y, *z],
-                        index: *index,
-                        length: *length,
-                    },
-                );
+                w.restore_belt_segment(dim, pos, segment);
             }
             if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
                 w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
@@ -1079,8 +1148,10 @@ impl BlockEntityPart for KineticEntity {
                 None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
                 None => {}
             }
-        });
-        if with_world(|w| w.block_at(dim, pos)).flatten() == Some(Block::SequencedGearshift) {
+            w.block_at(dim, pos)
+        })
+        .flatten();
+        if block == Some(Block::SequencedGearshift) {
             super::sequencer::loaded(&*host, dim, pos, entity);
         }
     }
@@ -1139,10 +1210,7 @@ impl BlockEntityPart for KineticEntity {
         // to it; a block another subsystem animates this frame is drawn again next frame, the
         // rest kept turning on the animation clock until the block entity changes.
         let systems = super::SUBSYSTEMS;
-        let source = match event.entity.nbt().get(&SOURCE_FACE.into()) {
-            Some(Tag::Int(n)) => create_engine::kinetics::Dir::ALL.get(*n as usize).copied(),
-            _ => None,
-        };
+        let source = source_face(event.entity.nbt());
         let flash = super::sources::stress::flash_color(event.pos);
         for d in client::draws_from_source(block, &info, event.pos, speeds, source) {
             if systems.iter().any(|s| s.draws_itself(block, &d)) {
@@ -1586,5 +1654,176 @@ mod saved_state_tests {
                 .id
         };
         assert!((0..5).all(|x| network(x) == network(0)));
+    }
+
+    fn nan() -> Tag {
+        float(f32::NAN)
+    }
+
+    fn state_with_network(speed: f32) -> SavedKineticState {
+        SavedKineticState {
+            speed,
+            source: None,
+            network: Some(SavedNetwork {
+                id: 1,
+                stress: 2.0,
+                capacity: 3.0,
+                size: 1,
+                added_stress: 0.0,
+                added_capacity: 0.0,
+            }),
+            sequence: None,
+            needs_speed_update: false,
+        }
+    }
+
+    #[test]
+    fn damaged_floats_read_as_zero() {
+        let damaged = Tag::List(vec![nan(), float(f32::INFINITY)]);
+        let speeds = Compound::from([(SPEEDS.into(), damaged)]);
+        assert_eq!(speeds_of(&speeds), [0.0; 2]);
+        let good = Compound::from([(SPEEDS.into(), Tag::List(vec![float(8.0), float(-4.0)]))]);
+        assert_eq!(speeds_of(&good), [8.0, -4.0]);
+        assert_eq!(finite(f32::NEG_INFINITY.to_bits()), 0.0);
+        assert_eq!(finite(f32::NAN.to_bits()), 0.0);
+        assert_eq!(finite(1.5f32.to_bits()), 1.5);
+
+        let pointer = Compound::from([
+            ("Value".into(), nan()),
+            ("Target".into(), float(1.0)),
+            ("Speed".into(), float(f32::NEG_INFINITY)),
+        ]);
+        assert_eq!(
+            valve_pointer_from_nbt(&pointer),
+            create_engine::fluids::Pointer {
+                value: 0.0,
+                target: 1.0,
+                speed: 0.0,
+            }
+        );
+
+        let mut data = saved_to_nbt(state_with_network(4.0));
+        data.insert("Speed".into(), nan());
+        if let Some(Tag::Compound(network)) = data.get_mut(&"Network".into()) {
+            network.insert("Stress".into(), float(f32::INFINITY));
+        }
+        let saved = saved_from_nbt(&data).unwrap();
+        assert_eq!(saved.speed, 0.0);
+        let network = saved.network.unwrap();
+        assert_eq!((network.stress, network.capacity), (0.0, 3.0));
+
+        let engine = Compound::from([
+            ("Direction".into(), Tag::Int(-1)),
+            ("EnginePower".into(), nan()),
+        ]);
+        let steam = engine_from_nbt(&engine);
+        assert_eq!((steam.direction, steam.efficiency), (-1, 0.0));
+    }
+
+    #[test]
+    fn a_run_count_past_u32_drops_the_sequence() {
+        let saved = SavedKineticState {
+            sequence: Some((
+                Context {
+                    distance: false,
+                    value: 1.0,
+                    run: 5,
+                },
+                2.0,
+            )),
+            ..state_with_network(1.0)
+        };
+        let with_run = |run: i64| {
+            let mut data = saved_to_nbt(saved);
+            if let Some(Tag::Compound(sequence)) = data.get_mut(&"Sequence".into()) {
+                sequence.insert("Run".into(), Tag::Long(run));
+            }
+            saved_from_nbt(&data).unwrap().sequence
+        };
+        assert_eq!(with_run(5).map(|(c, _)| c.run), Some(5));
+        assert_eq!(
+            with_run(i64::from(u32::MAX)).map(|(c, _)| c.run),
+            Some(u32::MAX)
+        );
+        assert_eq!(with_run(i64::from(u32::MAX) + 1), None);
+        assert_eq!(with_run(-1), None);
+    }
+
+    #[test]
+    fn a_source_face_is_a_face_or_none() {
+        let face = |n: i32| source_face(&Compound::from([(SOURCE_FACE.into(), Tag::Int(n))]));
+        assert_eq!(face(-1), None);
+        assert_eq!(face(i32::MIN), None);
+        assert_eq!(face(0), Some(Dir::ALL[0]));
+        assert_eq!(face(Dir::ALL.len() as i32), None);
+        assert_eq!(source_face(&Compound::new()), None);
+    }
+
+    #[test]
+    fn a_powered_shaft_direction_must_fit_an_i8() {
+        let engine = |v: i32| Compound::from([("Direction".into(), Tag::Int(v))]);
+        assert_eq!(engine_from_nbt(&engine(-1)).direction, -1);
+        assert_eq!(
+            engine_from_nbt(&engine(i32::from(i8::MAX) + 1)).direction,
+            1
+        );
+        assert_eq!(engine_from_nbt(&engine(i32::MIN)).direction, 1);
+    }
+
+    #[test]
+    fn a_belt_segment_needs_its_index_inside_its_length() {
+        let belt = |index: i32, length: i32| {
+            belt_segment_from_nbt(&Compound::from([
+                ("Controller".into(), Tag::IntArray(vec![1, 2, 3])),
+                ("Index".into(), Tag::Int(index)),
+                ("Length".into(), Tag::Int(length)),
+            ]))
+        };
+        let segment = belt(1, 4).unwrap();
+        assert_eq!(
+            (segment.controller, segment.index, segment.length),
+            ([1, 2, 3], 1, 4)
+        );
+        assert_eq!(belt(-1, 4), None);
+        assert_eq!(belt(4, 4), None);
+        assert_eq!(belt(0, -2), None);
+        assert_eq!(belt(0, 0), None);
+        let short = Compound::from([
+            ("Controller".into(), Tag::IntArray(vec![1, 2])),
+            ("Index".into(), Tag::Int(0)),
+            ("Length".into(), Tag::Int(2)),
+        ]);
+        assert_eq!(belt_segment_from_nbt(&short), None);
+    }
+
+    #[test]
+    fn legacy_motors_with_stray_numbers_are_not_read() {
+        let data = |v: Vec<i32>| Compound::from([("motors".into(), Tag::IntArray(v))]);
+        assert_eq!(
+            settings_from_nbt(&data(vec![1, 2, 3, 32, 4, 5, 6, -64])),
+            [([1, 2, 3], 32), ([4, 5, 6], -64)]
+        );
+        assert!(settings_from_nbt(&data(vec![1, 2, 3, 32, 4])).is_empty());
+        assert!(settings_from_nbt(&data(vec![1, 2, 3])).is_empty());
+        assert!(settings_from_nbt(&data(Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn the_row_above_stops_at_the_edge_of_the_coordinates() {
+        assert_eq!(offset_y([1, 5, 2], 1), Some([1, 6, 2]));
+        assert_eq!(offset_y([1, 5, 2], -1), Some([1, 4, 2]));
+        assert_eq!(offset_y([1, i32::MAX, 2], 1), None);
+        assert_eq!(offset_y([1, i32::MIN, 2], -1), None);
+        assert_eq!(offset_y([1, i32::MAX, 2], -1), Some([1, i32::MAX - 1, 2]));
+        assert_eq!(offset_y([1, i32::MIN, 2], 1), Some([1, i32::MIN + 1, 2]));
+    }
+
+    #[test]
+    fn a_closed_world_forgets_its_freeze_and_its_brackets() {
+        FROZEN_SHOWN.with_borrow_mut(|f| f.push(true));
+        BRACKETS.with_borrow_mut(|b| b.push((0, [0, 64, 0])));
+        forget_freeze();
+        assert!(FROZEN_SHOWN.with_borrow(Vec::is_empty));
+        assert!(BRACKETS.with_borrow(Vec::is_empty));
     }
 }
