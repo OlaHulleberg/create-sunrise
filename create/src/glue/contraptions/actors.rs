@@ -69,6 +69,10 @@ thread_local! {
 struct BlockData<T = ItemStack> {
     slots: Vec<Option<T>>,
     data: Option<Compound>,
+    /// The kind of the non-Create block entity `data` came from (`minecraft:chest`), so it only
+    /// loads back into a block entity of that kind. None for data saved before the kind was
+    /// kept, which loads into any non-Create block entity as it did.
+    entity_kind: Option<String>,
     deployer: Option<create_engine::deployer::Deployer>,
     tank: Option<create_engine::tank::Multi>,
     /// The Create block it was, its block entity's data (but what the kinetics and the
@@ -87,6 +91,7 @@ impl<T> Default for BlockData<T> {
         Self {
             slots: Vec::new(),
             data: None,
+            entity_kind: None,
             deployer: None,
             tank: None,
             block: None,
@@ -1173,8 +1178,12 @@ pub(crate) fn release_cart_held(
 /// Whether the block entity at `pos` is one of Create's (its state the engine's, its stacks
 /// its declared slots), not another's whose saved data rides.
 fn create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> bool {
-    e.kind(&*lv.host)
-        .is_some_and(|k| k.name(&*lv.host).starts_with("create:"))
+    entity_kind(lv, e).is_some_and(|k| k.starts_with("create:"))
+}
+
+/// The kind of block entity `e` is (`minecraft:chest`).
+fn entity_kind(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> Option<String> {
+    e.kind(&*lv.host).map(|k| k.name(&*lv.host).to_string())
 }
 
 /// Reads a Create block entity's own carried data and slots, without changing it.
@@ -1256,6 +1265,7 @@ fn take_block_data(
             // containers first).
             let _ = e.replace_data(&mut *lv.host, Compound::new());
             out.data = Some(data);
+            out.entity_kind = entity_kind(lv, e);
         }
     }
     (!out.is_empty()).then_some(out)
@@ -1422,6 +1432,8 @@ trait HeldRelease<T> {
     fn block_entity(&self, p: [i32; 3]) -> Option<Self::Entity>;
     /// Whether `entity` is one of Create's.
     fn is_create_entity(&self, entity: Self::Entity) -> bool;
+    /// The kind of block entity `entity` is.
+    fn entity_kind(&self, entity: Self::Entity) -> Option<String>;
     /// Loads `saved` into the vanilla block entity `entity`; whether it took it.
     fn replace_data(&mut self, entity: Self::Entity, saved: &Compound) -> bool;
     /// Streams each stack in the `Items` of `saved` into `push`.
@@ -1464,6 +1476,10 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
 
     fn is_create_entity(&self, entity: mod_api::BlockEntityRef) -> bool {
         create_entity(&*self.0, entity)
+    }
+
+    fn entity_kind(&self, entity: mod_api::BlockEntityRef) -> Option<String> {
+        entity_kind(&*self.0, entity)
     }
 
     fn replace_data(&mut self, entity: mod_api::BlockEntityRef, saved: &Compound) -> bool {
@@ -1530,8 +1546,10 @@ fn held_list_drops(
 /// The release of what block entities held, each entry `o` at `place(o)`. A deployer's hand
 /// left behind drops: what still waited for its block when staged by [`expect_back`] or
 /// [`expect_cart_held`], else what it carried. A vanilla block entity's saved data loads back
-/// into a non-Create block entity where a block was written (`placed`) and takes it, else its
-/// `Items` drop. A Create block's own data and slots only go back into a cell written back as
+/// into a non-Create block entity of the kind it came from where a block was written
+/// (`placed`) and takes it, else its `Items` drop (a block entity of another kind there, as a
+/// chest replaced by a furnace as the contraption landed, never has its data replaced). A
+/// Create block's own data and slots only go back into a cell written back as
 /// the same Create block (`placed` and the Create block it was, turned maybe): its own data
 /// into the block entity there, its slots into it too when it is a Create block entity, else
 /// they drop. A cell not written is never restored into: a block
@@ -1565,6 +1583,11 @@ fn release_held_data<T>(
         if let Some(saved) = data.data {
             let restored = entity
                 .filter(|e| !world.is_create_entity(*e))
+                .filter(|e| {
+                    data.entity_kind
+                        .as_ref()
+                        .is_none_or(|kind| world.entity_kind(*e).as_ref() == Some(kind))
+                })
                 .is_some_and(|e| world.replace_data(e, &saved));
             if !restored {
                 world.push_items_of(&saved, |stack| drops.push((p, stack)));
@@ -1947,6 +1970,9 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
             if let Some(data) = &d.data {
                 held.insert("data".into(), Tag::Compound(data.clone()));
             }
+            if let Some(kind) = &d.entity_kind {
+                held.insert("kind".into(), Tag::String(kind.as_str().into()));
+            }
             if let Some(b) = d.block {
                 held.insert("block".into(), Tag::String(b.name().into()));
             }
@@ -2027,6 +2053,9 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         };
         if let Some(Tag::Compound(data)) = h.get(&"data".into()) {
             d.data = Some(data.clone());
+        }
+        if let Some(Tag::String(kind)) = h.get(&"kind".into()) {
+            d.entity_kind = Some(kind.to_string_lossy());
         }
         if let Some(Tag::String(b)) = h.get(&"block".into()) {
             d.block = Block::from_name(&b.to_string_lossy());
@@ -4515,6 +4544,11 @@ mod tests {
         now: Option<Block>,
         storage: bool,
         entity: Option<bool>,
+        /// The kind of the block entity in the world.
+        kind: Option<&'static str>,
+        /// A stack the carried saved data holds in its `Items`.
+        saved_items: Option<Stack>,
+        replaced: Vec<[i32; 3]>,
         lookups: Cell<usize>,
         storage_lookups: Cell<usize>,
         restores: usize,
@@ -4573,11 +4607,20 @@ mod tests {
             create
         }
 
-        fn replace_data(&mut self, _: Self::Entity, _: &Compound) -> bool {
-            false
+        fn entity_kind(&self, _: Self::Entity) -> Option<String> {
+            self.kind.map(String::from)
         }
 
-        fn push_items_of(&self, _: &Compound, _: impl FnMut(Stack)) {}
+        fn replace_data(&mut self, (p, _): Self::Entity, _: &Compound) -> bool {
+            self.replaced.push(p);
+            true
+        }
+
+        fn push_items_of(&self, _: &Compound, mut push: impl FnMut(Stack)) {
+            if let Some(stack) = self.saved_items {
+                push(stack);
+            }
+        }
 
         fn create_block(&self, _: [i32; 3]) -> Option<Block> {
             self.now
@@ -4677,6 +4720,104 @@ mod tests {
         assert_eq!(world.merged_at, [standing]);
         assert_eq!(world.restored_slots, [(standing, gold)]);
         assert!(drops.is_empty());
+    }
+
+    /// A chest's saved data held by a contraption, as `take_block_data` keeps it.
+    fn chest<T>(kind: Option<&str>) -> BlockData<T> {
+        BlockData {
+            data: Some(Compound::new()),
+            entity_kind: kind.map(String::from),
+            ..BlockData::default()
+        }
+    }
+
+    #[test]
+    fn saved_data_loads_into_a_block_entity_of_the_kind_it_came_from() {
+        let mut world = Fake {
+            entity: Some(false),
+            kind: Some("minecraft:chest"),
+            saved_items: Some(("iron", 4)),
+            ..Fake::default()
+        };
+        let list = vec![([1, 2, 3], chest(Some("minecraft:chest")))];
+        let drops = release_held_data(&mut world, list, moved, |_| true);
+        assert_eq!(world.replaced, [[11, 2, 3]]);
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn saved_data_of_another_kind_of_block_entity_drops_its_items_unloaded() {
+        // A chest landed on a cell where a furnace's block entity now is, and a chest cell
+        // with no block entity at all.
+        for (entity, kind) in [(Some(false), Some("minecraft:furnace")), (None, None)] {
+            let mut world = Fake {
+                entity,
+                kind,
+                saved_items: Some(("iron", 4)),
+                ..Fake::default()
+            };
+            let list = vec![([1, 2, 3], chest(Some("minecraft:chest")))];
+            let drops = release_held_data(&mut world, list, moved, |_| true);
+            assert!(
+                world.replaced.is_empty(),
+                "no write into the wrong block entity"
+            );
+            assert_eq!(drops, [([11, 2, 3], ("iron", 4))]);
+        }
+    }
+
+    #[test]
+    fn saved_data_without_a_kind_loads_into_any_non_create_block_entity() {
+        let mut world = Fake {
+            entity: Some(false),
+            kind: Some("minecraft:furnace"),
+            saved_items: Some(("iron", 4)),
+            ..Fake::default()
+        };
+        let list = vec![([1, 2, 3], chest(None))];
+        let drops = release_held_data(&mut world, list, moved, |_| true);
+        assert_eq!(world.replaced, [[11, 2, 3]]);
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn a_saved_block_entity_kind_round_trips_and_older_saves_have_none() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::actors::tests::a_saved_block_entity_kind_round_trips_and_older_saves_have_none",
+            || {
+                let key = [10, 64, 20];
+                let (mut s, _world) =
+                    crate::glue::trains::test_server::TestServer::with_carts(&[], |_| {});
+                let lv = s.level();
+                let kind_of = |lv: &ServerLevel<'_>| {
+                    HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key)))
+                        .map(|list| list[0].1.entity_kind.clone())
+                };
+                HELD.with_borrow_mut(|m| {
+                    m.insert(
+                        (lv.dim, key),
+                        vec![([1, 0, 0], chest(Some("minecraft:chest")))],
+                    )
+                });
+                let tag = held_to_nbt(&lv, key).unwrap();
+                storage_from_nbt(&lv, key, Some(&tag));
+                assert_eq!(kind_of(&lv), Some(Some("minecraft:chest".to_string())));
+
+                // A save from before the kind was kept has no `kind`.
+                let Tag::List(mut blocks) = tag else {
+                    panic!("a list of blocks");
+                };
+                let Some(Tag::Compound(block)) = blocks.first_mut() else {
+                    panic!("a block");
+                };
+                let Some(Tag::Compound(held)) = block.get_mut(&"held".into()) else {
+                    panic!("its held data");
+                };
+                assert!(held.remove(&"kind".into()).is_some());
+                storage_from_nbt(&lv, key, Some(&Tag::List(blocks)));
+                assert_eq!(kind_of(&lv), Some(None));
+            },
+        );
     }
 
     #[test]
