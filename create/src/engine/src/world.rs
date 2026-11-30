@@ -396,9 +396,10 @@ pub struct Dimension {
     pub deployer_power_checks: Vec<[i32; 3]>,
     pub gantry_assemble: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
-    /// Mechanical and windmill bearings whose speed changed (`onSpeedChanged`:
-    /// `assembleNextTick`) or that were right-clicked.
-    pub bearing_checks: Vec<[i32; 3]>,
+    /// Bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`, or a
+    /// click on one not running), each with the `prevSpeed` of the change, which its turn is
+    /// still to be told of (none for a click's).
+    pub bearing_checks: Vec<([i32; 3], Option<f32>)>,
     pub tunnel_fresh: Vec<[i32; 3]>,
     /// Tunnels whose block below changed (`BeltTunnelBlock.neighborChanged` from below, the one
     /// place `canSurvive` is checked).
@@ -697,7 +698,7 @@ pub struct Windmill {
     /// `MechanicalBearingBlockEntity.angle` (`write`'s `Angle`): where the structure has turned
     /// to and the speed it turns at, kept from `since` (`Turn`), for a windmill as much as a
     /// mechanical bearing.
-    pub turn: crate::contraption::Turn,
+    pub turn: crate::bearing::Turn,
     /// What it carries besides its blocks, storage and actors (its actors are found again from
     /// its blocks): its contraption controls, the kinds they turned off and its glue.
     pub extras: crate::actors::Carried,
@@ -2777,7 +2778,7 @@ impl CreateWorld {
             d.crafter_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.bearing_checks
-                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+                .retain(|p| (p.0[0] >> 4, p.0[2] >> 4) != (cx, cz));
             d.brass_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.chute_saved
@@ -6514,7 +6515,7 @@ impl CreateWorld {
             return;
         }
         let d = &mut self.dims[dim];
-        for (pos, speed) in notified {
+        for (pos, previous, speed) in notified {
             if let Some(pointer) = d.plumbing.valves.get_mut(&pos) {
                 pointer.speed_changed(speed);
                 d.kinetics.mark_saved_changed(pos);
@@ -6540,10 +6541,10 @@ impl CreateWorld {
             {
                 d.crusher_checks.push(pos);
             }
-            // `MechanicalBearingBlockEntity.onSpeedChanged` (a windmill's too):
-            // `assembleNextTick = true`, looked at in its next tick. A bearing loaded with its
-            // speed (`KineticBlockEntity.read`) has none, so a powered one standing apart stays
-            // apart across a reload.
+            // `MechanicalBearingBlockEntity.onSpeedChanged` (a windmill's keeps the flag it
+            // had): `assembleNextTick = true` with `prevSpeed`, looked at in its next tick. A
+            // bearing loaded with its speed (`KineticBlockEntity.read`) has none, so a powered
+            // one standing apart stays apart across a reload.
             if d.states
                 .get(&pos)
                 .and_then(|&s| self.table.get(s))
@@ -6551,7 +6552,7 @@ impl CreateWorld {
                     matches!(b, Block::MechanicalBearing | Block::WindmillBearing)
                 })
             {
-                d.bearing_checks.push(pos);
+                d.bearing_checks.push((pos, Some(previous)));
             }
         }
     }
@@ -8129,7 +8130,7 @@ mod tests {
             sails: 8,
             clockwise: true,
             kind: BearingKind::Windmill,
-            turn: crate::contraption::Turn {
+            turn: crate::bearing::Turn {
                 angle,
                 ..Default::default()
             },
@@ -8166,7 +8167,7 @@ mod tests {
                 sails: 0,
                 clockwise: true,
                 kind: BearingKind::Mechanical,
-                turn: crate::contraption::Turn {
+                turn: crate::bearing::Turn {
                     rpm: 16.0,
                     ..Default::default()
                 },
@@ -11991,7 +11992,10 @@ mod tests {
         w.block_changed(0, bearing, 0, 11);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, bearing), Some(16.0));
-        assert_eq!(std::mem::take(&mut w.dims[0].bearing_checks), vec![bearing]);
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![(bearing, Some(0.0))]
+        );
         // Taken apart (nothing running) and its column saved and loaded again: Create's
         // `KineticBlockEntity.read` restores `Speed` 16 and no `onSpeedChanged` comes, so the
         // bearing stays apart (Java: a reloaded powered bearing standing apart keeps whatever
@@ -12006,12 +12010,69 @@ mod tests {
             w.tick(0, &mut Vec::new());
         }
         assert_eq!(w.speed(0, bearing), Some(16.0));
-        assert_eq!(w.dims[0].bearing_checks, Vec::<[i32; 3]>::new());
-        // Its motor removed: `removeSource` → `onSpeedChanged`, queued again.
+        assert!(w.dims[0].bearing_checks.is_empty());
+        // Its motor removed: `removeSource` → `onSpeedChanged(16)`, queued again.
         w.block_changed(0, motor, 10, 0);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, bearing), Some(0.0));
-        assert_eq!(w.dims[0].bearing_checks, vec![bearing]);
+        assert_eq!(w.dims[0].bearing_checks, vec![(bearing, Some(16.0))]);
+    }
+
+    #[test]
+    fn a_bearing_told_of_a_speed_change_between_ticks_can_act_on_it_next_tick() {
+        // #644: the change reaches the bearing's `onSpeedChanged` between two solves (the host
+        // flushes it before the bearings' tick, as `block_ticks` does). Its new speed is the
+        // part's at once, so the next tick's `tick` finds it there.
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            ("create:mechanical_bearing", vec![("facing", "up")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (motor, bearing) = ([0, 7, 0], [0, 8, 0]);
+        w.block_changed(0, motor, 0, 10);
+        w.tick(0, &mut Vec::new());
+        w.block_changed(0, bearing, 0, 11);
+        w.tick(0, &mut Vec::new());
+        w.dims[0].bearing_checks.clear();
+        // The motor's speed set on its value box: `removeSource` and `propagateNewSource` each
+        // call `onSpeedChanged`, so the flag is set twice over.
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -16.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        assert_eq!(w.speed(0, bearing), Some(-16.0));
+        assert_eq!(
+            w.dims[0].bearing_checks,
+            vec![(bearing, Some(16.0)), (bearing, Some(0.0))]
+        );
+        assert!(
+            !w.dims[0].kinetics.unsolved(bearing),
+            "the speed the propagation gave it is known before the solve reports it"
+        );
+        // The solve over, the flag is the bearing's own `tick`'s to consume: it stays set.
+        w.tick(0, &mut Vec::new());
+        assert_eq!(
+            w.dims[0].bearing_checks,
+            vec![(bearing, Some(16.0)), (bearing, Some(0.0))]
+        );
+        assert!(!w.dims[0].kinetics.unsolved(bearing));
+        w.dims[0].bearing_checks.clear();
+        // Its motor removed.
+        w.block_changed(0, motor, 10, 0);
+        w.flush_kinetic_callbacks(0);
+        assert_eq!(w.speed(0, bearing), Some(0.0));
+        assert_eq!(w.dims[0].bearing_checks, vec![(bearing, Some(-16.0))]);
+        assert!(!w.dims[0].kinetics.unsolved(bearing));
     }
 
     #[test]
@@ -12035,7 +12096,7 @@ mod tests {
                 sails: 16,
                 clockwise: true,
                 kind: BearingKind::Windmill,
-                turn: crate::contraption::Turn {
+                turn: crate::bearing::Turn {
                     angle: 0.0,
                     since: 100,
                     rpm: 2.0,

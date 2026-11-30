@@ -46,6 +46,9 @@ pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
 pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
+/// A motor under a mechanical bearing, both facing up at the block above them.
+pub(in crate::glue) const MOTOR_UP: &str = "create:creative_motor[facing=up]";
+pub(in crate::glue) const BEARING_UP: &str = "create:mechanical_bearing[facing=up]";
 /// A gantry along +x: the shaft line's states by place in it, and a carriage on its middle one.
 pub(in crate::glue) const GANTRY_START: &str =
     "create:gantry_shaft[facing=east,part=start,powered=false]";
@@ -55,7 +58,7 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 20] = [
+const CART_STATES: [(&str, u16); 22] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -76,6 +79,8 @@ const CART_STATES: [(&str, u16); 20] = [
     (BELT_END_EAST, 4),
     (BELT_MIDDLE, 5),
     (SHAFT_X, 0),
+    (MOTOR_UP, 1),
+    (BEARING_UP, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
