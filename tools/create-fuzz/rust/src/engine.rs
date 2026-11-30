@@ -325,7 +325,7 @@ impl Run {
             .enumerate()
             .map(|(i, s)| (s.clone(), FIRST + i as u32))
             .collect();
-        Run {
+        let mut run = Run {
             w: CreateWorld::new(table),
             persisted: Default::default(),
             ids,
@@ -389,6 +389,18 @@ impl Run {
             vanilla: Default::default(),
             cracks: HashMap::new(),
             rules: Default::default(),
+        };
+        run.load_slot();
+        run
+    }
+
+    /// The server force-loads every case slot (x/z -24..24) when it starts: each of its
+    /// columns answers `Level.isLoaded`, as the glue's `chunk_load` tells the engine.
+    pub(super) fn load_slot(&mut self) {
+        for cx in -24 >> 4..=24 >> 4 {
+            for cz in -24 >> 4..=24 >> 4 {
+                self.w.column_loaded(0, cx, cz);
+            }
         }
     }
 

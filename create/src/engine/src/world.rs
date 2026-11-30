@@ -1045,6 +1045,7 @@ impl BlockEntityTicks {
                         // `BeltBlockEntity.tick` runs `initBelt` before its `super.tick()`.
                         let ejected = world.dims[self.dim].belt_drops.len();
                         if let Some(at) = world.init_belt(self.dim, p) {
+                            world.dims[self.dim].kinetics.hold_turn(p);
                             self.resume = Some((p, Stage::Initialized));
                             return Some(EntityTurn::DestroyBelt(at));
                         }
@@ -1056,6 +1057,9 @@ impl BlockEntityTicks {
                     (p, Stage::Kinetic)
                 }
             };
+            if stage == Stage::Initialized {
+                world.dims[self.dim].kinetics.finish_held_turn();
+            }
             let (p, stage) = if stage <= Stage::Initialized {
                 let Some(&state) = world.dims[self.dim].states.get(&p) else {
                     continue;
@@ -1775,6 +1779,15 @@ impl CreateWorld {
             if let Some(s) = d.settings.get_mut(&pos) {
                 s.belt = Some(pos);
             }
+        }
+        // The belt reads its controller's block state as it is now (`getBeltFacing`).
+        if same
+            && let Some(seg) = info.belt
+            && let Some(b) = d.belts.get_mut(&pos)
+            && b.segment != seg
+        {
+            b.segment = seg;
+            d.belt_changes.push(pos);
         }
         // The state a sequenced gearshift's `run` wrote, now shown: it took effect then.
         let shown = same
@@ -4549,6 +4562,7 @@ impl CreateWorld {
         if pos != saved.controller {
             d.belt_of.insert(pos, saved.controller);
         } else {
+            d.belt_of.remove(&pos);
             d.belt_waiting.insert(pos);
         }
         // What the block entity read, until a chain of its controller runs through it so.
@@ -4604,10 +4618,15 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         for (index, p) in chain.iter().enumerate() {
             // A segment whose own block entity names another controller keeps it.
-            let own = *d.belt_of.entry(*p).or_insert(controller);
+            let own = if d.belt_waiting.contains(p) {
+                *p
+            } else {
+                *d.belt_of.entry(*p).or_insert(controller)
+            };
             if own != controller {
                 continue;
             }
+            d.belt_of.insert(*p, controller);
             d.belt_waiting.remove(p);
             if d.belt_stale.get(p).is_some_and(|s| {
                 s.controller == controller && s.index == index as i32 && s.length == length
@@ -7213,6 +7232,111 @@ mod tests {
             }
         }
         destroyed
+    }
+
+    /// An empty world with a creative motor facing east (10), then each `(facing, part)` belt
+    /// state in order from 11.
+    fn facing_belts_world(belts: &[(&str, &str)]) -> CreateWorld {
+        let mut names = vec![("create:creative_motor", vec![("facing", "east")])];
+        for &(facing, part) in belts {
+            names.push((
+                "create:belt",
+                vec![("facing", facing), ("slope", "horizontal"), ("part", part)],
+            ));
+        }
+        CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ))
+    }
+
+    #[test]
+    fn a_restored_segment_keeps_the_controller_its_block_entity_read() {
+        let (old, new, end) = ([1, 8, 1], [1, 8, 0], [2, 8, 0]);
+        let saved = |controller, index| crate::belt::SavedSegment {
+            controller,
+            index,
+            length: 2,
+        };
+        let records = [
+            (old, 11, saved(old, 0)),
+            (new, 12, saved(new, 0)),
+            (end, 13, saved(new, 1)),
+        ];
+        for order in [[0, 1, 2], [1, 0, 2], [1, 2, 0], [2, 1, 0]] {
+            let mut w =
+                facing_belts_world(&[("north", "start"), ("east", "start"), ("east", "end")]);
+            for i in order {
+                let (p, state, saved) = records[i];
+                w.block_loaded(0, p, state);
+                w.restore_belt_segment(0, p, saved);
+            }
+            let d = &w.dims[0];
+            assert_eq!(d.settings[&old].belt, Some(old));
+            assert_eq!(d.settings[&new].belt, Some(new));
+            assert_eq!(d.settings[&end].belt, Some(new));
+            assert_eq!(d.belt_of[&new], new);
+            assert_eq!(d.belts[&new].chain, [new, end]);
+            assert_eq!(w.saved_belt_segment(0, new), Some(saved(new, 0)));
+        }
+    }
+
+    #[test]
+    fn rewriting_a_controller_in_place_turns_its_belt_the_other_way() {
+        let (start, end) = ([0, 8, 0], [1, 8, 0]);
+        let mut w = facing_belts_world(&[("east", "start"), ("east", "end"), ("west", "start")]);
+        w.block_changed(0, start, 0, 11);
+        w.block_changed(0, end, 0, 12);
+        transport_walk(&mut w);
+        assert_eq!(
+            w.dims[0].belts[&start].segment.facing,
+            crate::kinetics::Dir::East
+        );
+        w.block_changed(0, start, 11, 13);
+        assert_eq!(
+            w.dims[0].belts[&start].segment.facing,
+            crate::kinetics::Dir::West
+        );
+    }
+
+    #[test]
+    fn a_segment_its_own_init_belt_destroys_finishes_its_tick_in_the_network() {
+        let (motor, start, end, pulley, lone) =
+            ([-1, 8, 0], [0, 8, 0], [0, 8, 1], [0, 8, 2], [1, 8, 0]);
+        let mut w = facing_belts_world(&[
+            ("south", "start"),
+            ("south", "end"),
+            ("south", "pulley"),
+            ("north", "start"),
+        ]);
+        w.block_changed(0, motor, 0, 10);
+        w.block_changed(0, start, 0, 11);
+        w.block_changed(0, end, 0, 12);
+        w.set_motor(0, motor, 16.0);
+        transport_walk(&mut w);
+        w.tick(0, &mut Vec::new());
+        w.block_changed(0, pulley, 0, 13);
+        assert!(init_walk(&mut w).is_empty());
+        assert_eq!(w.dims[0].kinetics.network_membership(motor).unwrap().1, 3);
+        w.block_changed(0, lone, 0, 14);
+        assert_eq!(init_walk(&mut w), [lone]);
+        assert!(!w.dims[0].states.contains_key(&lone));
+        assert_eq!(w.dims[0].kinetics.network_membership(motor).unwrap().1, 4);
+    }
+
+    #[test]
+    fn a_segment_its_own_init_belt_destroys_joins_nothing_through_its_pulley() {
+        let (motor, start, end, lone) = ([-1, 8, 0], [0, 8, 0], [0, 8, 1], [1, 8, 0]);
+        let mut w = facing_belts_world(&[("south", "start"), ("south", "end"), ("north", "start")]);
+        w.block_changed(0, motor, 0, 10);
+        w.block_changed(0, start, 0, 11);
+        w.block_changed(0, end, 0, 12);
+        w.set_motor(0, motor, 16.0);
+        transport_walk(&mut w);
+        w.tick(0, &mut Vec::new());
+        w.block_changed(0, lone, 0, 13);
+        assert_eq!(init_walk(&mut w), [lone]);
+        assert_eq!(w.dims[0].kinetics.network_membership(motor).unwrap().1, 3);
     }
 
     #[test]

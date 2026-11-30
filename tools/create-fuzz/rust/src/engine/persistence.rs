@@ -400,6 +400,7 @@ impl Run {
         for &(cx, cz) in &columns {
             self.w.column_loaded(0, cx, cz);
         }
+        self.load_slot();
         self.persisted.fluid_entities = fluids.entities.into_iter().collect();
         // entity_data::load: each block entity's fields once its column's data is in.
         let records: HashMap<Pos, Compound> = serde_json::from_slice(
