@@ -107,8 +107,7 @@ final class Observations {
                     }
                     if (be instanceof com.simibubi.create.content.kinetics.belt.BeltBlockEntity belt) {
                         JsonObject b = new JsonObject();
-                        BlockPos controller = belt.getController().subtract(origin);
-                        b.add("controller",CreateFuzz.GSON.toJsonTree(new int[]{controller.getX(),controller.getY(),controller.getZ()}));
+                        b.add("controller",Persistence.beltController(belt.getController(),belt.beltLength,origin));
                         b.addProperty("length",belt.beltLength);
                         b.addProperty("index",belt.index);
                         b.addProperty("casing",belt.casing.name().toLowerCase(java.util.Locale.ROOT));

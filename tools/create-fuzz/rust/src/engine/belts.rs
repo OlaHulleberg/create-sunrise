@@ -219,12 +219,8 @@ impl Run {
         self.segment(p)?;
         // `BeltBlockEntity`'s own `controller`, `index` and `beltLength`.
         let saved = self.w.saved_belt_segment(0, p);
-        let c = saved.map_or_else(
-            || self.w.dims[0].belt_of.get(&p).copied().unwrap_or(p),
-            |s| s.controller,
-        );
         Some(crate::belts::Observation {
-            controller: c,
+            controller: saved.map(|s| s.controller),
             index: saved.map_or(0, |s| s.index),
             length: saved.map_or(0, |s| s.length),
             casing: self.belt_casing.get(&p).cloned().unwrap_or("none".into()),
