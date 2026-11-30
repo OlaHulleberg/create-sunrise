@@ -5,8 +5,8 @@
 //! thread, client hooks on the window's, so the world lives in a thread-local: each game has
 //! its own, and a world that closes drops it.
 
+use crate::platform::Host;
 use create_engine::world::{CreateWorld, dimension_index};
-use mod_api::Host;
 use std::cell::RefCell;
 
 thread_local! {
@@ -16,7 +16,7 @@ thread_local! {
     static LEVELS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The level handles seen for each index, for the hooks that are given a handle but no host
     /// to name its dimension with.
-    static HANDLES: RefCell<Vec<(mod_api::LevelRef, usize)>> = const { RefCell::new(Vec::new()) };
+    static HANDLES: RefCell<Vec<(crate::platform::LevelRef, usize)>> = const { RefCell::new(Vec::new()) };
     /// Whether this server tick advances the world (`TickRateManager.runsNormally`): false
     /// under `/tick freeze`, except for a `/tick step`.
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -70,7 +70,7 @@ pub fn close() {
 }
 
 /// Remembers that `level` is the level of index `dim`.
-pub fn note_level(level: mod_api::LevelRef, dim: usize) {
+pub fn note_level(level: crate::platform::LevelRef, dim: usize) {
     HANDLES.with_borrow_mut(|h| {
         if !h.iter().any(|(l, d)| *l == level && *d == dim) {
             h.retain(|(l, _)| *l != level);
@@ -80,7 +80,7 @@ pub fn note_level(level: mod_api::LevelRef, dim: usize) {
 }
 
 /// The index of the level `level` names, once a host has named it.
-pub fn level_of(level: mod_api::LevelRef) -> Option<usize> {
+pub fn level_of(level: crate::platform::LevelRef) -> Option<usize> {
     HANDLES.with_borrow(|h| h.iter().find(|(l, _)| *l == level).map(|(_, d)| *d))
 }
 

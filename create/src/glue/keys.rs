@@ -1,6 +1,6 @@
 //! Key mappings by name: vanilla's (`key.jump`) and the mod's own, resolved when asked.
 
-use mod_api::{ClientHost, MappingError, Text};
+use crate::platform::{ClientHost, MappingError, Text};
 
 /// `KeyMapping.isDown` of vanilla's mapping `name`.
 pub fn down(host: &dyn ClientHost, name: &str) -> bool {

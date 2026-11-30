@@ -5,13 +5,13 @@
 
 use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::{creative, shrink_held};
-use mod_api::{
+use crate::platform::{
     BlockState, Host, HostSide, InteractionResult, ItemPart, LevelRef, ServerHost, UseOnEvent,
 };
 
 pub(super) struct Fertilizer;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Fertilizer {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {

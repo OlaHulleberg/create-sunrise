@@ -37,13 +37,13 @@ use super::subsystem::Subsystem;
 use super::world::level_index;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::copycat::{self as cc, Shape, Special};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityTypeKey, BlockState, BreakBlockEvent, Command, CommandArgumentValue, Compound, Flow,
     HostBlockStates, ItemStack, Registrar, RegistrationContext, ServerHost, Tag, Text,
 };
+use create_engine::Block;
+use create_engine::copycat::{self as cc, Shape, Special};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -91,7 +91,7 @@ fn shown(dim: usize, pos: [i32; 3]) {
 }
 
 /// The copycat block `block` is, if it is one.
-fn copycat_block(block: mod_api::BlockKey) -> Option<Block> {
+fn copycat_block(block: crate::platform::BlockKey) -> Option<Block> {
     [Block::CopycatPanel, Block::CopycatStep]
         .into_iter()
         .find(|b| states::key(*b) == block)
@@ -102,7 +102,7 @@ fn is_copycat_id(id: u32) -> bool {
 }
 
 /// A copycat's shape from its block state (`facing`, a step's `half`).
-fn shape_of(host: &dyn mod_api::Host, state: BlockState) -> Option<Shape> {
+fn shape_of(host: &dyn crate::platform::Host, state: BlockState) -> Option<Shape> {
     let block = copycat_block(state.block())?;
     let facts = host.block_states();
     let prop = |k: &str| state.property(&facts, k).ok().flatten().map(str::to_owned);
@@ -122,7 +122,7 @@ fn center(pos: [i32; 3]) -> [f64; 3] {
 
 /// `state` with `key` set to `value`, when it has that property and allows the value.
 fn with_prop(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     state: BlockState,
     key: &str,
     value: &str,
@@ -140,7 +140,7 @@ const CARRIED_ITEM: &str = "CopycatItem";
 /// `CopycatBlockEntity.writeSafe`: the material and consumed item without its component patch.
 /// Use the same field names that `save_entities` and `load_entity` own.
 pub(crate) fn schematic_safe_data(
-    block: mod_api::BlockKey,
+    block: crate::platform::BlockKey,
     mut data: Compound,
 ) -> Option<Compound> {
     copycat_block(block)?;
@@ -154,7 +154,7 @@ pub(crate) fn schematic_safe_data(
 impl Subsystem for Copycats {
     fn draw_carried(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
@@ -219,7 +219,7 @@ impl Subsystem for Copycats {
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        player: mod_api::PlayerRef,
+        player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         _clicked: create_engine::kinetics::Dir,
@@ -269,7 +269,7 @@ impl Subsystem for Copycats {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         if is_copycat_id(old) || is_copycat_id(new) {
             with(dim, |d| d.changes.push((pos, old, new)));
@@ -340,7 +340,11 @@ impl Subsystem for Copycats {
     }
 
     /// `create_debug copycat <x> <y> <z>`: what a copycat holds, for a headless proof.
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         commands.push(Command::op("create_debug copycat <pos:block_pos>", 2));
     }
 

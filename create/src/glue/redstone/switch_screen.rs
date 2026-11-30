@@ -12,14 +12,14 @@
 use super::block_at;
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
-use create_engine::Block;
-use create_engine::observe;
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, SceneBlock, SceneView, ScreenClosingEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ServerHost, SoundPlay, Text,
 };
+use create_engine::Block;
+use create_engine::observe;
 use std::cell::RefCell;
 
 /// Server to client: the screen opened (0) or what the switch reads now (1); client to server:
@@ -624,8 +624,8 @@ fn format(host: &dyn ClientHost, kind: Kind, value: i32, stacks: bool) -> String
     format!("{value} {}", tr(host, unit))
 }
 
-fn item_key(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
-    mod_api::Identifier::parse(id)
+fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
 }
@@ -738,7 +738,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
             let top = torch_y + row - 4.0;
             let _ = draw.draw_scene(
                 [torch_x - 4.0, top, torch_x + 20.0, top + 24.0],
-                &mod_api::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
+                &crate::platform::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
                 SceneView::new([0.5, 0.35, 0.5], 45.0, 22.5, 20.0),
             );
         }
@@ -766,7 +766,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
             }
             Some(key) => {
                 lines.push(
-                    host.hover_name(&mod_api::ItemStack::of(key))
+                    host.hover_name(&crate::platform::ItemStack::of(key))
                         .unwrap_or_default(),
                 );
                 if s.kind == Kind::Unsupported {

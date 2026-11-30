@@ -13,14 +13,14 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::door::{Door, Slide};
-use create_engine::dye::{self, DyeColor};
-use mod_api::{
+use crate::platform::{
     BlockPart, BlockState, Compound, Hand, Host, HostSide, HostTransaction, InteractionResult,
     MenuPart, PlayerContainerCloseEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
     SoundSource, UseItemOnEvent, UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::door::{Door, Slide};
+use create_engine::dye::{self, DyeColor};
 
 use super::processing::TOOLBOX_TYPE;
 
@@ -51,8 +51,8 @@ impl Subsystem for Blocks {
 
     fn screen_render_post(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         toolbox_totals(host, event);
     }
@@ -92,7 +92,7 @@ pub(crate) fn block_at(
 
 /// `state` with `props` set.
 fn with_props(host: &dyn Host, state: BlockState, props: &[(&str, &str)]) -> Option<BlockState> {
-    let facts = mod_api::HostBlockStates::block_states(host);
+    let facts = crate::platform::HostBlockStates::block_states(host);
     props
         .iter()
         .try_fold(state, |s, (k, v)| s.with(&facts, k, v).ok())
@@ -113,12 +113,12 @@ pub(crate) fn recoloured_state(
 pub(crate) fn copied_state(
     host: &dyn Host,
     state: BlockState,
-    to: mod_api::BlockKey,
+    to: crate::platform::BlockKey,
 ) -> Option<BlockState> {
     let text = host.block_state_string(state)?;
     let (_, props) = states::split(&text);
     let base = host.block_state_default(to)?;
-    let facts = mod_api::HostBlockStates::block_states(host);
+    let facts = crate::platform::HostBlockStates::block_states(host);
     Some(
         props
             .iter()
@@ -153,7 +153,7 @@ fn door_pitch(lv: &mut ServerLevel<'_>) -> f32 {
 /// The valve handles, sliding doors, toolboxes, postboxes and Create's trapdoors.
 struct TemplateBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for TemplateBlock {
     fn use_item_on(
         &self,
@@ -589,18 +589,18 @@ fn tick_doors(lv: &mut ServerLevel<'_>) {
 /// toolbox's picture; the other stacks and the container's four slots past Create's 32 are
 /// hidden (the server's menu leaves them out too).
 fn toolbox_screen(
-    _host: &dyn mod_api::ClientHost,
-    open: mod_api::MenuScreenOpen<'_>,
-) -> Option<mod_api::MenuScreen> {
+    _host: &dyn crate::platform::ClientHost,
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<crate::platform::MenuScreen> {
     use create_engine::toolbox;
     let name = open.block?.to_owned();
     let block = toolbox_block(&name)?;
-    let layout = mod_api::MenuScreenLayout {
+    let layout = crate::platform::MenuScreenLayout {
         width: toolbox::SCREEN_WIDTH,
         height: toolbox::SCREEN_HEIGHT,
         slots: (0..toolbox::SLOTS)
             .map(|i| {
-                toolbox::slot_position(i).map(|position| mod_api::ScreenSlot {
+                toolbox::slot_position(i).map(|position| crate::platform::ScreenSlot {
                     position,
                     no_item_icon: None,
                 })
@@ -617,7 +617,7 @@ fn toolbox_screen(
         recipe_book_big_result: false,
     };
     Some(
-        mod_api::MenuScreen::new(layout)
+        crate::platform::MenuScreen::new(layout)
             .with_draw(move |host, frame, draw| toolbox_draw(host, &name, block, frame, draw))
             // The deposit button (`ToolboxDisposeAllPacket`) and the confirm button (closes).
             .with_click(|_host, frame, right| {
@@ -635,7 +635,7 @@ fn toolbox_screen(
             .with_tooltip(|_host, frame, _slot, lines| {
                 if on_button(TOOLBOX_DEPOSIT, frame.at) {
                     lines.push((
-                        mod_api::Text::translate("create.toolbox.depositBox", vec![]),
+                        crate::platform::Text::translate("create.toolbox.depositBox", vec![]),
                         0xFFFF_FFFF,
                     ));
                 }
@@ -646,11 +646,11 @@ fn toolbox_screen(
 /// `ToolboxScreen.renderBg`: the toolbox's background with its name, the player's inventory
 /// under it, the deposit button and the confirm button.
 fn toolbox_draw(
-    host: &dyn mod_api::ClientHost,
+    host: &dyn crate::platform::ClientHost,
     name: &str,
     block: Block,
-    frame: mod_api::MenuScreenFrame<'_>,
-    draw: &mut dyn mod_api::DrawContext,
+    frame: crate::platform::MenuScreenFrame<'_>,
+    draw: &mut dyn crate::platform::DrawContext,
 ) {
     use create_engine::toolbox::{BACKGROUND, SCREEN_HEIGHT};
     let [ox, oy] = frame.origin;
@@ -687,8 +687,12 @@ fn toolbox_draw(
                 bx + BACKGROUND[0] + 72.0,
                 oy + 184.0,
             ],
-            &mod_api::Scene::new(vec![mod_api::SceneBlock::new([0, 0, 0], state, None)]),
-            mod_api::SceneView::new([0.5, 0.5, 0.5], -202.0, 22.0, 50.0),
+            &crate::platform::Scene::new(vec![crate::platform::SceneBlock::new(
+                [0, 0, 0],
+                state,
+                None,
+            )]),
+            crate::platform::SceneView::new([0.5, 0.5, 0.5], -202.0, 22.0, 50.0),
         );
     }
     for (at, icon) in [(TOOLBOX_DEPOSIT, I_TOOLBOX), (toolbox_confirm(), I_CONFIRM)] {
@@ -730,21 +734,21 @@ impl ToolboxAction {
 /// Server-side buttons for a toolbox's menu.
 struct ToolboxButtons;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl MenuPart for ToolboxButtons {
     fn menu_button_valid(
         &self,
         _host: &dyn Host,
-        event: &mut mod_api::MenuButtonValidEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::MenuButtonValidEvent<'_>,
+    ) -> crate::platform::Flow {
         if ToolboxAction::decode(event.menu, event.block, event.id).is_some() {
-            mod_api::Flow::Cancel
+            crate::platform::Flow::Cancel
         } else {
-            mod_api::Flow::Continue
+            crate::platform::Flow::Continue
         }
     }
 
-    fn menu_button(&self, event: &mut mod_api::MenuButtonEvent<'_>) {
+    fn menu_button(&self, event: &mut crate::platform::MenuButtonEvent<'_>) {
         let Some(action) = ToolboxAction::decode(event.menu, event.block, event.context.id) else {
             return;
         };
@@ -765,7 +769,10 @@ impl MenuPart for ToolboxButtons {
 /// over a compartment holding more than its first stack the slot is drawn again: the
 /// background under it, the stack with the total, and the hover highlight. Not while a stack is
 /// carried over it.
-fn toolbox_totals(host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenRenderPostEvent<'_>) {
+fn toolbox_totals(
+    host: &dyn crate::platform::ClientHost,
+    event: &mut crate::platform::ScreenRenderPostEvent<'_>,
+) {
     use create_engine::toolbox::{STACKS_PER_COMPARTMENT, STORED};
     let Some(pos) = host.screen_pos() else {
         return;
@@ -851,7 +858,7 @@ fn toolbox_confirm() -> [f32; 2] {
 /// `ToolboxDisposeAllPacket`: each of the player's 36 stacks goes into the compartment that
 /// already holds its kind (`inLimitedMode`), onto its stacks and then its empty stacks
 /// (`insertItemStacked`).
-fn deposit_all(event: &mut mod_api::MenuButtonEvent<'_>) {
+fn deposit_all(event: &mut crate::platform::MenuButtonEvent<'_>) {
     use create_engine::toolbox::{STACKS_PER_COMPARTMENT, STORED};
     let who = event.context.player;
     // Every write on both sides is accepted or none stays: a refusal aborts the transaction, which

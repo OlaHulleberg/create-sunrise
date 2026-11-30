@@ -7,14 +7,14 @@
 use super::pose;
 use super::ticks::CUCKOO_CHANNEL;
 use crate::glue::{client_table, kinetics, models, states};
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
+    ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
+};
 use create_engine::Block;
 use create_engine::cuckoo::{self, Animation};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::steam::Face;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
-    ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -201,7 +201,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         }
         let center = pos.map(|v| f64::from(v) + 0.5);
         for (sound, volume, pitch) in cuckoo::sounds(*kind, *value) {
-            let play = SoundPlay::at(sound, mod_api::SoundSource::Blocks, center)
+            let play = SoundPlay::at(sound, crate::platform::SoundSource::Blocks, center)
                 .with_volume(volume)
                 .with_pitch(pitch);
             host.play_local_sound(&play, 0);
@@ -274,7 +274,7 @@ fn tick_clock(host: &mut dyn ClientHost, pos: [i32; 3], turning: bool) {
     let center = pos.map(|v| f64::from(v) + 0.5);
     let play = SoundPlay::at(
         "minecraft:block.note_block.hat",
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         center,
     )
     .with_volume(1.0 / 16.0)
@@ -285,12 +285,15 @@ fn tick_clock(host: &mut dyn ClientHost, pos: [i32; 3], turning: bool) {
 /// The redstone blocks' renderers, on the kinetic block entity type.
 struct RedstoneEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for RedstoneEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for RedstoneEntity {
-    fn block_entity_client_tick(&self, event: &mut mod_api::BlockEntityClientTickEvent<'_>) {
+    fn block_entity_client_tick(
+        &self,
+        event: &mut crate::platform::BlockEntityClientTickEvent<'_>,
+    ) {
         let Some((state, pos, speed)) = event
             .subject
             .with_view(|v| (v.state(), v.position(), speed_of(v.nbt())))
@@ -322,7 +325,7 @@ impl BlockEntityPart for RedstoneEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -360,7 +363,7 @@ impl BlockEntityPart for RedstoneEntity {
 }
 
 /// The first part's speed the kinetic block entity's data holds (`Speeds`).
-fn speed_of(nbt: &mod_api::Compound) -> f32 {
+fn speed_of(nbt: &crate::platform::Compound) -> f32 {
     match nbt.get(&"Speeds".into()) {
         Some(Tag::List(l)) => match l.first() {
             Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),

@@ -13,7 +13,7 @@ use super::gui::{
     Reader, click_sound, icon_button, inside, millis, put_f32, put_i32, put_pos, put_str, tooltip,
     tr, wide_button, word_wrap,
 };
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost,
 };
@@ -908,7 +908,7 @@ fn draw_station(
         );
     }
     // The train door and the doors' mode (`DoorControl.createWidget`'s label: all open).
-    if let Some(door) = mod_api::Identifier::parse("create:train_door")
+    if let Some(door) = crate::platform::Identifier::parse("create:train_door")
         .ok()
         .and_then(|i| host.item_key(&i))
     {
@@ -1231,7 +1231,7 @@ pub fn screen_mouse_pressed(
 /// once (`StationEditPacket.configure` with the door control).
 pub fn screen_mouse_scrolled(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+    event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
 ) -> Flow {
     if !ours(host) || event.scroll[1] == 0.0 {
         return Flow::Continue;
@@ -1373,9 +1373,9 @@ pub fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>)
 /// schedule to station `NAME` and back (`ScheduleItem.handScheduleTo`, `DestinationInstruction`
 /// with an empty condition list each).
 pub fn debug_command(
-    host: &mut dyn mod_api::ServerHost,
+    host: &mut dyn crate::platform::ServerHost,
     event: &mut crate::glue::subsystem::CommandCall<'_>,
-) -> mod_api::Flow {
+) -> crate::platform::Flow {
     let cmd = event.command;
     if cmd
         .literals
@@ -1383,10 +1383,10 @@ pub fn debug_command(
         .map(String::as_str)
         .ne(["create_debug", "station"])
     {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     let args = match cmd.argument("args") {
-        Some(mod_api::CommandArgumentValue::String(s)) => s.clone(),
+        Some(crate::platform::CommandArgumentValue::String(s)) => s.clone(),
         _ => String::new(),
     };
     let words: Vec<&str> = args.split_whitespace().collect();
@@ -1487,8 +1487,8 @@ pub fn debug_command(
     })();
     let _ = host
         .commands()
-        .feedback(mod_api::Text::literal(line), false);
-    mod_api::Flow::Cancel
+        .feedback(crate::platform::Text::literal(line), false);
+    crate::platform::Flow::Cancel
 }
 
 #[cfg(test)]

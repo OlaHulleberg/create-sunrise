@@ -5,11 +5,13 @@
 //! .tickAnimation`); the cage is the block's own model.
 
 use crate::glue::states;
+use crate::platform::{
+    BlockEntityDrawContext, ClientHost, ModelRef, TerrainModelOptions, TerrainUvShift,
+};
 use create_engine::Block;
 use create_engine::burner::Burner;
 use create_engine::fan::Heat;
 use create_engine::kinetics::Dir;
-use mod_api::{BlockEntityDrawContext, ClientHost, ModelRef, TerrainModelOptions, TerrainUvShift};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -43,7 +45,7 @@ thread_local! {
 
 /// The flame's model, resolved after each resource load.
 pub fn models_baked(host: &mut dyn ClientHost) {
-    let model = mod_api::Identifier::parse(FLAME_MODEL)
+    let model = crate::platform::Identifier::parse(FLAME_MODEL)
         .ok()
         .and_then(|id| host.render_assets().model(&id).ok());
     if model.is_none() {

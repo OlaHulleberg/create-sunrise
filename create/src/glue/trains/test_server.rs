@@ -3,13 +3,11 @@
 //! assembly tests, the carts and the rider's lifecycle.
 
 use crate::glue::{server::ServerLevel, states, world::with_world};
-use create_engine::glue::Glue;
-use create_engine::world::CreateWorld;
-use mod_api::__private::game::Fields as _;
-use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
-use mod_api::prelude::*;
-use mod_api::testing::FakeHost;
-use mod_api::{
+use crate::platform::__private::game::Fields as _;
+use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
+use crate::platform::prelude::*;
+use crate::platform::testing::FakeHost;
+use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
     Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks,
@@ -19,6 +17,8 @@ use mod_api::{
     StartRidingRefusal, StateConstraint, Tags, TransactionContext, TransactionScopeError,
     TriggerCriterionError,
 };
+use create_engine::glue::Glue;
+use create_engine::world::CreateWorld;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -89,7 +89,7 @@ struct CartRegistration {
     attachments: fn(&mut dyn Registrar),
 }
 
-#[mod_api::__subscriptions]
+#[crate::platform::__subscriptions]
 impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
@@ -108,7 +108,8 @@ impl Hooks for CartRegistration {
 
 /// The kinetic block entity type the cart tests register, which a Create block entity placed
 /// in the fake level is.
-static KINETIC: std::sync::OnceLock<mod_api::BlockEntityTypeKey> = std::sync::OnceLock::new();
+static KINETIC: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+    std::sync::OnceLock::new();
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
 #[derive(Clone)]
@@ -223,12 +224,17 @@ impl TestServer {
     /// A server whose block states are `table`: a name and its ordinal each, all of one block.
     pub(in crate::glue) fn with_states(table: &[(&'static str, u16)]) -> Self {
         let fake = FakeHost::new();
-        let key = mod_api::LevelHost::block_state(&fake, [0, 0, 0])
+        let key = crate::platform::LevelHost::block_state(&fake, [0, 0, 0])
             .unwrap()
             .block();
         let states = table
             .iter()
-            .map(|&(n, ord)| (n, mod_api::__private::block_state_from_ordinal(key, ord)))
+            .map(|&(n, ord)| {
+                (
+                    n,
+                    crate::platform::__private::block_state_from_ordinal(key, ord),
+                )
+            })
             .collect();
         Self::blank(fake, states)
     }
@@ -239,7 +245,7 @@ impl TestServer {
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
-        mod_api::__private::part_tests::install_parts_fixture(&[ModEntry::new(
+        crate::platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
             "create",
             Box::new(CartRegistration { attachments }),
         )])
@@ -247,10 +253,10 @@ impl TestServer {
         let states = CART_STATES
             .into_iter()
             .map(|(text, ordinal)| {
-                let key = mod_api::__private::part_tests::block_key(states::split(text).0);
+                let key = crate::platform::__private::part_tests::block_key(states::split(text).0);
                 (
                     text,
-                    mod_api::__private::block_state_from_ordinal(key, ordinal),
+                    crate::platform::__private::block_state_from_ordinal(key, ordinal),
                 )
             })
             .collect();
@@ -368,7 +374,7 @@ impl TestServer {
     }
 }
 
-mod_api::__mod_api_impl_host_areas!(
+crate::platform::__mod_api_impl_host_areas!(
     TestServer,
     except(
         block_entities,
@@ -379,8 +385,8 @@ mod_api::__mod_api_impl_host_areas!(
         tags
     )
 );
-mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
-mod_api::__mod_api_impl_backend_areas!(
+crate::platform::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
+crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
     except(
         block_entities,
@@ -402,7 +408,7 @@ mod_api::__mod_api_impl_backend_areas!(
         player_world
     )
 );
-mod_api::__mod_api_impl_backend_mut_areas!(
+crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
         block_entities,
@@ -450,8 +456,8 @@ impl ServerHost for TestServer {
     }
 }
 
-impl mod_api::Backend for TestServer {}
-impl mod_api::BackendMut for TestServer {}
+impl crate::platform::Backend for TestServer {}
+impl crate::platform::BackendMut for TestServer {}
 
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
@@ -658,8 +664,10 @@ impl ItemsHost for TestServer {
 
     fn built_creative_tabs(
         &self,
-    ) -> Result<Option<std::sync::Arc<mod_api::CreativeModeTabs>>, mod_api::CreativeTabReadError>
-    {
+    ) -> Result<
+        Option<std::sync::Arc<crate::platform::CreativeModeTabs>>,
+        crate::platform::CreativeTabReadError,
+    > {
         Ok(None)
     }
 }
@@ -673,13 +681,16 @@ impl KeysBackend for TestServer {
         self.fake.entity_type_key_id(key)
     }
 
-    fn block_entity_type_key_id(&self, key: mod_api::BlockEntityTypeKey) -> Option<&str> {
+    fn block_entity_type_key_id(&self, key: crate::platform::BlockEntityTypeKey) -> Option<&str> {
         (KINETIC.get() == Some(&key)).then_some(crate::glue::kinetics::TYPE)
     }
 }
 
 impl BlockEntitiesBackend for TestServer {
-    fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<mod_api::BlockEntityTypeKey> {
+    fn block_entity_kind(
+        &self,
+        entity: BlockEntityRef,
+    ) -> Option<crate::platform::BlockEntityTypeKey> {
         self.fake.block_entity_kind(entity)
     }
 
@@ -692,8 +703,8 @@ impl BlockEntitiesBackend for TestServer {
         &self,
         _: BlockEntityRef,
         _: u32,
-    ) -> Result<Option<ItemStack>, mod_api::BlockEntityItemError> {
-        Err(mod_api::BlockEntityItemError::Unavailable)
+    ) -> Result<Option<ItemStack>, crate::platform::BlockEntityItemError> {
+        Err(crate::platform::BlockEntityItemError::Unavailable)
     }
 }
 
@@ -725,10 +736,10 @@ impl BlockEntitiesBackendMut for TestServer {
         &mut self,
         entity: BlockEntityRef,
         data: Compound,
-    ) -> Result<bool, mod_api::BlockEntityError> {
+    ) -> Result<bool, crate::platform::BlockEntityError> {
         let pos = entity.fields().position;
         let Some(saved) = self.entity_data.get_mut(&pos) else {
-            return Err(mod_api::BlockEntityError::Stale);
+            return Err(crate::platform::BlockEntityError::Stale);
         };
         saved.extend(data);
         let saved = saved.clone();
@@ -740,10 +751,10 @@ impl BlockEntitiesBackendMut for TestServer {
         &mut self,
         entity: BlockEntityRef,
         data: Compound,
-    ) -> Result<bool, mod_api::BlockEntityError> {
+    ) -> Result<bool, crate::platform::BlockEntityError> {
         let pos = entity.fields().position;
         let Some(saved) = self.entity_data.get_mut(&pos) else {
-            return Err(mod_api::BlockEntityError::Stale);
+            return Err(crate::platform::BlockEntityError::Stale);
         };
         *saved = data.clone();
         self.load_entity(pos, &data);
@@ -922,8 +933,8 @@ impl LevelCollisionBackend for TestServer {
         &self,
         level: LevelRef,
         pos: [i32; 3],
-        _: mod_api::BlockFace,
-        _: mod_api::SupportType,
+        _: crate::platform::BlockFace,
+        _: crate::platform::SupportType,
     ) -> Option<bool> {
         let state = self.level_block_state(level, pos)?;
         Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))

@@ -37,15 +37,15 @@ use super::{
 };
 use crate::glue::interaction::values::may_use_value_box;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    Compound, Hand, InteractionResult, ItemStack, PlayerRef, ServerHost, SoundSource, Tag, Text,
+};
 use create_engine::Block;
 use create_engine::factory::{self as fx, SLOTS};
 use create_engine::kinetics::Dir;
 use create_engine::steam::Face;
 use create_engine::stock::{
     self as st, GaugeStep, Input, Network, Order, Panel, PanelPos, RequestType,
-};
-use mod_api::{
-    Compound, Hand, InteractionResult, ItemStack, PlayerRef, ServerHost, SoundSource, Tag, Text,
 };
 
 /// The gauge's panels in its block entity's data, for its clients.
@@ -473,7 +473,7 @@ fn request_inputs(
 // ---------------------------------------------------------------------------------------------
 // What clients see
 
-fn panel_tag(host: &dyn mod_api::Host, n: &Net, pp: PanelPos, g: &Panel<Key>) -> Tag {
+fn panel_tag(host: &dyn crate::platform::Host, n: &Net, pp: PanelPos, g: &Panel<Key>) -> Tag {
     let flag = |b: bool| Tag::Byte(i8::from(b));
     let inputs: Vec<Tag> = g
         .inputs
@@ -546,15 +546,15 @@ fn panel_tag(host: &dyn mod_api::Host, n: &Net, pp: PanelPos, g: &Panel<Key>) ->
 /// block entity's published collision shape, which the game answers with), nothing for an entity.
 pub(super) struct Collision;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Collision {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Collision {
     fn collision_shape(
         &self,
-        _context: &dyn mod_api::LoopContext,
-        event: &mut mod_api::CollisionShapeEvent<'_>,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::CollisionShapeEvent<'_>,
     ) {
         if event.query.entity().is_some() {
-            *event.shape = Some(mod_api::VoxelShape::empty());
+            *event.shape = Some(crate::platform::VoxelShape::empty());
         }
     }
 }
@@ -569,7 +569,7 @@ pub(super) fn send_redraws(lv: &mut ServerLevel<'_>) {
     redraw.sort_unstable();
     redraw.dedup();
     for pos in redraw {
-        let host: &dyn mod_api::Host = &*lv.host;
+        let host: &dyn crate::platform::Host = &*lv.host;
         let list = with(dim, |n| {
             panels_at(n, pos)
                 .into_iter()
@@ -590,7 +590,7 @@ pub(super) fn send_redraws(lv: &mut ServerLevel<'_>) {
             // `getCollisionShape` gives these to a query with no entity ([`Collision`]).
             let _ = entity.set_shapes(
                 &mut *lv.host,
-                Some(mod_api::BlockEntityShapes {
+                Some(crate::platform::BlockEntityShapes {
                     collision: outline.clone(),
                     outline,
                 }),
@@ -653,7 +653,7 @@ pub(super) fn placed(
 /// A tuned one adds a panel where it was clicked; an untuned one is refused.
 pub(super) fn use_item_on(
     host: &mut dyn ServerHost,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     let stack = click.stack?.clone();
@@ -715,23 +715,23 @@ pub(super) fn hit_panel(
 /// hold (the board) or short click (`short_click`).
 pub(super) fn right_click(
     host: &mut dyn ServerHost,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
-) -> mod_api::Flow {
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
+) -> crate::platform::Flow {
     let click = event.click;
     let Some(player) = host.player(click.player) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     let dimension = click.dimension.key().id().to_string();
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     if super::block_at(&lv, click.pos) != Some(Block::FactoryGauge)
         || !may_use_value_box(&*lv.host, player)
     {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     let Some((pp, _, _)) = hit_panel(&lv, click.pos, click.hit.point) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     *event.cancellation_result = InteractionResult::Success;
     let empty = with(lv.dim, |n| {
@@ -740,7 +740,7 @@ pub(super) fn right_click(
     if empty && click.hand == Hand::Main {
         short_interact(&mut lv, player, click.hand, pp, false);
     }
-    mod_api::Flow::Cancel
+    crate::platform::Flow::Cancel
 }
 
 /// `LogisticsManager.mayInteract`: an unlocked network, or its owner.
@@ -1181,7 +1181,7 @@ pub(super) fn relocate(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelP
         let side = crate::glue::decor::face_of(fx::connected_direction(face, facing));
         let sturdy = lv
             .level
-            .block_face_sturdy(&*lv.host, behind, side, mod_api::SupportType::Full)
+            .block_face_sturdy(&*lv.host, behind, side, crate::platform::SupportType::Full)
             .unwrap_or(false);
         if !sturdy {
             say(lv.host, player, "create.factory_panel.relocation_aborted");
@@ -1249,7 +1249,7 @@ pub(super) fn relocate(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelP
         crate::glue::redstone::notify_link(dim, l.from.0);
     }
     with(dim, |n| n.redstone_checks.push(to));
-    let mut style = mod_api::text::TextStyle::default();
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some("green".to_owned());
     let _ = player.action_bar(
         lv.host,
@@ -1327,7 +1327,7 @@ pub(super) fn extra_drops(dim: usize, pos: [i32; 3]) -> usize {
 // Saving
 
 pub(super) fn save(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     n: &Net,
     now: u64,
     inside: &dyn Fn(&[i32; 3]) -> bool,
@@ -1429,7 +1429,7 @@ pub(super) fn save(
         .collect()
 }
 
-pub(super) fn load(host: &dyn mod_api::Host, n: &mut Net, now: u64, list: &[Compound]) {
+pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list: &[Compound]) {
     use super::{ints, pos_of, text};
     for c in list {
         let Some(pos) = pos_of(c) else { continue };
@@ -1708,7 +1708,11 @@ pub(super) fn set_craft(
 }
 
 /// A gauge's panels, for `create_debug stock`.
-pub(super) fn describe(host: &dyn mod_api::Host, dim: usize, pos: [i32; 3]) -> Option<String> {
+pub(super) fn describe(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    pos: [i32; 3],
+) -> Option<String> {
     let id = |k: &Key| body::item_id(host, &k.0);
     let panels: Vec<(u8, Panel<Key>)> = with(dim, |n| {
         panels_at(n, pos)
@@ -1756,7 +1760,10 @@ pub(super) fn describe(host: &dyn mod_api::Host, dim: usize, pos: [i32; 3]) -> O
 }
 
 /// The dimension index of a player's level.
-pub(super) fn dim_of(host: &dyn mod_api::Host, player: PlayerRef) -> Option<(usize, String)> {
+pub(super) fn dim_of(
+    host: &dyn crate::platform::Host,
+    player: PlayerRef,
+) -> Option<(usize, String)> {
     let d = player.dimension(host)?.to_string();
     Some((level_index(&d)?, d))
 }

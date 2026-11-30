@@ -3,7 +3,7 @@
 //! own client effect, drawn by its glue.
 
 use super::super::server::ServerLevel;
-use mod_api::{ExplosionInteraction, ExplosionSettings};
+use crate::platform::{ExplosionInteraction, ExplosionSettings};
 
 impl ServerLevel<'_> {
     /// `Level.explode(null, x, y, z, power, ExplosionInteraction.NONE)`: entities hurt and

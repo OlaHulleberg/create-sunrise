@@ -8,6 +8,7 @@ use super::{
     actors, add, axis_of, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
     put_back_blocks, state_of_text, state_text, state_with, take_blocks, turned_state,
 };
+use crate::platform::{BlockPart, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent};
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::bearing::{self, Turn};
@@ -16,7 +17,6 @@ use create_engine::contraption::{self, windmill_speed};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::pos::saturating_sub;
 use create_engine::world::BearingKind;
-use mod_api::{BlockPart, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -103,7 +103,7 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
 
 struct ChassisPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ChassisPart {
     /// `AbstractChassisBlock.useItemOn`: a slime ball on a glueable side glues it (on a glued
     /// side: every side that may be glued); sneaking with an empty hand unglues it. A linear
@@ -111,10 +111,10 @@ impl BlockPart for ChassisPart {
     /// (`glueAllowedOnSide`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -198,16 +198,16 @@ fn use_chassis(
 
 struct WindmillPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for WindmillPart {
     /// `WindmillBearingBlock.useItemOn` with an empty hand, not sneaking: assembled sails come
     /// apart now; otherwise they assemble on the next tick (`assembleNextTick`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -238,7 +238,7 @@ impl BlockPart for WindmillPart {
 
 struct MechanicalBearingPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for MechanicalBearingPart {
     /// `MechanicalBearingBlock.useItemOn` with an empty hand, not sneaking, for a player who
     /// may build: a turning structure comes apart now (`disassemble`, turned to the nearest
@@ -246,10 +246,10 @@ impl BlockPart for MechanicalBearingPart {
     /// (`assembleNextTick`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -1984,8 +1984,8 @@ mod gantry_tests {
         isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
+    use crate::platform::{Compound, Tag};
     use create_engine::Block;
-    use mod_api::{Compound, Tag};
 
     /// A gantry carriage is one of the blocks it carries, so `actors::carry` takes its owner
     /// (`Subsystem::carry_out`) as `tick_gantries` assembles it: its placer, read before that,
@@ -2249,8 +2249,8 @@ mod stop_tests {
         AIR, BEARING_UP, MOTOR_UP, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
+    use crate::platform::Compound;
     use create_engine::bearing::Turn;
-    use mod_api::Compound;
 
     const MOTOR: [i32; 3] = [10, 64, 20];
     const BEARING: [i32; 3] = [10, 65, 20];

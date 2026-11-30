@@ -2,7 +2,7 @@
 //! becomes limestone beside honey and scoria beside chocolate. The host applies these
 //! declarations on placement and neighbour changes, including the fizz.
 
-use mod_api::{FluidBecomes, FluidInteraction, FluidNeighbour, PlacedState, Registrar};
+use crate::platform::{FluidBecomes, FluidInteraction, FluidNeighbour, PlacedState, Registrar};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let lava = r.fluid_key("minecraft:lava");

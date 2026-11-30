@@ -9,10 +9,10 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::platform::{ParticleProvider, Registrar};
 use create_engine::Block;
 use create_engine::gauge::SpeedLevel;
 use create_engine::kinetics::Axis;
-use mod_api::{ParticleProvider, Registrar};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -29,7 +29,8 @@ thread_local! {
 static TICKS: AtomicI64 = AtomicI64::new(0);
 static GOGGLES: AtomicBool = AtomicBool::new(false);
 
-pub(super) static TYPE: std::sync::OnceLock<mod_api::ParticleType<()>> = std::sync::OnceLock::new();
+pub(super) static TYPE: std::sync::OnceLock<crate::platform::ParticleType<()>> =
+    std::sync::OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let ty = crate::glue::particle_type(r, NAME);
@@ -190,9 +191,9 @@ pub struct Indicator;
 impl ParticleProvider for Indicator {
     fn create_particle(
         &self,
-        spawn: &mut mod_api::ParticleSpawn<'_, ()>,
-        _particle: &mut dyn mod_api::ParticleTickView,
-    ) -> Option<Box<dyn mod_api::CustomParticle>> {
+        spawn: &mut crate::platform::ParticleSpawn<'_, ()>,
+        _particle: &mut dyn crate::platform::ParticleTickView,
+    ) -> Option<Box<dyn crate::platform::CustomParticle>> {
         Some(Box::new(Instance {
             spark: decode(spawn.velocity),
             placed: None,
@@ -213,11 +214,11 @@ struct Instance {
     placed: Option<Placed>,
 }
 
-impl mod_api::CustomParticle for Instance {
+impl crate::platform::CustomParticle for Instance {
     fn tick(
         &mut self,
-        p: &mut dyn mod_api::ParticleTickView,
-        _level: &dyn mod_api::ParticleLevelView,
+        p: &mut dyn crate::platform::ParticleTickView,
+        _level: &dyn crate::platform::ParticleLevelView,
     ) {
         let Placed { origin, spark: s } = match self.placed {
             Some(placed) => placed,

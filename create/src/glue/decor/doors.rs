@@ -5,12 +5,12 @@
 //! animation is each client's own (`LerpedFloat.linear`, 0.15 a tick); the server's (`blocks`)
 //! only decides when the door shows its block again.
 
-use create_engine::door::{FoldStep, fold_pose, slide_offset};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockKey,
     BlockPart, ClientHost, HostBlockStates, Registrar,
 };
+use create_engine::door::{FoldStep, fold_pose, slide_offset};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -88,10 +88,10 @@ std::thread_local! {
 
 struct DoorEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for DoorEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for DoorEntity {
     /// `createRenderBoundingBox().inflate(1)`: the panel reaches into the next block.
     fn block_entity_render_bounding_box(
@@ -105,7 +105,7 @@ impl BlockEntityPart for DoorEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let facts = host.block_states();

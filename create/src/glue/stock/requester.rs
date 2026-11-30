@@ -10,12 +10,12 @@ use super::super::server::ServerLevel;
 use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{Key, with};
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::stock::Order;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Text,
 };
+use create_engine::stock::Order;
 use std::cell::RefCell;
 
 /// Server to client: open the screen; client to server: the settings.
@@ -328,7 +328,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         );
         let w = draw.text_width(&title);
         draw.text(&title, [x + 117.0 - w / 2.0, y + 4.0], 0xFF3D_3C48, false);
-        if let Some(item) = mod_api::Identifier::parse("create:redstone_requester")
+        if let Some(item) = crate::platform::Identifier::parse("create:redstone_requester")
             .ok()
             .and_then(|i| host.item_key(&i))
         {

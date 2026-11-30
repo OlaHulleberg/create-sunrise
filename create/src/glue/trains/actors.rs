@@ -128,7 +128,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
 /// controls it carries (`cargo`'s extras) turning their kinds off (`startMoving`). A carriage's
 /// interfaces never stall it (`onCarriage`): `cargo` runs them.
 fn carriage_actors(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     dim: usize,
     train: u32,
     car: usize,
@@ -209,7 +209,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
         };
         let drivers = super::controls::drivers(dim, train);
         for e in found {
-            let host: &dyn mod_api::Host = &*lv.host;
+            let host: &dyn crate::platform::Host = &*lv.host;
             if lv.host.item_entity(e).is_some() || lv.host.living(e).is_none() {
                 continue;
             }
@@ -253,7 +253,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             {
                 continue;
             }
-            if e.classification(&*lv.host) == Some(mod_api::MobCategory::Monster) {
+            if e.classification(&*lv.host) == Some(crate::platform::MobCategory::Monster) {
                 damage *= 2.0;
             }
             let amount = (damage * 16.0).floor() as f32;
@@ -263,7 +263,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 &mut *lv.host,
                 "minecraft:entity.player.attack.crit",
                 at,
-                mod_api::SoundSource::Neutral,
+                crate::platform::SoundSource::Neutral,
                 1.0,
                 0.75,
                 None,

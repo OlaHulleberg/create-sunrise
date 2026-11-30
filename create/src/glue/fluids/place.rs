@@ -7,13 +7,13 @@
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::kinetics::dir_name;
+use crate::platform::{BlockPart, BlockState, LevelHost, StateForPlacementEvent};
 use create_engine::Block;
 use create_engine::fluids::{self, Cell, Gate};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::place::{Neighbours, horizontal_direction, ordered_by_nearest};
 use create_engine::steam::Face;
-use mod_api::{BlockPart, BlockState, LevelHost, StateForPlacementEvent};
 
 /// The blocks this module places.
 pub(super) const PLACED: [Block; 7] = [
@@ -101,11 +101,11 @@ fn set(level: &dyn LevelHost, state: BlockState, props: &[(&str, &str)]) -> Bloc
     })
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Placement {
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
@@ -255,7 +255,12 @@ impl BlockPart for Placement {
 pub(super) struct TankItem;
 
 /// Tank layers to fill: level, the player, the hand holding the tanks, the positions.
-type Layer = (usize, mod_api::PlayerRef, mod_api::Hand, Vec<[i32; 3]>);
+type Layer = (
+    usize,
+    crate::platform::PlayerRef,
+    crate::platform::Hand,
+    Vec<[i32; 3]>,
+);
 
 thread_local! {
     static LAYERS: std::cell::RefCell<Vec<Layer>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -265,12 +270,12 @@ pub(super) fn reset() {
     LAYERS.with_borrow_mut(Vec::clear);
 }
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for TankItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for TankItem {
     fn on_block_placed_by(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::OnBlockPlacedByEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::OnBlockPlacedByEvent<'_>,
     ) {
         use super::super::items;
         let Some(player) = event.placer else {
@@ -289,8 +294,8 @@ impl mod_api::ItemPart for TankItem {
             return;
         }
         let up = match event.face {
-            mod_api::BlockFace::Up => true,
-            mod_api::BlockFace::Down => false,
+            crate::platform::BlockFace::Up => true,
+            crate::platform::BlockFace::Down => false,
             _ => return,
         };
         let Some(dim) = event
@@ -337,7 +342,9 @@ impl mod_api::ItemPart for TankItem {
                 if tank {
                     continue;
                 }
-                if mod_api::HostBlockStates::block_states(&*host).replaceable(state) != Some(true) {
+                if crate::platform::HostBlockStates::block_states(&*host).replaceable(state)
+                    != Some(true)
+                {
                     return;
                 }
                 free.push(p);
@@ -348,7 +355,7 @@ impl mod_api::ItemPart for TankItem {
         }
         // The stack still holds the tank just placed (it is used up after this).
         let tank_key = event.stack.item();
-        let hand = [mod_api::Hand::Main, mod_api::Hand::Off]
+        let hand = [crate::platform::Hand::Main, crate::platform::Hand::Off]
             .into_iter()
             .find(|h| items::held(&*host, player, *h).is_some_and(|s| s.item() == tank_key));
         let Some(hand) = hand else {

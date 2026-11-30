@@ -22,13 +22,13 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::Placed;
-use create_engine::symmetry::{self, ENABLE_KEY, Kind, MIRROR_KEY, Wand};
-use mod_api::{
+use crate::platform::{
     BlockState, BreakBlockEvent, ClientHost, Compound, Hand, Host, HostBlockStates, HostSide,
     Identifier, InteractionResult, ItemPart, ItemStack, LightCoords, LightLayer, ModelInstance,
     ModelRef, Overlay, ParticleKey, ParticleOptions, PlayerRef, ServerHost,
     SubmitCustomGeometryEvent, Tag, UseItemEvent, UseOnEvent,
 };
+use create_engine::symmetry::{self, ENABLE_KEY, Kind, MIRROR_KEY, Wand};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -37,7 +37,7 @@ const WAND: &str = "create:wand_of_symmetry";
 
 pub(super) struct WandPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for WandPart {
     /// `SymmetryWandItem.useOn`: sneaking opens its screen on the client; otherwise (main hand)
     /// the mirror moves before the clicked face.
@@ -218,7 +218,7 @@ fn turned(host: &dyn Host, state: BlockState, turns: &[symmetry::Turn]) -> Block
 }
 
 /// `player.getInventory()` giving up one item of `item` (`ItemHelper.extract`'s first match).
-fn take_one(host: &mut dyn ServerHost, player: PlayerRef, item: mod_api::ItemKey) -> bool {
+fn take_one(host: &mut dyn ServerHost, player: PlayerRef, item: crate::platform::ItemKey) -> bool {
     let slots = player.inventory_slots(&*host).unwrap_or_default();
     let Some((slot, stack)) = slots.into_iter().find(|(_, s)| s.item() == item) else {
         return false;
@@ -229,7 +229,10 @@ fn take_one(host: &mut dyn ServerHost, player: PlayerRef, item: mod_api::ItemKey
 }
 
 /// The player a placement or a break is by.
-fn player_of(host: &mut dyn ServerHost, placer: Option<mod_api::EntityRef>) -> Option<PlayerRef> {
+fn player_of(
+    host: &mut dyn ServerHost,
+    placer: Option<crate::platform::EntityRef>,
+) -> Option<PlayerRef> {
     let uuid = placer?.uuid(host)?;
     host.player(uuid)
 }
@@ -287,7 +290,7 @@ pub(crate) fn obstructed(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3])
         host,
         state,
         pos,
-        mod_api::BlockShapeKind::Collision,
+        crate::platform::BlockShapeKind::Collision,
     ) else {
         return false;
     };
@@ -521,7 +524,7 @@ thread_local! {
 
 static END_ROD: std::sync::OnceLock<ParticleKey> = std::sync::OnceLock::new();
 
-pub(super) fn register(r: &mut dyn mod_api::Registrar) {
+pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
 }
 

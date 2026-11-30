@@ -11,8 +11,8 @@
 
 use super::super::net;
 use crate::glue::owned::OwnedEquipment as _;
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SoundPlay, Tag, Text,
@@ -392,8 +392,8 @@ pub(crate) fn tick(host: &mut dyn ClientHost) {
 /// player's inventory where the menu puts them.
 pub(crate) fn open_screen(
     _host: &dyn ClientHost,
-    open: mod_api::MenuScreenOpen<'_>,
-) -> Option<mod_api::MenuScreen> {
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<crate::platform::MenuScreen> {
     let attribute = attribute_menu(open.menu)?;
     let opened = Opened::decode(open.extra).unwrap_or_default();
     OPEN.with_borrow_mut(|o| *o = Some(Open::new(attribute, opened)));
@@ -404,13 +404,13 @@ pub(crate) fn open_screen(
     } else {
         (0..LIST_SLOTS).map(|i| list_slot([0.0, 0.0], i)).collect()
     };
-    let layout = mod_api::MenuScreenLayout {
+    let layout = crate::platform::MenuScreenLayout {
         width: w[0] - 2.0 * l.offset[0],
         height: w[1] - 2.0 * l.offset[1],
         slots: slots
             .into_iter()
             .map(|position| {
-                Some(mod_api::ScreenSlot {
+                Some(crate::platform::ScreenSlot {
                     position,
                     no_item_icon: None,
                 })
@@ -423,7 +423,7 @@ pub(crate) fn open_screen(
         ..Default::default()
     };
     Some(
-        mod_api::MenuScreen::new(layout)
+        crate::platform::MenuScreen::new(layout)
             .with_draw(move |host, frame, draw| screen_draw(host, attribute, frame, draw))
             .with_click(move |host, frame, right| screen_click(host, attribute, frame, right))
             .with_tooltip(move |host, frame, slot, lines| {
@@ -435,8 +435,8 @@ pub(crate) fn open_screen(
 fn screen_draw(
     host: &dyn ClientHost,
     attribute: bool,
-    frame: mod_api::MenuScreenFrame<'_>,
-    draw_cx: &mut dyn mod_api::DrawContext,
+    frame: crate::platform::MenuScreenFrame<'_>,
+    draw_cx: &mut dyn crate::platform::DrawContext,
 ) {
     let mouse = frame.pointer.map(|p| p as f32);
     let origin = frame.origin;
@@ -454,7 +454,7 @@ fn screen_draw(
 fn screen_click(
     host: &dyn ClientHost,
     attribute: bool,
-    frame: mod_api::MenuScreenFrame<'_>,
+    frame: crate::platform::MenuScreenFrame<'_>,
     right: bool,
 ) -> Option<i32> {
     if right {
@@ -476,9 +476,9 @@ fn screen_click(
 fn screen_tooltip(
     host: &dyn ClientHost,
     attribute: bool,
-    frame: mod_api::MenuScreenFrame<'_>,
+    frame: crate::platform::MenuScreenFrame<'_>,
     slot: Option<u32>,
-    out: &mut Vec<(mod_api::Text, u32)>,
+    out: &mut Vec<(crate::platform::Text, u32)>,
 ) {
     let at = frame.at;
     let lines = with_open(attribute, |o| {
@@ -509,14 +509,14 @@ fn screen_tooltip(
 /// The filters' menus: their ghost slots.
 pub(crate) struct FilterScreen;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl MenuPart for FilterScreen {
     /// `HeldItemGhostItemMenu.stillValid`: the filter it opened from is still in that hand
     /// (the selected slot is checked each tick, `filters::player_tick`).
     fn menu_still_valid(
         &self,
-        _context: &dyn mod_api::LoopContext,
-        event: &mut mod_api::MenuStillValidEvent<'_>,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::MenuStillValidEvent<'_>,
     ) {
         if let Some(opened) = &event.opening_item {
             event.valid &= opened.stack_matches;
@@ -525,24 +525,30 @@ impl MenuPart for FilterScreen {
 
     fn menu_clicked(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuClickedEvent<'_>,
-    ) -> mod_api::Flow {
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuClickedEvent<'_>,
+    ) -> crate::platform::Flow {
         super::filters::menu_clicked(host, event)
     }
 
     fn menu_removed(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuRemovedEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
         super::filters::menu_removed(host, event);
     }
 
     /// The ghost slots take nothing from the cursor and give nothing up: the server's clicks
     /// copy into them, and the client's own prediction leaves them alone.
-    fn menu_slot_rules(&self, _host: &dyn Host, event: &mut mod_api::MenuSlotRulesEvent<'_>) {
-        if attribute_menu(event.menu).is_some() && event.container == mod_api::MenuContainer::Main {
+    fn menu_slot_rules(
+        &self,
+        _host: &dyn Host,
+        event: &mut crate::platform::MenuSlotRulesEvent<'_>,
+    ) {
+        if attribute_menu(event.menu).is_some()
+            && event.container == crate::platform::MenuContainer::Main
+        {
             event.may_place = false;
             event.may_pickup = false;
         }

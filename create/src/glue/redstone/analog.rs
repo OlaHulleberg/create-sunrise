@@ -18,13 +18,13 @@ use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::subsystem::Subsystem;
 use crate::glue::world::{try_with_world, with_world};
-use create_engine::Block;
-use create_engine::comparator as cmp;
-use create_engine::parts::StateInfo;
-use mod_api::{
+use crate::platform::{
     AnalogOutputEvent, BlockPart, ContentsChangedEvent, HasAnalogOutputEvent, LevelHost, Registrar,
     ServerHost,
 };
+use create_engine::Block;
+use create_engine::comparator as cmp;
+use create_engine::parts::StateInfo;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -205,7 +205,7 @@ fn analog_level(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<i32> {
 
 struct AnalogBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for AnalogBlock {
     fn has_analog_output(&self, _level: &dyn LevelHost, event: &mut HasAnalogOutputEvent) {
         if states::id(event.state).is_some() {
@@ -216,7 +216,7 @@ impl BlockPart for AnalogBlock {
     /// `getAnalogOutputSignal`: no Create block reads differently by side.
     fn analog_output(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
+        _level: &mut dyn crate::platform::LevelRandomHost,
         event: &mut AnalogOutputEvent,
     ) {
         let Some((block, info)) = states::id(event.state).and_then(info) else {
@@ -247,7 +247,7 @@ impl BlockPart for AnalogBlock {
 /// (`ItemVaultBlockEntity.updateComparators`), after the tick.
 struct ContentsBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ContentsBlock {
     fn contents_changed(&self, host: &mut dyn ServerHost, event: &mut ContentsChangedEvent) {
         let Some((block, _)) = states::id(event.state).and_then(info) else {

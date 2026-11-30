@@ -18,11 +18,11 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::subsystem::Placed;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     Compound, CriterionContext, CriterionTest, CriterionTestError, Flow, Identifier, PlayerRef,
     ServerHost, Tag,
 };
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -332,7 +332,7 @@ pub(crate) fn gauge_read(pos: [i32; 3]) {
 /// A client tick of the stressometer at `pos`, its dial's target `dial`: read by the goggles
 /// and not yet told, the server hears of it (`GaugeObservedPacket`); new data from the server
 /// (`read` with `clientPacket`) lets it be told again.
-pub(crate) fn gauge_tick(host: &mut dyn mod_api::ClientHost, pos: [i32; 3], dial: f32) {
+pub(crate) fn gauge_tick(host: &mut dyn crate::platform::ClientHost, pos: [i32; 3], dial: f32) {
     let send = GAUGE_SEEN.with_borrow_mut(|(seen, sent, dials)| {
         if dials.insert(pos, dial).is_some_and(|d| d != dial) && *sent == Some(pos) {
             *sent = None;
@@ -404,7 +404,12 @@ const EJECTOR_AWARD: &str = "create:ejector_award";
 
 /// `EjectorBlockEntity.activateDeferred`, on the client it launches: thrown 25 blocks or more,
 /// the player is told `EJECTOR_MAXED` (`EjectorAwardPacket`).
-pub(crate) fn ejector_launched(host: &mut dyn mod_api::ClientHost, pos: [i32; 3], h: i32, v: i32) {
+pub(crate) fn ejector_launched(
+    host: &mut dyn crate::platform::ClientHost,
+    pos: [i32; 3],
+    h: i32,
+    v: i32,
+) {
     if h * h + v * v >= 25 * 25 {
         let data: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
         super::net::send_to_server(host, EJECTOR_AWARD, &data);
@@ -533,8 +538,8 @@ pub(crate) fn diving(host: &mut dyn ServerHost, player: PlayerRef, breathes: boo
 }
 
 /// `CardboardArmorHandler.testForStealth`: crouching, not flying, in four pieces of cardboard.
-pub(crate) fn hiding_in_cardboard(host: &dyn mod_api::Host, player: PlayerRef) -> bool {
-    use mod_api::EquipmentSlot as S;
+pub(crate) fn hiding_in_cardboard(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
+    use crate::platform::EquipmentSlot as S;
     if player.entity().is_crouching(host) != Some(true)
         || player.abilities(host).is_some_and(|a| a.flying)
     {
@@ -557,7 +562,7 @@ pub(crate) fn hiding_in_cardboard(host: &dyn mod_api::Host, player: PlayerRef) -
 /// `SmithingMenuMixin`: a piece of cardboard armour taken from a smithing table (trimmed).
 pub(crate) fn item_smithed(
     host: &mut dyn ServerHost,
-    event: &mut mod_api::PlayerItemSmithedEvent<'_>,
+    event: &mut crate::platform::PlayerItemSmithedEvent<'_>,
 ) {
     let id = event.result.item().name(&*host);
     let cardboard = ["helmet", "chestplate", "leggings", "boots"]
@@ -840,7 +845,7 @@ fn red_signals(lv: &mut ServerLevel<'_>) {
 
 /// `ItemTossEvent`: a player throws a package (`PackageEntity.tossedBy`; a package here is an
 /// item): its entity is remembered with them, for [`package_landed`].
-pub(crate) fn item_tossed(host: &mut dyn ServerHost, event: &mut mod_api::ItemTossEvent) {
+pub(crate) fn item_tossed(host: &mut dyn ServerHost, event: &mut crate::platform::ItemTossEvent) {
     let package = event
         .item
         .stack(&*host)
@@ -856,7 +861,10 @@ pub(crate) fn item_tossed(host: &mut dyn ServerHost, event: &mut mod_api::ItemTo
 }
 
 /// The player who threw the package item entity `entity`, when `stack` is still that package.
-pub(crate) fn package_thrower(entity: u32, stack: &Option<mod_api::ItemStack>) -> Option<u128> {
+pub(crate) fn package_thrower(
+    entity: u32,
+    stack: &Option<crate::platform::ItemStack>,
+) -> Option<u128> {
     stack.as_ref()?;
     TOSSED.with_borrow(|t| t.get(&entity).copied())
 }
@@ -867,7 +875,7 @@ pub(crate) fn package_landed(
     lv: &mut ServerLevel<'_>,
     thrower: Option<u128>,
     pos: [i32; 3],
-    left: &Option<mod_api::ItemStack>,
+    left: &Option<crate::platform::ItemStack>,
 ) {
     let Some(uuid) = thrower.filter(|_| left.is_none()) else {
         return;
@@ -953,7 +961,7 @@ impl Subsystem for Owners {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let placed = PENDING.with_borrow_mut(|p| {
             let i = p.iter().position(|e| e.0 == dim && e.1 == pos)?;
@@ -1035,8 +1043,12 @@ impl Subsystem for Owners {
     }
 
     /// `CardboardArmorHandler.playerHitboxChangesWhenHidingAsBox`: a player hiding as a box.
-    fn player_tick(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
-        let mod_api::HostSide::Server(host) = host else {
+    fn player_tick(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::PlayerTickPostEvent,
+    ) {
+        let crate::platform::HostSide::Server(host) = host else {
             return;
         };
         // Its size changes as it starts to hide (`EntityEvent.Size` on the pose's change).

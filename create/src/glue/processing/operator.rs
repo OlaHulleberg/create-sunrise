@@ -13,14 +13,14 @@ use super::super::items::{creative, obstructed, sneaking};
 use super::super::server::ServerLevel;
 use super::super::states;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockFace, BlockState, ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    Registrar, ServerHost, UseOnEvent,
+};
 use create_engine::Block;
 use create_engine::belt::Slope;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
-use mod_api::{
-    BlockFace, BlockState, ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    Registrar, ServerHost, UseOnEvent,
-};
 
 /// The blocks whose items are `AssemblyOperatorBlockItem`s (`AllBlocks`).
 const OPERATORS: [Block; 4] = [
@@ -72,7 +72,7 @@ fn moved_spot(
 
 struct OperatorItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for OperatorItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {

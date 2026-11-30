@@ -6,12 +6,12 @@
 //! read-only client).
 
 use crate::glue::net;
-use create_engine::display::{Config, Source};
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, SoundPlay,
 };
+use create_engine::display::{Config, Source};
 use std::cell::RefCell;
 
 /// Server to client: open the screen; client to server: the settings chosen.
@@ -358,11 +358,11 @@ fn summary_inputs(c: &Config) -> [ScrollInput; 2] {
     ]
 }
 
-fn styled(text: String, color: &str, italic: bool) -> mod_api::Text {
-    let mut style = mod_api::text::TextStyle::default();
+fn styled(text: String, color: &str, italic: bool) -> crate::platform::Text {
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some(color.to_owned());
     style.italic = italic.then_some(true);
-    mod_api::Text::literal(text).with_style(style)
+    crate::platform::Text::literal(text).with_style(style)
 }
 
 fn choice_input(width: f32, first_row: bool) -> [f32; 4] {
@@ -595,15 +595,15 @@ fn draw(
     );
 }
 
-fn item_key(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
-    mod_api::Identifier::parse(id)
+fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
 }
 
 /// The item of the block at `pos` this client shows (`getCloneItemStack`, by name): a nixie
 /// tube of any colour is the orange one's.
-fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<mod_api::ItemKey> {
+fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::ItemKey> {
     let state = host.level(host.dimension())?.block_state(host, pos)?;
     let text = host.block_state_string(state)?;
     let name = text.split('[').next()?;

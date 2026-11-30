@@ -3,7 +3,7 @@
 //! cyan (`getBarWidth`, `getBarColor`).
 
 use super::custom;
-use mod_api::{ClientHost, ItemBarEvent, ItemPart, Tag};
+use crate::platform::{ClientHost, ItemBarEvent, ItemPart, Tag};
 
 /// The transitional items, as `AllItems.sequencedIngredient` registers them.
 pub(super) const IDS: [&str; 3] = [
@@ -14,7 +14,7 @@ pub(super) const IDS: [&str; 3] = [
 
 pub(super) struct Transitional;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Transitional {
     fn item_bar(&self, _host: &dyn ClientHost, event: &mut ItemBarEvent<'_>) {
         let progress = progress(&custom(event.stack));
@@ -26,7 +26,7 @@ impl ItemPart for Transitional {
 }
 
 /// `getProgress`: the `progress` of the stack's `create:sequenced_assembly` (0 without one).
-fn progress(custom: &mod_api::Compound) -> f32 {
+fn progress(custom: &crate::platform::Compound) -> f32 {
     let Some(Tag::Compound(c)) = custom.get(&"create:sequenced_assembly".into()) else {
         return 0.0;
     };
@@ -53,9 +53,9 @@ mod tests {
     fn bar_goes_from_amber_to_cyan() {
         assert_eq!(mix(0xFFC074, 0x46FFE0, 0.0), 0xFFC074);
         assert_eq!(mix(0xFFC074, 0x46FFE0, 1.0), 0x46FFE0);
-        let mut c = mod_api::Compound::new();
+        let mut c = crate::platform::Compound::new();
         assert_eq!(progress(&c), 0.0);
-        let mut s = mod_api::Compound::new();
+        let mut s = crate::platform::Compound::new();
         s.insert("progress".into(), Tag::Float(0.5f32.to_bits()));
         c.insert("create:sequenced_assembly".into(), Tag::Compound(s));
         assert_eq!(progress(&c), 0.5);

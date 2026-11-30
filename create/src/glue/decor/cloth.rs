@@ -13,9 +13,9 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, face_of};
+use crate::platform::{BlockEntityPart, BlockPart, ClientHost, Compound, SupportType, Tag};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
-use mod_api::{BlockEntityPart, BlockPart, ClientHost, Compound, SupportType, Tag};
 
 /// The culled sides of a table cloth in its block entity's data: a bit per side, south, west,
 /// north, east (`Direction.get2DDataValue`).
@@ -74,15 +74,15 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 pub(super) struct ClothDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ClothDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for ClothDraw {
     fn block_entity_submit(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(kind) = event

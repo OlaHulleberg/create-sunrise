@@ -31,13 +31,13 @@ use super::info_at;
 use super::items::{self, face, random_angle, stack_limit, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::{Compound, PlayerRef, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::arm::{self, Kind, Point, Stack};
 use create_engine::depot;
 use create_engine::ejector;
 use create_engine::kinetics::Dir;
 use create_engine::pos::{checked_add, checked_sub};
-use mod_api::{Compound, PlayerRef, ServerHost, Tag};
 use std::collections::HashMap;
 
 /// Mechanical arms and weighted ejectors.
@@ -195,18 +195,18 @@ impl Subsystem for Arms {
 
     fn right_click_block(
         &self,
-        mut host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
-    ) -> mod_api::Flow {
+        mut host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
+    ) -> crate::platform::Flow {
         if put_on_goggles(&mut host, event) {
-            return mod_api::Flow::Cancel;
+            return crate::platform::Flow::Cancel;
         }
         let again = match &mut host {
-            mod_api::HostSide::Server(h) => mod_api::HostSide::Server(&mut **h),
-            mod_api::HostSide::Client(h) => mod_api::HostSide::Client(&mut **h),
+            crate::platform::HostSide::Server(h) => crate::platform::HostSide::Server(&mut **h),
+            crate::platform::HostSide::Client(h) => crate::platform::HostSide::Client(&mut **h),
         };
         match select_point(again, event) {
-            mod_api::Flow::Continue => select_ejector_target(host, event),
+            crate::platform::Flow::Continue => select_ejector_target(host, event),
             cancel => cancel,
         }
     }
@@ -215,10 +215,10 @@ impl Subsystem for Arms {
         &self,
         host: &mut dyn ServerHost,
         event: &mut crate::glue::subsystem::Placed,
-    ) -> mod_api::Flow {
+    ) -> crate::platform::Flow {
         arm_placed(host, event);
         ejector_placed(host, event);
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 
     /// `EjectorTriggerPacket`: a player's client stands on a charged ejector.
@@ -265,7 +265,7 @@ impl Subsystem for Arms {
 
     fn server_message(
         &self,
-        host: &mut dyn mod_api::ClientHost,
+        host: &mut dyn crate::platform::ClientHost,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -282,19 +282,23 @@ impl Subsystem for Arms {
 
     fn prepare_render_buffers(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         super::client::prepare_arm_points(host, event);
     }
 
-    fn client_tick(&self, host: &mut dyn mod_api::ClientHost) {
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         super::client::tick_client_arms(host);
         super::client::tick_ejector_arc(host);
         super::client::trigger_from_local_player(host);
     }
 
-    fn register(&self, r: &mut dyn mod_api::Registrar, _cx: &mod_api::RegistrationContext) {
+    fn register(
+        &self,
+        r: &mut dyn crate::platform::Registrar,
+        _cx: &crate::platform::RegistrationContext,
+    ) {
         super::client::register_particles(r);
     }
 
@@ -378,8 +382,8 @@ fn property(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> Option<String> {
 fn peek(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    side: mod_api::Direction,
-) -> Option<mod_api::ItemStack> {
+    side: crate::platform::Direction,
+) -> Option<crate::platform::ItemStack> {
     let from = items::items_at(lv, pos, Some(side))?;
     let host = &mut *lv.host;
     (0..from.size(host)).find_map(|i| {
@@ -398,8 +402,8 @@ const ARM_FAKE: (u128, &str) = (0x9e2f_aded_cafe_4ec2_c314_dad1_29ae_9720, "Mech
 fn use_on_top(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    stack: mod_api::ItemStack,
-) -> Option<mod_api::ItemStack> {
+    stack: crate::platform::ItemStack,
+) -> Option<crate::platform::ItemStack> {
     let Some(fake) = lv.host.fake_player(lv.level, ARM_FAKE.0, ARM_FAKE.1) else {
         return Some(stack);
     };
@@ -408,10 +412,11 @@ fn use_on_top(
         f64::from(pos[1]) + 1.7,
         f64::from(pos[2]) + 0.5,
     ];
-    let setup = mod_api::PlayerActionSetup::new(Some(stack.clone()), eye, 0.0, 90.0, false);
-    let hit = mod_api::BlockHit::new([eye[0], f64::from(pos[1]) + 1.0, eye[2]], [0, 1, 0], false);
-    let action = mod_api::PlayerAction::UseOn {
-        hand: mod_api::Hand::Main,
+    let setup = crate::platform::PlayerActionSetup::new(Some(stack.clone()), eye, 0.0, 90.0, false);
+    let hit =
+        crate::platform::BlockHit::new([eye[0], f64::from(pos[1]) + 1.0, eye[2]], [0, 1, 0], false);
+    let action = crate::platform::PlayerAction::UseOn {
+        hand: crate::platform::Hand::Main,
         pos,
         hit,
     };
@@ -481,7 +486,7 @@ fn put_slots(
     let before = current.clone();
     let left = create_engine::processing::insert_stacked(&mut current, item, count, max);
     if !simulate && left != count {
-        let set: Vec<(u32, Option<mod_api::ItemStack>)> = slots
+        let set: Vec<(u32, Option<crate::platform::ItemStack>)> = slots
             .zip(current.into_iter().zip(before))
             .filter(|(_, (now, was))| now != was)
             .map(|(i, (s, _))| {
@@ -613,7 +618,7 @@ impl arm::World for ArmWorld<'_, '_> {
                 if property(lv, pos, "has_record").as_deref() != Some("true") {
                     return None;
                 }
-                let up = mod_api::Direction::Up;
+                let up = crate::platform::Direction::Up;
                 let record = peek(lv, pos, up)?;
                 let record = if simulate {
                     record
@@ -625,7 +630,7 @@ impl arm::World for ArmWorld<'_, '_> {
             }
             // ComposterPoint.extract: what its bottom gives (the bone meal of a full one).
             Kind::Composter => {
-                let side = mod_api::Direction::Down;
+                let side = crate::platform::Direction::Down;
                 let s = peek(lv, pos, side)?;
                 let n = s.count().min(u32::from(amount));
                 if n == 0 {
@@ -875,10 +880,14 @@ impl ArmWorld<'_, '_> {
                 let Some(one) = items::stack_of(&*lv.host, item, 1) else {
                     return count;
                 };
-                let kind = mod_api::Identifier::parse("minecraft:campfire_cooking").ok();
+                let kind = crate::platform::Identifier::parse("minecraft:campfire_cooking").ok();
                 let cookable = kind.is_some_and(|k| {
                     lv.level
-                        .recipe_for(&*lv.host, &k, &mod_api::RecipeInput::Single(one.clone()))
+                        .recipe_for(
+                            &*lv.host,
+                            &k,
+                            &crate::platform::RecipeInput::Single(one.clone()),
+                        )
                         .ok()
                         .flatten()
                         .is_some()
@@ -899,7 +908,7 @@ impl ArmWorld<'_, '_> {
                 let Some(stack) = items::stack_of(&*lv.host, item, u32::from(count)) else {
                     return count;
                 };
-                let up = mod_api::Direction::Up;
+                let up = crate::platform::Direction::Up;
                 if simulate {
                     let room = items::insert_room(lv, pos, up, &stack).unwrap_or(0);
                     return count - room.min(u32::from(count)) as u8;
@@ -919,7 +928,7 @@ impl ArmWorld<'_, '_> {
                     return count;
                 }
                 // Through the jukebox's item handler (`setTheItem`: it plays).
-                let up = mod_api::Direction::Up;
+                let up = crate::platform::Direction::Up;
                 let went = if simulate {
                     items::insert_room(lv, pos, up, &one).unwrap_or(0)
                 } else {
@@ -950,7 +959,7 @@ impl ArmWorld<'_, '_> {
                         &mut *lv.host,
                         "minecraft:block.respawn_anchor.charge",
                         at,
-                        mod_api::SoundSource::Blocks,
+                        crate::platform::SoundSource::Blocks,
                         1.0,
                         1.0,
                         None,
@@ -1280,7 +1289,7 @@ pub(super) fn export_to_belt_funnel(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     f: super::funnel::FunnelState,
-    stack: &mod_api::ItemStack,
+    stack: &crate::platform::ItemStack,
     simulate: bool,
 ) -> Option<u32> {
     if f.belt != Some(create_engine::funnel::BeltShape::Pulling) {
@@ -1431,8 +1440,9 @@ impl ejector::World for EjectorWorld<'_, '_> {
         let Some(slots) = items::slots(self.lv, pos, depot::SLOTS as u32) else {
             return Vec::new();
         };
-        let key =
-            |s: &mod_api::ItemStack| (items::key_of(&*self.lv.host, s), s.count().min(255) as u8);
+        let key = |s: &crate::platform::ItemStack| {
+            (items::key_of(&*self.lv.host, s), s.count().min(255) as u8)
+        };
         let mut taken: Vec<(String, u8)> = slots[0].iter().map(key).collect();
         let incoming = with_world(|w| w.depot_incoming(dim, pos).to_vec()).unwrap_or_default();
         taken.extend(incoming.into_iter().map(|i| (i.item, i.count)));
@@ -1648,9 +1658,10 @@ fn plate_box(pos: [i32; 3]) -> ([f64; 3], [f64; 3]) {
 
 /// Whether `e` is dead or one pistons leave alone (`PushReaction.IGNORE`): the plate does not
 /// move it.
-fn unmovable(lv: &ServerLevel<'_>, e: mod_api::EntityRef) -> bool {
+fn unmovable(lv: &ServerLevel<'_>, e: crate::platform::EntityRef) -> bool {
     let dead = lv.host.living(e).and_then(|l| l.alive(&*lv.host)) == Some(false);
-    dead || e.piston_push_reaction(&*lv.host) == Ok(Some(mod_api::PushReaction::IgnoreEntity))
+    dead || e.piston_push_reaction(&*lv.host)
+        == Ok(Some(crate::platform::PushReaction::IgnoreEntity))
 }
 
 /// `EjectorBlockEntity.nudgeEntities`: what is in the ejector's block (inset a pixel at the
@@ -2057,7 +2068,10 @@ thread_local! {
 }
 
 /// Whether `stack` is a mechanical arm.
-fn is_arm_item(host: &dyn mod_api::Host, stack: Option<&mod_api::ItemStack>) -> bool {
+fn is_arm_item(
+    host: &dyn crate::platform::Host,
+    stack: Option<&crate::platform::ItemStack>,
+) -> bool {
     stack.is_some_and(|s| items::id_of(host, s) == "create:mechanical_arm")
 }
 
@@ -2066,12 +2080,12 @@ fn is_arm_item(host: &dyn mod_api::Host, stack: Option<&mod_api::ItemStack>) -> 
 /// an output), and each click after swaps its mode; the action bar says which. The click is the
 /// selection's, so no arm is placed. On a client it only keeps the arm from being placed there.
 pub fn select_point(
-    host: mod_api::HostSide,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
-) -> mod_api::Flow {
+    host: crate::platform::HostSide,
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
+) -> crate::platform::Flow {
     let click = event.click;
     let selected = match host {
-        mod_api::HostSide::Client(host) => {
+        crate::platform::HostSide::Client(host) => {
             let state = host
                 .level(host.dimension())
                 .and_then(|l| l.block_state(&*host, click.pos));
@@ -2084,29 +2098,31 @@ pub fn select_point(
                     vanilla_point_kind(super::super::states::split(&text).0)
                 }
             });
-            click.hand == mod_api::Hand::Main && is_arm_item(&*host, click.stack) && kind.is_some()
+            click.hand == crate::platform::Hand::Main
+                && is_arm_item(&*host, click.stack)
+                && kind.is_some()
         }
-        mod_api::HostSide::Server(host) => select_on_server(host, click),
+        crate::platform::HostSide::Server(host) => select_on_server(host, click),
     };
     if !selected {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
-    *event.cancellation_result = mod_api::InteractionResult::Success;
-    mod_api::Flow::Cancel
+    *event.cancellation_result = crate::platform::InteractionResult::Success;
+    crate::platform::Flow::Cancel
 }
 
 /// `ArmBlock.useItemOn` with goggles: an arm without them puts them on (the goggles stay in
 /// hand). Whether the click was taken.
 fn put_on_goggles(
-    host: &mut mod_api::HostSide,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
+    host: &mut crate::platform::HostSide,
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
 ) -> bool {
     let click = event.click;
-    if click.hand != mod_api::Hand::Main {
+    if click.hand != crate::platform::Hand::Main {
         return false;
     }
     let taken = match host {
-        mod_api::HostSide::Client(h) => {
+        crate::platform::HostSide::Client(h) => {
             let goggles = click
                 .stack
                 .is_some_and(|s| s.item().id(&**h) == Some("create:goggles"));
@@ -2120,7 +2136,7 @@ fn put_on_goggles(
                 == Some(Block::MechanicalArm);
             goggles && arm && !super::client::arm_goggles(click.pos)
         }
-        mod_api::HostSide::Server(h) => {
+        crate::platform::HostSide::Server(h) => {
             if !click
                 .stack
                 .is_some_and(|s| s.item().id(&**h) == Some("create:goggles"))
@@ -2152,14 +2168,14 @@ fn put_on_goggles(
         }
     };
     if taken {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
     }
     taken
 }
 
 /// `select_point` on the server: true when the click selected a point.
-fn select_on_server(host: &mut dyn ServerHost, click: &mod_api::BlockClick<'_>) -> bool {
-    if click.hand != mod_api::Hand::Main || !is_arm_item(&*host, click.stack) {
+fn select_on_server(host: &mut dyn ServerHost, click: &crate::platform::BlockClick<'_>) -> bool {
+    if click.hand != crate::platform::Hand::Main || !is_arm_item(&*host, click.stack) {
         return false;
     }
     let dimension = click.dimension.key().id().to_owned();
@@ -2206,8 +2222,11 @@ fn select_on_server(host: &mut dyn ServerHost, click: &mod_api::BlockClick<'_>) 
     } else {
         ("create.mechanical_arm.deposit_to", "#DDC166")
     };
-    let name = coloured(mod_api::Text::translate(name_key, Vec::new()), "white");
-    let line = coloured(mod_api::Text::translate(key, vec![name]), color);
+    let name = coloured(
+        crate::platform::Text::translate(name_key, Vec::new()),
+        "white",
+    );
+    let line = coloured(crate::platform::Text::translate(key, vec![name]), color);
     let _ = player.action_bar(&mut *lv.host, line);
     true
 }
@@ -2228,8 +2247,8 @@ fn send_selection(host: &mut dyn ServerHost, player: PlayerRef) {
 }
 
 /// `text` in colour `color`.
-fn coloured(text: mod_api::Text, color: &str) -> mod_api::Text {
-    let mut style = mod_api::text::TextStyle::default();
+fn coloured(text: crate::platform::Text, color: &str) -> crate::platform::Text {
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some(color.into());
     text.with_style(style)
 }
@@ -2269,20 +2288,20 @@ pub fn arm_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem::Pla
     let inputs = chosen.iter().filter(|(_, take)| *take).count();
     let line = if removed > 0 {
         Some(coloured(
-            mod_api::Text::translate(
+            crate::platform::Text::translate(
                 "create.mechanical_arm.points_outside_range",
-                vec![mod_api::Text::literal(removed.to_string())],
+                vec![crate::platform::Text::literal(removed.to_string())],
             ),
             "red",
         ))
     } else {
         (!chosen.is_empty()).then(|| {
             coloured(
-                mod_api::Text::translate(
+                crate::platform::Text::translate(
                     "create.mechanical_arm.summary",
                     vec![
-                        mod_api::Text::literal(inputs.to_string()),
-                        mod_api::Text::literal((chosen.len() - inputs).to_string()),
+                        crate::platform::Text::literal(inputs.to_string()),
+                        crate::platform::Text::literal((chosen.len() - inputs).to_string()),
                     ],
                 ),
                 "white",
@@ -2333,12 +2352,12 @@ thread_local! {
 /// hand, a click on any block makes it the target of the next ejector placed. On a client it
 /// only keeps the ejector from being placed there.
 pub fn select_ejector_target(
-    host: mod_api::HostSide,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
-) -> mod_api::Flow {
+    host: crate::platform::HostSide,
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
+) -> crate::platform::Flow {
     let click = event.click;
-    let is_ejector = |host: &dyn mod_api::Host| {
-        click.hand == mod_api::Hand::Main
+    let is_ejector = |host: &dyn crate::platform::Host| {
+        click.hand == crate::platform::Hand::Main
             && click
                 .stack
                 .is_some_and(|s| items::id_of(host, s) == "create:weighted_ejector")
@@ -2347,8 +2366,8 @@ pub fn select_ejector_target(
             })
     };
     let selected = match host {
-        mod_api::HostSide::Client(host) => is_ejector(&*host),
-        mod_api::HostSide::Server(host) => {
+        crate::platform::HostSide::Client(host) => is_ejector(&*host),
+        crate::platform::HostSide::Server(host) => {
             let selected = is_ejector(&*host);
             if selected {
                 EJECTOR_TARGET.with_borrow_mut(|t| t.insert(click.player, click.pos));
@@ -2356,7 +2375,10 @@ pub fn select_ejector_target(
                     let data: Vec<u8> = click.pos.iter().flat_map(|v| v.to_le_bytes()).collect();
                     net::send_to_player(host, p, EJECTOR_TARGET_CHANNEL, &data);
                     let line = coloured(
-                        mod_api::Text::translate("create.weighted_ejector.target_set", Vec::new()),
+                        crate::platform::Text::translate(
+                            "create.weighted_ejector.target_set",
+                            Vec::new(),
+                        ),
                         "gold",
                     );
                     let _ = p.action_bar(host, line);
@@ -2366,20 +2388,20 @@ pub fn select_ejector_target(
         }
     };
     if !selected {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
-    *event.cancellation_result = mod_api::InteractionResult::Success;
-    mod_api::Flow::Cancel
+    *event.cancellation_result = crate::platform::InteractionResult::Success;
+    crate::platform::Flow::Cancel
 }
 
 /// `leftClickingBlocksDeselectsThem`: with the arm item in the main hand, a left click on a
 /// chosen point drops it (`ArmInteractionPointHandler`); sneaking with an ejector, one on the
 /// chosen target drops it (`EjectorTargetHandler`). The click is then taken: nothing is dug.
-pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> mod_api::Flow {
+pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> crate::platform::Flow {
     let Some(player) = host.players().acting_player() else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
-    let held = crate::glue::items::held(&*host, player, mod_api::Hand::Main);
+    let held = crate::glue::items::held(&*host, player, crate::platform::Hand::Main);
     let uuid = player.uuid();
     if is_arm_item(&*host, held.as_ref()) {
         let removed = SELECTION.with_borrow_mut(|s| {
@@ -2390,9 +2412,9 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> mod_api::Flow {
         });
         if removed.is_some() {
             send_selection(host, player);
-            return mod_api::Flow::Cancel;
+            return crate::platform::Flow::Cancel;
         }
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     let ejector = held
         .as_ref()
@@ -2403,9 +2425,9 @@ pub fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> mod_api::Flow {
     {
         EJECTOR_TARGET.with_borrow_mut(|t| t.remove(&uuid));
         net::send_to_player(host, player, EJECTOR_TARGET_CHANNEL, &[]);
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     }
-    mod_api::Flow::Continue
+    crate::platform::Flow::Continue
 }
 
 /// `EjectorTargetHandler.getValidTargetDirection`: the way an ejector at `pos` faces to throw
@@ -2459,16 +2481,16 @@ pub fn ejector_placed(host: &mut dyn ServerHost, event: &crate::glue::subsystem:
         } else {
             "create.weighted_ejector.target_not_valid"
         };
-        let line = coloured(mod_api::Text::translate(key, Vec::new()), "white");
+        let line = coloured(crate::platform::Text::translate(key, Vec::new()), "white");
         let _ = player.action_bar(host, line);
         return;
     };
     let line = coloured(
-        mod_api::Text::translate(
+        crate::platform::Text::translate(
             "create.weighted_ejector.targeting",
             target
                 .iter()
-                .map(|v| mod_api::Text::literal(v.to_string()))
+                .map(|v| crate::platform::Text::literal(v.to_string()))
                 .collect(),
         ),
         "green",

@@ -5,9 +5,9 @@
 //! engine's rules name items by.
 
 use crate::glue::names::Named as _;
+use crate::platform::{Component, Compound, Host, Identifier, ItemKey, ItemStack, Tag};
 use create_engine::package::{ADDRESS_KEY, CONTENTS_KEY, SLOTS};
 use create_engine::stock::{Order, OrderData};
-use mod_api::{Component, Compound, Host, Identifier, ItemKey, ItemStack, Tag};
 
 /// `minecraft:custom_data` as a whole compound.
 pub struct CustomData;

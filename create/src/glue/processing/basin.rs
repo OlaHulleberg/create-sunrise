@@ -6,13 +6,13 @@ use super::{recipes, stacks};
 use crate::glue::items;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, ItemStack, PlayerRef, Tag};
 use create_engine::basin::{self, MixStep};
 use create_engine::basin_operator::CRAFTED;
 use create_engine::fan::Heat;
 use create_engine::kinetics::Dir;
 use create_engine::processing::{Output, Rng, Slot};
 use create_engine::{Block, burner};
-use mod_api::{Compound, ItemStack, PlayerRef, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -257,7 +257,7 @@ fn sound(
     lv: &mut ServerLevel<'_>,
     sound: &str,
     pos: [i32; 3],
-    source: mod_api::SoundSource,
+    source: crate::platform::SoundSource,
     volume: f32,
     pitch: f32,
 ) {
@@ -301,7 +301,7 @@ pub fn use_basin(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
-    hand: mod_api::Hand,
+    hand: crate::platform::Hand,
     stack: Option<&ItemStack>,
 ) -> bool {
     let dim = lv.dim;
@@ -324,7 +324,7 @@ pub fn use_basin(
                 lv,
                 "minecraft:entity.item.pickup",
                 pos,
-                mod_api::SoundSource::Players,
+                crate::platform::SoundSource::Players,
                 0.2,
                 1.5,
             );
@@ -872,10 +872,10 @@ pub fn tick_burners(lv: &mut ServerLevel<'_>) {
 }
 
 /// `LivingEntity.getSlotForHand`.
-fn slot_of(hand: mod_api::Hand) -> mod_api::EquipmentSlot {
+fn slot_of(hand: crate::platform::Hand) -> crate::platform::EquipmentSlot {
     match hand {
-        mod_api::Hand::Main => mod_api::EquipmentSlot::MainHand,
-        mod_api::Hand::Off => mod_api::EquipmentSlot::OffHand,
+        crate::platform::Hand::Main => crate::platform::EquipmentSlot::MainHand,
+        crate::platform::Hand::Off => crate::platform::EquipmentSlot::OffHand,
     }
 }
 
@@ -886,7 +886,7 @@ pub fn use_lit_burner(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
-    hand: mod_api::Hand,
+    hand: crate::platform::Hand,
     stack: Option<&ItemStack>,
 ) -> bool {
     let Some(stack) = stack else {
@@ -927,7 +927,7 @@ pub fn use_burner(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
-    hand: mod_api::Hand,
+    hand: crate::platform::Hand,
     stack: Option<&ItemStack>,
 ) -> bool {
     let Some((_, info)) = lv.info(pos) else {
@@ -1022,7 +1022,7 @@ pub fn feed_burner(
             lv,
             "minecraft:entity.blaze.shoot",
             pos,
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             0.2,
             0.6,
         );

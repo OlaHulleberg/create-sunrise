@@ -8,9 +8,9 @@ use crate::glue::net;
 use crate::glue::persist;
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use crate::glue::world::with_world;
+use crate::platform::{NeighbourUpdate, PlayerRef};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
-use mod_api::{NeighbourUpdate, PlayerRef};
 use std::collections::HashSet;
 
 /// A latch's rules and state; None for any other block.
@@ -307,7 +307,10 @@ pub(crate) fn show_diode(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         i64::from(d.powered),
         now,
     ];
-    let data = mod_api::Compound::from([(DIODE_SHOWN.into(), mod_api::Tag::LongArray(shown))]);
+    let data = crate::platform::Compound::from([(
+        DIODE_SHOWN.into(),
+        crate::platform::Tag::LongArray(shown),
+    )]);
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
@@ -522,7 +525,7 @@ pub(super) fn tick_links(lv: &mut ServerLevel<'_>) {
         // `canSurvive`: the block behind it can't be replaced.
         let behind = offset(pos, facing.opposite());
         let replaceable = lv.block_state(behind).is_some_and(|s| {
-            use mod_api::HostBlockStates;
+            use crate::platform::HostBlockStates;
             lv.host.block_states().replaceable(s) == Some(true)
         });
         if replaceable {
@@ -618,7 +621,7 @@ pub(crate) fn toggle_link(lv: &mut ServerLevel<'_>, pos: [i32; 3], receiver: boo
         return;
     };
     let next = {
-        use mod_api::HostBlockStates;
+        use crate::platform::HostBlockStates;
         let facts = lv.host.block_states();
         let flag = |b: bool| if b { "true" } else { "false" };
         state

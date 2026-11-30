@@ -9,12 +9,12 @@ use super::super::states;
 use super::{add, block_of, dir_named, prop, use_one, with_props};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockState, CanSurviveEvent, Hand, InteractionResult, ItemStack, PlayerRef,
     Registrar, SupportType, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
 
 /// Create's metal ladders.
 const LADDERS: [Block; 3] = [
@@ -45,13 +45,13 @@ fn facing_in(text: &str) -> Option<Dir> {
 
 struct Ladder;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Ladder {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Ladder {
     /// `MetalLadderBlock.canSurvive`: the same ladder facing the same way above holds it; else
     /// the ladder's own rule (a sturdy wall behind).
     fn can_survive(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         let (level, _) = states::level_view(level);
@@ -65,10 +65,10 @@ impl mod_api::BlockPart for Ladder {
     /// `MetalLadderBlock.useItemOn`: the placement helper, not sneaking.
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -183,7 +183,7 @@ pub(crate) fn helper_target(
     lv: &ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
-    item: mod_api::ItemKey,
+    item: crate::platform::ItemKey,
 ) -> Option<crate::glue::interaction::HelperTarget> {
     let held = lv.host.item_block(item)?;
     let base = lv.host.block_state_default(held)?;

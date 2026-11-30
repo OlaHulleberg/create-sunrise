@@ -2,7 +2,7 @@
 //! (`DepotBehaviour.write`, `BeltInventory.write`, FlapDisplayBlockEntity and
 //! LinkBehaviour) carry state; repeating the same state is not a new revision.
 use super::server::ServerLevel;
-use mod_api::{Compound, Tag};
+use crate::platform::{Compound, Tag};
 
 pub(crate) const SHOWN: &str = "Shown";
 

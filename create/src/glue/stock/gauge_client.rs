@@ -10,16 +10,16 @@ use super::gauge::PANELS;
 use super::gauge_screen::{self, CHANNEL};
 use super::keeper::put_i32;
 use crate::glue::names::Named as _;
+use crate::platform::HostBlockStates as _;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Host,
+    ItemDisplayContext, ItemStack, Tag, TerrainModelOptions,
+};
 use create_engine::Block;
 use create_engine::factory::{self as fx, SLOTS};
 use create_engine::kinetics::Dir;
 use create_engine::steam::Face;
 use create_engine::stock::PanelPos;
-use mod_api::HostBlockStates as _;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Host,
-    ItemDisplayContext, ItemStack, Tag, TerrainModelOptions,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -242,7 +242,7 @@ struct Client {
     target: Option<PanelPos>,
     /// Each panel's bulb (`bulb`: value, last tick's value) and the flashes seen.
     bulbs: HashMap<PanelPos, (f32, f32, i32)>,
-    models: HashMap<&'static str, mod_api::ModelRef>,
+    models: HashMap<&'static str, crate::platform::ModelRef>,
 }
 
 thread_local! {
@@ -281,7 +281,7 @@ fn stop() {
 /// gauge as this one could hang (a support behind it: the server checks it is sturdy) and not on
 /// a packager.
 fn relocation_target(host: &dyn ClientHost, from: PanelPos) -> Option<PanelPos> {
-    let Some(mod_api::CrosshairTarget::Block { hit, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { hit, .. }) = host.crosshair_target() else {
         return None;
     };
     let (face, facing) = orientation(host, from.0)?;
@@ -303,11 +303,11 @@ fn relocation_target(host: &dyn ClientHost, from: PanelPos) -> Option<PanelPos> 
     let o = connected.offset();
     let behind = [pos[0] - o[0], pos[1] - o[1], pos[2] - o[2]];
     let here = level.block_state(host, pos)?;
-    let free = mod_api::HostBlockStates::block_states(host).replaceable(here) == Some(true)
+    let free = crate::platform::HostBlockStates::block_states(host).replaceable(here) == Some(true)
         || orientation(host, pos) == Some((face, facing));
-    let support = level
-        .block_state(host, behind)
-        .is_some_and(|s| mod_api::HostBlockStates::block_states(host).replaceable(s) != Some(true));
+    let support = level.block_state(host, behind).is_some_and(|s| {
+        crate::platform::HostBlockStates::block_states(host).replaceable(s) != Some(true)
+    });
     if !free || !support {
         return None;
     }
@@ -328,7 +328,7 @@ pub(crate) fn short_click(host: &mut dyn ClientHost, pos: [i32; 3], slot: u8, wr
     let pp = (pos, slot);
     let held = host
         .local_player()
-        .and_then(|p| super::super::items::held(host, p, mod_api::Hand::Main))
+        .and_then(|p| super::super::items::held(host, p, crate::platform::Hand::Main))
         .map(|s| s.item().name(host));
     let feeds = panel(host, pp).is_some_and(|p| p.feeds);
     let mut m = vec![b'H'];
@@ -365,18 +365,20 @@ pub(crate) fn short_click(host: &mut dyn ClientHost, pos: [i32; 3], slot: u8, wr
 /// not open) and the server checks and joins them.
 pub(super) fn interaction_key(
     host: &mut dyn ClientHost,
-    event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
-) -> mod_api::Flow {
-    if event.key != mod_api::InteractionKey::Use || event.hand != mod_api::Hand::Main {
-        return mod_api::Flow::Continue;
+    event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+) -> crate::platform::Flow {
+    if event.key != crate::platform::InteractionKey::Use
+        || event.hand != crate::platform::Hand::Main
+    {
+        return crate::platform::Flow::Continue;
     }
     let Some((from, _)) = CLIENT.with_borrow(|c| c.connecting) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     // `onRightClick` while relocating: the panel goes to the target, unless sneaking or there is
     // none (`relocation_aborted`).
     if CLIENT.with_borrow(|c| c.relocating) {
-        if event.attempt == mod_api::InteractionAttempt::Press {
+        if event.attempt == crate::platform::InteractionAttempt::Press {
             let sneaking = host
                 .local_player()
                 .and_then(|p| p.entity().is_shift_key_down(host))
@@ -395,20 +397,20 @@ pub(super) fn interaction_key(
                 }
             }
         }
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     }
-    let Some(mod_api::CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
-        return mod_api::Flow::Continue;
+    let Some(crate::platform::CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
+        return crate::platform::Flow::Continue;
     };
     let pos = [pos.x, pos.y, pos.z];
     if !matches!(
         crate::glue::redstone::client_block_of(host, pos),
         Some(Block::DisplayLink | Block::RedstoneLink)
     ) {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     stop();
-    if event.attempt == mod_api::InteractionAttempt::Press {
+    if event.attempt == crate::platform::InteractionAttempt::Press {
         let mut m = vec![b'D'];
         put_pp(&mut m, from);
         for v in pos {
@@ -416,7 +418,7 @@ pub(super) fn interaction_key(
         }
         net::send_to_server(host, CHANNEL, &m);
     }
-    mod_api::Flow::Cancel
+    crate::platform::Flow::Cancel
 }
 
 /// `FactoryPanelConnectionHandler.onRightClick` for clicks off a panel: a click on any block
@@ -529,7 +531,7 @@ pub(super) fn animated(pos: [i32; 3], nbt: &Compound, host: &dyn Host) -> bool {
 /// The outline of the panel being joined (`Outliner.showAABB`, green blinking).
 pub(super) fn prepare_render_buffers(
     host: &dyn ClientHost,
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
     let Some((pp, t)) = CLIENT.with_borrow(|c| c.connecting) else {
         return;
@@ -594,11 +596,15 @@ pub(super) const MODELS: [&str; 7] = [
     "create:block/factory_panel_sprites",
 ];
 
-fn model(host: &dyn ClientHost, file: &'static str, fresh: bool) -> Option<mod_api::ModelRef> {
+fn model(
+    host: &dyn ClientHost,
+    file: &'static str,
+    fresh: bool,
+) -> Option<crate::platform::ModelRef> {
     if !fresh && let Some(m) = CLIENT.with_borrow(|c| c.models.get(file).copied()) {
         return Some(m);
     }
-    let id = mod_api::Identifier::parse(file).ok()?;
+    let id = crate::platform::Identifier::parse(file).ok()?;
     let m = host.render_assets().model(&id).ok()?;
     CLIENT.with_borrow_mut(|c| c.models.insert(file, m));
     Some(m)
@@ -728,7 +734,7 @@ fn draw_path(
         // `shiftUV(FACTORY_PANEL_CONNECTIONS)`: the animated sheet while it is asking.
         let mut options = TerrainModelOptions::default().with_color(0xFF00_0000 | color);
         if moving {
-            options = options.with_uv_shift(mod_api::TerrainUvShift::new(
+            options = options.with_uv_shift(crate::platform::TerrainUvShift::new(
                 "create:block/factory_panel_connections",
                 "create:block/factory_panel_connections_animated",
                 [1.0, 1.0],
@@ -877,15 +883,15 @@ fn draw_item(
 /// The gauge's drawing on the shared block entity type.
 pub(super) struct GaugeDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for GaugeDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for GaugeDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.block != "create:factory_gauge" {
@@ -947,7 +953,8 @@ impl BlockEntityPart for GaugeDraw {
 
 /// The panel under the crosshair: its gauge, slot and what it shows.
 fn hovered(host: &dyn ClientHost) -> Option<(PanelPos, Shown)> {
-    let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target()
+    else {
         return None;
     };
     let pos = [pos.x, pos.y, pos.z];
@@ -1064,7 +1071,10 @@ pub(crate) fn hover_lines(host: &dyn ClientHost) -> Option<Vec<(String, u32)>> {
 }
 
 /// The outline of the panel's value box under the crosshair; whether there is one.
-pub(crate) fn hover_outline(host: &dyn ClientHost, lines: &mut Vec<mod_api::WorldLine>) -> bool {
+pub(crate) fn hover_outline(
+    host: &dyn ClientHost,
+    lines: &mut Vec<crate::platform::WorldLine>,
+) -> bool {
     let Some((pp, _)) = hovered(host) else {
         return false;
     };
@@ -1096,12 +1106,12 @@ pub(crate) fn hover_outline(host: &dyn ClientHost, lines: &mut Vec<mod_api::Worl
         corner(-1.0, 1.0),
     ];
     for i in 0..4 {
-        lines.push(mod_api::WorldLine::new(
+        lines.push(crate::platform::WorldLine::new(
             square[i],
             square[(i + 1) % 4],
             0xFFFF_FFFF,
             2.0,
-            mod_api::WorldDepth::Tested,
+            crate::platform::WorldDepth::Tested,
         ));
     }
     true

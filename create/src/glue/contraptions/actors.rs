@@ -18,17 +18,17 @@ use super::{AIRS, add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::actors::{self, Actor, Carried, Effect, Kind};
-use create_engine::glue::{self, Glue};
-use create_engine::kinetics::Dir;
-use create_engine::pos::{checked_add, saturating_sub};
-use mod_api::{
+use crate::platform::{
     BlockHit, BlockPart, BlockShapeKind, Command, CommandArgumentValue, CommandSource, Compound,
     Flow, Hand, Host, HostBlockStates, HostTransaction, Identifier, InteractionResult, ItemKey,
     ItemStack, PlayerAction, PlayerActionSetup, Registrar, ServerHost, SetPlacedByEvent,
     SoundSource, Tag, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::actors::{self, Actor, Carried, Effect, Kind};
+use create_engine::glue::{self, Glue};
+use create_engine::kinetics::Dir;
+use create_engine::pos::{checked_add, saturating_sub};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
@@ -231,7 +231,7 @@ pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<
 /// A resolved mounted-storage block at a position: either Create slot storage (vault or
 /// toolbox, with its entity and slot count) or a vanilla container at pos.
 enum StorageTarget {
-    Slots(mod_api::BlockEntityRef, usize),
+    Slots(crate::platform::BlockEntityRef, usize),
     Container([i32; 3]),
 }
 
@@ -259,7 +259,7 @@ pub(crate) fn is_storage(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// take, which leaves every slot as it was.
 fn take_slots(
     lv: &mut ServerLevel<'_>,
-    e: mod_api::BlockEntityRef,
+    e: crate::platform::BlockEntityRef,
     size: usize,
 ) -> Result<Stored, ()> {
     let slots = u32::try_from(size).map_err(|_| ())?;
@@ -281,7 +281,7 @@ fn take_slots(
 /// the stacks it refused (and any past `size`).
 fn put_slots(
     lv: &mut ServerLevel<'_>,
-    e: mod_api::BlockEntityRef,
+    e: crate::platform::BlockEntityRef,
     size: usize,
     stored: Stored,
 ) -> Vec<ItemStack> {
@@ -316,9 +316,13 @@ fn rejected_slots<T: Clone, E>(
 fn items_at(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-) -> Option<mod_api::Capability<dyn mod_api::ResourceHandler<mod_api::ItemResource>>> {
+) -> Option<
+    crate::platform::Capability<
+        dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    >,
+> {
     lv.level
-        .capability(&mut *lv.host, &mod_api::ITEMS, pos, None)
+        .capability(&mut *lv.host, &crate::platform::ITEMS, pos, None)
 }
 
 /// Takes `n` of each `view` slot's resource out of the container through `extract`
@@ -356,7 +360,7 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
     let size = items.size(host);
-    let view: Vec<Option<(mod_api::ItemResource, u32)>> = (0..size)
+    let view: Vec<Option<(crate::platform::ItemResource, u32)>> = (0..size)
         .map(|i| {
             items
                 .resource(host, i)
@@ -411,7 +415,7 @@ fn restore_storage_to(
                 let Some(stack) = s else {
                     continue;
                 };
-                let resource = mod_api::ItemResource::of(stack);
+                let resource = crate::platform::ItemResource::of(stack);
                 let refused = insert_all(stack.count(), i, |at, n| {
                     match at {
                         Some(i) => items.insert_at(host, tx, i, &resource, n),
@@ -626,7 +630,7 @@ fn glue_from_nbt(corners: &[i32]) -> Option<Vec<Glue>> {
 /// The glue areas, contraption controls, rollers and track observers' filters of a column,
 /// saved with it under `create_glue`.
 pub(super) fn glue_chunk_save(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     dim: usize,
     chunk: [i32; 2],
     data: &mut Compound,
@@ -724,7 +728,7 @@ pub(super) fn glue_chunk_save(
 /// A column's glue, contraption controls, rollers and track observers' filters back as it
 /// loads. A damaged section (a partial record, or a different count of records and filters)
 /// loads as nothing.
-pub(super) fn glue_chunk_load(host: &dyn mod_api::Host, dim: usize, data: &Compound) {
+pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data: &Compound) {
     let Some(Tag::Compound(saved)) = data.get(&"create_glue".into()) else {
         return;
     };
@@ -1305,17 +1309,21 @@ pub(crate) fn release_cart_held(
 
 /// Whether the block entity at `pos` is one of Create's (its state the engine's, its stacks
 /// its declared slots), not another's whose saved data rides.
-fn create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> bool {
+fn create_entity(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> bool {
     entity_kind(lv, e).is_some_and(|k| k.starts_with("create:"))
 }
 
 /// The kind of block entity `e` is (`minecraft:chest`).
-fn entity_kind(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef) -> Option<String> {
+fn entity_kind(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> Option<String> {
     e.kind(&*lv.host).map(|k| k.name(&*lv.host).to_string())
 }
 
 /// Reads a Create block entity's own carried data and slots, without changing it.
-fn read_create_entity(lv: &ServerLevel<'_>, e: mod_api::BlockEntityRef, out: &mut BlockData) {
+fn read_create_entity(
+    lv: &ServerLevel<'_>,
+    e: crate::platform::BlockEntityRef,
+    out: &mut BlockData,
+) {
     if let Some(data) = e.data(&*lv.host) {
         let own: Compound = data
             .iter()
@@ -1543,7 +1551,7 @@ trait HeldRelease<T> {
 struct ServerHeld<'a, 'b>(&'a mut ServerLevel<'b>);
 
 impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
-    type Entity = mod_api::BlockEntityRef;
+    type Entity = crate::platform::BlockEntityRef;
 
     fn staged_held(&mut self, p: [i32; 3]) -> Option<(String, u8)> {
         let dim = self.0.dim;
@@ -1562,19 +1570,19 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         Some(stack)
     }
 
-    fn block_entity(&self, p: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
+    fn block_entity(&self, p: [i32; 3]) -> Option<crate::platform::BlockEntityRef> {
         self.0.host.block_entity(self.0.level, p)
     }
 
-    fn is_create_entity(&self, entity: mod_api::BlockEntityRef) -> bool {
+    fn is_create_entity(&self, entity: crate::platform::BlockEntityRef) -> bool {
         create_entity(&*self.0, entity)
     }
 
-    fn entity_kind(&self, entity: mod_api::BlockEntityRef) -> Option<String> {
+    fn entity_kind(&self, entity: crate::platform::BlockEntityRef) -> Option<String> {
         entity_kind(&*self.0, entity)
     }
 
-    fn replace_data(&mut self, entity: mod_api::BlockEntityRef, saved: &Compound) -> bool {
+    fn replace_data(&mut self, entity: crate::platform::BlockEntityRef, saved: &Compound) -> bool {
         entity.replace_data(&mut *self.0.host, saved.clone()) == Ok(true)
     }
 
@@ -1599,7 +1607,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     fn merge_own(
         &mut self,
         p: [i32; 3],
-        entity: mod_api::BlockEntityRef,
+        entity: crate::platform::BlockEntityRef,
         block: Block,
         own: &Compound,
     ) {
@@ -1619,7 +1627,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
 
     fn restore_slots(
         &mut self,
-        entity: mod_api::BlockEntityRef,
+        entity: crate::platform::BlockEntityRef,
         slots: Vec<Option<ItemStack>>,
     ) -> Vec<ItemStack> {
         put_slots(&mut *self.0, entity, slots.len(), slots)
@@ -2672,7 +2680,7 @@ pub(crate) fn bearing_actors(host: &dyn Host, blocks: &[([i32; 3], u32)]) -> Car
 pub(crate) fn structure_actors(
     host: &dyn Host,
     blocks: &[([i32; 3], u32)],
-    state: impl Fn(u32) -> Option<mod_api::BlockState>,
+    state: impl Fn(u32) -> Option<crate::platform::BlockState>,
 ) -> Carried {
     Carried {
         actors: blocks
@@ -2685,7 +2693,7 @@ pub(crate) fn structure_actors(
 
 /// The actor of the block of state `state` at offset `o` (`MovementBehaviour.REGISTRY`): a
 /// Create block's, or a lit campfire's (`AllMovementBehaviours`).
-fn actor_of(host: &dyn Host, o: [i32; 3], state: mod_api::BlockState) -> Option<Actor> {
+fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     if let Some((block, info)) = states::id(state).and_then(create_info) {
         let (kind, facing) = (Kind::of(block)?, info.facing?);
         return Some(Actor::new(o, kind, facing, -next_breaker()));
@@ -2943,7 +2951,7 @@ fn campfire_smoke(lv: &mut ServerLevel<'_>, at: [f64; 3], signal: bool) {
     if lv.random_float() >= 0.11 {
         return;
     }
-    let options = mod_api::ParticleOptions::simple(key);
+    let options = crate::platform::ParticleOptions::simple(key);
     let n = 2 + usize::from(lv.random_float() < 0.5);
     for _ in 0..n {
         let mut side = || {
@@ -2968,8 +2976,8 @@ fn campfire_smoke(lv: &mut ServerLevel<'_>, at: [f64; 3], signal: bool) {
     }
 }
 
-static COSY_SMOKE: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
-static SIGNAL_SMOKE: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static COSY_SMOKE: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
+static SIGNAL_SMOKE: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 
 /// The channel a thrown player's client is told its push on (`throwEntity` runs on the client
 /// for players).
@@ -3025,7 +3033,7 @@ fn hit_entities(
         return;
     };
     for e in found {
-        let host: &dyn mod_api::Host = &*lv.host;
+        let host: &dyn crate::platform::Host = &*lv.host;
         if lv.host.item_entity(e).is_some() || EXEMPT.with_borrow(|x| x.contains(&e.id())) {
             continue;
         }
@@ -3094,7 +3102,7 @@ fn hit_entities(
 }
 
 /// `AllAdvancements.ANVIL_PLOUGH` for the players in `AABB(entity.blockPosition()).inflate(32)`.
-fn plough_anvil_award(lv: &mut ServerLevel<'_>, anvil: mod_api::EntityRef) {
+fn plough_anvil_award(lv: &mut ServerLevel<'_>, anvil: crate::platform::EntityRef) {
     let Some(b) = anvil.block_position(&*lv.host) else {
         return;
     };
@@ -3124,7 +3132,7 @@ fn throw_kick(data: &[u8]) -> Option<[f32; 3]> {
 }
 
 /// A thrown player's client: the push the structure gave it (`throwEntity` on the client).
-pub fn thrown(host: &mut dyn mod_api::ClientHost, data: &[u8]) {
+pub fn thrown(host: &mut dyn crate::platform::ClientHost, data: &[u8]) {
     if let Some(kick) = throw_kick(data) {
         host.push_player(kick);
     }
@@ -4045,7 +4053,7 @@ pub(super) fn tick_mounted(lv: &mut ServerLevel<'_>) {
 /// including when a schematic places the roller without a player or block item.
 struct RollerPlacement;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for RollerPlacement {
     fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut SetPlacedByEvent<'_>) {
         if let Some(dim) = event
@@ -4061,7 +4069,7 @@ impl BlockPart for RollerPlacement {
 
 struct MountedPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for MountedPart {
     /// A click on contraption controls or a roller (`useWithoutItem`, `FilteringBehaviour`).
     /// Controls: on the filter slot the held item becomes the kind of actor it switches
@@ -4071,10 +4079,10 @@ impl BlockPart for MountedPart {
     /// with the rollers in line; its mode is set on its value box (`interaction::values`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = super::clicker(&*host, event.click);
@@ -4146,12 +4154,12 @@ fn use_mounted(
 /// 0.8 off).
 fn controls_status(
     lv: &mut ServerLevel<'_>,
-    player: Option<mod_api::PlayerRef>,
+    player: Option<crate::platform::PlayerRef>,
     at: [i32; 3],
     filter: Option<&str>,
     on: bool,
 ) {
-    use mod_api::Text;
+    use crate::platform::Text;
     let state = Text::translate(
         if on {
             "create.contraption.controls.actor_toggle.on"
@@ -4220,7 +4228,7 @@ fn debug_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], mode: &str) -> String {
 /// directly.
 fn debug_controls(
     lv: &mut ServerLevel<'_>,
-    player: Option<mod_api::PlayerRef>,
+    player: Option<crate::platform::PlayerRef>,
     key: [i32; 3],
     filter: Option<Option<String>>,
 ) -> String {
@@ -4233,7 +4241,7 @@ fn debug_controls(
 /// (`ContraptionControlsMovingInteraction`); on an elevator it picks the floor its client chose.
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     anchor: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -4265,7 +4273,7 @@ enum Holder {
     Gantry,
     Bearing,
     Lift,
-    Cart(mod_api::EntityRef),
+    Cart(crate::platform::EntityRef),
 }
 
 /// Where a block of a moving contraption is in the world now, by its offset.
@@ -4329,7 +4337,7 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
 /// the first it carries). On an elevator a click on its controls picks a floor instead.
 fn toggle_controls(
     lv: &mut ServerLevel<'_>,
-    player: Option<mod_api::PlayerRef>,
+    player: Option<crate::platform::PlayerRef>,
     key: [i32; 3],
     filter: Option<Option<String>>,
     which: Option<[i32; 3]>,
@@ -4464,7 +4472,7 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     line
 }
 
-pub(super) fn register_commands(commands: &mut Vec<mod_api::Command>) {
+pub(super) fn register_commands(commands: &mut Vec<crate::platform::Command>) {
     for usage in [
         "create_debug glue <from:block_pos> <to:block_pos>",
         "create_debug roller <pos:block_pos> <mode:word>",
@@ -4531,7 +4539,7 @@ pub(super) fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>
     };
     let _ = host
         .commands()
-        .feedback(mod_api::Text::literal(line), false);
+        .feedback(crate::platform::Text::literal(line), false);
     Flow::Cancel
 }
 
@@ -5439,7 +5447,7 @@ mod tests {
     }
 
     fn save_column(data: &mut Compound) {
-        let host = mod_api::testing::FakeHost::new();
+        let host = crate::platform::testing::FakeHost::new();
         glue_chunk_save(&host, 0, [0, 0], data);
     }
 
@@ -5657,7 +5665,7 @@ mod tests {
             "create_glue".into(),
             Tag::Compound(Compound::from([(key.into(), section)])),
         )]);
-        let host = mod_api::testing::FakeHost::new();
+        let host = crate::platform::testing::FakeHost::new();
         crate::glue::world::with_test_world(empty_world(), || {
             glue_chunk_load(&host, 0, &data);
             with_world(|w| {

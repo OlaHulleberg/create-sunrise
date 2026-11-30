@@ -81,15 +81,15 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::parts::StateInfo;
-use mod_api::{
+use crate::platform::{
     BlockPart, ClientHost, Compound, ContentsChangedEvent, Flow, Hand, HostBlockStates, HostSide,
     ITEMS, InteractionResult, ItemAfterVerticalCollisionEvent, ModContainer, PlayerRef,
     PlayerTickPostEvent, Registrar, RegistrationContext, ServerHost, Tag, UseItemOnEvent,
     UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::parts::StateInfo;
 
 pub struct Logistics;
 
@@ -128,7 +128,7 @@ impl Subsystem for Logistics {
 
     fn draw_carried(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
@@ -149,8 +149,8 @@ impl Subsystem for Logistics {
     /// (`BeltBlock.getDrops`).
     fn block_drops(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        event: &mut mod_api::BlockDropsEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
         if event.block_entity.is_none() && event.block_entity_data.is_none() {
             return Flow::Continue;
@@ -431,32 +431,32 @@ impl Subsystem for Logistics {
     /// `ArmInteractionPointHandler` and `EjectorTargetHandler.leftClickingBlocksDeselectsThem`.
     fn left_click_block(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::LeftClickBlockEvent,
-    ) -> mod_api::Flow {
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::LeftClickBlockEvent,
+    ) -> crate::platform::Flow {
         arms::left_click(host, event.pos)
     }
 
     fn right_click_block(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
-    ) -> mod_api::Flow {
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
+    ) -> crate::platform::Flow {
         // `FunnelItem.funnelItemAlwaysPlacesWhenUsed`: a funnel is placed, never the clicked
         // block used (a chest opened).
         let id = match &host {
-            mod_api::HostSide::Client(h) => event.click.stack.map(|s| s.item().name(&**h)),
-            mod_api::HostSide::Server(h) => event.click.stack.map(|s| s.item().name(&**h)),
+            crate::platform::HostSide::Client(h) => event.click.stack.map(|s| s.item().name(&**h)),
+            crate::platform::HostSide::Server(h) => event.click.stack.map(|s| s.item().name(&**h)),
         };
         if matches!(
             id.as_deref(),
             Some("create:andesite_funnel" | "create:brass_funnel")
         ) {
-            *event.use_block = mod_api::TriState::False;
+            *event.use_block = crate::platform::TriState::False;
         }
         match host {
-            mod_api::HostSide::Client(host) => client::predict_click(host, event),
-            mod_api::HostSide::Server(_) => mod_api::Flow::Continue,
+            crate::platform::HostSide::Client(host) => client::predict_click(host, event),
+            crate::platform::HostSide::Server(_) => crate::platform::Flow::Continue,
         }
     }
 
@@ -480,7 +480,7 @@ impl Subsystem for Logistics {
     fn crack_parts(
         &self,
         host: &dyn ClientHost,
-        level: mod_api::LevelRef,
+        level: crate::platform::LevelRef,
         block: Block,
         pos: [i32; 3],
         _info: &StateInfo,
@@ -635,7 +635,7 @@ impl Subsystem for Entities {
 /// is noted to be carried (`belt::stepped_on`).
 /// `updateEntityAfterFallOn` of a belt or an ejector, from the server's `step_on` of the block
 /// under a grounded entity.
-fn step_on(event: &mod_api::StepOnEvent<'_>) {
+fn step_on(event: &crate::platform::StepOnEvent<'_>) {
     if event.kind == "minecraft:item" {
         return;
     }
@@ -707,15 +707,15 @@ struct LogisticsBlock;
 /// (Create handles both in `useItemOn`).
 fn use_block(
     host: &mut dyn ServerHost,
-    state: mod_api::BlockState,
-    click: &mod_api::BlockClick<'_>,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let id = states::id(state)?;
     let (block, _) = with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten()?;
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = level_of(host, &dimension)?;
     let pos = click.pos;
-    let face = mod_api::Direction::ALL
+    let face = crate::platform::Direction::ALL
         .into_iter()
         .find(|d| Dir::ALL[*d as usize].offset() == click.hit.face)?;
     let main = click.hand == Hand::Main;
@@ -759,11 +759,15 @@ fn use_block(
     used.then_some(InteractionResult::Success)
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LogisticsBlock {
     /// Hot: an entity on the ground over a belt or ejector, each tick it moves.
-    fn step_on(&self, level: mod_api::LevelRandomSide<'_>, event: &mut mod_api::StepOnEvent<'_>) {
-        if let mod_api::LevelRandomSide::Server(_) = level {
+    fn step_on(
+        &self,
+        level: crate::platform::LevelRandomSide<'_>,
+        event: &mut crate::platform::StepOnEvent<'_>,
+    ) {
+        if let crate::platform::LevelRandomSide::Server(_) = level {
             step_on(event);
         }
     }
@@ -822,10 +826,10 @@ impl BlockPart for LogisticsBlock {
     /// at its shape (`AbstractChuteBlock`).
     fn update_shape(
         &self,
-        _level: &mut dyn mod_api::LevelTicksHost,
-        event: &mut mod_api::UpdateShapeEvent,
-    ) -> Option<mod_api::BlockState> {
-        if event.direction != mod_api::Direction::Up {
+        _level: &mut dyn crate::platform::LevelTicksHost,
+        event: &mut crate::platform::UpdateShapeEvent,
+    ) -> Option<crate::platform::BlockState> {
+        if event.direction != crate::platform::Direction::Up {
             return None;
         }
         let block = states::id(event.state)
@@ -846,8 +850,8 @@ impl BlockPart for LogisticsBlock {
     /// `BeltBlock.entityInside`: what stands on a belt is carried at the end of the tick.
     fn entity_inside(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::EntityInsideEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::EntityInsideEvent<'_>,
     ) {
         let Some(id) = states::id(event.state) else {
             return;
@@ -926,7 +930,7 @@ fn item_landed(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     at: [f64; 3],
-    stack: &mut Option<mod_api::ItemStack>,
+    stack: &mut Option<crate::platform::ItemStack>,
 ) {
     let Some(s) = stack.clone() else {
         return;
@@ -1289,7 +1293,7 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
 /// Brass tunnels' side filters as a moving structure carries them: `tunnel_filters` holds x, y,
 /// z and the side of each, and its filter.
 pub(super) fn tunnel_filters_to_nbt(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     own: &mut Compound,
     filters: &[(([i32; 3], Dir), create_engine::filter::Filter)],
 ) {
@@ -1312,7 +1316,7 @@ pub(super) fn tunnel_filters_to_nbt(
 
 /// What `tunnel_filters_to_nbt` wrote.
 pub(super) fn tunnel_filters_from_nbt(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     data: &Compound,
 ) -> Vec<(([i32; 3], Dir), create_engine::filter::Filter)> {
     let Some(Tag::Compound(c)) = data.get(&"tunnel_filters".into()) else {
@@ -1342,7 +1346,7 @@ pub(super) fn tunnel_filters_from_nbt(
 /// saves from before filter items) an older version saved with a column.
 #[allow(clippy::type_complexity)]
 fn vaults_from_nbt(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     data: &Compound,
 ) -> (
     Vec<([i32; 3], create_engine::vault::Part)>,

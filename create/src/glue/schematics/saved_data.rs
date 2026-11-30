@@ -1,7 +1,7 @@
 //! Saved data accepted by Create's schematic processor and final safe block preparation.
 
 use crate::glue::{block_in_tag, copycat, display::clipboard};
-use mod_api::{BlockKey, Compound, Host, Identifier, Tag, Text};
+use crate::platform::{BlockKey, Compound, Host, Identifier, Tag, Text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
@@ -195,7 +195,7 @@ fn process_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::text::TextClick;
+    use crate::platform::text::TextClick;
 
     fn entity(id: &str, children: Vec<Tag>) -> Compound {
         Compound::from([

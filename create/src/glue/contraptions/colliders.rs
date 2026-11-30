@@ -17,14 +17,14 @@ use super::super::world::level_index;
 use super::super::world::with_world;
 use super::create_info;
 use crate::glue::owned::LevelLists as _;
-use create_engine::collider::{self, Aabb, Frame, Pose};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     BlockState, Collider, ColliderBox, ColliderPose, Compound, EntityJoinLevelEvent, EntityPart,
     EntityRef, EntitySpawn, Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
     Holder, Registrar, RegistrationContext, RemovalReason, ServerHost, SpawnBody, Tag,
 };
+use create_engine::collider::{self, Aabb, Frame, Pose};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -162,7 +162,7 @@ impl Subsystem for Colliders {
                 GeneralSavePolicy::Save,
                 false,
                 false,
-                Some(mod_api::PushReaction::IgnoreEntity),
+                Some(crate::platform::PushReaction::IgnoreEntity),
                 chunks,
                 1,
                 1,
@@ -254,7 +254,7 @@ impl Subsystem for Colliders {
 
 struct Carrying;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl EntityPart for Carrying {
     fn general_entity_tick(&self, event: &mut GeneralEntityTickEvent<'_>) {
         let Some(entity) = event.subject.with_view(|v| v.handle()) else {

@@ -14,8 +14,8 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::platform::{BlockEntityDrawContext, ClientHost, Compound, Tag};
 use create_engine::track::TrackShape;
-use mod_api::{BlockEntityDrawContext, ClientHost, Compound, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -229,7 +229,7 @@ pub fn draw_mark(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, n
     // `prepareTrackOverlay` on straight track: turned to the way it looks (`getModelAngles`).
     let yaw = (dx as f32).atan2(dz as f32).to_degrees();
     draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.5, 0.0, 0.5]);
-    let _ = draw.terrain_model(m, mod_api::TerrainModelOptions::default());
+    let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
     draw.pop();
     draw.set_light(lit);
 }
@@ -311,7 +311,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
 /// The light at `p` (with `own`) or the brightest beside it, packed as the draw context takes
 /// it: 16 times sky light in bits 0..8, 16 times block light in bits 8..16.
 fn light_near(lv: &ServerLevel<'_>, p: [i32; 3], own: bool) -> u32 {
-    use mod_api::LightLayer;
+    use crate::platform::LightLayer;
     let (mut sky, mut block) = (0, 0);
     let offsets: &[[i32; 3]] = if own {
         &[[0, 0, 0]]
@@ -387,8 +387,8 @@ pub fn animating(pos: [i32; 3], nbt: &Compound) -> bool {
     })
 }
 
-fn model(host: &dyn ClientHost, id: &str) -> Option<mod_api::ModelRef> {
-    let id = mod_api::Identifier::parse(id).ok()?;
+fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ModelRef> {
+    let id = crate::platform::Identifier::parse(id).ok()?;
     host.render_assets().model(&id).ok()
 }
 
@@ -447,7 +447,7 @@ pub fn draw(
         draw.translate([0.5 / 16.0, 0.0, 0.0]);
         draw.rotate_about([0.0, 1.0, 0.0], if flipped { 0.0 } else { 180.0 }, [0.0; 3]);
         draw.translate([-0.5 / 16.0, 0.0, 0.0]);
-        let _ = draw.terrain_model(m, mod_api::TerrainModelOptions::default());
+        let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
         draw.pop();
     }
     let along = [s.dir[0] as f32, s.dir[1] as f32];
@@ -459,7 +459,7 @@ pub fn draw(
         if let Some(m) = model(host, OVERLAY) {
             let yaw = along[0].atan2(along[1]).to_degrees();
             draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.5, 0.0, 0.5]);
-            let _ = draw.terrain_model(m, mod_api::TerrainModelOptions::default());
+            let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
         }
         draw.pop();
         keep(draw, pos, nbt);
@@ -482,7 +482,8 @@ pub fn draw(
         if let Some(colour) = colour
             && let Some(m) = model(host, ASSEMBLING)
         {
-            let options = mod_api::TerrainModelOptions::default().with_color(0xFF00_0000 | colour);
+            let options =
+                crate::platform::TerrainModelOptions::default().with_color(0xFF00_0000 | colour);
             let _ = draw.terrain_model(m, options);
         }
     }

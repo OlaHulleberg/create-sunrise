@@ -9,8 +9,8 @@ use super::super::world::with_world;
 use super::arms::arms_touched;
 use super::items::{self, random_angle, upright};
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::PlayerRef;
 use create_engine::{Block, depot};
-use mod_api::PlayerRef;
 
 /// The stacks of the depot at `pos`, by slot: (slot, item named with its components
 /// (`items::key_of`, so clients draw a potion's colour and a package's box), count).
@@ -38,11 +38,11 @@ pub fn depot_items(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<(u8, String, u8)>
 pub fn use_depot(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    face: mod_api::Direction,
+    face: crate::platform::Direction,
     player: u128,
     main_hand: bool,
 ) -> bool {
-    if face != mod_api::Direction::Up {
+    if face != crate::platform::Direction::Up {
         return false;
     }
     // The main hand's use always succeeds, so the off hand is never asked.
@@ -87,7 +87,7 @@ fn selected_stack(
     lv: &ServerLevel<'_>,
     p: PlayerRef,
     selected: usize,
-) -> Option<mod_api::ItemStack> {
+) -> Option<crate::platform::ItemStack> {
     p.inventory_slots(&*lv.host)?
         .into_iter()
         .find(|(i, _)| *i as usize == selected)
@@ -103,7 +103,7 @@ struct DepotUse<'a, 'b> {
 }
 
 impl depot::PlayerUse for DepotUse<'_, '_> {
-    type Stack = mod_api::ItemStack;
+    type Stack = crate::platform::ItemStack;
 
     fn take_contents(&mut self) -> Option<Vec<Self::Stack>> {
         let stacks = items::slots(self.lv, self.pos, depot::SLOTS as u32)?;
@@ -391,7 +391,7 @@ fn contents(lv: &ServerLevel<'_>, pos: [i32; 3]) -> depot::Contents {
 }
 
 /// DepotBehaviour.write's client contents, also used for kept-drawing invalidation.
-fn drawn_contents(contents: &depot::Contents) -> mod_api::Tag {
+fn drawn_contents(contents: &depot::Contents) -> crate::platform::Tag {
     super::super::drawn::snapshot(depot::encode(std::slice::from_ref(contents)))
 }
 
@@ -427,8 +427,8 @@ pub fn depot_contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
 /// container separately persists Item and OutputBuffer, including item components; the
 /// incoming stacks (`Incoming`, a merging depot's) live in the engine, so each keeps its item
 /// as the engine names it (`Item`, `Count`).
-pub(crate) fn saved_to_nbt(saved: depot::SavedDepot) -> mod_api::Compound {
-    use mod_api::{Compound, Tag};
+pub(crate) fn saved_to_nbt(saved: depot::SavedDepot) -> crate::platform::Compound {
+    use crate::platform::{Compound, Tag};
     let mut out = Compound::new();
     if let Some(h) = saved.held {
         out.insert("HeldItem".into(), Tag::Compound(motion_to_nbt(h)));
@@ -449,8 +449,8 @@ pub(crate) fn saved_to_nbt(saved: depot::SavedDepot) -> mod_api::Compound {
     out
 }
 
-fn motion_to_nbt(h: depot::Held) -> mod_api::Compound {
-    use mod_api::{Compound, Tag};
+fn motion_to_nbt(h: depot::Held) -> crate::platform::Compound {
+    use crate::platform::{Compound, Tag};
     let mut held = Compound::from([
         ("Pos".into(), Tag::Float(h.position.to_bits())),
         ("Offset".into(), Tag::Float(h.side_offset.to_bits())),
@@ -475,8 +475,8 @@ fn motion_to_nbt(h: depot::Held) -> mod_api::Compound {
     held
 }
 
-pub(crate) fn saved_from_nbt(data: &mod_api::Compound) -> depot::SavedDepot {
-    use mod_api::Tag;
+pub(crate) fn saved_from_nbt(data: &crate::platform::Compound) -> depot::SavedDepot {
+    use crate::platform::Tag;
     let held = match data.get(&"HeldItem".into()) {
         Some(Tag::Compound(h)) => Some(motion_from_nbt(h)),
         _ => None,
@@ -505,8 +505,8 @@ pub(crate) fn saved_from_nbt(data: &mod_api::Compound) -> depot::SavedDepot {
     depot::SavedDepot { held, incoming }
 }
 
-fn motion_from_nbt(h: &mod_api::Compound) -> depot::Held {
-    use mod_api::Tag;
+fn motion_from_nbt(h: &crate::platform::Compound) -> depot::Held {
+    use crate::platform::Tag;
     let int = |k: &str| match h.get(&k.into()) {
         Some(Tag::Int(v)) => *v,
         _ => 0,
@@ -548,7 +548,7 @@ mod persistence_tests {
 
     #[test]
     fn settled_depot_contents_notifications_converge() {
-        use mod_api::Tag;
+        use crate::platform::Tag;
         // t42's settled two-diamond depot, including the old counter on disk.
         let mut contents = depot::Contents {
             pos: [1, 56, 6],

@@ -1,6 +1,7 @@
 //! What trains, station names and curves keep with their columns
 //! (`trains`, `station_names`, `track_curves` of the column's compound).
 
+use crate::platform::{Compound, Host, Tag};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Runtime, Schedule, Stack, State, TimeUnit,
 };
@@ -8,7 +9,6 @@ use create_engine::track_curves::Saved;
 use create_engine::trains::{
     BogeySize, CarriageShape, Nav, Placed, SavedMotion, SavedStation, Train, TrainOnTrack,
 };
-use mod_api::{Compound, Host, Tag};
 
 fn ints<'a>(c: &'a Compound, k: &str) -> Option<&'a Vec<i32>> {
     match c.get(&k.into()) {

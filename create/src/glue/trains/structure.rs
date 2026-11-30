@@ -4,9 +4,9 @@
 use super::super::kinetics;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::platform::{BlockState, Host};
 use create_engine::contraption::{CHASSIS_RANGE, Chassis, Found, Sticky, radial_side};
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{BlockState, Host};
 
 fn dir_named(name: &str) -> Option<Dir> {
     Dir::ALL
@@ -177,7 +177,7 @@ mod tests {
     fn both_searches(
         name: &'static str,
         speed: f32,
-        reaction: mod_api::PushReaction,
+        reaction: crate::platform::PushReaction,
     ) -> (Option<bool>, Option<bool>) {
         let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (name, 2)]);
         s.place([0, 64, 0], name);
@@ -194,7 +194,7 @@ mod tests {
     fn movable_to_both_searches(
         name: &'static str,
         speed: f32,
-        reaction: mod_api::PushReaction,
+        reaction: crate::platform::PushReaction,
     ) -> bool {
         both_searches(name, speed, reaction) == (Some(true), Some(true))
     }
@@ -205,7 +205,7 @@ mod tests {
         assert!(!movable_to_both_searches(
             WHEEL_CELL,
             2.0,
-            mod_api::PushReaction::Immoveable
+            crate::platform::PushReaction::Immoveable
         ));
     }
 
@@ -214,7 +214,7 @@ mod tests {
         assert!(movable_to_both_searches(
             STONE,
             1.5,
-            mod_api::PushReaction::PushPull
+            crate::platform::PushReaction::PushPull
         ));
     }
 
@@ -228,12 +228,12 @@ mod tests {
             "minecraft:end_portal_frame",
         ] {
             assert_eq!(
-                both_searches(name, -1.0, mod_api::PushReaction::PushPull),
+                both_searches(name, -1.0, crate::platform::PushReaction::PushPull),
                 (Some(false), Some(false)),
                 "{name}"
             );
             assert_eq!(
-                both_searches(name, 0.0, mod_api::PushReaction::PushPull),
+                both_searches(name, 0.0, crate::platform::PushReaction::PushPull),
                 (Some(true), Some(true)),
                 "{name}: breakable after all"
             );

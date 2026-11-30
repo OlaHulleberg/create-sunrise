@@ -1,11 +1,11 @@
 //! PipeConnection.serializeNBT / deserializeNBT, using engine-owned side records.
+use crate::platform::{Compound, Tag};
 use create_engine::{
     fluids::transport::{FluidTransportBehaviour, SavedConnection, SavedFlow},
     kinetics::Dir,
     open_end::OpenEnd,
     tank::Codes,
 };
-use mod_api::{Compound, Tag};
 pub(super) fn encode(pipe: &FluidTransportBehaviour) -> Compound {
     let mut codes = Codes::default();
     let mut connections = Compound::new();

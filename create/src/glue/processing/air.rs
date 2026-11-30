@@ -8,12 +8,12 @@
 //!   current and coloured, with their extra flame, lava, smoke, soul flame and bubble particles
 //!   (`morphAirFlow`), by the processing type of the segment they cross.
 
-use create_engine::fan::{self, Kind, Seen};
-use create_engine::processing::Rng;
-use mod_api::{
+use crate::platform::{
     ClientHost, CustomParticle, ParticleKey, ParticleOptions, ParticleProvider, ParticleSpawn,
     ParticleTickView, Registrar, SoundPlay, SoundRef, SoundSource, SoundState,
 };
+use create_engine::fan::{self, Kind, Seen};
+use create_engine::processing::Rng;
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 
@@ -41,7 +41,7 @@ pub(super) struct Keys {
 }
 
 pub(super) static KEYS: OnceLock<Keys> = OnceLock::new();
-pub(super) static AIR_FLOW_TYPE: OnceLock<mod_api::ParticleType<()>> = OnceLock::new();
+pub(super) static AIR_FLOW_TYPE: OnceLock<crate::platform::ParticleType<()>> = OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let air_flow = crate::glue::particle_type(r, AIR_FLOW);
@@ -181,7 +181,7 @@ pub(super) fn from_server(data: &[u8]) {
 /// looks for it every 6th tick (`entitySearchCooldown`, `findEntities`) and, while it stays in
 /// the current, pushes it (`setDeltaMovement`, a sneaking player an eighth as hard). A creative
 /// player flying is let go (`isPlayerCreativeFlying`).
-pub(super) fn push_player(host: &mut dyn ClientHost, player: mod_api::PlayerRef) {
+pub(super) fn push_player(host: &mut dyn ClientHost, player: crate::platform::PlayerRef) {
     if host.local_player() != Some(player) {
         return;
     }
@@ -190,7 +190,7 @@ pub(super) fn push_player(host: &mut dyn ClientHost, player: mod_api::PlayerRef)
         CAUGHT.with_borrow_mut(Vec::clear);
         return;
     }
-    let h: &dyn mod_api::Host = &*host;
+    let h: &dyn crate::platform::Host = &*host;
     let e = player.entity();
     let (Some([lo, hi]), Some(at), Some(mut motion)) =
         (e.bounding_box(h), e.position(h), e.velocity(h))
@@ -352,7 +352,7 @@ impl CustomParticle for AirFlowParticle {
     fn tick(
         &mut self,
         particle: &mut dyn ParticleTickView,
-        _level: &dyn mod_api::ParticleLevelView,
+        _level: &dyn crate::platform::ParticleLevelView,
     ) {
         if !particle.advance_age() {
             return;

@@ -19,13 +19,13 @@ use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{Key, with};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::factory as fx;
-use create_engine::stock::PanelPos;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Text,
 };
+use create_engine::factory as fx;
+use create_engine::stock::PanelPos;
 use std::cell::RefCell;
 
 /// Both ways: see each message's letter.
@@ -65,7 +65,7 @@ pub(super) fn open_set_item(lv: &mut ServerLevel<'_>, player: PlayerRef, pp: Pan
 }
 
 fn say(host: &mut dyn ServerHost, player: PlayerRef, key: &str, args: Vec<Text>, color: &str) {
-    let mut style = mod_api::text::TextStyle::default();
+    let mut style = crate::platform::text::TextStyle::default();
     if !color.is_empty() {
         style.color = Some(color.to_owned());
     }
@@ -235,7 +235,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                         &mut *lv.host,
                         "create:deny",
                         at,
-                        mod_api::SoundSource::Blocks,
+                        crate::platform::SoundSource::Blocks,
                         1.0,
                         1.0,
                         None,
@@ -260,7 +260,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                     let _ = player.play_sound(
                         lv.host,
                         "minecraft:block.amethyst_block.place",
-                        mod_api::SoundSource::Blocks,
+                        crate::platform::SoundSource::Blocks,
                         0.5,
                         0.5,
                     );
@@ -276,7 +276,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             {
                 return;
             }
-            gauge::short_interact(&mut lv, player, mod_api::Hand::Main, pp, wrench);
+            gauge::short_interact(&mut lv, player, crate::platform::Hand::Main, pp, wrench);
         }
         // The target amount's board.
         b'V' => {
@@ -287,7 +287,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             if !near(pp.0)
                 || matches!(
                     player.game_mode(&*lv.host),
-                    Some(mod_api::GameMode::Adventure | mod_api::GameMode::Spectator)
+                    Some(
+                        crate::platform::GameMode::Adventure | crate::platform::GameMode::Spectator
+                    )
                 )
             {
                 return;
@@ -345,7 +347,7 @@ fn connect(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelPos, to: Pane
             &mut *lv.host,
             "create:deny",
             at,
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             1.0,
             1.0,
             None,
@@ -373,7 +375,7 @@ fn connect(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelPos, to: Pane
     let _ = player.play_sound(
         lv.host,
         "minecraft:block.amethyst_block.place",
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         0.5,
         0.5,
     );
@@ -381,7 +383,7 @@ fn connect(lv: &mut ServerLevel<'_>, player: PlayerRef, from: PanelPos, to: Pane
 }
 
 /// An item's name key (`getDescriptionId`): `block.<ns>.<path>` for a block's item.
-fn name_key(host: &dyn mod_api::Host, stack: &ItemStack) -> String {
+fn name_key(host: &dyn crate::platform::Host, stack: &ItemStack) -> String {
     let id = stack.item().name(host);
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
     let kind = if host.item_block(stack.item()).is_some() {
@@ -575,7 +577,9 @@ fn find_recipe(
 
 /// A crafting recipe's width, height and cells (`ShapedRecipe.getWidth`, `getHeight`; a
 /// shapeless one's ingredients in a row of up to three).
-fn shaped_cells(r: &mod_api::Recipe) -> (usize, usize, Vec<Option<&mod_api::Ingredient>>) {
+fn shaped_cells(
+    r: &crate::platform::Recipe,
+) -> (usize, usize, Vec<Option<&crate::platform::Ingredient>>) {
     if let Some(pattern) = r.json["pattern"].as_array() {
         let rows: Vec<&str> = pattern.iter().filter_map(|p| p.as_str()).collect();
         let width = rows
@@ -814,8 +818,8 @@ fn icon_button(
     );
 }
 
-fn item_key(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
-    mod_api::Identifier::parse(id)
+fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
 }
@@ -829,7 +833,7 @@ fn blink() -> bool {
 }
 
 fn styled(text: String, color: &str, italic: bool) -> Text {
-    let mut style = mod_api::text::TextStyle::default();
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some(color.to_owned());
     style.italic = italic.then_some(true);
     Text::literal(text).with_style(style)
@@ -853,7 +857,7 @@ fn render_config(
     let gray = |k: &str, f: &str| styled(tr(host, k, f), "gray", false);
     let hint = |k: &str, f: &str| styled(tr(host, k, f), "dark_gray", true);
     let item_header = |key, fallback, stack, count| {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some(HEADER.into());
         crate::glue::item_name_message(
             key,

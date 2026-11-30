@@ -16,7 +16,7 @@ use super::{custom, held, set_custom, set_held};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedStack as _;
-use mod_api::{
+use crate::platform::{
     BlockState, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack,
     PlayerRef, ReleaseUsingEvent, ServerHost, Tag, UseAnimation, UseAnimationEvent,
     UseDurationEvent, UseItemEvent, UseOnEvent,
@@ -35,7 +35,7 @@ fn other(hand: Hand) -> Hand {
 }
 
 /// The item a stack of sand paper is polishing.
-fn polishing(host: &dyn mod_api::Host, stack: &ItemStack) -> Option<ItemStack> {
+fn polishing(host: &dyn crate::platform::Host, stack: &ItemStack) -> Option<ItemStack> {
     match custom(stack).get(&POLISHING.into()) {
         Some(Tag::Compound(c)) => ItemStack::from_nbt(host, c),
         _ => None,
@@ -43,7 +43,7 @@ fn polishing(host: &dyn mod_api::Host, stack: &ItemStack) -> Option<ItemStack> {
 }
 
 /// `SandPaperPolishingRecipe.applyPolish`'s result for `item`.
-fn polished(host: &dyn mod_api::Host, item: &ItemStack) -> Option<ItemStack> {
+fn polished(host: &dyn crate::platform::Host, item: &ItemStack) -> Option<ItemStack> {
     let id = item.item().name(host);
     let (out, n) = crate::glue::processing::recipes::with(|r| {
         let i = r.polishing.find_single(&id)?;
@@ -53,15 +53,15 @@ fn polished(host: &dyn mod_api::Host, item: &ItemStack) -> Option<ItemStack> {
     crate::glue::packages::body::new_stack(host, &out, u32::from(n.max(1)))
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for SandPaper {
     /// `getUseDuration`: 32.
-    fn use_duration(&self, _host: &dyn mod_api::Host, event: &mut UseDurationEvent<'_>) {
+    fn use_duration(&self, _host: &dyn crate::platform::Host, event: &mut UseDurationEvent<'_>) {
         event.duration = 32;
     }
 
     /// `getUseAnimation`: eating's.
-    fn use_animation(&self, _host: &dyn mod_api::Host, event: &mut UseAnimationEvent<'_>) {
+    fn use_animation(&self, _host: &dyn crate::platform::Host, event: &mut UseAnimationEvent<'_>) {
         *event.animation = UseAnimation::Eat;
     }
 
@@ -178,7 +178,7 @@ pub(super) fn use_tick(
     ]);
     let from = [at[0] + spot[0], eye[1] + spot[1], at[2] + spot[2]];
     if let Some(key) = ITEM_PARTICLE.get() {
-        let options = mod_api::ParticleOptions::item_stack(*key, item);
+        let options = crate::platform::ParticleOptions::item_stack(*key, item);
         let v = [velocity[0], velocity[1] + 0.05, velocity[2]];
         let _ = level.send_particles(&mut *host, &options, None, from, v, 1.0, 0);
     }
@@ -188,7 +188,7 @@ pub(super) fn use_tick(
             &mut *host,
             "create:sanding_short",
             at,
-            mod_api::SoundSource::Players,
+            crate::platform::SoundSource::Players,
             0.9 + 0.2 * r[4],
             r[5] * 0.2 + 0.9,
             None,
@@ -197,7 +197,7 @@ pub(super) fn use_tick(
 }
 
 /// The `minecraft:item` particle type.
-pub(super) static ITEM_PARTICLE: std::sync::OnceLock<mod_api::ParticleKey> =
+pub(super) static ITEM_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
     std::sync::OnceLock::new();
 
 /// `use` with nothing to polish in the other hand: the first living polishable item within a
@@ -295,7 +295,7 @@ fn give_back(host: &mut dyn ServerHost, player: PlayerRef, finished: bool) -> Op
 /// worn paper left in the hand.
 pub(super) fn finished(
     host: &mut dyn ServerHost,
-    event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
+    event: &mut crate::platform::LivingEntityUseItemFinishEvent<'_>,
 ) {
     if !IDS.contains(&event.stack.item().name(&*host).as_str()) {
         return;
@@ -317,7 +317,7 @@ pub(super) fn finished(
             entity.view_vector(&*host),
         ) {
             let at = [0, 1, 2].map(|i| eye[i] + look[i] * 0.5);
-            let options = mod_api::ParticleOptions::item_stack(*key, item);
+            let options = crate::platform::ParticleOptions::item_stack(*key, item);
             for _ in 0..20 {
                 let v: [f64; 3] = level
                     .with_random(&mut *host, |r| {
@@ -362,7 +362,7 @@ fn scrape(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
         &mut *lv.host,
         "create:sanding_long",
         at,
-        mod_api::SoundSource::Players,
+        crate::platform::SoundSource::Players,
         1.0,
         pitch,
         None,

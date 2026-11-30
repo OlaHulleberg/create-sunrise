@@ -30,15 +30,15 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::glue::persist;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use create_engine::Block;
-use create_engine::filter::{Filter, FilterItem};
-use create_engine::kinetics::Dir;
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     ClientHost, Compound, CrosshairTarget, Flow, Hand, HostSide, InteractionAttempt,
     InteractionKey, InteractionKeyMappingTriggeredEvent, InteractionResult, ItemStack, PlayerRef,
     RightClickBlockEvent, ServerHost, Tag, Text,
 };
+use create_engine::Block;
+use create_engine::filter::{Filter, FilterItem};
+use create_engine::kinetics::Dir;
 
 /// Client to server: paste the clipboard in hand onto a block (position, face).
 pub(super) const CHANNEL: &str = "create:clipboard_paste";
@@ -149,20 +149,20 @@ fn sub<'a>(c: &'a Compound, key: &str) -> Option<&'a Compound> {
 }
 
 /// An item id's stack (`ItemStack.EMPTY` for none or an unknown id).
-fn stack_of(host: &dyn mod_api::Host, item: &str) -> Option<ItemStack> {
-    mod_api::Identifier::parse(item)
+fn stack_of(host: &dyn crate::platform::Host, item: &str) -> Option<ItemStack> {
+    crate::platform::Identifier::parse(item)
         .ok()
         .and_then(|i| host.item_key(&i))
         .map(ItemStack::of)
 }
 
 /// `ItemStack.saveOptional`: an empty compound for none.
-fn save(host: &dyn mod_api::Host, stack: Option<&ItemStack>) -> Tag {
+fn save(host: &dyn crate::platform::Host, stack: Option<&ItemStack>) -> Tag {
     Tag::Compound(stack.and_then(|s| s.to_nbt(host)).unwrap_or_default())
 }
 
 /// `ItemStack.parseOptional`: None for an empty compound.
-fn parse(host: &dyn mod_api::Host, tag: &Compound) -> Option<ItemStack> {
+fn parse(host: &dyn crate::platform::Host, tag: &Compound) -> Option<ItemStack> {
     if tag.is_empty() {
         return None;
     }
@@ -195,7 +195,7 @@ fn tunnel_side(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
 /// (`getFilter(side)`), as a stack.
 fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Option<ItemStack> {
     let dim = lv.dim;
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let filter = |f: Option<Filter>| f.and_then(|f| filters::filter_stack(host, &f));
     let item = |i: Option<String>| i.and_then(|i| stack_of(host, &i));
     match slot {
@@ -318,7 +318,7 @@ fn set_filter(
 }
 
 /// Whether the stack is a filter item (`instanceof FilterItem`).
-fn is_filter_item(host: &dyn mod_api::Host, stack: &ItemStack) -> bool {
+fn is_filter_item(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
     FilterItem::of(&stack.item().name(host)).is_some()
 }
 
@@ -384,7 +384,7 @@ fn paste_filter(
                     &mut *lv.host,
                     "create:deny",
                     at,
-                    mod_api::SoundSource::Blocks,
+                    crate::platform::SoundSource::Blocks,
                     1.0,
                     1.0,
                     None,
@@ -480,7 +480,7 @@ fn write(
                 let key = with_world(|w| w.dims[dim].links.links.get(&pos).map(|l| l.key.clone()))
                     .flatten()
                     .unwrap_or_default();
-                let host: &dyn mod_api::Host = &*lv.host;
+                let host: &dyn crate::platform::Host = &*lv.host;
                 let first = super::frequency_stack(host, &key.0);
                 let last = super::frequency_stack(host, &key.1);
                 tag.insert(
@@ -562,7 +562,7 @@ fn read(
                 let (Some(first), Some(last)) = (sub(f, "First"), sub(f, "Last")) else {
                     continue;
                 };
-                let host: &dyn mod_api::Host = &*lv.host;
+                let host: &dyn crate::platform::Host = &*lv.host;
                 let id = |c: &Compound| super::frequency_key(host, parse(host, c).as_ref());
                 let (first, last) = (id(first), id(last));
                 with_world(|w| {
@@ -879,7 +879,11 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         super::client_block_of(host, pos).filter(|b| cloneable(*b) || *b == Block::Clipboard)?;
     let line = |key: &str, mapping: Option<&str>| {
         let args = mapping
-            .map(|m| vec![Text::new(mod_api::text::TextContent::Keybind(m.into()))])
+            .map(|m| {
+                vec![Text::new(crate::platform::text::TextContent::Keybind(
+                    m.into(),
+                ))]
+            })
             .unwrap_or_default();
         host.text_string(&Text::translate(key, args))
     };

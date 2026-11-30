@@ -17,15 +17,15 @@ use super::basin as basin_glue;
 use super::stacks;
 use crate::glue::kinetics::{self, dir_name};
 use crate::glue::states;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityPart, BlockKey, BlockPart, ClientHost, Compound,
+    ItemDisplayContext, Registrar, Tag,
+};
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
 use create_engine::tank::Fluid;
 use create_engine::{Block, deployer, press};
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityPart, BlockKey, BlockPart, ClientHost, Compound,
-    ItemDisplayContext, Registrar, Tag,
-};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -221,7 +221,7 @@ fn draw_basin(
 /// `BasinRenderer`'s items: in a ring on the bottom or bobbing on the fluid, turned by
 /// `rotation` (`ingredientRotation`), a stack's every eight one more.
 fn draw_basin_items(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     nbt: &Compound,
@@ -421,22 +421,22 @@ fn shown_speed(host: &dyn ClientHost, pos: [i32; 3]) -> f32 {
 /// Draws the press head, the deployer's pole and hand, the mixer's pole and head.
 struct MachineDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for MachineDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for MachineDraw {
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
 }
 
 impl MachineDraw {
-    fn submit(&self, host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some(id) = states::id(event.state) else {
             return;
         };
@@ -745,7 +745,7 @@ fn draw_crafter(
 
 /// `MechanicalCrafterRenderer.renderItems`: the grid at work, else the item in its slot.
 fn crafter_items(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
@@ -794,7 +794,7 @@ fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
 /// gathering, shrinking away and the result spinning up in their place. Its `countDown` runs on
 /// from the server's word at the phase's start (`S`, `D`) at the crafter's speed.
 fn draw_crafter_grid(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
@@ -907,7 +907,7 @@ fn draw_crafter_grid(
 pub fn filter_slot_click(
     host: &dyn ClientHost,
     block: Block,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> bool {
     if !matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer) {
         return false;
@@ -954,7 +954,7 @@ fn draw_machine_filter(
     draw: &mut dyn BlockEntityDrawContext,
     block: Block,
     info: &StateInfo,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     nbt: &Compound,
 ) {
     let Some(Tag::String(id)) = nbt.get(&crate::glue::logistics::FILTER_SHOWN.into()) else {
@@ -1152,7 +1152,7 @@ pub(super) fn draw_carried(
 /// client: the trains' riding displays are posed by it.
 pub(crate) fn draw_riding_items(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     block: Block,
     facing: Option<Dir>,
     pointing: Option<&str>,

@@ -12,13 +12,13 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::{body, with};
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use create_engine::packager::CYCLE;
-use mod_api::{
+use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
     SoundSource, Tag,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
+use create_engine::packager::CYCLE;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -96,8 +96,8 @@ fn merge(lv: &mut ServerLevel<'_>, pos: [i32; 3], key: &str, value: Tag) -> bool
 pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now = lv.game_time();
-    let host: &dyn mod_api::Host = &*lv.host;
-    let id = |s: &mod_api::ItemStack| s.item().name(host);
+    let host: &dyn crate::platform::Host = &*lv.host;
+    let id = |s: &crate::platform::ItemStack| s.item().name(host);
     let trays: Vec<([i32; 3], u32, bool, Option<String>)> = with(dim, |pk| {
         pk.packagers
             .iter()
@@ -289,15 +289,15 @@ fn part(draw: &mut dyn BlockEntityDrawContext, name: &str) {
 
 pub(super) struct BoxDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BoxDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for BoxDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {

@@ -15,13 +15,13 @@ use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
-use create_engine::Block;
-use create_engine::client::Draw;
-use create_engine::dye;
-use mod_api::{
+use crate::platform::{
     ClientHost, Compound, EquipmentSlot, Flow, FluidPassageEvent, HostSide, LevelHost,
     ParticleProviders, Registrar, RegistrationContext, RightClickBlockEvent, ServerHost, Tag,
 };
+use create_engine::Block;
+use create_engine::client::Draw;
+use create_engine::dye;
 use std::cell::RefCell;
 
 /// The block entity data keys the sources' clients read.
@@ -128,7 +128,7 @@ impl Subsystem for Sources {
         pos: [i32; 3],
         _old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let source = with_world(|w| w.table.get(new).is_some_and(|(b, _)| generates(b)));
         if source == Some(true) {
@@ -205,7 +205,7 @@ impl Subsystem for Sources {
     fn crack_parts(
         &self,
         host: &dyn ClientHost,
-        level: mod_api::LevelRef,
+        level: crate::platform::LevelRef,
         block: Block,
         pos: [i32; 3],
         info: &create_engine::parts::StateInfo,

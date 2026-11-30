@@ -10,8 +10,10 @@ use super::super::states;
 use super::super::world::with_world;
 use super::item_use_overrides;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockPart, HostSide, InteractionResult, PlayerRef, Registrar, UseItemOnEvent,
+};
 use create_engine::Block;
-use mod_api::{BlockPart, HostSide, InteractionResult, PlayerRef, Registrar, UseItemOnEvent};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     r.block_part(states::key(Block::HandCrank), Crank);
@@ -20,7 +22,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 /// The part a hand crank carries.
 struct Crank;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Crank {
     /// `HandCrankBlock.useItemOn`, the game's own use of the block.
     fn use_item_on(

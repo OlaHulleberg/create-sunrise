@@ -9,10 +9,10 @@
 use super::super::pipelines::{self, Pose, STEAM_JET_FRAMES};
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::platform::{ClientHost, Compound, Tag};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
-use mod_api::{ClientHost, Compound, Tag};
 
 /// The key of the speed of an engine's shaft in the engine's block entity data, for its
 /// clients (the engine's drawing follows the shaft).
@@ -229,7 +229,7 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, i
     let sign = if angle.cos() >= 0.0 { 1.0 } else { -1.0 };
     let angle2 = (distance / (14.0 / 16.0)).clamp(-1.0, 1.0).acos() * sign;
     let c = [0.5; 3];
-    let transformed = |draw: &mut dyn mod_api::BlockEntityDrawContext| {
+    let transformed = |draw: &mut dyn crate::platform::BlockEntityDrawContext| {
         draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing), c);
         draw.rotate_about([1.0, 0.0, 0.0], vertical_angle(facing) + 90.0, c);
         if roll90 {
@@ -311,7 +311,7 @@ thread_local! {
 const JET_LIFETIME: i64 = 21;
 const JET_SIZE: f64 = 0.375;
 
-pub(super) fn register_client(_r: &mut dyn mod_api::Registrar) {}
+pub(super) fn register_client(_r: &mut dyn crate::platform::Registrar) {}
 
 pub(super) fn reset_client() {
     CLIENT.with_borrow_mut(|c| *c = Client::default());
@@ -338,7 +338,7 @@ fn spawn_jet(host: &dyn ClientHost, at: [f64; 3], motion: [f32; 3]) {
 
 /// `SteamJetParticle.render` for every live jet: four quads turned along the jet, each a
 /// quarter turn about it from the last, the frame its age picks (`setSpriteFromAge`).
-pub(super) fn render_jets(event: &mut mod_api::SubmitCustomGeometryEvent<'_>) {
+pub(super) fn render_jets(event: &mut crate::platform::SubmitCustomGeometryEvent<'_>) {
     let now = event.view.game_time;
     let mut quads: [Vec<_>; STEAM_JET_FRAMES] = std::array::from_fn(|_| Vec::new());
     JETS.with_borrow_mut(|jets| {
@@ -356,7 +356,7 @@ pub(super) fn render_jets(event: &mut mod_api::SubmitCustomGeometryEvent<'_>) {
                     .rotate([0.0, 1.0, 0.0], f64::from(turn.to_degrees()), [0.0; 3])
                     .scale([JET_SIZE; 3]);
                 let c = |x: f64, y: f64| pose.apply([x, y + 1.0, 0.0]);
-                quads[frame].push(mod_api::PipelineQuad::new(
+                quads[frame].push(crate::platform::PipelineQuad::new(
                     [c(-1.0, -1.0), c(-1.0, 1.0), c(1.0, 1.0), c(1.0, -1.0)],
                     [[1.0, 1.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]],
                     0xFFFF_FFFF,
@@ -425,17 +425,17 @@ fn play_pools(host: &mut dyn ClientHost, now: i64) {
     for (pos, engines) in due {
         let volume = 3.0 / (engines / 6).max(2) as f32;
         let pitch = 1.18 - next_float() * 0.25;
-        let candle = mod_api::SoundPlay::at(
+        let candle = crate::platform::SoundPlay::at(
             "minecraft:block.candle.extinguish",
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             pos.map(f64::from),
         )
         .with_volume(volume)
         .with_pitch(pitch);
         host.play_local_sound(&candle, 0);
-        let steam = mod_api::SoundPlay::at(
+        let steam = crate::platform::SoundPlay::at(
             "create:steam",
-            mod_api::SoundSource::Neutral,
+            crate::platform::SoundSource::Neutral,
             pos.map(|v| f64::from(v) + 0.5),
         )
         .with_volume(volume / 16.0)

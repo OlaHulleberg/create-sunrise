@@ -3,11 +3,11 @@
 //! flash red; when it recovers, a little cloud and a green flash (`overStressedEffect`).
 
 use super::super::kinetics;
-use create_engine::processing::Rng;
-use mod_api::{
+use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityPart, BlockPart, ClientHost,
     HostSide, OnChunkUnloadedEvent, ParticleKey, ParticleOptions, Registrar, Tag,
 };
+use create_engine::processing::Rng;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -91,10 +91,10 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
 /// Hears each block's network turning overstressed or recovering.
 struct Effects;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Effects {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for Effects {
     /// `KineticBlockEntity.read` on the client: an update that turns the overstress on or off
     /// while the block should turn (`speed != 0`) triggers its effect.

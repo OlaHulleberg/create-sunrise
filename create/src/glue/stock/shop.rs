@@ -22,14 +22,14 @@ use super::super::states;
 use super::{Key, body, keeper, network_at, network_stock, with};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use create_engine::stock::{self as st, Order, RequestType, Summary};
-use mod_api::{
+use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, Hand, Host,
     InteractionResult, ItemDisplayContext, ItemStack, PlayerRef, SoundSource, SupportType, Tag,
     Text,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
+use create_engine::stock::{self as st, Order, RequestType, Summary};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -153,7 +153,12 @@ fn green(text: Text, color: &str) -> Text {
     text.with_style(keeper::style(color, false))
 }
 
-fn status(host: &mut dyn mod_api::ServerHost, player: PlayerRef, key: &str, color: Option<&str>) {
+fn status(
+    host: &mut dyn crate::platform::ServerHost,
+    player: PlayerRef,
+    key: &str,
+    color: Option<&str>,
+) {
     let mut t = Text::translate(key, Vec::new());
     if let Some(c) = color {
         t = green(t, c);
@@ -510,7 +515,7 @@ fn may_price(c: &Cloth, player: u128) -> bool {
 pub(crate) fn use_cloth(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
     has_entity: bool,
 ) -> Option<InteractionResult> {
     let pos = click.pos;
@@ -1023,7 +1028,7 @@ fn pay_into(lv: &mut ServerLevel<'_>, ticker: [i32; 3], taken: Vec<ItemStack>) {
 
 /// `ShoppingListItem.use` / `useOn`: sneaking with it in the main hand throws it away.
 pub(super) fn discard_list(
-    host: &mut dyn mod_api::ServerHost,
+    host: &mut dyn crate::platform::ServerHost,
     player: PlayerRef,
     hand: Hand,
 ) -> bool {
@@ -1115,7 +1120,11 @@ pub(super) fn placed(
 
 /// `TableClothBlock.getDrops`: a shop's cloth drops programmed again
 /// (`AutoRequestData.writeToItem`), glinting.
-pub(super) fn drops(dim: usize, pos: [i32; 3], drops: &mut mod_api::PreparedBlockDrops<'_>) {
+pub(super) fn drops(
+    dim: usize,
+    pos: [i32; 3],
+    drops: &mut crate::platform::PreparedBlockDrops<'_>,
+) {
     let Some(shop) = cloths(dim, |m| m.get(&pos).and_then(|c| c.shop.clone())) else {
         return;
     };
@@ -1286,10 +1295,10 @@ pub(crate) fn client_price_count(host: &dyn ClientHost, pos: [i32; 3]) -> Option
 /// The cloths' block entity: its data to clients, and `TableClothRenderer`.
 pub(super) struct ClothEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ClothEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for ClothEntity {
     fn block_entity_update_tag(
         &self,
@@ -1311,7 +1320,7 @@ impl BlockEntityPart for ClothEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(Tag::Compound(c)) = event.entity.nbt().get(&DATA.into()) else {
@@ -1374,7 +1383,11 @@ impl BlockEntityPart for ClothEntity {
 
 /// `DepotRenderer.renderItem` of one item at rest (`renderUpright`): a block item standing at
 /// half size, a flat one lying at half size.
-fn depot_item(draw: &mut dyn mod_api::BlockEntityDrawContext, s: &ItemStack, block_item: bool) {
+fn depot_item(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    s: &ItemStack,
+    block_item: bool,
+) {
     draw.push();
     if block_item {
         draw.translate([0.0, 0.25 * 0.5 - 1.0 / 64.0, 0.0]);
@@ -1391,7 +1404,7 @@ fn depot_item(draw: &mut dyn mod_api::BlockEntityDrawContext, s: &ItemStack, blo
 /// cloth's facing, tipped flat on top): the payment item at the box's scale.
 fn draw_price(
     host: &dyn ClientHost,
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     cloth: &Cloth,
     price: &ItemStack,
 ) {
@@ -1420,7 +1433,7 @@ fn draw_price(
 }
 
 /// The cloths' block entity type, on every table cloth.
-pub(super) fn register(r: &mut dyn mod_api::Registrar) {
+pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     let names: Vec<String> = Block::ALL
         .iter()
         .filter(|b| is_cloth(**b))
@@ -1443,12 +1456,12 @@ pub(super) fn register(r: &mut dyn mod_api::Registrar) {
 /// The cloth items: a programmed one placed becomes a shop (`setPlacedBy`); its tooltip.
 struct ClothItem;
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for ClothItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for ClothItem {
     fn on_block_placed_by(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::OnBlockPlacedByEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::OnBlockPlacedByEvent<'_>,
     ) {
         let Some(player) = event.placer else { return };
         let Some(dimension) = event
@@ -1467,7 +1480,7 @@ impl mod_api::ItemPart for ClothItem {
     }
 
     /// `TableClothBlockItem.appendHoverText`: a programmed cloth says so and lists its order.
-    fn tooltip(&self, host: &dyn ClientHost, event: &mut mod_api::TooltipEvent<'_, '_>) {
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut crate::platform::TooltipEvent<'_, '_>) {
         let custom = items::custom(event.stack);
         let Some(Tag::Compound(c)) = custom.get(&super::AUTO_REQUEST.into()) else {
             return;
@@ -1492,19 +1505,19 @@ impl mod_api::ItemPart for ClothItem {
 /// costs.
 struct ShoppingListPart;
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for ShoppingListPart {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for ShoppingListPart {
     fn use_item(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::UseItemEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::UseItemEvent<'_>,
     ) -> Option<InteractionResult> {
         match host {
-            mod_api::HostSide::Server(host) => {
+            crate::platform::HostSide::Server(host) => {
                 let player = host.player(event.player)?;
                 discard_list(host, player, event.hand).then_some(InteractionResult::Success)
             }
-            mod_api::HostSide::Client(host) => {
+            crate::platform::HostSide::Client(host) => {
                 let player = host.player(event.player)?;
                 (event.hand == Hand::Main && items::sneaking(&*host, player))
                     .then_some(InteractionResult::Success)
@@ -1514,15 +1527,15 @@ impl mod_api::ItemPart for ShoppingListPart {
 
     fn use_on(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::UseOnEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::UseOnEvent<'_>,
     ) -> Option<InteractionResult> {
         match host {
-            mod_api::HostSide::Server(host) => {
+            crate::platform::HostSide::Server(host) => {
                 let player = host.player(event.player)?;
                 discard_list(host, player, event.hand).then_some(InteractionResult::Success)
             }
-            mod_api::HostSide::Client(host) => {
+            crate::platform::HostSide::Client(host) => {
                 let player = host.player(event.player)?;
                 (event.hand == Hand::Main && items::sneaking(&*host, player))
                     .then_some(InteractionResult::Success)
@@ -1532,7 +1545,7 @@ impl mod_api::ItemPart for ShoppingListPart {
 
     /// `ShoppingListItem.appendHoverText`: the order (grey) and its total cost (gold and
     /// yellow), read from the cloths this client sees; then the hints.
-    fn tooltip(&self, host: &dyn ClientHost, event: &mut mod_api::TooltipEvent<'_, '_>) {
+    fn tooltip(&self, host: &dyn ClientHost, event: &mut crate::platform::TooltipEvent<'_, '_>) {
         if let Some(list) = List::of(event.stack) {
             let (order, cost) = client_bake(host, &list);
             for (cost_side, entries) in [(false, order), (true, cost)] {
@@ -1617,23 +1630,23 @@ fn client_bake(host: &dyn ClientHost, list: &List) -> (Counted, Counted) {
 /// shows the price (lit while it is set and stock is left beyond the purchases on the list in
 /// hand), an arrow (red while the shop is unusable) and what one purchase gives, over the
 /// trade backdrop, with the list's purchases of it.
-pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext) {
+pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn crate::platform::DrawContext) {
     if host.mod_screen().is_some() || host.screen_title().is_some() {
         return;
     }
     let target = host.crosshair_target();
-    if let Some(mod_api::CrosshairTarget::Entity { entity, .. }) = target {
+    if let Some(crate::platform::CrosshairTarget::Entity { entity, .. }) = target {
         checkout_overlay(host, draw, entity);
         return;
     }
-    let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = target else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) = target else {
         return;
     };
     let pos = [pos.x, pos.y, pos.z];
     let Some(player) = host.local_player() else {
         return;
     };
-    if player.game_mode(host) == Some(mod_api::GameMode::Spectator) {
+    if player.game_mode(host) == Some(crate::platform::GameMode::Spectator) {
         return;
     }
     let Some(level) = host.level(host.dimension()) else {
@@ -1798,8 +1811,8 @@ pub(super) fn tick(host: &dyn ClientHost) {
 /// with one stock ticker beside it or a block above that (`getStockTickerPosition`).
 fn checkout_overlay(
     host: &dyn ClientHost,
-    draw: &mut dyn mod_api::DrawContext,
-    keeper: mod_api::EntityRef,
+    draw: &mut dyn crate::platform::DrawContext,
+    keeper: crate::platform::EntityRef,
 ) {
     let Some(player) = host.local_player() else {
         return;

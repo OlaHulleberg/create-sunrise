@@ -19,11 +19,11 @@
 use super::{body, parcel, with};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use create_engine::package;
-use mod_api::{
+use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, ItemStack, PlayerRef,
     Registrar, Tag,
 };
+use create_engine::package;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -104,11 +104,12 @@ pub(super) fn placed(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     let target = s.map(|v| f64::from(v) + 0.5);
     let d: f64 = (0..3).map(|i| (target[i] - source[i]).powi(2)).sum();
     if d.sqrt() > 5.0 {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some("#ff7171".to_owned());
         let _ = player.action_bar(
             lv.host,
-            mod_api::Text::translate("create.package_port.too_far", Vec::new()).with_style(style),
+            crate::platform::Text::translate("create.package_port.too_far", Vec::new())
+                .with_style(style),
         );
         return true;
     }
@@ -372,7 +373,7 @@ fn spawn_particles(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(&key) = super::HAPPY.get() else {
         return;
     };
-    let options = mod_api::ParticleOptions::simple(key);
+    let options = crate::platform::ParticleOptions::simple(key);
     let at = [
         f64::from(pos[0]) + 0.5,
         f64::from(pos[1]) + 0.5,
@@ -577,7 +578,7 @@ fn load(lv: &mut ServerLevel<'_>) {
             _ => None,
         }
     };
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     PORTS.with_borrow_mut(|m| {
         for t in list {
             let Tag::Compound(c) = t else { continue };

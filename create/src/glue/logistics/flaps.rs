@@ -6,9 +6,9 @@
 
 use super::super::server::ServerLevel;
 use super::info_at;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{Compound, Tag};
 use std::cell::RefCell;
 
 /// The block entity key holding a funnel's or tunnel's latest flaps, synced to its clients:

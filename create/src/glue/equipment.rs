@@ -34,16 +34,16 @@ use super::world::{level_index, with_world};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
-use create_engine::Block;
-use create_engine::equipment::{
-    self as eq, AIR_KEY, CAPACITY, DOUBLE_RANGE, Gear, MAX_AIR_SUPPLY, SINGLE_RANGE, Tank,
-};
-use mod_api::{
+use crate::platform::{
     AttributeModifier, AttributeOperation, BlockDropsEvent, BlockPart, BreakBlockEvent, Compound,
     EntityRef, EquipmentSlot, Flow, GameMode, Hand, HostSide, HostTransaction, Identifier, ItemKey,
     ItemPart, ItemPlace, ItemStack, LevelHost, LivingRef, ModifierLifetime, PlayerRef,
     PlayerTickPostEvent, Registrar, RegistrationContext, ServerHost, SetPlacedByEvent, SoundSource,
     StackError, Tag, TransactionContext,
+};
+use create_engine::Block;
+use create_engine::equipment::{
+    self as eq, AIR_KEY, CAPACITY, DOUBLE_RANGE, Gear, MAX_AIR_SUPPLY, SINGLE_RANGE, Tank,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -127,7 +127,7 @@ thread_local! {
 }
 
 /// Share the final sampled movement input with the diving boots and belt travel.
-pub(crate) fn sample_movement(input: &mod_api::MovementInput) {
+pub(crate) fn sample_movement(input: &crate::platform::MovementInput) {
     let keys = &input.key_presses;
     INPUT.set((
         input.move_vector[1],
@@ -143,18 +143,18 @@ pub(crate) fn player_steering() -> bool {
     forward != 0.0 || strafe != 0.0
 }
 
-pub(crate) fn wears_diving_boots(host: &dyn mod_api::Host, stack: &ItemStack) -> bool {
+pub(crate) fn wears_diving_boots(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
     matches!(gear_of(host, stack), Gear::Boots(_))
 }
 
 /// `DivingBootsItem.accelerateDescentUnderwater` for the local player, on its client (which
 /// moves it): in water, not swimming or flying, it sinks 0.05 a tick faster, jumps 0.5 off the
 /// ground, and walks 1.3 times as fast while slower than 0.145.
-fn diving_boots(host: &mut dyn mod_api::ClientHost, player: PlayerRef) {
+fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     if host.local_player() != Some(player) {
         return;
     }
-    let h: &dyn mod_api::Host = &*host;
+    let h: &dyn crate::platform::Host = &*host;
     let boots = h
         .living(player.entity())
         .and_then(|l| l.equipment(h, EquipmentSlot::Feet))
@@ -210,7 +210,7 @@ impl Subsystem for Equipment {
     fn right_click_block(
         &self,
         host: HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
@@ -264,7 +264,7 @@ impl Subsystem for Equipment {
         );
         let _ = living.set_equipment(lv.host, EquipmentSlot::Chest, Some(stack));
         lv.destroy_block(pos, false);
-        *event.cancellation_result = mod_api::InteractionResult::Success;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
         Flow::Cancel
     }
 
@@ -434,14 +434,14 @@ impl Subsystem for Equipment {
     }
 
     /// `ExtendoGripRenderHandler.tick`: retract the grip and refresh its block-holding pose.
-    fn client_tick(&self, host: &mut dyn mod_api::ClientHost) {
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         let hold = host.local_player().is_some_and(|p| {
             let off = super::items::held(host, p, Hand::Off);
             let main = super::items::held(host, p, Hand::Main);
             off.is_some_and(|s| matches!(gear_of(host, &s), Gear::ExtendoGrip))
                 && main.is_some_and(|s| {
                     host.item_block(s.item()).is_some()
-                        && host.item_uses_block_light(&s, mod_api::ItemDisplayContext::Gui)
+                        && host.item_uses_block_light(&s, crate::platform::ItemDisplayContext::Gui)
                 })
         });
         let mut grip = GRIP_RENDER.get();
@@ -457,7 +457,7 @@ impl Subsystem for Equipment {
 
     /// The start of a player's tick: on the server the diving helmet's air, before this tick's
     /// breathing; on the local player's client the diving boots and fire prediction.
-    fn player_tick_pre(&self, host: HostSide, event: &mut mod_api::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         match host {
             HostSide::Server(host) => helmet_breath(host, event.player),
             HostSide::Client(host) => {
@@ -504,8 +504,8 @@ impl Subsystem for Equipment {
     /// `bufferLivingAttackEvent`: damage a player caused wears the grip they hold.
     fn living_incoming_damage(
         &self,
-        _level: &mut dyn mod_api::HitHost,
-        event: &mut mod_api::LivingIncomingDamageEvent<'_>,
+        _level: &mut dyn crate::platform::HitHost,
+        event: &mut crate::platform::LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         if event.source.causing != 0 {
             HITTERS.with_borrow_mut(|h| h.push((event.source.causing, 0)));
@@ -517,8 +517,8 @@ impl Subsystem for Equipment {
     /// grip in either hand pushes 2 harder.
     fn living_knockback(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::LivingKnockbackEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::LivingKnockbackEvent<'_>,
     ) {
         let Some(grip) = GRIP_ITEM.get() else {
             return;
@@ -534,12 +534,13 @@ impl Subsystem for Equipment {
         }
     }
 
-    fn special_model_renderers(&self, renderers: &mut dyn mod_api::SpecialModelRenderers) {
-        let id = mod_api::Identifier::parse("create:extendo_grip").expect("valid identifier");
+    fn special_model_renderers(&self, renderers: &mut dyn crate::platform::SpecialModelRenderers) {
+        let id =
+            crate::platform::Identifier::parse("create:extendo_grip").expect("valid identifier");
         renderers.register(
             id,
-            mod_api::SpecialModelFactory::new(
-                |config| config.decode::<mod_api::serde_json::Value>(),
+            crate::platform::SpecialModelFactory::new(
+                |config| config.decode::<crate::platform::serde_json::Value>(),
                 GripModel::bake,
             ),
         );
@@ -547,8 +548,12 @@ impl Subsystem for Equipment {
 
     /// `ClientEvents.getFogDensity`: under water a diving helmet sees 6.25 times as far; in lava
     /// the netherite one sees 20 blocks.
-    fn render_fog(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
-        use mod_api::FogType;
+    fn render_fog(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::RenderFogEvent<'_>,
+    ) {
+        use crate::platform::FogType;
         if !matches!(event.fog_type, FogType::Water | FogType::Lava) {
             return;
         }
@@ -649,9 +654,13 @@ struct BacktankBar;
 /// `BacktankItem.BAR_COLOR`.
 const BAR_COLOR: u32 = 0xEFEFEF;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for BacktankBar {
-    fn item_bar(&self, _host: &dyn mod_api::ClientHost, event: &mut mod_api::ItemBarEvent<'_>) {
+    fn item_bar(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ItemBarEvent<'_>,
+    ) {
         let max = eq::max_air(capacity(event.stack));
         let air = eq::air(stack_air(event.stack), capacity(event.stack));
         let width = (13.0 * (air as f32 / max as f32).clamp(0.0, 1.0)).round() as i32;
@@ -662,7 +671,7 @@ impl ItemPart for BacktankBar {
 /// `BacktankBlock.setPlacedBy`: a placed backtank takes the stack's air and Capacity level.
 struct BacktankPlacement;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BacktankPlacement {
     fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut SetPlacedByEvent<'_>) {
         let Some(stack) = event.stack else {
@@ -710,11 +719,11 @@ fn gear(host: &dyn ServerHost, stack: Option<ItemStack>) -> Gear {
 }
 
 /// The gear a stack is, on either side.
-fn gear_of(host: &dyn mod_api::Host, stack: &ItemStack) -> Gear {
+fn gear_of(host: &dyn crate::platform::Host, stack: &ItemStack) -> Gear {
     Gear::of(&stack.item().name(host))
 }
 
-fn backtank_block(state: mod_api::BlockState) -> Option<(Block, bool)> {
+fn backtank_block(state: crate::platform::BlockState) -> Option<(Block, bool)> {
     let id = states::id(state)?;
     with_world(|w| {
         w.table.get(id).and_then(|(b, i)| {
@@ -821,7 +830,7 @@ fn tanks(host: &dyn ServerHost, living: LivingRef) -> Vec<Tank> {
 
 /// Whether `player` wears a whole netherite diving set (`NetheriteDivingHandler`'s four bits),
 /// on either side.
-fn full_netherite(host: &dyn mod_api::Host, player: PlayerRef) -> bool {
+fn full_netherite(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
     let Some(living) = host.living(player.entity()) else {
         return false;
     };
@@ -925,7 +934,7 @@ fn breathe(host: &mut dyn ServerHost, player: PlayerRef, fire_resistant: bool) -
 
 /// `LivingBreatheEvent` for a player the helmet gives breath this tick: `setCanBreathe(true)`,
 /// `setRefillAirAmount(getMaxAirSupply())`.
-pub(crate) fn living_breathe(event: &mut mod_api::LivingBreatheEvent) {
+pub(crate) fn living_breathe(event: &mut crate::platform::LivingBreatheEvent) {
     if BREATHING.with_borrow_mut(|b| {
         let at = b.iter().position(|e| *e == event.entity.entity().id());
         at.map(|i| b.swap_remove(i)).is_some()
@@ -1058,8 +1067,11 @@ fn hands(host: &dyn ServerHost, living: LivingRef) -> (Gear, Gear) {
 
 /// `dontMissEntitiesWhenYouHaveHighReachDistance`: keep the ordinary block hit when only the
 /// grip made the entity reachable.
-pub(crate) fn grip_pick(host: &dyn mod_api::ClientHost, event: &mut mod_api::ClientPickEvent<'_>) {
-    use mod_api::CrosshairTarget;
+pub(crate) fn grip_pick(
+    host: &dyn crate::platform::ClientHost,
+    event: &mut crate::platform::ClientPickEvent<'_>,
+) {
+    use crate::platform::CrosshairTarget;
 
     if *event.result != event.original || event.original != event.entity_candidate {
         return;
@@ -1219,7 +1231,7 @@ fn wear_extendo(host: &mut dyn ServerHost, player: PlayerRef) {
 }
 
 /// The backtanks' drawing on Create's block entity type, registered once kinetics made it.
-pub(crate) fn register_cogs(r: &mut dyn Registrar, kind: &mod_api::BlockEntityTypeKey) {
+pub(crate) fn register_cogs(r: &mut dyn Registrar, kind: &crate::platform::BlockEntityTypeKey) {
     if let Err(e) = r.block_entity_part(kind, BacktankCogs) {
         crate::create_log!("[create] the backtanks' block entity part was refused: {e:?}");
     }
@@ -1230,15 +1242,15 @@ pub(crate) fn register_cogs(r: &mut dyn Registrar, kind: &mod_api::BlockEntityTy
 /// speed in degrees a tick.
 struct BacktankCogs;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for BacktankCogs {}
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for BacktankCogs {}
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockEntityPart for BacktankCogs {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockEntityPart for BacktankCogs {
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -1288,7 +1300,7 @@ impl mod_api::BlockEntityPart for BacktankCogs {
 
 /// `BacktankUtil.isBarVisible` / `getBarWidth` for an air-using tool held by the local player:
 /// the worn backtanks' air as a bar while there is any.
-pub(crate) fn backtank_bar(host: &dyn mod_api::ClientHost) -> Option<(i32, u32)> {
+pub(crate) fn backtank_bar(host: &dyn crate::platform::ClientHost) -> Option<(i32, u32)> {
     let player = host.local_player()?;
     let living = host.living(player.entity())?;
     let (mut air, mut max) = (0, 0);
@@ -1309,7 +1321,7 @@ pub(crate) fn backtank_bar(host: &dyn mod_api::ClientHost) -> Option<(i32, u32)>
 
 /// `ExtendoGripItemRenderer` for one pose its node names: the grip, its scissor arms folded to
 /// their angle, the deployer hand at their end and the cog, each baked with its transform.
-struct GripModel(Vec<(mod_api::SpecialModelGeometry, [f32; 12])>);
+struct GripModel(Vec<(crate::platform::SpecialModelGeometry, [f32; 12])>);
 
 /// A 4×4 pose, row-major, multiplied on the right as `PoseStack` does.
 #[derive(Clone, Copy)]
@@ -1409,7 +1421,7 @@ pub(crate) fn grip_frame() {
 
 /// `onRenderPlayerHand`: a displayed grip follows the main-hand swing. When both hands
 /// draw, their hooks run in main/off order, each before that hand's item model is resolved.
-pub(crate) fn grip_hand(render: &mod_api::HandRender<'_>) {
+pub(crate) fn grip_hand(render: &crate::platform::HandRender<'_>) {
     let shows_grip = GRIP_ITEM
         .get()
         .is_some_and(|&item| render.stack.is_some_and(|stack| stack.item() == item));
@@ -1434,8 +1446,8 @@ impl GripRender {
 }
 
 /// The grip's item model node: its posed children, picked per stack by [`grip_pose`].
-pub(crate) fn register_grip_pose(event: &mut mod_api::RegisterItemModelsEvent<'_>) {
-    let id = mod_api::Identifier::parse(GRIP_POSE).expect("valid identifier");
+pub(crate) fn register_grip_pose(event: &mut crate::platform::RegisterItemModelsEvent<'_>) {
+    let id = crate::platform::Identifier::parse(GRIP_POSE).expect("valid identifier");
     event.register(id, |_config, children| {
         children.add_named_models()?;
         Ok(grip_pose)
@@ -1445,15 +1457,15 @@ pub(crate) fn register_grip_pose(event: &mut mod_api::RegisterItemModelsEvent<'_
 /// The grip's node: in a first-person hand, the swing's pose and the cog turned on by it;
 /// elsewhere at rest (`animation` 0.25); the cog at `renderTime * -2`.
 fn grip_pose(
-    _host: &dyn mod_api::ClientHost,
-    input: &mod_api::ItemModelUpdateInput<'_>,
-    layers: &mut Vec<mod_api::ItemModelLayer>,
+    _host: &dyn crate::platform::ClientHost,
+    input: &crate::platform::ItemModelUpdateInput<'_>,
+    layers: &mut Vec<crate::platform::ItemModelLayer>,
 ) {
     let time = input.context.level.as_ref().map_or(0, |l| l.game_time);
     let hand = matches!(
         input.context.display,
-        mod_api::ItemDisplayContext::FirstPersonLeftHand
-            | mod_api::ItemDisplayContext::FirstPersonRightHand
+        crate::platform::ItemDisplayContext::FirstPersonLeftHand
+            | crate::platform::ItemDisplayContext::FirstPersonRightHand
     );
     let (swing, hold) = GRIP_RENDER.get().pose;
     let step = (swing * (GRIP_SWING_STEPS - 1.0)).round() as i64;
@@ -1463,7 +1475,7 @@ fn grip_pose(
         angle += 360.0 * shown.powi(3);
     }
     let cog = ((angle.rem_euclid(45.0) / 45.0 * GRIP_COG_STEPS as f32) as i64) % GRIP_COG_STEPS;
-    layers.push(mod_api::ItemModelLayer::new(if hand {
+    layers.push(crate::platform::ItemModelLayer::new(if hand {
         let pose = if hold { "holding" } else { "punching" };
         format!("hand_{step}_{cog}_{pose}")
     } else {
@@ -1475,8 +1487,8 @@ impl GripModel {
     /// `ExtendoGripItemRenderer.render` for the pose its node names: `animation` (before it is
     /// cubed), the cog's turn `cog` and the hand.
     fn bake(
-        config: mod_api::serde_json::Value,
-        bake: &dyn mod_api::SpecialModelBakeContext,
+        config: crate::platform::serde_json::Value,
+        bake: &dyn crate::platform::SpecialModelBakeContext,
     ) -> Result<GripModel, String> {
         const ROT: [f32; 3] = [0.0, 0.5, 0.5];
         const BACK: [f32; 3] = [0.0, -0.5, -0.5];
@@ -1531,28 +1543,28 @@ impl GripModel {
     }
 }
 
-impl mod_api::SpecialModelRenderer for GripModel {
+impl crate::platform::SpecialModelRenderer for GripModel {
     type Argument = ();
 
     fn extract_argument(
         &self,
-        _host: &dyn mod_api::ClientHost,
-        _stack: &mod_api::SpecialModelStack<'_>,
+        _host: &dyn crate::platform::ClientHost,
+        _stack: &crate::platform::SpecialModelStack<'_>,
     ) {
     }
 
     fn submit(
         &self,
         _: &(),
-        _context: &mod_api::SpecialModelContext,
-        collector: &mut mod_api::SpecialModelCollector<'_>,
+        _context: &crate::platform::SpecialModelContext,
+        collector: &mut crate::platform::SpecialModelCollector<'_>,
     ) -> Result<(), String> {
         for (geometry, pose) in &self.0 {
             collector.with_pose(*pose, |c| {
                 c.submit_model(
                     geometry,
-                    mod_api::SpecialModelTints::Untinted,
-                    mod_api::SpecialModelSubmitOptions::default(),
+                    crate::platform::SpecialModelTints::Untinted,
+                    crate::platform::SpecialModelSubmitOptions::default(),
                 )
             })?;
         }

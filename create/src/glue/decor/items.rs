@@ -7,13 +7,13 @@ use super::super::world::with_world;
 use super::{add, creative, give, player_dimension, stack_of, state_with, use_one};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use create_engine::Block;
-use create_engine::decor;
-use create_engine::kinetics::{Axis, Dir};
-use mod_api::{
+use crate::platform::{
     Compound, Hand, HostBlockStates, HostSide, InteractionResult, ItemInteractMobEvent, ItemPart,
     ItemStack, PlayerRef, Registrar, SoundSource, Tag, UseOnEvent,
 };
+use create_engine::Block;
+use create_engine::decor;
+use create_engine::kinetics::{Axis, Dir};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for name in ["create:vertical_gearbox", "create:empty_blaze_burner"] {
@@ -24,7 +24,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 struct PlacingItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for PlacingItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
@@ -180,7 +180,7 @@ fn obstructed(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
     let spectators: Vec<_> = lv
         .players()
         .into_iter()
-        .filter(|p| p.game_mode(host) == Some(mod_api::GameMode::Spectator))
+        .filter(|p| p.game_mode(host) == Some(crate::platform::GameMode::Spectator))
         .map(|p| p.entity())
         .collect();
     lv.level

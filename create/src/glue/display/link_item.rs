@@ -8,11 +8,11 @@ use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
-use create_engine::pos::closer_than;
-use mod_api::{
+use crate::platform::{
     Compound, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef, Registrar,
     RightClickBlockEvent, Tag, TriState, UseOnEvent,
 };
+use create_engine::pos::closer_than;
 use std::cell::RefCell;
 
 const DATA: &str = "create:click_to_link_data";
@@ -102,7 +102,7 @@ pub(super) fn right_click_block(host: &HostSide, event: &mut RightClickBlockEven
 
 struct LinkItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for LinkItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {
@@ -136,7 +136,7 @@ fn placed_pos(event: &UseOnEvent<'_>) -> [i32; 3] {
 }
 
 fn server_use_on(
-    host: &mut dyn mod_api::ServerHost,
+    host: &mut dyn crate::platform::ServerHost,
     event: &mut UseOnEvent<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(event.player)?;
@@ -173,7 +173,7 @@ fn server_use_on(
     None
 }
 
-fn too_far(host: &mut dyn mod_api::ServerHost, player: PlayerRef) {
+fn too_far(host: &mut dyn crate::platform::ServerHost, player: PlayerRef) {
     let text = coloured("create.display_link.too_far", "red");
     let _ = player.action_bar(host, text);
 }
@@ -223,8 +223,8 @@ pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
 }
 
 /// `CreateLang.translateDirect(key).withStyle(colour)`.
-fn coloured(key: &str, colour: &str) -> mod_api::Text {
-    let mut style = mod_api::text::TextStyle::default();
+fn coloured(key: &str, colour: &str) -> crate::platform::Text {
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some(colour.to_owned());
-    mod_api::Text::translate(key, Vec::new()).with_style(style)
+    crate::platform::Text::translate(key, Vec::new()).with_style(style)
 }

@@ -8,11 +8,11 @@ use crate::glue::finite_f32;
 use crate::glue::logistics::{insert_into_from, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, HostBlockStates, ItemStack, Tag};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::processing::{Recipe, Rng};
 use create_engine::saw::{self, Step};
 use create_engine::{Block, belt, drill, sequenced, tree};
-use mod_api::{Compound, HostBlockStates, ItemStack, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -327,46 +327,46 @@ impl SawItems {
     }
 }
 
-impl mod_api::ResourceHandler<mod_api::ItemResource> for SawItems {
-    fn size(&self, _host: &mut dyn mod_api::ServerHost) -> usize {
+impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItems {
+    fn size(&self, _host: &mut dyn crate::platform::ServerHost) -> usize {
         32
     }
     fn resource(
         &self,
-        host: &mut dyn mod_api::ServerHost,
+        host: &mut dyn crate::platform::ServerHost,
         index: usize,
-    ) -> Option<mod_api::ItemResource> {
+    ) -> Option<crate::platform::ItemResource> {
         let (item, n) = self.slot(index)?;
-        stacks::stack(&*host, &item, u32::from(n)).map(|s| mod_api::ItemResource::of(&s))
+        stacks::stack(&*host, &item, u32::from(n)).map(|s| crate::platform::ItemResource::of(&s))
     }
-    fn amount(&self, _host: &mut dyn mod_api::ServerHost, index: usize) -> u32 {
+    fn amount(&self, _host: &mut dyn crate::platform::ServerHost, index: usize) -> u32 {
         self.slot(index).map_or(0, |(_, n)| u32::from(n))
     }
     /// `withSlotLimit(!bulkCutting)`: one item a slot.
     fn capacity(
         &self,
-        _host: &mut dyn mod_api::ServerHost,
+        _host: &mut dyn crate::platform::ServerHost,
         _index: usize,
-        _resource: Option<&mod_api::ItemResource>,
+        _resource: Option<&crate::platform::ItemResource>,
     ) -> u32 {
         1
     }
     fn is_valid(
         &self,
-        _host: &mut dyn mod_api::ServerHost,
+        _host: &mut dyn crate::platform::ServerHost,
         index: usize,
-        _resource: &mod_api::ItemResource,
+        _resource: &crate::platform::ItemResource,
     ) -> bool {
         index == 0 && self.empty()
     }
     fn insert_at(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        _tx: &mod_api::TransactionContext,
+        host: &mut dyn crate::platform::ServerHost,
+        _tx: &crate::platform::TransactionContext,
         index: usize,
-        resource: &mod_api::ItemResource,
+        resource: &crate::platform::ItemResource,
         amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         let stack = resource.as_stack();
         if index != 0 || amount == 0 || stack.damage() != 0 {
             return Ok(0);
@@ -384,12 +384,12 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for SawItems {
     }
     fn extract_at(
         &self,
-        _host: &mut dyn mod_api::ServerHost,
-        _tx: &mod_api::TransactionContext,
+        _host: &mut dyn crate::platform::ServerHost,
+        _tx: &crate::platform::TransactionContext,
         _index: usize,
-        _resource: &mod_api::ItemResource,
+        _resource: &crate::platform::ItemResource,
         _amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         Ok(0)
     }
 }
@@ -613,7 +613,11 @@ fn cuts(lv: &ServerLevel<'_>, pos: [i32; 3], saw: &saw::Saw, item: &str) -> Vec<
 }
 
 /// `RecipeConditions.outputMatchesFilter`: the saw's filter on a recipe's first result.
-fn passes(host: &dyn mod_api::Host, f: Option<&create_engine::filter::Filter>, r: &Recipe) -> bool {
+fn passes(
+    host: &dyn crate::platform::Host,
+    f: Option<&create_engine::filter::Filter>,
+    r: &Recipe,
+) -> bool {
     super::filtering::result_passes(host, f, r.results.first().map(|o| o.item.as_str()), None)
 }
 
@@ -918,14 +922,14 @@ pub(super) fn load_saw(dim: usize, pos: [i32; 3], tag: &Compound) {
 /// The saw and the drill as blocks: what walks into their blades.
 pub struct Blades;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Blades {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Blades {
     /// `SawBlock.entityInside` and `DrillBlock.entityInside`: the entity (not an item), for the
     /// level's tick (its box can't be read inside its move).
     fn entity_inside(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::EntityInsideEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::EntityInsideEvent<'_>,
     ) {
         if event.kind == "minecraft:item" {
             return;

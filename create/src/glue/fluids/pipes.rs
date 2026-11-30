@@ -7,11 +7,11 @@ use super::super::world::with_world;
 use super::{all, flag, info_at, plumbing, replaceable, state_with};
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
+use crate::platform::{BlockState, Compound, HostBlockStates, Tag};
 use create_engine::Block;
 use create_engine::fluids::{self, Cell};
 use create_engine::kinetics::Dir;
 use create_engine::tank::Fluid;
-use mod_api::{BlockState, Compound, HostBlockStates, Tag};
 
 /// What a block is to the pipes (`FluidPropagator`): a pipe and its open sides, a pump and its
 /// facing, a tank, open space a pipe may end in, or neither.
@@ -60,7 +60,7 @@ fn open_end(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> bool {
         return true;
     }
     if let Some(d) = toward {
-        use mod_api::BlockFace;
+        use crate::platform::BlockFace;
         let face = match d.opposite() {
             Dir::Down => BlockFace::Down,
             Dir::Up => BlockFace::Up,
@@ -69,10 +69,10 @@ fn open_end(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> bool {
             Dir::West => BlockFace::West,
             Dir::East => BlockFace::East,
         };
-        let sturdy = lv
-            .level
-            .block_face_sturdy(&*lv.host, p, face, mod_api::SupportType::Full)
-            == Some(true);
+        let sturdy =
+            lv.level
+                .block_face_sturdy(&*lv.host, p, face, crate::platform::SupportType::Full)
+                == Some(true);
         if sturdy
             && crate::glue::block_in_tag(lv.host.tags(), state.block(), "create:fan_transparent")
                 != Some(true)

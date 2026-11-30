@@ -1,6 +1,6 @@
 //! Registry keys' names as owned text, empty when the host names none.
 
-use mod_api::{
+use crate::platform::{
     BlockEntityTypeKey, BlockKey, EffectKey, EnchantmentKey, EntityTypeKey, FluidKey, Host,
     ItemKey, MenuKey,
 };

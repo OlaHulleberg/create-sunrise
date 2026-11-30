@@ -16,14 +16,14 @@ use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use create_engine::fan::{self, Catalyst, Current, Heat, Kind, Way};
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::{Block, belt, depot, nozzle, processing};
-use mod_api::{
+use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     Compound, EntityPart, EntityPartState, EntityRef, ItemStack, ParticleOptions, PlayerRef,
     Registrar, SoundSource, Tag,
 };
+use create_engine::fan::{self, Catalyst, Current, Heat, Kind, Way};
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::{Block, belt, depot, nozzle, processing};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -635,7 +635,7 @@ fn fan_on_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
 fn affect_entity(lv: &mut ServerLevel<'_>, entity: EntityRef, kind: Kind) {
     let host = &mut *lv.host;
     // `igniteForSeconds`: at least that many ticks of fire.
-    let ignite = |host: &mut dyn mod_api::ServerHost, ticks: i32| {
+    let ignite = |host: &mut dyn crate::platform::ServerHost, ticks: i32| {
         if entity.fire_ticks(&*host).unwrap_or(0) < ticks {
             entity.set_remaining_fire_ticks(host, ticks);
         }
@@ -682,7 +682,9 @@ fn affect_entity(lv: &mut ServerLevel<'_>, entity: EntityRef, kind: Kind) {
                 if let Some(key) = host.effect_key(effect) {
                     living.add_effect(
                         host,
-                        &mod_api::ActiveEffect::new(key, ticks, amplifier, false, false, false),
+                        &crate::platform::ActiveEffect::new(
+                            key, ticks, amplifier, false, false, false,
+                        ),
                     );
                 }
             }
@@ -724,7 +726,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 pub struct Haunted {
     key: AttachmentKey<u32>,
 }
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl EntityPart for Haunted {}
 impl EntityPartState for Haunted {
     type Data = u32;
