@@ -1,8 +1,8 @@
 //! Create's contraptions: mechanical, windmill and clockwork bearings, gantries, mechanical
 //! pistons, rope and elevator pulleys, chassis, and what rides them (`actors`). Their structures
 //! leave the world while they move and come back where they stop, as Create's
-//! `ControlledContraptionEntity` does; the rules are the engine's (`contraption`, `piston`,
-//! `gantry`, `pulley`, `elevator`, `clock`, `lifts`, `actors`, `glue`).
+//! `ControlledContraptionEntity` does; the rules are the engine's (`bearing`, `contraption`,
+//! `piston`, `gantry`, `pulley`, `elevator`, `clock`, `lifts`, `actors`, `glue`).
 //!
 //! A moving structure is not an entity here: the mod API's entity types are template copies
 //! (no mod entity carrying blocks), so each structure is kept by the engine, keyed by its

@@ -473,8 +473,9 @@ struct Node {
     stamp: u64,
     state: KineticState,
     live: bool,
-    /// Set or replaced since the last solve: reported even when its speed is unchanged, so the
-    /// game shows every part (a still one too).
+    /// Placed, replaced or cleared since the last solve, and so with no speed of its own until
+    /// that solve attaches and reports it ([`Kinetics::unsolved`]). A speed the propagation or
+    /// a generator sets is the part's at once.
     fresh: bool,
     report_queued: bool,
     load_origin: LoadOrigin,
@@ -519,8 +520,9 @@ pub struct Kinetics {
     changed: Vec<u32>,
     saved_dirty: HashSet<[i32; 3]>,
     pending_events: Vec<Event>,
-    /// Synchronous KineticBlockEntity.onSpeedChanged callbacks, separate from reports.
-    speed_notifications: Vec<([i32; 3], f32)>,
+    /// Synchronous KineticBlockEntity.onSpeedChanged callbacks, separate from reports: the part,
+    /// its `prevSpeed` and its `getSpeed()` after.
+    speed_notifications: Vec<([i32; 3], f32, f32)>,
     /// Sequenced gearshifts' sequences (`SequencedGearshiftBlockEntity`).
     sequencers: HashMap<[i32; 3], crate::sequencer::Sequencer>,
     /// Their block states as `run` set them, for the host to show.
@@ -758,8 +760,9 @@ impl Kinetics {
         }
     }
 
-    /// Whether the part at `pos` is waiting for its first solve: a part just placed or loaded
-    /// has no speed yet, and its first solve reports one. False where there is none.
+    /// Whether the part at `pos` has no speed of its own yet: placed, replaced or cleared, it
+    /// reads 0 until a solve attaches and reports it. The speed a change gave it is known at
+    /// once, so what a speed change told of it can act on it. False where there is no part.
     pub fn unsolved(&self, pos: [i32; 3]) -> bool {
         self.at
             .get(&pos)
@@ -838,11 +841,12 @@ impl Kinetics {
                 self.remove_source(existing);
                 self.nodes[existing as usize].part = part;
                 self.nodes[existing as usize].state.update_speed = true;
+                // Detached, it has no speed until its next tick attaches it again.
+                self.nodes[existing as usize].fresh = true;
             }
             self.pending_events.extend(events);
             // A value change keeps the entity, so its stamp and every ticket keyed by it stay:
             // `validationCountdown` and the generator's reactivation are untouched in Java.
-            self.nodes[existing as usize].fresh = true;
             self.mark_changed(existing);
             self.dirty.push(existing);
             return;
@@ -900,8 +904,6 @@ impl Kinetics {
         };
         self.nodes[id as usize].part = part;
         if equivalent {
-            let n = &mut self.nodes[id as usize];
-            n.fresh = true;
             self.mark_changed(id);
             self.dirty.push(id);
         } else {
@@ -911,7 +913,7 @@ impl Kinetics {
 
     /// `KineticBlock.updateIndirectNeighbourShapes` after a state write that is not kinetically
     /// equivalent: `clearKineticInformation` (no detach, no network removal), then
-    /// `updateSpeed = true`.
+    /// `updateSpeed = true`: it has no speed until its next tick attaches it again.
     fn clear_kinetic_information(&mut self, id: u32) {
         let n = &mut self.nodes[id as usize];
         n.state.speed = 0.0;
@@ -1297,7 +1299,7 @@ impl Kinetics {
             let n = &mut self.nodes[id as usize];
             n.state.overstressed = over;
             n.state.speed = shown;
-            self.speed_notifications.push((n.pos, shown));
+            self.speed_notifications.push((n.pos, previous, shown));
             self.mark_changed(id);
             self.on_speed_changed(id, previous);
         }
@@ -1368,8 +1370,9 @@ impl Kinetics {
         }
     }
 
-    /// Deliver onSpeedChanged before a subclass continues its tick.
-    pub(crate) fn take_speed_notifications(&mut self) -> Vec<([i32; 3], f32)> {
+    /// Deliver onSpeedChanged before a subclass continues its tick: the part, `prevSpeed` and
+    /// `getSpeed()` after.
+    pub(crate) fn take_speed_notifications(&mut self) -> Vec<([i32; 3], f32, f32)> {
         std::mem::take(&mut self.speed_notifications)
     }
 
@@ -2533,6 +2536,35 @@ mod tests {
         assert_eq!(k.take_removed(), [[0, 0, 0]]);
         assert!(k.take_removed().is_empty());
         assert_eq!(k.parts().count(), 0);
+    }
+
+    #[test]
+    fn a_part_is_unsolved_only_until_the_solve_after_it_is_placed_or_cleared() {
+        let mut k = Kinetics::new();
+        let (motor_pos, shaft) = ([0, 0, 0], [1, 0, 0]);
+        k.set(motor_pos, motor(Dir::East, 16.0));
+        k.set(shaft, Part::shaft(Axis::X));
+        // Placed: no speed until the solve attaches and reports them.
+        assert!(k.unsolved(motor_pos) && k.unsolved(shaft));
+        solve(&mut k);
+        assert!(!k.unsolved(motor_pos) && !k.unsolved(shaft));
+        // The speed a generator's new setting gives is the part's at once.
+        k.set(motor_pos, motor(Dir::East, -16.0));
+        assert_eq!(k.speed(shaft), Some(-16.0));
+        assert!(!k.unsolved(motor_pos) && !k.unsolved(shaft));
+        // So is the one a removal leaves.
+        k.remove(motor_pos);
+        assert_eq!(k.speed(shaft), Some(0.0));
+        assert!(!k.unsolved(shaft));
+        // A state write that is not kinetically equivalent clears it: none until its next tick
+        // attaches it again.
+        k.change_block_state(shaft, Part::shaft(Axis::X), false);
+        assert_eq!(k.speed(shaft), Some(0.0));
+        assert!(k.unsolved(shaft));
+        k.advance();
+        solve(&mut k);
+        assert!(!k.unsolved(shaft));
+        assert!(!k.unsolved([9, 9, 9]), "no part there");
     }
 
     #[test]

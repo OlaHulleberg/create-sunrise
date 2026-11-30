@@ -403,48 +403,6 @@ pub fn windmill_speed(sails: u32, clockwise: bool) -> f32 {
     if clockwise { rpm } else { -rpm }
 }
 
-/// A mechanical bearing's turning (`MechanicalBearingBlockEntity.angle`): the angle at game time
-/// `since` and the speed since then; the angle at any later tick follows without ticking.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Turn {
-    pub angle: f32,
-    pub since: i64,
-    pub rpm: f32,
-    /// `sequencedAngleLimit`: the degrees it may still turn from `since` (a sequenced
-    /// gearshift's or valve handle's turn), none for no limit.
-    pub limit: Option<f32>,
-}
-
-impl Turn {
-    /// `angle += convertToAngular(speed)` (`speed × 0.3`° a tick) each tick, `% 360`.
-    /// Each tick's turn is held to the limit left, which it uses up.
-    pub fn angle_at(&self, now: i64) -> f32 {
-        (self.angle + self.turned(now)) % 360.0
-    }
-
-    /// The degrees turned from `since` to `now`. A limit that is NaN or below zero leaves no
-    /// turn (`clamp` panics on both).
-    fn turned(&self, now: i64) -> f32 {
-        let d = self.rpm * 0.3 * now.saturating_sub(self.since) as f32;
-        match self.limit {
-            Some(l) => {
-                let l = l.max(0.0);
-                d.clamp(-l, l)
-            }
-            None => d,
-        }
-    }
-
-    /// The speed changed at `now`; what is left of the limit goes on.
-    pub fn rebase(&mut self, now: i64, rpm: f32) {
-        let turned = self.turned(now);
-        self.angle = (self.angle + turned) % 360.0;
-        self.limit = self.limit.map(|l| (l - turned.abs()).max(0.0));
-        self.since = now;
-        self.rpm = rpm;
-    }
-}
-
 /// `StructureTransform`'s angle: the nearest quarter turn (`Math.round(angle / 90) × 90`, in
 /// -90..270); none (0) for an angle that is not finite. The angle is held under a turn first
 /// (`%` keeps its sign), so the rounding and `× 90` stay in `i32` for any `f32`.
@@ -645,36 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sequenced_turn_stops_at_its_limit() {
-        // 32 rpm (9.6° a tick) held to 45°: stops after 4.7 ticks, at 45.
-        let mut t = Turn {
-            angle: 10.0,
-            since: 0,
-            rpm: -32.0,
-            limit: Some(45.0),
-        };
-        assert!((t.angle_at(2) - (10.0 - 19.2)).abs() < 1e-3);
-        assert!((t.angle_at(7) + 35.0).abs() < 1e-3);
-        // A stall part way keeps what is left.
-        t.rebase(2, 0.0);
-        assert!((t.limit.unwrap() - 25.8).abs() < 1e-3);
-        t.rebase(5, -32.0);
-        assert!((t.angle_at(9) + 35.0).abs() < 1e-3);
-    }
-
-    #[test]
     fn a_stopped_bearing_snaps_to_the_nearest_quarter_turn() {
         use crate::kinetics::Axis;
-        let mut t = Turn {
-            angle: 0.0,
-            since: 0,
-            rpm: 16.0,
-            limit: None,
-        };
-        // 16 rpm: 4.8° a tick; after 20 ticks 96°.
-        assert!((t.angle_at(20) - 96.0).abs() < 1e-3);
-        t.rebase(20, -16.0);
-        assert!((t.angle_at(30) - 48.0).abs() < 1e-3);
         assert_eq!(
             (
                 quarter(96.0),
@@ -862,39 +792,6 @@ mod tests {
 
     const MAX: i32 = i32::MAX;
     const MIN: i32 = i32::MIN;
-
-    #[test]
-    fn a_turn_with_an_unusable_limit_or_extreme_times_never_panics() {
-        let turn = |limit| Turn {
-            angle: 0.0,
-            since: 0,
-            rpm: 16.0,
-            limit,
-        };
-        for limit in [f32::NAN, -5.0, f32::NEG_INFINITY, 0.0] {
-            assert_eq!(turn(Some(limit)).angle_at(10).abs(), 0.0, "{limit}");
-            let mut t = turn(Some(limit));
-            t.rebase(10, 8.0);
-            assert_eq!((t.angle.abs(), t.limit), (0.0, Some(0.0)), "{limit}");
-        }
-        // No upper bound to hold it to.
-        assert!((turn(Some(f32::INFINITY)).angle_at(2) - 9.6).abs() < 1e-3);
-        for (since, now) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (i64::MIN, 0)] {
-            for limit in [None, Some(45.0), Some(f32::NAN)] {
-                let t = Turn {
-                    since,
-                    ..turn(limit)
-                };
-                assert!(!t.angle_at(now).is_nan(), "{since} {now} {limit:?}");
-            }
-        }
-        let mut t = Turn {
-            since: i64::MIN,
-            ..turn(Some(30.0))
-        };
-        t.rebase(i64::MAX, 4.0);
-        assert_eq!((t.angle, t.limit, t.since), (30.0, Some(0.0), i64::MAX));
-    }
 
     #[test]
     fn a_quarter_of_an_angle_that_is_not_finite_or_is_huge_stays_in_range() {

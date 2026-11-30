@@ -120,7 +120,6 @@ impl Kinetics {
         let n = &mut self.nodes[id as usize];
         let shown = if n.state.overstressed { 0.0 } else { speed };
         let changed = n.state.theoretical != speed || n.state.speed != shown;
-        n.fresh |= changed;
         n.state.theoretical = speed;
         n.state.speed = shown;
         // KineticBlockEntity.setSpeed/onSpeedChanged do not enroll members.
@@ -140,7 +139,7 @@ impl Kinetics {
         self.add_flicker(id, flicker_gain(before, shown));
         let n = &self.nodes[id as usize];
         if changed {
-            self.speed_notifications.push((n.pos, shown));
+            self.speed_notifications.push((n.pos, before, shown));
         }
         self.on_speed_changed(id, before);
     }
@@ -195,7 +194,6 @@ impl Kinetics {
         let n = &mut self.nodes[id as usize];
         if n.state.source != Some(location) {
             self.saved_dirty.insert(n.pos);
-            n.fresh = true;
         }
         n.state.source = Some(location);
         let old_seq = n.state.seq;

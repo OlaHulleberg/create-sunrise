@@ -14,8 +14,8 @@ use super::state_text;
 use crate::glue::EntityData;
 use crate::glue::names::Named as _;
 use create_engine::Block;
+use create_engine::bearing::Turn;
 use create_engine::client::{self, Draw, Model};
-use create_engine::contraption::Turn;
 use create_engine::elevator::{ColumnKey, Elevator};
 use create_engine::kinetics::{Axis, Dir};
 use mod_api::{
