@@ -313,12 +313,13 @@ pub fn whole_chain(
     (out.len() >= 2 && last.part == Part::End).then_some((start, out))
 }
 
-/// `BeltBlock.initBelt` over a carried belt whose landing wrote the segments `written`, from its
-/// controller: a refused write stands for the block `Contraption.addBlocksToWorld` skips, which
-/// is never a belt. What leads from the controller forms the belt when two segments or more do
+/// `BeltBlock.initBelt` over a carried belt as its landing wrote it, from the belt's controller:
+/// a refused write stands for the block `Contraption.addBlocksToWorld` skips, which is never a
+/// belt. What leads from the controller forms the belt when two segments or more do
 /// (`BeltBlock.java:443-468`); fewer, and every written segment is destroyed at its first tick
 /// (`:428-431`, `:443-446`), `BeltBlock.onRemove` leaving a shaft or air where the segment beside
-/// the first of a run stood (`:484-508`).
+/// the first of a run stood (`:484-508`). Nothing stands before the carried segments, so a first
+/// one that is no `Part::Start` leads no belt (`:428-431`): its run is destroyed like any other.
 #[derive(Debug, PartialEq, Eq)]
 pub struct InitBelt {
     /// The segments from the controller that form the belt: two or more, or none.
@@ -328,26 +329,29 @@ pub struct InitBelt {
     pub destroyed: Vec<(usize, bool)>,
 }
 
-/// [`InitBelt`] of the segments `written` from a belt's controller.
-pub fn init_belt(written: &[bool]) -> InitBelt {
-    let from_controller = written.iter().take_while(|w| **w).count();
-    let mut destroyed = Vec::new();
-    if from_controller == 1 {
-        destroyed.push((0, true));
-    }
-    for (i, &w) in written.iter().enumerate().skip(from_controller) {
-        if w {
-            destroyed.push((i, i == 0 || !written[i - 1]));
+/// [`InitBelt`] of the segments a belt's landing wrote, from its controller.
+pub fn init_belt(written: &[Option<Segment>]) -> InitBelt {
+    let mut plan = InitBelt {
+        lead: 0,
+        destroyed: Vec::new(),
+    };
+    let mut i = 0;
+    while i < written.len() {
+        if written[i].is_none() {
+            i += 1;
+            continue;
         }
-    }
-    InitBelt {
-        lead: if from_controller >= 2 {
-            from_controller
+        let run = written[i..].iter().take_while(|s| s.is_some()).count();
+        let from_start = i == 0 && written[0].as_ref().is_some_and(|s| s.part == Part::Start);
+        if run >= 2 && from_start {
+            plan.lead = run;
         } else {
-            0
-        },
-        destroyed,
+            plan.destroyed.push((i, true));
+            plan.destroyed.extend((i + 1..i + run).map(|j| (j, false)));
+        }
+        i += run;
     }
+    plan
 }
 
 /// `BeltHelper.getPositionForOffset` from the controller's segment.
@@ -1988,7 +1992,15 @@ mod tests {
 
     #[test]
     fn init_belt_forms_a_lead_of_two_and_destroys_what_a_cut_left() {
-        let plan = |written: &[bool]| init_belt(written);
+        use Part::{End, Middle, Pulley, Start};
+        let plan = |written: &[Option<Part>]| {
+            init_belt(
+                &written
+                    .iter()
+                    .map(|p| p.map(|part| seg(Dir::East, Slope::Horizontal, part)))
+                    .collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(
             plan(&[]),
             InitBelt {
@@ -1997,30 +2009,33 @@ mod tests {
             }
         );
         assert_eq!(
-            plan(&[false]),
+            plan(&[None]),
             InitBelt {
                 lead: 0,
                 destroyed: vec![]
             }
         );
-        // A whole belt, and a controller landing alone.
+        // A whole belt.
         assert_eq!(
-            plan(&[true, true]),
+            plan(&[Some(Start), Some(End)]),
             InitBelt {
                 lead: 2,
                 destroyed: vec![]
             }
         );
-        assert_eq!(
-            plan(&[true]),
-            InitBelt {
-                lead: 0,
-                destroyed: vec![(0, true)],
-            }
-        );
+        // #640: a segment landing alone, whatever its part, is destroyed with its drop.
+        for part in [Start, Middle, End, Pulley] {
+            assert_eq!(
+                plan(&[Some(part)]),
+                InitBelt {
+                    lead: 0,
+                    destroyed: vec![(0, true)],
+                }
+            );
+        }
         // #637: the START landed, its END's write refused.
         assert_eq!(
-            plan(&[true, false]),
+            plan(&[Some(Start), None]),
             InitBelt {
                 lead: 0,
                 destroyed: vec![(0, true)],
@@ -2028,14 +2043,14 @@ mod tests {
         );
         // The END refused: what leads from the controller is a belt of its own.
         assert_eq!(
-            plan(&[true, true, false]),
+            plan(&[Some(Start), Some(Middle), None]),
             InitBelt {
                 lead: 2,
                 destroyed: vec![],
             }
         );
         assert_eq!(
-            plan(&[true, true, true, false, true]),
+            plan(&[Some(Start), Some(Middle), Some(End), None, Some(End)]),
             InitBelt {
                 lead: 3,
                 destroyed: vec![(4, true)],
@@ -2043,24 +2058,40 @@ mod tests {
         );
         // The controller refused: the rest is destroyed, each run's first with its drop.
         assert_eq!(
-            plan(&[false, true, true]),
+            plan(&[None, Some(Middle), Some(End)]),
             InitBelt {
                 lead: 0,
                 destroyed: vec![(1, true), (2, false)],
             }
         );
         assert_eq!(
-            plan(&[true, false, true]),
+            plan(&[Some(Start), None, Some(End)]),
             InitBelt {
                 lead: 0,
                 destroyed: vec![(0, true), (2, true)],
             }
         );
         assert_eq!(
-            plan(&[true, false, true, true, false, true]),
+            plan(&[Some(Start), None, Some(End), Some(Middle), None, Some(End)]),
             InitBelt {
                 lead: 0,
                 destroyed: vec![(0, true), (2, true), (3, false), (5, true)],
+            }
+        );
+        // #640: a belt whose START is not among the segments leads none: its first run is
+        // destroyed like the others.
+        assert_eq!(
+            plan(&[Some(Middle), Some(End)]),
+            InitBelt {
+                lead: 0,
+                destroyed: vec![(0, true), (1, false)],
+            }
+        );
+        assert_eq!(
+            plan(&[Some(Pulley), Some(Middle), None, Some(Middle), Some(End)]),
+            InitBelt {
+                lead: 0,
+                destroyed: vec![(0, true), (1, false), (3, true), (4, false)],
             }
         );
     }

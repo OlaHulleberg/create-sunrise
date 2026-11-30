@@ -4082,11 +4082,11 @@ impl CreateWorld {
         }
     }
 
-    /// `Contraption.addBlocksToWorld` landing a belt a refused segment cut: `BeltBlock.initBelt`
-    /// over the `lead` the landing wrote from its controller ([`crate::belt::init_belt`]),
-    /// formed here rather than at the segments' turns, where the walk would go on into
-    /// whatever stands at the refused cell. Two segments or more from a `Part::Start`, all
-    /// belts; otherwise nothing forms and `items` comes back.
+    /// `Contraption.addBlocksToWorld` landing a belt that is no whole one or that a refused write
+    /// cut: `BeltBlock.initBelt` over the `lead` the landing wrote from its controller
+    /// ([`crate::belt::init_belt`]), formed here rather than at the segments' turns, where the
+    /// walk would go on into whatever stands beside the carried segments. Two segments or more
+    /// from a `Part::Start`, all belts; otherwise nothing forms and `items` comes back.
     pub fn land_belt(
         &mut self,
         dim: usize,

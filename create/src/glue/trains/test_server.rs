@@ -15,7 +15,8 @@ use mod_api::{
     Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
     LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar,
     RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
-    StartRidingRefusal, TransactionContext, TransactionScopeError, TriggerCriterionError,
+    StartRidingRefusal, StateConstraint, TransactionContext, TransactionScopeError,
+    TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -35,6 +36,8 @@ pub(in crate::glue) const BELT_MIDDLE_EAST: &str =
     "create:belt[facing=east,part=middle,slope=horizontal]";
 pub(in crate::glue) const BELT_END_EAST: &str =
     "create:belt[facing=east,part=end,slope=horizontal]";
+/// The shaft `BeltBlock.onRemove` leaves where an east belt's END stood.
+pub(in crate::glue) const SHAFT: &str = "create:shaft[axis=z]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
@@ -50,7 +53,7 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 18] = [
+const CART_STATES: [(&str, u16); 19] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -69,6 +72,7 @@ const CART_STATES: [(&str, u16); 18] = [
     (BELT_EAST, 2),
     (BELT_MIDDLE_EAST, 3),
     (BELT_END_EAST, 4),
+    (SHAFT, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -508,6 +512,27 @@ impl BlockStatesBackend for TestServer {
         } else {
             Err(BlockStateError::UnknownState)
         }
+    }
+
+    /// The block's default with each constrained property set: the first of its states that
+    /// has every constraint.
+    fn block_metadata_of(
+        &self,
+        block: BlockKey,
+        properties: &[StateConstraint],
+    ) -> Result<BlockState, BlockStateError> {
+        self.block_states_of(block)
+            .ok_or(BlockStateError::UnknownBlock)?
+            .iter()
+            .find(|state| {
+                properties.iter().all(|c| {
+                    self.block_metadata_property(*state, &c.name)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|v| v == c.value)
+                })
+            })
+            .ok_or(BlockStateError::InvalidCombination)
     }
 }
 

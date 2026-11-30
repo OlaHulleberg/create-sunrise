@@ -182,15 +182,10 @@ struct Chain {
 }
 
 impl Chain {
-    /// A segment the landing did not write: the belt is cut.
-    fn cut(&self) -> bool {
-        self.segments.iter().any(Option::is_none)
-    }
-
     /// A belt `Contraption.moveBelt` took whole, every segment of which landed.
     fn whole(&self) -> bool {
         use create_engine::belt::Part::{End, Start};
-        !self.cut()
+        !self.segments.iter().any(Option::is_none)
             && self.cells.len() >= 2
             && self.segments[0].is_some_and(|s| s.part == Start)
             && self
@@ -201,7 +196,7 @@ impl Chain {
 }
 
 /// The belt the landed segment at `at` belongs to (`Contraption.moveBelt`): back to its
-/// `Part::Start`, or to the first segment carried when that one's write was refused, then
+/// `Part::Start` or to the first segment carried (whose own write may have been refused), then
 /// forward to its `Part::End`, or to the last segment carried before another belt's `Part::Start`.
 fn chain_of(
     at: [i32; 3],
@@ -236,16 +231,14 @@ fn chain_of(
     Some(chain)
 }
 
-/// The belts a moving structure carried, landed (`Contraption.addBlocksToWorld`). A belt no
-/// refused write cut lands as any belt does: a whole one is left to its segments' turns, where
-/// `BeltBlockEntity.tick` runs `initBelt`, whose walk ends at the belt's own END, and its
-/// controller takes its inventory; one that is no whole belt gives its inventory up. A segment
-/// the host refused to write is the block `addBlocksToWorld` skips (`Contraption.java:1130-1141`),
-/// which in Create is never a belt: it cuts the belt, and the landing settles the rest as
-/// `initBelt` does at each segment's first tick ([`create_engine::belt::init_belt`]), since a
-/// turn's walk would go on into a belt standing at the refused cell. What leads from the
-/// controller forms a belt when two segments or more do, with the controller's inventory;
-/// every other segment is destroyed, the first of a run with its block's item. Returns the
+/// The belts a moving structure carried, landed (`Contraption.addBlocksToWorld`). A whole belt
+/// lands as any belt does: it is left to its segments' turns, where `BeltBlockEntity.tick` runs
+/// `initBelt`, whose walk ends at the belt's own END, and its controller takes its inventory. Any
+/// other is settled by the landing as `initBelt` settles it at each segment's first tick
+/// ([`create_engine::belt::init_belt`]) over the belt's own segments, since a turn's walk would go
+/// on into whatever stands beside them: what leads from the controller forms a belt when two
+/// segments or more do, with the controller's inventory; every other segment is destroyed, the
+/// first of a run with its block's item; and the inventory of no formed belt drops. Returns the
 /// belt items that drop, each with where.
 pub(crate) fn land_belts(
     lv: &mut ServerLevel<'_>,
@@ -253,44 +246,46 @@ pub(crate) fn land_belts(
     turn: create_engine::contraption::Transform,
     placed: impl Fn([i32; 3]) -> bool,
 ) -> Vec<([i32; 3], ItemStack)> {
-    if belts
-        .iter()
-        .all(|b| !b.engine.contains_key(&BELT_ITEMS.into()))
-    {
-        return Vec::new();
-    }
-    let dim = lv.dim;
     let carried: HashSet<[i32; 3]> = belts.iter().map(|b| b.at).collect();
     let written = |p: [i32; 3]| placed(p).then(|| super::belt::segment_at(lv, p)).flatten();
-    let mut chains: HashMap<[i32; 3], Chain> = HashMap::new();
+    let mut chains: Vec<Chain> = Vec::new();
     let mut seen: HashSet<[i32; 3]> = HashSet::new();
     for b in belts {
         if seen.contains(&b.at) {
             continue;
         }
-        let Some(chain) = chain_of(b.at, &carried, written) else {
-            continue;
-        };
-        seen.extend(chain.cells.iter().copied());
-        chains.insert(chain.cells[0], chain);
+        if let Some(chain) = chain_of(b.at, &carried, written) {
+            seen.extend(chain.cells.iter().copied());
+            chains.push(chain);
+        }
     }
     let mut drops = Vec::new();
-    let mut settled: HashSet<[i32; 3]> = HashSet::new();
+    let mut inventories: HashMap<[i32; 3], create_engine::belt::Inventory> = HashMap::new();
     for b in belts {
         for (controller, items) in b.inventories(turn) {
-            let Some(c) = controller else {
-                drops.extend(items.items.into_iter().map(|item| (b.at, item)));
-                continue;
-            };
-            match chains.get(&c) {
-                Some(chain) if chain.whole() => {
-                    with_world(|w| w.read_belt_items(dim, c, items));
+            match controller {
+                // A belt has one inventory: the first named for its chain's first cell.
+                Some(c)
+                    if !chains.iter().any(|chain| chain.cells[0] == c)
+                        || inventories.contains_key(&c) =>
+                {
+                    drops.extend(items.items.into_iter().map(|item| (c, item)))
                 }
-                Some(chain) if chain.cut() && settled.insert(c) => {
-                    settle_cut(lv, chain, items, &mut drops);
+                Some(c) => {
+                    inventories.insert(c, items);
                 }
-                _ => drops.extend(items.items.into_iter().map(|item| (c, item))),
+                None => drops.extend(items.items.into_iter().map(|item| (b.at, item))),
             }
+        }
+    }
+    for chain in &chains {
+        let items = inventories.remove(&chain.cells[0]);
+        if chain.whole() {
+            if let Some(items) = items {
+                with_world(|w| w.read_belt_items(lv.dim, chain.cells[0], items));
+            }
+        } else {
+            settle(lv, chain, items.unwrap_or_default(), &mut drops);
         }
     }
     drops
@@ -299,21 +294,15 @@ pub(crate) fn land_belts(
         .collect()
 }
 
-/// [`create_engine::belt::init_belt`] over the cut belt `chain`, for the inventory of its
+/// [`create_engine::belt::init_belt`] over the landed belt `chain`, for the inventory of its
 /// controller: the belt that forms takes it, the rest drops at the controller's cell.
-fn settle_cut(
+fn settle(
     lv: &mut ServerLevel<'_>,
     chain: &Chain,
     items: create_engine::belt::Inventory,
     drops: &mut Vec<([i32; 3], create_engine::belt::Item)>,
 ) {
-    let plan = create_engine::belt::init_belt(
-        &chain
-            .segments
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>(),
-    );
+    let plan = create_engine::belt::init_belt(&chain.segments);
     let mut left = Some(items);
     if plan.lead >= 2 {
         left = with_world(|w| w.land_belt(lv.dim, &chain.cells[..plan.lead], left.take().unwrap()))
@@ -333,7 +322,8 @@ fn settle_cut(
 /// `BeltBlock.initBelt` destroying the segment at `p` (`world.destroyBlock(p, true)`,
 /// `BeltBlock.java:429`, `:444`), or `BeltBlock.onRemove` leaving a shaft or air where it
 /// reached the segment beside a destroyed one (`:484-508`). Quiet as `isMoving` is (`:480`):
-/// the segment a refused write left standing beside it is no neighbour of this belt's.
+/// a segment standing beside the run (left by a refused write, or past the carried ones) is no
+/// neighbour of this belt's.
 fn destroy_segment(lv: &mut ServerLevel<'_>, p: [i32; 3], block_drops: bool) {
     let Some(seg) = super::belt::segment_at(lv, p) else {
         return;
@@ -470,7 +460,7 @@ mod tests {
     use create_engine::world::{CreateWorld, StateTable};
 
     use crate::glue::trains::test_server::{
-        AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer,
+        AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE_EAST, SHAFT, TestServer,
         isolated_assembly,
     };
     use mod_api::{Identifier, prelude::BlockStatesHost, prelude::ItemsHost};
@@ -701,11 +691,8 @@ mod tests {
     }
 
     /// A server whose belt blocks drop diamonds, with each belt of `belts` (a `(position,
-    /// state)` list from its START) formed and holding the items of `items` at its index.
-    fn with_belts(
-        belts: &[&[([i32; 3], &'static str)]],
-        items: Vec<Vec<Item>>,
-    ) -> (TestServer, CreateWorld) {
+    /// state)` list from its START) standing as its states make it.
+    fn with_segments(belts: &[&[([i32; 3], &'static str)]]) -> (TestServer, CreateWorld) {
         use crate::glue::states;
 
         let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
@@ -715,13 +702,24 @@ mod tests {
         for name in [BELT, BELT_END, BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST] {
             s.block_items.push((s.state(name).block(), diamond));
         }
-        for (cells, items) in belts.iter().zip(items) {
+        for cells in belts {
             for &(pos, name) in cells.iter() {
                 s.place(pos, name);
                 world.block_loaded(0, pos, states::id(s.state(name)).unwrap());
             }
             let mut turns = world.block_entity_ticks(0, 0);
             while turns.next(&mut world).is_some() {}
+        }
+        (s, world)
+    }
+
+    /// [`with_segments`], each belt holding the items of `items` at its index.
+    fn with_belts(
+        belts: &[&[([i32; 3], &'static str)]],
+        items: Vec<Vec<Item>>,
+    ) -> (TestServer, CreateWorld) {
+        let (s, mut world) = with_segments(belts);
+        for (cells, items) in belts.iter().zip(items) {
             world.read_belt_items(0, cells[0].0, Inventory::fresh(items));
         }
         (s, world)
@@ -961,13 +959,14 @@ mod tests {
         );
     }
 
-    /// A lone segment nothing cut lands as it did: it stays, no belt, and its inventory drops.
+    /// #640: a lone START lands where nothing stands beside it: `initBelt` destroys it at its
+    /// first tick with its block's item, and its inventory drops.
     #[test]
-    fn a_lone_belt_segment_lands_unformed_and_gives_its_inventory_up() {
+    fn a_lone_carried_segment_is_destroyed_with_its_block_and_its_inventory() {
         use crate::glue::world::with_test_world;
 
         isolated_assembly(
-            "glue::logistics::carried::tests::a_lone_belt_segment_lands_unformed_and_gives_its_inventory_up",
+            "glue::logistics::carried::tests::a_lone_carried_segment_is_destroyed_with_its_block_and_its_inventory",
             || {
                 let (to, mine) = ([0, 64, 0], [10, 64, 0]);
                 let carried = [([0, 0, 0], BELT_EAST)];
@@ -977,10 +976,67 @@ mod tests {
                 with_test_world(world, || {
                     let written = land(&mut s, [20, 64, 20], &carried, mine, to, &[]);
                     assert_eq!(written, HashSet::from([to]));
-                    assert_eq!(names(&s, &[to]), [BELT_EAST]);
-                    assert_eq!(dropped_counts(&s, &[to]), [vec![3]]);
+                    assert_eq!(names(&s, &[to]), [AIR]);
+                    assert!(s.destroyed.is_empty());
+                    assert_eq!(dropped_counts(&s, &[to]), [vec![1, 3]]);
                     assert!(
                         with_world(|w| belts_after_a_tick(w, &[to]))
+                            .unwrap()
+                            .is_empty()
+                    );
+                });
+            },
+        );
+    }
+
+    /// A lone segment that never was a belt holds no inventory to give up: it is destroyed all
+    /// the same, with its block's item.
+    #[test]
+    fn a_lone_segment_holding_no_inventory_is_destroyed_with_its_block() {
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::logistics::carried::tests::a_lone_segment_holding_no_inventory_is_destroyed_with_its_block",
+            || {
+                let (to, mine) = ([0, 64, 0], [10, 64, 0]);
+                let carried = [([0, 0, 0], BELT_END_EAST)];
+                let (mut s, world) = with_segments(&[&standing_at(mine, &carried)]);
+                with_test_world(world, || {
+                    let written = land(&mut s, [20, 64, 20], &carried, mine, to, &[]);
+                    assert_eq!(written, HashSet::from([to]));
+                    assert_eq!(names(&s, &[to]), [AIR]);
+                    assert!(s.destroyed.is_empty());
+                    assert_eq!(dropped_counts(&s, &[to]), [vec![1]]);
+                    assert!(
+                        with_world(|w| belts_after_a_tick(w, &[to]))
+                            .unwrap()
+                            .is_empty()
+                    );
+                });
+            },
+        );
+    }
+
+    /// Segments whose START is not among them lead no belt: `initBelt` destroys the first with
+    /// its block's item, and `onRemove` leaves a shaft where the END's pulley stood.
+    #[test]
+    fn carried_segments_without_a_start_are_destroyed() {
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::logistics::carried::tests::carried_segments_without_a_start_are_destroyed",
+            || {
+                let (a, b, mine) = ([0, 64, 0], [1, 64, 0], [10, 64, 0]);
+                let carried = [([0, 0, 0], BELT_MIDDLE_EAST), ([1, 0, 0], BELT_END_EAST)];
+                let (mut s, world) = with_segments(&[&standing_at(mine, &carried)]);
+                with_test_world(world, || {
+                    let written = land(&mut s, [20, 64, 20], &carried, mine, a, &[]);
+                    assert_eq!(written, HashSet::from([a, b]));
+                    assert_eq!(names(&s, &[a, b]), [AIR, SHAFT]);
+                    assert!(s.destroyed.is_empty());
+                    assert_eq!(dropped_counts(&s, &[a, b]), [vec![1], vec![]]);
+                    assert!(
+                        with_world(|w| belts_after_a_tick(w, &[a, b]))
                             .unwrap()
                             .is_empty()
                     );
