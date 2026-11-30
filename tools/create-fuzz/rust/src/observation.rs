@@ -135,6 +135,10 @@ pub struct Networks {
     /// and recalculated totals are not compared there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unspecified: Vec<String>,
+    /// Members of each block's network that are no longer the level's block entity at their
+    /// position, as `KineticNetwork.calculateStress` would prune them; absent when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stale: BTreeMap<String, i32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

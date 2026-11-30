@@ -1152,6 +1152,13 @@ impl Kinetics {
         Some(self.networks.totals(net, &self.nodes))
     }
 
+    /// The members of a part's network that `KineticNetwork.calculateStress` would prune, those
+    /// no longer the level's block entity, counted without changing the registry.
+    pub fn network_stale_members(&self, pos: [i32; 3]) -> Option<u32> {
+        let net = self.nodes[*self.at.get(&pos)? as usize].state.net?;
+        Some(self.networks.stale_members(net, &self.nodes))
+    }
+
     /// The speed a part generates (`getGeneratedSpeed`), 0 for one that does not.
     pub fn generated(&self, pos: [i32; 3]) -> Option<f32> {
         Some(self.nodes[*self.at.get(&pos)? as usize].part.generated)
@@ -2881,6 +2888,21 @@ mod tests {
         assert_eq!(saved.stress, 0.0);
         assert_eq!(saved.added_capacity, 0.0);
         assert_eq!(saved.added_stress, 0.0);
+    }
+
+    #[test]
+    fn an_unloaded_member_counts_as_stale() {
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        assert_eq!(k.network_membership([0, 0, 0]).unwrap().1, 3);
+        assert_eq!(k.network_stale_members([0, 0, 0]), Some(0));
+        k.unload([2, 0, 0]);
+        assert_eq!(k.network_membership([0, 0, 0]).unwrap().1, 3);
+        assert_eq!(k.network_stale_members([0, 0, 0]), Some(1));
+        assert_eq!(k.network_stale_members([2, 0, 0]), None);
     }
 
     #[test]
