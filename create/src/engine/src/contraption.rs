@@ -7,13 +7,22 @@ use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
-/// `SailBlock` and its `facing`), whether it is slime or honey, and whether it can move at all.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// `SailBlock` and its `facing`), whether it is slime or honey, whether it needs moving at all
+/// and whether it can move.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub state: u32,
     pub sail_facing: Option<Dir>,
     pub sticky: Option<Sticky>,
+    /// `BlockMovementChecks.isMovementNecessary`: false for a block a structure passes through
+    /// (no collision shape, nothing brittle), which the search skips wherever it stands. A
+    /// piston still asks [`Found::movable`] of the one ahead of it.
+    pub necessary: bool,
+    /// `BlockMovementChecks.isMovementAllowed`: whether it can move at all.
     pub movable: bool,
+    /// `getPistonPushReaction() == PUSH_ONLY` (glazed terracotta, a gearbox): a piston pushes
+    /// it but pulls nothing, and no sticky block holds it.
+    pub push_only: bool,
     /// A linear chassis (`LinearChassisBlock`) and what it holds on to.
     pub chassis: Option<Chassis>,
     /// Its faces super glue holds to the block beside them (`SuperGlueEntity.isGlued`, a
@@ -29,6 +38,26 @@ pub struct Found {
     pub unsupportive: u8,
     /// A belt segment (`BeltBlock`): the whole belt moves with it (`moveBelt`).
     pub belt: Option<crate::belt::Segment>,
+}
+
+/// A plain block: one that needs moving and may.
+impl Default for Found {
+    fn default() -> Self {
+        Found {
+            state: 0,
+            sail_facing: None,
+            sticky: None,
+            necessary: true,
+            movable: true,
+            push_only: false,
+            chassis: None,
+            glued: 0,
+            sticker: None,
+            attached: 0,
+            unsupportive: 0,
+            belt: None,
+        }
+    }
 }
 
 /// `Contraption.moveBlock`'s extended sticker: the block it faces joins the frontier (an
@@ -111,7 +140,7 @@ fn radial_reach(
                 continue;
             }
             // `isMovementNecessary`, and nothing brittle.
-            let Some(f) = at(p).filter(|f| f.unsupportive != 0x3F) else {
+            let Some(f) = at(p).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
                 continue;
             };
             visited.insert(p);
@@ -210,7 +239,7 @@ pub fn chassis_reach(
                 break;
             };
             // Up to air, a brittle block, or a face that pushes nothing on.
-            let Some(f) = at(current).filter(|f| f.unsupportive != 0x3F) else {
+            let Some(f) = at(current).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
                 break;
             };
             out.push(current);
@@ -258,19 +287,19 @@ pub(crate) fn not_supportive(f: &Found, facing: Dir) -> bool {
 }
 
 /// `canStickTo` both ways, as vanilla pistons treat sticky blocks: slime and honey blocks stick
-/// to any block but each other.
+/// to any block but each other, and to nothing a piston only pushes.
 pub(crate) fn sticks(a: &Found, b: &Found) -> bool {
     let either = a.sticky.is_some() || b.sticky.is_some();
     let clash = matches!(
         (a.sticky, b.sticky),
         (Some(Sticky::Slime), Some(Sticky::Honey)) | (Some(Sticky::Honey), Some(Sticky::Slime))
     );
-    either && !clash
+    either && !clash && !a.push_only && !b.push_only
 }
 
 /// `BearingContraption.assemble` for a windmill bearing at `bearing` facing `facing`: the blocks
 /// (offset from the bearing, state) and how many of them are sails. `at` reads the world: None
-/// for a block that needn't move (air, a fluid).
+/// for air and a fluid (what else needn't move is found with `necessary` false).
 pub fn gather_windmill(
     bearing: [i32; 3],
     facing: Dir,
@@ -349,6 +378,10 @@ pub(crate) fn search(
         let Some(found) = at(pos) else {
             continue;
         };
+        // `moveBlock`: what needn't move is passed over where it stands.
+        if !found.necessary {
+            continue;
+        }
         if !found.movable {
             return Err(Refused::Unmovable(pos));
         }
@@ -371,10 +404,15 @@ pub(crate) fn search(
                 continue;
             };
             let pushed = pushes && Some(d) == forced;
+            // Asked of every neighbour, what needn't move included: ahead of a piston, an
+            // unmovable block there refuses the move.
             if !other.movable {
                 if pushed {
                     return Err(Refused::Unmovable(next));
                 }
+                continue;
+            }
+            if !other.necessary {
                 continue;
             }
             if sticks(&found, &other)
@@ -739,6 +777,31 @@ mod tests {
         assert_eq!(windmill_speed(sails, true), 2.0);
         assert_eq!(windmill_speed(200, false), -16.0);
         assert_eq!(windmill_speed(3, true), 1.0);
+    }
+
+    #[test]
+    fn nothing_sticks_to_a_block_a_piston_only_pushes() {
+        // Slime at the origin, stone east of it, a block a piston only pushes north of it.
+        let at = |p: [i32; 3]| match p {
+            [0, 0, 0] => Some(Found {
+                state: 1,
+                sticky: Some(Sticky::Slime),
+                ..Default::default()
+            }),
+            [1, 0, 0] => Some(Found {
+                state: 2,
+                ..Default::default()
+            }),
+            [0, 0, -1] => Some(Found {
+                state: 3,
+                push_only: true,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        let mut got = gather_from([0, 0, 0], [0, 0, 0], |_| false, at).unwrap().0;
+        got.sort();
+        assert_eq!(got, vec![([0, 0, 0], 1), ([1, 0, 0], 2)]);
     }
 
     #[test]

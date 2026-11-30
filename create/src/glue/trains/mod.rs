@@ -222,9 +222,13 @@ pub(super) fn remove_car_cells(
     let brittle: Vec<bool> = cells
         .iter()
         .map(|&(_, s)| {
-            car_state(s)
-                .and_then(|st| state_parts(&*lv.host, st))
-                .is_some_and(|(name, props)| crate::glue::contraptions::brittle(&name, &props))
+            let Some(st) = car_state(s) else {
+                return false;
+            };
+            let Some((name, props)) = state_parts(&*lv.host, st) else {
+                return false;
+            };
+            crate::glue::contraptions::brittle(&*lv.host, st, &name, &props)
         })
         .collect();
     let flags = super::server::update_all()

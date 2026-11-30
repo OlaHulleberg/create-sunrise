@@ -192,7 +192,10 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         .chain(rope_cells.into_iter().map(|r| (r, "create:rope")))
     {
         // `getDestroySpeed != -1`: what is there breaks, unless it can't.
-        if found(lv, c).is_some_and(|f| !f.movable) {
+        if lv
+            .block_state(c)
+            .is_some_and(|s| super::unbreakable(&*lv.host, s))
+        {
             continue;
         }
         let here = lv.block_name(c);
@@ -629,8 +632,10 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
                                 .is_some_and(|k| actors::breaker_clears(lv, pos, k, l, c))
                         })
                 },
+                // `visitNewPosition`: a block that needs moving and isn't brittle.
                 |c| {
-                    found(lv, c).is_some_and(|f| f.movable)
+                    found(lv, c).is_some_and(|f| f.necessary)
+                        && !super::brittle_at(lv, c)
                         && lv
                             .block_name(c)
                             .is_none_or(|n| n != "create:rope" && n != "create:pulley_magnet")
@@ -2473,6 +2478,8 @@ mod tests {
         s.place([0, 67, 0], BEDROCK);
         s.place([0, 68, 0], BEDROCK);
         let (bedrock, rope) = (s.state(BEDROCK), s.state(ROPE));
+        // `getDestroySpeed`: -1.
+        s.destroy_speeds.insert(bedrock, -1.0);
         place_ropes(&mut s.level(), [0, 70, 0], 3);
 
         assert!(s.destroyed.is_empty());

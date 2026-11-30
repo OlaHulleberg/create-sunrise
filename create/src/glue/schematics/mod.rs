@@ -1194,7 +1194,9 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
     };
     let valid = requirement != Requirement::Invalid;
     let ignore = sch::ignored(&name, &props, valid.then_some(&need));
-    let defer = sch::deferred(&name, &props);
+    let defer = sch::deferred(&name, &props, || {
+        state.is_some_and(|s| crate::glue::contraptions::in_tag(host, s, "create:brittle"))
+    });
     let other = sch::other_half(&props);
     let belt = is_belt.then(|| belt_piece(host, &props)).flatten();
     let plain_air = name == sch::AIR;

@@ -33,6 +33,70 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Movement checks (#645) in game on Dev `ba1f24e` (branch `fix/unmovable-destroy-speed`)
+
+One run on 2026-11-30 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `df2a1748` plus the one uncommitted tag
+file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
+`native-ba1f24e-a9b08a47d3a7`, the instance's selected build. The DEBUG lines of the difference below were read on a
+second build of the same code (`set_state` logged in `glue/server.rs`, not committed,
+`native-ba1f24e-7d09e7da97f0`); its log is `gv-debug-645-run3-debug.log` beside the screenshots. A new creative world
+`move645` on a smooth stone platform at y 148. Pistons: `create:piston_extension_pole[facing=east]` (0,148,z),
+`create:mechanical_piston[facing=east,axis_along_first=true,state=retracted]` (1,148,z) and a creative motor
+`[facing=down]` above them, its setting pasted with a clipboard (`copied_values.Speed`): 16 extends the piston and −16
+retracts it (`MechanicalPistonBlockEntity.java:123-134`). A bearing was asked to assemble by an empty-hand click near
+the top edge of its north face: on this branch, which carries `main`'s bearing code, a speed change on the motor's value
+box drops the bearing's flag (#644; `fix/bearing-stop-disassemble` fixes it). With Engineer's Goggles on and the
+crosshair on the piston or bearing beside its value box, the overlay shows the last assembly exception. Compared with
+Create 6.0.11 (`b62e837`) by its code: Java Create was not run. Screenshots `b645-NN-…` are in
+`/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| 6. A piston pushing toward `minecraft:light`, `barrier`, `bedrock`, `obsidian` | **Pass, refused.** Each in turn at (3,148,0) with a stone at (2,148,0), the motor set to extend: the piston `state=retracted`, the stone at x 2, the block at x 3, the piston's `LastException: {Args: ["3", "148", "0"], Block: …, Key: "unmovableBlock"}`, the overlay "This Contraption was unable to assemble: Unmovable Block (Light / Barrier / Bedrock / Obsidian) at [3,148,0]" (`01`–`04`; side views `05`, `06`). The same for `create:track` (`07`; `ITrackBlock`, `BlockMovementChecksImpl.java:212-213`), `create:schematic_table` (`08`; `SchematicTableBlock.java:45-46` returns `PushReaction.BLOCK`, `:216`) and a running mechanical bearing in front (`09`, `10`; `isRunning`, `:192-196`). Controls: dirt at x 3 is pushed with the stone to x 3 and 4 (`11`, `12`), as is glazed terracotta (`13`). |
+| 7. A bearing structure with a light or a bedrock | **Pass, as Create.** Bedrock in front of the bearing (10,149,20): the click refuses, `LastException: {Args: ["10", "150", "20"], Block: "minecraft:bedrock", Key: "unmovableBlock"}`, the overlay under the "Update Bearing" hint (`14`; `Contraption.moveBlock`, `:326-327`). Light in front: nothing moves and there is no exception (`:324-325` passes over what needn't move, and `BearingContraption.assemble` returns on no blocks, `:46-47`). A stone in front with a light beside it: the stone is taken alone, the light stays (`15`); so with a bedrock beside it (`:407-411`: an unmovable neighbour is passed over when `forcedDirection` is null; by its code Create passes a glued one over too, that check coming before `faceHasGlue`, `:413-414`). A bedrock that an extended sticker glued to the stone points at refuses the assembly: `LastException: {Args: ["10", "152", "20"], Block: "minecraft:bedrock", Key: "unmovableBlock"}` (`16`; `:344-350` adds it to the frontier, `:326-327` refuses); with a light there the stone and the sticker are taken and the light stays. |
+| 8. Tall grass in front of a piston | **Pass, not carried; it goes when the piston starts moving, not when the head lands (difference 1).** `minecraft:short_grass` at (2,148,5) (`17`); the motor placed, the piston extends and its head stands in the cell (`18`); after a retract the cell is air and no item entity is within 32 blocks. Frozen and stepped: the grass still there at the first stepped tick, air by the eleventh while the piston read `moving`, the head placed at the forty-second. |
+| 9. A sticky piston against glazed terracotta and a gearbox | **Pass.** Three `create:sticky_mechanical_piston` at z 10, 12 and 14 extended; an orange glazed terracotta, `create:gearbox[axis=y]` and a stone set at (3,148,z) in front of the heads (`19`); the motors set to retract: all three retracted, the terracotta and the gearbox stayed at x 3, the stone came back to x 2 (`20`). As `PistonContraption.addToInitialFrontier` `:184-185` (`retracting && PUSH_ONLY`), `Contraption.moveBlock` `:420-423` and `GearboxBlock.java:32`. |
+| 10. A bearing structure with a door, a bed, a bell and a ladder | **Pass.** A bearing (10,149,30) facing up on a motor; stones (10..12,150,30) glued; an oak door `facing=north,hinge=left` on the first, lower and upper half; a red bed on the second, its foot (11,151,30) `facing=north` glued to the stone and its head (11,151,29); a floor bell on the third; a ladder `facing=east` at (13,150,30) on the last stone (`21`). A click takes all 9 (the door's lower half, the bell and the ladder attached as `isBlockAttachedTowardsFallback` has them, `:256-257`, `:266-269`, `:313-319`; the bed by glue, `:271-276` giving it to its other half). 19 ticks, 91.2° (`22`); a click: all 9 back at 90° without a break or a drop: stones (10,150,28..30), the door (10,151,30) and (10,152,30) `facing=west,hinge=left`, the bed's foot (10,151,29) and head (9,151,29) `facing=west`, the bell (10,151,28) `attachment=floor,facing=west`, the ladder (10,150,27) `facing=north` (`23`), as `StructureTransform.apply` turns about Y (`:174-183`). After save/quit/reload the same 9 states, no item entity. |
+| 11. Regression: stone, planks and a belt with items still move | **Pass.** Piston (1,148,40), stone (2,148,40), oak planks (3,148,40), a belt facing east at x 4–6 holding 1 iron ingot in its inventory with 2 items resting on it (`24`): extended, stone at 3, planks at 4, the belt at 5–7 with `Controller [5,148,40]`, `Length: 3`, the ingot kept, the 2 items on it (`25`). Bearing (20,149,40) on a motor, stone (20,150,40), planks (21,150,40), a 2-segment belt at (22..23,150,40) facing east holding a diamond with an emerald resting on it, glued: a click, 19 ticks (`26`), a click: stone (20,150,40), planks (20,150,39), the belt facing north with `Controller [20,150,38]`, `Length: 2`, the diamond kept, the emerald at (20.5,150.81,38.5) (`27`). |
+
+Differences from Create:
+
+1. **Tall grass in front of a piston goes when the piston starts moving.** Create's head moves through the grass (an
+   empty collision shape that can be replaced is no obstacle, `ContraptionCollider.isCollidingWithWorld`,
+   `ContraptionCollider.java:678-708`) and the grass is destroyed where the head is set down at full extension
+   (`world.destroyBlock(targetPos, shouldDropBlocks)`, `Contraption.java:1148`, with a drop); a piston stopped short
+   leaves it. The port writes the piston's `moving` state with `update_all()` (`set_property(pos, "state", "moving",
+   update_all())` in `bearings.rs`: flags 3, `UPDATE_NEIGHBORS | UPDATE_CLIENTS`) where
+   `PistonContraption.customBlockRemoval` writes `66 | 16` (`:220-228`: `UPDATE_MOVE_BY_PISTON | UPDATE_CLIENTS`
+   `| UPDATE_KNOWN_SHAPE`, no neighbour updates). The neighbour update reaches the grass, and this engine removes a
+   plant when a block beside it changes. DEBUG: at the paste
+   `set_state [0, 148, 5] -> "minecraft:air" flags BlockUpdateFlags(114)` and
+   `set_state [1, 148, 5] -> "create:mechanical_piston[…state=moving]" flags BlockUpdateFlags(3)`, no glue write
+   at (2,148,5) until the head,
+   `set_state [2, 148, 5] -> "create:mechanical_piston_head[facing=east,type=normal]" flags BlockUpdateFlags(67)`
+   7.5 s later. With no Create block near, `/setblock` of a stone beside a short grass (at (4,148,5) or (6,148,5))
+   or above it (5,149,5) left air at the grass's cell, as beside a poppy; a stone two cells away left it. The end is
+   Create's (the cell is the head's, no grass carried; no item was seen, where short grass drops seeds an eighth of
+   the time), but a piston stopped before the grass's cell would leave it in Create and not here.
+2. **The message names the light's cell.** For the light in the piston's way Create's exception takes the pushed
+   block's position with the light's name (`throw AssemblyException.unmovableBlock(pos, state)`,
+   `Contraption.java:409`), so its overlay would read `[2,148,0]`; the port's reads `[3,148,0]`, as the PR lists. The
+   barrier, the bedrock and the obsidian are refused from `addToInitialFrontier` with their own cell in both
+   (`:179-183`).
+
+Found on the way:
+- `/setblock` of single belt segments one after another breaks each at its first tick, as the #646 section notes: the
+  belts here were placed under `tick freeze`, then `tick step 5`.
+- A clipboard pasting `Speed {Value: 0, Row: 1}` onto a creative motor left it `Gen: -1.0f`; not traced.
+- A sticker set on the stone in front of a bearing stayed behind with the bedrock above it until it was glued to
+  the stone; then the bearing refused the assembly for the bedrock (row 7).
+
+Not run: ropes, pulley magnets, track stations, cart assemblers, the crushing-wheel controller and the water wheel's
+cells as the block in the way; `c:relocation_not_supported`; a running clockwork bearing or rope pulley inside a
+structure; a radial chassis and carpets; a piston head facing the frontier; the pistons' other movement modes; a
+gantry, a cart or a schematic as the carrier; trains; survival.
+
 ## Bearing at speed 0 (#644) in game on Dev `ba1f24e` (branch `fix/bearing-stop-disassemble`)
 
 One run on 2026-11-30 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
