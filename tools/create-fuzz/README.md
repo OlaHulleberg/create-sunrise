@@ -268,6 +268,12 @@ without a flipped partner, the maximum length, and the connector's refusals (cro
 obstacles, cross shafts, opposing driven ends, a forgotten first shaft) and its 5-tick item
 cooldown, which the driver models as the game does for the port.
 
+The set-down family sets belt segments down as a schematic, a command or a landing does:
+runs of one to three, of any parts and facings, in front of a standing belt, behind it, beside
+it or alone, the standing belt turning or not and holding stacks. Each segment runs
+`BeltBlock.initBelt` at its first tick: it joins the belt it leads into, forms a chain of its
+own, or breaks with its drops and takes down what it touched.
+
 The tunnel family places andesite and brass tunnels on
 belts beside depots and cross belts, with neighbouring tunnels, the wrench's window toggle,
 outputs taken away and back, stacks through andesite junctions, and the tunnel losing its
@@ -362,7 +368,8 @@ one residue mod 128 either always or never reloads, as the table's comments say.
 | --- | --- | --- | --- |
 | 20 kinetic network histories | one each mod 64: 1, 4-7, 20-22, 24, 25, 32, 33, 36-38, 52-54, 56, 57 | 20 × 1/64 = 31% | Newest player-built histories; their variants use the seed's bits from 64 up, so each keeps a whole residue mod 64 |
 | fluid_pipes, fluid_world, fluid_pumps, fluid_inputs, fluids, transport | 16, 17, 18, 19, 8, 9 mod 32 | 6 × 1/32 = 19% | Long histories with variants keyed on the seed from bit 32 up; unchanged |
-| belts | 15 mod 16 | 1/16 | Unchanged: belt findings cite these seeds |
+| belts | 15 mod 16 but 47 mod 128 | 7/128 | Unchanged but the residue belt/set_down took: belt findings cite these seeds |
+| belt/set_down | 47 mod 128 | 1/128 | Belt segments set down directly beside a standing belt (`BeltBlock.initBelt` at their first tick, `onRemove`'s cascade), on a residue of belts'; every other seed (`index` odd) reloads |
 | belt funnel_push, chute_columns, brass_funnels, depot_outputs | 23, 35, 39, 55 mod 128 | 4/128 | Belt logistics histories of the third round; each keeps the half of its `belts-cover` lane (23, 35, 39, 55 mod 64) whose seeds the issues cite. funnel_push never reloads, the other three always do, as on `belts-cover` |
 | belt press_processing, brass, ejectors | 78, 110, 126 mod 128 | 3/128 | Presses never reloaded on `belts-cover` (7 mod 64); brass tunnels and ejectors always did (38, 32 mod 64): kept so |
 | belt slicer, tunnels, funnels | 99, 103, 61 mod 128 | 3/128 | Reload; the slicer picks its cut, join or refusal variant by `index` |

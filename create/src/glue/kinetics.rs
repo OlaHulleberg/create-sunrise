@@ -33,6 +33,8 @@ pub const THEORY: &str = "Theory";
 pub const OVER: &str = "Over";
 /// Whether a speed controller shows its bracket (`SpeedControllerBlockEntity.hasBracket`).
 pub(crate) const BRACKET: &str = "Bracket";
+/// A belt segment's chain (`BeltBlockEntity.write`'s `Controller`, `Index` and `Length`).
+pub(crate) const BELT_STATE: &str = "BeltState";
 /// `ScrollValueBehaviour`'s saved value.
 pub(crate) const SCROLL_VALUE: &str = "ScrollValue";
 /// A speed setting a moving structure carries (`Subsystem::carry_out`).
@@ -268,6 +270,68 @@ impl Subsystem for Kinetics {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick_inputs(lv);
     }
+}
+
+/// `BlockEntity.loadWithComponents` of the Create block entity of `state` at `pos` from its
+/// saved `data` (its kinetic snapshot `saved`), into the engine: the Create block there.
+pub(crate) fn read_entity(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    state: u32,
+    data: &Compound,
+    saved: Option<Compound>,
+    legacy: bool,
+) -> Option<Block> {
+    w.block_loaded(dim, pos, state);
+    // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
+    // the entity's before its first tick, so its part turns as it did when saved.
+    if let Some(Tag::Compound(wheel)) = data.get(&WHEEL.into())
+        && let Some(Tag::Int(flow)) = wheel.get(&"FlowScore".into())
+    {
+        w.restore_wheel_flow(dim, pos, *flow);
+    }
+    if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
+        w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
+    }
+    let signal = match data.get(&"Signal".into()) {
+        Some(Tag::Int(signal)) => *signal,
+        _ => 0,
+    };
+    w.restore_chain_signal(dim, pos, signal);
+    // BeltBlockEntity.read restores Controller/Index/Length before initialize.
+    // Register the saved kinetic part before asking restore_state to read it.
+    if let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
+        && let Some(segment) = belt_segment_from_nbt(belt)
+    {
+        w.restore_belt_segment(dim, pos, segment);
+    }
+    if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
+        w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
+    }
+    if let Some(Tag::Compound(handle)) = data.get(&"HandleState".into()) {
+        w.restore_handle(dim, pos, handle_from_nbt(handle));
+    }
+    if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
+        w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
+    }
+    match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
+        Some(SavedKinetics::State(saved)) => {
+            w.restore_kinetic_state(dim, pos, saved);
+        }
+        Some(SavedKinetics::TwoParts) => {
+            crate::create_log!(
+                "[create] {pos:?} was saved as two kinetic parts, which Create's one \
+                     kinetic block entity cannot hold: its rotation is rebuilt from its \
+                     network instead"
+            );
+            w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
+        }
+        Some(SavedKinetics::Empty) => {}
+        None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        None => {}
+    }
+    w.block_at(dim, pos)
 }
 
 /// The kinetic solve, after every tick that may change what turns: `w.tick` and its events.
@@ -1090,58 +1154,7 @@ impl BlockEntityPart for KineticEntity {
         // Previous builds persisted drawing state but no kinetic snapshot. A brand-new
         // player's block entity has neither: it must retain Create's placement lifecycle.
         let legacy = loading_legacy_save(&data);
-        let block = with_world(|w| {
-            w.block_loaded(dim, pos, state);
-            // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
-            // the entity's before its first tick, so its part turns as it did when saved.
-            if let Some(Tag::Compound(wheel)) = data.get(&WHEEL.into())
-                && let Some(Tag::Int(flow)) = wheel.get(&"FlowScore".into())
-            {
-                w.restore_wheel_flow(dim, pos, *flow);
-            }
-            if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
-                w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
-            }
-            let signal = match data.get(&"Signal".into()) {
-                Some(Tag::Int(signal)) => *signal,
-                _ => 0,
-            };
-            w.restore_chain_signal(dim, pos, signal);
-            // BeltBlockEntity.read restores Controller/Index/Length before initialize.
-            // Register the saved kinetic part before asking restore_state to read it.
-            if let Some(Tag::Compound(belt)) = data.get(&"BeltState".into())
-                && let Some(segment) = belt_segment_from_nbt(belt)
-            {
-                w.restore_belt_segment(dim, pos, segment);
-            }
-            if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
-                w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
-            }
-            if let Some(Tag::Compound(handle)) = data.get(&"HandleState".into()) {
-                w.restore_handle(dim, pos, handle_from_nbt(handle));
-            }
-            if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
-                w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
-            }
-            match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
-                Some(SavedKinetics::State(saved)) => {
-                    w.restore_kinetic_state(dim, pos, saved);
-                }
-                Some(SavedKinetics::TwoParts) => {
-                    crate::create_log!(
-                        "[create] {pos:?} was saved as two kinetic parts, which Create's one \
-                         kinetic block entity cannot hold: its rotation is rebuilt from its \
-                         network instead"
-                    );
-                    w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
-                }
-                Some(SavedKinetics::Empty) => {}
-                None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
-                None => {}
-            }
-            w.block_at(dim, pos)
-        })
-        .flatten();
+        let block = with_world(|w| read_entity(w, dim, pos, state, &data, saved, legacy)).flatten();
         if block == Some(Block::SequencedGearshift) {
             super::sequencer::loaded(&*host, dim, pos, entity);
         }

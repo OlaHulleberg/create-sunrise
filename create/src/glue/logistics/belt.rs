@@ -741,8 +741,8 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
     belt::break_cascade(&mut BeltBreakWorld(lv));
     let dim = lv.dim;
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].belt_drops)).unwrap_or_default();
-    for (c, seg, length, item) in drops {
-        eject_item(lv, c, &seg, length, 0.0, &item);
+    for (c, seg, length, item, rpm) in drops {
+        eject_item(lv, c, &seg, length, rpm, &item);
     }
 }
 
@@ -766,6 +766,15 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             create_engine::world::EntityTurn::Breaks(events) => {
                 crate::glue::kinetics::apply_breaks(lv, events);
+                continue;
+            }
+            create_engine::world::EntityTurn::DestroyBelt(at) => {
+                lv.destroy_block(at, true);
+                break_pass(lv);
+                continue;
+            }
+            create_engine::world::EntityTurn::BeltEjected => {
+                break_pass(lv);
                 continue;
             }
             create_engine::world::EntityTurn::WheelFlow { pos, axis, large } => {
@@ -910,29 +919,19 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         send_belts(lv, &players, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
-            let members = with_world(|w| {
-                w.dims[dim]
-                    .belts
-                    .get(&c)
-                    .map(|b| b.chain.clone())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-            for pos in members {
-                if let Some(saved) = with_world(|w| w.saved_belt_segment(dim, pos)).flatten() {
-                    lv.write_entity_field(
-                        pos,
-                        "BeltState",
-                        mod_api::Compound::from([
-                            (
-                                "Controller".into(),
-                                mod_api::Tag::IntArray(saved.controller.to_vec()),
-                            ),
-                            ("Index".into(), mod_api::Tag::Int(saved.index)),
-                            ("Length".into(), mod_api::Tag::Int(saved.length)),
-                        ]),
-                    );
-                }
+            let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
+            for (pos, saved) in records {
+                let fields = saved.map_or_else(mod_api::Compound::new, |saved| {
+                    mod_api::Compound::from([
+                        (
+                            "Controller".into(),
+                            mod_api::Tag::IntArray(saved.controller.to_vec()),
+                        ),
+                        ("Index".into(), mod_api::Tag::Int(saved.index)),
+                        ("Length".into(), mod_api::Tag::Int(saved.length)),
+                    ])
+                });
+                lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields);
             }
         }
     }

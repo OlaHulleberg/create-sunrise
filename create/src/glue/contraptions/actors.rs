@@ -136,7 +136,9 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 
 /// Keys of a Create block entity's data that are not carried: its speeds and stress as the
 /// network gives them, what it generates, its bracket's look, a structure it draws and its value
-/// box's looks, all written again where it goes back; and its item slots, carried as slots.
+/// box's looks, all written again where it goes back; a belt segment's chain, which a moved
+/// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
+/// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots.
 fn derived_key(k: &str) -> bool {
     use super::super::kinetics;
     [
@@ -147,6 +149,7 @@ fn derived_key(k: &str) -> bool {
         super::super::sources::GENERATED,
         super::draw::KEY,
         super::super::interaction::values::LOOKS,
+        crate::glue::kinetics::BELT_STATE,
         // Its item slots ride as slots.
         "Items",
     ]
@@ -1597,7 +1600,13 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         own: &Compound,
     ) {
         let lv = &mut *self.0;
-        let _ = entity.merge_data(&mut *lv.host, own.clone());
+        // What a structure saved before a key stopped being carried still holds it.
+        let own: Compound = own
+            .iter()
+            .filter(|(k, _)| !derived_key(&k.to_string_lossy()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let _ = entity.merge_data(&mut *lv.host, own);
         // What a block entity reads from its own data as it loads (`read`).
         if block == Block::SequencedGearshift {
             super::super::sequencer::loaded(&*lv.host, lv.dim, p, entity);
@@ -4606,7 +4615,7 @@ mod tests {
                         // This reaches belt_removed via the same path as a real block break.
                         w.apply_block_change(0, controller, start_state, 0, false);
                         let d = &w.dims[0];
-                        let [(at, _, length, dropped)] = d.belt_drops.as_slice() else {
+                        let [(at, _, length, dropped, _)] = d.belt_drops.as_slice() else {
                             panic!("the controller should drop its item after inspection");
                         };
                         assert_eq!((*at, *length, dropped), (controller, 2, &item));

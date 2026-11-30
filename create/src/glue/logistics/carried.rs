@@ -14,7 +14,6 @@ use crate::glue::world::with_world;
 use create_engine::Block;
 use create_engine::pos::checked_add;
 use mod_api::{Compound, ItemStack, Tag};
-use std::collections::{HashMap, HashSet};
 
 pub(crate) const FILTER: &str = "Filter";
 const AMOUNT: &str = "FilterAmount";
@@ -174,122 +173,42 @@ pub(crate) fn dropped_belt_items(
         .collect()
 }
 
-/// One carried belt as its landing finds it: its segments from the first, each with the segment
-/// the landing wrote there (none where the host refused the write).
-struct Chain {
-    cells: Vec<[i32; 3]>,
-    segments: Vec<Option<create_engine::belt::Segment>>,
-}
-
-impl Chain {
-    /// A segment the landing did not write: the belt is cut.
-    fn cut(&self) -> bool {
-        self.segments.iter().any(Option::is_none)
-    }
-
-    /// A belt `Contraption.moveBelt` took whole, every segment of which landed.
-    fn whole(&self) -> bool {
-        use create_engine::belt::Part::{End, Start};
-        !self.cut()
-            && self.cells.len() >= 2
-            && self.segments[0].is_some_and(|s| s.part == Start)
-            && self
-                .segments
-                .last()
-                .is_some_and(|s| s.is_some_and(|s| s.part == End))
-    }
-}
-
-/// The belt the landed segment at `at` belongs to (`Contraption.moveBelt`): back to its
-/// `Part::Start`, or to the first segment carried when that one's write was refused, then
-/// forward to its `Part::End`, or to the last segment carried before another belt's `Part::Start`.
-fn chain_of(
-    at: [i32; 3],
-    carried: &HashSet<[i32; 3]>,
-    written: impl Fn([i32; 3]) -> Option<create_engine::belt::Segment>,
-) -> Option<Chain> {
-    use create_engine::belt::Part::{End, Start};
-    let vector = written(at)?.vector();
-    let mut first = at;
-    while !written(first).is_some_and(|s| s.part == Start) {
-        let back = checked_add(first, vector.map(|c| -c))?;
-        if !carried.contains(&back) || written(back).is_some_and(|s| s.part == End) {
-            break;
-        }
-        first = back;
-    }
-    let mut chain = Chain {
-        cells: vec![first],
-        segments: vec![written(first)],
-    };
-    let mut current = first;
-    while !written(current).is_some_and(|s| s.part == End) {
-        let next = checked_add(current, vector)?;
-        // Another belt's controller leads its own.
-        if !carried.contains(&next) || written(next).is_some_and(|s| s.part == Start) {
-            break;
-        }
-        chain.cells.push(next);
-        chain.segments.push(written(next));
-        current = next;
-    }
-    Some(chain)
-}
-
-/// The belts a moving structure carried, landed (`Contraption.addBlocksToWorld`). A belt no
-/// refused write cut lands as any belt does: a whole one is left to its segments' turns, where
-/// `BeltBlockEntity.tick` runs `initBelt`, whose walk ends at the belt's own END, and its
-/// controller takes its inventory; one that is no whole belt gives its inventory up. A segment
-/// the host refused to write is the block `addBlocksToWorld` skips (`Contraption.java:1130-1141`),
-/// which in Create is never a belt: it cuts the belt, and the landing settles the rest as
-/// `initBelt` does at each segment's first tick ([`create_engine::belt::init_belt`]), since a
-/// turn's walk would go on into a belt standing at the refused cell. What leads from the
-/// controller forms a belt when two segments or more do, with the controller's inventory;
-/// every other segment is destroyed, the first of a run with its block's item. Returns the
-/// belt items that drop, each with where.
+/// The belts a moving structure carried, landed (`Contraption.addBlocksToWorld`). Each segment
+/// written lands as a moved block entity: `BeltBlockEntity.read` skips its `Controller`, `Index`
+/// and `Length` (`BeltBlockEntity.java:233-239`, `wasMoved`), so it runs `BeltBlock.initBelt` at
+/// its first turn ([`create_engine::world::CreateWorld::land_belt_segments`]), and a controller
+/// keeps its `Inventory` (`:241-242`) for the belt that forms. A segment the host refused to
+/// write is the block `addBlocksToWorld` skips (`Contraption.java:1130-1141`), which in Create
+/// is never a belt. Returns the belt items that drop, each with where: those of a controller
+/// not written as a belt (Create loses them, the port drops them).
 pub(crate) fn land_belts(
     lv: &mut ServerLevel<'_>,
     belts: &[CarriedBelt<'_>],
     turn: create_engine::contraption::Transform,
     placed: impl Fn([i32; 3]) -> bool,
 ) -> Vec<([i32; 3], ItemStack)> {
-    if belts
-        .iter()
-        .all(|b| !b.engine.contains_key(&BELT_ITEMS.into()))
-    {
+    if belts.is_empty() {
         return Vec::new();
     }
     let dim = lv.dim;
-    let carried: HashSet<[i32; 3]> = belts.iter().map(|b| b.at).collect();
-    let written = |p: [i32; 3]| placed(p).then(|| super::belt::segment_at(lv, p)).flatten();
-    let mut chains: HashMap<[i32; 3], Chain> = HashMap::new();
-    let mut seen: HashSet<[i32; 3]> = HashSet::new();
-    for b in belts {
-        if seen.contains(&b.at) {
-            continue;
-        }
-        let Some(chain) = chain_of(b.at, &carried, written) else {
-            continue;
-        };
-        seen.extend(chain.cells.iter().copied());
-        chains.insert(chain.cells[0], chain);
-    }
+    let (landed, refused): (Vec<[i32; 3]>, Vec<[i32; 3]>) = belts
+        .iter()
+        .map(|b| b.at)
+        .partition(|&p| placed(p) && super::belt::segment_at(lv, p).is_some());
+    with_world(|w| w.land_belt_segments(dim, &landed, &refused));
     let mut drops = Vec::new();
-    let mut settled: HashSet<[i32; 3]> = HashSet::new();
     for b in belts {
         for (controller, items) in b.inventories(turn) {
-            let Some(c) = controller else {
-                drops.extend(items.items.into_iter().map(|item| (b.at, item)));
-                continue;
-            };
-            match chains.get(&c) {
-                Some(chain) if chain.whole() => {
+            match controller {
+                Some(c) if landed.contains(&c) => {
                     with_world(|w| w.read_belt_items(dim, c, items));
                 }
-                Some(chain) if chain.cut() && settled.insert(c) => {
-                    settle_cut(lv, chain, items, &mut drops);
-                }
-                _ => drops.extend(items.items.into_iter().map(|item| (c, item))),
+                c => drops.extend(
+                    items
+                        .items
+                        .into_iter()
+                        .map(|item| (c.unwrap_or(b.at), item)),
+                ),
             }
         }
     }
@@ -297,61 +216,6 @@ pub(crate) fn land_belts(
         .into_iter()
         .filter_map(|(p, item)| Some((p, super::belt::belt_stack(lv, &item)?)))
         .collect()
-}
-
-/// [`create_engine::belt::init_belt`] over the cut belt `chain`, for the inventory of its
-/// controller: the belt that forms takes it, the rest drops at the controller's cell.
-fn settle_cut(
-    lv: &mut ServerLevel<'_>,
-    chain: &Chain,
-    items: create_engine::belt::Inventory,
-    drops: &mut Vec<([i32; 3], create_engine::belt::Item)>,
-) {
-    let plan = create_engine::belt::init_belt(
-        &chain
-            .segments
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>(),
-    );
-    let mut left = Some(items);
-    if plan.lead >= 2 {
-        left = with_world(|w| w.land_belt(lv.dim, &chain.cells[..plan.lead], left.take().unwrap()))
-            .flatten();
-    }
-    drops.extend(
-        left.unwrap_or_default()
-            .items
-            .into_iter()
-            .map(|item| (chain.cells[0], item)),
-    );
-    for (i, block_drops) in plan.destroyed {
-        destroy_segment(lv, chain.cells[i], block_drops);
-    }
-}
-
-/// `BeltBlock.initBelt` destroying the segment at `p` (`world.destroyBlock(p, true)`,
-/// `BeltBlock.java:429`, `:444`), or `BeltBlock.onRemove` leaving a shaft or air where it
-/// reached the segment beside a destroyed one (`:484-508`). Quiet as `isMoving` is (`:480`):
-/// the segment a refused write left standing beside it is no neighbour of this belt's.
-fn destroy_segment(lv: &mut ServerLevel<'_>, p: [i32; 3], block_drops: bool) {
-    let Some(seg) = super::belt::segment_at(lv, p) else {
-        return;
-    };
-    let Some(state) = lv.block_state(p) else {
-        return;
-    };
-    with_world(|w| w.remove_belt_quietly(lv.dim, p));
-    super::belt::replace_belt(
-        lv,
-        create_engine::world::BeltBreak {
-            pos: p,
-            shaft: (!block_drops && seg.has_pulley()).then(|| seg.rotation_axis()),
-        },
-    );
-    if block_drops {
-        lv.drop_block(p, state);
-    }
 }
 
 /// A staged controller that never left (its removal was refused)
@@ -464,35 +328,14 @@ fn write_formed_belt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use create_engine::belt::{Inventory, Item, Part, Segment, Slope};
+    use create_engine::belt::{Inventory, Item};
     use create_engine::contraption::Transform;
-    use create_engine::kinetics::Dir;
     use create_engine::world::{CreateWorld, StateTable};
-
-    use crate::glue::trains::test_server::{
-        AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer,
-        isolated_assembly,
-    };
-    use mod_api::{Identifier, prelude::BlockStatesHost, prelude::ItemsHost};
 
     const CONTROLLER: [i32; 3] = [0, 8, 0];
 
     fn iron() -> Item {
         Item::new("minecraft:iron_ingot", 3, 0, false)
-    }
-
-    fn gold() -> Item {
-        Item::new("minecraft:gold_ingot", 9, 0, false)
-    }
-
-    /// What a carried belt holds in the fake level, whose only item is the diamond.
-    fn diamonds() -> Item {
-        Item::new("minecraft:diamond", 3, 0, false)
-    }
-
-    /// What a belt holds, as `(id, count)`s.
-    fn holding(items: &[Item]) -> Vec<(String, u8)> {
-        items.iter().map(|i| (i.item.clone(), i.count)).collect()
     }
 
     /// The engine data of a carried belt segment: its belt's inventory, its controller `offset`
@@ -509,10 +352,6 @@ mod tests {
             .iter()
             .map(|(p, i)| (*p, i.item.as_str(), i.count))
             .collect()
-    }
-
-    fn center(p: [i32; 3]) -> [f64; 3] {
-        p.map(|v| f64::from(v) + 0.5)
     }
 
     /// The carried amount, the saved one and the older column's go through one decoder.
@@ -656,336 +495,6 @@ mod tests {
                 (CONTROLLER, "minecraft:iron_ingot", 3),
                 ([1, 8, 0], "minecraft:iron_ingot", 3)
             ]
-        );
-    }
-
-    #[test]
-    fn a_chain_runs_from_its_start_to_its_end_over_what_was_carried() {
-        let seg = |part| Segment {
-            facing: Dir::East,
-            slope: Slope::Horizontal,
-            part,
-        };
-        let (a, b, c, d) = ([0, 8, 0], [1, 8, 0], [2, 8, 0], [3, 8, 0]);
-        // Two belts carried in line, the first one's END refused: the START's chain runs on to
-        // the refused cell and stops before the second belt's START.
-        let carried = HashSet::from([a, b, c, d]);
-        let written = |p| match p {
-            p if p == a => Some(seg(Part::Start)),
-            p if p == c => Some(seg(Part::Start)),
-            p if p == d => Some(seg(Part::End)),
-            _ => None,
-        };
-        let chain = chain_of(a, &carried, written).unwrap();
-        assert_eq!(chain.cells, [a, b]);
-        assert!(!chain.whole());
-        // From its END the second belt is found whole, its START stopping the walk back.
-        let chain = chain_of(d, &carried, written).unwrap();
-        assert_eq!(chain.cells, [c, d]);
-        assert!(chain.whole());
-        // A belt whose START was refused is found from what landed after it.
-        let written = |p| match p {
-            p if p == b => Some(seg(Part::Middle)),
-            p if p == c => Some(seg(Part::End)),
-            _ => None,
-        };
-        let chain = chain_of(c, &carried, written).unwrap();
-        assert_eq!(chain.cells, [a, b, c]);
-        assert_eq!(
-            chain.segments,
-            [None, Some(seg(Part::Middle)), Some(seg(Part::End))]
-        );
-        assert!(!chain.whole());
-        // A segment the landing wrote but did not carry is no chain to walk from.
-        assert!(chain_of([9, 8, 0], &carried, |_| None).is_none());
-    }
-
-    /// A server whose belt blocks drop diamonds, with each belt of `belts` (a `(position,
-    /// state)` list from its START) formed and holding the items of `items` at its index.
-    fn with_belts(
-        belts: &[&[([i32; 3], &'static str)]],
-        items: Vec<Vec<Item>>,
-    ) -> (TestServer, CreateWorld) {
-        use crate::glue::states;
-
-        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
-        let diamond = s
-            .item_key(&Identifier::parse("minecraft:diamond").unwrap())
-            .unwrap();
-        for name in [BELT, BELT_END, BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST] {
-            s.block_items.push((s.state(name).block(), diamond));
-        }
-        for (cells, items) in belts.iter().zip(items) {
-            for &(pos, name) in cells.iter() {
-                s.place(pos, name);
-                world.block_loaded(0, pos, states::id(s.state(name)).unwrap());
-            }
-            let mut turns = world.block_entity_ticks(0, 0);
-            while turns.next(&mut world).is_some() {}
-            world.read_belt_items(0, cells[0].0, Inventory::fresh(items));
-        }
-        (s, world)
-    }
-
-    /// `belt` (`(offset, state)`) standing at `from` plus the offsets.
-    fn standing_at<'a>(from: [i32; 3], belt: &[([i32; 3], &'a str)]) -> Vec<([i32; 3], &'a str)> {
-        belt.iter()
-            .map(|(o, name)| ([from[0] + o[0], from[1] + o[1], from[2] + o[2]], *name))
-            .collect()
-    }
-
-    /// Structure `key` takes the belt `belt` (`(offset, state)`) from where it stands at `from`
-    /// and lands it at `to` plus the same offsets, the host refusing the writes at `refused`.
-    /// Returns what the landing wrote.
-    fn land(
-        s: &mut TestServer,
-        key: [i32; 3],
-        belt: &[([i32; 3], &'static str)],
-        from: [i32; 3],
-        to: [i32; 3],
-        refused: &[[i32; 3]],
-    ) -> HashSet<[i32; 3]> {
-        use crate::glue::contraptions::{actors, num, put_back_blocks_with_flags};
-        use crate::glue::server::update_all;
-        use mod_api::BlockUpdateFlags;
-
-        let carried: Vec<([i32; 3], u32)> = belt
-            .iter()
-            .map(|(o, name)| (*o, num(s.state(name))))
-            .collect();
-        actors::carry_storage(&mut s.level(), key, from, &carried);
-        s.refuse.extend(refused.iter().copied());
-        let place = |o: [i32; 3]| [to[0] + o[0], to[1] + o[1], to[2] + o[2]];
-        let landing: Vec<([i32; 3], u32)> =
-            carried.iter().map(|(o, id)| (place(*o), *id)).collect();
-        let mut lv = s.level();
-        let written = put_back_blocks_with_flags(
-            &mut lv,
-            &landing,
-            update_all() | BlockUpdateFlags::MOVE_BY_PISTON,
-        );
-        actors::release_storage(&mut lv, key, place, |p| written.contains(&p));
-        written
-    }
-
-    /// A belt as a test reads it: its controller, its chain and what is on it.
-    type Shown = ([i32; 3], Vec<[i32; 3]>, Vec<(String, u8)>);
-
-    /// The belts `cells` belong to once the level's block entities have had their turns: each
-    /// controller with its chain and what is on it.
-    fn belts_after_a_tick(world: &mut CreateWorld, cells: &[[i32; 3]]) -> Vec<Shown> {
-        let mut turns = world.block_entity_ticks(0, 0);
-        while turns.next(world).is_some() {}
-        let mut controllers: Vec<_> = cells
-            .iter()
-            .filter_map(|p| world.dims[0].belt_of.get(p).copied())
-            .collect();
-        controllers.sort();
-        controllers.dedup();
-        controllers
-            .into_iter()
-            .map(|c| {
-                let belt = &world.dims[0].belts[&c];
-                (c, belt.chain.clone(), holding(&belt.items.items))
-            })
-            .collect()
-    }
-
-    /// The counts dropped at the middle of each of `cells`, each cell's own sorted.
-    fn dropped_counts(s: &TestServer, cells: &[[i32; 3]]) -> Vec<Vec<u32>> {
-        cells
-            .iter()
-            .map(|p| {
-                let mut counts: Vec<_> = s
-                    .dropped
-                    .iter()
-                    .filter(|(at, _)| *at == center(*p))
-                    .map(|(_, n)| *n)
-                    .collect();
-                counts.sort_unstable();
-                counts
-            })
-            .collect()
-    }
-
-    /// The states at `cells`, as text.
-    fn names(s: &TestServer, cells: &[[i32; 3]]) -> Vec<String> {
-        cells
-            .iter()
-            .map(|p| s.block_state_string(s.blocks[p]).unwrap())
-            .collect()
-    }
-
-    /// #637: an east `START` lands at x = 0 and the write at x = 1 is refused, where a
-    /// standing belt's `START` and `END` are, with items.
-    #[test]
-    fn a_refused_segment_cuts_the_landed_belt_and_the_belt_beside_it_keeps_its_items() {
-        use crate::glue::world::with_test_world;
-
-        isolated_assembly(
-            "glue::logistics::carried::tests::a_refused_segment_cuts_the_landed_belt_and_the_belt_beside_it_keeps_its_items",
-            || {
-                let (landed, refused, beyond, mine) =
-                    ([0, 64, 0], [1, 64, 0], [2, 64, 0], [10, 64, 0]);
-                let carried = [([0, 0, 0], BELT_EAST), ([1, 0, 0], BELT_END_EAST)];
-                let standing = [(refused, BELT_EAST), (beyond, BELT_END_EAST)];
-                let (mut s, world) = with_belts(
-                    &[&standing, &standing_at(mine, &carried)],
-                    vec![vec![gold()], vec![diamonds()]],
-                );
-                with_test_world(world, || {
-                    let written = land(&mut s, [20, 64, 20], &carried, mine, landed, &[refused]);
-                    assert_eq!(written, HashSet::from([landed]));
-                    // The START the cut left is destroyed with its block and the belt's items;
-                    // the refused END's block dropped where it was refused.
-                    assert_eq!(names(&s, &[landed, refused]), [AIR, BELT_EAST]);
-                    assert!(s.destroyed.is_empty());
-                    assert_eq!(
-                        dropped_counts(&s, &[landed, refused]),
-                        [vec![1, 3], vec![1]]
-                    );
-                    // The standing belt keeps its chain and its items.
-                    let belts =
-                        with_world(|w| belts_after_a_tick(w, &[landed, refused, beyond])).unwrap();
-                    assert_eq!(
-                        belts,
-                        [(refused, vec![refused, beyond], holding(&[gold()]))]
-                    );
-                });
-            },
-        );
-    }
-
-    /// A belt whose every segment landed forms at its segments' turns as before, its walk
-    /// ending at its own END.
-    #[test]
-    fn a_whole_belt_lands_beside_a_standing_one_without_joining_it() {
-        use crate::glue::world::with_test_world;
-
-        isolated_assembly(
-            "glue::logistics::carried::tests::a_whole_belt_lands_beside_a_standing_one_without_joining_it",
-            || {
-                let (a, b, mine) = ([0, 64, 0], [1, 64, 0], [10, 64, 0]);
-                let (c, d) = ([2, 64, 0], [3, 64, 0]);
-                let carried = [([0, 0, 0], BELT_EAST), ([1, 0, 0], BELT_END_EAST)];
-                let standing = [(c, BELT_EAST), (d, BELT_END_EAST)];
-                let (mut s, world) = with_belts(
-                    &[&standing, &standing_at(mine, &carried)],
-                    vec![vec![gold()], vec![diamonds()]],
-                );
-                with_test_world(world, || {
-                    let written = land(&mut s, [20, 64, 20], &carried, mine, a, &[]);
-                    assert_eq!(written, HashSet::from([a, b]));
-                    assert!(s.dropped.is_empty());
-                    let belts = with_world(|w| belts_after_a_tick(w, &[a, b, c, d])).unwrap();
-                    assert_eq!(
-                        belts,
-                        [
-                            (a, vec![a, b], holding(&[diamonds()])),
-                            (c, vec![c, d], holding(&[gold()]))
-                        ]
-                    );
-                });
-            },
-        );
-    }
-
-    /// With its END refused, what leads from the controller forms a belt of its own, keeping the
-    /// inventory.
-    #[test]
-    fn a_cut_belt_forms_what_leads_from_its_controller() {
-        use crate::glue::world::with_test_world;
-
-        isolated_assembly(
-            "glue::logistics::carried::tests::a_cut_belt_forms_what_leads_from_its_controller",
-            || {
-                let (a, b, mine) = ([0, 64, 0], [1, 64, 0], [10, 64, 0]);
-                let (c, d) = ([2, 64, 0], [3, 64, 0]);
-                let carried = [
-                    ([0, 0, 0], BELT_EAST),
-                    ([1, 0, 0], BELT_MIDDLE_EAST),
-                    ([2, 0, 0], BELT_END_EAST),
-                ];
-                let standing = [(c, BELT_EAST), (d, BELT_END_EAST)];
-                let (mut s, world) = with_belts(
-                    &[&standing, &standing_at(mine, &carried)],
-                    vec![vec![gold()], vec![diamonds()]],
-                );
-                with_test_world(world, || {
-                    let written = land(&mut s, [20, 64, 20], &carried, mine, a, &[c]);
-                    assert_eq!(written, HashSet::from([a, b]));
-                    assert_eq!(
-                        names(&s, &[a, b, c]),
-                        [BELT_EAST, BELT_MIDDLE_EAST, BELT_EAST]
-                    );
-                    assert_eq!(dropped_counts(&s, &[a, b, c]), [vec![], vec![], vec![1]]);
-                    let belts = with_world(|w| belts_after_a_tick(w, &[a, b, c, d])).unwrap();
-                    assert_eq!(
-                        belts,
-                        [
-                            (a, vec![a, b], holding(&[diamonds()])),
-                            (c, vec![c, d], holding(&[gold()]))
-                        ]
-                    );
-                });
-            },
-        );
-    }
-
-    /// With its controller refused, the belt is none: the segment that landed is destroyed with
-    /// its block, and the inventory drops where the controller would be.
-    #[test]
-    fn a_belt_whose_controller_was_refused_is_destroyed_and_its_items_drop() {
-        use crate::glue::world::with_test_world;
-
-        isolated_assembly(
-            "glue::logistics::carried::tests::a_belt_whose_controller_was_refused_is_destroyed_and_its_items_drop",
-            || {
-                let (a, b, mine) = ([0, 64, 0], [1, 64, 0], [10, 64, 0]);
-                let carried = [([0, 0, 0], BELT_EAST), ([1, 0, 0], BELT_END_EAST)];
-                // A south-facing belt starts where the east belt's START would land.
-                let standing = [(a, BELT), ([0, 64, 1], BELT_END)];
-                let (mut s, world) = with_belts(
-                    &[&standing, &standing_at(mine, &carried)],
-                    vec![vec![gold()], vec![diamonds()]],
-                );
-                with_test_world(world, || {
-                    let written = land(&mut s, [20, 64, 20], &carried, mine, a, &[a]);
-                    assert_eq!(written, HashSet::from([b]));
-                    assert_eq!(names(&s, &[a, b]), [BELT, AIR]);
-                    assert_eq!(dropped_counts(&s, &[a, b]), [vec![1, 3], vec![1]]);
-                    let belts = with_world(|w| belts_after_a_tick(w, &[a, b, [0, 64, 1]])).unwrap();
-                    assert_eq!(belts, [(a, vec![a, [0, 64, 1]], holding(&[gold()]))]);
-                });
-            },
-        );
-    }
-
-    /// A lone segment nothing cut lands as it did: it stays, no belt, and its inventory drops.
-    #[test]
-    fn a_lone_belt_segment_lands_unformed_and_gives_its_inventory_up() {
-        use crate::glue::world::with_test_world;
-
-        isolated_assembly(
-            "glue::logistics::carried::tests::a_lone_belt_segment_lands_unformed_and_gives_its_inventory_up",
-            || {
-                let (to, mine) = ([0, 64, 0], [10, 64, 0]);
-                let carried = [([0, 0, 0], BELT_EAST)];
-                // A START with no END keeps its inventory staged.
-                let (mut s, world) =
-                    with_belts(&[&standing_at(mine, &carried)], vec![vec![diamonds()]]);
-                with_test_world(world, || {
-                    let written = land(&mut s, [20, 64, 20], &carried, mine, to, &[]);
-                    assert_eq!(written, HashSet::from([to]));
-                    assert_eq!(names(&s, &[to]), [BELT_EAST]);
-                    assert_eq!(dropped_counts(&s, &[to]), [vec![3]]);
-                    assert!(
-                        with_world(|w| belts_after_a_tick(w, &[to]))
-                            .unwrap()
-                            .is_empty()
-                    );
-                });
-            },
         );
     }
 }

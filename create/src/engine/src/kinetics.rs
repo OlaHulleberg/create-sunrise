@@ -506,6 +506,9 @@ pub struct Kinetics {
     /// While the level walks its block entities ([`Kinetics::level_walks`]): those registered
     /// since it began, the only ones the solve still ticks.
     late: Option<Vec<[i32; 3]>>,
+    /// The walk itself is under way: an entity registered now waits for the next pass, as
+    /// `Level.addBlockEntityTicker` puts it among the pending tickers.
+    in_walk: bool,
     /// Parts joined to parts beyond their neighbours at ratio 1 (chain conveyors' chains,
     /// `ChainConveyorBlockEntity.propagateRotationTo`): both sides list each other.
     far: HashMap<[i32; 3], Vec<[i32; 3]>>,
@@ -867,6 +870,7 @@ impl Kinetics {
         };
         self.at.insert(pos, id);
         if let Some(late) = &mut self.late
+            && !self.in_walk
             && self.order.registration_order(pos).is_none()
         {
             late.push(pos);
@@ -1409,6 +1413,13 @@ impl Kinetics {
     /// ([`Kinetics::tick_registered_base`]): the solve then ticks only those registered after.
     pub fn level_walks(&mut self) {
         self.late.get_or_insert_with(Vec::new);
+        self.in_walk = true;
+    }
+
+    /// The level's walk of its block entities is over: what registers from now on ticks in
+    /// the solve of this pass.
+    pub fn level_walked(&mut self) {
+        self.in_walk = false;
     }
 
     /// A turn whose `KineticBlockEntity.tick` does not run: the entity's subclass returned
