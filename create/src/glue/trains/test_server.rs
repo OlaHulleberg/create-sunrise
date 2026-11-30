@@ -148,7 +148,13 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
+    /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
+    pub(in crate::glue) held_notices: Option<Vec<Notice>>,
 }
+
+/// A held `block_changed`: where, the old and new states, and the write's flags.
+type Notice = ([i32; 3], u32, u32, BlockUpdateFlags);
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
@@ -197,6 +203,7 @@ impl TestServer {
             teleports: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            held_notices: None,
         }
     }
 
@@ -307,6 +314,25 @@ impl TestServer {
     /// Player `uuid` online in the level.
     pub(in crate::glue) fn join(&mut self, uuid: u128) {
         self.fake.join(uuid, 100);
+    }
+
+    /// The mod's `block_changed` of a committed write, now or once the held notices go out.
+    fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
+        match &mut self.held_notices {
+            Some(held) => held.push((pos, old, new, flags)),
+            None => {
+                use crate::glue::subsystem::Subsystem as _;
+                crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+            }
+        }
+    }
+
+    /// The held `block_changed` notices go out, in the order of their writes.
+    pub(in crate::glue) fn release_notices(&mut self) {
+        use crate::glue::subsystem::Subsystem as _;
+        for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
+            crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+        }
     }
 
     /// The block entity at `pos` loads `data` (`BlockEntity.loadWithComponents`): the engine
@@ -791,15 +817,12 @@ impl LevelBlocksBackendMut for TestServer {
         self.fake.level.set_block(pos, states::split(AIR).0);
         self.fake.level.remove_block_entity(pos);
         self.entity_data.remove(&pos);
-        with_world(|w| {
-            w.apply_block_change(
-                0,
-                pos,
-                states::id_or_none(old),
-                states::id_or_none(air),
-                false,
-            );
-        });
+        self.notify(
+            pos,
+            states::id_or_none(old),
+            states::id_or_none(air),
+            crate::glue::server::update_all(),
+        );
         Ok(Some(Vec::new()))
     }
 
@@ -840,15 +863,12 @@ impl LevelBlocksBackendMut for TestServer {
                     .of_type(crate::glue::kinetics::TYPE);
                 self.entity_data.insert(pos, Compound::new());
             }
-            with_world(|w| {
-                w.apply_block_change(
-                    0,
-                    pos,
-                    old.map_or(0, states::id_or_none),
-                    states::id_or_none(state),
-                    flags.contains(BlockUpdateFlags::KNOWN_SHAPE),
-                );
-            });
+            self.notify(
+                pos,
+                old.map_or(0, states::id_or_none),
+                states::id_or_none(state),
+                flags,
+            );
         }
         Ok(true)
     }

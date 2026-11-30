@@ -276,3 +276,58 @@ isolated!(
         assert_eq!(belts(&chain), [([1, 64, 1], chain.clone(), 1)]);
     }
 );
+
+/// One level tick as the game runs it: the notices of the mod's own writes come after it.
+fn game_tick(s: &mut TestServer) {
+    s.held_notices = Some(Vec::new());
+    tick(s);
+    s.release_notices();
+}
+
+/// The states at `cells`, as text.
+fn names(s: &TestServer, cells: &[[i32; 3]]) -> Vec<String> {
+    cells
+        .iter()
+        .map(|p| s.block_state_string(s.blocks[p]).unwrap())
+        .collect()
+}
+
+// `BeltBlock.onRemove` replaces the rest of the belt inside `setBlock`: a lone MIDDLE set down
+// behind a standing belt breaks, and the START and END it reaches stay as shafts.
+isolated!(
+    a_lone_middle_behind_a_belt_leaves_its_pulleys_as_shafts,
+    |mut s: TestServer| {
+        let (lone, start, end) = ([0, 64, 0], [0, 64, 1], [0, 64, 2]);
+        place(&mut s, start, BELT);
+        place(&mut s, end, BELT_END);
+        game_tick(&mut s);
+        assert_eq!(belts(&[start, end]), [(start, vec![start, end], 0)]);
+        place(&mut s, lone, BELT_MIDDLE);
+        for _ in 0..3 {
+            game_tick(&mut s);
+        }
+        assert_eq!(s.destroyed, [(lone, true)]);
+        assert_eq!(names(&s, &[lone, start, end]), [AIR, SHAFT_X, SHAFT_X]);
+        assert!(belts(&[start, end]).is_empty());
+    }
+);
+
+// A START broken by hand: `onRemove` leaves air for the MIDDLE and a shaft for the END.
+isolated!(
+    a_start_broken_by_hand_leaves_its_end_as_a_shaft,
+    |mut s: TestServer| {
+        let cells = [[0, 64, 0], [0, 64, 1], [0, 64, 2]];
+        for (p, name) in cells.iter().zip([BELT, BELT_MIDDLE, BELT_END]) {
+            place(&mut s, *p, name);
+        }
+        game_tick(&mut s);
+        assert_eq!(belts(&cells), [(cells[0], cells.to_vec(), 0)]);
+        place(&mut s, cells[0], AIR);
+        for _ in 0..3 {
+            game_tick(&mut s);
+        }
+        assert!(s.destroyed.is_empty());
+        assert_eq!(names(&s, &cells), [AIR, AIR, SHAFT_X]);
+        assert!(belts(&cells).is_empty());
+    }
+);

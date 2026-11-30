@@ -742,7 +742,9 @@ pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::Be
         }
     };
     if let Some(state) = state {
-        lv.set_state(b.pos, state, update_all());
+        // `world.setBlock` inside `onRemove`: the next segment's removal, and every block
+        // entity's later turn, see it.
+        crate::glue::kinetics::write_now(lv, b.pos, |lv| lv.set_state(b.pos, state, update_all()));
     }
 }
 
@@ -781,7 +783,13 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
+    crate::glue::kinetics::forget_written_now(lv.dim);
     belt::break_cascade(&mut BeltBreakWorld(lv));
+    flush_belt_drops(lv);
+}
+
+/// What broken belts held, thrown off them (`BeltInventory.ejectAll`).
+fn flush_belt_drops(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].belt_drops)).unwrap_or_default();
     for (c, seg, length, item, rpm) in drops {
@@ -812,12 +820,13 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             create_engine::world::EntityTurn::DestroyBelt(at) => {
-                lv.destroy_block(at, true);
-                break_pass(lv);
+                crate::glue::kinetics::write_now(lv, at, |lv| lv.destroy_block(at, true));
+                belt::break_cascade(&mut BeltBreakWorld(lv));
+                flush_belt_drops(lv);
                 continue;
             }
             create_engine::world::EntityTurn::BeltEjected => {
-                break_pass(lv);
+                flush_belt_drops(lv);
                 continue;
             }
             create_engine::world::EntityTurn::WheelFlow { pos, axis, large } => {

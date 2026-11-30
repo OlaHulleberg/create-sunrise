@@ -64,6 +64,48 @@ thread_local! {
     /// Speed controllers to look at again: one, or the large cog over one, came or went.
     static BRACKETS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Writes of the mod's own that the engine takes as they are made ([`write_now`]), by level
+    /// and cell: the state each replaced, and whether the engine has the change yet.
+    static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// By level and cell, a write's replaced state and whether the engine has the change.
+type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, bool)>;
+
+/// A write that Create makes inside another block's `setBlock` or tick, where what follows reads
+/// it at once (`BeltBlock.onRemove`'s cascade, `initBelt`'s `destroyBlock`). The host tells the
+/// mod of its own writes after the block-entity walk, so the engine takes this one as it is
+/// made, and the host's notice of it, whenever it comes, is not applied again. False when the
+/// host refused the write.
+pub(crate) fn write_now(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    write: impl FnOnce(&mut ServerLevel<'_>) -> bool,
+) -> bool {
+    let dim = lv.dim;
+    let old = lv.block_state(pos).map_or(0, states::id_or_none);
+    WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
+    let written = write(lv);
+    let pending = WRITTEN_NOW.with_borrow_mut(|m| {
+        let pending = m.get(&(dim, pos)).is_some_and(|(_, taken)| !taken);
+        if pending && !written {
+            m.remove(&(dim, pos));
+        }
+        pending
+    });
+    if written && pending {
+        let new = lv.block_state(pos).map_or(0, states::id_or_none);
+        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, true)));
+        with_world(|w| w.apply_block_change(dim, pos, old, new, false));
+    }
+    written
+}
+
+/// Forgets the writes [`write_now`] gave the engine whose notice never came (the host sends it
+/// within the tick).
+pub(crate) fn forget_written_now(dim: usize) {
+    WRITTEN_NOW.with_borrow_mut(|m| m.retain(|(d, _), _| *d != dim));
 }
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
@@ -235,14 +277,23 @@ impl Subsystem for Kinetics {
         new: u32,
         flags: mod_api::BlockUpdateFlags,
     ) {
+        let taken = WRITTEN_NOW.with_borrow_mut(|m| match m.get(&(dim, pos)) {
+            Some(&(from, taken)) if from == old => {
+                m.remove(&(dim, pos));
+                taken
+            }
+            _ => false,
+        });
         let watched = with_world(|w| {
-            w.apply_block_change(
-                dim,
-                pos,
-                old,
-                new,
-                flags.contains(mod_api::BlockUpdateFlags::KNOWN_SHAPE),
-            );
+            if !taken {
+                w.apply_block_change(
+                    dim,
+                    pos,
+                    old,
+                    new,
+                    flags.contains(mod_api::BlockUpdateFlags::KNOWN_SHAPE),
+                );
+            }
             [old, new].iter().any(|&s| {
                 matches!(
                     w.table.get(s).map(|(b, _)| b),
