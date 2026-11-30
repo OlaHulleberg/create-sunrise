@@ -683,6 +683,49 @@ pub(super) fn eject_item(
     }
 }
 
+/// `create:shaft`, which a belt's pulley drops.
+static SHAFT_ITEM: std::sync::OnceLock<mod_api::ItemKey> = std::sync::OnceLock::new();
+
+pub(crate) fn register_drops(r: &mut dyn mod_api::Registrar) {
+    let _ = SHAFT_ITEM.set(r.item_key("create:shaft"));
+}
+
+/// The belt segment `state` is, from the engine's table.
+fn segment_of(state: mod_api::BlockState) -> Option<belt::Segment> {
+    let id = states::id(state)?;
+    with_world(|w| w.table.belt_segment(id)).flatten()
+}
+
+/// `BeltBlock.getDrops` (`BeltBlock.java:143-150`) beyond the loot table's connector: the shaft
+/// of a segment broken with its block entity, when it has a pulley (`hasPulley`).
+pub(crate) fn pulley_drop(state: mod_api::BlockState, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+    if !segment_of(state)?.has_pulley() {
+        return None;
+    }
+    Some(mod_api::ItemDrop::new(
+        ItemStack::of(*SHAFT_ITEM.get()?),
+        pos.map(|v| f64::from(v) + 0.5),
+        [0.0, 0.2, 0.0],
+        10,
+    ))
+}
+
+/// `Block.dropResources(state, level, pos, null)` of a belt segment the host would not write
+/// (`Contraption.addBlocksToWorld`, `Contraption.java:1130-1141`): `BeltBlock.getDrops` with no
+/// block entity, its loot table alone.
+pub(crate) fn drop_skipped_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let center = pos.map(|v| f64::from(v) + 0.5);
+    let drops = lv
+        .level
+        .roll_loot(&mut *lv.host, "create:blocks/belt", center, None, None)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    for stack in drops {
+        items::drop_stack(lv, center, [0.0; 3], stack, 10);
+    }
+}
+
 /// `BeltBlock.onRemove`'s replacement of the segment at `b.pos`: the shaft of a segment with a
 /// pulley, else air (`BeltBlock.java:503-506`).
 pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::BeltBreak) {

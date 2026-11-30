@@ -97,6 +97,7 @@ impl Hooks for CartRegistration {
             .blocks(&["create:belt"])
             .build();
         let _ = KINETIC.set(kind);
+        crate::glue::logistics::register_belt_drops(r);
     }
 }
 
@@ -235,7 +236,8 @@ impl TestServer {
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
-        let items = [DIAMOND, AIR].map(|id| Identifier::parse(id).unwrap());
+        let items = [DIAMOND, AIR, "create:shaft", "create:belt_connector"]
+            .map(|id| Identifier::parse(id).unwrap());
         server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
@@ -358,6 +360,7 @@ mod_api::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
         block_entities,
+        level_datapacks,
         entity_identity,
         entity_lifetime,
         entity_position,
@@ -627,6 +630,27 @@ impl BlockEntitiesBackend for TestServer {
     }
 }
 
+impl LevelDatapacksBackendMut for TestServer {
+    /// A block's loot table drops that block's item, the belt's its connector.
+    fn level_roll_loot(
+        &mut self,
+        _: LevelRef,
+        table: &str,
+        _: [f64; 3],
+        _: Option<&ItemStack>,
+        _: Option<EntityRef>,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+        let item = match table {
+            "create:blocks/belt" => "create:belt_connector",
+            _ => return Ok(None),
+        };
+        let stack = self
+            .item_key(&Identifier::parse(item).unwrap())
+            .and_then(|key| ItemStack::new(key, 1));
+        Ok(Some(stack.into_iter().collect()))
+    }
+}
+
 impl BlockEntitiesBackendMut for TestServer {
     /// Merges `data` into the Create block entity's and loads it as the game does
     /// (`loadWithComponents`, the mod's `block_entity_on_load`).
@@ -742,6 +766,27 @@ impl LevelBlocksBackendMut for TestServer {
             return Ok(None);
         }
         self.destroyed.push((pos, drop));
+        if drop
+            && let Some(name) = self.block_state_string(old)
+            && let Some(block) = states::split(&name).0.strip_prefix("create:")
+            && let Ok(Some(loot)) = self.level_roll_loot(
+                level,
+                &format!("create:blocks/{block}"),
+                [0.0; 3],
+                None,
+                None,
+            )
+        {
+            let at = pos.map(|v| f64::from(v) + 0.5);
+            for stack in loot {
+                let id = self
+                    .fake
+                    .item_key_id(stack.item())
+                    .unwrap_or("?")
+                    .to_owned();
+                self.dropped_items.push((at, id));
+            }
+        }
         self.blocks.insert(pos, air);
         self.fake.level.set_block(pos, states::split(AIR).0);
         self.fake.level.remove_block_entity(pos);

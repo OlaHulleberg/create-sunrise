@@ -91,6 +91,16 @@ fn carry_and_land(
     written
 }
 
+/// The ids of what dropped at the middle of `p`, but the belt's items.
+fn dropped_at(s: &TestServer, p: [i32; 3]) -> Vec<&str> {
+    let at = p.map(|v| f64::from(v) + 0.5);
+    s.dropped_items
+        .iter()
+        .filter(|(q, id)| *q == at && id != "minecraft:diamond")
+        .map(|(_, id)| id.as_str())
+        .collect()
+}
+
 fn same(name: &str) -> &'static str {
     [BELT, BELT_MIDDLE, BELT_END, BELT_EAST, BELT_END_EAST]
         .into_iter()
@@ -170,7 +180,7 @@ isolated!(
     }
 );
 
-// #640: a lone segment is destroyed with its drops.
+// #640, #642: a lone segment is destroyed with its drops; a START or END has its shaft.
 isolated!(
     a_lone_segment_lands_and_is_destroyed_with_its_drops,
     |mut s: TestServer| {
@@ -193,6 +203,9 @@ isolated!(
             tick(&mut s);
             assert_eq!(s.destroyed.pop(), Some((to, true)));
             assert_eq!(s.block_state_string(s.blocks[&to]).as_deref(), Some(AIR));
+            assert_eq!(dropped_at(&s, to), ["create:belt_connector"]);
+            let shaft = crate::glue::logistics::pulley_drop(s.state(name), to);
+            assert_eq!(shaft.is_some(), name != BELT_MIDDLE);
         }
     }
 );
@@ -248,14 +261,17 @@ isolated!(
         let written = carry_and_land(&mut s, &cells, east, same, &[[1, 64, 1]]);
         assert_eq!(written, HashSet::from([[1, 64, 0]]));
         tick(&mut s);
-        // The START that landed alone is destroyed, its items drop, and the standing belt
-        // stays.
+        // The START that landed alone is destroyed with its connector, its items drop, the
+        // refused END's connector drops where it was refused, and the standing belt stays.
         assert_eq!(s.destroyed.last(), Some(&([1, 64, 0], true)));
+        assert_eq!(dropped_at(&s, [1, 64, 0]), ["create:belt_connector"]);
+        assert_eq!(dropped_at(&s, [1, 64, 1]), ["create:belt_connector"]);
         assert!(
             s.dropped_items
                 .iter()
                 .any(|(_, id)| id == "minecraft:diamond")
         );
+        assert!(!s.dropped_items.iter().any(|(_, id)| id == AIR));
         let chain = vec![[1, 64, 1], [1, 64, 2]];
         assert_eq!(belts(&chain), [([1, 64, 1], chain.clone(), 1)]);
     }
