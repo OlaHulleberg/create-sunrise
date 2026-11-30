@@ -6,6 +6,7 @@ impl Run {
         let mut groups: BTreeMap<i64, Vec<String>> = BTreeMap::new();
         let mut sizes = BTreeMap::new();
         let mut unspecified = Vec::new();
+        let mut stale = BTreeMap::new();
         for p in sc.region() {
             let id = self.at(p);
             let state = self.state_at(p);
@@ -20,6 +21,13 @@ impl Run {
                 );
                 if self.unspecified_seeds.contains(&network) {
                     unspecified.push(key(p));
+                }
+                if let Some(removed) = self.w.dims[0]
+                    .kinetics
+                    .network_stale_members(p)
+                    .filter(|&n| n > 0)
+                {
+                    stale.insert(key(p), i32::try_from(removed).expect("fits Java int"));
                 }
             }
             blocks.insert(
@@ -112,6 +120,7 @@ impl Run {
                 partitions,
                 sizes,
                 unspecified,
+                stale,
             }),
             blocks,
             notes: self.notes.clone(),

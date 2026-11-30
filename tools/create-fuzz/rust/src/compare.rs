@@ -715,6 +715,7 @@ mod tests {
                 partitions: vec![vec!["0,8,0".into()]],
                 sizes: [("0,8,0".to_string(), size)].into_iter().collect(),
                 unspecified,
+                ..Networks::default()
             }),
             blocks: [(
                 "0,8,0".to_string(),
