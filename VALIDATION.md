@@ -33,6 +33,54 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Bearing at speed 0 (#644) in game on Dev `ba1f24e` (branch `fix/bearing-stop-disassemble`)
+
+One run on 2026-11-30 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `b1231b2c` plus the one uncommitted tag
+file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
+`native-ba1f24e-5ac87447353e`, the instance's selected build. The DEBUG lines below were read on a second build of the
+same code (`create_log!` in `tick_bearings`, `eprintln!` in the engine, not committed,
+`native-ba1f24e-de427e4a6e8c`); its logs are `gv-debug-644-run4-debug.log` (glue) and
+`gv-debug-644-run4-debug-engine.log` beside the screenshots. A new creative world `bear644` on a smooth stone platform
+at y 148. Rig A: a creative motor (10,149,20) facing up, its setting pasted with a clipboard (`copied_values.Speed`) as
+the earlier runs did; a mechanical bearing (10,150,20) facing up; above it a stone (10,151,20), oak planks (11,151,20)
+and a chest (12,151,20) facing north with 3 diamonds and 2 iron ingots, glued (`/create_debug glue 10 151 20 12 151 20`).
+16 rpm is 4.8° a tick. Under `tick freeze`, `tick step N` returns at once and the steps run over the next N ticks, and
+a block or block entity read right after a command can be one tick old: both were read again after a wait. Compared
+with Create 6.0.11 (`b62e837`) by its code: Java Create was not run. Screenshots `b644-NN-…` are in
+`/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| 1. The motor removed mid-turn (`ROTATE_PLACE`, the default) | **Pass.** Running: the structure turning at 16 rpm (`02`, `03`: 3.1 % of the view's pixels differ 1 s apart), `setblock 10 149 20 air`, and within the same second the structure stood back at its start orientation, 0°: stone (10,151,20), planks (11,151,20), chest (12,151,20) facing north, its 3 diamonds and 2 iron in it, no item entity, the bearing `Speeds: [0.0f, 0.0f]` with no contraption (`04`). Frozen and stepped: at 48.0° (game time 22989, `05`) the motor removed, no step: still assembled; one stepped tick (22990): stone (10,151,20), planks (10,151,19), chest (10,151,18) `facing=west`, 90°, the items kept, `Speeds: [0.0f, 0.0f]` (`06`). The structure built again and turned to 24.0° (`07`): one tick after the removal it stood at 0° (`08`). DEBUG, another bearing (10,153,20) on a motor (10,152,20) with a stone (10,154,20) and planks (10,155,20): `/setblock … air` at 46778, then in tick 46779 `apply_block_change [10, 152, 20] CreativeMotor -> #0`, `speed notification [10, 153, 20] previous 16 speed 0`, `bearing [10, 153, 20] check at game time 46779, previous Some(16.0), unsolved false` → `running true rpm 0 mode RotatePlace angle 9.6 -> Disassemble` → `set_state [10, 154, 20] -> "minecraft:stone"`, `[10, 155, 20] -> "minecraft:oak_planks"`. As `onSpeedChanged` (`MechanicalBearingBlockEntity.java:123-126`) and `tick` (`:235-248`). |
+| 2. "Rotate and Place when Returned" (`ROTATE_PLACE_RETURNED`; the port's board reads "Only Place near Initial Angle"), turned away from the start, motor removed | **Pass.** Set on the bearing's value box: a right click held at the centre of its north face opens the board "Movement Mode" with three icons ("Always Place when Stopped", "Only Place near Initial Angle", "Only Place when Anchor Destroyed"); the crosshair moved onto the middle one (`09`) and the button released: `ScrollOption: 1` in the bearing's data, the box's icon changed (`10`). Motor placed at 25832, assembled at 25834, 48.0° at 25844 (`11`), motor removed: one tick later (25845) the cells air, `Contraption {Angle: 53.0f, Since: 25845, Rpm: 0.0f}`, `Speeds: [0.0f, 0.0f]`. Running on, three screenshots 1 s apart (`13`, `14`, `15`): the only differing pixels in the structure's 340×210 region are in its top 9 rows (clouds), none on the structure, and the angle is still 53.0 after 56 ticks. |
+| 3. The motor's speed reversed on its value box mid-turn | **Pass.** Frozen at 29637 (168.2° by the turn); `Speed {Value: 16, Row: 0}` pasted on the motor; at the next tick (29638) `Angle: 173.0f, Since: 29638, Rpm: -16.0f`, `Speeds: [-16.0f, 0.0f]` (`20`), the angle rounded to a whole degree as `onSpeedChanged` (`:128-132`). Ten ticks later 125° (`21`), 20: 77° (`22`), 30: 29° (`23`): the structure turns back. |
+| 4. Save/quit/reload while stopped assembled | **Pass.** After quit and relaunch: `Contraption {Angle: 53.0f, Since: 27602, Rpm: 0.0f}`, the saved turn `[53.0, 25845, 0, 0.0]`, `ScrollOption: 1`, the structure's storage holding the chest's 3 diamonds and 2 iron, its cells air, no movement 1 s apart (`16`, `17`). A motor `/setblock` again (16 rpm, the default) turned it on from where it stood: `Angle: 53.0f, Since: 28563, Rpm: 16.0f`, 12,411 pixels of the rig's region differ 1 s apart (`18`, `19`). |
+| 5. A windmill bearing with sails; overstressed | **Pass.** A windmill bearing (20,149,30) facing up on `create:gearbox[axis=x]`, a sail frame above it and 8 `create:white_sail` `facing=up` around it. With the sails' default `facing=north` a click found only 3 sail blocks where 8 is the minimum (`LastException: {Args: ["3", "8"], Key: "not_enough_sails"}`), as `isNotSupportiveFallback`'s sail rule has them push nothing along their facing (`:361-363`). An empty-hand click near the top edge of its north face assembled it: `Gen: 1.0f`, `Speeds: [1.0f, 0.0f]`, `Network: {Capacity: 512.0f}`, through a staircase of four large-to-small cogwheel pairs at 2, −4, 8 and −16 rpm. Turning (`24`, `25`: 110 ticks, 33°, 17,567 of the 42,000 pixels of the wheel's region differ). Five `create:mechanical_press[facing=south]` in a row at 16 rpm: `Stress: 640.0f` over `Capacity: 512.0f`, `Over: 1b`, `Speeds: [0.0f, 0.0f]` down the chain, the bearing's turn `Angle: 284.0f, Since: 41229, Rpm: 0.0f`, still assembled; 111 ticks between `26` and `27`, 0 of its 42,000 pixels differ. Four presses removed: `Over: 0b`, `Angle: 284.0f, Since: 42743, Rpm: 1.0f`, turning again (`28`, `29`: 112 ticks, 17,490 differ). As `WindmillBearingBlockEntity.onSpeedChanged` (`:40-44`, the flag kept) and `getAngularSpeed` (`:142-151`, 0 while `getSpeed()` is 0). |
+
+Differences from Create:
+
+1. **The angle is taken a tick later.** Create rounds and holds the angle in `onSpeedChanged`, at the change (`angle =
+   Math.round(angle); applyRotation()`, `:128-132`), and sets the structure down from it (`StructureTransform`:
+   `Math.round(yRotation / 90) * 90`, `:70-85`). The port takes the angle at the bearing's next tick, one tick's turn
+   further: removed at 48.0°, the stopped bearing reads 53.0° (`53 = round(48 + 4.8)`), and a structure removed
+   between 40.2° and 44.5° would come back at 90° where Create's comes back at 0°. Both runs above were clear of that.
+
+Found on the way:
+- A motor `/setblock` where a bearing's structure stands ready turns at its default 16 rpm (`DEFAULT_SPEED`,
+  `CreativeMotorBlockEntity.java:33`, `:60`) and the bearing takes the structure two ticks later: DEBUG,
+  `/setblock` at 46775, in tick 46776 `apply_block_change [10, 152, 20] #0 -> CreativeMotor` and
+  `speed notification [10, 153, 20] previous 0 speed 16`, in tick 46777 `bearing [10, 153, 20] check … previous
+  Some(0.0)` → `Assemble`. On `main`'s bearing code, which the #650 branch carries, that first flag is dropped with
+  #644: there the structure waited for a click on the bearing.
+- A clipboard pasted under `tick freeze` clicked with an empty hand (the hotbar had not synced) and broke the motor:
+  paste while the game runs.
+- One launch of the DEBUG build left the world about 40 s after it loaded, with no crash report and no panic in the
+  log; the next launch ran on.
+
+Not run: `ROTATE_NEVER_PLACE`, a `ROTATE_PLACE_RETURNED` bearing stopped near its start angle, a stalled structure,
+a sequenced gearshift's turn angle, a clockwork bearing, an item frame on the structure, survival.
+
 ## Belt set-down and drops (#646) in game on Dev `ba1f24e` (branch `fix/belt-init-on-landing`)
 
 One run on 2026-11-30 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
