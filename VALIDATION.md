@@ -33,6 +33,103 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Belt set-down and drops (#646) in game on Dev `ba1f24e` (branch `fix/belt-init-on-landing`)
+
+One run on 2026-11-30 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `7cbc8ae5` plus the one uncommitted tag
+file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
+`native-ba1f24e-c56c025c29dd`, the instance's selected build. The two differences below were read on a second build of
+the same code with DEBUG lines (`create_log!` and `eprintln!`, not committed), `native-ba1f24e-09601c5391b1`; its logs
+are `gv-debug-646-run1.log` (glue) and `gv-debug-646-run1-engine.log` beside the screenshots. A new creative world
+`belt646` on a smooth stone platform at y 148: two piston rigs at z 0–2 and z 5–7 (pole (0,149,z), piston (1,149,z)
+facing east, the belt at x 2, a 16 rpm motor above the piston), a bearing at (10,149,20) with its motor below at
+(10,148,20), and set-down and break tests at x 20–24, z 30–47. Belts were placed with `/setblock` under `tick freeze`,
+then `tick step`; the bearing was clicked with an empty hand, `tick step 19` (86–91° at 16 rpm), clicked again, so it
+landed at exactly 90°. Compared with Create 6.0.11 (`b62e837`) by its code: Java Create was not run. Screenshots
+`b646-NN-…` are in `/mnt/lanes/game-val/game/`.
+
+| Area | Result |
+|---|---|
+| A whole 3-segment belt pushed one block by a piston (#641) | **Pass.** Pole (0,149,0), piston (1,149,0) facing east, a belt facing south at x 2 with 2 iron and 1 gold (`01`, `02`), then the motor above the piston: pushed with its items (`03`) to x 3, where the segments read `Controller [3,149,0]`, `Length: 3`, `Index` 0–2 and the controller's `Inventory` the 2 iron and the gold; nothing dropped and the items are drawn (`05`, `06`). A shaft (4,149,0) and a motor (5,149,0) facing west turned it at −16 rpm and it carried all three off at its START (`09`, `10`, `11`). Create's `removeBlocksFromWorld` and `wasMoved` lead to the same `initBelt` over the landed cells (`Contraption.java:1053-1061`, `BeltBlockEntity.java:233-239`, `BeltBlock.java:441-468`). |
+| The same after save/quit/reload | **Pass.** A second belt pushed the same way at z 5–7 kept its items too (`07`, `08`); after quit and relaunch both belts read as before (`17`), and a shaft and a motor like the first one carried the second belt's items off (`19`, `20`). |
+| The same belt turned exactly 90° by a bearing | **Pass.** The belt facing south with its START on the bearing, 2 iron and 1 gold (`12`). Assembled by a click, 19 ticks (`13`), landed by a click: START (10,150,20), MIDDLE (11,150,20), END (12,150,20), all facing east, `Controller [10,150,20]`, `Length: 3`, the 3 items (`14`, `15`, `16`); DEBUG `init_belt [10, 150, 20] forms controller [10, 150, 20] chain [[10, 150, 20], [11, 150, 20], [12, 150, 20]] items 3`. After the reload (`18`) a shaft (10,150,19) and a motor (10,150,18) facing south turned it at 16 rpm and it carried the items west off its START to (8.4, 149, 20.5), the new way (`21`, `23`). |
+| A lone START, MIDDLE and END carried and set down | **Pass, by bearing.** A piston no longer takes a lone segment (second difference below), so each landed from the bearing rig with `minecraft:light` in the cells the other two would land in. START alone with its inventory (`32`, `33`): its cell reads air, a connector and a shaft lie at (10.5, 150.9, 20.5) and its 2 iron and gold beside them. MIDDLE alone (`35`, `36`): a connector, no shaft. END alone (`37`, `38`): a connector and a shaft. Each refused segment dropped a connector. As `BeltBlock.getDrops` (`:143-150`), `initBelt`'s `destroyBlock(currentPos, true)` (`:443-444`), `BeltBlockEntity.destroy` (`:194-198`) and `addBlocksToWorld`'s `Block.dropResources(state, world, targetPos, null)` (`Contraption.java:1130-1140`). |
+| A lone START landing in front of a standing belt; a lone MIDDLE landing behind one (#641) | **Set down with `/setblock`**: a piston cannot take a lone segment (second difference below), and from a bearing the segments behind the landed START land on the standing belt's cells and replace them. A START at (20,149,45) in front of a belt [START (20,149,46), END (20,149,47)] holding 2 diamonds: one belt of 3, `Controller [20,149,45]`, `Length: 3`, no drops; the diamonds stay in the old controller's inventory and are not carried, as the old controller's `inventory` stays on its block entity in Create (`30`). A MIDDLE at (24,149,45) behind a belt [START (24,149,46), END (24,149,47)] holding 2 emeralds: it broke and dropped a connector, the standing START became `create:shaft[axis=x]` and its emeralds dropped, but its END was destroyed with a shaft item instead of staying a shaft block (`31`; first difference below). Create: `initBelt`'s backward walk (`:424-431`) and `onRemove` (`:483-508`). |
+| `/setblock` a single segment; break a START/END | **Pass for the segment itself; its neighbours differ (first difference below).** A lone START, MIDDLE and END set with `/setblock` each broke at their first tick: connector + shaft, connector, connector + shaft (`24`, `25`). `setblock air destroy` on the START of a 3-long belt: connector, shaft and its diamond (`27`); on an END: connector, shaft and the controller's emerald. In survival, a left-click break of a START: connector, shaft and the redstone on the belt (`28`, `29`). |
+| A refused landing write (#637) | **Pass.** Light at (12,150,20); the belt turned 90° east (`39`): START and MIDDLE landed, the END's write was refused and it dropped a connector, and a 2-long belt formed with `Length: 2` and the 3 items (`40`, `41`), the gold at its carried position 2.5 drawn past the end until the belt moves, as `BeltInventory.java:141-146` leaves it. Powered at 16 rpm it carried the 3 items off its START (`42`, `43`). The standing belts with 2 diamonds at (8,150,19)–(8,150,18) and with 2 emeralds at (13,150,20)–(14,150,20) kept their controllers and items. |
+
+Differences from Create, both outside the set-down paths this PR ports:
+
+1. **`onRemove`'s cascade does not leave shaft blocks.** After a belt segment is removed by hand or by a command, the
+   pulley segments next to it end as air with a drop each (a connector and a shaft, or the shaft of the block the
+   cascade had just placed) where Create leaves a shaft block; a MIDDLE next to it becomes air without a drop, as in
+   Create. `setblock air` on the START of [START, MIDDLE, END]
+   gave air in all three cells with a connector and a shaft at the END; `air destroy` on the MIDDLE gave three empty
+   cells and two shaft items; the survival break of a START gave air at the END with a shaft item. In Create
+   `BeltBlock.onRemove` runs inside the `setBlock` that removed the segment, before any block entity ticks and with
+   no drops: `world.removeBlockEntity(currentPos)` and `world.setBlock(currentPos, ProperWaterloggedBlock.withWater(world,
+   hasPulley ? shaftState : Blocks.AIR.defaultBlockState(), currentPos), Block.UPDATE_ALL)` (`BeltBlock.java:502-506`).
+   DEBUG, the plain `setblock air` on the START: `block_changed [20, 149, 41]: belt? old true new false` →
+   `belt_removed [20, 149, 41] … belt_breaks [[21, 149, 41]]`; next tick `break_cascade takes [[21, 149, 41]]` →
+   `replace_belt (onRemove cascade) [21, 149, 41] shaft_axis None`, and in the walk of that tick
+   `init_belt [21, 149, 41] -> Some([21, 149, 41]) (backward walk left the belt)` and
+   `init_belt [22, 149, 41] -> Some([22, 149, 41])` → `DestroyBelt turn at [22, 149, 41]` →
+   `block_drops belt at [22, 149, 41] … pulley_drop true`; the `block_changed [21, 149, 41]` of the cascade's own
+   write comes after the walk. `belt_removed` has taken every member of the chain out of `belt_of`, the cascade's
+   replacement is in the world but not yet in the engine's `states`, and `init_belt` destroys the still-standing
+   neighbours as lone segments. For the MIDDLE: `replace_belt (onRemove cascade) [24, 149, 46] shaft_axis Some(X)` and
+   `[24, 149, 47] shaft_axis Some(X)`, then `init_belt [24, 149, 47] -> Some([24, 149, 47]) (backward walk left the
+   belt)` → `DestroyBelt turn at [24, 149, 47]`: the END's fresh shaft block is destroyed and drops a shaft.
+2. **A piston assembles after the block-entity walk.** Lone segments `/setblock` in front of pistons whose motors
+   were placed two ticks earlier were destroyed at their cells with their drops (`24`) before the pistons took them:
+   the port runs `assemble_piston` in `level_tick_post`, after the walk of the tick (logged after `block-entity walk
+   starts`), so the segment's first `init_belt` comes first. In Create `assemble()` runs inside the piston's own
+   `tick()`, in `blockEntityTickers` order (`LinearActuatorBlockEntity.java:69-70`, `:95-99`), before a segment
+   registered after it ticks. A formed belt in front of the piston is taken as before (first row).
+
+Found on the way, not among these fixes:
+- #644 again: a running bearing whose motor is removed stays assembled at `Speeds: [0.0f, 0.0f]` (`44`); an
+  empty-hand click still sets it down, at whatever angle it has reached. The click needs an empty hand
+  (`MechanicalBearingBlock.java:29`), and the driven player picks up drops in creative too, which cost a few clicks.
+- A creative motor has its shaft only on the face it faces (`CreativeMotorBlock.java:43-45`), as in Create: one set
+  facing away from the shaft turned nothing, and one turned in place with `/setblock` kept its old speed until it was
+  placed again.
+- The belt draws as a frame nearly a block tall with the items on top of it (`14`, `16`), as on `287bc105`; not
+  looked into. An item ejected onto a new belt rested on it until the bearing took it, as `287bc105` saw.
+- Pistons that extended into cells where the dropped connectors and shafts lay took 60 to 100 ticks, where an empty
+  one took about 30; not traced.
+
+Not run: a gantry or a cart as the carrier, a schematic set-down, a piston retracting with a belt, a sticky piston,
+cased belts, funnels or tunnels on a carried belt, a vertical belt, the slicer on a landed belt, the bearing's other
+rotation modes, the 2-long lead belt over a reload, multiplayer.
+
+### Re-check after the cascade fix (`8ec3ed3f`)
+
+2026-11-30, the same game build and launcher. The mod is `git archive` of `create/` at `8ec3ed3f` plus the tag file,
+built as `native-ba1f24e-6a7ea145938e`. A new creative world `belt646b` on a smooth stone platform at y 148
+(x −8..40, z −8..60): the piston rig of the first row at z 0–2, and break tests on belts facing east at x 20–23, z 30–42.
+Belts were placed under `tick freeze`, then `tick step 5`; items were summoned onto them. The drops were read within
+seconds of each break, since item entities despawn after five minutes. Screenshots `b646b-NN-…` are in
+`/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| A lone MIDDLE `/setblock` behind a standing 2-long belt (`01`, `02`, `02b`, `02c`) | **Pass, as Create.** START (20,149,30), END (21,149,30), facing east, 2 diamonds; the MIDDLE at (19,149,30). It broke and dropped a connector; the START and the END became `create:shaft[axis=z]` blocks (the rotation axis of an east belt, `:127-133`, `:503-504`), the diamonds were ejected, and no shaft item dropped. The first difference above is gone. |
+| The START of a 3-long belt broken by hand in survival (`03`, `04`) | **Pass.** Cells (20..22,149,34), 1 redstone; the break took 24 ticks. Connector, shaft and the redstone on the ground; the MIDDLE air; the END (22,149,34) a shaft block; nothing else dropped and nothing was picked up. |
+| The same START with `/setblock … air destroy` (`05`, `06`) | **Pass.** Cells (20..22,149,38), 1 emerald: connector, shaft and the emerald; the MIDDLE air; the END a shaft block. |
+| A MIDDLE of a 4-long belt broken by hand in survival (`07`, `08`) | **Pass, as Create.** Cells (20..23,149,42), 2 iron. Breaking (21,149,42) dropped a connector and the 2 iron, no shaft (`hasPulley` is false for a MIDDLE, `BeltBlockEntity.java:326-330`); the START and the END are shaft blocks and both MIDDLEs air, as `onRemove` runs on from each segment it clears (`:484-508`). |
+| Regression: a whole 3-segment belt pushed one block by a piston (`09`–`12`) | **Pass.** As the first row above, at z 0–2: at 50 ticks the piston is `extended` and the belt reads `Controller [3,149,0]`, `Length: 3`, 2 iron and 1 gold, nothing dropped (`10`). A shaft (4,149,0) and a motor (5,149,0) facing west turned it at −16 rpm (`11`, `11b`, `11c`) and it carried all three off its START (`12`, `12b`). |
+| Regression: a lone START set down by a bearing (`13`, `14`, `14b`, `16`, `16b`) | **Pass.** Motor (10,148,20), bearing (10,149,20), the belt facing south above it with 2 iron and 1 gold, `minecraft:light` at (11,150,20) and (12,150,20). The bearing assembled when the motor was placed; 19 ticks later an empty-hand click set it down at 90°. The START's cell (10,150,20) reads air; a connector, a shaft, the 2 iron and the gold dropped at its cell, the shaft and the iron resting on the bearing (`16`), and the refused MIDDLE and END dropped a connector each at (11,150,20) and (12,150,20) (`Contraption.java:1137-1139`). `15` and `15b` show it on the DEBUG build named below. |
+
+Found on the way:
+- A right click at the centre of a bearing's side face does not reach `useItemOn` (`MechanicalBearingBlock.java:24-42`):
+  the "Movement Mode" tip shows there (`16b`), and Create takes a click on a value box before the block
+  (`ValueSettingsInputHandler.onBlockActivated`, `testHit`, `:76-80`). A click near the top edge of the face does.
+  DEBUG lines in `MechanicalBearingPart::use_item_on` (build `native-ba1f24e-972585e782ad`, not committed;
+  `gv-debug-646b-bearing-click.log` beside the screenshots) showed no call for the face's centre, for
+  `mouse right click`, `interact` and `use` alike, and `disassembled, quarter 90` for (10.5, 149.9, 20.0).
+- #644 again: with its motor removed, the turning bearing stayed assembled at `Speeds: [0.0f, 0.0f]`.
+
 ## #571 in game on Dev `ba1f24e` (branch `cleanup/two-port-model`, main `e0d06a7b`)
 
 One run on 2026-11-28 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control

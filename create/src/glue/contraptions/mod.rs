@@ -679,8 +679,13 @@ impl ServerLevel<'_> {
         is_passable_name(self.block_name(pos).as_deref())
     }
 
-    /// Drops the block of `state` as an item at the middle of `pos`, if it has an item.
+    /// Drops the block of `state` as an item at the middle of `pos`, if it has an item; a belt
+    /// segment by `BeltBlock.getDrops`.
     pub(crate) fn drop_block(&mut self, pos: [i32; 3], state: BlockState) {
+        if state.block() == states::key(Block::Belt) {
+            crate::glue::logistics::drop_skipped_segment(self, pos);
+            return;
+        }
         let Some(item) = self.host.block_item(state.block()) else {
             return;
         };
@@ -1562,6 +1567,8 @@ fn in_click_level<R>(
     Some(f(&mut lv))
 }
 
+#[cfg(test)]
+mod belt_landing;
 #[cfg(test)]
 mod tests {
     use super::*;

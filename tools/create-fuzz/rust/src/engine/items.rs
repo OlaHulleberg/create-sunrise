@@ -166,8 +166,8 @@ impl Run {
         let belts = std::mem::take(&mut d.belt_drops);
         let depots = std::mem::take(&mut d.depot_drops);
         let ejectors = std::mem::take(&mut d.ejector_drops);
-        for (c, seg, length, item) in belts {
-            let (at, motion) = belt::eject(c, &seg, length, 0.0, item.position);
+        for (c, seg, length, item, rpm) in belts {
+            let (at, motion) = belt::eject(c, &seg, length, rpm, item.position);
             self.spawn_item(at, motion, &item.item, item.count);
         }
         for (p, item, count) in depots {

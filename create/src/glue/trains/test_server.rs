@@ -5,17 +5,19 @@
 use crate::glue::{server::ServerLevel, states, world::with_world};
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
+use mod_api::__private::game::Fields as _;
 use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
 use mod_api::prelude::*;
 use mod_api::testing::FakeHost;
 use mod_api::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks, Host,
-    Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
+    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks,
+    Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
     LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar,
     RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
-    StartRidingRefusal, TransactionContext, TransactionScopeError, TriggerCriterionError,
+    StartRidingRefusal, StateConstraint, TransactionContext, TransactionScopeError,
+    TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -35,6 +37,9 @@ pub(in crate::glue) const BELT_MIDDLE_EAST: &str =
     "create:belt[facing=east,part=middle,slope=horizontal]";
 pub(in crate::glue) const BELT_END_EAST: &str =
     "create:belt[facing=east,part=end,slope=horizontal]";
+pub(in crate::glue) const BELT_MIDDLE: &str =
+    "create:belt[facing=south,part=middle,slope=horizontal]";
+pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
@@ -50,7 +55,7 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 18] = [
+const CART_STATES: [(&str, u16); 20] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -69,6 +74,8 @@ const CART_STATES: [(&str, u16); 18] = [
     (BELT_EAST, 2),
     (BELT_MIDDLE_EAST, 3),
     (BELT_END_EAST, 4),
+    (BELT_MIDDLE, 5),
+    (SHAFT_X, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -85,8 +92,18 @@ impl Hooks for CartRegistration {
         for name in [AIR, BARREL, STONE] {
             r.block_key(name);
         }
+        let kind = r
+            .block_entity_type(crate::glue::kinetics::TYPE)
+            .blocks(&["create:belt"])
+            .build();
+        let _ = KINETIC.set(kind);
+        crate::glue::logistics::register_belt_drops(r);
     }
 }
+
+/// The kinetic block entity type the cart tests register, which a Create block entity placed
+/// in the fake level is.
+static KINETIC: std::sync::OnceLock<mod_api::BlockEntityTypeKey> = std::sync::OnceLock::new();
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
 #[derive(Clone)]
@@ -118,6 +135,9 @@ pub(in crate::glue) struct TestServer {
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     /// Each item spawned in the level: where, and its count.
     pub(in crate::glue) dropped: Vec<([f64; 3], u32)>,
+    /// Each item spawned in the level, and the loot of each block broken with its drops: where,
+    /// and the item's id.
+    pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
     pub(super) carts: Vec<FakeCart>,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
@@ -126,7 +146,15 @@ pub(in crate::glue) struct TestServer {
     pub(super) teleports: Vec<EntityRef>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
+    /// The saved data of each Create block entity in the fake level.
+    pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
+    /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
+    pub(in crate::glue) held_notices: Option<Vec<Notice>>,
 }
+
+/// A held `block_changed`: where, the old and new states, and the write's flags.
+type Notice = ([i32; 3], u32, u32, BlockUpdateFlags);
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
@@ -166,6 +194,7 @@ impl TestServer {
             hollow: HashSet::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
+            dropped_items: Vec::new(),
             carts: Vec::new(),
             spawned: Vec::new(),
             rider: None,
@@ -173,6 +202,8 @@ impl TestServer {
             removed: Vec::new(),
             teleports: Vec::new(),
             criteria: Vec::new(),
+            entity_data: HashMap::new(),
+            held_notices: None,
         }
     }
 
@@ -212,8 +243,9 @@ impl TestServer {
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
-        let diamond = Identifier::parse(DIAMOND).unwrap();
-        server.fake.registries.resolve_items([diamond]).unwrap();
+        let items = [DIAMOND, AIR, "create:shaft", "create:belt_connector"]
+            .map(|id| Identifier::parse(id).unwrap());
+        server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
             server.fake.level.entity(id, MINECART);
@@ -284,6 +316,34 @@ impl TestServer {
         self.fake.join(uuid, 100);
     }
 
+    /// The mod's `block_changed` of a committed write, now or once the held notices go out.
+    fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
+        match &mut self.held_notices {
+            Some(held) => held.push((pos, old, new, flags)),
+            None => {
+                use crate::glue::subsystem::Subsystem as _;
+                crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+            }
+        }
+    }
+
+    /// The held `block_changed` notices go out, in the order of their writes.
+    pub(in crate::glue) fn release_notices(&mut self) {
+        use crate::glue::subsystem::Subsystem as _;
+        for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
+            crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+        }
+    }
+
+    /// The block entity at `pos` loads `data` (`BlockEntity.loadWithComponents`): the engine
+    /// reads it as the mod's `block_entity_on_load` does.
+    fn load_entity(&mut self, pos: [i32; 3], data: &Compound) {
+        let Some(state) = self.blocks.get(&pos).copied().and_then(states::id) else {
+            return;
+        };
+        with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data, None, false));
+    }
+
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
         let level = self.fake.level.level();
         ServerLevel {
@@ -303,6 +363,7 @@ mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players
 mod_api::__mod_api_impl_backend_areas!(
     TestServer,
     except(
+        block_entities,
         block_states,
         entity_identity,
         entity_physics,
@@ -324,6 +385,8 @@ mod_api::__mod_api_impl_backend_areas!(
 mod_api::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
+        block_entities,
+        level_datapacks,
         entity_identity,
         entity_lifetime,
         entity_position,
@@ -438,10 +501,17 @@ impl BlockStatesHost for TestServer {
             .find_map(|&(_, state)| (state.block() == block).then_some(state))
     }
 
+    /// The item a test gave the block (`block_items`); `create:belt` has none, so the game
+    /// answers air (`Block.asItem`).
     fn block_item(&self, block: BlockKey) -> Option<ItemKey> {
         self.block_items
             .iter()
             .find_map(|&(b, item)| (b == block).then_some(item))
+            .or_else(|| {
+                (block == states::key(create_engine::Block::Belt))
+                    .then(|| self.item_key(&Identifier::parse(AIR).ok()?))
+                    .flatten()
+            })
     }
 
     /// The block a test gave an item (`block_items`); an item with none places no block.
@@ -497,6 +567,25 @@ impl BlockStatesBackend for TestServer {
         BlockStateRange::new(first, len).ok()
     }
 
+    /// The first state of `block` whose properties take every one of `properties`.
+    fn block_metadata_of(
+        &self,
+        block: BlockKey,
+        properties: &[StateConstraint],
+    ) -> Result<BlockState, BlockStateError> {
+        self.states
+            .iter()
+            .find(|&&(text, state)| {
+                let (_, props) = states::split(text);
+                state.block() == block
+                    && properties
+                        .iter()
+                        .all(|c| props.iter().any(|(k, v)| *k == c.name && *v == c.value))
+            })
+            .map(|&(_, state)| state)
+            .ok_or(BlockStateError::UnknownState)
+    }
+
     fn block_metadata_with(
         &self,
         state: BlockState,
@@ -541,6 +630,83 @@ impl KeysBackend for TestServer {
 
     fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName> {
         self.fake.entity_type_key_id(key)
+    }
+
+    fn block_entity_type_key_id(&self, key: mod_api::BlockEntityTypeKey) -> Option<&str> {
+        (KINETIC.get() == Some(&key)).then_some(crate::glue::kinetics::TYPE)
+    }
+}
+
+impl BlockEntitiesBackend for TestServer {
+    fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<mod_api::BlockEntityTypeKey> {
+        self.fake.block_entity_kind(entity)
+    }
+
+    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+        self.entity_data.get(&entity.fields().position).cloned()
+    }
+
+    /// A Create block entity of the fake level declares no item slots.
+    fn block_entity_item_slot(
+        &self,
+        _: BlockEntityRef,
+        _: u32,
+    ) -> Result<Option<ItemStack>, mod_api::BlockEntityItemError> {
+        Err(mod_api::BlockEntityItemError::Unavailable)
+    }
+}
+
+impl LevelDatapacksBackendMut for TestServer {
+    /// A block's loot table drops that block's item, the belt's its connector.
+    fn level_roll_loot(
+        &mut self,
+        _: LevelRef,
+        table: &str,
+        _: [f64; 3],
+        _: Option<&ItemStack>,
+        _: Option<EntityRef>,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+        let item = match table {
+            "create:blocks/belt" => "create:belt_connector",
+            _ => return Ok(None),
+        };
+        let stack = self
+            .item_key(&Identifier::parse(item).unwrap())
+            .and_then(|key| ItemStack::new(key, 1));
+        Ok(Some(stack.into_iter().collect()))
+    }
+}
+
+impl BlockEntitiesBackendMut for TestServer {
+    /// Merges `data` into the Create block entity's and loads it as the game does
+    /// (`loadWithComponents`, the mod's `block_entity_on_load`).
+    fn block_entity_merge_data(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, mod_api::BlockEntityError> {
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(mod_api::BlockEntityError::Stale);
+        };
+        saved.extend(data);
+        let saved = saved.clone();
+        self.load_entity(pos, &saved);
+        Ok(true)
+    }
+
+    fn block_entity_replace_data(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, mod_api::BlockEntityError> {
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(mod_api::BlockEntityError::Stale);
+        };
+        *saved = data.clone();
+        self.load_entity(pos, &data);
+        Ok(true)
     }
 }
 
@@ -626,9 +792,37 @@ impl LevelBlocksBackendMut for TestServer {
             return Ok(None);
         }
         self.destroyed.push((pos, drop));
+        if drop
+            && let Some(name) = self.block_state_string(old)
+            && let Some(block) = states::split(&name).0.strip_prefix("create:")
+            && let Ok(Some(loot)) = self.level_roll_loot(
+                level,
+                &format!("create:blocks/{block}"),
+                [0.0; 3],
+                None,
+                None,
+            )
+        {
+            let at = pos.map(|v| f64::from(v) + 0.5);
+            for stack in loot {
+                let id = self
+                    .fake
+                    .item_key_id(stack.item())
+                    .unwrap_or("?")
+                    .to_owned();
+                self.dropped_items.push((at, id));
+            }
+        }
         self.blocks.insert(pos, air);
         self.fake.level.set_block(pos, states::split(AIR).0);
         self.fake.level.remove_block_entity(pos);
+        self.entity_data.remove(&pos);
+        self.notify(
+            pos,
+            states::id_or_none(old),
+            states::id_or_none(air),
+            crate::glue::server::update_all(),
+        );
         Ok(Some(Vec::new()))
     }
 
@@ -659,15 +853,22 @@ impl LevelBlocksBackendMut for TestServer {
                 self.fake.level.set_block(pos, states::split(&name).0);
             }
             self.fake.level.remove_block_entity(pos);
-            with_world(|w| {
-                w.apply_block_change(
-                    0,
-                    pos,
-                    old.map_or(0, states::id_or_none),
-                    states::id_or_none(state),
-                    flags.contains(BlockUpdateFlags::KNOWN_SHAPE),
-                );
-            });
+            self.entity_data.remove(&pos);
+            if let Some(id) = states::id(state)
+                && with_world(|w| w.table.belt_segment(id).is_some()) == Some(true)
+            {
+                self.fake
+                    .level
+                    .block_entity(pos)
+                    .of_type(crate::glue::kinetics::TYPE);
+                self.entity_data.insert(pos, Compound::new());
+            }
+            self.notify(
+                pos,
+                old.map_or(0, states::id_or_none),
+                states::id_or_none(state),
+                flags,
+            );
         }
         Ok(true)
     }
@@ -675,6 +876,18 @@ impl LevelBlocksBackendMut for TestServer {
 
 /// The fake level's shapes: a full cube, none for a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
+    /// Every face of a full cube is sturdy.
+    fn level_block_face_sturdy(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        _: mod_api::BlockFace,
+        _: mod_api::SupportType,
+    ) -> Option<bool> {
+        let state = self.level_block_state(level, pos)?;
+        Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
+    }
+
     fn level_visit_block_shape(
         &self,
         _: LevelRef,
@@ -736,6 +949,12 @@ impl LevelEntitiesBackendMut for TestServer {
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.dropped.push(([x, y, z], stack.count()));
+        let id = self
+            .fake
+            .item_key_id(stack.item())
+            .unwrap_or("?")
+            .to_owned();
+        self.dropped_items.push(([x, y, z], id));
         Ok(None)
     }
 }

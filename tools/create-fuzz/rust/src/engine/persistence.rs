@@ -67,16 +67,16 @@ impl Run {
     }
     pub(super) fn save_belt_records(&mut self, changed: &[Pos]) {
         for c in changed {
-            let members = self.w.dims[0]
-                .belts
-                .get(c)
-                .map(|b| b.chain.clone())
-                .unwrap_or_default();
-            for p in members {
-                if let Some(saved) = self.w.saved_belt_segment(0, p) {
-                    self.persisted
-                        .belts
-                        .insert(p, codec::belt_segment_to_nbt(saved));
+            for (p, saved) in self.w.belt_records(0, *c) {
+                match saved {
+                    Some(saved) => {
+                        self.persisted
+                            .belts
+                            .insert(p, codec::belt_segment_to_nbt(saved));
+                    }
+                    None => {
+                        self.persisted.belts.remove(&p);
+                    }
                 }
             }
         }
@@ -396,6 +396,10 @@ impl Run {
         self.w.dims[0].ejector_saved.extend(ejectors);
         // The Java adapter recreates the isolated case's network namespace too.
         self.w.dims[0].kinetics = create_engine::kinetics::Kinetics::new();
+        // glue `Kinetics::chunk_load`: the column is back (`Level.isLoaded`).
+        for &(cx, cz) in &columns {
+            self.w.column_loaded(0, cx, cz);
+        }
         self.persisted.fluid_entities = fluids.entities.into_iter().collect();
         // entity_data::load: each block entity's fields once its column's data is in.
         let records: HashMap<Pos, Compound> = serde_json::from_slice(
@@ -1136,7 +1140,7 @@ mod tests {
             ));
             r.w.block_loaded(0, [x, 8, 0], state);
         }
-        assert!(!r.w.dims[0].kinetics.has_part(c));
+        assert!(r.w.belt_chain(0, c).is_none());
         let mut phase = r.w.block_entity_ticks(0, 0);
         assert_eq!(
             phase.next(&mut r.w),

@@ -683,6 +683,49 @@ pub(super) fn eject_item(
     }
 }
 
+/// `create:shaft`, which a belt's pulley drops.
+static SHAFT_ITEM: std::sync::OnceLock<mod_api::ItemKey> = std::sync::OnceLock::new();
+
+pub(crate) fn register_drops(r: &mut dyn mod_api::Registrar) {
+    let _ = SHAFT_ITEM.set(r.item_key("create:shaft"));
+}
+
+/// The belt segment `state` is, from the engine's table.
+fn segment_of(state: mod_api::BlockState) -> Option<belt::Segment> {
+    let id = states::id(state)?;
+    with_world(|w| w.table.belt_segment(id)).flatten()
+}
+
+/// `BeltBlock.getDrops` (`BeltBlock.java:143-150`) beyond the loot table's connector: the shaft
+/// of a segment broken with its block entity, when it has a pulley (`hasPulley`).
+pub(crate) fn pulley_drop(state: mod_api::BlockState, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+    if !segment_of(state)?.has_pulley() {
+        return None;
+    }
+    Some(mod_api::ItemDrop::new(
+        ItemStack::of(*SHAFT_ITEM.get()?),
+        pos.map(|v| f64::from(v) + 0.5),
+        [0.0, 0.2, 0.0],
+        10,
+    ))
+}
+
+/// `Block.dropResources(state, level, pos, null)` of a belt segment the host would not write
+/// (`Contraption.addBlocksToWorld`, `Contraption.java:1130-1141`): `BeltBlock.getDrops` with no
+/// block entity, its loot table alone.
+pub(crate) fn drop_skipped_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let center = pos.map(|v| f64::from(v) + 0.5);
+    let drops = lv
+        .level
+        .roll_loot(&mut *lv.host, "create:blocks/belt", center, None, None)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    for stack in drops {
+        items::drop_stack(lv, center, [0.0; 3], stack, 10);
+    }
+}
+
 /// `BeltBlock.onRemove`'s replacement of the segment at `b.pos`: the shaft of a segment with a
 /// pulley, else air (`BeltBlock.java:503-506`).
 pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::BeltBreak) {
@@ -699,7 +742,9 @@ pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::Be
         }
     };
     if let Some(state) = state {
-        lv.set_state(b.pos, state, update_all());
+        // `world.setBlock` inside `onRemove`: the next segment's removal, and every block
+        // entity's later turn, see it.
+        crate::glue::kinetics::write_now(lv, b.pos, |lv| lv.set_state(b.pos, state, update_all()));
     }
 }
 
@@ -738,11 +783,17 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
+    crate::glue::kinetics::forget_written_now(lv.dim);
     belt::break_cascade(&mut BeltBreakWorld(lv));
+    flush_belt_drops(lv);
+}
+
+/// What broken belts held, thrown off them (`BeltInventory.ejectAll`).
+fn flush_belt_drops(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].belt_drops)).unwrap_or_default();
-    for (c, seg, length, item) in drops {
-        eject_item(lv, c, &seg, length, 0.0, &item);
+    for (c, seg, length, item, rpm) in drops {
+        eject_item(lv, c, &seg, length, rpm, &item);
     }
 }
 
@@ -766,6 +817,16 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             create_engine::world::EntityTurn::Breaks(events) => {
                 crate::glue::kinetics::apply_breaks(lv, events);
+                continue;
+            }
+            create_engine::world::EntityTurn::DestroyBelt(at) => {
+                crate::glue::kinetics::write_now(lv, at, |lv| lv.destroy_block(at, true));
+                belt::break_cascade(&mut BeltBreakWorld(lv));
+                flush_belt_drops(lv);
+                continue;
+            }
+            create_engine::world::EntityTurn::BeltEjected => {
+                flush_belt_drops(lv);
                 continue;
             }
             create_engine::world::EntityTurn::WheelFlow { pos, axis, large } => {
@@ -910,29 +971,19 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         send_belts(lv, &players, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
-            let members = with_world(|w| {
-                w.dims[dim]
-                    .belts
-                    .get(&c)
-                    .map(|b| b.chain.clone())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-            for pos in members {
-                if let Some(saved) = with_world(|w| w.saved_belt_segment(dim, pos)).flatten() {
-                    lv.write_entity_field(
-                        pos,
-                        "BeltState",
-                        mod_api::Compound::from([
-                            (
-                                "Controller".into(),
-                                mod_api::Tag::IntArray(saved.controller.to_vec()),
-                            ),
-                            ("Index".into(), mod_api::Tag::Int(saved.index)),
-                            ("Length".into(), mod_api::Tag::Int(saved.length)),
-                        ]),
-                    );
-                }
+            let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
+            for (pos, saved) in records {
+                let fields = saved.map_or_else(mod_api::Compound::new, |saved| {
+                    mod_api::Compound::from([
+                        (
+                            "Controller".into(),
+                            mod_api::Tag::IntArray(saved.controller.to_vec()),
+                        ),
+                        ("Index".into(), mod_api::Tag::Int(saved.index)),
+                        ("Length".into(), mod_api::Tag::Int(saved.length)),
+                    ])
+                });
+                lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields);
             }
         }
     }

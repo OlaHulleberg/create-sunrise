@@ -65,9 +65,11 @@ pub use arms::Arms;
 // What the processing machines hand their results to beside them: a belt or depot taking a stack
 // from a side, and the two facts every stack placed on one needs.
 pub(crate) use belt::{
-    belt_segment, belt_stack, direct_input_accepts, direct_input_at, insert_into_from,
-    put_on_from_above, set_casing,
+    belt_segment, belt_stack, direct_input_accepts, direct_input_at, drop_skipped_segment,
+    insert_into_from, put_on_from_above, set_casing,
 };
+// `BeltBlock.getDrops`, wherever a segment drops.
+pub(crate) use belt::{pulley_drop, register_drops as register_belt_drops};
 pub(crate) use funnel::{export_up, funnel_at, funnel_passes};
 pub(crate) use items::{random_angle, upright};
 pub(crate) use tunnel::set_brass_mode;
@@ -143,6 +145,25 @@ impl Subsystem for Logistics {
         carried::carry_out(lv, pos, block, out);
     }
 
+    /// A belt segment broken with its block entity drops its pulley's shaft too
+    /// (`BeltBlock.getDrops`).
+    fn block_drops(
+        &self,
+        _level: &dyn mod_api::LevelHost,
+        event: &mut mod_api::BlockDropsEvent<'_>,
+    ) -> Flow {
+        if event.block_entity.is_none() && event.block_entity_data.is_none() {
+            return Flow::Continue;
+        }
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if let Some(drop) = pulley_drop(event.state, pos)
+            && let Err(error) = event.drops.push(drop)
+        {
+            crate::create_log!("[create] the belt's shaft drop was refused: {error:?}");
+        }
+        Flow::Continue
+    }
+
     fn carry_in(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -155,6 +176,7 @@ impl Subsystem for Logistics {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        register_belt_drops(r);
         for (block, slots) in CONTAINERS {
             let all: Vec<usize> = (0..slots).collect();
             // The game's own handler (hoppers below a chute) reads these; Create's rules are

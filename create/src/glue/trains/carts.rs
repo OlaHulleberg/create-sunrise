@@ -3125,7 +3125,7 @@ mod tests {
                         assert!(w.dims[0].belt_drops.is_empty());
                         // A leftover quiet marker would swallow this ordinary removal.
                         w.apply_block_change(0, refused_belt, belt_id, 0, false);
-                        let [(pos, _, _, dropped)] = w.dims[0].belt_drops.as_slice() else {
+                        let [(pos, _, _, dropped, _)] = w.dims[0].belt_drops.as_slice() else {
                             panic!("ordinary removal of the standing belt should drop its item");
                         };
                         assert_eq!(*pos, refused_belt);
