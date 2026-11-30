@@ -103,6 +103,33 @@ Not run: a gantry or a cart as the carrier, a schematic set-down, a piston retra
 cased belts, funnels or tunnels on a carried belt, a vertical belt, the slicer on a landed belt, the bearing's other
 rotation modes, the 2-long lead belt over a reload, multiplayer.
 
+### Re-check after the cascade fix (`8ec3ed3f`)
+
+2026-11-30, the same game build and launcher. The mod is `git archive` of `create/` at `8ec3ed3f` plus the tag file,
+built as `native-ba1f24e-6a7ea145938e`. A new creative world `belt646b` on a smooth stone platform at y 148
+(x −8..40, z −8..60): the piston rig of the first row at z 0–2, and break tests on belts facing east at x 20–23, z 30–42.
+Belts were placed under `tick freeze`, then `tick step 5`; items were summoned onto them. The drops were read within
+seconds of each break, since item entities despawn after five minutes. Screenshots `b646b-NN-…` are in
+`/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| A lone MIDDLE `/setblock` behind a standing 2-long belt (`01`, `02`, `02b`, `02c`) | **Pass, as Create.** START (20,149,30), END (21,149,30), facing east, 2 diamonds; the MIDDLE at (19,149,30). It broke and dropped a connector; the START and the END became `create:shaft[axis=z]` blocks (the rotation axis of an east belt, `:127-133`, `:503-504`), the diamonds were ejected, and no shaft item dropped. The first difference above is gone. |
+| The START of a 3-long belt broken by hand in survival (`03`, `04`) | **Pass.** Cells (20..22,149,34), 1 redstone; the break took 24 ticks. Connector, shaft and the redstone on the ground; the MIDDLE air; the END (22,149,34) a shaft block; nothing else dropped and nothing was picked up. |
+| The same START with `/setblock … air destroy` (`05`, `06`) | **Pass.** Cells (20..22,149,38), 1 emerald: connector, shaft and the emerald; the MIDDLE air; the END a shaft block. |
+| A MIDDLE of a 4-long belt broken by hand in survival (`07`, `08`) | **Pass, as Create.** Cells (20..23,149,42), 2 iron. Breaking (21,149,42) dropped a connector and the 2 iron, no shaft (`hasPulley` is false for a MIDDLE, `BeltBlockEntity.java:326-330`); the START and the END are shaft blocks and both MIDDLEs air, as `onRemove` runs on from each segment it clears (`:484-508`). |
+| Regression: a whole 3-segment belt pushed one block by a piston (`09`–`12`) | **Pass.** As the first row above, at z 0–2: at 50 ticks the piston is `extended` and the belt reads `Controller [3,149,0]`, `Length: 3`, 2 iron and 1 gold, nothing dropped (`10`). A shaft (4,149,0) and a motor (5,149,0) facing west turned it at −16 rpm (`11`, `11b`, `11c`) and it carried all three off its START (`12`, `12b`). |
+| Regression: a lone START set down by a bearing (`13`, `14`, `14b`, `16`, `16b`) | **Pass.** Motor (10,148,20), bearing (10,149,20), the belt facing south above it with 2 iron and 1 gold, `minecraft:light` at (11,150,20) and (12,150,20). The bearing assembled when the motor was placed; 19 ticks later an empty-hand click set it down at 90°. The START's cell (10,150,20) reads air; a connector, a shaft, the 2 iron and the gold dropped at its cell, the shaft and the iron resting on the bearing (`16`), and the refused MIDDLE and END dropped a connector each at (11,150,20) and (12,150,20) (`Contraption.java:1137-1139`). `15` and `15b` show it on the DEBUG build named below. |
+
+Found on the way:
+- A right click at the centre of a bearing's side face does not reach `useItemOn` (`MechanicalBearingBlock.java:24-42`):
+  the "Movement Mode" tip shows there (`16b`), and Create takes a click on a value box before the block
+  (`ValueSettingsInputHandler.onBlockActivated`, `testHit`, `:76-80`). A click near the top edge of the face does.
+  DEBUG lines in `MechanicalBearingPart::use_item_on` (build `native-ba1f24e-972585e782ad`, not committed;
+  `gv-debug-646b-bearing-click.log` beside the screenshots) showed no call for the face's centre, for
+  `mouse right click`, `interact` and `use` alike, and `disassembled, quarter 90` for (10.5, 149.9, 20.0).
+- #644 again: with its motor removed, the turning bearing stayed assembled at `Speeds: [0.0f, 0.0f]`.
+
 ## #571 in game on Dev `ba1f24e` (branch `cleanup/two-port-model`, main `e0d06a7b`)
 
 One run on 2026-11-28 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
