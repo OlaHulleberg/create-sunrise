@@ -25,7 +25,7 @@ pub enum Payload {
         backwards: bool,
     },
     Belt {
-        controller: Pos,
+        controller: Option<Pos>,
         length: i32,
         index: i32,
         casing: String,

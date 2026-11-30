@@ -59,6 +59,17 @@ final class Persistence {
             level.setBlockEntity(fresh);
         }
     }
+    /**
+     * A belt segment's controller relative to {@code origin}, or null for a segment of no chain
+     * ({@code beltLength} 0, as {@code BeltBlockEntity.initializeItemHandler} tests it).
+     */
+    static com.google.gson.JsonElement beltController(BlockPos controller, int length, BlockPos origin) {
+        // Such a segment saves no Controller and BeltBlockEntity.read takes the missing key as the
+        // absolute BlockPos.ZERO, which getController() then shares with every reloaded one.
+        if(length==0) return JsonNull.INSTANCE;
+        var relative=controller.subtract(origin);
+        return CreateFuzz.GSON.toJsonTree(new int[]{relative.getX(),relative.getY(),relative.getZ()});
+    }
     private static net.minecraft.nbt.CompoundTag beltTag(com.simibubi.create.content.kinetics.belt.BeltBlockEntity b) {
         var tag=new net.minecraft.nbt.CompoundTag();
         tag.putFloat("Speed",b.getTheoreticalSpeed());tag.putBoolean("NeedsSpeedUpdate",b.needsSpeedUpdate());
@@ -119,8 +130,7 @@ final class Persistence {
             out.addProperty("kind","crank");out.addProperty("in_use",data.getInt("InUse"));out.addProperty("backwards",data.getBoolean("Backwards"));
         } else if(be instanceof com.simibubi.create.content.kinetics.belt.BeltBlockEntity belt) {
             out.addProperty("kind","belt");
-            var controller=NbtUtils.readBlockPos(data,"Controller").orElseThrow().subtract(origin);
-            out.add("controller",CreateFuzz.GSON.toJsonTree(new int[]{controller.getX(),controller.getY(),controller.getZ()}));
+            out.add("controller",beltController(NbtUtils.readBlockPos(data,"Controller").orElseThrow(),data.getInt("Length"),origin));
             out.addProperty("length",data.getInt("Length"));out.addProperty("index",data.getInt("Index"));
             out.addProperty("casing",data.getString("Casing").toLowerCase(java.util.Locale.ROOT));
             out.add("inventory",JsonNull.INSTANCE);

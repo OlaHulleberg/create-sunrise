@@ -596,13 +596,13 @@ impl Run {
                     .get(&p)
                     .and_then(codec::belt_segment_from_nbt);
                 let (controller, index, length) =
-                    saved.map_or((p, 0, 0), |s| (s.controller, s.index, s.length));
-                let inventory = (saved.is_some() && p == controller).then(|| {
+                    saved.map_or((None, 0, 0), |s| (Some(s.controller), s.index, s.length));
+                let inventory = (controller == Some(p)).then(|| {
                     let inv = self
                         .persisted
                         .records
-                        .get(&controller)
-                        .and_then(|r| crate::persistence::entities::belt_inventory(controller, r))
+                        .get(&p)
+                        .and_then(|r| crate::persistence::entities::belt_inventory(p, r))
                         .unwrap_or_default();
                     Inventory {
                         positive: inv.positive,

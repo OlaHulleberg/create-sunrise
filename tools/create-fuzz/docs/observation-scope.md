@@ -94,6 +94,9 @@ regression retains this distinction without suppressing live sequencer context
 or transition comparisons.
 
 Belt observations add controller/index/length/casing and conveyor link offsets.
+A segment of no chain (length 0) names no controller (null): it saves none, and
+`BeltBlockEntity.read` takes the missing key as the absolute `BlockPos.ZERO`, which
+would place it relative to wherever the batch put the case.
 Kinetic part reconstruction supplies the current belt controller in Settings;
 without it parts() returns no belt part even though the solver contains one.
 This was a driver observation bug, corrected before classifying differences.
