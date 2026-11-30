@@ -509,7 +509,11 @@ pub(super) fn sticky_sides(lv: &ServerLevel<'_>, p: [i32; 3]) -> u8 {
 /// picked two corners with the glue item (its charges and reach aside).
 fn debug_glue(lv: &mut ServerLevel<'_>, from: [i32; 3], to: [i32; 3]) -> String {
     let dim = lv.dim;
-    let placed = glue::place(from, to, |p| found(lv, p).map(|_| sticky_sides(lv, p)));
+    let placed = glue::place(from, to, |p| {
+        found(lv, p)
+            .filter(|f| f.necessary)
+            .map(|_| sticky_sides(lv, p))
+    });
     match placed {
         Ok(g) => {
             with_world(|w| w.dims[dim].glue.push(g));

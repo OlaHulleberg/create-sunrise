@@ -407,7 +407,9 @@ fn click_at(host: &mut dyn ServerHost, id: u128, pos: [i32; 3]) -> Option<Intera
     };
     // `confirm`, then `SuperGlueSelectionPacket.handle`: the corners must hold together.
     let placed = glue::place(from, pos, |p| {
-        found(&lv, p).map(|_| super::actors::sticky_sides(&lv, p))
+        found(&lv, p)
+            .filter(|f| f.necessary)
+            .map(|_| super::actors::sticky_sides(&lv, p))
     });
     let Ok(g) = placed else {
         let key = match placed {

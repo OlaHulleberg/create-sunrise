@@ -14,9 +14,9 @@ use mod_api::{
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
     Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks,
     Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar,
+    LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, PushReaction, Registrar,
     RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
-    StartRidingRefusal, StateConstraint, TransactionContext, TransactionScopeError,
+    StartRidingRefusal, StateConstraint, Tags, TransactionContext, TransactionScopeError,
     TriggerCriterionError,
 };
 use std::collections::{HashMap, HashSet};
@@ -136,6 +136,12 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
     /// The states with no collision shape; every other state is a full cube.
     pub(in crate::glue) hollow: HashSet<BlockState>,
+    /// The destroy speed of the states a test gave one (`getDestroySpeed`); every other state
+    /// breaks as stone does.
+    pub(in crate::glue) destroy_speeds: HashMap<BlockState, f32>,
+    /// The piston push reaction of the states a test gave one (`getPistonPushReaction`); every
+    /// other state's is vanilla's default.
+    pub(in crate::glue) push_reactions: HashMap<BlockState, PushReaction>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
     /// Each item spawned in the level: where, and its count.
@@ -197,6 +203,8 @@ impl TestServer {
             writes: Vec::new(),
             destroyed: Vec::new(),
             hollow: HashSet::new(),
+            destroy_speeds: HashMap::new(),
+            push_reactions: HashMap::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
@@ -362,7 +370,14 @@ impl TestServer {
 
 mod_api::__mod_api_impl_host_areas!(
     TestServer,
-    except(block_entities, block_states, items, mod_state, players)
+    except(
+        block_entities,
+        block_states,
+        items,
+        mod_state,
+        players,
+        tags
+    )
 );
 mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
 mod_api::__mod_api_impl_backend_areas!(
@@ -407,6 +422,13 @@ mod_api::__mod_api_impl_backend_mut_areas!(
 impl Host for TestServer {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
+    }
+}
+
+/// The fake level's tags are the SDK fake's: no block is in any.
+impl TagsHost for TestServer {
+    fn tags(&self) -> &dyn Tags {
+        TagsHost::tags(&self.fake)
     }
 }
 
@@ -533,9 +555,23 @@ impl BlockStatesBackend for TestServer {
         Some(self.block_state_string(state)? == AIR)
     }
 
-    /// Every state of the fake level breaks as stone does.
+    /// A state a test gave a destroy speed breaks at it; every other as stone does.
     fn block_state_destroy_speed(&self, state: BlockState) -> Option<f32> {
-        self.block_state_string(state).map(|_| 1.5)
+        self.block_state_string(state)
+            .map(|_| self.destroy_speeds.get(&state).copied().unwrap_or(1.5))
+    }
+
+    /// A state a test gave a piston push reaction answers it; every other vanilla's default.
+    fn block_state_piston_push_reaction(
+        &self,
+        state: BlockState,
+    ) -> Result<Option<PushReaction>, LevelReadError> {
+        Ok(Some(
+            self.push_reactions
+                .get(&state)
+                .copied()
+                .unwrap_or(PushReaction::PushPull),
+        ))
     }
 
     /// The fake level holds no fluid.

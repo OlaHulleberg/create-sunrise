@@ -3811,6 +3811,11 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     if let Some(r) = requires_tool {
         props.insert("requires_tool".into(), json!(r));
     }
+    // `getPistonPushReaction` (`PushReaction.BLOCK`, `PUSH_ONLY`) where the block's class or its
+    // chain overrides vanilla's default, as a piston and Create's movement checks read it.
+    if let Some(r) = b.java.push_reaction {
+        props.insert("push_reaction".into(), json!(r));
+    }
     if let Some(s) = sounds {
         props.insert("sounds".into(), json!(s));
     }
@@ -4997,5 +5002,61 @@ mod tests {
         let p = blockstate_props(&m);
         assert_eq!(p["up"].len(), 2);
         assert!(p.contains_key("north"));
+    }
+
+    /// A block's declaration carries the piston push reaction Create's Java gives it, from its
+    /// chain or through its class; with Create's checkout beside the port, the blocks that
+    /// answer anything but `NORMAL` are those.
+    #[test]
+    fn declarations_carry_create_s_piston_push_reactions() {
+        let block = |name: &str, push_reaction| CreateBlock {
+            name: name.into(),
+            props: Props::new(),
+            hardness: 1.5,
+            blast_resistance: 6.0,
+            stack: 64,
+            java: JavaFacts {
+                push_reaction,
+                ..JavaFacts::default()
+            },
+        };
+        let declared = |b: &CreateBlock| declaration(b, &decide(b, &BTreeMap::new())).unwrap();
+        assert_eq!(
+            declared(&block("rope", Some("IMMOVEABLE")))["properties"]["push_reaction"],
+            "IMMOVEABLE"
+        );
+        assert_eq!(
+            declared(&block("gearbox", Some("PUSH")))["properties"]["push_reaction"],
+            "PUSH"
+        );
+        assert!(
+            declared(&block("andesite_casing", None))["properties"]
+                .get("push_reaction")
+                .is_none()
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        if !root.join("src/generated/resources").is_dir() {
+            return;
+        }
+        let java = crate::java::read_all(&root.join("src/main/java"));
+        let reactions: BTreeMap<String, &str> = java
+            .iter()
+            .filter_map(|(name, facts)| facts.push_reaction.map(|r| (name.clone(), r)))
+            .collect();
+        let expected: BTreeMap<String, &str> = [
+            ("crushing_wheel_controller", "IMMOVEABLE"),
+            ("rope", "IMMOVEABLE"),
+            ("pulley_magnet", "IMMOVEABLE"),
+            ("cart_assembler", "IMMOVEABLE"),
+            ("track", "IMMOVEABLE"),
+            ("schematic_table", "IMMOVEABLE"),
+            ("water_wheel_structure", "IMMOVEABLE"),
+            ("gearbox", "PUSH"),
+        ]
+        .into_iter()
+        .map(|(n, r)| (n.to_string(), r))
+        .collect();
+        assert_eq!(reactions, expected);
     }
 }

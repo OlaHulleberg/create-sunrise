@@ -1153,113 +1153,15 @@ pub fn other_half(props: &BTreeMap<String, String>) -> Option<[i32; 3]> {
     (p("half") == Some("lower")).then_some([0, 1, 0])
 }
 
-/// `create:brittle`'s own blocks (its nested tags are matched by name in `brittle`).
-const BRITTLE: [&str; 36] = [
-    "create:nozzle",
-    "create:hand_crank",
-    "create:copper_valve_handle",
-    "create:white_valve_handle",
-    "create:orange_valve_handle",
-    "create:magenta_valve_handle",
-    "create:light_blue_valve_handle",
-    "create:yellow_valve_handle",
-    "create:lime_valve_handle",
-    "create:pink_valve_handle",
-    "create:gray_valve_handle",
-    "create:light_gray_valve_handle",
-    "create:cyan_valve_handle",
-    "create:purple_valve_handle",
-    "create:blue_valve_handle",
-    "create:brown_valve_handle",
-    "create:green_valve_handle",
-    "create:red_valve_handle",
-    "create:black_valve_handle",
-    "create:rope",
-    "create:pulley_magnet",
-    "create:redstone_link",
-    "create:peculiar_bell",
-    "create:haunted_bell",
-    "minecraft:bell",
-    "minecraft:cocoa",
-    "minecraft:flower_pot",
-    "minecraft:moss_carpet",
-    "minecraft:bamboo_sapling",
-    "minecraft:big_dripleaf",
-    "minecraft:vine",
-    "minecraft:twisting_vines_plant",
-    "minecraft:twisting_vines",
-    "minecraft:weeping_vines_plant",
-    "minecraft:weeping_vines",
-    "minecraft:cake",
-];
-
-const DYES: [&str; 16] = [
-    "white",
-    "orange",
-    "magenta",
-    "light_blue",
-    "yellow",
-    "lime",
-    "pink",
-    "gray",
-    "light_gray",
-    "cyan",
-    "purple",
-    "blue",
-    "brown",
-    "green",
-    "red",
-    "black",
-];
-
-/// `BlockMovementChecks.isBrittle` (`isBrittleFallback`): hanging blocks, ladders, torches,
-/// signs, pressure plates, buttons and levers, rails (not the cart assembler), diodes, wire,
-/// wool carpets, whistles, belt funnels and `create:brittle` (with its corals, cave vines,
-/// banners, beds and doors).
-pub fn brittle(name: &str, props: &BTreeMap<String, String>) -> bool {
-    let path = name.split_once(':').map_or(name, |(_, p)| p);
-    if props.contains_key("hanging") {
-        return true;
-    }
-    let carpet = path
-        .strip_suffix("_carpet")
-        .is_some_and(|c| DYES.contains(&c));
-    path.ends_with("ladder")
-        || path.ends_with("torch")
-        || path.ends_with("_sign")
-        || path.ends_with("_pressure_plate")
-        || path.ends_with("_button")
-        || path == "lever"
-        || path.ends_with("rail")
-        || matches!(
-            name,
-            "minecraft:repeater"
-                | "minecraft:comparator"
-                | "minecraft:redstone_wire"
-                | "create:pulse_repeater"
-                | "create:pulse_extender"
-                | "create:pulse_timer"
-                | "create:powered_latch"
-                | "create:powered_toggle_latch"
-                | "create:steam_whistle"
-                | "create:steam_whistle_extension"
-                | "create:andesite_belt_funnel"
-                | "create:brass_belt_funnel"
-                | "minecraft:cave_vines"
-                | "minecraft:cave_vines_plant"
-        )
-        || carpet
-        || BRITTLE.contains(&name)
-        || (name.starts_with("minecraft:") && path.contains("coral") && !path.ends_with("_block"))
-        || path.ends_with("_banner")
-        || path.ends_with("_bed")
-        || path.ends_with("_door")
-}
-
 /// `SchematicPrinter.shouldDeferBlock`: gantry carriages, mechanical arms and brittle blocks are
-/// printed after the rest.
-pub fn deferred(name: &str, props: &BTreeMap<String, String>) -> bool {
-    matches!(name, "create:gantry_carriage" | "create:mechanical_arm") || brittle(name, props)
+/// printed after the rest (`BlockMovementChecks.isBrittle`; `tagged` is `create:brittle`).
+pub fn deferred(
+    name: &str,
+    props: &BTreeMap<String, String>,
+    tagged: impl FnOnce() -> bool,
+) -> bool {
+    matches!(name, "create:gantry_carriage" | "create:mechanical_arm")
+        || crate::movement_checks::brittle(name, props, tagged)
 }
 
 #[cfg(test)]
@@ -1844,17 +1746,27 @@ mod tests {
         assert_eq!(other_half(&props(&[("half", "lower")])), Some([0, 1, 0]));
         assert!(deferred(
             "minecraft:wall_torch",
-            &props(&[("facing", "north")])
+            &props(&[("facing", "north")]),
+            || false
         ));
         assert!(deferred(
             "minecraft:lantern",
-            &props(&[("hanging", "false")])
+            &props(&[("hanging", "false")]),
+            || false
         ));
-        assert!(deferred("create:mechanical_arm", &props(&[])));
-        assert!(deferred("minecraft:white_carpet", &props(&[])));
-        assert!(!deferred("minecraft:stone", &props(&[])));
-        assert!(!deferred("minecraft:torchflower", &props(&[])));
-        assert!(!deferred("minecraft:brain_coral_block", &props(&[])));
-        assert!(deferred("minecraft:brain_coral_fan", &props(&[])));
+        assert!(deferred("create:mechanical_arm", &props(&[]), || false));
+        assert!(deferred("minecraft:white_carpet", &props(&[]), || false));
+        assert!(!deferred("minecraft:stone", &props(&[]), || false));
+        assert!(!deferred("minecraft:torchflower", &props(&[]), || false));
+        assert!(!deferred(
+            "minecraft:brain_coral_block",
+            &props(&[]),
+            || false
+        ));
+        // `create:brittle` holds `#create:corals`.
+        assert!(!deferred("minecraft:brain_coral_fan", &props(&[]), || {
+            false
+        }));
+        assert!(deferred("minecraft:brain_coral_fan", &props(&[]), || true));
     }
 }

@@ -172,8 +172,9 @@ pub const MAX_CHASSIS_RANGE: i32 = 16;
 /// `PistonContraption.assemble` (`searchMovedStructure` from the anchor in front of the head,
 /// forced along `facing` while it extends, none while it retracts) with its
 /// `addToInitialFrontier`: extending, the line of blocks ahead (up to `maxChassisDistance`)
-/// until air, a brittle block or a face that pushes nothing; retracting, a sticky piston's
-/// block in front of its head alone, and a plain piston's nothing. Offsets from `start`.
+/// until what needn't move (air), a brittle block or a face that pushes nothing; retracting, a
+/// sticky piston's block in front of its head alone, and a plain piston's nothing. Offsets from
+/// `start`.
 pub fn gather_piston(
     start: [i32; 3],
     facing: Dir,
@@ -194,8 +195,7 @@ pub fn gather_piston(
         let Some(f) = at(p) else {
             break;
         };
-        // `isBrittle` (but carpet): every face pushes nothing.
-        if f.unsupportive == 0x3F {
+        if !f.necessary || f.unsupportive == 0x3F {
             break;
         }
         if !f.movable {
@@ -203,6 +203,10 @@ pub fn gather_piston(
                 break;
             }
             return Err(Refused::Unmovable(p));
+        }
+        // A piston pulls nothing it only pushes.
+        if retracting && f.push_only {
+            break;
         }
         frontier.push(p);
         if crate::contraption::not_supportive(&f, facing) {
@@ -313,7 +317,10 @@ mod tests {
                 sticker: Some(Dir::Up),
                 ..Default::default()
             }),
-            [1, 1, 0] => Some(Found::default()),
+            [1, 1, 0] => Some(Found {
+                movable: false,
+                ..Default::default()
+            }),
             _ => None,
         };
         assert_eq!(
@@ -328,10 +335,12 @@ mod tests {
         let at = |p: [i32; 3]| match p {
             [1..=2, 0, 0] => Some(Found {
                 state: 1,
-                movable: true,
                 ..Default::default()
             }),
-            [3, 0, 0] => Some(Found::default()),
+            [3, 0, 0] => Some(Found {
+                movable: false,
+                ..Default::default()
+            }),
             _ => None,
         };
         assert_eq!(
@@ -406,5 +415,68 @@ mod tests {
         let mut back = gather_piston([1, 0, 0], Dir::East, true, true, &[], at).unwrap();
         back.sort();
         assert_eq!(back, vec![([0, 0, 0], 1), ([0, 1, 0], 2)]);
+    }
+
+    #[test]
+    fn a_sticky_piston_pulls_nothing_a_piston_only_pushes() {
+        // A block in front of a sticky piston's head.
+        let push_only = |p: [i32; 3]| {
+            (p == [1, 0, 0]).then_some(Found {
+                state: 1,
+                push_only: true,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            gather_piston([1, 0, 0], Dir::East, true, true, &[], push_only),
+            Ok(vec![])
+        );
+        let plain = |p: [i32; 3]| {
+            (p == [1, 0, 0]).then_some(Found {
+                state: 1,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            gather_piston([1, 0, 0], Dir::East, true, true, &[], plain),
+            Ok(vec![([0, 0, 0], 1)])
+        );
+    }
+
+    #[test]
+    fn a_piston_refuses_an_unmovable_block_ahead_that_need_not_move() {
+        // Pushed east from x 1: an unmovable block at x 2 that needn't move (a light block).
+        let at = |p: [i32; 3]| match p {
+            [1, 0, 0] => Some(Found {
+                state: 1,
+                ..Default::default()
+            }),
+            [2, 0, 0] => Some(Found {
+                necessary: false,
+                movable: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            gather([1, 0, 0], Dir::East, &[], at),
+            Err(Refused::Unmovable([2, 0, 0]))
+        );
+        // One that may move is passed over, wherever it stands.
+        let airlike = |p: [i32; 3]| match p {
+            [1, 0, 0] => Some(Found {
+                state: 1,
+                ..Default::default()
+            }),
+            [2, 0, 0] => Some(Found {
+                necessary: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            gather([1, 0, 0], Dir::East, &[], airlike),
+            Ok(vec![([0, 0, 0], 1)])
+        );
     }
 }

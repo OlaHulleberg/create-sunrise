@@ -22,10 +22,11 @@ fn axis_named(name: Option<&str>) -> Axis {
     }
 }
 
-/// The block at `p` as a structure search reads it: nothing for air and fluids; unmovable for
-/// unbreakable blocks and for a block whose block entity is not Create's own (moving a block
-/// entity's contents isn't ported: refused rather than emptied); its stickiness, glue (the
-/// glue the world keeps), an extended sticker and a chassis.
+/// The block at `p` as a structure search reads it (`contraptions::found`): nothing for air and
+/// fluids, skipped where it stands for what else needn't move; unmovable for what Create can't
+/// move, and for a block whose block entity is not Create's own (moving a block entity's
+/// contents isn't ported: refused rather than emptied); its stickiness, glue (the glue the
+/// world keeps), an extended sticker and a chassis.
 /// For a train's carriages: chests, barrels, vaults, toolboxes (`cargo`) and sliding doors move
 /// too.
 pub fn found_carrying(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
@@ -36,16 +37,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     let state = lv.block_state(p)?;
     let (name, props) = super::state_parts(&*lv.host, state)?;
     let prop = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    if matches!(
-        name.as_str(),
-        "minecraft:air"
-            | "minecraft:cave_air"
-            | "minecraft:void_air"
-            | "minecraft:water"
-            | "minecraft:lava"
-    ) {
-        return None;
-    }
+    let facts = crate::glue::contraptions::facts(lv, p, state);
     let sail =
         name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
     let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();
@@ -57,7 +49,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         && !(storage && crate::glue::contraptions::actors::is_storage(lv, p))
         // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
         && !(storage && super::doors::is_sliding_door(&name));
-    let unmovable = crate::glue::contraptions::is_unmovable(&name) || foreign_entity;
+    let movable = !foreign_entity && create_engine::movement_checks::allowed(&name, &props, &facts);
     let dim = lv.dim;
     let range = with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
         .flatten()
@@ -98,22 +90,18 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
             "minecraft:honey_block" => Some(Sticky::Honey),
             _ => None,
         },
-        glued: with_world(|w| create_engine::glue::glued_faces(&w.dims[dim].glue, p)).unwrap_or(0)
-            // `AbstractBogeyBlock.getStickySurfaces`: a bogey holds the block on top of it.
-            | if matches!(name.as_str(), "create:small_bogey" | "create:large_bogey") {
-                Dir::Up.bit()
-            } else {
-                0
-            },
-        // An extended sticker's facing (`StickerBlock.EXTENDED`).
-        sticker: (name == "create:sticker" && prop("extended") == Some("true"))
-            .then(|| prop("facing").and_then(dir_named))
-            .flatten(),
-        movable: !unmovable,
+        glued: with_world(|w| create_engine::glue::glued_faces(&w.dims[dim].glue, p)).unwrap_or(0),
+        sticker: crate::glue::contraptions::sticker_facing(lv, p, &name, &props),
+        necessary: create_engine::movement_checks::necessary(&name, &props, &facts),
+        movable,
+        push_only: facts.push_reaction
+            == Some(create_engine::movement_checks::PushReaction::PushOnly),
         chassis,
-        attached: crate::glue::contraptions::attached_sides(&name, &props)
+        attached: create_engine::movement_checks::attached(&name, &props)
             | crate::glue::contraptions::joined_sides(dim, p, &name),
-        unsupportive: crate::glue::contraptions::unsupportive_faces(&name, &props),
+        unsupportive: create_engine::movement_checks::unsupportive(&name, &props, || {
+            facts.tags.brittle
+        }),
         belt: (name == "create:belt")
             .then(|| {
                 let id = super::car_id(state);
@@ -157,9 +145,11 @@ mod tests {
     use super::super::test_server::TestServer;
     use super::*;
     use crate::glue::{states, world::with_test_world};
+    use create_engine::contraption::Refused;
     use create_engine::world::{CreateWorld, StateTable};
 
     const AIR: &str = "minecraft:air";
+    const GRASS: &str = "minecraft:short_grass";
     const TANK: &str = "create:fluid_tank";
     const VAULT: &str = "create:item_vault";
 
@@ -181,26 +171,134 @@ mod tests {
     const STONE: &str = "minecraft:stone";
     const WHEEL_CELL: &str = "create:water_wheel_structure";
 
-    fn movable_to_both_searches(name: &str) -> (bool, bool) {
-        let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (WHEEL_CELL, 2)]);
+    /// What the two searches (`contraptions::found`, `found_carrying`) read at the block `name`
+    /// of destroy speed `speed` and piston push reaction `reaction`: what they found, and
+    /// whether it moves.
+    fn both_searches(
+        name: &'static str,
+        speed: f32,
+        reaction: mod_api::PushReaction,
+    ) -> (Option<bool>, Option<bool>) {
+        let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (name, 2)]);
         s.place([0, 64, 0], name);
+        s.destroy_speeds.insert(s.state(name), speed);
+        s.push_reactions.insert(s.state(name), reaction);
         let lv = s.level();
+        let movable = |f: Option<Found>| f.map(|f| f.movable);
         (
-            crate::glue::contraptions::found(&lv, [0, 64, 0])
-                .unwrap()
-                .movable,
-            found_carrying(&lv, [0, 64, 0]).unwrap().movable,
+            movable(crate::glue::contraptions::found(&lv, [0, 64, 0])),
+            movable(found_carrying(&lv, [0, 64, 0])),
         )
+    }
+
+    fn movable_to_both_searches(
+        name: &'static str,
+        speed: f32,
+        reaction: mod_api::PushReaction,
+    ) -> bool {
+        both_searches(name, speed, reaction) == (Some(true), Some(true))
     }
 
     #[test]
     fn the_water_wheel_structure_is_unmovable_to_every_search() {
-        assert_eq!(movable_to_both_searches(WHEEL_CELL), (false, false));
+        // `WaterWheelStructuralBlock.getPistonPushReaction`: `BLOCK`.
+        assert!(!movable_to_both_searches(
+            WHEEL_CELL,
+            2.0,
+            mod_api::PushReaction::Immoveable
+        ));
     }
 
     #[test]
     fn an_ordinary_block_is_movable_to_every_search() {
-        assert_eq!(movable_to_both_searches(STONE), (true, true));
+        assert!(movable_to_both_searches(
+            STONE,
+            1.5,
+            mod_api::PushReaction::PushPull
+        ));
+    }
+
+    #[test]
+    fn a_block_that_cannot_be_broken_is_unmovable_to_every_search() {
+        // `isMovementAllowedFallback`: `getDestroySpeed == -1`.
+        for name in [
+            "minecraft:light",
+            "minecraft:barrier",
+            "minecraft:bedrock",
+            "minecraft:end_portal_frame",
+        ] {
+            assert_eq!(
+                both_searches(name, -1.0, mod_api::PushReaction::PushPull),
+                (Some(false), Some(false)),
+                "{name}"
+            );
+            assert_eq!(
+                both_searches(name, 0.0, mod_api::PushReaction::PushPull),
+                (Some(true), Some(true)),
+                "{name}: breakable after all"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_with_nothing_to_move_stays_unless_it_is_brittle() {
+        // `isMovementNecessaryFallback`: a block with no collision shape needn't move; a brittle
+        // one goes whatever its shape.
+        const TORCH: &str = "minecraft:torch";
+        let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (GRASS, 2), (TORCH, 3)]);
+        s.place([0, 64, 0], GRASS);
+        s.place([0, 64, 1], TORCH);
+        let (grass, torch) = (s.state(GRASS), s.state(TORCH));
+        {
+            let lv = s.level();
+            assert_eq!(
+                both_cells(&lv, [0, 64, 0], [0, 64, 1]),
+                (Some(true), Some(true)),
+                "solid, both need moving"
+            );
+        }
+        s.hollow.insert(grass);
+        s.hollow.insert(torch);
+        let lv = s.level();
+        assert_eq!(
+            both_cells(&lv, [0, 64, 0], [0, 64, 1]),
+            (Some(false), Some(true)),
+            "hollow: the grass needn't move, the torch does"
+        );
+    }
+
+    #[test]
+    fn a_piston_pushing_into_an_unbreakable_block_fails_even_when_nothing_would_move() {
+        // `Contraption.moveBlock` asks `isMovementAllowed` of the block ahead before anything
+        // else of it: a light block (`getDestroySpeed == -1`, no collision shape) ahead refuses
+        // the move; a block a piston can push through doesn't.
+        const LIGHT: &str = "minecraft:light";
+        let mut s = TestServer::with_states(&[(AIR, 0), (STONE, 1), (LIGHT, 2), (GRASS, 3)]);
+        for x in [0, 2] {
+            s.place([x, 64, 0], STONE);
+        }
+        for (x, name, speed) in [(1, LIGHT, -1.0), (3, GRASS, 0.0)] {
+            s.place([x, 64, 0], name);
+            s.hollow.insert(s.state(name));
+            s.destroy_speeds.insert(s.state(name), speed);
+        }
+        let stone = crate::glue::contraptions::num(s.state(STONE));
+        let lv = s.level();
+        let gather = |start: [i32; 3]| {
+            create_engine::piston::gather_piston(start, Dir::East, false, false, &[], |p| {
+                crate::glue::contraptions::found(&lv, p)
+            })
+        };
+        assert_eq!(gather([0, 64, 0]), Err(Refused::Unmovable([1, 64, 0])));
+        assert_eq!(gather([2, 64, 0]), Ok(vec![([0, 0, 0], stone)]));
+    }
+
+    /// What the contraptions' search reads at `a` and at `b`: whether each needs moving.
+    fn both_cells(lv: &ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> (Option<bool>, Option<bool>) {
+        (
+            crate::glue::contraptions::found(lv, a).map(|f| f.necessary),
+            crate::glue::contraptions::found(lv, b).map(|f| f.necessary),
+        )
     }
 
     #[test]

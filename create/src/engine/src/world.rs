@@ -637,6 +637,21 @@ impl Dimension {
     pub fn deployer_saved_remove(&mut self, pos: [i32; 3]) -> Option<crate::deployer::Deployer> {
         self.deployer_saved.remove(&pos)
     }
+
+    /// `isRunning()` of the mechanical bearing at `pos`, `running` of its clockwork bearing or
+    /// rope pulley (`isMovementAllowedFallback`); None for any other block.
+    pub fn assembled(&self, block: Block, pos: [i32; 3]) -> Option<bool> {
+        match block {
+            Block::MechanicalBearing => Some(
+                self.windmills
+                    .get(&pos)
+                    .is_some_and(|w| w.kind == BearingKind::Mechanical),
+            ),
+            Block::ClockworkBearing => Some(self.lifts.clocks.contains_key(&pos)),
+            Block::RopePulley => Some(self.lifts.pulleys.contains_key(&pos)),
+            _ => None,
+        }
+    }
 }
 
 pub use crate::trains::TrainOnTrack;
