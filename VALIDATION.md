@@ -45,6 +45,19 @@ One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headle
 
 Not run: the item and fluid `c:` tags beyond reading the jar's references; Java Create; survival.
 
+## Gantry carriage (#667, #668) in game on Dev `ba1f24e` (branch `cs-integrator-gantry`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Creative world, `tick freeze` for exact setup.
+
+| Case | Create | Port |
+|---|---|---|
+| A carriage on a five-shaft gantry (x 10..14, stone glued on top), the shaft under it removed | `GantryCarriageBlock.neighborChanged`/`canSurvive`: without its shaft the carriage breaks and drops itself | The cell became air and one `create:gantry_carriage` item appeared; the stone stayed |
+| A moving carriage with a stone and planks glued above it on a 13-shaft gantry (motor at the east end of x 9..22 pulling west), run 4 s, `save`, quit, relaunch | The carriage is a contraption that moves along the shafts and is placed back where it stands on disassembly or load | While moving, the carriage cells read air (as in Create). After the reload (game time 2041 -> 3794) the carriage, stone and planks stood stacked at x=10 (the start end), y 151/152/153, nothing lost or duplicated |
+
+Not run: #669's debug log; Java Create; survival; the carriage stalled against another block.
+
 ## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
