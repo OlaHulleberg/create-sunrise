@@ -983,6 +983,7 @@ fn remove_cells(
     air: BlockState,
     standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
+    // Create's `UPDATE_IMMEDIATE` has no API flag (API_GAPS.md).
     let flags = BlockUpdateFlags::MOVE_BY_PISTON
         | BlockUpdateFlags::SUPPRESS_DROPS
         | BlockUpdateFlags::KNOWN_SHAPE

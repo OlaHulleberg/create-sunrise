@@ -8,7 +8,9 @@ use super::{
     actors, add, axis_of, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
     put_back_blocks, state_of_text, state_text, state_with, take_blocks, turned_state,
 };
-use crate::platform::{BlockPart, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent};
+use crate::platform::{
+    BlockPart, BlockUpdateFlags, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::bearing::{self, Turn};
@@ -1240,6 +1242,18 @@ fn tick_piston_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> b
     stalled
 }
 
+/// `PistonContraption.customBlockRemoval`'s `66 | 16` for the piston's `moving` state: no
+/// neighbour hears of it.
+fn piston_moving() -> BlockUpdateFlags {
+    BlockUpdateFlags::MOVE_BY_PISTON | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::KNOWN_SHAPE
+}
+
+/// `3 | 16`, the piston's stop (`MechanicalPistonBlockEntity.disassemble`,
+/// `PistonContraption.customBlockPlacement`): neighbours hear of it, their shapes don't.
+fn piston_stopped() -> BlockUpdateFlags {
+    update_all() | BlockUpdateFlags::KNOWN_SHAPE
+}
+
 /// `MechanicalPistonBlockEntity.assemble`: the head, poles and structure leave the world.
 fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     use create_engine::piston::{self, PoleCell};
@@ -1351,7 +1365,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     crate::glue::advancements::assembled(lv, pos, &blocks);
     // Its structure is out of the world whether or not the piston's own state changes (it may
     // already read moving), so it moves either way.
-    if !lv.set_property(pos, "state", "moving", update_all()) {
+    if !lv.set_property(pos, "state", "moving", piston_moving()) {
         crate::create_log!("[create] piston {pos:?}: its state did not change to moving");
     }
     super::super::persist::mark_pos_unsaved(dim, pos);
@@ -1402,18 +1416,21 @@ fn put_back_piston(
     let place = |l| add(origin, l);
     let planned: HashSet<[i32; 3]> = cells.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, pos, place, |p| planned.contains(&p));
+    // `MechanicalPistonBlockEntity.disassemble`: extended before the structure lands; the head
+    // landing in the piston's own cell retracts it instead (`customBlockPlacement`).
+    let stopped = own && lv.set_property(pos, "state", "extended", piston_stopped());
     let written = put_back_blocks(lv, &cells);
     let placed = Pose::translated(origin.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(pos, 0), placed);
     if own {
-        let state = if grid > 0 { "extended" } else { "retracted" };
+        let retracted = grid <= 0 && lv.set_property(pos, "state", "retracted", piston_stopped());
         // Only a written state sends the block updates of its stop, which don't start it
         // again.
-        if lv.set_property(pos, "state", state, update_all()) {
+        if stopped || retracted {
             let (rpm, now) = (speed(lv.dim, pos), lv.game_time());
             PISTONS_STOPPED.with_borrow_mut(|s| s.insert((lv.dim, pos), (rpm, now)));
         } else {
-            crate::create_log!("[create] piston {pos:?}: its state did not change to {state}");
+            crate::create_log!("[create] piston {pos:?}: its state did not change as it stopped");
         }
     }
     actors::release(lv, pos, origin, &mut m.carried, |p| written.contains(&p));
@@ -2598,10 +2615,11 @@ mod assembly_order_tests {
     use crate::glue::server::update_all;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
-        BEARING_UP, BELT, MOTOR_UP, PISTON_EAST, PISTON_EAST_MOVING, POLE_EAST, TestServer,
-        isolated_assembly,
+        BEARING_UP, BELT, GRASS, HEAD_EAST, MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED,
+        PISTON_EAST_MOVING, POLE_EAST, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
+    use crate::platform::BlockUpdateFlags;
 
     const POLE: [i32; 3] = [0, 64, 0];
     const PISTON: [i32; 3] = [1, 64, 0];
@@ -2746,6 +2764,77 @@ mod assembly_order_tests {
                         }
                     });
                 }
+            },
+        );
+    }
+
+    /// #653: the piston reads `moving` without telling its neighbours
+    /// (`PistonContraption.customBlockRemoval`, `66 | 16`), so tall grass in front of it stays
+    /// while the head moves through it, and breaks with its drops where the head lands
+    /// (`Contraption.addBlocksToWorld`'s `destroyBlock`). The stop is `3 | 16`
+    /// (`MechanicalPistonBlockEntity.disassemble`).
+    #[test]
+    fn grass_in_front_of_an_extending_piston_stays_until_the_head_lands() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::grass_in_front_of_an_extending_piston_stays_until_the_head_lands",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let grass = s.state(GRASS);
+                s.hollow.insert(grass);
+                with_test_world(world, || {
+                    place(&mut s, SEGMENT, GRASS);
+                    for (pos, name) in [(MOTOR, MOTOR_UP), (POLE, POLE_EAST), (PISTON, PISTON_EAST)]
+                    {
+                        place(&mut s, pos, name);
+                    }
+                    with_world(|w| {
+                        w.read_motor_setting(0, MOTOR, -16);
+                        w.tick(0, &mut Vec::new());
+                    });
+                    s.writes.clear();
+                    crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    let moving = s.state(PISTON_EAST_MOVING);
+                    let piston_writes: Vec<_> =
+                        s.writes.iter().filter(|(p, ..)| *p == PISTON).collect();
+                    assert_eq!(
+                        piston_writes,
+                        [&(
+                            PISTON,
+                            moving,
+                            BlockUpdateFlags::MOVE_BY_PISTON
+                                | BlockUpdateFlags::CLIENTS
+                                | BlockUpdateFlags::KNOWN_SHAPE
+                        )]
+                    );
+                    assert_eq!(
+                        s.level().block_state(SEGMENT),
+                        Some(grass),
+                        "the grass stays"
+                    );
+                    assert!(s.writes.iter().all(|(p, ..)| *p != SEGMENT));
+                    for _ in 0..200 {
+                        if with_world(|w| w.dims[0].pistons.is_empty()) == Some(true) {
+                            break;
+                        }
+                        assert_eq!(s.level().block_state(SEGMENT), Some(grass));
+                        crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
+                        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].pistons.is_empty()), Some(true));
+                    assert_eq!(
+                        s.destroyed,
+                        [(SEGMENT, true)],
+                        "broken where the head lands"
+                    );
+                    assert_eq!(s.level().block_state(SEGMENT), Some(s.state(HEAD_EAST)));
+                    let extended = s.state(PISTON_EAST_EXTENDED);
+                    let stop = BlockUpdateFlags::NEIGHBORS
+                        | BlockUpdateFlags::CLIENTS
+                        | BlockUpdateFlags::KNOWN_SHAPE;
+                    assert!(s.writes.contains(&(PISTON, extended, stop)));
+                    assert_eq!(s.level().block_state(PISTON), Some(extended));
+                });
             },
         );
     }
