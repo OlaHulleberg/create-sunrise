@@ -1094,7 +1094,12 @@ fn slide(facing: Dir, n: i32) -> [i32; 3] {
 }
 
 /// A block's world position on a piston's structure at `offset` blocks out.
-fn piston_world(anchor: [i32; 3], local: [i32; 3], facing: Dir, offset: i32) -> [i32; 3] {
+pub(super) fn piston_world(
+    anchor: [i32; 3],
+    local: [i32; 3],
+    facing: Dir,
+    offset: i32,
+) -> [i32; 3] {
     add(add(anchor, local), slide(facing, offset))
 }
 
