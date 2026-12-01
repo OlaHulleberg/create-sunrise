@@ -902,18 +902,17 @@ impl Kinetics {
     }
 
     /// `KineticBlock.onPlace` / `updateIndirectNeighbourShapes`: retain the entity,
-    /// changing its state-derived part without invoking updateGeneratedRotation.
-    pub fn change_block_state(&mut self, pos: [i32; 3], part: Part, equivalent: bool) {
+    /// changing its state-derived part without invoking updateGeneratedRotation. A write that
+    /// keeps its kinetic information (`preventSpeedUpdate`, or `UPDATE_KNOWN_SHAPE`) changes
+    /// nothing else: no speed is sent and no `onSpeedChanged` follows.
+    pub fn change_block_state(&mut self, pos: [i32; 3], part: Part, retain: bool) {
         let part = self.entity_part(pos, part);
         let Some(&id) = self.at.get(&pos) else {
             self.set(pos, part);
             return;
         };
         self.nodes[id as usize].part = part;
-        if equivalent {
-            self.mark_changed(id);
-            self.dirty.push(id);
-        } else {
+        if !retain {
             self.clear_kinetic_information(id);
         }
     }
@@ -2285,6 +2284,23 @@ mod tests {
         assert_eq!(k.speed([-1, 0, 0]), Some(32.0));
         assert_eq!(k.speed([1, 0, 0]), Some(32.0));
         assert_eq!(k.saved_state([1, 0, 0]).unwrap().source, Some([-1, 0, 0]));
+    }
+
+    #[test]
+    fn a_state_write_that_keeps_kinetic_information_reports_nothing() {
+        // `KineticBlock.onPlace` with `preventSpeedUpdate`, or an `UPDATE_KNOWN_SHAPE` write:
+        // no `clearKineticInformation`, no speed sent, no `onSpeedChanged`.
+        let mut k = Kinetics::new();
+        k.set([-1, 0, 0], motor(Dir::East, 16.0));
+        k.set([0, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        k.advance();
+        solve(&mut k);
+        k.change_block_state([0, 0, 0], Part::shaft(Axis::X), true);
+        k.advance();
+        assert!(solve(&mut k).is_empty());
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0));
+        assert!(!k.unsolved([0, 0, 0]));
     }
 
     #[test]

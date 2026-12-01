@@ -25,9 +25,6 @@ use std::collections::{HashMap, HashSet};
 /// A turning structure's actors.
 type Blocks = Vec<([i32; 3], u32)>;
 
-/// A piston's speed and the game time when it stopped of itself.
-type Stopped = (f32, i64);
-
 thread_local! {
     /// The actors of bearings' turning structures (mechanical and windmill bearings), by
     /// dimension and bearing; only structures that have any. The structure's turn is the
@@ -36,18 +33,11 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// The structures whose actors were looked for (once each: assembled or loaded).
     static BEARINGS_LOOKED: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
-    /// Pistons that stopped of themselves (at an end, against the world) at a speed: the
-    /// block updates of their stop are no speed change (`assembleNextTick` is only set by
-    /// `onSpeedChanged`), so they don't start again from them: the speed and game time of the
-    /// stop, for the checks of the next few ticks.
-    static PISTONS_STOPPED: RefCell<HashMap<(usize, [i32; 3]), Stopped>> =
-        RefCell::new(HashMap::new());
 }
 
 pub(super) fn forget() {
     BEARING_CARRIED.with_borrow_mut(HashMap::clear);
     BEARINGS_LOOKED.with_borrow_mut(HashSet::clear);
-    PISTONS_STOPPED.with_borrow_mut(HashMap::clear);
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -1145,18 +1135,7 @@ pub(super) fn piston_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     })
     .flatten()
     .is_some();
-    let now = lv.game_time();
-    let unchanged = PISTONS_STOPPED.with_borrow_mut(|m| {
-        let same = m
-            .get(&(dim, pos))
-            .is_some_and(|&(r, t)| r == rpm && now.saturating_sub(t) <= 3);
-        if !same {
-            m.remove(&(dim, pos));
-        }
-        same && !running
-    });
     match (running, rpm != 0.0) {
-        (false, true) if unchanged => {}
         (false, true) => assemble_piston(lv, pos, rpm),
         (true, false) => try_disassemble_piston(lv, pos),
         (true, true) => show_piston(lv, pos),
@@ -1426,10 +1405,7 @@ fn put_back_piston(
         let retracted = grid <= 0 && lv.set_property(pos, "state", "retracted", piston_stopped());
         // Only a written state sends the block updates of its stop, which don't start it
         // again.
-        if stopped || retracted {
-            let (rpm, now) = (speed(lv.dim, pos), lv.game_time());
-            PISTONS_STOPPED.with_borrow_mut(|s| s.insert((lv.dim, pos), (rpm, now)));
-        } else {
+        if !stopped && !retracted {
             crate::create_log!("[create] piston {pos:?}: its state did not change as it stopped");
         }
     }
@@ -2616,7 +2592,7 @@ mod assembly_order_tests {
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
         BEARING_UP, BELT, GRASS, HEAD_EAST, MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED,
-        PISTON_EAST_MOVING, POLE_EAST, TestServer, isolated_assembly,
+        PISTON_EAST_MOVING, POLE_EAST, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::BlockUpdateFlags;
@@ -2764,6 +2740,120 @@ mod assembly_order_tests {
                         }
                     });
                 }
+            },
+        );
+    }
+
+    /// One level tick as the game runs it: the anchors' level tick, the walk, the solve; the
+    /// notices of the mod's own writes after it.
+    fn game_tick(s: &mut TestServer) {
+        s.held_notices = Some(Vec::new());
+        crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
+        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+        crate::glue::kinetics::Solve.level_tick(&mut s.level());
+        s.release_notices();
+    }
+
+    /// `PistonContraption.customBlockRemoval`'s `66 | 16` keeps the piston's kinetic information
+    /// (`KineticBlock.updateIndirectNeighbourShapes` does not run), so no `onSpeedChanged`
+    /// follows its assembly: it moves on at its speed every tick and lands after 32.
+    #[test]
+    fn an_extending_piston_moves_on_through_the_solves_after_its_assembly() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::an_extending_piston_moves_on_through_the_solves_after_its_assembly",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    for (pos, name) in [(MOTOR, MOTOR_UP), (POLE, POLE_EAST), (PISTON, PISTON_EAST)]
+                    {
+                        place(&mut s, pos, name);
+                    }
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    game_tick(&mut s);
+                    let mut ticks = 0;
+                    while with_world(|w| w.dims[0].pistons.is_empty()) == Some(true) {
+                        assert!(ticks < 5, "the piston assembles");
+                        game_tick(&mut s);
+                        ticks += 1;
+                    }
+                    assert_eq!(
+                        s.level().block_state(PISTON),
+                        Some(s.state(PISTON_EAST_MOVING))
+                    );
+                    let mut moved = Vec::new();
+                    for _ in 0..40 {
+                        game_tick(&mut s);
+                        assert_eq!(
+                            with_world(|w| w.dims[0].piston_checks.clone()),
+                            Some(vec![]),
+                            "no `assembleNextTick` after the assembly"
+                        );
+                        match with_world(|w| w.dims[0].pistons.get(&PISTON).map(|m| m.offset))
+                            .flatten()
+                        {
+                            Some(offset) => moved.push(offset),
+                            None => break,
+                        }
+                    }
+                    assert_eq!(moved.len(), 31, "{moved:?}");
+                    assert!(
+                        moved.windows(2).all(|w| w[1] - w[0] == 0.03125),
+                        "{moved:?}"
+                    );
+                    assert_eq!(
+                        s.level().block_state(PISTON),
+                        Some(s.state(PISTON_EAST_EXTENDED))
+                    );
+                    assert_eq!(s.level().block_state(SEGMENT), Some(s.state(HEAD_EAST)));
+                });
+            },
+        );
+    }
+
+    /// A piston that meets the world halfway stops there (`tryDisassemble`) with its speed
+    /// unchanged; the stop's own writes (`3 | 16`) are no speed change, so it stays put.
+    #[test]
+    fn a_piston_stopped_by_the_world_stays_stopped_at_its_speed() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_piston_stopped_by_the_world_stays_stopped_at_its_speed",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let wall = [3, 64, 0];
+                    for (pos, name) in [
+                        (wall, STONE),
+                        (MOTOR, MOTOR_UP),
+                        ([-1, 64, 0], POLE_EAST),
+                        (POLE, POLE_EAST),
+                        (PISTON, PISTON_EAST),
+                    ] {
+                        place(&mut s, pos, name);
+                    }
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    let mut ticks = 0;
+                    while with_world(|w| w.dims[0].pistons.is_empty()) == Some(true) {
+                        assert!(ticks < 5, "the piston assembles");
+                        game_tick(&mut s);
+                        ticks += 1;
+                    }
+                    while with_world(|w| w.dims[0].pistons.is_empty()) == Some(false) {
+                        assert!(ticks < 80, "the piston stops");
+                        game_tick(&mut s);
+                        ticks += 1;
+                    }
+                    assert_eq!(s.level().block_state(SEGMENT), Some(s.state(HEAD_EAST)));
+                    assert_eq!(s.level().block_state(wall), Some(s.state(STONE)));
+                    s.writes.clear();
+                    for _ in 0..20 {
+                        game_tick(&mut s);
+                        assert_eq!(with_world(|w| w.dims[0].pistons.is_empty()), Some(true));
+                    }
+                    assert!(s.writes.is_empty(), "{:?}", s.writes);
+                    assert_eq!(
+                        s.level().block_state(PISTON),
+                        Some(s.state(PISTON_EAST_EXTENDED))
+                    );
+                });
             },
         );
     }
