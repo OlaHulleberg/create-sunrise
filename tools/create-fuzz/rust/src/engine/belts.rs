@@ -548,10 +548,7 @@ mod tests {
 
     #[test]
     fn a_waterlogged_belt_break_leaves_a_waterlogged_shaft_or_water() {
-        let sc: crate::scenario::Scenario =
-            serde_json::from_value(serde_json::json!({"ticks": 1, "blocks": []})).unwrap();
-        let mut r = Run::new(&sc);
-        for (x, part, water, shaft, left) in [
+        let cases = [
             (
                 0,
                 "pulley",
@@ -568,12 +565,23 @@ mod tests {
             ),
             (6, "middle", "true", None, "minecraft:water[level=0]"),
             (9, "middle", "false", None, "minecraft:air"),
-        ] {
-            let pos = [x, 8, 0];
-            let state = format!(
+        ];
+        let belt = |part: &str, water: &str| {
+            format!(
                 "create:belt[casing=false,facing=east,part={part},slope=horizontal,waterlogged={water}]"
-            );
-            r.set_state(pos, &state);
+            )
+        };
+        // A scenario's own blocks are what registers a state in the run's table.
+        let blocks: Vec<_> = cases
+            .iter()
+            .map(|(x, part, water, ..)| serde_json::json!({"pos": [*x, 8, 0], "state": belt(part, water)}))
+            .collect();
+        let sc: crate::scenario::Scenario =
+            serde_json::from_value(serde_json::json!({"ticks": 1, "blocks": blocks})).unwrap();
+        let mut r = Run::new(&sc);
+        for (x, part, water, shaft, left) in cases {
+            let pos = [x, 8, 0];
+            r.set_state(pos, &belt(part, water));
             belt::BreakWorld::replace(&mut r, BeltBreak { pos, shaft });
             assert_eq!(r.name(r.at(pos)), left);
         }
