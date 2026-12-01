@@ -50,6 +50,32 @@ Left to the unit tests: the cracks clearing on both drills and the controls' cli
 
 Not run: rollers across a chunk boundary after save/reload (a roller's mode is not readable without changing it); Java Create; survival.
 
+## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of `cs/fuzz-belts` (this branch plus
+#677) and the uncommitted tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/belt-baseline/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Five waterlogged belt segments (start, three middle, end, `facing=east`) set under `tick freeze`; the middle one at x=12 broken with a left click | Breaking a belt breaks the chain: the pulleys (start, end) are replaced by a shaft and the other segments by air; with water in them, `ProperWaterloggedBlock` leaves the shafts waterlogged and the cells water | x=10 and x=14 became `create:shaft[axis=z,waterlogged=true...]`, x=11..13 `minecraft:water[level=0]` (shots `belt_water_before`/`after`; break particles are not asserted) |
+| An andesite casing, a wrench, a brass casing, a wrench used on a middle segment | `BeltBlock.useItemOn` casing and `onWrenched` (`BeltBlock.java:313-352`): the casing property turns on with a casing item and off with the wrench | `casing=true`, `casing=false`, `casing=true`, `casing=false` in that order |
+
+Not run: Java Create; survival; the break particles on each segment.
+
+## Gantry carriage (#667, #668) in game on Dev `ba1f24e` (branch `cs-integrator-gantry`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Creative world, `tick freeze` for exact setup.
+
+| Case | Create | Port |
+|---|---|---|
+| A carriage on a five-shaft gantry (x 10..14, stone glued on top), the shaft under it removed | `GantryCarriageBlock.neighborChanged`/`canSurvive`: without its shaft the carriage breaks and drops itself | The cell became air and one `create:gantry_carriage` item appeared; the stone stayed |
+| A moving carriage with a stone and planks glued above it on a 13-shaft gantry (motor at the east end of x 9..22 pulling west), run 4 s, `save`, quit, relaunch | The carriage is a contraption that moves along the shafts and is placed back where it stands on disassembly or load | While moving, the carriage cells read air (as in Create). After the reload (game time 2041 -> 3794) the carriage, stone and planks stood stacked at x=10 (the start end), y 151/152/153, nothing lost or duplicated |
+
+Not run: #669's debug log; Java Create; survival; the carriage stalled against another block.
+
 ## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
