@@ -2259,9 +2259,6 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                     amount: n.max(0) as u32,
                 },
             });
-            if let Some(m) = &mut d.tank {
-                m.tank.amount = m.tank.amount.min(m.capacity());
-            }
         }
         held.push(([x, y, z], d));
     }
@@ -2452,7 +2449,10 @@ impl actors::Probe for Reader<'_, '_> {
         let name = lv.state_name(state).unwrap_or_default();
         let same = match filter {
             None => AIRS.contains(&name.as_str()),
-            Some(item) => pave_name(lv, item).is_some_and(|p| p == name),
+            Some(item) => match pave_name(lv, item) {
+                Some(p) => p == name,
+                None => AIRS.contains(&name.as_str()),
+            },
         };
         if same {
             return actors::Fill::Same;
@@ -3424,13 +3424,12 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
 
 /// A roller's `tryFill` placing: one item its filter passes out of the contraption's storage
 /// (`ItemHelper.extract(..., 1, false)`), its block set (`setBlockAndUpdate`; air with no
-/// filter).
+/// filter or one that is no block item, `getStateToPaveWith`).
 fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let filter = a.filter.as_deref();
-    let state = match filter {
-        Some(item) => pave_state(lv, item),
-        None => super::state_with(&*lv.host, "minecraft:air", &[]),
-    };
+    let state = filter
+        .and_then(|item| pave_state(lv, item))
+        .or_else(|| super::state_with(&*lv.host, "minecraft:air", &[]));
     let Some(state) = state else {
         return;
     };
@@ -5557,11 +5556,11 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_tank_holds_no_more_than_its_capacity() {
+    fn three_saved_tanks_of_i32_max_load_whole() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 
         isolated_assembly(
-            "glue::contraptions::actors::tests::a_saved_tank_holds_no_more_than_its_capacity",
+            "glue::contraptions::actors::tests::three_saved_tanks_of_i32_max_load_whole",
             || {
                 let key = [10, 64, 20];
                 let (mut s, _world) = TestServer::with_carts(&[], |_| {});
@@ -5591,7 +5590,7 @@ mod tests {
                         .map(|(_, d)| d.tank.unwrap().tank.amount)
                         .collect()
                 });
-                assert_eq!(amounts, [8_000; 3]);
+                assert_eq!(amounts, [i32::MAX as u32; 3]);
             },
         );
     }
