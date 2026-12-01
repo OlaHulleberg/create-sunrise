@@ -194,6 +194,11 @@ fn storage_name(name: &str) -> bool {
     )
 }
 
+/// Whether a block named `name` that has a block entity is a storage block a contraption carries.
+pub(crate) fn is_storage_name(name: &str) -> bool {
+    storage_name(name) || slot_storage(name).is_some()
+}
+
 /// The block entity slots of Create's storage blocks that ride as mounted storage
 /// (`ItemVaultMountedStorage`: each vault block's 20 stacks; `ToolboxMountedStorage`: a
 /// toolbox's compartments and filters), read and written straight in their block entity.
@@ -226,6 +231,31 @@ pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<
     STORAGE
         .with_borrow_mut(|m| m.remove(&(dim, key)))
         .unwrap_or_default()
+}
+
+/// Whether a stationary interface is connected to contraption `key` (`canTransfer`): what
+/// reaches it reaches the storage lent under `key`.
+pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
+    with_world(|w| {
+        w.dims[dim]
+            .psis
+            .values()
+            .any(|s| s.can_transfer() == Some(key))
+    })
+    .unwrap_or(false)
+}
+
+/// Everything still lent under `key` (its storage and its block data as a save keeps it), taken
+/// back; None when nothing was lent.
+pub(crate) fn take_lent(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+) -> Option<(Vec<([i32; 3], Vec<Option<ItemStack>>)>, Option<Tag>)> {
+    let storage = STORAGE.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
+    if storage.is_none() && !HELD.with_borrow(|m| m.contains_key(&(lv.dim, key))) {
+        return None;
+    }
+    Some((storage.unwrap_or_default(), held_to_nbt(lv, key)))
 }
 
 /// A resolved mounted-storage block at a position: either Create slot storage (vault or

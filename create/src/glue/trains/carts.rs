@@ -396,6 +396,28 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
                 );
             }
         }
+        // `PortableStorageInterfaceBlockEntity` reaches the contraption's storage while it is
+        // connected, not only while the actors tick: it stays lent until the next tick takes
+        // it back (`reclaim_lent`).
+        if actors::interface_holds(dim, key) {
+            actors::lend_storage(dim, key, on.storage.clone());
+            actors::storage_from_nbt(lv, key, on.held.as_ref());
+        }
+    }
+}
+
+/// What interfaces did to the storage left lent after the last tick (`tick_cart_actors`) goes
+/// back into `on`.
+fn reclaim_lent(lv: &ServerLevel<'_>, on: &mut OnCart) {
+    let Some((storage, held)) = crate::glue::contraptions::actors::take_lent(lv, held_key(on.cart))
+    else {
+        return;
+    };
+    if !storage.is_empty() {
+        on.storage = storage;
+    }
+    if on.held.is_some() {
+        on.held = held;
     }
 }
 
@@ -1560,6 +1582,8 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
     // What their block entities and the engine keep for its other blocks rides too.
     let key = held_key(nc.uuid);
+    // What an earlier contraption of this cart left lent is not this one's.
+    let _ = actors::take_lent(lv, key);
     let taken_parts = actors::carry_held(lv, key, pos, &blocks);
     // `removeBlocksFromWorld`: anchors stay. A block that refuses to go stays standing.
     let cells: Vec<([i32; 3], u32)> = blocks
@@ -1805,8 +1829,9 @@ impl EntityPart for ContraptionRider {
 /// place is taken drops. Anchors are not placed (`customBlockPlacement`). Storage blocks take
 /// back what they carried (dropped where none went back). Its actors stop first
 /// (`Contraption.stop`).
-fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], on: OnCart) {
+fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: OnCart) {
     use crate::glue::contraptions::actors;
+    reclaim_lent(lv, &mut on);
     let m = &on.m;
     let origin = [
         at[0].floor() as i32,
@@ -2727,6 +2752,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         }
         let mut on = (*before).clone();
         on.m.turn = turn;
+        reclaim_lent(lv, &mut on);
         // The coal burnt is only taken from the saved storage; the fuel it gives is set once
         // that is saved.
         let mut refuels = Vec::new();
@@ -3750,6 +3776,65 @@ mod tests {
                         panic!("the storage block should still ride: {:?}", on.storage);
                     };
                     assert_eq!(slots[0].as_ref().map(ItemStack::count), Some(2));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_connected_interface_reaches_the_carts_storage_between_ticks() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_connected_interface_reaches_the_carts_storage_between_ticks",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let diamond = s
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                let key = held_key(nc.uuid);
+                let mut on = OnCart {
+                    cart: nc.uuid,
+                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
+                    link: None,
+                    storage: vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)])],
+                    glue: Vec::new(),
+                    held: None,
+                    carried: create_engine::actors::Carried {
+                        actors: vec![create_engine::actors::Actor::new(
+                            [0, 1, 0],
+                            Kind::Deployer,
+                            Dir::Up,
+                            -1,
+                        )],
+                        ..Default::default()
+                    },
+                };
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    tick_cart_actors(&mut lv, &nc, &mut on);
+                    assert!(actors::storage_stacks(0, key).is_empty());
+
+                    let mut connected = create_engine::psi::Stationary::default();
+                    connected.start_transferring_to(key, 1.0);
+                    connected.on_content_transferred();
+                    crate::glue::world::with_world(|w| {
+                        w.dims[0].psis.insert([9, 64, 9], connected)
+                    });
+                    tick_cart_actors(&mut lv, &nc, &mut on);
+                    let held: u32 = actors::storage_stacks(0, key)
+                        .iter()
+                        .map(ItemStack::count)
+                        .sum();
+                    assert_eq!(held, 3);
+
+                    // An interface took two between the ticks; the next tick keeps that.
+                    let (offset, mut slots) = actors::lent_back(0, key).remove(0);
+                    slots[0] = slots[0].take().and_then(|s| s.shrink(2));
+                    actors::lend_storage(0, key, vec![(offset, slots)]);
+                    reclaim_lent(&lv, &mut on);
+                    assert_eq!(on.storage[0].1[0].as_ref().map(ItemStack::count), Some(1));
+                    assert!(actors::storage_stacks(0, key).is_empty());
                 });
             },
         );
