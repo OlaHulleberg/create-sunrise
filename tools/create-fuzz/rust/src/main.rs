@@ -230,7 +230,6 @@ fn fuzz_seeds(seeds: &[u64], batch: usize) {
             let java = java::run(&fuzz_dir(), &cases[range.clone()]);
             let group = &cases[range];
             let mut unstable = vec![false; group.len()];
-            let mut stale = vec![allow::StaleNetworkMembers::default(); group.len()];
             for (offset, delta) in [(1, 3), (17, 7)] {
                 let replay = java::varied(
                     &fuzz_dir(),
@@ -240,14 +239,6 @@ fn fuzz_seeds(seeds: &[u64], batch: usize) {
                 );
                 for (i, ((sc, j), again)) in group.iter().zip(&java).zip(&replay).enumerate() {
                     if !unstable[i] && !compare::diff(j, again).is_empty() {
-                        if let Some(found) = allow::StaleNetworkMembers::between(j, again) {
-                            stale[i].merge(found);
-                            println!(
-                                "seed {}: java network sizes differ by stale members",
-                                sc.seed
-                            );
-                            continue;
-                        }
                         unstable[i] = true;
                         counts.unstable += 1;
                         #[derive(serde::Serialize)]
@@ -270,9 +261,9 @@ fn fuzz_seeds(seeds: &[u64], batch: usize) {
                     }
                 }
             }
-            for (i, ((sc, j), stale)) in group.iter().zip(&java).zip(stale).enumerate() {
+            for (i, (sc, j)) in group.iter().zip(&java).enumerate() {
                 if !unstable[i] {
-                    record_inner(sc, j, &mut counts, false, stale);
+                    record_inner(sc, j, &mut counts, false);
                 }
             }
         }
@@ -331,20 +322,15 @@ impl Counts {
     }
 }
 fn record(sc: &Scenario, j: &Snapshot, counts: &mut Counts) -> bool {
-    record_inner(sc, j, counts, true, allow::StaleNetworkMembers::default())
+    record_inner(sc, j, counts, true)
 }
-fn record_inner(
-    sc: &Scenario,
-    j: &Snapshot,
-    counts: &mut Counts,
-    verify_java: bool,
-    mut stale: allow::StaleNetworkMembers,
-) -> bool {
+fn record_inner(sc: &Scenario, j: &Snapshot, counts: &mut Counts, verify_java: bool) -> bool {
     let found = std::env::var_os("FUZZ_FOUND")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../found"));
     std::fs::create_dir_all(&found).unwrap();
     let r = engine::run_like(sc, j);
+    let diffs = compare::diff(j, &r);
     if [j, &r].iter().any(|snapshot| {
         snapshot
             .unavailable
@@ -367,7 +353,7 @@ fn record_inner(
                 scenario: sc,
                 java: j,
                 rust: &r,
-                diffs: &compare::diff(j, &r),
+                diffs: &diffs,
             },
         );
         println!("seed {}: driver unsupported (fluid containment)", sc.seed);
@@ -389,16 +375,7 @@ fn record_inner(
         .pop()
         .unwrap();
         let disagreement = compare::diff(j, &rerun);
-        if let Some(found) = (!disagreement.is_empty())
-            .then(|| allow::StaleNetworkMembers::between(j, &rerun))
-            .flatten()
-        {
-            stale.merge(found);
-            println!(
-                "seed {}: java network sizes differ by stale members",
-                sc.seed
-            );
-        } else if !disagreement.is_empty() {
+        if !disagreement.is_empty() {
             counts.unstable += 1;
             println!(
                 "Java variation seed {} rerun {}: {:?}",
@@ -422,15 +399,10 @@ fn record_inner(
             return true;
         }
     }
-    let diffs = if stale.is_empty() {
-        compare::diff(j, &r)
-    } else {
-        let (mut j, mut r) = (j.clone(), r.clone());
-        stale.apply(&mut j);
-        stale.apply(&mut r);
-        compare::diff(&j, &r)
-    };
     if diffs.is_empty() {
+        if allow::stale_network_members_differ(j, &r) {
+            println!("seed {}: network sizes differ by stale members", sc.seed);
+        }
         counts.matched += 1;
         return true;
     }
