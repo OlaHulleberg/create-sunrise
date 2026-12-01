@@ -9,10 +9,10 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::saved;
 use crate::glue::names::Named as _;
+use crate::platform::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
 use create_engine::spout::{self, Filling};
 use create_engine::tank::Fluid;
 use create_engine::{belt, sequenced};
-use mod_api::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
 
 /// `count` of `item`; a potion named with its contents (`tank::potion_item`, as a filled water
 /// bottle, `spout::WATER_BOTTLE`) holds them (`PotionContents` of its potion), and a stack a
@@ -24,7 +24,7 @@ pub(super) fn stack_of(host: &dyn ServerHost, item: &str, count: u32) -> Option<
 /// The item a stack is to spouts, drains and tanks: its id, and a potion with its whole
 /// contents (`tank::potion_item`; its other components, a name or enchantments, aside, as
 /// `PotionFluidHandler.getFluidFromPotionItem` reads only the contents).
-pub(super) fn item_name(host: &dyn mod_api::Host, stack: &ItemStack) -> String {
+pub(super) fn item_name(host: &dyn crate::platform::Host, stack: &ItemStack) -> String {
     crate::glue::logistics::items::potion_name(host, stack)
         .unwrap_or_else(|| stack.item().name(host))
 }
@@ -230,7 +230,7 @@ pub(super) fn spout_on_belt(
 /// stack when the outputs are full, for the caller to drop.
 fn fill_held(
     host: &mut dyn ServerHost,
-    entity: mod_api::BlockEntityRef,
+    entity: crate::platform::BlockEntityRef,
     item: &str,
     count: u32,
     out: &str,
@@ -449,7 +449,7 @@ pub(super) fn drain_landed(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut 
 pub(super) fn give_back_drained(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
 ) {
     let dim = lv.dim;
     let Some(held) =

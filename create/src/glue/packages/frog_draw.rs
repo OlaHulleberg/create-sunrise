@@ -12,7 +12,7 @@
 use super::super::server::ServerLevel;
 use super::{body, chain, with};
 use crate::glue::names::Named as _;
-use mod_api::{
+use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
     Tag, TerrainModelOptions,
 };
@@ -73,7 +73,7 @@ thread_local! {
 
     static SENT: RefCell<HashMap<(usize, [i32; 3]), Shown>> = RefCell::new(HashMap::new());
     static KEPT: RefCell<HashMap<(usize, [i32; 3]), Kept>> = RefCell::new(HashMap::new());
-    static MODEL_REFS: RefCell<HashMap<&'static str, mod_api::ModelRef>> = RefCell::new(HashMap::new());
+    static MODEL_REFS: RefCell<HashMap<&'static str, crate::platform::ModelRef>> = RefCell::new(HashMap::new());
 }
 
 pub(super) fn reset() {
@@ -84,7 +84,7 @@ pub(super) fn reset() {
 /// A client tick: the block under the crosshair, for the nameplates.
 pub(super) fn client_tick(host: &dyn ClientHost) {
     let hovered = match host.crosshair_target() {
-        Some(mod_api::CrosshairTarget::Block { pos, .. }) => Some([pos.x, pos.y, pos.z]),
+        Some(crate::platform::CrosshairTarget::Block { pos, .. }) => Some([pos.x, pos.y, pos.z]),
         _ => None,
     };
     HOVERED.set(hovered);
@@ -141,7 +141,7 @@ fn manual_open(opened: Option<i64>, closed: Option<i64>, now: f32) -> f32 {
 pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now = lv.game_time();
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let players: Vec<u128> = lv.players().iter().map(|p| p.uuid()).collect();
     let shown: Vec<([i32; 3], Shown)> = with(dim, |pk| {
         pk.ports
@@ -297,7 +297,7 @@ fn sounds_on_start(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Shown) {
     let Some(rope) = lv.host.block_state_id("create:rope") else {
         return;
     };
-    let options = mod_api::ParticleOptions::simple(key);
+    let options = crate::platform::ParticleOptions::simple(key);
     // Five at the point, up to a quarter below it.
     let _ = lv.level.send_particles(
         &mut *lv.host,
@@ -316,7 +316,7 @@ fn play(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str, volume: f32, pitch
         &mut *lv.host,
         sound,
         at,
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         volume,
         pitch,
         None,
@@ -337,9 +337,12 @@ fn random(lv: &ServerLevel<'_>, pos: [i32; 3]) -> f32 {
 
 /// `FrogportBlockEntity.use`: goggles in the main hand go on a frogport without them (the
 /// stack is kept), with the gold armour's sound.
-pub(super) fn put_on_goggles(lv: &mut ServerLevel<'_>, click: &mod_api::BlockClick<'_>) -> bool {
-    let host: &dyn mod_api::Host = &*lv.host;
-    if click.hand != mod_api::Hand::Main
+pub(super) fn put_on_goggles(
+    lv: &mut ServerLevel<'_>,
+    click: &crate::platform::BlockClick<'_>,
+) -> bool {
+    let host: &dyn crate::platform::Host = &*lv.host;
+    if click.hand != crate::platform::Hand::Main
         || click
             .stack
             .is_none_or(|s| s.item().name(host) != "create:goggles")
@@ -361,7 +364,7 @@ pub(super) fn put_on_goggles(lv: &mut ServerLevel<'_>, click: &mod_api::BlockCli
             &mut *lv.host,
             "minecraft:item.armor.equip_gold",
             at,
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             0.5,
             1.0,
             None,
@@ -376,7 +379,7 @@ fn model(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, file: &'s
             .then(|| MODEL_REFS.with_borrow(|m| m.get(file).copied()))
             .flatten();
         let m = cached.or_else(|| {
-            let id = mod_api::Identifier::parse(file).ok()?;
+            let id = crate::platform::Identifier::parse(file).ok()?;
             let m = host.render_assets().model(&id).ok()?;
             MODEL_REFS.with_borrow_mut(|c| c.insert(file, m));
             Some(m)
@@ -404,15 +407,15 @@ fn flag(c: &Compound, k: &str) -> bool {
 /// The frogport's drawing on the shared block entity type.
 pub(super) struct FrogDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for FrogDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for FrogDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.block != "create:package_frogport" {
@@ -578,7 +581,7 @@ impl BlockEntityPart for FrogDraw {
 /// in the world and faded through walls over a translucent background, lit as the block is.
 pub(super) fn submit_custom_geometry(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     // The crosshair's block as the last client tick saw it.
     let Some(pos) = HOVERED.get() else {
@@ -610,8 +613,8 @@ pub(super) fn submit_custom_geometry(
         return;
     }
     let light = level
-        .brightness(host, mod_api::LightLayer::Sky, pos)
-        .zip(level.brightness(host, mod_api::LightLayer::Block, pos))
+        .brightness(host, crate::platform::LightLayer::Sky, pos)
+        .zip(level.brightness(host, crate::platform::LightLayer::Block, pos))
         .map_or(0xF0, |(sky, block)| {
             ((sky & 0xF) << 4 | (block & 0xF)) as u8
         });
@@ -624,8 +627,8 @@ pub(super) fn submit_custom_geometry(
             f64::from(pos[1]) + 0.75,
             f64::from(pos[2]) + 0.5,
         ],
-        &mod_api::Text::literal(&address),
-        mod_api::NameTagOptions::new(true, true, light)
+        &crate::platform::Text::literal(&address),
+        crate::platform::NameTagOptions::new(true, true, light)
             .with_faded_alpha(0x20)
             .with_exact_light(),
     );

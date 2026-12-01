@@ -6,14 +6,14 @@ use super::stacks;
 use crate::glue::logistics::{insert_into_from, random_angle, upright};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use create_engine::crafter::{self, Phase, Pointing};
-use create_engine::kinetics::Dir;
-use create_engine::{Block, belt, crafter_input};
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockEntityItemError, BlockFace, BlockSide, Direction, HostTransaction, ITEMS,
     ItemResource, ItemStack, LevelRef, Overanswered, PlayerRef, ResourceHandler, ServerHost,
     SupportType, TransactionContext, TransactionError,
 };
+use create_engine::crafter::{self, Phase, Pointing};
+use create_engine::kinetics::Dir;
+use create_engine::{Block, belt, crafter_input};
 
 /// A mechanical crafter's facing and pointing; None for any other block.
 pub fn crafter_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(Dir, Pointing)> {
@@ -592,13 +592,16 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
         }
         let grid_tag = |grid: &[((i32, i32), String)]| {
-            mod_api::Tag::List(
+            crate::platform::Tag::List(
                 grid.iter()
                     .map(|((x, y), item)| {
-                        mod_api::Tag::Compound(mod_api::Compound::from([
-                            ("x".into(), mod_api::Tag::Int(*x)),
-                            ("y".into(), mod_api::Tag::Int(*y)),
-                            ("id".into(), mod_api::Tag::String(item.as_str().into())),
+                        crate::platform::Tag::Compound(crate::platform::Compound::from([
+                            ("x".into(), crate::platform::Tag::Int(*x)),
+                            ("y".into(), crate::platform::Tag::Int(*y)),
+                            (
+                                "id".into(),
+                                crate::platform::Tag::String(item.as_str().into()),
+                            ),
                         ]))
                     })
                     .collect(),
@@ -607,21 +610,28 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
         let before = BEFORE_CRAFT
             .with_borrow(|b| b.get(&(dim, pos)).cloned())
             .unwrap_or_default();
-        let mut c = mod_api::Compound::from([
+        let mut c = crate::platform::Compound::from([
             ("G".into(), grid_tag(&crafter.grid)),
             ("B".into(), grid_tag(&before)),
-            ("S".into(), mod_api::Tag::Long(began)),
-            ("D".into(), mod_api::Tag::Int(count_down)),
-            ("P".into(), mod_api::Tag::Int(phase as i32)),
+            ("S".into(), crate::platform::Tag::Long(began)),
+            ("D".into(), crate::platform::Tag::Int(count_down)),
+            ("P".into(), crate::platform::Tag::Int(phase as i32)),
             (
                 "C".into(),
-                mod_api::Tag::Byte(i8::from(crafter_covered(dim, pos))),
+                crate::platform::Tag::Byte(i8::from(crafter_covered(dim, pos))),
             ),
         ]);
         if let Some(item) = crafter_slot(lv, pos) {
-            c.insert("I".into(), mod_api::Tag::String(item.as_str().into()));
+            c.insert(
+                "I".into(),
+                crate::platform::Tag::String(item.as_str().into()),
+            );
         }
-        super::basin::set_shown(lv, pos, &[(CRAFTER_KEY, Some(mod_api::Tag::Compound(c)))]);
+        super::basin::set_shown(
+            lv,
+            pos,
+            &[(CRAFTER_KEY, Some(crate::platform::Tag::Compound(c)))],
+        );
     }
 }
 

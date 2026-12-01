@@ -12,14 +12,14 @@
 use super::super::net;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionKey,
     InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, PrepareRenderBuffersEvent,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Text,
     WorldDepth, WorldLine, WorldQuad,
 };
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 
 /// Client to server: `S` and a selection to save, `M` and a status message to show, `Y` a held
@@ -157,7 +157,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
             let replaceable = host
                 .level(host.dimension())
                 .and_then(|l| l.block_state(&*host, pos))
-                .and_then(|s| mod_api::HostBlockStates::block_states(&*host).replaceable(s))
+                .and_then(|s| crate::platform::HostBlockStates::block_states(&*host).replaceable(s))
                 .unwrap_or(false);
             if matches!(face, Dir::Up | Dir::Down) && !replaceable {
                 let o = face.offset();
@@ -448,7 +448,7 @@ fn inside(r: [f32; 4], at: [f32; 2]) -> bool {
     at[0] >= r[0] && at[0] < r[0] + r[2] && at[1] >= r[1] && at[1] < r[1] + r[3]
 }
 
-fn item_key(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
+fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
     Identifier::parse(id).ok().and_then(|i| host.item_key(&i))
 }
 

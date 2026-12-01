@@ -11,7 +11,7 @@ use super::super::subsystem;
 use super::super::world::with_world;
 use super::railway::{railway_ready, send_trains};
 use crate::glue::names::Named as _;
-use mod_api::{PlayerRef, ServerHost, Text};
+use crate::platform::{PlayerRef, ServerHost, Text};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -54,13 +54,13 @@ pub fn client_reset() {
 
 /// A client tick: with a wrench in hand, the track block under the crosshair is told to the
 /// server when it changes (`relocateClient` reads `mc.hitResult`; the server keeps the pick).
-pub fn client_tick(host: &mut dyn mod_api::ClientHost) {
+pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
     let wrench = host
         .local_player()
-        .and_then(|p| crate::glue::items::held(&*host, p, mod_api::Hand::Main))
+        .and_then(|p| crate::glue::items::held(&*host, p, crate::platform::Hand::Main))
         .is_some_and(|s| s.item().name(&*host) == "create:wrench");
     let track = match host.crosshair_target() {
-        Some(mod_api::CrosshairTarget::Block { pos, state, .. }) if wrench => {
+        Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) if wrench => {
             let id = super::super::states::id(state);
             let is_track = id
                 .and_then(|id| {
@@ -130,7 +130,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let host = &*lv.host;
-        let wrench = crate::glue::items::held(host, player, mod_api::Hand::Main)
+        let wrench = crate::glue::items::held(host, player, crate::platform::Hand::Main)
             .is_some_and(|s| s.item().name(host) == "create:wrench");
         let entity = player.entity();
         let hovered = HOVERS.with_borrow(|h| h.get(&uuid).copied());
@@ -200,7 +200,7 @@ pub fn server_message(data: &[u8]) {
 /// next, 0.925 below them, a quarter block thick for a bogey's own pair and a sixth across the
 /// gap to the next, green (`0x95CD41`), the last red (`0xEA5C2B`) where the train won't fit. Each
 /// is drawn as its box's top face and its centre line.
-pub fn prepare_render_buffers(event: &mut mod_api::PrepareRenderBuffersEvent<'_>) {
+pub fn prepare_render_buffers(event: &mut crate::platform::PrepareRenderBuffersEvent<'_>) {
     let (quads, lines) = PREVIEW.with_borrow(|p| {
         let mut quads = Vec::new();
         let mut lines = Vec::new();
@@ -228,19 +228,19 @@ pub fn prepare_render_buffers(event: &mut mod_api::PrepareRenderBuffersEvent<'_>
                     [c(a, -1.0), c(a, 1.0), c(b, 1.0), c(b, -1.0)],
                     [c(b, -1.0), c(b, 1.0), c(a, 1.0), c(a, -1.0)],
                 ] {
-                    quads.push(mod_api::WorldQuad::new(
+                    quads.push(crate::platform::WorldQuad::new(
                         corners,
                         colour,
-                        mod_api::WorldDepth::Tested,
+                        crate::platform::WorldDepth::Tested,
                     ));
                 }
             }
-            lines.push(mod_api::WorldLine::new(
+            lines.push(crate::platform::WorldLine::new(
                 a,
                 b,
                 colour,
                 2.0,
-                mod_api::WorldDepth::Tested,
+                crate::platform::WorldDepth::Tested,
             ));
         }
         (quads, lines)
@@ -258,7 +258,7 @@ fn say(
 ) {
     let mut text = Text::translate(key, args);
     if let Some(c) = colour {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some(c.to_owned());
         text = text.with_style(style);
     }
@@ -318,7 +318,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         return false;
     };
     let host = &mut *lv.host;
-    let wrench = crate::glue::items::held(&*host, player, mod_api::Hand::Main)
+    let wrench = crate::glue::items::held(&*host, player, crate::platform::Hand::Main)
         .is_some_and(|s| s.item().name(&*host) == "create:wrench");
     if crate::glue::items::sneaking(&*host, player) || !wrench || pick.dim != lv.dim {
         PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));

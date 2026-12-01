@@ -10,15 +10,15 @@ use super::{
 };
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::Block;
-use create_engine::copycat::{self as cc, Drawn, Shape, Special, Use};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, BlockState, CanHarvestBlockEvent,
     ClientHost, Compound, DestroyProgressEvent, Direction, FrictionEvent, Hand, HostBlockStates,
     HostSide, InteractionResult, ItemPart, ItemStack, LightEmissionEvent, OnBlockPlacedByEvent,
     PlayerRef, ServerHost, SoundSource, StateForPlacementEvent, Tag, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::copycat::{self as cc, Drawn, Shape, Special, Use};
+use create_engine::kinetics::Dir;
 
 fn dir(d: Direction) -> Dir {
     Dir::ALL[d as usize]
@@ -62,7 +62,7 @@ fn play(lv: &mut ServerLevel<'_>, sound: &str, pos: [i32; 3], volume: f32, pitch
 fn helper(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
     stack: &ItemStack,
     state: BlockState,
     shape: Shape,
@@ -77,7 +77,7 @@ fn helper(
         .is_some_and(|t| t.starts_with("minecraft:water"));
     let base = lv.host.block_state_default(state.block())?;
     let mut next = base;
-    let facts = mod_api::HostBlockStates::block_states(&*lv.host);
+    let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
     let mut props: Vec<(&str, String)> = vec![("waterlogged", water.to_string())];
     for k in ["facing", "half"] {
         if let Ok(Some(v)) = state.property(&facts, k) {
@@ -156,17 +156,17 @@ fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
 /// The copycat panel's and step's block moments.
 pub(super) struct CopycatBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CopycatBlock {
     /// `CopycatBlock.useItemOn`: a block it takes becomes its material (one consumed, none in
     /// creative), the same block again turns it (`cycleMaterial`); anything else passes to the
     /// item's own use (the wrench's is `Copycats::wrench_used`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -249,7 +249,7 @@ impl BlockPart for CopycatBlock {
     /// (upper half under a block or high on a side).
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
@@ -285,7 +285,7 @@ impl BlockPart for CopycatBlock {
 
     /// `CopycatBlock.getFriction`: the material's, at the copycat's position (`getMaterial`:
     /// air without a block entity, the copycat base without a material).
-    fn friction(&self, level: mod_api::LevelSide<'_>, event: &mut FrictionEvent) {
+    fn friction(&self, level: crate::platform::LevelSide<'_>, event: &mut FrictionEvent) {
         let (level, server) = states::level_view(level);
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         let material = match level.block_entity(pos) {
@@ -303,7 +303,7 @@ impl BlockPart for CopycatBlock {
     /// material's light.
     fn light_emission(
         &self,
-        host: &dyn mod_api::Host,
+        host: &dyn crate::platform::Host,
         event: &mut LightEmissionEvent,
     ) -> Option<u8> {
         let level = host.level(event.dimension.key().id())?;
@@ -317,13 +317,13 @@ impl BlockPart for CopycatBlock {
     /// (`Player.hasCorrectToolForDrops`). The server reads the material from its own copycats:
     /// the break's drops are asked after the block entity is gone.
     fn can_harvest_block(&self, host: HostSide<'_>, event: &mut CanHarvestBlockEvent) {
-        let (host, material): (&dyn mod_api::Host, _) = match host {
+        let (host, material): (&dyn crate::platform::Host, _) = match host {
             HostSide::Server(h) => {
                 let material = server_material(&mut *h, event.player, event.pos);
                 (&*h, material)
             }
             HostSide::Client(h) => {
-                let h: &dyn mod_api::Host = &*h;
+                let h: &dyn crate::platform::Host = &*h;
                 let material = h.entity(event.player).map(|e| {
                     e.level(h)
                         .and_then(|level| h.block_entity(level, event.pos))
@@ -431,7 +431,7 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: PlayerRef)
 /// The copycat items: `CopycatBlock.setPlacedBy`.
 pub(super) struct CopycatItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for CopycatItem {
     /// `setPlacedBy`: a block in the placer's off hand becomes the material, turned to the side
     /// nearest their view.
@@ -478,13 +478,13 @@ impl ItemPart for CopycatItem {
 /// The copycat's block entity: what it shows reaches its clients, which draw it.
 pub(super) struct CopycatEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CopycatEntity {}
 
 /// How far the material is drawn outside the copycat's box, over the copycat's own model.
 const OVER: f32 = 1.0 / 512.0;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for CopycatEntity {
     fn block_entity_update_tag(
         &self,
@@ -503,15 +503,15 @@ impl BlockEntityPart for CopycatEntity {
     /// none; a panel's trapdoor whole and its bars as the copycat bars' model.
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
 }
 
 impl CopycatEntity {
-    fn submit(&self, host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some(shape) = shape_of(host, event.state) else {
             return;
         };
@@ -533,7 +533,7 @@ impl CopycatEntity {
         super::shown::set_client(event.pos, material.filter(|_| !text.is_empty()));
         // `getSoundType` on this client: the material's.
         super::sound::set_client(event.pos, &text, || {
-            material.and_then(|m| mod_api::HostBlockStates::block_states(host).sound(m))
+            material.and_then(|m| crate::platform::HostBlockStates::block_states(host).sound(m))
         });
         let Some(material) = material else {
             return;

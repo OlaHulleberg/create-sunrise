@@ -18,11 +18,11 @@
 //! its slots hold, so the engine drops only what is not mirrored.
 
 use super::{Block, ServerLevel, body, center, drop_stack, inv, unwrap, with};
-use create_engine::package;
-use mod_api::{
+use crate::platform::{
     BlockEntityItemError, BlockEntityRef, BlockSide, HostTransaction, ItemResource, ItemStack,
     ModContainer, Overanswered, ResourceHandler, ServerHost, TransactionContext, TransactionError,
 };
+use create_engine::package;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -84,7 +84,7 @@ pub(super) fn reset() {
 
 /// The packagers' slots (two) and the ports' (18), reached by no face through the game's own
 /// handler (`provide` answers for them first).
-pub(super) fn register(r: &mut dyn mod_api::Registrar) {
+pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     for &b in Block::ALL
         .iter()
         .filter(|&&b| super::is_packager(b) || super::is_port(b))
@@ -273,7 +273,7 @@ pub(super) fn contents_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(e) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let slot = |host: &dyn mod_api::Host, i: u32| e.item_slot(host, i).ok().flatten();
+    let slot = |host: &dyn crate::platform::Host, i: u32| e.item_slot(host, i).ok().flatten();
     let now = slot(&*lv.host, HELD);
     let last = MIRRORED.with_borrow(|m| m.get(&(dim, pos)).cloned().flatten());
     if now.is_none() && last.is_some() {
@@ -326,13 +326,13 @@ pub(crate) fn provide(
 /// `PackagePortAutomationInventoryWrapper` over the port's 18 slots: in, a package not for it,
 /// into an empty slot; out, a package for it.
 struct PortItems {
-    level: mod_api::LevelRef,
+    level: crate::platform::LevelRef,
     pos: [i32; 3],
     dim: usize,
 }
 
 impl PortItems {
-    fn slot(&self, host: &dyn mod_api::Host, i: usize) -> Option<ItemStack> {
+    fn slot(&self, host: &dyn crate::platform::Host, i: usize) -> Option<ItemStack> {
         host.block_entity(self.level, self.pos)?
             .item_slot(host, i as u32)
             .ok()
@@ -448,17 +448,17 @@ impl ResourceHandler<ItemResource> for PortItems {
 
 /// `PackagerItemHandler`: one slot, the held box.
 struct PackagerItems {
-    level: mod_api::LevelRef,
+    level: crate::platform::LevelRef,
     pos: [i32; 3],
     dim: usize,
 }
 
 impl PackagerItems {
-    fn entity(&self, host: &dyn mod_api::Host) -> Option<BlockEntityRef> {
+    fn entity(&self, host: &dyn crate::platform::Host) -> Option<BlockEntityRef> {
         host.block_entity(self.level, self.pos)
     }
 
-    fn slot(&self, host: &dyn mod_api::Host, i: u32) -> Option<ItemStack> {
+    fn slot(&self, host: &dyn crate::platform::Host, i: u32) -> Option<ItemStack> {
         self.entity(host)?.item_slot(host, i).ok().flatten()
     }
 }

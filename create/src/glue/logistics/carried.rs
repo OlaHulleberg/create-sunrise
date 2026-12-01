@@ -11,9 +11,9 @@ use super::{brass_from_tag, brass_to_nbt, tunnel_filters_from_nbt, tunnel_filter
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::pos::checked_add;
-use mod_api::{Compound, ItemStack, Tag};
 
 pub(crate) const FILTER: &str = "Filter";
 const AMOUNT: &str = "FilterAmount";

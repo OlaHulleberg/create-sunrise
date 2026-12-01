@@ -9,17 +9,17 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
+use crate::platform::HostBlockStates;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
+    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
+    RegistrationContext, Tag,
+};
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
-use mod_api::HostBlockStates;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
-    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
-    RegistrationContext, Tag,
-};
 use std::sync::OnceLock;
 
 /// The type's id: every Create block the world keeps state for.
@@ -137,8 +137,8 @@ impl Subsystem for Kinetics {
 
     fn client_message(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        player: mod_api::PlayerRef,
+        host: &mut dyn crate::platform::ServerHost,
+        player: crate::platform::PlayerRef,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -160,7 +160,7 @@ impl Subsystem for Kinetics {
     fn screen_render_post(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         super::sequencer::screen_render_post(host, event);
     }
@@ -168,27 +168,31 @@ impl Subsystem for Kinetics {
     fn screen_mouse_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> crate::platform::Flow {
         super::sequencer::screen_mouse_pressed(host, event)
     }
 
     fn screen_mouse_scrolled(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
+    ) -> crate::platform::Flow {
         super::sequencer::screen_mouse_scrolled(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+    fn screen_closing(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
         super::sequencer::screen_closing(host, event);
     }
 
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        _player: mod_api::PlayerRef,
+        _player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         clicked: Dir,
@@ -275,7 +279,7 @@ impl Subsystem for Kinetics {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        flags: mod_api::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         let taken = WRITTEN_NOW.with_borrow_mut(|m| match m.get(&(dim, pos)) {
             Some(&(from, taken)) if from == old => {
@@ -291,7 +295,7 @@ impl Subsystem for Kinetics {
                     pos,
                     old,
                     new,
-                    flags.contains(mod_api::BlockUpdateFlags::KNOWN_SHAPE),
+                    flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE),
                 );
             }
             [old, new].iter().any(|&s| {
@@ -693,7 +697,7 @@ fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
 /// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
 /// the engine detaches and takes the new state, which is written here as Java's `setBlock` does.
 pub(crate) fn transmission_neighbor_changed(
-    level: &mut dyn mod_api::LevelWriteHost,
+    level: &mut dyn crate::platform::LevelWriteHost,
     dim: usize,
     pos: [i32; 3],
     state: u32,
@@ -710,7 +714,7 @@ pub(crate) fn transmission_neighbor_changed(
     };
     let value = if signal { "true" } else { "false" };
     let flags = if write.known_shape {
-        super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE
+        super::server::UPDATE_CLIENTS | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
     } else {
         super::server::UPDATE_CLIENTS
     };
@@ -752,7 +756,8 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
                         lv.set_state(
                             pos,
                             next,
-                            super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE,
+                            super::server::UPDATE_CLIENTS
+                                | crate::platform::BlockUpdateFlags::KNOWN_SHAPE,
                         )
                     })
             } else {
@@ -1137,8 +1142,8 @@ pub fn forget_freeze() {
 /// The theoretical speed of the first part of the block entity at `pos` of `level`, and whether
 /// its network is overstressed, as its clients last heard.
 pub fn shown_theory(
-    host: &dyn mod_api::Host,
-    level: mod_api::LevelRef,
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> (f32, bool) {
     let Some(d) = host.block_entity(level, pos).and_then(|e| e.data(host)) else {
@@ -1154,7 +1159,11 @@ pub fn shown_theory(
 
 /// The speeds the block entity at `pos` of `level` shows (on a client, what its update tag
 /// brought).
-pub fn shown_speeds(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> [f32; 2] {
+pub fn shown_speeds(
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+) -> [f32; 2] {
     host.block_entity(level, pos)
         .and_then(|e| e.data(host))
         .map_or([0.0; 2], |d| speeds_of(&d))
@@ -1163,19 +1172,19 @@ pub fn shown_speeds(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i3
 /// The kinetic block entity: found by the world when it loads, drawn by its parts.
 struct KineticEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for KineticEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for KineticEntity {
-    fn can_place_item(&self, event: &mut mod_api::CanPlaceItemEvent<'_>) -> Option<bool> {
+    fn can_place_item(&self, event: &mut crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
         super::processing::can_place_item(event)
     }
 
     fn pre_remove_side_effects(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::PreRemoveSideEffectsEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
     ) {
         super::processing::spill_removed(event);
     }
@@ -1247,7 +1256,7 @@ impl BlockEntityPart for KineticEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -1454,7 +1463,7 @@ fn draw_turning_colored(
         return draw_turning(draw, block, own, d);
     };
     draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
-    let options = mod_api::TerrainModelOptions::default().with_color(color);
+    let options = crate::platform::TerrainModelOptions::default().with_color(color);
     if draw.terrain_model(model, options).is_err() {
         crate::glue::states::draw_block(&mut *draw, key, &props);
     }

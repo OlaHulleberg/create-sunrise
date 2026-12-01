@@ -8,7 +8,7 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::{level_index, with_world};
-use mod_api::{ClientHost, PlayerRef, ServerHost, SoundPlay, SoundRef, SoundSource};
+use crate::platform::{ClientHost, PlayerRef, ServerHost, SoundPlay, SoundRef, SoundSource};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -96,7 +96,7 @@ pub fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     if let Some(lv) = ServerLevel::new(host, &dimension)
         && let Some(at) = player.entity().position(&*lv.host)
     {
-        let context = mod_api::GameEventContext {
+        let context = crate::platform::GameEventContext {
             source_entity: Some(player.entity()),
             affected_state: None,
         };
@@ -108,7 +108,10 @@ pub fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
 /// `ArrivalSoundQueue.getFirstWhistle`: the first steam whistle the carriages carry, whether it
 /// is large, and its honk pitch (12 up for a small one, less its own `Pitch`, which its
 /// extensions above it give).
-fn first_whistle(host: &dyn mod_api::Host, cars: &[Vec<([i32; 3], u32)>]) -> Option<(bool, i32)> {
+fn first_whistle(
+    host: &dyn crate::platform::Host,
+    cars: &[Vec<([i32; 3], u32)>],
+) -> Option<(bool, i32)> {
     for blocks in cars {
         let mut sorted: Vec<&([i32; 3], u32)> = blocks.iter().collect();
         sorted.sort_by_key(|(o, _)| *o);

@@ -7,8 +7,8 @@
 use super::{Item, is};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use mod_api::text::TextStyle;
-use mod_api::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
+use crate::platform::text::TextStyle;
+use crate::platform::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
 
 /// `FontHelper.Palette.STANDARD_CREATE`: the primary and highlight colours.
 const PRIMARY: &str = "#C9974C";
@@ -38,7 +38,7 @@ fn line(parts: Vec<Text>) -> (Text, u32) {
 
 /// `ItemDescription.getTooltipTranslationKey`: the description id, or the one Create gives
 /// a family of items (`useKey`, `referKey`).
-fn description_key(host: &dyn ClientHost, item: mod_api::ItemKey) -> Option<String> {
+fn description_key(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Option<String> {
     let id = item.name(host);
     let name = id.strip_prefix("create:")?;
     let shared = match name {
@@ -195,7 +195,7 @@ fn bar(filled: usize) -> String {
 }
 
 /// `KineticStats.getKineticStats` for a block item whose block is Create's.
-fn kinetic_stats(host: &dyn ClientHost, item: mod_api::ItemKey) -> Vec<(Text, u32)> {
+fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(Text, u32)> {
     let Some(block) = host.item_block(item) else {
         return Vec::new();
     };

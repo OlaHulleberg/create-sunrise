@@ -14,20 +14,20 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use crate::platform::{
+    BlockEntityClientTickEvent, BlockEntityPart, BlockPart, ClientHost, Compound, ParticleOptions,
+    Registrar, RegistrationContext, Tag,
+};
 use create_engine::Block;
 use create_engine::client::{Draw, Model, WheelSpin};
 use create_engine::gauge::{Needle, Shown, dial_faces, dial_pose};
 use create_engine::parts::StateInfo;
-use mod_api::{
-    BlockEntityClientTickEvent, BlockEntityPart, BlockPart, ClientHost, Compound, ParticleOptions,
-    Registrar, RegistrationContext, Tag,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// `minecraft:dust`, for the gauges' puffs.
-static DUST: OnceLock<mod_api::ParticleKey> = OnceLock::new();
+static DUST: OnceLock<crate::platform::ParticleKey> = OnceLock::new();
 
 /// The key in a gauge's block entity data: dial, speed, stress, capacity, overstressed (0 or 1).
 pub const GAUGE: &str = "Gauge";
@@ -206,7 +206,10 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
 }
 
 /// The block and state info of `state` on the client.
-fn client_block(host: &dyn ClientHost, state: mod_api::BlockState) -> Option<(Block, StateInfo)> {
+fn client_block(
+    host: &dyn ClientHost,
+    state: crate::platform::BlockState,
+) -> Option<(Block, StateInfo)> {
     let id = states::id(state)?;
     super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
 }
@@ -214,10 +217,10 @@ fn client_block(host: &dyn ClientHost, state: mod_api::BlockState) -> Option<(Bl
 /// Draws gauges' dials and flywheels' wheels; ticks their needles and wheels on the client.
 struct Animated;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Animated {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for Animated {
     fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
         let Some((state, pos, level, shown, target)) = event.subject.with_view(|v| {
@@ -279,7 +282,7 @@ impl BlockEntityPart for Animated {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some((block, info)) = client_block(host, event.state) else {

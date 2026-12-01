@@ -12,13 +12,13 @@ use super::super::server::ServerLevel;
 use super::super::stock::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{body, mark_unsaved, parcel, with};
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::package;
-use create_engine::port::SLOTS;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenRenderPostEvent, ServerHost, SoundPlay, Text,
 };
+use create_engine::package;
+use create_engine::port::SLOTS;
 use std::cell::RefCell;
 
 /// Server to client: the screen and its contents; client to server: `C` the settings, `T` a
@@ -352,13 +352,13 @@ fn icon_button(
     );
 }
 
-fn item_key(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
-    mod_api::Identifier::parse(id)
+fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
 }
 
-fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<mod_api::ItemKey> {
+fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::ItemKey> {
     let state = host.level(host.dimension())?.block_state(host, pos)?;
     let text = host.block_state_string(state)?;
     item_key(host, text.split('[').next()?)

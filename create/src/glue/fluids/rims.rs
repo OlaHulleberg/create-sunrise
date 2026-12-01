@@ -7,11 +7,11 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::info_at;
 use super::pipes::pipe_sides_at;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::fluids::{self, Piped, Rim, RimPiece};
 use create_engine::kinetics::Dir;
 use create_engine::steam::Face;
-use mod_api::{Compound, Tag};
 use std::cell::RefCell;
 
 /// The key of a pipe's pieces in its block entity data: an attachment (`Rim` ordinal) for each

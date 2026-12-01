@@ -7,14 +7,14 @@ use super::super::net;
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    Direction, Flow, GameMode, Hand, Host, InteractionResult, NeighbourUpdate, PlayerRef,
+    RightClickBlockEvent, ServerHost, SoundSource,
+};
 use create_engine::Block as B;
 use create_engine::board;
 use create_engine::kinetics::Dir;
 use create_engine::world::StateTable;
-use mod_api::{
-    Direction, Flow, GameMode, Hand, Host, InteractionResult, NeighbourUpdate, PlayerRef,
-    RightClickBlockEvent, ServerHost, SoundSource,
-};
 
 /// Values set by a board, and the value a board asked for, from the server to the
 /// player: position and value.
@@ -65,7 +65,7 @@ pub(crate) fn may_use_value_box(host: &dyn Host, player: PlayerRef) -> bool {
 }
 
 /// Read the behaviour's activity from the current client block entity.
-pub(crate) fn client_active(host: &dyn mod_api::ClientHost, pos: [i32; 3]) -> bool {
+pub(crate) fn client_active(host: &dyn crate::platform::ClientHost, pos: [i32; 3]) -> bool {
     let block = super::super::client_table(host, |t| {
         t.get(super::board::block_at(host, pos)).map(|(b, _)| b)
     })
@@ -97,10 +97,11 @@ pub(crate) fn client_active(host: &dyn mod_api::ClientHost, pos: [i32; 3]) -> bo
                 .and_then(|l| host.block_entity(l, shaft))
                 .and_then(|e| e.data(host))
                 .is_none_or(|d| {
-                    let Some(mod_api::Tag::Compound(ports)) = d.get(&"KineticState".into()) else {
+                    let Some(crate::platform::Tag::Compound(ports)) = d.get(&"KineticState".into())
+                    else {
                         return true;
                     };
-                    let Some(mod_api::Tag::Compound(port)) = ports.get(&"0".into()) else {
+                    let Some(crate::platform::Tag::Compound(port)) = ports.get(&"0".into()) else {
                         return true;
                     };
                     !port.contains_key(&"Source".into())
@@ -625,9 +626,9 @@ pub(crate) fn settings_at(
             let entity = lv.host.block_entity(lv.level, pos);
             if let (Some(pick), Some(entity)) = (pick, entity) {
                 let value = board::kinetic_value(pick, 180);
-                let data = mod_api::Compound::from([(
+                let data = crate::platform::Compound::from([(
                     super::super::sources::handles::SCROLL_VALUE.into(),
-                    mod_api::Tag::Int(value),
+                    crate::platform::Tag::Int(value),
                 )]);
                 let _ = entity.merge_data(&mut *lv.host, data);
             }

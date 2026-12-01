@@ -19,13 +19,13 @@ use super::server::{ServerLevel, update_all};
 use super::states;
 use super::world::with_world;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::place;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockState, Hand, HostBlockStates, HostSide, InteractionResult, ItemStack,
     OnItemUseFirstEvent, PlayerRef, Registrar, ServerHost, SoundSource, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::place;
 
 /// Attaches the clicks to shafts and cogs, and `CogwheelBlockItem.onItemUseFirst` to both cog
 /// items.
@@ -49,12 +49,12 @@ pub fn register(r: &mut dyn Registrar) {
 /// gearbox. (Its drops are the loot table's, which `create-data prepare` gives the same rule.)
 struct GearboxPick;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for GearboxPick {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for GearboxPick {
     fn clone_item_stack(
         &self,
-        host: &dyn mod_api::Host,
-        event: &mut mod_api::CloneItemStackEvent<'_>,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::CloneItemStackEvent<'_>,
     ) -> Option<ItemStack> {
         let axis = with_world(|w| {
             w.table
@@ -65,7 +65,8 @@ impl mod_api::BlockPart for GearboxPick {
         if axis == Axis::Y {
             return None;
         }
-        let key = host.item_key(&mod_api::Identifier::parse("create:vertical_gearbox").ok()?)?;
+        let key =
+            host.item_key(&crate::platform::Identifier::parse("create:vertical_gearbox").ok()?)?;
         ItemStack::new(key, 1)
     }
 }
@@ -84,7 +85,11 @@ fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
 }
 
 /// The default state of `block` with `props` set.
-fn state_of(host: &dyn mod_api::Host, block: Block, props: &[(&str, &str)]) -> Option<BlockState> {
+fn state_of(
+    host: &dyn crate::platform::Host,
+    block: Block,
+    props: &[(&str, &str)],
+) -> Option<BlockState> {
     let facts = host.block_states();
     props.iter().try_fold(
         host.block_state_default(states::key(block))?,
@@ -136,8 +141,8 @@ fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &Ite
 /// diagonally before the block's own `useItemOn` runs.
 struct CogItem(bool);
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for CogItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for CogItem {
     fn on_item_use_first(
         &self,
         host: HostSide<'_>,
@@ -160,8 +165,8 @@ impl mod_api::ItemPart for CogItem {
 
 struct Clicked;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Clicked {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Clicked {
     fn use_item_on(
         &self,
         host: HostSide<'_>,

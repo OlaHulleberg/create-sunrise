@@ -27,16 +27,16 @@ use super::{
     actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
     state_text, state_with, take_blocks,
 };
+use crate::platform::{
+    BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
+    IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use create_engine::pos::saturating_sub;
-use mod_api::{
-    BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
-    IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
-};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -202,7 +202,9 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         let wet = here.as_deref() == Some("minecraft:water");
         // Air, or nothing loaded, is not broken.
         if !wet && !here.as_deref().is_none_or(|n| super::AIRS.contains(&n)) {
-            let drops = lv.shape(c, mod_api::BlockShapeKind::Collision).is_empty();
+            let drops = lv
+                .shape(c, crate::platform::BlockShapeKind::Collision)
+                .is_empty();
             lv.destroy_block(c, drops);
         }
         let w = if wet { "true" } else { "false" };
@@ -968,7 +970,7 @@ pub(super) fn put_lift(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carried
 /// reach, `callToContactAndUpdate` unpowered). False when `key` is no running elevator.
 pub(super) fn elevator_controls_clicked(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     key: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -994,7 +996,7 @@ pub(super) fn elevator_controls_clicked(
         f64::from(cell[2]) + 0.5,
     ];
     let pos = at.map(|v| v.floor() + 0.5);
-    let blocks = mod_api::SoundSource::Blocks;
+    let blocks = crate::platform::SoundSource::Blocks;
     lv.level.play_sound(
         &mut *lv.host,
         "create:controller_click",
@@ -1377,7 +1379,7 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             &mut *lv.host,
             "minecraft:block.iron_door.open",
             super::center(at),
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             0.125,
             1.0,
             None,
@@ -1712,17 +1714,17 @@ fn call_contact(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, powered: b
 
 struct LiftPart(Block);
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LiftPart {
     /// A right click on a clockwork bearing, rope pulley or elevator pulley with an empty hand,
     /// not sneaking (`useItemOn`): a running clock or elevator comes apart, else it assembles on
     /// the next tick; a rope pulley looks at its speed again (`assembleNextTick`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -1803,13 +1805,13 @@ pub(crate) fn contact_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 struct ContactPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ContactPart {
     /// `RedstoneContactBlock.getStateForPlacement`: facing away from the player's view, or onto
     /// the clicked face when sneaking or a contact is there; powered when a contact faces back.
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, server) = states::level_view(level);
@@ -1849,10 +1851,10 @@ impl BlockPart for ContactPart {
     /// it on the client; here the server sends what the contact holds).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let (Block::ElevatorContact, _) = states::id(event.state).and_then(create_info)? else {
@@ -2072,7 +2074,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
 /// text each). None when either is missing, the offsets are not whole threes or the two differ
 /// in length; a state the game no longer has drops its block.
 fn saved_blocks(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     c: &Compound,
     suffix: &str,
 ) -> Option<Vec<([i32; 3], u32)>> {
@@ -2101,7 +2103,7 @@ fn saved_blocks(
 /// One structure `chunk_save` wrote, read without publishing anything: its position, what it
 /// holds and its column's floor call. None for an entry that is damaged (a missing or ragged
 /// array, a direction or hand arrangement that is none, a rope range out of bounds).
-fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
+fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved> {
     use create_engine::pulley::MAX_ROPE_LENGTH;
     let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
         return None;

@@ -9,11 +9,11 @@ use super::super::world::with_world;
 use super::schedule_screen::{schedule_of, with_schedule};
 use crate::glue::items;
 use crate::glue::names::Named as _;
-use create_engine::schedule::{Runtime, Schedule};
-use mod_api::{
+use crate::platform::{
     EntityInteractEvent, EntityRef, Hand, InteractionResult, PlayerRef, ServerHost, SoundSource,
     Text,
 };
+use create_engine::schedule::{Runtime, Schedule};
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
 fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32, pitch: f32) {
@@ -154,7 +154,7 @@ pub fn interact(
         set_schedule(dim, seat.train, schedule, false);
         crate::glue::advancements::award(host, player, "conductor");
         sound_at(host, player, "create:confirm", 1.0, 1.0);
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some("green".to_owned());
         super::action_bar(
             host,
@@ -213,20 +213,21 @@ pub fn interact(
 /// A schedule item holding `s` into `player`'s inventory (`placeItemBackInInventory`), with
 /// `playItemPickup`'s sound.
 pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
-    if let Some(key) = mod_api::Identifier::parse("create:schedule")
+    if let Some(key) = crate::platform::Identifier::parse("create:schedule")
         .ok()
         .and_then(|i| host.item_key(&i))
     {
-        let stack = with_schedule(&mod_api::ItemStack::of(key), s);
+        let stack = with_schedule(&crate::platform::ItemStack::of(key), s);
         items::give_back(host, player, stack);
     }
     sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5);
 }
 
-static HAPPY_VILLAGER: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
-static END_ROD: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static HAPPY_VILLAGER: std::sync::OnceLock<crate::platform::ParticleKey> =
+    std::sync::OnceLock::new();
+static END_ROD: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 
-pub fn register(r: &mut dyn mod_api::Registrar) {
+pub fn register(r: &mut dyn crate::platform::Registrar) {
     let _ = HAPPY_VILLAGER.set(r.particle_key("minecraft:happy_villager"));
     let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
 }
@@ -317,7 +318,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             ),
         ] {
             if let Some(&k) = key.get() {
-                let options = mod_api::ParticleOptions::simple(k);
+                let options = crate::platform::ParticleOptions::simple(k);
                 let _ = lv.level.send_particles(
                     &mut *lv.host,
                     &options,
@@ -340,13 +341,13 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
 
 /// A schedule item holding `s` dropped at block `pos` (`Containers.dropItemStack`).
 pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) {
-    let Some(key) = mod_api::Identifier::parse("create:schedule")
+    let Some(key) = crate::platform::Identifier::parse("create:schedule")
         .ok()
         .and_then(|i| lv.host.item_key(&i))
     else {
         return;
     };
-    let stack = with_schedule(&mod_api::ItemStack::of(key), s);
+    let stack = with_schedule(&crate::platform::ItemStack::of(key), s);
     let p = pos.map(|v| f64::from(v) + 0.5);
     let _ = lv
         .level

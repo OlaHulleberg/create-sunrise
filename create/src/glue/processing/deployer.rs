@@ -23,14 +23,14 @@ use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{
+    BlockClick, BlockHit, Hand, HostBlockStates as _, ItemStack, PlayerAction, PlayerActionSetup,
+    PlayerRef, ServerHost,
+};
 use create_engine::Block;
 use create_engine::deployer::{self, Deployer};
 use create_engine::kinetics::Dir;
 use create_engine::{belt, processing};
-use mod_api::{
-    BlockClick, BlockHit, Hand, HostBlockStates as _, ItemStack, PlayerAction, PlayerActionSetup,
-    PlayerRef, ServerHost,
-};
 
 /// `DeployerGameProfile`'s fallback name.
 const FAKE_NAME: &str = "Deployer";
@@ -48,7 +48,7 @@ fn fake_player(lv: &mut ServerLevel<'_>, d: &Deployer) -> Option<PlayerRef> {
 }
 
 /// `minecraft:item`, for the crumbs of what a deployer feeds.
-pub(crate) static ITEM_PARTICLE: std::sync::OnceLock<mod_api::ParticleKey> =
+pub(crate) static ITEM_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
     std::sync::OnceLock::new();
 
 /// The deployer two above `depot`, facing down, and its speed; None for anything else.
@@ -129,8 +129,8 @@ fn start_ray_hit(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> f64 {
             &*lv.host,
             from,
             to,
-            mod_api::ClipBlock::Outline,
-            mod_api::ClipFluid::None,
+            crate::platform::ClipBlock::Outline,
+            crate::platform::ClipFluid::None,
         )
         .map_or(to, |hit| hit.location);
     (0..3)
@@ -324,8 +324,8 @@ fn rebuild(
 ) -> Option<Result<ItemStack, ItemStack>> {
     let mut s = make(&st.item, u32::from(st.count))?;
     let restored = st.components.is_empty()
-        || if let Ok((mod_api::Tag::Compound(c), _)) =
-            mod_api::Tag::from_network_bytes(&st.components, None)
+        || if let Ok((crate::platform::Tag::Compound(c), _)) =
+            crate::platform::Tag::from_network_bytes(&st.components, None)
         {
             s.set_components(c).is_ok()
         } else {
@@ -363,7 +363,7 @@ fn held_of(lv: &ServerLevel<'_>, d: &Deployer) -> Option<ItemStack> {
 }
 
 /// `stack` as a deployer keeps it: its id, count, wear and the rest of its components.
-fn engine_stack(host: &dyn mod_api::Host, stack: &ItemStack) -> deployer::Stack {
+fn engine_stack(host: &dyn crate::platform::Host, stack: &ItemStack) -> deployer::Stack {
     deployer::Stack {
         item: stacks::id(host, stack),
         count: stack.count().min(64) as u8,
@@ -371,7 +371,7 @@ fn engine_stack(host: &dyn mod_api::Host, stack: &ItemStack) -> deployer::Stack 
         components: stack
             .components()
             .and_then(|c| {
-                mod_api::Tag::Compound(c.as_nbt().clone())
+                crate::platform::Tag::Compound(c.as_nbt().clone())
                     .to_network_bytes()
                     .ok()
             })
@@ -381,7 +381,7 @@ fn engine_stack(host: &dyn mod_api::Host, stack: &ItemStack) -> deployer::Stack 
 
 /// The deployer's hand takes `stack` (its id, count, wear and the rest of its components).
 pub(crate) fn set_held_stack(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     d: &mut Deployer,
     stack: Option<&ItemStack>,
 ) {
@@ -413,17 +413,17 @@ fn place_back(
 /// engine's, so an insert or take the host's transaction later aborts cannot be taken back (as
 /// with a crushing wheel controller's handler); the overflow is the block entity's slots.
 pub struct DeployerItems {
-    pub level: mod_api::LevelRef,
+    pub level: crate::platform::LevelRef,
     pub dim: usize,
     pub pos: [i32; 3],
 }
 
 impl DeployerItems {
-    fn entity(&self, host: &dyn mod_api::Host) -> Option<mod_api::BlockEntityRef> {
+    fn entity(&self, host: &dyn crate::platform::Host) -> Option<crate::platform::BlockEntityRef> {
         host.block_entity(self.level, self.pos)
     }
 
-    fn overflow(&self, host: &dyn mod_api::Host) -> Vec<ItemStack> {
+    fn overflow(&self, host: &dyn crate::platform::Host) -> Vec<ItemStack> {
         let Some(e) = self.entity(host) else {
             return Vec::new();
         };
@@ -441,7 +441,7 @@ impl DeployerItems {
     }
 
     /// `filtering.test`: the filter (none lets all through) on `item`.
-    fn passes(&self, host: &dyn mod_api::Host, item: &str) -> Option<bool> {
+    fn passes(&self, host: &dyn crate::platform::Host, item: &str) -> Option<bool> {
         let f = super::filtering::filter_at(self.dim, self.pos)?;
         Some(crate::glue::items::filters::passes_item(
             host,
@@ -450,7 +450,7 @@ impl DeployerItems {
         ))
     }
 
-    fn slot(&self, host: &dyn mod_api::Host, index: usize) -> Option<ItemStack> {
+    fn slot(&self, host: &dyn crate::platform::Host, index: usize) -> Option<ItemStack> {
         let overflow = self.overflow(host);
         if index < overflow.len() {
             return overflow.into_iter().nth(index);
@@ -459,13 +459,17 @@ impl DeployerItems {
     }
 }
 
-impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
+impl crate::platform::ResourceHandler<crate::platform::ItemResource> for DeployerItems {
     fn size(&self, host: &mut dyn ServerHost) -> usize {
         1 + self.overflow(&*host).len()
     }
-    fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<mod_api::ItemResource> {
+    fn resource(
+        &self,
+        host: &mut dyn ServerHost,
+        index: usize,
+    ) -> Option<crate::platform::ItemResource> {
         self.slot(&*host, index)
-            .map(|s| mod_api::ItemResource::of(&s))
+            .map(|s| crate::platform::ItemResource::of(&s))
     }
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
         self.slot(&*host, index).map_or(0, |s| s.count())
@@ -475,7 +479,7 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
         &self,
         host: &mut dyn ServerHost,
         index: usize,
-        resource: Option<&mod_api::ItemResource>,
+        resource: Option<&crate::platform::ItemResource>,
     ) -> u32 {
         let stack = resource
             .map(|r| r.as_stack().clone())
@@ -486,7 +490,7 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
         &self,
         host: &mut dyn ServerHost,
         _index: usize,
-        resource: &mod_api::ItemResource,
+        resource: &crate::platform::ItemResource,
     ) -> bool {
         let item = stacks::id(&*host, resource.as_stack());
         self.passes(&*host, &item) != Some(false)
@@ -494,11 +498,11 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &mod_api::TransactionContext,
+        _tx: &crate::platform::TransactionContext,
         index: usize,
-        resource: &mod_api::ItemResource,
+        resource: &crate::platform::ItemResource,
         amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         if index != self.overflow(&*host).len() {
             return Ok(0);
         }
@@ -520,11 +524,11 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
     fn extract_at(
         &self,
         host: &mut dyn ServerHost,
-        tx: &mod_api::TransactionContext,
+        tx: &crate::platform::TransactionContext,
         index: usize,
-        resource: &mod_api::ItemResource,
+        resource: &crate::platform::ItemResource,
         amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         let overflow = self.overflow(&*host);
         if index < overflow.len() {
             let have = &overflow[index];
@@ -545,8 +549,8 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for DeployerItems {
             }
             for i in index..overflow.len() {
                 let write = e.set_item_slot(host, tx, i as u32, list.get(i).cloned());
-                if let Err(mod_api::BlockEntityItemError::InvalidContext) = write {
-                    return Err(mod_api::TransactionError::InvalidContext);
+                if let Err(crate::platform::BlockEntityItemError::InvalidContext) = write {
+                    return Err(crate::platform::TransactionError::InvalidContext);
                 }
             }
             return Ok(n);
@@ -853,7 +857,7 @@ pub fn activate(
                 location,
             },
         );
-        if outcome == Some(mod_api::ActionOutcome::Consumed) {
+        if outcome == Some(crate::platform::ActionOutcome::Consumed) {
             return other;
         }
         for s in other {
@@ -882,7 +886,10 @@ pub fn activate(
     // but an ender pearl's.
     let used = matches!(
         outcome,
-        Some(mod_api::ActionOutcome::Consumed | mod_api::ActionOutcome::EffectBlocked(_))
+        Some(
+            crate::platform::ActionOutcome::Consumed
+                | crate::platform::ActionOutcome::EffectBlocked(_)
+        )
     );
     let pearl = d
         .held
@@ -902,15 +909,19 @@ pub fn activate(
 }
 
 /// A component of `stack`: its own (the patch), else its item's default.
-fn component(host: &dyn mod_api::Host, stack: &ItemStack, name: &str) -> Option<mod_api::Tag> {
+fn component(
+    host: &dyn crate::platform::Host,
+    stack: &ItemStack,
+    name: &str,
+) -> Option<crate::platform::Tag> {
     stack
         .components()
         .and_then(|c| c.as_nbt().get(&name.into()).cloned())
         .or_else(|| host.item_default_component(stack.item(), name))
 }
 
-fn tag_number(t: Option<&mod_api::Tag>) -> Option<f64> {
-    use mod_api::Tag;
+fn tag_number(t: Option<&crate::platform::Tag>) -> Option<f64> {
+    use crate::platform::Tag;
     match t? {
         Tag::Byte(v) => Some(f64::from(*v)),
         Tag::Short(v) => Some(f64::from(*v)),
@@ -938,7 +949,7 @@ fn feed(
     };
     let host = &*lv.host;
     let food = match component(host, &stack, "minecraft:food") {
-        Some(mod_api::Tag::Compound(c)) => Some((
+        Some(crate::platform::Tag::Compound(c)) => Some((
             tag_number(c.get(&"nutrition".into())).unwrap_or(0.0) as i32,
             tag_number(c.get(&"saturation".into())).unwrap_or(0.0) as f32,
             tag_number(c.get(&"can_always_eat".into())).is_some_and(|v| v != 0.0),
@@ -958,7 +969,7 @@ fn feed(
         let o = facing.offset();
         let reach = f64::from(d.reach) + 1.0;
         let at = std::array::from_fn(|i| f64::from(pos[i]) + 0.5 + f64::from(o[i]) * reach);
-        let options = mod_api::ParticleOptions::item_stack(*key, stack);
+        let options = crate::platform::ParticleOptions::item_stack(*key, stack);
         lv.level.send_particles(
             &mut *lv.host,
             &options,
@@ -983,7 +994,7 @@ fn finish_using(
     target: PlayerRef,
     food: Option<(i32, f32, bool)>,
 ) -> Option<ItemStack> {
-    use mod_api::{SoundSource, Tag};
+    use crate::platform::{SoundSource, Tag};
     let host = &*lv.host;
     let Some(Tag::Compound(consumable)) = component(host, stack, "minecraft:consumable") else {
         return Some(stack.clone());
@@ -1093,7 +1104,7 @@ fn finish_using(
             };
             let ticks = tag_number(e.get(&"duration".into())).unwrap_or(160.0) as i32;
             if let Some(key) = lv.host.effect_key(&id.to_string_lossy()) {
-                let effect = mod_api::ActiveEffect::new(key, ticks, 0, false, true, true);
+                let effect = crate::platform::ActiveEffect::new(key, ticks, 0, false, true, true);
                 living.add_effect(&mut *lv.host, &effect);
             }
         }
@@ -1128,7 +1139,7 @@ fn finish_using(
 }
 
 /// The entities in the block `at`, but a contraption (`AbstractContraptionEntity`).
-fn entities_at(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<mod_api::EntityRef> {
+fn entities_at(lv: &ServerLevel<'_>, at: [i32; 3]) -> Vec<crate::platform::EntityRef> {
     let lo = at.map(f64::from);
     let hi = at.map(|v| f64::from(v) + 1.0);
     lv.level
@@ -1213,7 +1224,7 @@ fn attack(
     pos: [i32; 3],
     facing: Dir,
     d: &mut Deployer,
-    target: mod_api::EntityRef,
+    target: crate::platform::EntityRef,
 ) {
     let stack = held_of(lv, d);
     let Some(fake) = prepare_punch_player(lv, pos, facing, d, stack) else {
@@ -1236,7 +1247,7 @@ fn act_with(
     facing: Dir,
     d: &mut Deployer,
     action: PlayerAction,
-) -> (Option<mod_api::ActionOutcome>, Vec<ItemStack>) {
+) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
     let Some(fake) = fake_player(lv, d) else {
         return (None, Vec::new());
     };
@@ -1269,7 +1280,10 @@ fn punch(
         return Vec::new();
     }
     // `getShape(..).isEmpty()`: nothing to punch, and the breaking is forgotten.
-    if lv.shape(at, mod_api::BlockShapeKind::Outline).is_empty() {
+    if lv
+        .shape(at, crate::platform::BlockShapeKind::Outline)
+        .is_empty()
+    {
         d.breaking = None;
         return Vec::new();
     }
@@ -1308,12 +1322,12 @@ fn punch(
         return Vec::new();
     };
     // `level.playSound(.., getHitSound(), NEUTRAL, .25, 1)`.
-    if let Some(sound) = mod_api::HostBlockStates::block_states(&*lv.host).sound(state) {
+    if let Some(sound) = crate::platform::HostBlockStates::block_states(&*lv.host).sound(state) {
         let _ = lv.level.play_sound(
             &mut *lv.host,
             sound.hit.as_str(),
             centre(at),
-            mod_api::SoundSource::Neutral,
+            crate::platform::SoundSource::Neutral,
             0.25,
             1.0,
             None,
@@ -1374,10 +1388,10 @@ fn harvest(
 /// Returns true when the event was handled and cancelled with `InteractionResult::Success`.
 pub fn calm_hive_harvest(
     host: &mut dyn ServerHost,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
 ) -> bool {
     let click = event.click;
-    if *event.use_block == mod_api::TriState::False
+    if *event.use_block == crate::platform::TriState::False
         || host
             .players()
             .acting_player()
@@ -1431,7 +1445,7 @@ pub fn calm_hive_harvest(
     let Some(player) = lv.host.players().acting_player() else {
         return false;
     };
-    let context = mod_api::GameEventContext {
+    let context = crate::platform::GameEventContext {
         source_entity: Some(player.entity()),
         ..Default::default()
     };
@@ -1451,8 +1465,8 @@ pub fn calm_hive_harvest(
             }
             if let Some(living) = lv.host.living(player.entity()) {
                 let slot = match click.hand {
-                    Hand::Main => mod_api::EquipmentSlot::MainHand,
-                    Hand::Off => mod_api::EquipmentSlot::OffHand,
+                    Hand::Main => crate::platform::EquipmentSlot::MainHand,
+                    Hand::Off => crate::platform::EquipmentSlot::OffHand,
                 };
                 living.hurt_and_break(&mut *lv.host, slot, 1);
             }
@@ -1467,7 +1481,7 @@ pub fn calm_hive_harvest(
                 &mut *lv.host,
                 "minecraft:item.bottle.fill",
                 centre(pos),
-                mod_api::SoundSource::Neutral,
+                crate::platform::SoundSource::Neutral,
                 1.0,
                 1.0,
                 None,
@@ -1492,7 +1506,7 @@ pub fn calm_hive_harvest(
         }
     }
     lv.set_state(pos, empty_hive, crate::glue::server::update_all());
-    *event.cancellation_result = mod_api::InteractionResult::Success;
+    *event.cancellation_result = crate::platform::InteractionResult::Success;
     true
 }
 
@@ -1553,12 +1567,12 @@ pub fn place_beside(
     };
     let level = lv.level;
     let face = match Dir::ALL.into_iter().find(|d| super::step(pos, *d, 1) == at) {
-        Some(Dir::Down) => mod_api::BlockFace::Down,
-        Some(Dir::North) => mod_api::BlockFace::North,
-        Some(Dir::South) => mod_api::BlockFace::South,
-        Some(Dir::West) => mod_api::BlockFace::West,
-        Some(Dir::East) => mod_api::BlockFace::East,
-        _ => mod_api::BlockFace::Up,
+        Some(Dir::Down) => crate::platform::BlockFace::Down,
+        Some(Dir::North) => crate::platform::BlockFace::North,
+        Some(Dir::South) => crate::platform::BlockFace::South,
+        Some(Dir::West) => crate::platform::BlockFace::West,
+        Some(Dir::East) => crate::platform::BlockFace::East,
+        _ => crate::platform::BlockFace::Up,
     };
     if player
         .place_block(&mut *lv.host, level, at, state, face, true)

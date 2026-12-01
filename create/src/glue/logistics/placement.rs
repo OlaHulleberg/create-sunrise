@@ -8,10 +8,10 @@
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::names::Named as _;
+use crate::platform::{BlockPart, BlockState, LevelHost, Registrar, StateForPlacementEvent};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::place::Neighbours;
-use mod_api::{BlockPart, BlockState, LevelHost, Registrar, StateForPlacementEvent};
 
 /// The blocks other subsystems place.
 fn placed_elsewhere(block: Block) -> bool {
@@ -52,7 +52,7 @@ fn axis_name(a: Axis) -> &'static str {
     }
 }
 
-fn dir_of(d: mod_api::Direction) -> Dir {
+fn dir_of(d: crate::platform::Direction) -> Dir {
     Dir::ALL[d as usize]
 }
 
@@ -67,11 +67,11 @@ pub(crate) fn in_water(level: &dyn LevelHost, event: &StateForPlacementEvent<'_>
 
 struct Placement;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Placement {
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
@@ -370,8 +370,8 @@ pub struct VaultItem;
 /// positions.
 type Layer = (
     usize,
-    mod_api::PlayerRef,
-    mod_api::Hand,
+    crate::platform::PlayerRef,
+    crate::platform::Hand,
     Axis,
     Vec<[i32; 3]>,
 );
@@ -380,12 +380,12 @@ thread_local! {
     static LAYERS: std::cell::RefCell<Vec<Layer>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for VaultItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for VaultItem {
     fn on_block_placed_by(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::OnBlockPlacedByEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::OnBlockPlacedByEvent<'_>,
     ) {
         use super::super::items as player_items;
         let Some(player) = event.placer else {
@@ -404,12 +404,12 @@ impl mod_api::ItemPart for VaultItem {
             return;
         };
         let face = match event.face {
-            mod_api::BlockFace::Up => Dir::Up,
-            mod_api::BlockFace::Down => Dir::Down,
-            mod_api::BlockFace::North => Dir::North,
-            mod_api::BlockFace::South => Dir::South,
-            mod_api::BlockFace::West => Dir::West,
-            mod_api::BlockFace::East => Dir::East,
+            crate::platform::BlockFace::Up => Dir::Up,
+            crate::platform::BlockFace::Down => Dir::Down,
+            crate::platform::BlockFace::North => Dir::North,
+            crate::platform::BlockFace::South => Dir::South,
+            crate::platform::BlockFace::West => Dir::West,
+            crate::platform::BlockFace::East => Dir::East,
             _ => return,
         };
         let pos = event.pos;
@@ -460,7 +460,9 @@ impl mod_api::ItemPart for VaultItem {
                 if is_vault || p == pos {
                     continue;
                 }
-                if mod_api::HostBlockStates::block_states(&*host).replaceable(state) != Some(true) {
+                if crate::platform::HostBlockStates::block_states(&*host).replaceable(state)
+                    != Some(true)
+                {
                     return;
                 }
                 free.push(p);
@@ -471,7 +473,7 @@ impl mod_api::ItemPart for VaultItem {
         }
         // The stack still holds the vault just placed (it is used up after this).
         let key = event.stack.item();
-        let hand = [mod_api::Hand::Main, mod_api::Hand::Off]
+        let hand = [crate::platform::Hand::Main, crate::platform::Hand::Off]
             .into_iter()
             .find(|h| player_items::held(&*host, player, *h).is_some_and(|s| s.item() == key));
         let Some(hand) = hand else {
@@ -501,9 +503,12 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
         let Some(key) = lv.host.block_key("create:item_vault") else {
             continue;
         };
-        let constraint = [mod_api::StateConstraint::new("axis", axis_name(axis))];
+        let constraint = [crate::platform::StateConstraint::new(
+            "axis",
+            axis_name(axis),
+        )];
         let Ok(state) = BlockState::of(
-            &mod_api::HostBlockStates::block_states(&*lv.host),
+            &crate::platform::HostBlockStates::block_states(&*lv.host),
             key,
             &constraint,
         ) else {
@@ -513,7 +518,9 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
         for p in free {
             let replaceable = lv
                 .block_state(p)
-                .and_then(|s| mod_api::HostBlockStates::block_states(&*lv.host).replaceable(s))
+                .and_then(|s| {
+                    crate::platform::HostBlockStates::block_states(&*lv.host).replaceable(s)
+                })
                 .unwrap_or(false);
             if !replaceable {
                 continue;

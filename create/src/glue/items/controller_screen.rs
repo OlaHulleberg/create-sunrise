@@ -16,12 +16,12 @@
 
 use super::filter_screen;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::controller::SLOTS;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, PlayerRef,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ServerHost, SoundPlay,
     Text,
 };
+use create_engine::controller::SLOTS;
 use std::cell::Cell;
 
 /// `AllMenuTypes.LINKED_CONTROLLER`.
@@ -31,7 +31,7 @@ pub(crate) const CONTROLLER_MENU: &str = "create:linked_controller";
 // The server
 
 fn item_stack(host: &dyn Host, id: &str) -> Option<ItemStack> {
-    let key = host.item_key(&mod_api::Identifier::parse(id).ok()?)?;
+    let key = host.item_key(&crate::platform::Identifier::parse(id).ok()?)?;
     Some(ItemStack::of(key))
 }
 
@@ -53,14 +53,14 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: PlayerRef, items: &[String
 /// The controller's menu: its ghost slots.
 pub(crate) struct ControllerScreen;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl MenuPart for ControllerScreen {
     /// `HeldItemGhostItemMenu.stillValid`: the controller it opened from is still in that hand
     /// (the selected slot is checked each tick, `filters::player_tick`).
     fn menu_still_valid(
         &self,
-        _context: &dyn mod_api::LoopContext,
-        event: &mut mod_api::MenuStillValidEvent<'_>,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::MenuStillValidEvent<'_>,
     ) {
         if let Some(opened) = &event.opening_item {
             event.valid &= opened.stack_matches;
@@ -69,24 +69,29 @@ impl MenuPart for ControllerScreen {
 
     fn menu_clicked(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuClickedEvent<'_>,
-    ) -> mod_api::Flow {
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuClickedEvent<'_>,
+    ) -> crate::platform::Flow {
         super::filters::menu_clicked(host, event)
     }
 
     fn menu_removed(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuRemovedEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
         super::filters::menu_removed(host, event);
     }
 
     /// The ghost slots take nothing from the cursor and give nothing up: the server's clicks
     /// copy into them, and the client's own prediction leaves them alone.
-    fn menu_slot_rules(&self, _host: &dyn Host, event: &mut mod_api::MenuSlotRulesEvent<'_>) {
-        if event.menu == CONTROLLER_MENU && event.container == mod_api::MenuContainer::Main {
+    fn menu_slot_rules(
+        &self,
+        _host: &dyn Host,
+        event: &mut crate::platform::MenuSlotRulesEvent<'_>,
+    ) {
+        if event.menu == CONTROLLER_MENU && event.container == crate::platform::MenuContainer::Main
+        {
             event.may_place = false;
             event.may_pickup = false;
         }
@@ -181,15 +186,15 @@ fn click_sound(host: &dyn ClientHost) {
 /// inventory where the menu puts them.
 pub(crate) fn open_screen(
     _host: &dyn ClientHost,
-    _open: mod_api::MenuScreenOpen<'_>,
-) -> Option<mod_api::MenuScreen> {
+    _open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<crate::platform::MenuScreen> {
     let w = window();
-    let layout = mod_api::MenuScreenLayout {
+    let layout = crate::platform::MenuScreenLayout {
         width: w[0] - 2.0 * OFFSET[0],
         height: w[1] - 2.0 * OFFSET[1],
         slots: (0..SLOTS)
             .map(|i| {
-                Some(mod_api::ScreenSlot {
+                Some(crate::platform::ScreenSlot {
                     position: slot_at(i),
                     no_item_icon: None,
                 })
@@ -202,7 +207,7 @@ pub(crate) fn open_screen(
         ..Default::default()
     };
     Some(
-        mod_api::MenuScreen::new(layout)
+        crate::platform::MenuScreen::new(layout)
             .with_draw(screen_draw)
             .with_click(screen_click)
             .with_tooltip(screen_tooltip),
@@ -212,7 +217,7 @@ pub(crate) fn open_screen(
 /// `LinkedControllerScreen.renderBg` and the buttons, under the slots.
 fn screen_draw(
     host: &dyn ClientHost,
-    frame: mod_api::MenuScreenFrame<'_>,
+    frame: crate::platform::MenuScreenFrame<'_>,
     draw: &mut dyn DrawContext,
 ) {
     let mouse = frame.pointer.map(|p| p as f32);
@@ -276,7 +281,7 @@ fn screen_draw(
 /// The buttons (`IconButton.onClick`): reset is `ClearMenuPacket`, confirm closes the menu.
 fn screen_click(
     host: &dyn ClientHost,
-    frame: mod_api::MenuScreenFrame<'_>,
+    frame: crate::platform::MenuScreenFrame<'_>,
     right: bool,
 ) -> Option<i32> {
     if right {
@@ -300,7 +305,7 @@ fn screen_click(
 /// cursor carries something.
 fn screen_tooltip(
     host: &dyn ClientHost,
-    _frame: mod_api::MenuScreenFrame<'_>,
+    _frame: crate::platform::MenuScreenFrame<'_>,
     slot: Option<u32>,
     out: &mut Vec<(Text, u32)>,
 ) {
@@ -317,7 +322,7 @@ fn screen_tooltip(
     }
     let key = crate::glue::keys::label(host, MAPPINGS[i / 2])
         .unwrap_or_else(|| Text::translate(create_engine::controller::KEYS[i / 2], Vec::new()));
-    let mut style = mod_api::text::TextStyle::default();
+    let mut style = crate::platform::text::TextStyle::default();
     style.color = Some("gold".to_owned());
     out.push((
         Text::translate(

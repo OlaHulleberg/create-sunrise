@@ -3,8 +3,8 @@
 use super::{recipes, stacks};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{ItemStack, PlayerRef};
 use create_engine::processing;
-use mod_api::{ItemStack, PlayerRef};
 
 /// `MillstoneBlockEntity.tick` on its slots at the millstone's turn in the level's block-entity
 /// order: nothing without speed.

@@ -12,10 +12,12 @@ use super::super::redstone::detectors;
 use super::super::server::ServerLevel;
 use super::crank;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    Flow, Hand, Host, InteractionResult, PlayerRef, RightClickBlockEvent, ServerHost,
+};
 use create_engine::Block;
 use create_engine::dye;
 use create_engine::item_use_overrides::{self, ItemOn, invoke_use};
-use mod_api::{Flow, Hand, Host, InteractionResult, PlayerRef, RightClickBlockEvent, ServerHost};
 
 /// Whether the block's own use answers `player`'s click, the same on both sides: a hand crank's
 /// for anyone but a spectator (`HandCrankBlock.useItemOn`), a valve handle's for a player who

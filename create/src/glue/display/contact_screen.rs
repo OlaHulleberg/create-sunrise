@@ -13,14 +13,14 @@ use crate::glue::trains::gui::{
     Reader, allowed, click_sound, icon_button, inside, millis, put_pos, put_str, tr,
 };
 use crate::glue::world::with_world;
-use create_engine::Block;
-use create_engine::lifts::DOOR_CONTROLS;
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     ClientHost, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, ServerHost, Text,
 };
+use create_engine::Block;
+use create_engine::lifts::DOOR_CONTROLS;
 use std::cell::RefCell;
 
 /// Server to client: the screen opened; client to server: the edit.
@@ -258,7 +258,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     draw.text(&title, [tx, y + 6.0], 0xFF2F_3738, false);
     // The contact's item, five times its size, right of the window; the train door's.
     let item = |id: &str| {
-        mod_api::Identifier::parse(id)
+        crate::platform::Identifier::parse(id)
             .ok()
             .and_then(|i| host.item_key(&i))
     };
@@ -458,7 +458,7 @@ pub(super) fn screen_mouse_scrolled(
                 let max = DOOR_CONTROLS.len() as f32;
                 let pitch = 1.5 + 0.1 * n as f32 / max;
                 host.play_local_sound(
-                    &mod_api::SoundPlay::ui("create:scroll_value").with_pitch(pitch),
+                    &crate::platform::SoundPlay::ui("create:scroll_value").with_pitch(pitch),
                     0,
                 );
             }

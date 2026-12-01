@@ -18,13 +18,13 @@ use crate::glue::items::filter_screen::{stack_bytes, stack_of};
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::schedule::{Condition, Entry, Instruction, Op, Schedule, Stack, TimeUnit};
-use mod_api::{
+use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult, ItemPart,
     ItemStack, MenuPart, PlayerRef, Registrar, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, ServerHost, Tag, Text, UseItemEvent,
 };
+use create_engine::schedule::{Condition, Entry, Instruction, Op, Schedule, Stack, TimeUnit};
 use std::cell::RefCell;
 
 /// Client to server: the schedule written, and the edited part's ghost stacks.
@@ -165,11 +165,11 @@ fn decode_ghosts(host: &dyn Host, data: &[u8]) -> Option<Vec<Option<ItemStack>>>
 
 struct ScheduleItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for ScheduleItem {
     /// `ScheduleItem.use`: not sneaking, the main hand's schedule opens its menu.
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
-        if event.hand != mod_api::Hand::Main {
+        if event.hand != crate::platform::Hand::Main {
             return None;
         }
         let HostSide::Server(host) = host else {
@@ -187,14 +187,14 @@ impl ItemPart for ScheduleItem {
 
     /// `ScheduleItem.appendHoverText`: each destination's filter, the one at the saved
     /// progress marked when there are several entries.
-    fn tooltip(&self, _host: &dyn ClientHost, event: &mut mod_api::TooltipEvent<'_, '_>) {
+    fn tooltip(&self, _host: &dyn ClientHost, event: &mut crate::platform::TooltipEvent<'_, '_>) {
         let Some(s) = schedule_of(event.stack) else {
             return;
         };
         let styled = |text: &str, colour: &str| {
-            let mut style = mod_api::text::TextStyle::default();
+            let mut style = crate::platform::text::TextStyle::default();
             style.color = Some(colour.to_owned());
-            mod_api::Text::literal(text.to_owned()).with_style(style)
+            crate::platform::Text::literal(text.to_owned()).with_style(style)
         };
         for (i, e) in s.entries.iter().enumerate() {
             let Instruction::Destination(filter) = &e.instruction else {
@@ -315,8 +315,8 @@ pub fn reset() {
 /// 140)` puts it.
 pub(crate) fn open_screen(
     _host: &dyn ClientHost,
-    open: mod_api::MenuScreenOpen<'_>,
-) -> Option<mod_api::MenuScreen> {
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<crate::platform::MenuScreen> {
     if open.menu != MENU {
         return None;
     }
@@ -333,7 +333,7 @@ pub(crate) fn open_screen(
             editor_tips: Vec::new(),
         })
     });
-    let layout = mod_api::MenuScreenLayout {
+    let layout = crate::platform::MenuScreenLayout {
         width: W,
         height: H,
         slots: (0..GHOST_SLOTS).map(|_| None).collect(),
@@ -344,7 +344,7 @@ pub(crate) fn open_screen(
         ..Default::default()
     };
     Some(
-        mod_api::MenuScreen::new(layout)
+        crate::platform::MenuScreen::new(layout)
             .with_draw(screen_draw)
             .with_tooltip(screen_tooltip),
     )
@@ -353,14 +353,14 @@ pub(crate) fn open_screen(
 /// The schedule menu's server rules: the ghost slots' clicks and the held schedule.
 struct ScheduleMenu;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl MenuPart for ScheduleMenu {
     /// `HeldItemGhostItemMenu.stillValid`: the schedule it opened from is still in that hand
     /// (the selected slot is checked each tick, `filters::player_tick`).
     fn menu_still_valid(
         &self,
-        _context: &dyn mod_api::LoopContext,
-        event: &mut mod_api::MenuStillValidEvent<'_>,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::MenuStillValidEvent<'_>,
     ) {
         if let Some(opened) = &event.opening_item {
             event.valid &= opened.stack_matches;
@@ -369,24 +369,28 @@ impl MenuPart for ScheduleMenu {
 
     fn menu_clicked(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuClickedEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuClickedEvent<'_>,
     ) -> Flow {
         crate::glue::items::filters::menu_clicked(host, event)
     }
 
     fn menu_removed(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::MenuRemovedEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
         crate::glue::items::filters::menu_removed(host, event);
     }
 
     /// The ghost slots take nothing from the cursor and give nothing up: the server's clicks
     /// copy into them, and the client's own prediction leaves them alone.
-    fn menu_slot_rules(&self, _host: &dyn Host, event: &mut mod_api::MenuSlotRulesEvent<'_>) {
-        if event.menu == MENU && event.container == mod_api::MenuContainer::Main {
+    fn menu_slot_rules(
+        &self,
+        _host: &dyn Host,
+        event: &mut crate::platform::MenuSlotRulesEvent<'_>,
+    ) {
+        if event.menu == MENU && event.container == crate::platform::MenuContainer::Main {
             event.may_place = false;
             event.may_pickup = false;
         }
@@ -518,8 +522,8 @@ fn stretched(draw: &mut dyn DrawContext, src: [f32; 4], rect: [f32; 4]) {
     draw.sprite(SHEET, src, rect, None);
 }
 
-fn item(host: &dyn ClientHost, id: &str) -> Option<mod_api::ItemKey> {
-    mod_api::Identifier::parse(id)
+fn item(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey> {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
 }
@@ -708,7 +712,7 @@ fn column_widths(host: &dyn ClientHost, e: &Entry) -> Vec<f32> {
             g.iter()
                 .map(|c| {
                     let s = summary(host, &Field::Condition(c.clone()));
-                    let tw = host.text_width(&mod_api::Text::literal(s.1.as_str())) as f32;
+                    let tw = host.text_width(&crate::platform::Text::literal(s.1.as_str())) as f32;
                     (tw + if s.0.is_some() { 20.0 } else { 0.0 } + 16.0).max(32.0)
                 })
                 .fold(0.0, f32::max)
@@ -750,7 +754,7 @@ impl Open {
 /// where `place_slots` puts them.
 fn screen_draw(
     host: &dyn ClientHost,
-    frame: mod_api::MenuScreenFrame<'_>,
+    frame: crate::platform::MenuScreenFrame<'_>,
     draw: &mut dyn DrawContext,
 ) {
     let mouse = frame.pointer.map(|p| p as f32);
@@ -798,7 +802,7 @@ pub fn screen_render_post(_host: &dyn ClientHost, event: &mut ScreenRenderPostEv
 /// An empty ghost slot's hint (`ScheduleScreen.renderForeground`): what the part wants there.
 fn screen_tooltip(
     host: &dyn ClientHost,
-    _frame: mod_api::MenuScreenFrame<'_>,
+    _frame: crate::platform::MenuScreenFrame<'_>,
     slot: Option<u32>,
     out: &mut Vec<(Text, u32)>,
 ) {
@@ -1170,7 +1174,7 @@ fn action(
         let sum = summary(host, &Field::Instruction(e.instruction.clone()));
         // `getFieldSize(100, ...)` with a font: the draw context isn't here, so the width is
         // measured as the client's font does.
-        let text_w = host.text_width(&mod_api::Text::literal(sum.1.as_str())) as f32;
+        let text_w = host.text_width(&crate::platform::Text::literal(sum.1.as_str())) as f32;
         let field = (text_w + 20.0 + 16.0).max(100.0);
         if x > 25.0 && x <= 25.0 + field && y > 4.0 && y <= 20.0 {
             push(Change::Edit(Target::Instruction(i)), 0);

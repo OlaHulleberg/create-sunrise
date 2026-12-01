@@ -14,15 +14,15 @@ use super::server::ServerLevel;
 use super::states;
 use super::world::{level_index, with_world};
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::sequencer::{self as seq, Instruction, Kind, Speed};
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     BlockEntityRef, ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult,
     PlayerRef, Registrar, ScreenClosingEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
     UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::sequencer::{self as seq, Instruction, Kind, Speed};
 use std::cell::RefCell;
 
 /// The channel: the server opens the screen with the block's instructions, the client sends
@@ -168,8 +168,8 @@ pub fn save_run(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 struct Gearshift;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Gearshift {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Gearshift {
     /// `SequencedGearshiftBlock.useItemOn`: a wrench, or a kinetic block held against a shaft
     /// end, pass; else the screen opens.
     fn use_item_on(
@@ -459,7 +459,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, mouse: [f32; 2], open
         None,
     );
     // `renderAdditional`: the block's item, five times its size, right of the window.
-    if let Some(key) = mod_api::Identifier::parse("create:sequenced_gearshift")
+    if let Some(key) = crate::platform::Identifier::parse("create:sequenced_gearshift")
         .ok()
         .and_then(|id| host.item_key(&id))
     {

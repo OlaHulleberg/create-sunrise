@@ -45,9 +45,9 @@ pub mod world;
 #[path = "../test_support/temp_dir.rs"]
 mod temp_dir;
 
+use crate::platform::text::TextContent;
+use crate::platform::{ClientHost, Host, ItemStack, ServerHost, Text};
 use create_engine::world::StateTable;
-use mod_api::text::TextContent;
-use mod_api::{ClientHost, Host, ItemStack, ServerHost, Text};
 use server::ServerLevel;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -187,9 +187,9 @@ thread_local! {
 pub struct Submit<'a> {
     pub pos: [i32; 3],
     pub block: &'a str,
-    pub state: mod_api::BlockState,
+    pub state: crate::platform::BlockState,
     pub entity: EntityData<'a>,
-    pub draw: &'a mut dyn mod_api::BlockEntityDrawContext,
+    pub draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
 }
 
 /// The saved data of the block entity a draw reads: the event's borrowed view, or a structure's
@@ -197,17 +197,17 @@ pub struct Submit<'a> {
 #[derive(Clone, Copy)]
 pub enum EntityData<'a> {
     /// The data the game lends a callback.
-    View(mod_api::BlockEntityDataView<'a>),
+    View(crate::platform::BlockEntityDataView<'a>),
     /// A structure's carried copy.
-    Carried(&'a mod_api::Compound),
+    Carried(&'a crate::platform::Compound),
 }
 
 impl<'a> EntityData<'a> {
-    pub fn new(nbt: &'a mod_api::Compound) -> Self {
+    pub fn new(nbt: &'a crate::platform::Compound) -> Self {
         Self::Carried(nbt)
     }
 
-    pub fn nbt(&self) -> &mod_api::Compound {
+    pub fn nbt(&self) -> &crate::platform::Compound {
         match self {
             Self::View(view) => view.nbt(),
             Self::Carried(nbt) => nbt,
@@ -215,14 +215,14 @@ impl<'a> EntityData<'a> {
     }
 }
 
-impl<'a> From<mod_api::BlockEntityDataView<'a>> for EntityData<'a> {
-    fn from(view: mod_api::BlockEntityDataView<'a>) -> Self {
+impl<'a> From<crate::platform::BlockEntityDataView<'a>> for EntityData<'a> {
+    fn from(view: crate::platform::BlockEntityDataView<'a>) -> Self {
         Self::View(view)
     }
 }
 
 impl<'a> Submit<'a> {
-    pub fn of(event: &'a mut mod_api::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
+    pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
         Submit {
             pos: event.pos,
             block: event.block,
@@ -251,20 +251,26 @@ pub fn connection_group(
 
 /// Registers one of Create's particle types (`ICustomParticleData.createType`, which does not
 /// override the limiter). Each particle keeps its own state, so the options carry nothing.
-pub fn particle_type(r: &mut dyn mod_api::Registrar, id: &str) -> mod_api::ParticleType<()> {
+pub fn particle_type(
+    r: &mut dyn crate::platform::Registrar,
+    id: &str,
+) -> crate::platform::ParticleType<()> {
     r.register_particle_type(
         id,
         false,
-        mod_api::ParticleMapCodec::unit(),
-        mod_api::ParticleStreamCodec::wire(),
+        crate::platform::ParticleMapCodec::unit(),
+        crate::platform::ParticleStreamCodec::wire(),
     )
 }
 
 /// The server's block entity of a `block_entity_on_load`, and the host to reach it with.
 pub fn loaded_entity<'a>(
-    subject: &'a mut mod_api::BlockEntitySideScope<'_>,
-) -> Option<(mod_api::BlockEntityRef, &'a mut dyn mod_api::ServerHost)> {
-    let mod_api::BlockEntitySideScope::Server(scope) = subject else {
+    subject: &'a mut crate::platform::BlockEntitySideScope<'_>,
+) -> Option<(
+    crate::platform::BlockEntityRef,
+    &'a mut dyn crate::platform::ServerHost,
+)> {
+    let crate::platform::BlockEntitySideScope::Server(scope) = subject else {
         return None;
     };
     let entity = scope.with_view(|v| v.handle())?;
@@ -340,21 +346,26 @@ pub fn client_reset(_host: &mut dyn ClientHost) {
 
 /// Whether `block` is in the block tag named `tag` (`minecraft:rails`): the tag's key is looked
 /// up in `tags` by its name, and `None` when the name or the tag does not exist.
-pub fn block_in_tag(tags: &dyn mod_api::Tags, block: mod_api::BlockKey, tag: &str) -> Option<bool> {
+pub fn block_in_tag(
+    tags: &dyn crate::platform::Tags,
+    block: crate::platform::BlockKey,
+    tag: &str,
+) -> Option<bool> {
     tags.block_in_tag(
         block,
-        tags.key(&mod_api::Identifier::parse(tag).ok()?)?.typed(),
+        tags.key(&crate::platform::Identifier::parse(tag).ok()?)?
+            .typed(),
     )
 }
 
 /// The block-local boxes of `state`'s `kind` shape at `pos` (`BlockState.getShape`,
 /// `getCollisionShape`), none when the level or state is unavailable.
 pub fn block_shape(
-    level: mod_api::LevelRef,
-    host: &dyn mod_api::Host,
-    state: mod_api::BlockState,
+    level: crate::platform::LevelRef,
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
     pos: [i32; 3],
-    kind: mod_api::BlockShapeKind,
+    kind: crate::platform::BlockShapeKind,
 ) -> Option<Vec<[f64; 6]>> {
     let mut boxes = Vec::new();
     level
@@ -368,8 +379,8 @@ pub fn block_shape(
 /// The world-space boxes of the block collision shapes meeting `bounds`
 /// (`CollisionGetter.getBlockCollisions`), none when the level is unavailable.
 pub fn collision_boxes(
-    level: mod_api::LevelRef,
-    host: &dyn mod_api::Host,
+    level: crate::platform::LevelRef,
+    host: &dyn crate::platform::Host,
     bounds: [f64; 6],
 ) -> Option<Vec<[f64; 6]>> {
     let mut boxes = Vec::new();
@@ -383,9 +394,9 @@ pub fn collision_boxes(
 
 /// The entities riding `entity`, none when it cannot be read.
 pub fn passengers(
-    entity: mod_api::EntityRef,
-    host: &dyn mod_api::Host,
-) -> Option<Vec<mod_api::EntityRef>> {
+    entity: crate::platform::EntityRef,
+    host: &dyn crate::platform::Host,
+) -> Option<Vec<crate::platform::EntityRef>> {
     let mut riders = Vec::new();
     entity
         .visit_passengers(host, &mut |rider| {
@@ -399,15 +410,19 @@ pub fn passengers(
 /// `living`'s modifiers on `attribute`, none when it cannot be read; one whose id does not parse
 /// is left out.
 pub fn attribute_modifiers(
-    living: mod_api::LivingRef,
-    host: &dyn mod_api::Host,
+    living: crate::platform::LivingRef,
+    host: &dyn crate::platform::Host,
     attribute: &str,
-) -> Option<Vec<mod_api::AttributeModifier>> {
+) -> Option<Vec<crate::platform::AttributeModifier>> {
     let mut modifiers = Vec::new();
     living
         .visit_attribute_modifiers(host, attribute, &mut |m| {
-            if let Ok(id) = mod_api::Identifier::parse(m.id) {
-                modifiers.push(mod_api::AttributeModifier::new(id, m.amount, m.operation));
+            if let Ok(id) = crate::platform::Identifier::parse(m.id) {
+                modifiers.push(crate::platform::AttributeModifier::new(
+                    id,
+                    m.amount,
+                    m.operation,
+                ));
             }
             std::ops::ControlFlow::Continue(())
         })
@@ -416,13 +431,17 @@ pub fn attribute_modifiers(
 }
 
 /// The menu `uuid`'s player has open, when its window is `window`.
-pub fn open_menu(host: &dyn mod_api::Host, uuid: u128, window: i32) -> Option<mod_api::MenuRef> {
+pub fn open_menu(
+    host: &dyn crate::platform::Host,
+    uuid: u128,
+    window: i32,
+) -> Option<crate::platform::MenuRef> {
     let menu = host.player(uuid)?.container_menu(host)?;
     (menu.container_id(host) == Some(window)).then_some(menu)
 }
 
 /// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`).
-pub fn close_menu(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+pub fn close_menu(host: &mut dyn crate::platform::ServerHost, uuid: u128) {
     if let Some(menu) = host
         .player(uuid)
         .and_then(|player| player.container_menu(&*host))
@@ -434,7 +453,7 @@ pub fn close_menu(host: &mut dyn mod_api::ServerHost, uuid: u128) {
 #[cfg(test)]
 mod item_name_tests {
     use super::*;
-    use mod_api::text::TextStyle;
+    use crate::platform::text::TextStyle;
 
     #[test]
     fn item_name_message_keeps_the_style_and_count() {

@@ -10,10 +10,10 @@ use super::{info_at, mark_touched};
 use crate::glue::contraptions::actors;
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
+use crate::platform::{BlockClick, Direction, HostBlockStates, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::Dir;
-use mod_api::{BlockClick, Direction, HostBlockStates, ItemStack, Tag};
 
 /// The chute or smart chute at `pos`, with whether it is powered.
 pub fn chute_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Block, bool)> {
@@ -102,7 +102,7 @@ pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>
     };
     match held.as_deref() {
         None => {
-            if click.hand != mod_api::Hand::Main {
+            if click.hand != crate::platform::Hand::Main {
                 return false;
             }
             let Some(stack) = chute_stack(lv, pos) else {
@@ -128,7 +128,7 @@ pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>
                 &mut *lv.host,
                 "minecraft:block.netherite_block.hit",
                 at,
-                mod_api::SoundSource::Blocks,
+                crate::platform::SoundSource::Blocks,
                 0.5,
                 1.05,
                 None,
@@ -157,7 +157,7 @@ fn place_diagonal(
     lv: &mut ServerLevel<'_>,
     at: [i32; 3],
     face: Dir,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     click: &BlockClick<'_>,
 ) -> bool {
     use create_engine::chute::{Shape, update_state};
@@ -178,12 +178,15 @@ fn place_diagonal(
     let (f, s) = update_state(at, face, shape, |p| chute_facing(lv, p), funnel_down);
     let state = {
         let facts = lv.host.block_states();
-        mod_api::BlockState::of(
+        crate::platform::BlockState::of(
             &facts,
             super::super::states::key(Block::Chute),
             &[
-                mod_api::StateConstraint::new("facing", super::super::kinetics::dir_name(f)),
-                mod_api::StateConstraint::new("shape", s.name()),
+                crate::platform::StateConstraint::new(
+                    "facing",
+                    super::super::kinetics::dir_name(f),
+                ),
+                crate::platform::StateConstraint::new("shape", s.name()),
             ],
         )
     };
@@ -246,9 +249,15 @@ pub fn tick_chute_shapes(lv: &mut ServerLevel<'_>) {
 /// full solid side (`BlockHelper.hasBlockSolidSide(.., DOWN)`).
 fn falls_through(lv: &ServerLevel<'_>, pos: [i32; 3], up: bool) -> bool {
     let (face, support) = if up {
-        (mod_api::BlockFace::Down, mod_api::SupportType::Full)
+        (
+            crate::platform::BlockFace::Down,
+            crate::platform::SupportType::Full,
+        )
     } else {
-        (mod_api::BlockFace::Up, mod_api::SupportType::Rigid)
+        (
+            crate::platform::BlockFace::Up,
+            crate::platform::SupportType::Rigid,
+        )
     };
     lv.level.block_face_sturdy(&*lv.host, pos, face, support) != Some(true)
 }
@@ -635,7 +644,7 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     let _ = e.merge_data(
         &mut *lv.host,
-        mod_api::Compound::from([
+        crate::platform::Compound::from([
             (CHUTE_ITEM.into(), Tag::String(id.as_str().into())),
             (CHUTE_POSITION.into(), Tag::Float(position.to_bits())),
             (CHUTE_MOTION.into(), Tag::Float(motion.to_bits())),
@@ -895,8 +904,8 @@ pub fn use_smart_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockCli
 pub(crate) fn set_smart_chute_filter(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    p: mod_api::PlayerRef,
-    hand: mod_api::Hand,
+    p: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
 ) {
     let filter = filters::take_filter(lv.host, p, hand);
     let max = super::amount::filter_max(&*lv.host, filter.as_ref());

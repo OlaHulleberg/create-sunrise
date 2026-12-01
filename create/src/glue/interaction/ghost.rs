@@ -6,12 +6,12 @@
 //! the base's sprite.
 
 use super::super::states;
-use create_engine::copycat::{self as cc, Shape};
-use mod_api::{
+use crate::platform::{
     ClientHost, Direction, Identifier, LightCoords, ModelInstance, ModelRef, Overlay,
     PipelineBlend, PipelineQuad, PipelineTexture, RegisterRenderPipelinesEvent, RenderPipeline,
     WorldDepth,
 };
+use create_engine::copycat::{self as cc, Shape};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -101,7 +101,7 @@ fn breathing_alpha() -> f32 {
 /// fade-in (`PlacementClient.getCurrentAlpha`).
 pub(super) fn draw(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     state: &str,
     pos: [i32; 3],
     progress: f32,

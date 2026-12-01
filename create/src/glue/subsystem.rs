@@ -12,7 +12,7 @@
 //! to its own blocks in `register` (a block may carry several Parts).
 
 use super::server::ServerLevel;
-use mod_api::{
+use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
     EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
@@ -29,15 +29,17 @@ thread_local! {
     /// The frame's overlay batches, prepared in `prepare_render_buffers` for `render_level_stage`
     /// (classic `AfterTranslucentBlocks` or the three `OitTranslucent` sub-passes under improved
     /// transparency).
-    static PREPARED: RefCell<Vec<(mod_api::RenderLevelStage, mod_api::PreparedWorldDraw)>> =
+    static PREPARED: RefCell<Vec<(crate::platform::RenderLevelStage, crate::platform::PreparedWorldDraw)>> =
         const { RefCell::new(Vec::new()) };
 }
 
 /// Which render-level stages carry translucent overlays for `view`: `AfterTranslucentBlocks` in
 /// classic transparency, or all three `OitTranslucent` sub-passes when improved transparency
 /// (OIT) is active.
-fn overlay_stages(view: &mod_api::WorldRenderView<'_>) -> &'static [mod_api::RenderLevelStage] {
-    use mod_api::{OitStage, RenderLevelStage};
+fn overlay_stages(
+    view: &crate::platform::WorldRenderView<'_>,
+) -> &'static [crate::platform::RenderLevelStage] {
+    use crate::platform::{OitStage, RenderLevelStage};
     const CLASSIC: &[RenderLevelStage] = &[RenderLevelStage::AfterTranslucentBlocks];
     const OIT: &[RenderLevelStage] = &[
         RenderLevelStage::OitTranslucent(OitStage::DepthBounds),
@@ -59,8 +61,8 @@ pub(crate) fn clear_prepared_overlays() {
 
 /// Prepares `lines` for each overlay stage of this frame.
 pub(crate) fn prepare_lines(
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-    lines: &[mod_api::WorldLine],
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+    lines: &[crate::platform::WorldLine],
 ) {
     if lines.is_empty() {
         return;
@@ -74,8 +76,8 @@ pub(crate) fn prepare_lines(
 
 /// Prepares `quads` for each overlay stage of this frame.
 pub(crate) fn prepare_quads(
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-    quads: &[mod_api::WorldQuad],
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+    quads: &[crate::platform::WorldQuad],
 ) {
     if quads.is_empty() {
         return;
@@ -89,7 +91,7 @@ pub(crate) fn prepare_quads(
 
 /// Draws the overlays prepared for `event.stage` (`Hooks::render_level_stage`, before any
 /// subsystem's own stage work).
-pub(crate) fn draw_prepared_overlays(event: &mut mod_api::RenderLevelStageEvent<'_>) {
+pub(crate) fn draw_prepared_overlays(event: &mut crate::platform::RenderLevelStageEvent<'_>) {
     let mut batches = Vec::new();
     PREPARED.with_borrow_mut(|prepared| {
         let mut i = 0;
@@ -105,32 +107,32 @@ pub(crate) fn draw_prepared_overlays(event: &mut mod_api::RenderLevelStageEvent<
         return;
     }
     match event.context.pass() {
-        mod_api::StagePass::World(pass) => {
+        crate::platform::StagePass::World(pass) => {
             for batch in batches {
                 let _ = pass.draw(batch);
             }
         }
-        mod_api::StagePass::Oit(_, pass) => {
+        crate::platform::StagePass::Oit(_, pass) => {
             for batch in batches {
                 let _ = pass.draw(batch);
             }
         }
-        mod_api::StagePass::None => {}
+        crate::platform::StagePass::None => {}
     }
 }
 
 /// A block about to be placed (`Hooks::entity_place`, or a placement the glue makes itself).
 pub struct Placed {
-    pub placer: Option<mod_api::EntityRef>,
-    pub pos: mod_api::BlockPos,
-    pub state: mod_api::BlockState,
+    pub placer: Option<crate::platform::EntityRef>,
+    pub pos: crate::platform::BlockPos,
+    pub state: crate::platform::BlockState,
     pub cancelled: bool,
 }
 
 /// A command a subsystem registered, as its executor is given it.
 pub struct CommandCall<'a> {
-    pub source: &'a mod_api::CommandSource,
-    pub command: &'a mod_api::CommandInvocation,
+    pub source: &'a crate::platform::CommandSource,
+    pub command: &'a crate::platform::CommandInvocation,
 }
 
 pub trait Subsystem: Sync {
@@ -145,7 +147,7 @@ pub trait Subsystem: Sync {
 
     /// `Hooks::tags_updated` for the server's data load: its recipes and tags are published (first open and
     /// each data reload). Caches of recipes are rebuilt here.
-    fn tags_updated(&self, _cx: &dyn mod_api::ReloadContext) {}
+    fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {}
 
     /// A committed block change in level `dim`, in engine ids (0 for any block not Create's).
     /// At least one of `old` and `new` is Create's. Runs inside the write: change the world from
@@ -156,7 +158,7 @@ pub trait Subsystem: Sync {
         _pos: [i32; 3],
         _old: u32,
         _new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
     }
 
@@ -307,8 +309,8 @@ pub trait Subsystem: Sync {
     /// skip it. Read-only: what changes is done from the next `level_tick`.
     fn fluid_tick(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        _event: &mut mod_api::FluidTickEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        _event: &mut crate::platform::FluidTickEvent<'_>,
     ) {
     }
 
@@ -316,8 +318,8 @@ pub trait Subsystem: Sync {
     /// set `passes` to false to close that side. Read-only, and asked often: answer from reads.
     fn fluid_passage(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        _event: &mut mod_api::FluidPassageEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        _event: &mut crate::platform::FluidPassageEvent<'_>,
     ) {
     }
 
@@ -372,7 +374,7 @@ pub trait Subsystem: Sync {
     fn crack_parts(
         &self,
         _host: &dyn ClientHost,
-        _level: mod_api::LevelRef,
+        _level: crate::platform::LevelRef,
         _block: create_engine::Block,
         _pos: [i32; 3],
         _info: &create_engine::parts::StateInfo,
@@ -381,13 +383,14 @@ pub trait Subsystem: Sync {
     }
 
     /// `Hooks::register_particle_providers`: the mod's particle types moved by code.
-    fn particle_providers(&self, _providers: &mut dyn mod_api::ParticleProviders) {}
+    fn particle_providers(&self, _providers: &mut dyn crate::platform::ParticleProviders) {}
 
     /// `Hooks::register_entity_renderers`: the mod's own entity models.
-    fn entity_renderers(&self, _renderers: &mut dyn mod_api::EntityRenderers) {}
+    fn entity_renderers(&self, _renderers: &mut dyn crate::platform::EntityRenderers) {}
 
     /// `Hooks::register_special_model_renderer`: the special item models the mod draws.
-    fn special_model_renderers(&self, _renderers: &mut dyn mod_api::SpecialModelRenderers) {}
+    fn special_model_renderers(&self, _renderers: &mut dyn crate::platform::SpecialModelRenderers) {
+    }
 
     /// `Hooks::model_baking_completed`: resolve the standalone models drawn from now on.
     fn models_baked(&self, _host: &mut dyn ClientHost) {}
@@ -420,7 +423,7 @@ pub trait Subsystem: Sync {
     fn player_pick_item(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut mod_api::PlayerPickItemEvent<'_>,
+        _event: &mut crate::platform::PlayerPickItemEvent<'_>,
     ) -> Flow {
         Flow::Continue
     }
@@ -433,8 +436,8 @@ pub trait Subsystem: Sync {
     /// `Hooks::block_drops`: a broken block's drops, before they are in the world.
     fn block_drops(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        _event: &mut mod_api::BlockDropsEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        _event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
         Flow::Continue
     }
@@ -452,7 +455,7 @@ pub trait Subsystem: Sync {
     fn projectile_impact(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut mod_api::ProjectileImpactEvent<'_>,
+        _event: &mut crate::platform::ProjectileImpactEvent<'_>,
     ) -> Flow {
         Flow::Continue
     }
@@ -472,7 +475,7 @@ pub trait Subsystem: Sync {
     }
 
     /// `Hooks::player_tick_pre`, on either side.
-    fn player_tick_pre(&self, _host: HostSide, _event: &mut mod_api::PlayerTickPreEvent) {}
+    fn player_tick_pre(&self, _host: HostSide, _event: &mut crate::platform::PlayerTickPreEvent) {}
 
     /// `Hooks::player_tick_post`, on either side.
     fn player_tick(&self, _host: HostSide, _event: &mut PlayerTickPostEvent) {}
@@ -481,26 +484,31 @@ pub trait Subsystem: Sync {
     /// subsystem to answer `Flow::Cancel` spares it.
     fn living_incoming_damage(
         &self,
-        _level: &mut dyn mod_api::HitHost,
-        _event: &mut mod_api::LivingIncomingDamageEvent<'_>,
+        _level: &mut dyn crate::platform::HitHost,
+        _event: &mut crate::platform::LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         Flow::Continue
     }
 
     /// `Hooks::render_fog`: the world's fog on a client, before it is drawn.
-    fn render_fog(&self, _host: &dyn ClientHost, _event: &mut mod_api::RenderFogEvent<'_>) {}
+    fn render_fog(&self, _host: &dyn ClientHost, _event: &mut crate::platform::RenderFogEvent<'_>) {
+    }
 
     /// `LivingKnockBackEvent`: a living entity is about to be pushed.
     fn living_knockback(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        _event: &mut mod_api::LivingKnockbackEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        _event: &mut crate::platform::LivingKnockbackEvent<'_>,
     ) {
     }
 
     /// `Hooks::register_commands`: this subsystem's usages, each run by its
     /// [`run_mod_command`](Self::run_mod_command).
-    fn register_commands(&self, _host: &mut dyn ServerHost, _commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        _commands: &mut Vec<crate::platform::Command>,
+    ) {
     }
 
     /// One of this subsystem's commands ran: `Flow::Cancel` when it handled it.
@@ -518,7 +526,7 @@ pub trait Subsystem: Sync {
     fn compute_camera_angles(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::ComputeCameraAnglesEvent,
+        _event: &mut crate::platform::ComputeCameraAnglesEvent,
     ) {
     }
 
@@ -540,7 +548,7 @@ pub trait Subsystem: Sync {
     fn client_mining_predict(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::ClientMiningPredictEvent,
+        _event: &mut crate::platform::ClientMiningPredictEvent,
     ) -> Flow {
         Flow::Continue
     }
@@ -568,12 +576,17 @@ pub trait Subsystem: Sync {
     fn entity_leave_level(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut mod_api::EntityLeaveLevelEvent<'_>,
+        _event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
     }
 
     /// `Hooks::movement_input_update`, on the client: the local player's movement keys.
-    fn movement_input_update(&self, _host: &dyn ClientHost, _input: &mut mod_api::MovementInput) {}
+    fn movement_input_update(
+        &self,
+        _host: &dyn ClientHost,
+        _input: &mut crate::platform::MovementInput,
+    ) {
+    }
     /// `Hooks::key_mapping_pre`, on the client: `Flow::Cancel` keeps the key from the game.
     fn key_mapping_pre(
         &self,
@@ -590,13 +603,13 @@ pub trait Subsystem: Sync {
     fn data_pack_files(&self, _files: &mut Vec<(String, Vec<u8>)>) {}
 
     /// `Hooks::client_information_updated`: a player's client settings (language, main hand).
-    fn client_info(&self, _player: u128, _info: &mod_api::ClientInfo) {}
+    fn client_info(&self, _player: u128, _info: &crate::platform::ClientInfo) {}
 
     /// `Hooks::living_entity_use_item_tick`, on the server: each tick of an item's use.
     fn use_item_tick(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut mod_api::LivingEntityUseItemTickEvent<'_>,
+        _event: &mut crate::platform::LivingEntityUseItemTickEvent<'_>,
     ) {
     }
 
@@ -604,7 +617,7 @@ pub trait Subsystem: Sync {
     fn use_item_finished(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
+        _event: &mut crate::platform::LivingEntityUseItemFinishEvent<'_>,
     ) {
     }
 
@@ -612,7 +625,7 @@ pub trait Subsystem: Sync {
     fn submit_custom_geometry(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        _event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
     }
 
@@ -621,7 +634,7 @@ pub trait Subsystem: Sync {
     fn prepare_render_buffers(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        _event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
     }
 
@@ -630,7 +643,7 @@ pub trait Subsystem: Sync {
     fn render_level_stage(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::RenderLevelStageEvent<'_>,
+        _event: &mut crate::platform::RenderLevelStageEvent<'_>,
     ) {
     }
 
@@ -724,7 +737,7 @@ pub trait Subsystem: Sync {
     fn screen_key_released(
         &self,
         _host: &dyn ClientHost,
-        _event: &mut mod_api::ScreenKeyReleasedPreEvent<'_>,
+        _event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
     ) -> Flow {
         Flow::Continue
     }
@@ -745,11 +758,11 @@ pub trait Subsystem: Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::{OitStage, RenderLevelStage};
+    use crate::platform::{OitStage, RenderLevelStage};
 
     #[test]
     fn overlay_stages_follow_the_transparency_mode() {
-        let camera = mod_api::Camera {
+        let camera = crate::platform::Camera {
             position: [0.0; 3],
             eye_height: 1.62,
             partial_tick: 0.0,
@@ -763,12 +776,12 @@ mod tests {
             projection: [0.0; 16],
             dimension: "minecraft:overworld".into(),
         };
-        let classic = mod_api::WorldRenderView::new(&camera, None, 0.0, 0, 0.0, false, &[]);
+        let classic = crate::platform::WorldRenderView::new(&camera, None, 0.0, 0, 0.0, false, &[]);
         assert_eq!(
             overlay_stages(&classic),
             &[RenderLevelStage::AfterTranslucentBlocks]
         );
-        let oit = mod_api::WorldRenderView::new(&camera, None, 0.0, 0, 0.0, true, &[]);
+        let oit = crate::platform::WorldRenderView::new(&camera, None, 0.0, 0, 0.0, true, &[]);
         assert_eq!(
             overlay_stages(&oit),
             &[

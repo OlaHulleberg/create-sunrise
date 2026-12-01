@@ -15,10 +15,10 @@
 use super::super::net;
 use super::board::block_at;
 use super::values::{self, VALUE_SETTINGS};
+use crate::platform::text::TextStyle;
+use crate::platform::{BlockEntityDrawContext, ClientHost, CrosshairTarget, Text};
 use create_engine::Block as B;
 use create_engine::kinetics::Dir;
-use mod_api::text::TextStyle;
-use mod_api::{BlockEntityDrawContext, ClientHost, CrosshairTarget, Text};
 use std::cell::Cell;
 
 thread_local! {

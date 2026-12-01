@@ -8,10 +8,10 @@ use crate::glue::entity_data::Entities;
 use crate::glue::server::ServerLevel;
 use crate::glue::unit_f32;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
-use mod_api::{Compound, Tag};
 
 const TANK: &str = "FluidTank";
 const BOILER: &str = "BoilerState";

@@ -5,7 +5,7 @@
 //! (`RenderTypes.additive()`). The pipelines are optional because some sprites need local
 //! preparation. [`Pose`] places a model's faces as a `PoseStack` would.
 
-use mod_api::{
+use crate::platform::{
     ClientHost, Identifier, PipelineBlend, PipelineTexture, RegisterRenderPipelinesEvent,
     RenderPipeline, RenderPipelineRef, WorldDepth,
 };
@@ -87,7 +87,7 @@ fn steam_jet_id(frame: usize) -> Identifier {
 }
 
 /// Bind the current generation's handles after the initial resource load and after a reload.
-pub fn bind_steam_jets(assets: &dyn mod_api::RenderAssets) {
+pub fn bind_steam_jets(assets: &dyn crate::platform::RenderAssets) {
     STEAM_JETS.set(std::array::from_fn(|frame| {
         assets.render_pipeline(&steam_jet_id(frame)).ok()
     }));
@@ -222,11 +222,11 @@ impl Pose {
         uv: [f32; 4],
         rotation: u32,
         color: u32,
-        out: &mut Vec<mod_api::PipelineQuad>,
+        out: &mut Vec<crate::platform::PipelineQuad>,
     ) {
         let corners = face_corners(from.map(|v| v / 16.0), to.map(|v| v / 16.0), side);
         let uvs = face_uvs(uv, rotation);
-        out.push(mod_api::PipelineQuad::new(
+        out.push(crate::platform::PipelineQuad::new(
             corners.map(|c| self.apply(c)),
             uvs,
             color,

@@ -6,11 +6,11 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, face_of, flag, prop, with, with_props};
 use crate::glue::names::Named as _;
+use crate::platform::{BlockShapeKind, BlockState, SupportType};
 use create_engine::Block;
 use create_engine::decor::{self, Side};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
-use mod_api::{BlockShapeKind, BlockState, SupportType};
 
 /// What a girder at `pos` reads of the block on side `d` (`GirderBlock.updateState`,
 /// `updateVerticalProperty`, `isConnected`).
@@ -114,7 +114,7 @@ fn set_girder_with(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     g: decor::Girder,
-    flags: mod_api::BlockUpdateFlags,
+    flags: crate::platform::BlockUpdateFlags,
 ) {
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -251,7 +251,8 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3]) {
         g.bottom = !g.bottom;
     }
     // `setBlock(.., 2 | 16)`: its clients told, no neighbour updated.
-    let flags = mod_api::BlockUpdateFlags::CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE;
+    let flags =
+        crate::platform::BlockUpdateFlags::CLIENTS | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
     set_girder_with(lv, pos, decor::girder_post_process(g), flags);
     let beyond = add(pos, d);
     if pair && let Some((Block::MetalGirder, info)) = block_of(lv.block(beyond)) {
@@ -274,7 +275,11 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3]) {
 /// `GirderEncasedShaftBlock.onWrenched`: the girder it was (`getRotatedBlockState`: beams across
 /// the shaft, its top, bottom and water kept), the turning sound, and the shaft back to a
 /// player outside creative.
-pub(super) fn unencase(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, pos: [i32; 3]) {
+pub(super) fn unencase(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) {
     let Some(state) = lv.block_state(pos) else {
         return;
     };
@@ -337,10 +342,10 @@ fn can_extend_toward(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
 /// neighbours (`updateFromNeighbourShapes`). None: no place (the click goes on as usual).
 pub(super) fn helper(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    click: &mod_api::BlockClick<'_>,
-    stack: &mod_api::ItemStack,
-) -> Option<mod_api::InteractionResult> {
+    player: crate::platform::PlayerRef,
+    click: &crate::platform::BlockClick<'_>,
+    stack: &crate::platform::ItemStack,
+) -> Option<crate::platform::InteractionResult> {
     let (at, d) = target(lv, player, click.pos, click.hit.point)?;
     {
         let water = lv
@@ -362,7 +367,7 @@ pub(super) fn helper(
         reshape(lv, at);
         lv.place_sound(at);
         super::use_one(&mut *lv.host, player, click.hand, stack);
-        Some(mod_api::InteractionResult::Success)
+        Some(crate::platform::InteractionResult::Success)
     }
 }
 
@@ -370,7 +375,7 @@ pub(super) fn helper(
 /// `pos` goes, and the way it extends.
 fn target(
     lv: &ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
 ) -> Option<([i32; 3], Dir)> {
@@ -399,7 +404,7 @@ fn target(
 /// takes there (`withAxis`, then `updateFromNeighbourShapes`), for its ghost.
 pub(crate) fn helper_target(
     lv: &ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
     item: &str,

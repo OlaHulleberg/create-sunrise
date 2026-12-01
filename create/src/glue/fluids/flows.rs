@@ -2,10 +2,10 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use crate::platform::{ClientHost, ParticleKey, ParticleOptions, Registrar, Tag};
 use create_engine::fluids::transport::Source;
 use create_engine::kinetics::Dir;
 use create_engine::tank::{Codes, Fluid};
-use mod_api::{ClientHost, ParticleKey, ParticleOptions, Registrar, Tag};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -144,7 +144,7 @@ impl Shown {
     }
 }
 
-pub(super) fn shown(nbt: &mod_api::Compound) -> Vec<Shown> {
+pub(super) fn shown(nbt: &crate::platform::Compound) -> Vec<Shown> {
     let Some(Tag::IntArray(v)) = nbt.get(&FLOW.into()) else {
         return Vec::new();
     };

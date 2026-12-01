@@ -2,8 +2,8 @@
 //! build their pose stacks) drawn through a block entity's draw context, which takes a pose as
 //! a translation, a turn and a scale.
 
+use crate::platform::BlockEntityDrawContext;
 use create_engine::math::Mat4;
-use mod_api::BlockEntityDrawContext;
 
 /// A pose taken apart: what it moves by, the turn (a unit axis and degrees, none for no turn)
 /// and the scale along each of its own axes (one negative for a mirroring pose).

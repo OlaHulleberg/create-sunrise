@@ -7,12 +7,12 @@ use super::pipes::{connect_pipe, pipe_sides_at, pipe_sides_of};
 use super::{HOSE, all, flag, info_at, offset, property, state_with, world_fluid};
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
+use crate::platform::{BlockShapeKind, Compound, HostBlockStates, SoundSource, Tag};
 use create_engine::Block;
 use create_engine::fluids::{Cell, Gate, SmartFilter};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
-use mod_api::{BlockShapeKind, Compound, HostBlockStates, SoundSource, Tag};
 
 /// What a valve, a smart, glass or encased pipe, a hose pulley or a creative tank is to the
 /// pipes; None for other blocks.

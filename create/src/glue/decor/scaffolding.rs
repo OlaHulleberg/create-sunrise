@@ -9,10 +9,10 @@
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::block_of;
-use create_engine::Block;
-use mod_api::{
+use crate::platform::{
     BlockFace, CanSurviveEvent, Flow, LevelWriteHost, Registrar, SupportType, TickBlockEvent,
 };
+use create_engine::Block;
 
 pub(super) const BLOCKS: [Block; 3] = [
     Block::AndesiteScaffolding,
@@ -28,8 +28,8 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 struct Scaffolding;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Scaffolding {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Scaffolding {
     /// `MetalScaffoldingBlock.tick`: nothing (the template would fall or break).
     fn tick_block(&self, _level: &mut dyn LevelWriteHost, _event: &mut TickBlockEvent) -> Flow {
         Flow::Cancel
@@ -38,7 +38,7 @@ impl mod_api::BlockPart for Scaffolding {
     /// `MetalScaffoldingBlock.canSurvive`: anywhere.
     fn can_survive(
         &self,
-        _level: mod_api::LevelSide<'_>,
+        _level: crate::platform::LevelSide<'_>,
         _event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         Some(true)

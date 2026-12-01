@@ -9,12 +9,12 @@ use super::super::world::with_world;
 use super::belt::{belt_color, belt_segment, eject_item, segment_at};
 use super::items;
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::{HostBlockStates, PlayerRef, SoundSource, StateConstraint};
 use create_engine::Block;
 use create_engine::belt::{Inventory, Item, Part, Segment};
 use create_engine::belt_connector::MAX_LENGTH;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::pos::{saturating_add as add, saturating_sub as sub};
-use mod_api::{HostBlockStates, PlayerRef, SoundSource, StateConstraint};
 
 /// A boolean property of the block at `pos`.
 fn flag(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> bool {
@@ -28,7 +28,7 @@ fn segment_state(
     pos: [i32; 3],
     seg: Segment,
     casing: bool,
-) -> Option<mod_api::BlockState> {
+) -> Option<crate::platform::BlockState> {
     let b = |v: bool| if v { "true" } else { "false" };
     let water = flag(lv, pos, "waterlogged");
     let facing = super::super::kinetics::dir_name(seg.facing);
@@ -45,7 +45,7 @@ fn segment_state(
         .collect();
     let state = {
         let facts = lv.host.block_states();
-        mod_api::BlockState::of(&facts, states::key(Block::Belt), &constraints)
+        crate::platform::BlockState::of(&facts, states::key(Block::Belt), &constraints)
     };
     state.ok()
 }
@@ -63,7 +63,7 @@ fn set_air(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         let facts = lv.host.block_states();
         lv.host
             .block_key("minecraft:air")
-            .and_then(|air| mod_api::BlockState::of(&facts, air, &[]).ok())
+            .and_then(|air| crate::platform::BlockState::of(&facts, air, &[]).ok())
     };
     if let Some(state) = state {
         lv.set_state(pos, state, update_all());
@@ -86,7 +86,7 @@ fn sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str, volume: f32, pitc
 /// Takes one belt connector and `shafts` shafts from a survival player's inventory
 /// (`useWrench`'s search), all or nothing.
 fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> bool {
-    let slots: Vec<(u32, mod_api::ItemStack, String)> = player
+    let slots: Vec<(u32, crate::platform::ItemStack, String)> = player
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
@@ -489,10 +489,10 @@ fn set_segment_direct(lv: &mut ServerLevel<'_>, pos: [i32; 3], seg: Segment, cas
 /// The segment at `pos` takes dye `color`.
 fn set_color(lv: &mut ServerLevel<'_>, pos: [i32; 3], color: Option<&str>) {
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
-        let tag = mod_api::Tag::String(color.unwrap_or("").into());
+        let tag = crate::platform::Tag::String(color.unwrap_or("").into());
         let _ = e.merge_data(
             &mut *lv.host,
-            mod_api::Compound::from([(super::BELT_COLOR.into(), tag)]),
+            crate::platform::Compound::from([(super::BELT_COLOR.into(), tag)]),
         );
     }
 }

@@ -11,11 +11,11 @@ use super::saved_data::Access;
 use crate::glue::data_dir::{DataDir, Leaf};
 use crate::glue::names::Named as _;
 use crate::glue::packages::body::{CustomData, set_custom};
+use crate::platform::{ClientHost, Host, ItemStack, Tag};
 use create_engine::gzip;
 use create_engine::schematic::{
     self as sch, Nbt, SchematicData, SchematicUpload, Structure, UploadRetention,
 };
-use mod_api::{ClientHost, Host, ItemStack, Tag};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;

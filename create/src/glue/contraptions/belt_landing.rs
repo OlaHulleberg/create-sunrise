@@ -10,9 +10,9 @@ use crate::glue::trains::test_server::{
     isolated_assembly,
 };
 use crate::glue::world::{with_test_world, with_world};
+use crate::platform::BlockUpdateFlags;
+use crate::platform::prelude::BlockStatesHost as _;
 use create_engine::belt::{Inventory, Item};
-use mod_api::BlockUpdateFlags;
-use mod_api::prelude::BlockStatesHost as _;
 use std::collections::HashSet;
 
 fn diamonds() -> Item {
@@ -153,7 +153,7 @@ isolated!(
         // What the belt writes again is its new chain.
         let saved = s.entity_data[&to[1]].get(&crate::glue::kinetics::BELT_STATE.into());
         assert!(
-            matches!(saved, Some(mod_api::Tag::Compound(c)) if c.get(&"Controller".into()) == Some(&mod_api::Tag::IntArray(to[0].to_vec())))
+            matches!(saved, Some(crate::platform::Tag::Compound(c)) if c.get(&"Controller".into()) == Some(&crate::platform::Tag::IntArray(to[0].to_vec())))
         );
     }
 );

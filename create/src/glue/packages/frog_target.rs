@@ -15,8 +15,8 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::{chain, with};
 use crate::glue::names::Named as _;
+use crate::platform::{ClientHost, PlayerRef, ServerHost, Text};
 use create_engine::port::Target;
-use mod_api::{ClientHost, PlayerRef, ServerHost, Text};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -98,7 +98,7 @@ fn animate_connection(
         return;
     };
     let colour = [16, 8, 0].map(|s| ((rgb >> s) & 0xFF) as f32 / 255.0);
-    let options = mod_api::ParticleOptions::dust(key, colour, 1.0);
+    let options = crate::platform::ParticleOptions::dust(key, colour, 1.0);
     let total = 10.0;
     let segments = 10 / 3 + 1;
     let offset = total / f64::from(segments);
@@ -112,7 +112,7 @@ fn animate_connection(
 /// `PackagePortTargetSelectionHandler.tick`: a wrench on a frogport shows its target; a
 /// frogport held with a point chosen shows where it would go and whether it reaches.
 fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
-    let held = super::super::items::held(host, player, mod_api::Hand::Main);
+    let held = super::super::items::held(host, player, crate::platform::Hand::Main);
     let id = held
         .as_ref()
         .map(|s| s.item().name(host))
@@ -133,7 +133,8 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
     if !wrench && (chosen.is_none() || !held_kind) {
         return;
     }
-    let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target()
+    else {
         // Looking at nothing: the point, green.
         if !wrench && let Some(c) = chosen {
             CLIENT.with_borrow_mut(|cl| cl.selection = Some((c.at, None, true)));
@@ -150,12 +151,12 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
             .block_entity(level, pos)
             .and_then(|e| e.data(host))
             .and_then(|d| match d.get(&super::frog_draw::FROG.into()) {
-                Some(mod_api::Tag::Compound(f)) => match f.get(&"Target".into()) {
-                    Some(mod_api::Tag::List(l)) if l.len() == 3 => {
+                Some(crate::platform::Tag::Compound(f)) => match f.get(&"Target".into()) {
+                    Some(crate::platform::Tag::List(l)) if l.len() == 3 => {
                         let v: Vec<f64> = l
                             .iter()
                             .map(|t| match t {
-                                mod_api::Tag::Double(d) => {
+                                crate::platform::Tag::Double(d) => {
                                     crate::glue::finite_f64(f64::from_bits(*d))
                                 }
                                 _ => 0.0,
@@ -181,7 +182,7 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
     let Some(chosen) = chosen else { return };
     let replaceable = |p: [i32; 3]| {
         level.block_state(host, p).is_some_and(|s| {
-            mod_api::HostBlockStates::block_states(&*host).replaceable(s) == Some(true)
+            crate::platform::HostBlockStates::block_states(&*host).replaceable(s) == Some(true)
         })
     };
     if !replaceable(pos) {
@@ -369,7 +370,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let Some(player) = host.local_player() else {
         return;
     };
-    let holding = super::super::items::held(host, player, mod_api::Hand::Main)
+    let holding = super::super::items::held(host, player, crate::platform::Hand::Main)
         .is_some_and(|s| s.item().name(host) == "create:package_frogport");
     // Conveyors no longer there are forgotten.
     let level = host.level(host.dimension());
@@ -407,7 +408,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let range = 5.5;
     let to = [0, 1, 2].map(|i| eye[i] + look[i] * range);
     let mut best = match host.crosshair_target() {
-        Some(mod_api::CrosshairTarget::Block { hit, .. }) => {
+        Some(crate::platform::CrosshairTarget::Block { hit, .. }) => {
             (0..3).map(|i| (hit.point[i] - eye[i]).powi(2)).sum::<f64>()
         }
         _ => f64::MAX,
@@ -510,11 +511,11 @@ pub(super) fn server_message(channel: &str) -> bool {
 /// The point under the crosshair (white) and the chosen one (green), as small boxes.
 pub(super) fn prepare_render_buffers(
     host: &dyn ClientHost,
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
     let held = host
         .local_player()
-        .and_then(|p| super::super::items::held(host, p, mod_api::Hand::Main))
+        .and_then(|p| super::super::items::held(host, p, crate::platform::Hand::Main))
         .map(|s| s.item().name(host));
     let postbox = CLIENT.with_borrow(|c| c.postbox);
     let holding = match held.as_deref() {
@@ -609,7 +610,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     // The status line a client asks for (`sendStatus`).
     if let [b'S', code] = *data {
         if let Some((key, rgb)) = STATUS.get(usize::from(code)) {
-            let mut style = mod_api::text::TextStyle::default();
+            let mut style = crate::platform::text::TextStyle::default();
             style.color = Some(format!("#{rgb:06x}"));
             let _ = player.action_bar(host, Text::translate(*key, Vec::new()).with_style(style));
         }
@@ -685,7 +686,7 @@ pub(super) fn placed(host: &mut dyn ServerHost, player: PlayerRef, dim: usize, p
     let chosen = CHOSEN.with_borrow_mut(|c| c.remove(&player.uuid()));
     net::send_to_player(host, player, CHANNEL, &[]);
     let say = |host: &mut dyn ServerHost, key: &str, red: bool| {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         if red {
             style.color = Some("#ff7171".to_owned());
         }

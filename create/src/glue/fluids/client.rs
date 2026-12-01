@@ -5,16 +5,16 @@
 use super::super::kinetics::{self, axis_vector, dir_name, speeds_of};
 use super::super::states;
 use super::{HOSE, shown_tank};
+use crate::platform::{
+    BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
+    ClientHost, FluidBoxOptions, FluidStack, Registrar, Tag,
+};
 use create_engine::Block;
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
 use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
 use create_engine::tank::Fluid;
-use mod_api::{
-    BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, FluidBoxOptions, FluidStack, Registrar, Tag,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -103,17 +103,20 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
     }
 }
 
-fn client_block(host: &dyn ClientHost, state: mod_api::BlockState) -> Option<(Block, StateInfo)> {
+fn client_block(
+    host: &dyn ClientHost,
+    state: crate::platform::BlockState,
+) -> Option<(Block, StateInfo)> {
     let id = states::id(state)?;
     super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
 }
 
 struct FluidEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for FluidEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for FluidEntity {
     /// Each client tick: a valve's pointer sets off at a new speed and takes a step
     /// (`tickChaser`).
@@ -220,15 +223,15 @@ impl BlockEntityPart for FluidEntity {
 
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
 }
 
 impl FluidEntity {
-    fn submit(&self, host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some((block, info)) = client_block(host, event.state) else {
             return;
         };
@@ -288,7 +291,7 @@ fn draw_tank(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
 /// spouts, drains and basins draw theirs with it.
 pub(crate) fn fluid_box(
     host: &dyn ClientHost,
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     fluid: Fluid,
     amount: u32,
     min: [f32; 3],
@@ -320,9 +323,9 @@ pub(crate) fn fluid_box(
         // Up to a block, a face shows the part of the texture its place covers; a bigger box
         // stretches the texture over each face, as the other fluids' models do.
         let face = if size.iter().all(|s| *s <= 1.0) {
-            mod_api::CubeFace::new(sprite)
+            crate::platform::CubeFace::new(sprite)
         } else {
-            mod_api::CubeFace::new(sprite).with_uv([0.0, 0.0, 16.0, 16.0])
+            crate::platform::CubeFace::new(sprite).with_uv([0.0, 0.0, 16.0, 16.0])
         };
         let from = min.map(|v| v * 16.0);
         let to = max.map(|v| v * 16.0);
@@ -450,7 +453,7 @@ fn draw_pipe_filter(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, 
     let Some(stack) = super::super::logistics::items::stack_of(host, &id, 1) else {
         return;
     };
-    let solid = host.item_uses_block_light(&stack, mod_api::ItemDisplayContext::Fixed);
+    let solid = host.item_uses_block_light(&stack, crate::platform::ItemDisplayContext::Fixed);
     let (slot, angle, tilt) = create_engine::fluids::smart_pipe_filter_slot(face, facing);
     let scale =
         create_engine::fluids::SMART_PIPE_SLOT_SCALE * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
@@ -463,12 +466,12 @@ fn draw_pipe_filter(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, 
     if !solid {
         draw.translate([0.0, 0.0, -0.15]);
     }
-    draw.item(&stack, mod_api::ItemDisplayContext::Fixed, None, 0);
+    draw.item(&stack, crate::platform::ItemDisplayContext::Fixed, None, 0);
     draw.pop();
 }
 
 /// Whether a whistle blows, and the game time it started or stopped (`plumbing::WHISTLE`).
-fn whistle_blows(nbt: &mod_api::Compound) -> Option<(bool, i64)> {
+fn whistle_blows(nbt: &crate::platform::Compound) -> Option<(bool, i64)> {
     let Some(Tag::IntArray(v)) = nbt.get(&super::plumbing::WHISTLE.into()) else {
         return None;
     };

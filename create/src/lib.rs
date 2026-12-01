@@ -5,10 +5,9 @@
 //! once and handed to every subsystem (`glue::SUBSYSTEMS`); per-block moments are Parts.
 
 mod glue;
+mod platform;
 
-use glue::server::ServerLevel;
-use glue::{SUBSYSTEMS, persist, states, world};
-use mod_api::{
+use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, ChunkLoadEvent,
     ChunkUnloadEvent, ClientBreakProgressEvent, ClientHost, ClientLevelUnloadEvent,
     ClientTickPostEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
@@ -22,11 +21,13 @@ use mod_api::{
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
     ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
 };
+use glue::server::ServerLevel;
+use glue::{SUBSYSTEMS, persist, states, world};
 
 #[derive(Default)]
 struct Create;
 
-#[mod_api::sunrise_mod]
+#[crate::platform::sunrise_mod]
 impl Hooks for Create {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         glue::log::register(cx);
@@ -63,10 +64,12 @@ impl Hooks for Create {
     fn register_block_tint_sources(
         &self,
         _cx: &RegistrationContext,
-        event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>,
+        event: &mut crate::platform::RegisterBlockTintSourcesEvent<'_>,
     ) {
         event.sources.register(
-            vec![mod_api::TintLayer::Vanilla(mod_api::VanillaTint::Redstone)],
+            vec![crate::platform::TintLayer::Vanilla(
+                crate::platform::VanillaTint::Redstone,
+            )],
             vec!["create:controller_rail".to_owned()],
         );
     }
@@ -98,8 +101,12 @@ impl Hooks for Create {
         }
     }
 
-    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
-        if let mod_api::ServerTickPhase::ServerTickStart { world_running } = event.phase {
+    fn server_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ServerTickEvent<'_>,
+    ) {
+        if let crate::platform::ServerTickPhase::ServerTickStart { world_running } = event.phase {
             world::set_running(world_running);
             if world::is_open() {
                 glue::items::refresh_item_groups(host);
@@ -107,8 +114,11 @@ impl Hooks for Create {
         }
     }
 
-    fn tags_updated(&self, cx: &dyn mod_api::ReloadContext, event: &mut TagsUpdatedEvent) {
-        if !matches!(event.cause, mod_api::TagsUpdateCause::ServerDataLoad { .. }) {
+    fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext, event: &mut TagsUpdatedEvent) {
+        if !matches!(
+            event.cause,
+            crate::platform::TagsUpdateCause::ServerDataLoad { .. }
+        ) {
             return;
         }
         for s in SUBSYSTEMS {
@@ -155,7 +165,11 @@ impl Hooks for Create {
         }
     }
 
-    fn fluid_tick(&self, level: &dyn LevelHost, event: &mut mod_api::FluidTickEvent<'_>) -> Flow {
+    fn fluid_tick(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut crate::platform::FluidTickEvent<'_>,
+    ) -> Flow {
         for s in SUBSYSTEMS {
             s.fluid_tick(level, event);
         }
@@ -166,13 +180,17 @@ impl Hooks for Create {
         }
     }
 
-    fn fluid_passage(&self, level: &dyn LevelHost, event: &mut mod_api::FluidPassageEvent<'_>) {
+    fn fluid_passage(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut crate::platform::FluidPassageEvent<'_>,
+    ) {
         for s in SUBSYSTEMS {
             s.fluid_passage(level, event);
         }
     }
 
-    fn level_tick_pre(&self, host: HostSide, event: &mut mod_api::LevelTickPreEvent) {
+    fn level_tick_pre(&self, host: HostSide, event: &mut crate::platform::LevelTickPreEvent) {
         let HostSide::Server(host) = host else {
             return;
         };
@@ -249,14 +267,18 @@ impl Hooks for Create {
         glue::cracks::told(host, event);
     }
 
-    fn client_pick(&self, host: &mut dyn ClientHost, event: &mut mod_api::ClientPickEvent<'_>) {
+    fn client_pick(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::ClientPickEvent<'_>,
+    ) {
         glue::equipment::grip_pick(host, event);
     }
 
     fn model_baking_completed(
         &self,
         host: &mut dyn ClientHost,
-        _event: &mut mod_api::ModelBakingCompletedEvent,
+        _event: &mut crate::platform::ModelBakingCompletedEvent,
     ) {
         for s in SUBSYSTEMS {
             s.models_baked(host);
@@ -278,7 +300,7 @@ impl Hooks for Create {
     fn register_particle_providers(
         &self,
         _context: &RegistrationContext,
-        event: &mut mod_api::RegisterParticleProvidersEvent<'_>,
+        event: &mut crate::platform::RegisterParticleProvidersEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.particle_providers(&mut *event.providers);
@@ -288,7 +310,7 @@ impl Hooks for Create {
     fn register_entity_renderers(
         &self,
         _context: &RegistrationContext,
-        event: &mut mod_api::RegisterEntityRenderersEvent<'_>,
+        event: &mut crate::platform::RegisterEntityRenderersEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.entity_renderers(event.renderers);
@@ -299,7 +321,7 @@ impl Hooks for Create {
     fn register_render_pipelines(
         &self,
         _context: &RegistrationContext,
-        event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        event: &mut crate::platform::RegisterRenderPipelinesEvent<'_>,
     ) {
         glue::pipelines::register(event);
         glue::interaction::register_pipelines(event);
@@ -308,7 +330,7 @@ impl Hooks for Create {
     fn register_item_models(
         &self,
         _context: &RegistrationContext,
-        event: &mut mod_api::RegisterItemModelsEvent<'_>,
+        event: &mut crate::platform::RegisterItemModelsEvent<'_>,
     ) {
         glue::equipment::register_grip_pose(event);
     }
@@ -316,7 +338,7 @@ impl Hooks for Create {
     fn render_frame_pre(
         &self,
         host: &mut dyn ClientHost,
-        _event: &mut mod_api::RenderFramePreEvent,
+        _event: &mut crate::platform::RenderFramePreEvent,
     ) {
         glue::equipment::grip_frame();
         glue::cracks::show(host);
@@ -325,7 +347,7 @@ impl Hooks for Create {
     fn render_hand(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::RenderHandEvent<'_, '_>,
+        event: &mut crate::platform::RenderHandEvent<'_, '_>,
     ) -> Flow {
         glue::equipment::grip_hand(event.render);
         Flow::Continue
@@ -334,7 +356,7 @@ impl Hooks for Create {
     fn register_special_model_renderer(
         &self,
         _context: &RegistrationContext,
-        event: &mut mod_api::RegisterSpecialModelRendererEvent<'_>,
+        event: &mut crate::platform::RegisterSpecialModelRendererEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.special_model_renderers(&mut *event.renderers);
@@ -356,7 +378,7 @@ impl Hooks for Create {
     fn player_pick_item(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::PlayerPickItemEvent<'_>,
+        event: &mut crate::platform::PlayerPickItemEvent<'_>,
     ) -> Flow {
         until_cancel(|s| s.player_pick_item(host, event))
     }
@@ -365,7 +387,11 @@ impl Hooks for Create {
         until_cancel(|s| s.break_block(host, event))
     }
 
-    fn block_drops(&self, level: &dyn LevelHost, event: &mut mod_api::BlockDropsEvent<'_>) -> Flow {
+    fn block_drops(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut crate::platform::BlockDropsEvent<'_>,
+    ) -> Flow {
         until_cancel(|s| s.block_drops(level, event))
     }
 
@@ -386,7 +412,7 @@ impl Hooks for Create {
     fn projectile_impact(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::ProjectileImpactEvent<'_>,
+        event: &mut crate::platform::ProjectileImpactEvent<'_>,
     ) -> Flow {
         until_cancel(|s| s.projectile_impact(host, event))
     }
@@ -406,7 +432,7 @@ impl Hooks for Create {
     fn entity_leave_level(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::EntityLeaveLevelEvent<'_>,
+        event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.entity_leave_level(host, event);
@@ -421,7 +447,7 @@ impl Hooks for Create {
         until_cancel(|s| s.key_mapping_pre(host, event))
     }
 
-    fn player_tick_pre(&self, mut host: HostSide, event: &mut mod_api::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, mut host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         for s in SUBSYSTEMS {
             s.player_tick_pre(reborrow(&mut host), event);
         }
@@ -433,22 +459,26 @@ impl Hooks for Create {
         }
     }
 
-    fn living_breathe(&self, _host: &mut dyn ServerHost, event: &mut mod_api::LivingBreatheEvent) {
+    fn living_breathe(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::LivingBreatheEvent,
+    ) {
         glue::equipment::living_breathe(event);
     }
 
     fn living_incoming_damage(
         &self,
-        level: &mut dyn mod_api::HitHost,
-        event: &mut mod_api::LivingIncomingDamageEvent<'_>,
+        level: &mut dyn crate::platform::HitHost,
+        event: &mut crate::platform::LivingIncomingDamageEvent<'_>,
     ) -> Flow {
         until_cancel(|s| s.living_incoming_damage(level, event))
     }
 
     fn living_knockback(
         &self,
-        level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::LivingKnockbackEvent<'_>,
+        level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::LivingKnockbackEvent<'_>,
     ) -> Flow {
         for s in SUBSYSTEMS {
             s.living_knockback(level, event);
@@ -456,7 +486,7 @@ impl Hooks for Create {
         Flow::Continue
     }
 
-    fn render_fog(&self, host: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
+    fn render_fog(&self, host: &dyn ClientHost, event: &mut crate::platform::RenderFogEvent<'_>) {
         for s in SUBSYSTEMS {
             s.render_fog(host, event);
         }
@@ -474,7 +504,7 @@ impl Hooks for Create {
                         let mut call = glue::subsystem::CommandCall { source, command };
                         match SUBSYSTEMS[i].run_mod_command(host, &mut call) {
                             Flow::Cancel => Ok(1),
-                            _ => Err(Box::new(mod_api::Text::literal(
+                            _ => Err(Box::new(crate::platform::Text::literal(
                                 "create_debug: unknown arguments",
                             ))),
                         }
@@ -501,7 +531,7 @@ impl Hooks for Create {
     fn mouse_button_post(
         &self,
         host: &mut dyn ClientHost,
-        _event: &mut mod_api::MouseButtonPostEvent,
+        _event: &mut crate::platform::MouseButtonPostEvent,
     ) {
         for s in SUBSYSTEMS {
             s.input_handled(host);
@@ -511,7 +541,7 @@ impl Hooks for Create {
     fn compute_camera_angles(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ComputeCameraAnglesEvent,
+        event: &mut crate::platform::ComputeCameraAnglesEvent,
     ) {
         for s in SUBSYSTEMS {
             s.compute_camera_angles(host, event);
@@ -525,7 +555,7 @@ impl Hooks for Create {
     fn client_mining_predict(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ClientMiningPredictEvent,
+        event: &mut crate::platform::ClientMiningPredictEvent,
     ) -> Flow {
         until_cancel(|s| s.client_mining_predict(host, event))
     }
@@ -541,7 +571,7 @@ impl Hooks for Create {
     fn movement_input_update(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::MovementInputUpdateEvent<'_>,
+        event: &mut crate::platform::MovementInputUpdateEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.movement_input_update(host, event.input);
@@ -552,7 +582,7 @@ impl Hooks for Create {
     fn data_pack_files(
         &self,
         _host: &mut dyn ServerHost,
-        event: &mut mod_api::DataPackFilesEvent<'_>,
+        event: &mut crate::platform::DataPackFilesEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.data_pack_files(event.files);
@@ -562,7 +592,7 @@ impl Hooks for Create {
     fn client_information_updated(
         &self,
         _host: &mut dyn ServerHost,
-        event: &mut mod_api::ClientInformationUpdatedEvent<'_>,
+        event: &mut crate::platform::ClientInformationUpdatedEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.client_info(event.player, event.new);
@@ -572,7 +602,7 @@ impl Hooks for Create {
     fn living_entity_use_item_tick(
         &self,
         host: HostSide,
-        event: &mut mod_api::LivingEntityUseItemTickEvent<'_>,
+        event: &mut crate::platform::LivingEntityUseItemTickEvent<'_>,
     ) -> Flow {
         if let HostSide::Server(host) = host {
             for s in SUBSYSTEMS {
@@ -585,7 +615,7 @@ impl Hooks for Create {
     fn living_entity_use_item_finish(
         &self,
         host: HostSide,
-        event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
+        event: &mut crate::platform::LivingEntityUseItemFinishEvent<'_>,
     ) {
         if let HostSide::Server(host) = host {
             for s in SUBSYSTEMS {
@@ -597,7 +627,7 @@ impl Hooks for Create {
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
             s.submit_custom_geometry(host, event);
@@ -607,7 +637,7 @@ impl Hooks for Create {
     fn prepare_render_buffers(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         crate::glue::subsystem::clear_prepared_overlays();
         for s in SUBSYSTEMS {
@@ -618,7 +648,7 @@ impl Hooks for Create {
     fn render_level_stage(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::RenderLevelStageEvent<'_>,
+        event: &mut crate::platform::RenderLevelStageEvent<'_>,
     ) {
         crate::glue::subsystem::draw_prepared_overlays(event);
         for s in SUBSYSTEMS {
@@ -654,13 +684,17 @@ impl Hooks for Create {
 
     fn add_server_reload_listeners(
         &self,
-        _cx: &dyn mod_api::ReloadContext,
-        event: &mut mod_api::AddServerReloadListenersEvent<'_>,
+        _cx: &dyn crate::platform::ReloadContext,
+        event: &mut crate::platform::AddServerReloadListenersEvent<'_>,
     ) {
         glue::items::add_reload_listeners(event.listeners);
     }
 
-    fn item_toss(&self, host: &mut dyn ServerHost, event: &mut mod_api::ItemTossEvent) -> Flow {
+    fn item_toss(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ItemTossEvent,
+    ) -> Flow {
         glue::advancements::item_tossed(host, event);
         Flow::Continue
     }
@@ -668,12 +702,16 @@ impl Hooks for Create {
     fn player_item_smithed(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::PlayerItemSmithedEvent<'_>,
+        event: &mut crate::platform::PlayerItemSmithedEvent<'_>,
     ) {
         glue::advancements::item_smithed(host, event);
     }
 
-    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
+    fn item_tooltip(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ItemTooltipEvent<'_>,
+    ) {
         glue::items::item_tooltip(host, event);
     }
 
@@ -718,7 +756,7 @@ impl Hooks for Create {
     fn screen_key_released_pre(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenKeyReleasedPreEvent<'_>,
+        event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
     ) -> Flow {
         until_cancel(|s| s.screen_key_released(host, event))
     }
@@ -747,8 +785,8 @@ impl Hooks for Create {
 
     fn client_setup(
         &self,
-        cx: &mut dyn mod_api::ClientSetupContext,
-        _event: &mut mod_api::ClientSetupEvent,
+        cx: &mut dyn crate::platform::ClientSetupContext,
+        _event: &mut crate::platform::ClientSetupEvent,
     ) {
         glue::pipelines::bind_steam_jets(cx.render_assets());
     }
@@ -756,8 +794,8 @@ impl Hooks for Create {
     /// Refresh handles and models after a new resource generation is published.
     fn client_resources_reloaded(
         &self,
-        cx: &dyn mod_api::ClientReloadHost,
-        _event: &mut mod_api::ClientResourcesReloadedEvent,
+        cx: &dyn crate::platform::ClientReloadHost,
+        _event: &mut crate::platform::ClientResourcesReloadedEvent,
     ) {
         glue::models::forget();
         glue::schematics::forget_models();
@@ -787,7 +825,7 @@ fn reborrow<'a>(host: &'a mut HostSide<'_>) -> HostSide<'a> {
 /// parts to their own blocks for the rest.
 struct CreateBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CreateBlock {
     /// A neighbour of a Create block changed (`neighborChanged`). Runs inside the write: a
     /// clutch or gearshift follows its signal at once; the subsystems note it and act in the
@@ -812,7 +850,7 @@ impl BlockPart for CreateBlock {
 /// them, so a lever on a sequenced gearshift powers no clutch next to it.
 struct NoWeakPower;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for NoWeakPower {
     fn should_check_weak_power(
         &self,

@@ -3,7 +3,7 @@
 //! no level, so each side keeps the material's sound type by position: the server's from the
 //! copycats it shows (`show`), by level; a client's from what its copycats' block entities draw.
 
-use mod_api::{
+use crate::platform::{
     BlockPart, BlockSoundType, ClientHost, Flow, LevelSide, PlayHitSoundEvent, SoundPlay,
     SoundTypeEvent,
 };
@@ -68,7 +68,7 @@ pub(super) fn reset_client() {
 /// The sound part on the copycat blocks.
 pub(super) struct CopycatSound;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CopycatSound {
     fn sound_type(&self, context: LevelSide<'_>, event: &mut SoundTypeEvent<'_>) {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
@@ -92,7 +92,7 @@ impl BlockPart for CopycatSound {
             return Flow::Continue;
         };
         let at = pos.map(|v| f64::from(v) + 0.5);
-        let play = SoundPlay::at(s.hit.as_str(), mod_api::SoundSource::Blocks, at)
+        let play = SoundPlay::at(s.hit.as_str(), crate::platform::SoundSource::Blocks, at)
             .with_volume((s.volume + 1.0) / 8.0)
             .with_pitch(s.pitch * 0.5);
         host.play_local_sound(&play, 0);

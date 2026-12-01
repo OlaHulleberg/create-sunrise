@@ -8,7 +8,7 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use mod_api::{
+use crate::platform::{
     ClientHost, Identifier, LightCoords, LightLayer, ModelInstance, ModelRef, Overlay,
     SubmitCustomGeometryEvent,
 };

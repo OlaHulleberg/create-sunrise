@@ -16,11 +16,11 @@
 use super::super::server::ServerLevel;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::soul::{self, Pulse, SoulAnimation};
-use mod_api::{
+use crate::platform::{
     BlockFace, Hand, LightLayer, ParticleKey, ParticleOptions, ParticleProvider, PlayerRef,
     Registrar, ServerHost, SoundSource, SupportType,
 };
+use create_engine::soul::{self, Pulse, SoulAnimation};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -29,7 +29,7 @@ pub(super) const SOUL: &str = "create:soul";
 pub(super) const SOUL_BASE: &str = "create:soul_base";
 
 static VANILLA_SOUL: OnceLock<ParticleKey> = OnceLock::new();
-pub(super) static TYPES: OnceLock<[mod_api::ParticleType<()>; 2]> = OnceLock::new();
+pub(super) static TYPES: OnceLock<[crate::platform::ParticleType<()>; 2]> = OnceLock::new();
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let soul = crate::glue::particle_type(r, SOUL);
@@ -78,7 +78,7 @@ pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             .hand_item(&*host, h)
             .is_some_and(|s| s.item().name(&*host) == "create:haunted_bell")
     });
-    if !holding || player.game_mode(&*host) == Some(mod_api::GameMode::Spectator) {
+    if !holding || player.game_mode(&*host) == Some(crate::platform::GameMode::Spectator) {
         return;
     }
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
@@ -277,9 +277,9 @@ fn random(position: [f64; 3], salt: u64) -> f32 {
 }
 
 /// `SoulPulseEffect.isDark`: no block light where the particle is.
-fn dark_at(level: &dyn mod_api::ParticleLevelView, position: [f64; 3]) -> bool {
+fn dark_at(level: &dyn crate::platform::ParticleLevelView, position: [f64; 3]) -> bool {
     let at = position.map(|v| v.floor() as i32);
-    level.brightness(mod_api::LightLayer::Block, at) < 1
+    level.brightness(crate::platform::LightLayer::Block, at) < 1
 }
 
 /// `SoulParticle` (not a perimeter one): 0.5 big, still, its 53 frames in their start, loop
@@ -290,14 +290,14 @@ pub(super) struct Soul;
 impl ParticleProvider for Soul {
     fn create_particle(
         &self,
-        _spawn: &mut mod_api::ParticleSpawn<'_, ()>,
-        particle: &mut dyn mod_api::ParticleTickView,
-    ) -> Option<Box<dyn mod_api::CustomParticle>> {
+        _spawn: &mut crate::platform::ParticleSpawn<'_, ()>,
+        particle: &mut dyn crate::platform::ParticleTickView,
+    ) -> Option<Box<dyn crate::platform::CustomParticle>> {
         let at = particle.position();
         particle.set_size(0.5);
         particle.set_lifetime(i32::MAX);
         particle.set_velocity([0.0; 3]);
-        particle.set_facing(mod_api::ParticleFacing::AroundY);
+        particle.set_facing(crate::platform::ParticleFacing::AroundY);
         Some(Box::new(SoulInstance {
             animation: SoulAnimation {
                 stage: 1,
@@ -316,11 +316,11 @@ struct SoulInstance {
     animation: SoulAnimation,
 }
 
-impl mod_api::CustomParticle for SoulInstance {
+impl crate::platform::CustomParticle for SoulInstance {
     fn tick(
         &mut self,
-        particle: &mut dyn mod_api::ParticleTickView,
-        level: &dyn mod_api::ParticleLevelView,
+        particle: &mut dyn crate::platform::ParticleTickView,
+        level: &dyn crate::platform::ParticleLevelView,
     ) {
         let frame = self.animation.tick();
         if self.animation.stage == 0 {
@@ -342,12 +342,12 @@ pub(super) struct SoulBase;
 impl ParticleProvider for SoulBase {
     fn create_particle(
         &self,
-        _spawn: &mut mod_api::ParticleSpawn<'_, ()>,
-        particle: &mut dyn mod_api::ParticleTickView,
-    ) -> Option<Box<dyn mod_api::CustomParticle>> {
+        _spawn: &mut crate::platform::ParticleSpawn<'_, ()>,
+        particle: &mut dyn crate::platform::ParticleTickView,
+    ) -> Option<Box<dyn crate::platform::CustomParticle>> {
         let at = particle.position();
         let half = std::f32::consts::FRAC_PI_4;
-        particle.set_facing(mod_api::ParticleFacing::Fixed([
+        particle.set_facing(crate::platform::ParticleFacing::Fixed([
             half.sin(),
             0.0,
             0.0,
@@ -367,11 +367,11 @@ struct SoulBaseInstance {
     loop_length: i32,
 }
 
-impl mod_api::CustomParticle for SoulBaseInstance {
+impl crate::platform::CustomParticle for SoulBaseInstance {
     fn tick(
         &mut self,
-        particle: &mut dyn mod_api::ParticleTickView,
-        level: &dyn mod_api::ParticleLevelView,
+        particle: &mut dyn crate::platform::ParticleTickView,
+        level: &dyn crate::platform::ParticleLevelView,
     ) {
         if !particle.advance_age() {
             return;

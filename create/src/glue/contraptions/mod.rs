@@ -114,15 +114,15 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::{
+    BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
+    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
+};
 use create_engine::Block;
 use create_engine::contraption::{Chassis, Found, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
-use mod_api::{
-    BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
-    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
-};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
@@ -202,13 +202,13 @@ impl Subsystem for Contraptions {
         super::entity_data::split(&data, "pos", &STRUCTURES, out);
         super::entity_data::split(&data, "Pos", &CONTACTS, out);
         for (list, key) in PACKED {
-            let Some(mod_api::Tag::IntArray(v)) = data.get(&list.into()) else {
+            let Some(crate::platform::Tag::IntArray(v)) = data.get(&list.into()) else {
                 continue;
             };
             for c in v.as_chunks::<4>().0 {
                 out.entry([c[0], c[1], c[2]])
                     .or_default()
-                    .insert(key.into(), mod_api::Tag::Int(c[3]));
+                    .insert(key.into(), crate::platform::Tag::Int(c[3]));
             }
         }
     }
@@ -216,8 +216,8 @@ impl Subsystem for Contraptions {
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
         let mut data = super::entity_data::join(tag, pos, "pos", &STRUCTURES);
         for (list, key) in PACKED {
-            if let Some(mod_api::Tag::Int(v)) = tag.get(&key.into()) {
-                let packed = mod_api::Tag::IntArray(vec![pos[0], pos[1], pos[2], *v]);
+            if let Some(crate::platform::Tag::Int(v)) = tag.get(&key.into()) {
+                let packed = crate::platform::Tag::IntArray(vec![pos[0], pos[1], pos[2], *v]);
                 data.insert(list.into(), packed);
             }
         }
@@ -250,10 +250,13 @@ impl Subsystem for Contraptions {
         })
         .unwrap_or_default();
         if let Some(o) = option {
-            out.insert(CARRIED_OPTION.into(), mod_api::Tag::Int(i32::from(o)));
+            out.insert(
+                CARRIED_OPTION.into(),
+                crate::platform::Tag::Int(i32::from(o)),
+            );
         }
         if let Some(r) = range {
-            out.insert(CARRIED_RANGE.into(), mod_api::Tag::Int(r));
+            out.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(r));
         }
     }
 
@@ -267,7 +270,7 @@ impl Subsystem for Contraptions {
     ) {
         let dim = lv.dim;
         let int = |k: &str| match data.get(&k.into()) {
-            Some(mod_api::Tag::Int(v)) => Some(*v),
+            Some(crate::platform::Tag::Int(v)) => Some(*v),
             _ => None,
         };
         let (option, range) = (int(CARRIED_OPTION), int(CARRIED_RANGE));
@@ -335,8 +338,8 @@ impl Subsystem for Contraptions {
     /// raycasts the structures the client draws).
     fn interaction_key(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         draw::use_key(host, event)
     }
@@ -345,8 +348,8 @@ impl Subsystem for Contraptions {
     /// a floor.
     fn mouse_scrolling(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::MouseScrollingEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::MouseScrollingEvent,
     ) -> Flow {
         if draw::scroll(host, event.scroll[1]) {
             Flow::Cancel
@@ -357,7 +360,7 @@ impl Subsystem for Contraptions {
 
     fn server_message(
         &self,
-        _host: &mut dyn mod_api::ClientHost,
+        _host: &mut dyn crate::platform::ClientHost,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -378,16 +381,16 @@ impl Subsystem for Contraptions {
 
     fn submit_custom_geometry(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         superglue::render(host, event);
     }
 
     fn prepare_render_buffers(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         superglue::prepare_render_buffers(host, event);
     }
@@ -395,8 +398,8 @@ impl Subsystem for Contraptions {
     /// A right click with super glue in hand picks a corner, not the block hit.
     fn right_click_block(
         &self,
-        mut host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        mut host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         superglue::right_click_block(&mut host, event)
     }
@@ -409,7 +412,11 @@ impl Subsystem for Contraptions {
         Flow::Continue
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         actors::register_commands(commands);
     }
 
@@ -449,7 +456,7 @@ fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
     if let Some(l) = limit {
         c.insert(
             SEQUENCED_LIMIT.into(),
-            mod_api::Tag::Float(l.max(0.0).to_bits()),
+            crate::platform::Tag::Float(l.max(0.0).to_bits()),
         );
     }
 }
@@ -465,7 +472,7 @@ fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
 /// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it.
 fn saved_limit(c: &Compound) -> Option<f32> {
     match c.get(&SEQUENCED_LIMIT.into()) {
-        Some(mod_api::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+        Some(crate::platform::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
         _ => None,
     }
 }
@@ -671,7 +678,7 @@ impl ServerLevel<'_> {
     fn moved_through(&self, pos: [i32; 3]) -> bool {
         self.replaceable(pos)
             || self
-                .shape(pos, mod_api::BlockShapeKind::Collision)
+                .shape(pos, crate::platform::BlockShapeKind::Collision)
                 .is_empty()
     }
 
@@ -1131,7 +1138,7 @@ pub(crate) fn facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Fac
             non_movable: in_tag(host, state, "create:non_movable"),
             relocation_not_supported: host.tags().block_in_tag(
                 state.block(),
-                mod_api::tags::c::blocks::RELOCATION_NOT_SUPPORTED,
+                crate::platform::tags::c::blocks::RELOCATION_NOT_SUPPORTED,
             ) == Some(true),
         },
         running: with_world(|w| block.and_then(|b| w.dims[dim].assembled(b, p))).flatten(),
@@ -1145,20 +1152,20 @@ fn no_collision(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> bool {
             &*lv.host,
             state,
             p,
-            mod_api::BlockShapeKind::Collision,
+            crate::platform::BlockShapeKind::Collision,
             &mut |_| std::ops::ControlFlow::Break(()),
         )
         .is_some_and(|walk| walk.is_continue())
 }
 
 /// The game's `PushReaction` as the engine's.
-fn push_reaction(reaction: mod_api::PushReaction) -> PushReaction {
+fn push_reaction(reaction: crate::platform::PushReaction) -> PushReaction {
     match reaction {
-        mod_api::PushReaction::PushPull => PushReaction::Normal,
-        mod_api::PushReaction::Push => PushReaction::PushOnly,
-        mod_api::PushReaction::Popped => PushReaction::Destroy,
-        mod_api::PushReaction::Immoveable => PushReaction::Block,
-        mod_api::PushReaction::IgnoreEntity => PushReaction::Ignore,
+        crate::platform::PushReaction::PushPull => PushReaction::Normal,
+        crate::platform::PushReaction::Push => PushReaction::PushOnly,
+        crate::platform::PushReaction::Popped => PushReaction::Destroy,
+        crate::platform::PushReaction::Immoveable => PushReaction::Block,
+        crate::platform::PushReaction::IgnoreEntity => PushReaction::Ignore,
     }
 }
 
@@ -1453,9 +1460,9 @@ fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
         .and_then(|p| p.entity().is_shift_key_down(host))
         .unwrap_or(false);
     let held = click.stack.map(|s| s.item().name(host));
-    let after_empty_main = click.hand == mod_api::Hand::Off
+    let after_empty_main = click.hand == crate::platform::Hand::Off
         && player.is_none_or(|p| {
-            super::items::held(host, p, mod_api::Hand::Main).is_none_or(|s| s.count() == 0)
+            super::items::held(host, p, crate::platform::Hand::Main).is_none_or(|s| s.count() == 0)
         });
     Clicker {
         player,

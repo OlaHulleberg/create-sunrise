@@ -118,7 +118,7 @@ pub fn filter_at(dim: usize, pos: [i32; 3]) -> Option<Filter> {
 /// `FilteringBehaviour.test` of a recipe's result for a `forRecipes` filter `f` (none: all
 /// pass): its first item result, or without one its first fluid result.
 pub fn result_passes(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     f: Option<&Filter>,
     item: Option<&str>,
     fluid: Option<create_engine::tank::Fluid>,
@@ -135,7 +135,7 @@ pub fn result_passes(
 
 /// `result_passes` for a basin recipe.
 pub fn basin_recipe_passes(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     f: Option<&Filter>,
     r: &create_engine::basin::Recipe,
 ) -> bool {
@@ -151,7 +151,11 @@ pub fn basin_recipe_passes(
 /// (`FilteringBehaviour.onShortInteract` through `ValueSettingsInputHandler`): the held item
 /// becomes its filter (a filter item taken from the hand, the one it held given back), an empty
 /// hand clears it. True when the click was the slot's.
-pub fn click(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &mod_api::BlockClick<'_>) -> bool {
+pub fn click(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    click: &crate::platform::BlockClick<'_>,
+) -> bool {
     let Some((block, info)) = lv.info(pos) else {
         return false;
     };

@@ -12,7 +12,9 @@
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
-use mod_api::{AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar};
+use crate::platform::{
+    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar,
+};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::RwLock;

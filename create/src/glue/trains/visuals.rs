@@ -16,11 +16,11 @@
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::contraptions::actor_draw::{self, Doing, Poses};
+use crate::platform::{Compound, Tag, Transformation};
 use create_engine::Block;
 use create_engine::parts::StateInfo;
 use create_engine::train_controls::Frame;
 use create_engine::trains::{BogeySize, yaw_pitch};
-use mod_api::{Compound, Tag, Transformation};
 use std::cell::RefCell;
 use std::collections::HashMap;
 

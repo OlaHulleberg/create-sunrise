@@ -12,15 +12,15 @@ use super::super::world::with_world;
 use super::super::{kinetics, persist, states};
 use super::{assembly, riding, saved, tracks, visuals};
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::trains::{CURVE_UPDATE_TICKS, Event, Run};
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, Flow, Host, InteractionResult,
     IsSignalSourceEvent, LevelHost, PlayerRef, Registrar, RegistrationContext,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ServerHost, UseItemOnEvent, UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::trains::{CURVE_UPDATE_TICKS, Event, Run};
 use std::cell::RefCell;
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
@@ -73,12 +73,12 @@ impl Subsystem for Trains {
     fn entity_mount(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::EntityMountEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::EntityMountEvent<'_>,
+    ) -> crate::platform::Flow {
         if !event.mounting && event.vehicle_kind == "minecraft:item_display" {
             riding::dismounted(host, event.vehicle);
         }
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
@@ -218,10 +218,10 @@ impl Subsystem for Trains {
 
     fn entity_interact(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::EntityInteractEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::EntityInteractEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         super::conductor::interact(host, event)
@@ -269,7 +269,7 @@ impl Subsystem for Trains {
     fn crack_parts(
         &self,
         host: &dyn ClientHost,
-        level: mod_api::LevelRef,
+        level: crate::platform::LevelRef,
         block: Block,
         pos: [i32; 3],
         _info: &create_engine::parts::StateInfo,
@@ -312,7 +312,7 @@ impl Subsystem for Trains {
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         super::carriage_draw::submit_custom_geometry(host, event);
     }
@@ -320,7 +320,7 @@ impl Subsystem for Trains {
     fn prepare_render_buffers(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         super::relocate::prepare_render_buffers(event);
     }
@@ -645,8 +645,8 @@ fn crashed(lv: &mut ServerLevel<'_>, c: &create_engine::trains::Crash) {
             c.at,
             radius,
             false,
-            mod_api::ExplosionInteraction::None,
-            mod_api::ExplosionSettings::default(),
+            crate::platform::ExplosionInteraction::None,
+            crate::platform::ExplosionSettings::default(),
         );
     }
     for (k, &train) in c.trains.iter().enumerate() {
@@ -785,8 +785,12 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
 
 /// `FilterItemStack.test` for a threshold's item: a filter tests as filters do, any other
 /// item matches itself.
-fn matches_item(lv: &ServerLevel<'_>, filter: &mod_api::ItemStack, s: &mod_api::ItemStack) -> bool {
-    let h: &dyn mod_api::Host = &*lv.host;
+fn matches_item(
+    lv: &ServerLevel<'_>,
+    filter: &crate::platform::ItemStack,
+    s: &crate::platform::ItemStack,
+) -> bool {
+    let h: &dyn crate::platform::Host = &*lv.host;
     let f = crate::glue::items::filters::filter_of(h, filter);
     crate::glue::items::filters::passes(h, Some(&f), s)
 }
@@ -803,14 +807,14 @@ fn observer_powered(state: u32) -> Option<bool> {
 /// A track observer's part: the click on its filter slot.
 struct Observer;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Observer {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         use_observer(host, event.click)
@@ -818,10 +822,10 @@ impl BlockPart for Observer {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         use_observer(host, event.click)

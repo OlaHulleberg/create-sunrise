@@ -8,10 +8,12 @@
 //! Block keys are requested once at registration; the states and their properties are read
 //! when the first world opens, from the host's block-state facts.
 
+use crate::platform::{
+    BlockKey, BlockState, Host, HostBlockStates, LevelHost, LevelSide, Registrar,
+};
 use create_engine::Block;
 use create_engine::parts::StateInfo;
 use create_engine::world::StateTable;
-use mod_api::{BlockKey, BlockState, Host, HostBlockStates, LevelHost, LevelSide, Registrar};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{OnceLock, RwLock};
@@ -503,7 +505,7 @@ pub fn resolve(key: BlockKey, props: &[(&str, &str)]) -> Option<BlockState> {
 /// Draws the model of `key` with `props` (`BlockEntityDrawContext::block`), nothing when it
 /// names no state of Create's.
 pub fn draw_block(
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     key: BlockKey,
     props: &[(&str, &str)],
 ) {
@@ -534,21 +536,25 @@ pub fn state(id: u32) -> Option<BlockState> {
 /// The `(yaw, pitch, sneaking)` view of a placement context's source (`BlockPlaceContext` vs
 /// `DirectionalPlaceContext`, where `getNearestLookingDirection()` is `direction`,
 /// `getHorizontalDirection()` is `direction` if horizontal else `North`, and sneaking is false).
-pub fn placement_view(source: mod_api::world::snapshots::PlacementSource) -> (f32, f32, bool) {
+pub fn placement_view(
+    source: crate::platform::world::snapshots::PlacementSource,
+) -> (f32, f32, bool) {
     match source {
-        mod_api::world::snapshots::PlacementSource::Player {
+        crate::platform::world::snapshots::PlacementSource::Player {
             yaw,
             pitch,
             sneaking,
         } => (yaw, pitch, sneaking),
-        mod_api::world::snapshots::PlacementSource::Directional { direction } => match direction {
-            mod_api::Direction::Down => (180.0, 90.0, false),
-            mod_api::Direction::Up => (180.0, -90.0, false),
-            mod_api::Direction::South => (0.0, 0.0, false),
-            mod_api::Direction::West => (90.0, 0.0, false),
-            mod_api::Direction::North => (180.0, 0.0, false),
-            mod_api::Direction::East => (-90.0, 0.0, false),
-        },
+        crate::platform::world::snapshots::PlacementSource::Directional { direction } => {
+            match direction {
+                crate::platform::Direction::Down => (180.0, 90.0, false),
+                crate::platform::Direction::Up => (180.0, -90.0, false),
+                crate::platform::Direction::South => (0.0, 0.0, false),
+                crate::platform::Direction::West => (90.0, 0.0, false),
+                crate::platform::Direction::North => (180.0, 0.0, false),
+                crate::platform::Direction::East => (-90.0, 0.0, false),
+            }
+        }
         _ => (180.0, 0.0, false),
     }
 }
@@ -559,10 +565,10 @@ mod tests {
 
     #[test]
     fn directional_placement_view_matches_nearest_and_horizontal() {
+        use crate::platform::Direction;
+        use crate::platform::world::snapshots::PlacementSource;
         use create_engine::kinetics::Dir;
         use create_engine::place::{horizontal_direction, ordered_by_nearest};
-        use mod_api::Direction;
-        use mod_api::world::snapshots::PlacementSource;
 
         let cases = [
             (Direction::Down, Dir::Down, Dir::North),

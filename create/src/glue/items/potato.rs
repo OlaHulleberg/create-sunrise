@@ -16,8 +16,7 @@ use super::{creative, custom, held};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::potato::{self, Type};
-use mod_api::{
+use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
     BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, Compound, EntityPart, EntityRef,
     EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityTickEvent,
@@ -26,6 +25,7 @@ use mod_api::{
     ParticleKey, ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost,
     SoundSource, SpawnBody, Tag, Text, TooltipEvent, UseItemEvent,
 };
+use create_engine::potato::{self, Type};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -37,7 +37,7 @@ const MAX_USES: i32 = potato::MAX_SHOTS;
 
 /// Load-resolved ammo keys for decoding the saved stack in the renderer, which has no Host.
 static AMMO_KEYS: OnceLock<HashMap<&'static str, ItemKey>> = OnceLock::new();
-static PICKABLE_TYPES: OnceLock<HashSet<mod_api::EntityTypeKey>> = OnceLock::new();
+static PICKABLE_TYPES: OnceLock<HashSet<crate::platform::EntityTypeKey>> = OnceLock::new();
 
 struct Ammo {
     saved: Compound,
@@ -175,16 +175,17 @@ fn marked_for_swap(stack: &ItemStack) -> bool {
 /// The air particle (`AirParticle` with `AirParticleData(1, 1/4)`): from where it spawns to its
 /// velocity's end, twirling, 4 ticks a block (at most 60), a quarter visible.
 const AIR: &str = "create:air";
-static AIR_TYPE: std::sync::OnceLock<mod_api::ParticleType<()>> = std::sync::OnceLock::new();
+static AIR_TYPE: std::sync::OnceLock<crate::platform::ParticleType<()>> =
+    std::sync::OnceLock::new();
 
 struct Air;
 
-impl mod_api::ParticleProvider for Air {
+impl crate::platform::ParticleProvider for Air {
     fn create_particle(
         &self,
-        spawn: &mut mod_api::ParticleSpawn<'_, ()>,
-        particle: &mut dyn mod_api::ParticleTickView,
-    ) -> Option<Box<dyn mod_api::CustomParticle>> {
+        spawn: &mut crate::platform::ParticleSpawn<'_, ()>,
+        particle: &mut dyn crate::platform::ParticleTickView,
+    ) -> Option<Box<dyn crate::platform::CustomParticle>> {
         let velocity = spawn.velocity;
         let len = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
         if len == 0.0 {
@@ -209,11 +210,11 @@ struct Twirl {
     origin: [f64; 3],
 }
 
-impl mod_api::CustomParticle for Twirl {
+impl crate::platform::CustomParticle for Twirl {
     fn tick(
         &mut self,
-        particle: &mut dyn mod_api::ParticleTickView,
-        _level: &dyn mod_api::ParticleLevelView,
+        particle: &mut dyn crate::platform::ParticleTickView,
+        _level: &dyn crate::platform::ParticleLevelView,
     ) {
         if !particle.advance_age() {
             return;
@@ -327,13 +328,13 @@ impl Subsystem for PotatoCannon {
         r.entity_part(SHOT, Projectile);
     }
 
-    fn entity_renderers(&self, renderers: &mut dyn mod_api::EntityRenderers) {
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
         renderers.register(SHOT.to_owned(), Arc::new(Projectile));
     }
 
     /// Each player's main arm, for the barrel's side.
-    fn client_info(&self, player: u128, info: &mod_api::ClientInfo) {
-        let left = matches!(info.main_hand, mod_api::MainHand::Left);
+    fn client_info(&self, player: u128, info: &crate::platform::ClientInfo) {
+        let left = matches!(info.main_hand, crate::platform::MainHand::Left);
         LEFT_HANDED.with_borrow_mut(|l| {
             if left {
                 l.insert(player);
@@ -343,7 +344,7 @@ impl Subsystem for PotatoCannon {
         });
     }
 
-    fn particle_providers(&self, providers: &mut dyn mod_api::ParticleProviders) {
+    fn particle_providers(&self, providers: &mut dyn crate::platform::ParticleProviders) {
         if let Some(&ty) = AIR_TYPE.get() {
             providers.register_sprite_set(ty, |_sprites| Air);
         }
@@ -352,7 +353,7 @@ impl Subsystem for PotatoCannon {
 
 struct Projectile;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl EntityPart for Projectile {
     fn general_entity_tick(&self, event: &mut GeneralEntityTickEvent<'_>) {
         let Some(e) = event.subject.with_view(|v| v.handle()) else {
@@ -443,7 +444,7 @@ impl EntityRenderer for Projectile {
 
 struct CannonPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for CannonPart {
     /// `PotatoCannonItem.use`: passes without ammunition.
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
@@ -464,7 +465,7 @@ impl ItemPart for CannonPart {
 
     /// `isBarVisible` / `getBarWidth` (`BacktankUtil`): the worn backtanks' air while there is
     /// any, else the cannon's wear.
-    fn item_bar(&self, host: &dyn ClientHost, event: &mut mod_api::ItemBarEvent<'_>) {
+    fn item_bar(&self, host: &dyn ClientHost, event: &mut crate::platform::ItemBarEvent<'_>) {
         if let Some(bar) = super::super::equipment::backtank_bar(host) {
             *event.bar = Some(bar);
         }
@@ -656,7 +657,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
             .is_err()
     {
         for shot in shots {
-            shot.remove(host, mod_api::RemovalReason::Discarded);
+            shot.remove(host, crate::platform::RemovalReason::Discarded);
         }
         return false;
     }
@@ -719,7 +720,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
     });
     let Ok(warnings) = payment else {
         for shot in shots {
-            shot.remove(host, mod_api::RemovalReason::Discarded);
+            shot.remove(host, crate::platform::RemovalReason::Discarded);
         }
         return false;
     };
@@ -743,7 +744,7 @@ fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
         let off = |i: usize, radius: f64| (f64::from(r[i]) - 0.5) * 2.0 * radius;
         if let Some(key) = ITEM_PARTICLE.get() {
             let v = [0, 1, 2].map(|i| look_n[i] * 0.1 + off(i, 0.025));
-            let options = mod_api::ParticleOptions::item_stack(*key, shot_stack.clone());
+            let options = crate::platform::ParticleOptions::item_stack(*key, shot_stack.clone());
             let _ = level.send_particles(host, &options, None, barrel, v, 1.0, 0);
         }
         if let Some(ty) = AIR_TYPE.get() {
@@ -777,7 +778,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         ammo_key.get_existing(host, holder, |value| value.cloned()),
         flight_key.get_existing(host, holder, |value| value.copied()),
     ) else {
-        e.remove(host, mod_api::RemovalReason::Discarded);
+        e.remove(host, crate::platform::RemovalReason::Discarded);
         return;
     };
     let (Some(from), Some(velocity)) = (e.position(host), e.velocity(host)) else {
@@ -791,7 +792,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
             {
                 if from[1] < at[1] - 0.1 {
                     pop(host, level, &ammo, from);
-                    e.remove(host, mod_api::RemovalReason::Discarded);
+                    e.remove(host, crate::platform::RemovalReason::Discarded);
                     return;
                 }
                 follow.fall += 0.007 * f64::from(ammo.kind.gravity);
@@ -813,8 +814,8 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         host,
         from,
         to,
-        mod_api::ClipBlock::Collider,
-        mod_api::ClipFluid::None,
+        crate::platform::ClipBlock::Collider,
+        crate::platform::ClipFluid::None,
     ) {
         let owner = e.owner(host);
         let had_left = flight.left_owner;
@@ -833,7 +834,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         if let Some(hit) = candidate {
             match hit_entity(host, level, (e, motion), hit, owner, &ammo, flight) {
                 Impact::Gone => {
-                    e.remove(host, mod_api::RemovalReason::Discarded);
+                    e.remove(host, crate::platform::RemovalReason::Discarded);
                     return;
                 }
                 Impact::Stick(follow) => {
@@ -850,7 +851,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
             if !block_hit(host, level, &ammo, block) {
                 leave_item(host, level, e, &ammo, flight);
             }
-            e.remove(host, mod_api::RemovalReason::Discarded);
+            e.remove(host, crate::platform::RemovalReason::Discarded);
             return;
         }
     }
@@ -1022,8 +1023,8 @@ fn hit_entity(
         living.knockback(host, strength, dir);
     }
     // `AllAdvancements.POTATO_CANNON`: a monster killed, or another player hit.
-    let monster =
-        !alive(host, target) && target.classification(host) == Some(mod_api::MobCategory::Monster);
+    let monster = !alive(host, target)
+        && target.classification(host) == Some(crate::platform::MobCategory::Monster);
     let other_player = kind.as_deref() == Some("minecraft:player") && Some(target) != owner;
     if (monster || other_player)
         && let Some(owner) = owner
@@ -1281,7 +1282,7 @@ fn block_hit(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, hit: ClipH
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::prelude::ItemsHost;
+    use crate::platform::prelude::ItemsHost;
 
     #[test]
     fn a_saved_flight_keeps_recovery_and_the_owner_exit_flag() {
@@ -1304,7 +1305,7 @@ mod tests {
 
     #[test]
     fn saved_ammo_must_be_a_known_single_round() {
-        let mut host = mod_api::testing::FakeHost::new();
+        let mut host = crate::platform::testing::FakeHost::new();
         let id = Identifier::parse("minecraft:potato").unwrap();
         host.registries.resolve_items([id.clone()]).unwrap();
         let key = host.item_key(&id).unwrap();

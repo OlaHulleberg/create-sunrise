@@ -17,13 +17,15 @@
 use super::super::kinetics::dir_name;
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Tag,
+};
 use create_engine::Block;
 use create_engine::actors::{self, Carried, Kind};
 use create_engine::elevator::ControlsAnim;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::psi::{self, ANIMATION, TIMEOUT};
-use mod_api::{BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -578,15 +580,15 @@ pub fn animated(block: Block, entity: crate::glue::EntityData<'_>) -> bool {
 /// The part drawing placed actors' parts, on Create's kept block entity type.
 pub(super) struct PlacedActors;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for PlacedActors {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for PlacedActors {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -1080,11 +1082,14 @@ fn draw_moving_controls(
     let (bright, dark) = create_engine::display::dye_colors(colour);
     let flicker = next_float();
     let flickering = mix(bright, dark, flicker / 4.0);
-    let short = mod_api::Text::literal(&sel.short);
+    let short = crate::platform::Text::literal(&sel.short);
     let long = if sel.unreachable {
-        mod_api::Text::translate("create.contraption.controls.floor_unreachable", Vec::new())
+        crate::platform::Text::translate(
+            "create.contraption.controls.floor_unreachable",
+            Vec::new(),
+        )
     } else {
-        mod_api::Text::literal(&sel.long)
+        crate::platform::Text::literal(&sel.long)
     };
     draw.push();
     draw.rotate_about(UP, horizontal_angle(facing), CENTRE);

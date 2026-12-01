@@ -9,13 +9,13 @@ use crate::glue::owned::{LevelLists as _, OwnedStack as _};
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::states;
 use crate::glue::world::{level_index, try_with_world, with_world};
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::{Block, belt, crusher, processing};
-use mod_api::{
+use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockPart, BlockState,
     CollisionShapeEvent, Compound, EntityInsideEvent, EntityJoinLevelEvent, EntityRef, Holder,
     HostBlockStates as _, InsideEffect, LevelRandomHost, LoopContext, Registrar, ServerHost, Tag,
 };
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::{Block, belt, crusher, processing};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -86,7 +86,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
     r.block_part(states::key(Block::CrushingWheelController), Passage);
 }
 
-pub(super) fn world_opened(host: &dyn mod_api::Host) {
+pub(super) fn world_opened(host: &dyn crate::platform::Host) {
     if VALID_FACINGS.get().is_some() {
         return;
     }
@@ -156,7 +156,7 @@ pub(super) fn item_left(entity: u32) {
 
 struct Passage;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Passage {
     /// `CrushingWheelControllerBlock.getCollisionShape`.
     fn collision_shape(&self, _context: &dyn LoopContext, event: &mut CollisionShapeEvent<'_>) {
@@ -168,7 +168,7 @@ impl BlockPart for Passage {
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         if bypassing(entity) == Some(pos) && *facing != Dir::Up {
-            *event.shape = Some(mod_api::VoxelShape::empty());
+            *event.shape = Some(crate::platform::VoxelShape::empty());
             return;
         }
         if try_with_world(|w| {
@@ -179,7 +179,7 @@ impl BlockPart for Passage {
             })
         }) == Some(true)
         {
-            *event.shape = Some(mod_api::VoxelShape::empty());
+            *event.shape = Some(crate::platform::VoxelShape::empty());
         }
     }
 
@@ -399,26 +399,26 @@ impl CrusherItems {
     }
 }
 
-impl mod_api::ResourceHandler<mod_api::ItemResource> for CrusherItems {
-    fn size(&self, _host: &mut dyn mod_api::ServerHost) -> usize {
+impl crate::platform::ResourceHandler<crate::platform::ItemResource> for CrusherItems {
+    fn size(&self, _host: &mut dyn crate::platform::ServerHost) -> usize {
         32
     }
     fn resource(
         &self,
-        host: &mut dyn mod_api::ServerHost,
+        host: &mut dyn crate::platform::ServerHost,
         index: usize,
-    ) -> Option<mod_api::ItemResource> {
+    ) -> Option<crate::platform::ItemResource> {
         let (item, n) = self.slot(index)?;
-        stacks::stack(&*host, &item, u32::from(n)).map(|s| mod_api::ItemResource::of(&s))
+        stacks::stack(&*host, &item, u32::from(n)).map(|s| crate::platform::ItemResource::of(&s))
     }
-    fn amount(&self, _host: &mut dyn mod_api::ServerHost, index: usize) -> u32 {
+    fn amount(&self, _host: &mut dyn crate::platform::ServerHost, index: usize) -> u32 {
         self.slot(index).map_or(0, |(_, n)| u32::from(n))
     }
     fn capacity(
         &self,
-        host: &mut dyn mod_api::ServerHost,
+        host: &mut dyn crate::platform::ServerHost,
         _index: usize,
-        resource: Option<&mod_api::ItemResource>,
+        resource: Option<&crate::platform::ItemResource>,
     ) -> u32 {
         resource.map_or(64, |r| {
             u32::from(stacks::limit(&*host, &stacks::id(&*host, r.as_stack())))
@@ -426,9 +426,9 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for CrusherItems {
     }
     fn is_valid(
         &self,
-        _host: &mut dyn mod_api::ServerHost,
+        _host: &mut dyn crate::platform::ServerHost,
         index: usize,
-        _resource: &mod_api::ItemResource,
+        _resource: &crate::platform::ItemResource,
     ) -> bool {
         index == 0
             && with_world(|w| {
@@ -441,12 +441,12 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for CrusherItems {
     }
     fn insert_at(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        _tx: &mod_api::TransactionContext,
+        host: &mut dyn crate::platform::ServerHost,
+        _tx: &crate::platform::TransactionContext,
         index: usize,
-        resource: &mod_api::ItemResource,
+        resource: &crate::platform::ItemResource,
         amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         let stack = resource.as_stack();
         // The engine keeps items by id: a stack with components stays out.
         if stack.components().is_some() || stack.damage() != 0 {
@@ -472,12 +472,12 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for CrusherItems {
     }
     fn extract_at(
         &self,
-        _host: &mut dyn mod_api::ServerHost,
-        _tx: &mod_api::TransactionContext,
+        _host: &mut dyn crate::platform::ServerHost,
+        _tx: &crate::platform::TransactionContext,
         _index: usize,
-        _resource: &mod_api::ItemResource,
+        _resource: &crate::platform::ItemResource,
         _amount: u32,
-    ) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         Ok(0)
     }
 }

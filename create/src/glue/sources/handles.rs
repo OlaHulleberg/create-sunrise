@@ -13,15 +13,15 @@ use super::super::kinetics::{self, axis_vector, speeds_of};
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::with_world;
+use crate::platform::{
+    BlockEntityClientTickEvent, BlockEntityPart, BlockPart, CanSurviveEvent, ClientHost, Compound,
+    HostSide, OnChunkUnloadedEvent, Registrar, SoundPlay, SoundSource, Tag,
+};
 use create_engine::Block;
 use create_engine::client::{Draw, Model};
 use create_engine::dye;
 use create_engine::kinetics::Dir;
 use create_engine::valve;
-use mod_api::{
-    BlockEntityClientTickEvent, BlockEntityPart, BlockPart, CanSurviveEvent, ClientHost, Compound,
-    HostSide, OnChunkUnloadedEvent, Registrar, SoundPlay, SoundSource, Tag,
-};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -202,7 +202,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
                     &*lv.host,
                     state,
                     behind,
-                    mod_api::BlockShapeKind::Collision,
+                    crate::platform::BlockShapeKind::Collision,
                 )
             })
             .is_some_and(|boxes| boxes.is_empty());
@@ -215,11 +215,11 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
 /// `HandCrankBlock.canSurvive`, inherited by ValveHandleBlock: any collision shape behind it.
 struct Supported;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Supported {
     fn can_survive(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         let (level, _) = states::level_view(level);
@@ -233,10 +233,10 @@ impl BlockPart for Supported {
 /// Draws the handles; ticks the cranks' on the client.
 struct Handles;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Handles {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for Handles {
     /// `HandCrankBlockEntity.tick`: the handle's speed moves a quarter of the way to the
     /// crank's (`convertToAngular(getSpeed())`), and its angle by that speed.
@@ -301,7 +301,7 @@ impl BlockEntityPart for Handles {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {

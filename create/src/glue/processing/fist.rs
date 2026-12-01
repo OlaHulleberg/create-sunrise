@@ -96,7 +96,7 @@ pub(super) fn trigger(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, d: &
         &mut *lv.host,
         "minecraft:entity.player.attack.nodamage",
         at,
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         0.75,
         0.75,
         None,

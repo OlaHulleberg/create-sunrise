@@ -37,17 +37,17 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::owned::OwnedPlace as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::HostTransaction;
+use crate::platform::{
+    CommandArgumentValue, CommandSource, Compound, CreativeModeTabs, CreativeTabPermissions, Hand,
+    Host, HostSide, Identifier, InteractionResult, ItemPart, ItemStack, PlayerRef, ServerHost,
+    SoundSource, Tag, Text, UseItemEvent, UseOnEvent,
+};
 use create_engine::filter::{
     self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Filter, ITEMS_KEY, LIST_SLOTS, MODE_KEY, Mode,
     Passes, Probe, RESPECT_NBT_KEY, Spec,
 };
 use create_engine::ghost_menu;
-use mod_api::HostTransaction;
-use mod_api::{
-    CommandArgumentValue, CommandSource, Compound, CreativeModeTabs, CreativeTabPermissions, Hand,
-    Host, HostSide, Identifier, InteractionResult, ItemPart, ItemStack, PlayerRef, ServerHost,
-    SoundSource, Tag, Text, UseItemEvent, UseOnEvent,
-};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -75,7 +75,11 @@ fn item_groups(host: &dyn Host) -> Option<Arc<CreativeModeTabs>> {
 }
 
 /// `InItemGroupAttribute.tabContainsItem`.
-fn tab_contains(host: &dyn Host, tab: &mod_api::CreativeModeTabInfo, stack: &ItemStack) -> bool {
+fn tab_contains(
+    host: &dyn Host,
+    tab: &crate::platform::CreativeModeTabInfo,
+    stack: &ItemStack,
+) -> bool {
     tab.contains(host, stack) || tab.contains(host, &ItemStack::of(stack.item()))
 }
 
@@ -667,10 +671,13 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     }
 }
 
-pub(super) fn register_commands(commands: &mut Vec<mod_api::Command>) {
+pub(super) fn register_commands(commands: &mut Vec<crate::platform::Command>) {
     // The filters' screens: a list (allow or deny, respecting components), attributes (any,
     // all or none of them) or a package address on the filter in a slot or hand.
-    commands.push(mod_api::Command::op("create_debug filter <args:text>", 2));
+    commands.push(crate::platform::Command::op(
+        "create_debug filter <args:text>",
+        2,
+    ));
 }
 
 /// `create_debug filter <slot> list <allow|deny> [nbt] <item>...`,
@@ -832,7 +839,7 @@ fn write_attributes(stack: &mut ItemStack, mode: Mode, tests: &[(String, Option<
 /// (`FilterItem.use` / `useOn`; a block's filter slot takes the click before the item).
 pub(super) struct FilterPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for FilterPart {
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         used(host, event.player, event.hand)
@@ -1111,10 +1118,10 @@ fn open_session(
     let Some(key) = h.menu_keys().into_iter().find(|m| m.name(h) == menu) else {
         return;
     };
-    let mut request = mod_api::ModMenuOpen::new(key, Text::translate(title, Vec::new()));
+    let mut request = crate::platform::ModMenuOpen::new(key, Text::translate(title, Vec::new()));
     request.extra = extra;
     request.opening_hand = Some(Hand::Main);
-    request.replace = mod_api::MenuReplace::CloseFirst;
+    request.replace = crate::platform::MenuReplace::CloseFirst;
     let Ok(Some(opened)) = player.open_mod_menu(host, request) else {
         return;
     };
@@ -1161,19 +1168,19 @@ fn same_slot(a: Option<&Held>, b: Option<&Held>) -> bool {
 /// Empties `place` and puts `to` there.
 fn replace(
     host: &mut dyn ServerHost,
-    tx: &mod_api::TransactionContext,
-    place: &mod_api::ItemPlace,
+    tx: &crate::platform::TransactionContext,
+    place: &crate::platform::ItemPlace,
     to: Option<&Held>,
 ) -> Result<(), ()> {
     if let Some(old) = place.stack(host) {
         let n = old.count();
-        if place.extract(host, tx, &mod_api::ItemResource::of(&old), n) != Ok(n) {
+        if place.extract(host, tx, &crate::platform::ItemResource::of(&old), n) != Ok(n) {
             return Err(());
         }
     }
     if let Some(to) = to {
         let n = to.stack.count();
-        if place.insert(host, tx, &mod_api::ItemResource::of(&to.stack), n) != Ok(n) {
+        if place.insert(host, tx, &crate::platform::ItemResource::of(&to.stack), n) != Ok(n) {
             return Err(());
         }
     }
@@ -1206,19 +1213,19 @@ fn refresh(
 /// menu and written back in place of the default: the inventory, the cursor and the ghost slots.
 pub(crate) fn menu_clicked(
     host: &mut dyn ServerHost,
-    event: &mod_api::MenuClickedEvent<'_>,
-) -> mod_api::Flow {
+    event: &crate::platform::MenuClickedEvent<'_>,
+) -> crate::platform::Flow {
     let Some(mut session) =
         SESSIONS.with_borrow_mut(|m| m.remove(&event.uuid).filter(|s| s.window == event.window))
     else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     let uuid = event.uuid;
     let Some(player) = host.player(uuid) else {
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     };
     let Some(menu) = crate::glue::open_menu(&*host, uuid, session.window) else {
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     };
     let size = session.menu.ghost.len();
     let cursor = menu.carried(&*host).flatten();
@@ -1226,11 +1233,11 @@ pub(crate) fn menu_clicked(
     if !still_valid(&*host, player, &session) {
         SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
         crate::glue::close_menu(host, uuid);
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     }
     let Some(click) = ghost_menu::Click::of(event.mode) else {
         SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     };
     // Create's menus number the player's slots first, Sunrise's the menu's own.
     let index = match usize::try_from(event.slot) {
@@ -1266,7 +1273,7 @@ pub(crate) fn menu_clicked(
     if written.is_err() {
         session.menu = before;
         SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
-        return mod_api::Flow::Cancel;
+        return crate::platform::Flow::Cancel;
     }
     show_ghosts(host, uuid, &session, Some(&before.ghost));
     if let Some(living) = host.living(player.entity()) {
@@ -1280,7 +1287,7 @@ pub(crate) fn menu_clicked(
         reference_changed(host, player, &mut session);
     }
     SESSIONS.with_borrow_mut(|m| m.insert(uuid, session));
-    mod_api::Flow::Cancel
+    crate::platform::Flow::Cancel
 }
 
 /// `AttributeFilterScreen.referenceItemChanged`: the reference item's attributes, read on the
@@ -1434,11 +1441,11 @@ static ITEM_TAGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new
 /// Lists the item tags of each data load, for `in_tag`.
 struct ItemTagNames;
 
-impl mod_api::ServerReloadListener for ItemTagNames {
+impl crate::platform::ServerReloadListener for ItemTagNames {
     fn prepare(
         &self,
-        context: &mod_api::ServerReloadContext,
-    ) -> Result<Box<dyn FnOnce() + Send + 'static>, mod_api::ReloadResourceError> {
+        context: &crate::platform::ServerReloadContext,
+    ) -> Result<Box<dyn FnOnce() + Send + 'static>, crate::platform::ReloadResourceError> {
         let names: Vec<String> = context.list().map(ToString::to_string).collect();
         Ok(Box::new(move || {
             if let Ok(mut tags) = ITEM_TAGS.lock() {
@@ -1456,11 +1463,11 @@ static ENCHANTMENT_MAX: std::sync::Mutex<BTreeMap<String, i32>> =
 /// Reads the enchantments' `max_level` with each data load.
 struct EnchantmentLevels;
 
-impl mod_api::ServerReloadListener for EnchantmentLevels {
+impl crate::platform::ServerReloadListener for EnchantmentLevels {
     fn prepare(
         &self,
-        context: &mod_api::ServerReloadContext,
-    ) -> Result<Box<dyn FnOnce() + Send + 'static>, mod_api::ReloadResourceError> {
+        context: &crate::platform::ServerReloadContext,
+    ) -> Result<Box<dyn FnOnce() + Send + 'static>, crate::platform::ReloadResourceError> {
         let levels: BTreeMap<String, i32> = context
             .list()
             .filter_map(|id| {
@@ -1515,16 +1522,16 @@ fn max_level(json: &str) -> Option<i32> {
 }
 
 /// Registers the item tag listing and the enchantments' levels with each data load.
-pub(crate) fn add_reload_listeners(listeners: &mut dyn mod_api::ServerReloadListeners) {
+pub(crate) fn add_reload_listeners(listeners: &mut dyn crate::platform::ServerReloadListeners) {
     if let (Ok(id), Ok(converter)) = (
         Identifier::parse("create:item_tag_names"),
-        mod_api::FileToIdConverter::json("tags/item"),
+        crate::platform::FileToIdConverter::json("tags/item"),
     ) {
         let _ = listeners.add_listener(id, converter, std::sync::Arc::new(ItemTagNames));
     }
     if let (Ok(id), Ok(converter)) = (
         Identifier::parse("create:enchantment_levels"),
-        mod_api::FileToIdConverter::json("enchantment"),
+        crate::platform::FileToIdConverter::json("enchantment"),
     ) {
         let _ = listeners.add_listener(id, converter, std::sync::Arc::new(EnchantmentLevels));
     }
@@ -1703,7 +1710,10 @@ fn clear_list(host: &mut dyn ServerHost, player: PlayerRef) {
 
 /// `MenuBase.removed` → `saveData`: the settings written into the filter, wherever the menu's
 /// clicks left it.
-pub(crate) fn menu_removed(host: &mut dyn ServerHost, event: &mod_api::MenuRemovedEvent<'_>) {
+pub(crate) fn menu_removed(
+    host: &mut dyn ServerHost,
+    event: &crate::platform::MenuRemovedEvent<'_>,
+) {
     let Some(session) =
         SESSIONS.with_borrow_mut(|m| m.remove(&event.uuid).filter(|s| s.window == event.window))
     else {
@@ -1770,17 +1780,17 @@ pub(crate) fn menu_removed(host: &mut dyn ServerHost, event: &mod_api::MenuRemov
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::prelude::*;
-    use mod_api::testing::FakeHost;
-    use mod_api::{Backend, BackendRef, CreativeModeTabInfo, ItemKey};
+    use crate::platform::prelude::*;
+    use crate::platform::testing::FakeHost;
+    use crate::platform::{Backend, BackendRef, CreativeModeTabInfo, ItemKey};
 
     struct CatalogHost;
 
-    mod_api::__mod_api_impl_host_areas!(CatalogHost, except(items));
-    mod_api::__mod_api_impl_backend_areas!(CatalogHost, except(items));
+    crate::platform::__mod_api_impl_host_areas!(CatalogHost, except(items));
+    crate::platform::__mod_api_impl_backend_areas!(CatalogHost, except(items));
     impl Host for CatalogHost {
         fn backend(&self) -> Option<BackendRef<'_>> {
-            Some(mod_api::__private::backend_ref(self))
+            Some(crate::platform::__private::backend_ref(self))
         }
     }
     impl Backend for CatalogHost {}
@@ -1795,7 +1805,7 @@ mod tests {
         }
         fn built_creative_tabs(
             &self,
-        ) -> Result<Option<Arc<CreativeModeTabs>>, mod_api::CreativeTabReadError> {
+        ) -> Result<Option<Arc<CreativeModeTabs>>, crate::platform::CreativeTabReadError> {
             Ok(CATALOG.with_borrow(Clone::clone))
         }
     }

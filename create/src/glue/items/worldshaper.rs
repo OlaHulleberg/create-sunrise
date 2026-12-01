@@ -15,19 +15,19 @@ use super::{Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::pipelines::Textured;
-use create_engine::kinetics::Dir;
-use create_engine::worldshaper as ws;
-use mod_api::{
+use crate::platform::{
     BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, Hand, Host, HostBlockStates, HostSide,
     InteractionResult, ItemPart, ItemStack, LevelRef, PipelineQuad, PlayerRef, ServerHost,
     SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, UseItemEvent, UseOnEvent, WorldDepth,
     WorldLine,
 };
+use create_engine::kinetics::Dir;
+use create_engine::worldshaper as ws;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Shaper;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Shaper {
     /// `ZapperItem.useOn`: sneaking opens the screen; otherwise the use goes on to `use`.
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
@@ -167,10 +167,10 @@ fn aimed(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<([i32; 3], Dir)> {
 /// vanilla's reads as air, so the ray stops there as a miss.
 fn clip_far(
     host: &dyn Host,
-    level: mod_api::LevelRef,
+    level: crate::platform::LevelRef,
     eye: [f64; 3],
     look: [f64; 3],
-) -> Option<mod_api::ClipHit> {
+) -> Option<crate::platform::ClipHit> {
     const STEP: f64 = 8.0;
     let mut from = 0.0;
     while from < ws::RANGE {
@@ -440,7 +440,7 @@ impl<'a> Ground<'a> {
 }
 
 impl ws::Ground for Ground<'_> {
-    type Block = Option<mod_api::BlockKey>;
+    type Block = Option<crate::platform::BlockKey>;
 
     fn block(&mut self, pos: [i32; 3]) -> Self::Block {
         self.state(pos).map(|s| s.block())
@@ -522,7 +522,7 @@ fn outlined(host: &dyn ClientHost) -> Option<Vec<[i32; 3]>> {
 
 /// `Outliner.showCluster(..).colored(0xbfbfbf).lineWidth(1 / 32f)`: the outer edges of the
 /// blocks' union (its outer faces are `submit_custom_geometry`'s).
-pub(super) fn prepare_render_buffers(event: &mut mod_api::PrepareRenderBuffersEvent<'_>) {
+pub(super) fn prepare_render_buffers(event: &mut crate::platform::PrepareRenderBuffersEvent<'_>) {
     let lines = OUTLINED.with_borrow(|cells| {
         if cells.is_empty() {
             return Vec::new();

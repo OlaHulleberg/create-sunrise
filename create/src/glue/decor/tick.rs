@@ -11,10 +11,10 @@ use super::{
     with,
 };
 use crate::glue::names::Named as _;
+use crate::platform::{Compound, HostBlockStates, Tag};
 use create_engine::Block;
 use create_engine::decor;
 use create_engine::kinetics::Dir;
-use mod_api::{Compound, HostBlockStates, Tag};
 
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;

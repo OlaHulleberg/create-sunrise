@@ -47,7 +47,7 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
 use crate::glue::subsystem::Placed;
-use mod_api::{
+use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, Flow, Hand, Host, ItemKey, ItemStack,
     LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
@@ -86,7 +86,7 @@ static KEYS: OnceLock<Vec<ItemKey>> = OnceLock::new();
 
 /// The key of `item`, once registration asked for it.
 /// The data reload listeners of the items (the item tags `in_tag` offers).
-pub(crate) fn add_reload_listeners(listeners: &mut dyn mod_api::ServerReloadListeners) {
+pub(crate) fn add_reload_listeners(listeners: &mut dyn crate::platform::ServerReloadListeners) {
     filters::add_reload_listeners(listeners);
 }
 
@@ -97,7 +97,10 @@ pub(crate) fn refresh_item_groups(host: &mut dyn ServerHost) {
 }
 
 /// Create's tooltips on its items (`ClientEvents.addToItemTooltip`).
-pub(crate) fn item_tooltip(host: &dyn ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
+pub(crate) fn item_tooltip(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::ItemTooltipEvent<'_>,
+) {
     tooltip::item_tooltip(host, event);
 }
 
@@ -107,13 +110,15 @@ pub(crate) fn tooltip_lines(
     host: &dyn ClientHost,
     stack: &ItemStack,
     advanced: bool,
-) -> Vec<mod_api::Text> {
-    mod_api::ItemResource::of(stack)
+) -> Vec<crate::platform::Text> {
+    crate::platform::ItemResource::of(stack)
         .tooltip(host, advanced, false)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|element| match element {
-            mod_api::TooltipElement::Text(text, color) => Some(tooltip_line_text(text, color)),
+            crate::platform::TooltipElement::Text(text, color) => {
+                Some(tooltip_line_text(text, color))
+            }
             _ => None,
         })
         .collect()
@@ -121,7 +126,7 @@ pub(crate) fn tooltip_lines(
 
 /// The tooltip renderer takes components only. Make the line's ABGR colour the
 /// default RGB style, leaving every explicitly styled span alone. Text has no alpha.
-fn tooltip_line_text(mut text: mod_api::Text, color: u32) -> mod_api::Text {
+fn tooltip_line_text(mut text: crate::platform::Text, color: u32) -> crate::platform::Text {
     if color != u32::MAX && text.style.color.is_none() {
         let [red, green, blue, _] = color.to_le_bytes();
         text.style.color = Some(format!("#{red:02X}{green:02X}{blue:02X}"));
@@ -185,7 +190,7 @@ pub(crate) fn action_bar(host: &mut dyn ServerHost, player: PlayerRef, key: &str
 /// `minecraft:custom_data`, where Create's components are kept.
 pub(crate) struct CustomData;
 
-impl mod_api::Component for CustomData {
+impl crate::platform::Component for CustomData {
     type Value = Compound;
     fn id(&self) -> &str {
         "minecraft:custom_data"
@@ -229,7 +234,7 @@ pub(crate) fn set_custom(stack: &mut ItemStack, entries: &[(&str, Option<Tag>)])
 
 /// [`set_custom`] on a stack being edited in place.
 pub(crate) fn edit_custom(
-    stack: &mut mod_api::ItemComponentEditor<'_>,
+    stack: &mut crate::platform::ItemComponentEditor<'_>,
     entries: &[(&str, Option<Tag>)],
 ) {
     let mut c = stack.get(&CustomData).unwrap_or_default();
@@ -322,7 +327,7 @@ impl Subsystem for Items {
     fn client_mining_predict(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ClientMiningPredictEvent,
+        event: &mut crate::platform::ClientMiningPredictEvent,
     ) -> Flow {
         sword::client_mining(host, event);
         Flow::Continue
@@ -343,8 +348,12 @@ impl Subsystem for Items {
         sword::attack(host, event)
     }
 
-    fn player_tick(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
-        if let mod_api::HostSide::Server(host) = host {
+    fn player_tick(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::PlayerTickPostEvent,
+    ) {
+        if let crate::platform::HostSide::Server(host) = host {
             filters::player_tick(host, event.player);
         }
     }
@@ -359,7 +368,7 @@ impl Subsystem for Items {
         symmetry::world_closed();
     }
 
-    fn tags_updated(&self, _cx: &dyn mod_api::ReloadContext) {
+    fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
         // Keep the last catalog while the next server tick builds the new generation.
         filters::invalidate_item_groups();
     }
@@ -402,7 +411,7 @@ impl Subsystem for Items {
         filter_screen::reset();
     }
 
-    fn special_model_renderers(&self, renderers: &mut dyn mod_api::SpecialModelRenderers) {
+    fn special_model_renderers(&self, renderers: &mut dyn crate::platform::SpecialModelRenderers) {
         spinning::register(renderers);
     }
 
@@ -428,7 +437,7 @@ impl Subsystem for Items {
     fn prepare_render_buffers(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         worldshaper::prepare_render_buffers(event);
     }
@@ -517,7 +526,7 @@ impl Subsystem for Items {
     fn use_item_finished(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
+        event: &mut crate::platform::LivingEntityUseItemFinishEvent<'_>,
     ) {
         sandpaper::finished(host, event);
     }
@@ -525,12 +534,16 @@ impl Subsystem for Items {
     fn use_item_tick(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::LivingEntityUseItemTickEvent<'_>,
+        event: &mut crate::platform::LivingEntityUseItemTickEvent<'_>,
     ) {
         sandpaper::use_tick(host, event.stack, event.entity, event.duration);
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         filters::register_commands(commands);
     }
 
@@ -619,7 +632,7 @@ fn wrench_hits_minecart(host: &mut dyn ServerHost, event: &AttackEntityEvent<'_>
 #[cfg(test)]
 mod tooltip_tests {
     use super::tooltip_line_text;
-    use mod_api::Text;
+    use crate::platform::Text;
 
     #[test]
     fn line_color_is_a_default_for_unstyled_text() {

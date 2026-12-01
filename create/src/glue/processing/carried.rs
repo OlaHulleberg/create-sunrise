@@ -9,11 +9,11 @@
 use super::persist::{CREATIVE_BURNER, basin_amount, burner_from, slot_count};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::world::Dimension;
 use create_engine::{basin, crafter, crafter_input, tank};
-use mod_api::{Compound, Tag};
 
 const BURNER: &str = "Burner";
 const BASIN: &str = "BasinTanks";

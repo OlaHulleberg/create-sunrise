@@ -7,13 +7,13 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{create_block, player_dimension, use_one};
-use create_engine::Block;
-use create_engine::decor;
-use mod_api::{
+use crate::platform::{
     BlockState, Flow, GameEventContext, Host, HostSide, InteractionResult, ItemPart, LevelHost,
     LevelWriteHost, RandomTickEvent, Registrar, ToolAbility, ToolModifiedStateEvent, UseOnEvent,
     WeatheringAge,
 };
+use create_engine::Block;
+use create_engine::decor;
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for &block in Block::ALL.iter() {
@@ -50,8 +50,8 @@ fn as_block_on(level: &dyn LevelHost, state: BlockState, to: Block) -> Option<Bl
 
 struct Copper;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Copper {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Copper {
     /// `ChangeOverTimeBlock.changeOverTime`: vanilla's chance and neighbour rule, into Create's
     /// next age. Vanilla's own random tick (which would look for vanilla's next copper) is
     /// skipped.
@@ -145,7 +145,7 @@ fn neighbour_chance(level: &dyn LevelHost, pos: [i32; 3], own: WeatheringAge) ->
 /// Honeycomb on Create's copper: `HoneycombItem.useOn`.
 struct Honeycomb;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Honeycomb {
     /// Into Create's waxed twin: the `item_used_on_block` trigger, one honeycomb used (not in
     /// creative), the block changed, the `block_change` game event and the wax-on level event

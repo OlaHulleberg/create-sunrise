@@ -8,6 +8,11 @@ use super::super::states;
 use super::BELT_COLOR;
 use super::items::stack_of;
 use crate::glue::names::Named as _;
+use crate::platform::HostBlockStates as _;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
+    ClientHost, Compound, Host, ItemDisplayContext, Tag,
+};
 use create_engine::Block;
 use create_engine::arm;
 use create_engine::belt;
@@ -17,11 +22,6 @@ use create_engine::ejector;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::math::{Mat4, Vec3};
 use create_engine::place::mth_sin;
-use mod_api::HostBlockStates as _;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, Host, ItemDisplayContext, Tag,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -75,7 +75,7 @@ struct Client {
     /// Client ticks so far (`AnimationTickHolder.ticks`): belts scroll their texture by them.
     ticks: u64,
     /// The belt partials' models, resolved when first drawn (and again once stale).
-    models: HashMap<&'static str, mod_api::ModelRef>,
+    models: HashMap<&'static str, crate::platform::ModelRef>,
     /// Belt segments drawn dyed, by position: what a click with water predicts.
     dyed: std::collections::HashSet<[i32; 3]>,
     /// Flaps swinging back to rest, by block and side (`flaps::FUNNEL` for a funnel's): where
@@ -136,10 +136,10 @@ thread_local! {
     static ARC: RefCell<Option<([i32; 3], ejector::Launcher)>> = const { RefCell::new(None) };
 }
 
-static DUST: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static DUST: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 
 /// The particle the ejector's arc is drawn with.
-pub fn register_particles(r: &mut dyn mod_api::Registrar) {
+pub fn register_particles(r: &mut dyn crate::platform::Registrar) {
     let _ = DUST.set(r.particle_key("minecraft:dust"));
 }
 
@@ -156,13 +156,14 @@ pub fn ejector_target_message(data: &[u8]) {
 /// What the main hand holds, by id.
 fn main_hand(host: &dyn ClientHost) -> Option<String> {
     let player = host.local_player()?;
-    super::super::items::held(host, player, mod_api::Hand::Main).map(|s| s.item().name(host))
+    super::super::items::held(host, player, crate::platform::Hand::Main)
+        .map(|s| s.item().name(host))
 }
 
 /// The target of the ejector a wrench looks at (`checkForWrench`): `h` ahead along its facing
 /// and `v` up, none while it targets itself.
 fn wrench_target(host: &dyn ClientHost) -> Option<[i32; 3]> {
-    let Some(mod_api::CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
         return None;
     };
     let at = [pos.x, pos.y, pos.z];
@@ -191,7 +192,8 @@ pub fn tick_ejector_arc(host: &mut dyn ClientHost) {
     let Some(sel) = selection else {
         return;
     };
-    let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target()
+    else {
         return;
     };
     let mut pos = [pos.x, pos.y, pos.z];
@@ -209,7 +211,7 @@ pub fn tick_ejector_arc(host: &mut dyn ClientHost) {
     let offset = total / f64::from(segments);
     let color: u32 = if valid.0 { 0x9E_DE73 } else { 0xFF_7171 };
     let rgb = [16, 8, 0].map(|s| ((color >> s) & 255) as f32 / 255.0);
-    let options = mod_api::ParticleOptions::dust(dust, rgb, 1.0);
+    let options = crate::platform::ParticleOptions::dust(dust, rgb, 1.0);
     let now = host
         .level(host.dimension())
         .and_then(|l| l.game_time(&*host))
@@ -261,7 +263,7 @@ fn arc_for(sel: [i32; 3], pos: [i32; 3]) -> Option<((bool, [i32; 3]), Dir, eject
 
 /// `EjectorTargetHandler.drawOutline` (the target, in its shape's bounds) and the arc's start
 /// (`chaseAABB("valid", ..)`: a flat square where the ejector would stand).
-fn draw_ejector_target(host: &dyn ClientHost, lines: &mut Vec<mod_api::WorldLine>) {
+fn draw_ejector_target(host: &dyn ClientHost, lines: &mut Vec<crate::platform::WorldLine>) {
     let held = main_hand(host);
     let wrench = held.as_deref() == Some("create:wrench");
     let sel = match held.as_deref() {
@@ -290,7 +292,8 @@ fn draw_ejector_target(host: &dyn ClientHost, lines: &mut Vec<mod_api::WorldLine
     let min = [0, 1, 2].map(|k| f64::from(sel[k]) + lo[k] - 0.002);
     let max = [0, 1, 2].map(|k| f64::from(sel[k]) + hi[k] + 0.002);
     box_lines(lines, min, max, 0xFFFF_CB74);
-    let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
+    let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target()
+    else {
         return;
     };
     let mut pos = [pos.x, pos.y, pos.z];
@@ -313,17 +316,18 @@ const DEPOSIT_COLOR: u32 = 0xFFDD_C166;
 /// outlined by its block's shape, in its mode's colour.
 pub fn prepare_arm_points(
     host: &dyn ClientHost,
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
     let Some(player) = host.local_player() else {
         return;
     };
-    let held =
-        super::super::items::held(host, player, mod_api::Hand::Main).map(|s| s.item().name(host));
+    let held = super::super::items::held(host, player, crate::platform::Hand::Main)
+        .map(|s| s.item().name(host));
     let points = match held.as_deref() {
         Some("create:mechanical_arm") => SELECTED.with_borrow(Clone::clone),
         Some("create:wrench") => {
-            let Some(mod_api::CrosshairTarget::Block { pos, .. }) = host.crosshair_target() else {
+            let Some(crate::platform::CrosshairTarget::Block { pos, .. }) = host.crosshair_target()
+            else {
                 return;
             };
             let at = [pos.x, pos.y, pos.z];
@@ -361,7 +365,7 @@ pub fn prepare_arm_points(
 
 /// The twelve edges of a box, as Create's outliner draws them (1/16 of a block wide).
 pub(crate) fn box_lines(
-    lines: &mut Vec<mod_api::WorldLine>,
+    lines: &mut Vec<crate::platform::WorldLine>,
     min: [f64; 3],
     max: [f64; 3],
     color: u32,
@@ -380,12 +384,12 @@ pub(crate) fn box_lines(
                 (c(i, 0, j), c(i, 1, j)),
                 (c(i, j, 0), c(i, j, 1)),
             ] {
-                lines.push(mod_api::WorldLine::new(
+                lines.push(crate::platform::WorldLine::new(
                     a,
                     b,
                     color,
                     2.0,
-                    mod_api::WorldDepth::Tested,
+                    crate::platform::WorldDepth::Tested,
                 ));
             }
         }
@@ -424,7 +428,7 @@ fn package(id: &str) -> bool {
 /// The facts of the Create state `state` on this client.
 fn table_info(
     host: &dyn Host,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
 ) -> Option<(Block, create_engine::parts::StateInfo)> {
     let id = states::id(state)?;
     super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
@@ -468,34 +472,34 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
 /// other hand is not used after it.
 pub fn predict_click(
     host: &mut dyn ClientHost,
-    event: &mut mod_api::RightClickBlockEvent<'_>,
-) -> mod_api::Flow {
+    event: &mut crate::platform::RightClickBlockEvent<'_>,
+) -> crate::platform::Flow {
     let click = event.click;
     let Some(player) = host.player(click.player) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     if crate::glue::items::sneaking(&*host, player) {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     let Some(state) = host
         .level(host.dimension())
         .and_then(|l| l.block_state(&*host, click.pos))
     else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     let Some((block, info)) = table_info(&*host, state) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     if filter_slot_hit(block, &info, click)
         && click
             .stack
             .is_none_or(|s| s.item().name(&*host) != "create:clipboard")
     {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
-        return mod_api::Flow::Cancel;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
+        return crate::platform::Flow::Cancel;
     }
     if block != Block::Belt {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     // A water bucket or a water bottle (a potion named with its contents).
     let id = click.stack.map(|s| super::items::key_of(&*host, s));
@@ -505,10 +509,10 @@ pub fn predict_click(
     );
     let dyed = CLIENT.with_borrow(|c| c.dyed.contains(&click.pos));
     if water && dyed {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
-        return mod_api::Flow::Cancel;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
+        return crate::platform::Flow::Cancel;
     }
-    mod_api::Flow::Continue
+    crate::platform::Flow::Continue
 }
 
 /// Whether `click` lands on a filter slot of the logistics block `block` (a brass funnel's, a
@@ -516,7 +520,7 @@ pub fn predict_click(
 fn filter_slot_hit(
     block: Block,
     info: &create_engine::parts::StateInfo,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> bool {
     let Some(side) = Dir::from_offset(click.hit.face) else {
         return false;
@@ -667,7 +671,12 @@ fn draw_flaps(
     for segment in 0..4 {
         draw.push();
         draw.rotate_about([1.0, 0.0, 0.0], super::flaps::flap_angle(f, segment), pivot);
-        terrain(draw, host, file, mod_api::TerrainModelOptions::default());
+        terrain(
+            draw,
+            host,
+            file,
+            crate::platform::TerrainModelOptions::default(),
+        );
         draw.pop();
         draw.translate([-3.05 / 16.0, 0.0, 0.0]);
     }
@@ -939,7 +948,7 @@ pub fn tick_client_depots(host: &mut dyn ClientHost) {
 /// client: blocking, never inserting).
 struct ClientSide<'a> {
     host: &'a dyn ClientHost,
-    level: Option<mod_api::LevelRef>,
+    level: Option<crate::platform::LevelRef>,
     ending: belt::Ending,
     controller: [i32; 3],
     segment: belt::Segment,
@@ -1146,15 +1155,15 @@ fn speeds_of(data: &Compound) -> [f32; 2] {
 /// The kinetic block entity's second renderer: what logistics draws.
 pub struct LogisticsEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LogisticsEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for LogisticsEntity {
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
@@ -1186,7 +1195,7 @@ impl BlockEntityPart for LogisticsEntity {
 }
 
 impl LogisticsEntity {
-    fn submit(&self, host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some((block, info)) = table_info(host, event.state) else {
             return;
         };
@@ -1234,7 +1243,10 @@ impl LogisticsEntity {
                 draw_segment(draw, host, block, &info, pos, speeds, color.as_deref());
                 let cased = event
                     .state
-                    .property(&mod_api::HostBlockStates::block_states(host), "casing")
+                    .property(
+                        &crate::platform::HostBlockStates::block_states(host),
+                        "casing",
+                    )
                     .ok()
                     .flatten()
                     == Some("true");
@@ -1316,8 +1328,8 @@ fn scrolled(
     };
     let (source, target) = belt::sprite_shift(seg, color, bottom);
     // The belt sprites are 16 by 16, the scrolling ones 16 by 32.
-    let shift = mod_api::TerrainUvShift::new(source, &target, [1.0, 0.5], [0.0, offset]);
-    let options = mod_api::TerrainModelOptions::default().with_uv_shift(shift);
+    let shift = crate::platform::TerrainUvShift::new(source, &target, [1.0, 0.5], [0.0, offset]);
+    let options = crate::platform::TerrainModelOptions::default().with_uv_shift(shift);
     terrain(draw, host, file, options)
 }
 
@@ -1335,16 +1347,16 @@ fn draw_casing(
         Some(Tag::String(k)) if k.to_string_lossy() == "andesite"
     );
     let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
-    let shift = mod_api::TerrainUvShift::new(
+    let shift = crate::platform::TerrainUvShift::new(
         "create:block/belt/brass_belt_casing",
         "create:block/belt/andesite_belt_casing",
         [1.0, 1.0],
         [0.0, 0.0],
     );
     let options = if andesite {
-        mod_api::TerrainModelOptions::default().with_uv_shift(shift)
+        crate::platform::TerrainModelOptions::default().with_uv_shift(shift)
     } else {
-        mod_api::TerrainModelOptions::default()
+        crate::platform::TerrainModelOptions::default()
     };
     let (file, x, y) = belt::casing_model(seg);
     draw.push();
@@ -1361,7 +1373,12 @@ fn draw_casing(
             (false, true) => belt::COVER_MODELS[2],
             (false, false) => belt::COVER_MODELS[3],
         };
-        terrain(draw, host, cover, mod_api::TerrainModelOptions::default());
+        terrain(
+            draw,
+            host,
+            cover,
+            crate::platform::TerrainModelOptions::default(),
+        );
     }
 }
 
@@ -1370,7 +1387,7 @@ fn terrain(
     draw: &mut dyn BlockEntityDrawContext,
     host: &dyn ClientHost,
     file: &'static str,
-    options: mod_api::TerrainModelOptions<'_>,
+    options: crate::platform::TerrainModelOptions<'_>,
 ) -> bool {
     for fresh in [false, true] {
         let Some(model) = belt_model(host, file, fresh) else {
@@ -1386,11 +1403,15 @@ fn terrain(
 }
 
 /// The standalone model `file` (`standalone_models`), resolved once, or again when `fresh`.
-fn belt_model(host: &dyn ClientHost, file: &'static str, fresh: bool) -> Option<mod_api::ModelRef> {
+fn belt_model(
+    host: &dyn ClientHost,
+    file: &'static str,
+    fresh: bool,
+) -> Option<crate::platform::ModelRef> {
     if !fresh && let Some(m) = CLIENT.with_borrow(|c| c.models.get(file).copied()) {
         return Some(m);
     }
-    let id = mod_api::Identifier::parse(file).ok()?;
+    let id = crate::platform::Identifier::parse(file).ok()?;
     let m = host.render_assets().model(&id).ok()?;
     CLIENT.with_borrow_mut(|c| c.models.insert(file, m));
     Some(m)
@@ -1736,7 +1757,8 @@ fn draw_arm_shown(
         };
         match coloured {
             Some((file, c)) => {
-                let options = mod_api::TerrainModelOptions::default().with_color(0xFF00_0000 | c);
+                let options =
+                    crate::platform::TerrainModelOptions::default().with_color(0xFF00_0000 | c);
                 if !terrain(draw, host, file, options) {
                     partial(draw, name);
                 }
@@ -1995,7 +2017,10 @@ pub(crate) fn draw_carried(
             );
             let cased = event
                 .state
-                .property(&mod_api::HostBlockStates::block_states(host), "casing")
+                .property(
+                    &crate::platform::HostBlockStates::block_states(host),
+                    "casing",
+                )
                 .ok()
                 .flatten()
                 == Some("true");
@@ -2169,7 +2194,7 @@ mod tests {
 
     #[test]
     fn client_layout_does_not_infer_package_geometry_without_a_model() {
-        let host = mod_api::testing::FakeHost::new();
+        let host = crate::platform::testing::FakeHost::new();
         let id = "create:cardboard_package_10x8";
         assert!(create_engine::package::is_package(id));
         // An unavailable item has no resolved client model, even if its identifier

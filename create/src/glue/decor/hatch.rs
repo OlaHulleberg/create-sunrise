@@ -3,11 +3,11 @@
 //! (`HatchFilterSlot`: turned to the hatch's facing and tipped 45° back).
 
 use super::dir_named;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, HostBlockStates,
     ItemDisplayContext, ItemStack, Registrar, Tag,
 };
+use create_engine::kinetics::Dir;
 
 /// The hatch's block entity type.
 pub const TYPE: &str = "create:item_hatch";
@@ -28,10 +28,10 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 struct HatchEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for HatchEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for HatchEntity {
     fn block_entity_update_tag(
         &self,
@@ -48,7 +48,7 @@ impl BlockEntityPart for HatchEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(Tag::Compound(item)) = event.entity.nbt().get(&FILTER.into()) else {
