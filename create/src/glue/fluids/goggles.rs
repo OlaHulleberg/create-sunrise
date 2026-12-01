@@ -71,7 +71,7 @@ pub(super) fn boiler_at(
     Some(create_engine::steam::Boiler {
         active_heat: heat,
         passive_heat: passive != 0,
-        water_supply: crate::glue::finite_f32(f32::from_bits(water as u32)),
+        water_supply: crate::glue::f32_from_int_bits(water),
         attached_engines: engines,
         attached_whistles: whistles,
         ..Default::default()

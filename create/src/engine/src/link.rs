@@ -313,7 +313,7 @@ pub fn decode(mut data: &[u8]) -> Vec<Shown> {
             break;
         };
         let int = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-        let Some(&facing) = Dir::ALL.get(usize::from(head[12])) else {
+        let Some(facing) = Dir::from_index(i32::from(head[12])) else {
             break;
         };
         let mut items = [String::new(), String::new()];

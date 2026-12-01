@@ -88,7 +88,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
             };
             let speed = create_engine::fluids::flow_speed(c.pressure()[usize::from(!f.inbound)]);
             v.extend([
-                Dir::ALL.iter().position(|x| *x == *d).unwrap() as i32,
+                d.index(),
                 codes.code(Some(f.fluid)),
                 i32::from(f.inbound) | (i32::from(matches!(c.source, Some(Source::Open(_)))) << 1),
                 now as i32,
@@ -153,7 +153,7 @@ pub(super) fn shown(nbt: &crate::platform::Compound) -> Vec<Shown> {
         .0
         .iter()
         .filter_map(|c| {
-            let side = *Dir::ALL.get(c[0].clamp(0, 5) as usize)?;
+            let side = Dir::from_index(c[0].clamp(0, 5))?;
             let fluid = Codes::fluid(&keys, c[1])?;
             let speed = f32::from_bits(c[5] as u32);
             let start = f32::from_bits(c[4] as u32);
