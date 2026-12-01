@@ -96,6 +96,13 @@ impl ItemPart for TrackItem {
             // block of its own for it (the stack shows a pick; a click on track makes one).
             HostSide::Client(host) => {
                 let picked = items::custom(event.stack).contains_key(&SELECTION.into());
+                if picked
+                    && let Some(player) = host.local_player()
+                    && items::sneaking(&*host, player)
+                {
+                    play_clear_sound(host, player);
+                    return Some(InteractionResult::Success);
+                }
                 let on_track = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, event.pos))
@@ -122,7 +129,11 @@ impl ItemPart for TrackItem {
         match host {
             HostSide::Client(host) => {
                 let player = host.local_player()?;
-                items::sneaking(&*host, player).then_some(InteractionResult::Success)
+                if !items::sneaking(&*host, player) {
+                    return None;
+                }
+                play_clear_sound(host, player);
+                Some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
                 let player = host.player(event.player)?;
@@ -850,22 +861,28 @@ fn mark_selection(
     items::set_held(lv.host, player, hand, Some(stack));
 }
 
-/// `TrackBlockItem.clearSelection`: the pick goes, the action bar says so and the clear sound
-/// plays at the player's block (Create plays it on the clearing client, the port on the server).
+/// `TrackBlockItem.clearSelection`, server side: the pick goes and the action bar says so.
 fn clear_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, hand: Hand) {
     mark_selection(lv, player, hand, None);
     say(lv, player, "track.selection_cleared", None);
-    if let Some(at) = player.entity().position(&*lv.host) {
-        lv.level.play_sound(
-            &mut *lv.host,
+}
+
+/// `TrackBlockItem.clearSelection`, client side (`level.isClientSide`): only the clearing player
+/// hears the remove sound, at their block (`level.playSound(player, player.blockPosition(), ..)`).
+fn play_clear_sound(host: &mut dyn ClientHost, player: crate::platform::PlayerRef) {
+    let Some(at) = player.entity().position(&*host) else {
+        return;
+    };
+    host.play_local_sound(
+        &crate::platform::SoundPlay::at(
             "minecraft:entity.item_frame.remove_item",
-            at.map(|v| v.floor() + 0.5),
             crate::platform::SoundSource::Blocks,
-            0.75,
-            1.0,
-            None,
-        );
-    }
+            at.map(|v| v.floor() + 0.5),
+        )
+        .with_volume(0.75)
+        .with_pitch(1.0),
+        0,
+    );
 }
 
 /// Takes `need` of the track `item` from `player` (`tryConnect`'s two passes: counted first,
