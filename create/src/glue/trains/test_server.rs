@@ -46,6 +46,7 @@ const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
+pub(in crate::glue) const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=down]";
 pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
 /// A motor under a mechanical bearing, both facing up at the block above them.
 pub(in crate::glue) const MOTOR_UP: &str = "create:creative_motor[facing=up]";
@@ -78,7 +79,7 @@ pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
 pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
 pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
 pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
-const CART_STATES: [(&str, u16); 33] = [
+const CART_STATES: [(&str, u16); 34] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -90,6 +91,7 @@ const CART_STATES: [(&str, u16); 33] = [
     (CONTROLS, 0),
     (ROLLER, 0),
     (FLUID_TANK, 0),
+    (DEPLOYER, 0),
     (MOTOR, 0),
     (GANTRY_START, 0),
     (GANTRY_MIDDLE, 1),

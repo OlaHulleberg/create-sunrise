@@ -173,10 +173,11 @@ pub(super) fn register(r: &mut dyn Registrar) {
     r.block_part(roller, RollerPlacement);
 }
 
+/// `-NEXT_BREAKER_ID.incrementAndGet()`, wrapping as Java's int does.
 fn next_breaker() -> i32 {
-    let id = NEXT_BREAKER.get() + 1;
+    let id = NEXT_BREAKER.get().wrapping_add(1);
     NEXT_BREAKER.set(id);
-    id
+    id.wrapping_neg()
 }
 
 /// The faces of `p` glue holds, for the structure search.
@@ -1384,15 +1385,19 @@ fn take_block_data(
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
         if create_entity(lv, e) {
             read_create_entity(lv, e, &mut out);
-            if !out.slots.is_empty() {
-                let _ = lv.host.transaction(|host, tx| {
-                    for (i, s) in out.slots.iter().enumerate() {
-                        if s.is_some() {
-                            let _ = e.set_item_slot(host, tx, i as u32, None);
+            // Stacks left in the block entity are not carried as well.
+            if !out.slots.is_empty()
+                && lv
+                    .host
+                    .transaction(|host, tx| {
+                        for (i, _) in out.slots.iter().enumerate().filter(|(_, s)| s.is_some()) {
+                            e.set_item_slot(host, tx, i as u32, None).map_err(|_| ())?;
                         }
-                    }
-                    Ok::<(), ()>(())
-                });
+                        Ok::<(), ()>(())
+                    })
+                    .is_err()
+            {
+                out.slots.clear();
             }
         } else if block.is_none()
             && let Some(data) = e.data(&*lv.host)
@@ -1523,11 +1528,15 @@ fn release_held_list(
 trait HeldRelease<T> {
     /// A block entity found in the world.
     type Entity: Copy;
-    /// A deployer's hand that waited for its block at `p`, taken with what else waited there
-    /// (a tank's part of its tank).
-    fn staged_held(&mut self, p: [i32; 3]) -> Option<(String, u8)>;
-    /// The stack of `n` of `item`.
-    fn held_stack(&self, item: &str, n: u8) -> Option<T>;
+    /// The deployer that waited for its block at `p`, taken with what else waited there: the
+    /// tank parts staged at `tank_cells`.
+    fn staged_held(
+        &mut self,
+        p: [i32; 3],
+        tank_cells: &[[i32; 3]],
+    ) -> Option<create_engine::deployer::Deployer>;
+    /// The stack in the hand of `deployer`, with its wear and components.
+    fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<T>;
     /// The block entity at `p`.
     fn block_entity(&self, p: [i32; 3]) -> Option<Self::Entity>;
     /// Whether `entity` is one of Create's.
@@ -1553,21 +1562,26 @@ struct ServerHeld<'a, 'b>(&'a mut ServerLevel<'b>);
 impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     type Entity = crate::platform::BlockEntityRef;
 
-    fn staged_held(&mut self, p: [i32; 3]) -> Option<(String, u8)> {
+    fn staged_held(
+        &mut self,
+        p: [i32; 3],
+        tank_cells: &[[i32; 3]],
+    ) -> Option<create_engine::deployer::Deployer> {
         let dim = self.0.dim;
         with_world(|w| {
             let d = &mut w.dims[dim];
-            d.tanks.arriving.remove(&p);
+            for cell in tank_cells {
+                d.tanks.arriving.remove(cell);
+            }
             d.deployer_saved_remove(p)
         })
         .flatten()
-        .and_then(|d| d.held)
     }
 
-    fn held_stack(&self, item: &str, n: u8) -> Option<ItemStack> {
-        let mut stack = stack_of(&*self.0, item)?;
-        stack.set_count(u32::from(n)).ok()?;
-        Some(stack)
+    fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<ItemStack> {
+        crate::glue::processing::deployer_held_stack(deployer, |id, n| {
+            crate::glue::processing::stacks::stack(&*self.0.host, id, n)
+        })
     }
 
     fn block_entity(&self, p: [i32; 3]) -> Option<crate::platform::BlockEntityRef> {
@@ -1697,13 +1711,17 @@ fn release_held_data<T>(
         let p = place(o);
         // A deployer or tank that didn't go back leaves what waited for it.
         let held = if data.staged {
-            world.staged_held(p)
+            let cells: Vec<[i32; 3]> = data
+                .tank
+                .iter()
+                .flat_map(|m| create_engine::tank::blocks(o, m.width, m.height))
+                .map(&place)
+                .collect();
+            world.staged_held(p, &cells)
         } else {
-            data.deployer.and_then(|d| d.held)
+            data.deployer
         };
-        if let Some((item, n)) = held
-            && let Some(stack) = world.held_stack(&item, n)
-        {
+        if let Some(stack) = held.and_then(|d| world.held_stack(&d)) {
             drops.push((p, stack));
         }
         let was_placed = placed(p);
@@ -2241,6 +2259,9 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                     amount: n.max(0) as u32,
                 },
             });
+            if let Some(m) = &mut d.tank {
+                m.tank.amount = m.tank.amount.min(m.capacity());
+            }
         }
         held.push(([x, y, z], d));
     }
@@ -2544,7 +2565,6 @@ fn sawable(lv: &ServerLevel<'_>, pos: [i32; 3], name: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // What actors do
 
-/// `destroyBlockProgress` for a breaker's cracks.
 /// Each actor's `stopMoving` (`cancelStall`): a breaker's cracks go, a contact it powered looks
 /// again.
 fn stop_actors(lv: &mut ServerLevel<'_>, list: &mut [Actor]) {
@@ -2696,12 +2716,12 @@ pub(crate) fn structure_actors(
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     if let Some((block, info)) = states::id(state).and_then(create_info) {
         let (kind, facing) = (Kind::of(block)?, info.facing?);
-        return Some(Actor::new(o, kind, facing, -next_breaker()));
+        return Some(Actor::new(o, kind, facing, next_breaker()));
     }
     let text = host.block_state_string(state)?;
     let (name, props) = states::split(&text);
     let kind = Kind::of_vanilla(name, &props)?;
-    Some(Actor::new(o, kind, Dir::Up, -next_breaker()))
+    Some(Actor::new(o, kind, Dir::Up, next_breaker()))
 }
 
 /// A turning contraption's actors stop (`stopMoving`): what they were breaking is left as it
@@ -2791,7 +2811,7 @@ pub fn tick_posed_actors(
 /// `ContraptionCollider.isCollidingWithWorld` for an actor: the contraption's block at `local`
 /// doesn't stop the contraption at `cell` when it is a breaker (drill, saw, plough, roller) that
 /// can break the block there (`canBreak`), or a harvester that can harvest it (`isValidCrop`,
-/// `isValidOther`); no block passes cocoa.
+/// `isValidOther`); cocoa never stops it (`continue`).
 pub(super) fn breaker_clears(
     lv: &ServerLevel<'_>,
     key: [i32; 3],
@@ -3583,11 +3603,10 @@ pub fn pfi_offer(
         let fluid = tanks
             .iter()
             .find_map(|t| t.tank.fluid.filter(|f| only.is_none_or(|want| want == *f)))?;
-        let have: u32 = tanks
+        let have = tanks
             .iter()
             .filter(|t| t.tank.fluid == Some(fluid))
-            .map(|t| t.tank.amount)
-            .sum();
+            .fold(0u32, |n, t| n.saturating_add(t.tank.amount));
         Some((fluid, have.min(amount)))
     });
     Some(offer.flatten())
@@ -3687,21 +3706,25 @@ pub fn psi_room(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) -> Optio
     let limit = slot_limit(lv, stack);
     let dim = lv.dim;
     Some(STORAGE.with_borrow(|m| {
-        let Some(list) = m.get(&(dim, key)) else {
-            return 0;
-        };
-        let mut room = 0u32;
-        for (_, s) in list {
-            for slot in s {
-                room = room.saturating_add(match slot {
-                    Some(s) if same_stack(s, stack) => limit.saturating_sub(s.count()),
-                    Some(_) => 0,
-                    None => limit,
-                });
-            }
-        }
-        room.min(stack.count())
+        m.get(&(dim, key))
+            .map_or(0, |list| room_in(list, stack, limit))
     }))
+}
+
+/// How much of `stack` the storage blocks of `list` that take any item have room for, up to its
+/// count (what `psi_insert` fills).
+fn room_in(list: &[([i32; 3], Stored)], stack: &ItemStack, limit: u32) -> u32 {
+    let mut room = 0u32;
+    for (_, s) in list.iter().filter(|(_, s)| takes_any(s)) {
+        for slot in s {
+            room = room.saturating_add(match slot {
+                Some(s) if same_stack(s, stack) => limit.saturating_sub(s.count()),
+                Some(_) => 0,
+                None => limit,
+            });
+        }
+    }
+    room.min(stack.count())
 }
 
 /// `onContentTransferred`: the connection holds `getTransferTimeout` ticks more.
@@ -3844,8 +3867,6 @@ fn roller_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(u32, Dir)> {
     }
 }
 
-/// `shareValuesToAdjacent`: the rollers in line across its facing, of the same state, up to 99
-/// each way, take its filter and mode.
 /// The item in the filter slot of the contraption controls or roller at `pos`.
 pub(crate) fn mounted_filter(dim: usize, pos: [i32; 3], roller: bool) -> Option<String> {
     with_world(|w| {
@@ -3894,6 +3915,8 @@ pub(crate) fn set_mounted_filter(
     true
 }
 
+/// `shareValuesToAdjacent`: the rollers in line across its facing, of the same state, up to 99
+/// each way, take its filter and mode.
 fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some((state, facing)) = roller_at(lv, pos) else {
@@ -4461,6 +4484,7 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     let Some(d) = take_block_data(lv, pos, &mut TakenParts::new()) else {
         return "nothing carried".into();
     };
+    let breaking = d.deployer.as_ref().and_then(|dp| dp.breaking);
     let line = show(&[0; 3], &d);
     let key = [i32::MIN + 1, pos[1], i32::MIN + 1];
     HELD.with_borrow_mut(|m| m.insert((dim, key), vec![([0; 3], d)]));
@@ -4469,6 +4493,14 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     let state = lv.block(pos);
     with_world(|w| w.block_loaded(dim, pos, state));
     release_held(lv, key, |o| add(pos, o), |_| true);
+    // The deployer standing here keeps the block it is breaking, with its cracks.
+    if breaking.is_some() {
+        with_world(|w| {
+            if let Some(dp) = w.dims[dim].deployers.get_mut(&pos) {
+                dp.breaking = breaking;
+            }
+        });
+    }
     line
 }
 
@@ -4713,6 +4745,8 @@ mod tests {
         restored_storage: Vec<([i32; 3], Vec<Option<Stack>>)>,
         restored_slots: Vec<([i32; 3], Vec<Option<Stack>>)>,
         merged_at: Vec<[i32; 3]>,
+        unstaged: Vec<[i32; 3]>,
+        held_seen: RefCell<Vec<create_engine::deployer::Deployer>>,
         reject_storage: Option<Stack>,
         drops: Vec<([i32; 3], Stack)>,
     }
@@ -4747,12 +4781,18 @@ mod tests {
     impl HeldRelease<Stack> for Fake {
         type Entity = ([i32; 3], bool);
 
-        fn staged_held(&mut self, _: [i32; 3]) -> Option<(String, u8)> {
+        fn staged_held(
+            &mut self,
+            _: [i32; 3],
+            tank_cells: &[[i32; 3]],
+        ) -> Option<create_engine::deployer::Deployer> {
+            self.unstaged.extend_from_slice(tank_cells);
             None
         }
 
-        fn held_stack(&self, _: &str, _: u8) -> Option<Stack> {
-            None
+        fn held_stack(&self, deployer: &create_engine::deployer::Deployer) -> Option<Stack> {
+            self.held_seen.borrow_mut().push(deployer.clone());
+            Some(("held", u32::from(deployer.held.as_ref()?.1)))
         }
 
         fn block_entity(&self, p: [i32; 3]) -> Option<Self::Entity> {
@@ -5409,6 +5449,161 @@ mod tests {
                 let (carried, standing) = refused_tank(2, cell + 1_000, &[[10, 65, 20]]);
                 assert_eq!(carried, cell);
                 assert_eq!(standing, [None, Some(([10, 65, 20], 1_000, 1, true))]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_tank_landing_unstages_every_cell_of_the_tank() {
+        let tank = create_engine::tank::Multi {
+            width: 2,
+            height: 1,
+            ..create_engine::tank::Multi::default()
+        };
+        let data: BlockData<Stack> = BlockData {
+            tank: Some(tank),
+            staged: true,
+            ..BlockData::default()
+        };
+        let mut world = Fake::default();
+        let drops = release_held_data(&mut world, vec![([1, 2, 3], data)], moved, |_| false);
+        assert_eq!(
+            world.unstaged,
+            [[11, 2, 3], [11, 2, 4], [12, 2, 3], [12, 2, 4]]
+        );
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn an_unplaced_deployers_hand_drops_with_its_wear_and_components() {
+        let deployer = create_engine::deployer::Deployer {
+            held: Some(("minecraft:iron_pickaxe".into(), 1)),
+            held_damage: 7,
+            held_components: vec![10, 0],
+            ..create_engine::deployer::Deployer::default()
+        };
+        let data: BlockData<Stack> = BlockData {
+            deployer: Some(deployer.clone()),
+            block: Some(Block::Deployer),
+            ..BlockData::default()
+        };
+        let mut world = Fake::default();
+        let drops = release_held_data(&mut world, vec![([1, 2, 3], data)], moved, |_| false);
+        assert_eq!(*world.held_seen.borrow(), [deployer]);
+        assert_eq!(drops, [([11, 2, 3], ("held", 1))]);
+    }
+
+    #[test]
+    fn retain_storage_forgets_what_unkept_contraptions_carried_in_both_maps() {
+        let (kept, gone) = ([1, 0, 0], [2, 0, 0]);
+        STORAGE.with_borrow_mut(|m| {
+            for key in [(0, kept), (0, gone), (1, gone)] {
+                m.insert(key, Vec::new());
+            }
+        });
+        HELD.with_borrow_mut(|m| {
+            for key in [(0, kept), (0, gone), (1, gone)] {
+                m.insert(key, Vec::new());
+            }
+        });
+        retain_storage(0, |key| key == kept);
+        let keys = |m: Vec<&(usize, [i32; 3])>| {
+            let mut keys: Vec<_> = m.into_iter().copied().collect();
+            keys.sort();
+            keys
+        };
+        let expected = [(0, kept), (1, gone)];
+        assert_eq!(STORAGE.with_borrow(|m| keys(m.keys().collect())), expected);
+        assert_eq!(HELD.with_borrow(|m| keys(m.keys().collect())), expected);
+    }
+
+    #[test]
+    fn a_toolbox_gives_a_portable_storage_interface_no_room() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_toolbox_gives_a_portable_storage_interface_no_room",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let mut stack = s.barrel([5, 64, 5], 3);
+                let _ = stack.set_count(200);
+                let storage = vec![
+                    ([0, 0, 0], vec![None; create_engine::toolbox::SLOTS]),
+                    ([1, 0, 0], vec![None; 2]),
+                ];
+                assert_eq!(room_in(&storage, &stack, 64), 2 * 64);
+            },
+        );
+    }
+
+    #[test]
+    fn the_breaker_ids_wrap_as_a_java_int_does() {
+        NEXT_BREAKER.set(0);
+        assert_eq!(next_breaker(), -1);
+        NEXT_BREAKER.set(i32::MAX);
+        assert_eq!(next_breaker(), i32::MIN);
+        assert_eq!(next_breaker(), i32::MAX);
+    }
+
+    #[test]
+    fn a_saved_tank_holds_no_more_than_its_capacity() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_saved_tank_holds_no_more_than_its_capacity",
+            || {
+                let key = [10, 64, 20];
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let lv = s.level();
+                let block = |x: i32| {
+                    Tag::Compound(Compound::from([
+                        ("pos".into(), Tag::IntArray(vec![x, 0, 0])),
+                        ("items".into(), Tag::List(Vec::new())),
+                        (
+                            "held".into(),
+                            Tag::Compound(Compound::from([(
+                                "tank".into(),
+                                Tag::IntArray(vec![1, 1, 1, 0, i32::MAX]),
+                            )])),
+                        ),
+                    ]))
+                };
+                storage_from_nbt(
+                    &lv,
+                    key,
+                    Some(&Tag::List(vec![block(0), block(1), block(2)])),
+                );
+                let amounts: Vec<u32> = HELD.with_borrow_mut(|m| {
+                    m.remove(&(lv.dim, key))
+                        .unwrap()
+                        .iter()
+                        .map(|(_, d)| d.tank.unwrap().tank.amount)
+                        .collect()
+                });
+                assert_eq!(amounts, [8_000; 3]);
+            },
+        );
+    }
+
+    #[test]
+    fn debug_carried_keeps_a_standing_deployer_breaking() {
+        use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::debug_carried_keeps_a_standing_deployer_breaking",
+            || {
+                let (pos, target) = ([10, 64, 20], [10, 63, 20]);
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                s.place(pos, DEPLOYER);
+                world.block_loaded(0, pos, states::id(s.state(DEPLOYER)).unwrap());
+                world.dims[0].deployers.get_mut(&pos).unwrap().breaking = Some((target, 0.5));
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    debug_carried(&mut lv, pos);
+                    let breaking = with_world(|w| w.dims[0].deployers[&pos].breaking).unwrap();
+                    assert_eq!(breaking, Some((target, 0.5)));
+                });
             },
         );
     }
