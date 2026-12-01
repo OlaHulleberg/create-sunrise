@@ -294,7 +294,8 @@ impl Subsystem for Contraptions {
 
     /// Before the kinetic solve, in this order: mechanical bearings and their actors,
     /// gantries, windmills, stickers, pistons, mounted blocks, then clocks, pulleys and
-    /// elevators.
+    /// elevators. Their assemblies and stops wait for their own turns in logistics'
+    /// block-entity walk ([`assembly_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         bearings::tick_bearings(lv);
         bearings::tick_bearing_actors(lv);
@@ -426,6 +427,28 @@ impl Subsystem for Contraptions {
 
 // ---------------------------------------------------------------------------------------------
 // Value boxes
+
+/// The anchor at `pos` at its turn in the block-entity walk, answering its `assembleNextTick`
+/// inside its own tick as Create does ([`create_engine::world::EntityTurn::Assembly`]).
+pub fn assembly_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some(block) = lv.create_block(pos) else {
+        return;
+    };
+    if with_world(|w| w.dims[dim].answer_assembly(block, pos)) != Some(true) {
+        return;
+    }
+    match block {
+        Block::MechanicalPiston | Block::StickyMechanicalPiston => bearings::piston_turn(lv, pos),
+        Block::MechanicalBearing => bearings::bearing_turn(lv, pos),
+        Block::WindmillBearing => bearings::windmill_turn(lv, pos),
+        Block::GantryCarriage => bearings::gantry_turn(lv, pos),
+        Block::ClockworkBearing => lifts::clock_turn(lv, pos),
+        Block::RopePulley => lifts::pulley_turn(lv, pos),
+        Block::ElevatorPulley => lifts::elevator_turn(lv, pos),
+        _ => {}
+    }
+}
 
 /// The option a contraption block's value box is on (`ScrollOptionBehaviour.get`): a bearing's,
 /// piston's or pulley's movement mode, a windmill's direction, a clock's hands, a roller's mode.

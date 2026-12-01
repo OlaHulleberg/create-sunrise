@@ -108,8 +108,8 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 /// - `Redstone`: latches, controller rails, diodes, lamps, cuckoo clocks, links, then the
 ///   contents touched since the last tick.
 /// - `Controller` (linked controllers), `Display` (display links), `Contraptions` (bearings,
-///   their actors, gantries, windmills, stickers, pistons, mounted interfaces, lifts) and its
-///   `Drawing`.
+///   their actors, gantries, windmills, stickers, pistons, mounted interfaces, lifts; their
+///   assemblies wait for the walk) and its `Drawing`.
 /// - `Processing`: what comes before the machines' turns (deployers' redstone, nozzles, crushing
 ///   wheel controllers, blaze burners).
 /// - `Fluids`: pipes and pumps, boilers, valves and hoses, tank states, spouts, drains.
@@ -118,8 +118,8 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 ///   `Level.blockEntityTickers` order, its `KineticBlockEntity.tick` first, then its own turn
 ///   (pipes, tanks, spouts, drains, funnels, tunnels, depots, belts whose machines answer
 ///   `belt_process`, presses, mixers, basins, saws, drills, deployers, millstones, fans,
-///   crushers, crafters, sequenced gearshifts and cranks); and `Entities`, its part of the
-///   kinetic type.
+///   crushers, crafters, sequenced gearshifts and cranks, contraption anchors answering
+///   `assembleNextTick`); and `Entities`, its part of the kinetic type.
 /// - `processing::Tools`: what the machines' turns leave for clients, and the entities inside
 ///   turning saws and drills.
 /// - `Arms`: mechanical arms, weighted ejectors.

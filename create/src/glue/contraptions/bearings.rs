@@ -403,20 +403,12 @@ fn sequence_limit(dim: usize, pos: [i32; 3], distance: bool) -> Option<f32> {
     with_world(|w| w.dims[dim].kinetics.sequence_limit(pos, distance)).flatten()
 }
 
-/// Windmills: structures whose bearing broke go back; right-clicked bearings assemble their
-/// sails (`assemble`), the blocks leaving the world; clients see the changes. Nothing runs
-/// without either.
+/// Windmills: structures whose bearing broke go back; clients see the changes. Right-clicked
+/// bearings assemble at their own turns ([`windmill_turn`]).
 pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let Some((orphans, queued)) = with_world(|w| {
-        let d = &mut w.dims[dim];
-        (
-            std::mem::take(&mut d.windmill_orphans),
-            std::mem::take(&mut d.windmill_assemble),
-        )
-    }) else {
-        return;
-    };
+    let orphans =
+        with_world(|w| std::mem::take(&mut w.dims[dim].windmill_orphans)).unwrap_or_default();
     for (pos, facing, w) in orphans {
         // Its actors stop first, and go with it.
         cancel_bearing_actors(lv, pos);
@@ -432,65 +424,13 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
             _ => put_back(lv, pos, w),
         }
     }
-    for pos in queued {
-        let now = lv.game_time();
-        let state = lv.block(pos);
-        let Some(facing) = facing_of(lv, pos, Block::WindmillBearing) else {
-            continue;
-        };
-        let gathered = contraption::gather_windmill(pos, facing, |p| found(lv, p));
-        let (mut blocks, mut sails) = match gathered {
-            Ok(g) => g,
-            Err(r) => {
-                set_exception(lv, pos, Some(&r));
-                continue;
-            }
-        };
-        let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(pos, *o))) else {
-            continue;
-        };
-        set_exception(lv, pos, None);
-        let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
-        let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
-        let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
-        super::drop_refused_for(
-            lv,
-            pos,
-            pos,
-            &refused,
-            &taken_parts,
-            &mut blocks,
-            &mut extras,
-        );
-        if blocks.is_empty() {
-            actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
-            actors::return_original_glue(lv, &mut extras, original_glue);
-            continue;
-        }
-        if !refused.is_empty() {
-            sails = super::count_sails(&*lv.host, &blocks);
-        }
-        crate::glue::advancements::windmill_assembled(lv, pos, &blocks, sails);
-        // `RotationDirection` on its value box: clockwise unless set otherwise.
-        let clockwise = super::option_at(dim, pos) == 0;
-        // `assemble`: the angle starts at 0, turning at the speed its sails generate
-        // (`getGeneratedSpeed`); its network's solve confirms it.
-        let w = create_engine::world::Windmill {
-            turn: Turn {
-                angle: 0.0,
-                since: now,
-                rpm: contraption::windmill_speed(sails, clockwise),
-                limit: None,
-            },
-            stalled: false,
-            blocks,
-            sails,
-            clockwise,
-            kind: BearingKind::Windmill,
-            extras,
-        };
-        with_world(|world| world.windmill_assembled(dim, pos, state, w));
-    }
+    show_windmill_changes(lv);
+}
+
+/// The bearings whose structure changed (assembled, turning anew, stopped, taken apart), to
+/// their clients and saved: `MechanicalBearingBlockEntity.write` saves its angle.
+fn show_windmill_changes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
     let changed = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].windmill_changes);
         v.sort();
@@ -498,12 +438,74 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
         v
     })
     .unwrap_or_default();
-    // A changed structure (assembled, turning anew, stopped, taken apart) is saved data:
-    // `MechanicalBearingBlockEntity.write` saves its angle.
     for pos in changed {
         super::super::persist::mark_pos_unsaved(dim, pos);
         show_windmill(lv, pos);
     }
+}
+
+/// `WindmillBearingBlockEntity.tick` with `assembleNextTick` set by a click, at the bearing's
+/// turn: its sails leave the world and turn at the speed they generate (`assemble`).
+pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let now = lv.game_time();
+    let state = lv.block(pos);
+    let Some(facing) = facing_of(lv, pos, Block::WindmillBearing) else {
+        return;
+    };
+    let gathered = contraption::gather_windmill(pos, facing, |p| found(lv, p));
+    let (mut blocks, mut sails) = match gathered {
+        Ok(g) => g,
+        Err(r) => {
+            set_exception(lv, pos, Some(&r));
+            return;
+        }
+    };
+    let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(pos, *o))) else {
+        return;
+    };
+    set_exception(lv, pos, None);
+    let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
+    let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+    let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
+    super::drop_refused_for(
+        lv,
+        pos,
+        pos,
+        &refused,
+        &taken_parts,
+        &mut blocks,
+        &mut extras,
+    );
+    if blocks.is_empty() {
+        actors::release_storage(lv, pos, |o| add(pos, o), |_| false);
+        actors::return_original_glue(lv, &mut extras, original_glue);
+        return;
+    }
+    if !refused.is_empty() {
+        sails = super::count_sails(&*lv.host, &blocks);
+    }
+    crate::glue::advancements::windmill_assembled(lv, pos, &blocks, sails);
+    // `RotationDirection` on its value box: clockwise unless set otherwise.
+    let clockwise = super::option_at(dim, pos) == 0;
+    // `assemble`: the angle starts at 0, turning at the speed its sails generate
+    // (`getGeneratedSpeed`); its network's solve confirms it.
+    let w = create_engine::world::Windmill {
+        turn: Turn {
+            angle: 0.0,
+            since: now,
+            rpm: contraption::windmill_speed(sails, clockwise),
+            limit: None,
+        },
+        stalled: false,
+        blocks,
+        sails,
+        clockwise,
+        kind: BearingKind::Windmill,
+        extras,
+    };
+    with_world(|world| world.windmill_assembled(dim, pos, state, w));
+    show_windmill_changes(lv);
 }
 
 /// A bearing's structure to its block entity, for its clients: its blocks turning about the
@@ -645,56 +647,48 @@ fn turn_rpm(w: &create_engine::world::Windmill, speed: f32) -> f32 {
 }
 
 /// The bearings' tick (`MechanicalBearingBlockEntity.tick`): each structure's angle steps to
-/// now, then a bearing with `assembleNextTick` set is decided by its speed: a mechanical
-/// bearing not running turns what is in front of it (`assemble`); a running one stopped puts
-/// its structure back where its movement mode says so (`disassemble`, `ROTATE_PLACE`); otherwise
-/// it runs on, at the speed `onSpeedChanged` gave its turn as the speed changed (the engine's,
-/// `flush_kinetic_callbacks`). A windmill neither assembles nor comes apart from a speed change
-/// (its `onSpeedChanged` keeps its assembly). A bearing placed, replaced or cleared since the
-/// last solve has no speed yet: its flag waits for the tick after that solve. Nothing else runs
-/// without a flag.
+/// now. A bearing's `assembleNextTick` waits for its own turn in the block-entity walk
+/// ([`bearing_turn`]).
 pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let now = lv.game_time();
-    let Some(mut checks) = with_world(|w| w.bearings_ticked(dim, now)) else {
+    let (dim, now) = (lv.dim, lv.game_time());
+    with_world(|w| w.bearings_ticked(dim, now));
+}
+
+/// `MechanicalBearingBlockEntity.tick` with `assembleNextTick` set, at the bearing's turn: a
+/// mechanical bearing not running turns what is in front of it (`assemble`); a running one
+/// stopped puts its structure back where its movement mode says so (`disassemble`,
+/// `ROTATE_PLACE`); otherwise it runs on, at the speed `onSpeedChanged` gave its turn as the
+/// speed changed (the engine's, `flush_kinetic_callbacks`). A windmill neither assembles nor
+/// comes apart from a speed change (its `onSpeedChanged` keeps its assembly). A bearing placed,
+/// replaced or cleared since the last solve has no speed yet: its flag waits for the tick after
+/// that solve.
+pub(super) fn bearing_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let (dim, now) = (lv.dim, lv.game_time());
+    let Some(facing) = super::create_info(lv.block(pos))
+        .filter(|(b, _)| *b == Block::MechanicalBearing)
+        .and_then(|(_, i)| i.facing)
+    else {
         return;
     };
-    if checks.is_empty() {
+    if super::unsolved(dim, pos) {
+        with_world(|w| w.dims[dim].bearing_checks.push(pos));
         return;
     }
-    checks.sort();
-    checks.dedup();
-    let mut later = Vec::new();
-    for pos in checks {
-        let state = lv.block(pos);
-        let Some(facing) = super::create_info(state)
-            .filter(|(b, _)| *b == Block::MechanicalBearing)
-            .and_then(|(_, i)| i.facing)
-        else {
-            continue;
-        };
-        if super::unsolved(dim, pos) {
-            later.push(pos);
-            continue;
-        }
-        let rpm = speed(dim, pos);
-        let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
-        let angle = running.map_or(0.0, |t| t.angle_at(now));
-        let mode = bearing::RotationMode::from_index(super::option_at(dim, pos) as u8);
-        match bearing::assemble_next_tick(running.is_some(), rpm, mode, angle) {
-            bearing::Assembly::Disassemble => {
-                let quarter = contraption::quarter(angle);
-                if let Some(w) = disassemble_bearing(lv, pos) {
-                    put_back_turned(lv, pos, facing, quarter, w);
-                }
+    let rpm = speed(dim, pos);
+    let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
+    let angle = running.map_or(0.0, |t| t.angle_at(now));
+    let mode = bearing::RotationMode::from_index(super::option_at(dim, pos) as u8);
+    match bearing::assemble_next_tick(running.is_some(), rpm, mode, angle) {
+        bearing::Assembly::Disassemble => {
+            let quarter = contraption::quarter(angle);
+            if let Some(w) = disassemble_bearing(lv, pos) {
+                put_back_turned(lv, pos, facing, quarter, w);
             }
-            bearing::Assembly::Assemble => assemble_bearing(lv, pos, facing, rpm, now),
-            bearing::Assembly::Keep => {}
         }
+        bearing::Assembly::Assemble => assemble_bearing(lv, pos, facing, rpm, now),
+        bearing::Assembly::Keep => {}
     }
-    if !later.is_empty() {
-        with_world(|w| w.dims[dim].bearing_checks.extend(later));
-    }
+    show_windmill_changes(lv);
 }
 
 /// `MechanicalBearingBlockEntity.assemble` for a bearing turning at `rpm`: what is in front of
@@ -821,24 +815,20 @@ pub(super) fn gantry_carriages_on(lv: &ServerLevel<'_>, shaft: [i32; 3]) {
     }
 }
 
-/// Gantries: shafts take their place in their line (`updateShape`); queued carriages on a shaft
-/// they may start from take their structure out of the world (`tryAssemble`); moving ones run
-/// along the shafts at their speed (`checkPinionShaft`) and go back into the world, at the
-/// nearest whole block, where they stop. Nothing runs without one of them.
+/// Gantries: shafts take their place in their line (`updateShape`); moving ones run along the
+/// shafts at their speed (`checkPinionShaft`) and go back into the world, at the nearest whole
+/// block, where they stop. Nothing runs without one of them. Queued carriages assemble at their
+/// own turns ([`gantry_turn`]).
 pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
-    use create_engine::gantry::{self, Moving, Shaft, Step};
+    use create_engine::gantry::{self, Shaft, Step};
     let dim = lv.dim;
-    let Some((mut checks, mut queued, moving)) = with_world(|w| {
+    let Some((mut checks, moving)) = with_world(|w| {
         let d = &mut w.dims[dim];
-        (
-            std::mem::take(&mut d.gantry_checks),
-            std::mem::take(&mut d.gantry_assemble),
-            !d.gantries.is_empty(),
-        )
+        (std::mem::take(&mut d.gantry_checks), !d.gantries.is_empty())
     }) else {
         return;
     };
-    if checks.is_empty() && queued.is_empty() && !moving {
+    if checks.is_empty() && !moving {
         return;
     }
     checks.sort();
@@ -854,64 +844,6 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             // The shaft keeps its old part until a neighbour update asks again.
             crate::create_log!("[create] gantry shaft {pos:?}: the write of its part was refused");
         }
-    }
-    queued.sort();
-    queued.dedup();
-    for c in queued {
-        let Some(cf) = lv
-            .name_props(c)
-            .filter(|(n, _)| n == "create:gantry_carriage")
-            .and_then(|(_, p)| prop(&p, "facing").and_then(dir_of))
-        else {
-            continue;
-        };
-        let shaft = add(c, cf.opposite().offset());
-        let Some((sf, part, powered)) = gantry_shaft(lv, shaft) else {
-            continue;
-        };
-        let v = gantry::pinion_speed(speed(dim, shaft));
-        if !gantry::can_assemble_on(part, powered, v) {
-            continue;
-        }
-        let moving_dir = if v > 0.0 { sf } else { sf.opposite() };
-        let gathered = contraption::gather_gantry(c, cf, moving_dir, |p| found(lv, p));
-        let Ok(mut blocks) = gathered else {
-            continue;
-        };
-        let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
-            continue;
-        };
-        // The carriage is one of its own blocks: `carry` takes its owner with it.
-        let placer = crate::glue::advancements::owner(dim, c);
-        let (
-            mut carried,
-            actors::AssemblyRollback {
-                taken_parts,
-                failed_storage,
-                original_glue,
-            },
-        ) = actors::carry(lv, c, c, &blocks, |p| p == shaft);
-        let refused = take_blocks(lv, c, &blocks, air, &failed_storage);
-        super::drop_refused_for(lv, c, c, &refused, &taken_parts, &mut blocks, &mut carried);
-        if blocks.is_empty() {
-            actors::release_storage(lv, c, |o| add(c, o), |_| false);
-            actors::return_original_glue(lv, &mut carried, original_glue);
-            continue;
-        }
-        crate::glue::advancements::assembled_for(lv, placer, &blocks);
-        let limit = sequence_limit(dim, shaft, true);
-        with_world(|w| {
-            w.dims[dim].gantries.push(Moving {
-                start: c,
-                carriage_facing: cf,
-                shaft_facing: sf,
-                offset: 0.0,
-                per_tick: 0.0,
-                blocks,
-                carried,
-                limit,
-            })
-        });
     }
     let list = with_world(|w| std::mem::take(&mut w.dims[dim].gantries)).unwrap_or_default();
     let mut keep = Vec::new();
@@ -993,6 +925,68 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
     });
 }
 
+/// `GantryCarriageBlockEntity.tick` with `assembleNextTick` set, at the carriage's turn: on a
+/// shaft it may start from, its structure leaves the world (`tryAssemble`).
+pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
+    use create_engine::gantry::{self, Moving};
+    let dim = lv.dim;
+    let Some(cf) = lv
+        .name_props(c)
+        .filter(|(n, _)| n == "create:gantry_carriage")
+        .and_then(|(_, p)| prop(&p, "facing").and_then(dir_of))
+    else {
+        return;
+    };
+    let shaft = add(c, cf.opposite().offset());
+    let Some((sf, part, powered)) = gantry_shaft(lv, shaft) else {
+        return;
+    };
+    let v = gantry::pinion_speed(speed(dim, shaft));
+    if !gantry::can_assemble_on(part, powered, v) {
+        return;
+    }
+    let moving_dir = if v > 0.0 { sf } else { sf.opposite() };
+    let gathered = contraption::gather_gantry(c, cf, moving_dir, |p| found(lv, p));
+    let Ok(mut blocks) = gathered else {
+        return;
+    };
+    let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
+        return;
+    };
+    // The carriage is one of its own blocks: `carry` takes its owner with it.
+    let placer = crate::glue::advancements::owner(dim, c);
+    let (
+        mut carried,
+        actors::AssemblyRollback {
+            taken_parts,
+            failed_storage,
+            original_glue,
+        },
+    ) = actors::carry(lv, c, c, &blocks, |p| p == shaft);
+    let refused = take_blocks(lv, c, &blocks, air, &failed_storage);
+    super::drop_refused_for(lv, c, c, &refused, &taken_parts, &mut blocks, &mut carried);
+    if blocks.is_empty() {
+        actors::release_storage(lv, c, |o| add(c, o), |_| false);
+        actors::return_original_glue(lv, &mut carried, original_glue);
+        return;
+    }
+    crate::glue::advancements::assembled_for(lv, placer, &blocks);
+    let limit = sequence_limit(dim, shaft, true);
+    let g = Moving {
+        start: c,
+        carriage_facing: cf,
+        shaft_facing: sf,
+        offset: 0.0,
+        per_tick: 0.0,
+        blocks,
+        carried,
+        limit,
+    };
+    show_gantry(lv, &g, false);
+    super::super::persist::mark_pos_unsaved(dim, c);
+    with_world(|w| w.dims[dim].gantries.push(g));
+}
+
 /// Whether gantry `g`, moving `v` a tick along its shaft, meets the world where it is
 /// (`isCollidingWithWorld`, as a piston's structure does).
 fn gantry_collides(lv: &ServerLevel<'_>, g: &create_engine::gantry::Moving, v: f32) -> bool {
@@ -1048,9 +1042,9 @@ fn piston_world(anchor: [i32; 3], local: [i32; 3], facing: Dir, offset: i32) -> 
     add(add(anchor, local), slide(facing, offset))
 }
 
-/// Mechanical pistons (`LinearActuatorBlockEntity.tick`): a speed change makes a still piston
-/// assemble or a moving one stop (`assembleNextTick`); moving ones slide `getMovementSpeed`
-/// a tick and are put back at their end (`tryDisassemble`). Clients glide the structure.
+/// Mechanical pistons (`LinearActuatorBlockEntity.tick`): moving ones slide `getMovementSpeed`
+/// a tick and are put back at their end (`tryDisassemble`). Clients glide the structure. A
+/// speed change is answered at the piston's own turn ([`piston_turn`]).
 pub(super) fn tick_pistons(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let orphans =
@@ -1059,61 +1053,12 @@ pub(super) fn tick_pistons(lv: &mut ServerLevel<'_>) {
         put_back_piston(lv, pos, m, false);
         draw::hide(lv, pos);
     }
-    let mut checks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].piston_checks)).unwrap_or_default();
     let moving: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].pistons.keys().copied().collect()).unwrap_or_default();
-    if checks.is_empty() && moving.is_empty() {
-        return;
-    }
-    checks.sort();
-    checks.dedup();
-    let mut later = Vec::new();
-    for &pos in &checks {
-        // Loaded moving, it goes on once its network has a speed.
-        if super::unsolved(dim, pos) {
-            later.push(pos);
-            continue;
-        }
-        let rpm = speed(dim, pos);
-        // `onSpeedChanged`: a piston kept together by its mode moves again.
-        let running = with_world(|w| {
-            let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
-            let m = w.dims[dim].pistons.get_mut(&pos)?;
-            m.waiting = false;
-            // The limit starts again from the context it has now (not for the speed it is
-            // loaded with).
-            if !super::keeps_loaded_limit(dim, pos) {
-                m.limit = limit;
-            }
-            Some(())
-        })
-        .flatten()
-        .is_some();
-        let now = lv.game_time();
-        let unchanged = PISTONS_STOPPED.with_borrow_mut(|m| {
-            let same = m
-                .get(&(dim, pos))
-                .is_some_and(|&(r, t)| r == rpm && now.saturating_sub(t) <= 3);
-            if !same {
-                m.remove(&(dim, pos));
-            }
-            same && !running
-        });
-        match (running, rpm != 0.0) {
-            (false, true) if unchanged => {}
-            (false, true) => assemble_piston(lv, pos, rpm),
-            (true, false) => try_disassemble_piston(lv, pos),
-            (true, true) => show_piston(lv, pos),
-            _ => {}
-        }
-    }
-    if !later.is_empty() {
-        with_world(|w| w.dims[dim].piston_checks.extend(later));
-    }
     for pos in moving {
-        // One whose speed changed this tick only answers it (`assembleNextTick` returns).
-        if checks.binary_search(&pos).is_ok() || super::unsolved(dim, pos) {
+        // One whose speed changed answers it at its turn instead (`assembleNextTick` returns).
+        let flagged = with_world(|w| w.dims[dim].piston_checks.contains(&pos)) == Some(true);
+        if flagged || super::unsolved(dim, pos) {
             continue;
         }
         let waiting = with_world(|w| w.dims[dim].pistons.get(&pos).map(|m| m.waiting)).flatten();
@@ -1170,6 +1115,50 @@ pub(super) fn tick_pistons(lv: &mut ServerLevel<'_>) {
             // Its offset is saved now and then while it moves (and whenever it stops).
             super::super::persist::mark_pos_unsaved(dim, pos);
         }
+    }
+}
+
+/// `LinearActuatorBlockEntity.tick` with `assembleNextTick` set, at the piston's turn: a still
+/// piston turning assembles (`assemble`), a moving one stopped comes apart or waits
+/// (`tryDisassemble`), one moving on is shown at its new speed (`sendData`).
+pub(super) fn piston_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    // Loaded moving, it goes on once its network has a speed.
+    if super::unsolved(dim, pos) {
+        with_world(|w| w.dims[dim].piston_checks.push(pos));
+        return;
+    }
+    let rpm = speed(dim, pos);
+    // `onSpeedChanged`: a piston kept together by its mode moves again.
+    let running = with_world(|w| {
+        let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
+        let m = w.dims[dim].pistons.get_mut(&pos)?;
+        m.waiting = false;
+        // The limit starts again from the context it has now (not for the speed it is
+        // loaded with).
+        if !super::keeps_loaded_limit(dim, pos) {
+            m.limit = limit;
+        }
+        Some(())
+    })
+    .flatten()
+    .is_some();
+    let now = lv.game_time();
+    let unchanged = PISTONS_STOPPED.with_borrow_mut(|m| {
+        let same = m
+            .get(&(dim, pos))
+            .is_some_and(|&(r, t)| r == rpm && now.saturating_sub(t) <= 3);
+        if !same {
+            m.remove(&(dim, pos));
+        }
+        same && !running
+    });
+    match (running, rpm != 0.0) {
+        (false, true) if unchanged => {}
+        (false, true) => assemble_piston(lv, pos, rpm),
+        (true, false) => try_disassemble_piston(lv, pos),
+        (true, true) => show_piston(lv, pos),
+        _ => {}
     }
 }
 
@@ -1955,7 +1944,7 @@ mod gantry_tests {
     use create_engine::Block;
 
     /// A gantry carriage is one of the blocks it carries, so `actors::carry` takes its owner
-    /// (`Subsystem::carry_out`) as `tick_gantries` assembles it: its placer, read before that,
+    /// (`Subsystem::carry_out`) as its turn assembles it: its placer, read before that,
     /// still earns `contraption_actors` for the roller on it. Reading the owner after the
     /// carry (`advancements::assembled`) finds none and awards nothing.
     #[test]
@@ -2001,6 +1990,7 @@ mod gantry_tests {
 
                     let mut lv = s.level();
                     gantry_carriages_on(&lv, shaft);
+                    crate::glue::contraptions::assembly_turn(&mut lv, carriage);
                     tick_gantries(&mut lv);
                     assert!(
                         lv.is_air(carriage) && lv.is_air(roller),
@@ -2211,8 +2201,9 @@ mod nbt_tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{chunk_load, chunk_save, tick_bearings, tick_windmills};
+    use super::{chunk_load, chunk_save, tick_windmills};
     use crate::glue::contraptions::num;
+    use crate::glue::server::ServerLevel;
     use crate::glue::trains::test_server::{
         AIR, BEARING_UP, MOTOR_UP, SLIME, STONE, TestServer, isolated_assembly,
     };
@@ -2225,6 +2216,12 @@ mod stop_tests {
     const BLOCK: [i32; 3] = [10, 66, 20];
     /// The column the three are in.
     const CHUNK: [i32; 2] = [MOTOR[0] >> 4, MOTOR[2] >> 4];
+
+    /// The bearings' tick, then the bearing's own turn in the block-entity walk.
+    fn tick_bearings(lv: &mut ServerLevel<'_>) {
+        super::tick_bearings(lv);
+        crate::glue::contraptions::assembly_turn(lv, BEARING);
+    }
 
     /// A motor under the bearing and a stone above it, placed a tick ago: the motor turns the
     /// bearing, which told it (`onSpeedChanged`). The engine ids of the motor and the bearing.
@@ -2590,6 +2587,165 @@ mod stop_tests {
                         }
                     );
                 });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod assembly_order_tests {
+    use crate::glue::contraptions::num;
+    use crate::glue::server::update_all;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{
+        BEARING_UP, BELT, MOTOR_UP, PISTON_EAST, PISTON_EAST_MOVING, POLE_EAST, TestServer,
+        isolated_assembly,
+    };
+    use crate::glue::world::{with_test_world, with_world};
+
+    const POLE: [i32; 3] = [0, 64, 0];
+    const PISTON: [i32; 3] = [1, 64, 0];
+    const MOTOR: [i32; 3] = [1, 63, 0];
+    const SEGMENT: [i32; 3] = [2, 64, 0];
+
+    fn place(s: &mut TestServer, pos: [i32; 3], name: &str) {
+        let state = s.state(name);
+        assert!(s.level().set_state(pos, state, update_all()));
+    }
+
+    /// A piston pushed out by a motor below it, with a lone belt segment in front placed before or
+    /// after it, after the solve that told the piston of its speed (`onSpeedChanged`); then
+    /// the contraptions' level tick and one block-entity walk.
+    fn walk_with_segment(s: &mut TestServer, segment_first: bool) {
+        if segment_first {
+            place(s, SEGMENT, BELT);
+        }
+        for (pos, name) in [(MOTOR, MOTOR_UP), (POLE, POLE_EAST), (PISTON, PISTON_EAST)] {
+            place(s, pos, name);
+        }
+        if !segment_first {
+            place(s, SEGMENT, BELT);
+        }
+        // -16 rpm extends a piston facing east (`getMovementSpeed`).
+        with_world(|w| {
+            w.read_motor_setting(0, MOTOR, -16);
+            w.tick(0, &mut Vec::new());
+        });
+        assert_eq!(
+            with_world(|w| w.dims[0].piston_checks.clone()),
+            Some(vec![PISTON]),
+            "the piston's `assembleNextTick`"
+        );
+        crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
+        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+    }
+
+    /// `LinearActuatorBlockEntity.tick` assembles at the piston's turn: a segment whose
+    /// ticker comes after it is taken before its `initBelt` could break it.
+    #[test]
+    fn a_piston_ticking_first_takes_a_lone_segment_placed_after_it() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_piston_ticking_first_takes_a_lone_segment_placed_after_it",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    walk_with_segment(&mut s, false);
+                    assert!(s.destroyed.is_empty(), "nothing broke: {:?}", s.destroyed);
+                    assert!(s.level().is_air(SEGMENT), "the segment left the world");
+                    let belt = num(s.state(BELT));
+                    let carried = with_world(|w| {
+                        w.dims[0].pistons[&PISTON]
+                            .blocks
+                            .iter()
+                            .any(|(_, b)| *b == belt)
+                    });
+                    assert_eq!(carried, Some(true), "the piston carries the segment");
+                    assert_eq!(
+                        s.level().block_state(PISTON),
+                        Some(s.state(PISTON_EAST_MOVING))
+                    );
+                });
+            },
+        );
+    }
+
+    /// A segment whose ticker comes before the piston's runs its `initBelt` first, which breaks
+    /// a lone segment with its drops; the piston then moves out with its head alone.
+    #[test]
+    fn a_lone_segment_ticking_first_breaks_before_the_piston_assembles() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_lone_segment_ticking_first_breaks_before_the_piston_assembles",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    walk_with_segment(&mut s, true);
+                    assert_eq!(s.destroyed, [(SEGMENT, true)]);
+                    let belt = num(s.state(BELT));
+                    let carried = with_world(|w| {
+                        w.dims[0].pistons[&PISTON]
+                            .blocks
+                            .iter()
+                            .any(|(_, b)| *b == belt)
+                    });
+                    assert_eq!(carried, Some(false), "the piston carries its head alone");
+                });
+            },
+        );
+    }
+
+    const BEARING_MOTOR: [i32; 3] = [10, 64, 20];
+    const BEARING: [i32; 3] = [10, 65, 20];
+    const ABOVE: [i32; 3] = [10, 66, 20];
+
+    /// A bearing turned by a motor below it and a lone segment above it, placed before or
+    /// after the bearing; after the solve that flagged the bearing, its level tick and a walk.
+    fn bearing_walk(s: &mut TestServer, segment_first: bool) {
+        if segment_first {
+            place(s, ABOVE, BELT);
+        }
+        place(s, BEARING_MOTOR, MOTOR_UP);
+        place(s, BEARING, BEARING_UP);
+        if !segment_first {
+            place(s, ABOVE, BELT);
+        }
+        with_world(|w| w.tick(0, &mut Vec::new()));
+        assert_eq!(
+            with_world(
+                |w| w.dims[0].assembles_next_tick(create_engine::Block::MechanicalBearing, BEARING)
+            ),
+            Some(true)
+        );
+        crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
+        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+    }
+
+    /// `MechanicalBearingBlockEntity.tick` assembles at the bearing's turn, before a segment
+    /// whose ticker comes after it; a segment ticking first breaks in its `initBelt`.
+    #[test]
+    fn a_bearing_assembles_at_its_turn_in_ticker_order() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_bearing_assembles_at_its_turn_in_ticker_order",
+            || {
+                for segment_first in [false, true] {
+                    let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                    with_test_world(world, || {
+                        bearing_walk(&mut s, segment_first);
+                        let belt = num(s.state(BELT));
+                        let carried = with_world(|w| {
+                            w.dims[0]
+                                .windmills
+                                .get(&BEARING)
+                                .is_some_and(|m| m.blocks.iter().any(|(_, b)| *b == belt))
+                        });
+                        if segment_first {
+                            assert_eq!(s.destroyed, [(ABOVE, true)]);
+                            assert_eq!(carried, Some(false));
+                        } else {
+                            assert!(s.destroyed.is_empty(), "{:?}", s.destroyed);
+                            assert_eq!(carried, Some(true), "the bearing carries the segment");
+                        }
+                    });
+                }
             },
         );
     }

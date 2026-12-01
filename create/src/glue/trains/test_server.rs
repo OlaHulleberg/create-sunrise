@@ -59,7 +59,20 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 23] = [
+/// A mechanical piston facing east turned by a motor below it (`axis_along_first`: about y),
+/// retracted, moving and extended; the pole behind it and the head it pushes out.
+pub(in crate::glue) const PISTON_EAST: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=retracted]";
+pub(in crate::glue) const PISTON_EAST_MOVING: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=moving]";
+pub(in crate::glue) const PISTON_EAST_EXTENDED: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=extended]";
+pub(in crate::glue) const POLE_EAST: &str = "create:piston_extension_pole[facing=east]";
+pub(in crate::glue) const HEAD_EAST: &str =
+    "create:mechanical_piston_head[facing=east,type=normal]";
+/// A plant with no collision shape, which a moving structure passes through.
+pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
+const CART_STATES: [(&str, u16); 29] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -83,6 +96,12 @@ const CART_STATES: [(&str, u16); 23] = [
     (SHAFT_X, 0),
     (MOTOR_UP, 1),
     (BEARING_UP, 0),
+    (PISTON_EAST, 0),
+    (PISTON_EAST_MOVING, 1),
+    (PISTON_EAST_EXTENDED, 2),
+    (POLE_EAST, 0),
+    (HEAD_EAST, 0),
+    (GRASS, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -96,7 +115,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE, SLIME] {
+        for name in [AIR, BARREL, STONE, SLIME, GRASS] {
             r.block_key(name);
         }
         let kind = r
@@ -642,10 +661,27 @@ impl BlockStatesBackend for TestServer {
         value: &str,
     ) -> Result<BlockState, BlockStateError> {
         if self.block_state_id(ANCHOR) == Some(state) && (name, value) == ("axis", "x") {
-            Ok(state)
-        } else {
-            Err(BlockStateError::UnknownState)
+            return Ok(state);
         }
+        let text = self
+            .block_state_string(state)
+            .ok_or(BlockStateError::UnknownState)?;
+        let (block, props) = states::split(&text);
+        let want: Vec<(&str, &str)> = props
+            .iter()
+            .map(|&(k, v)| if k == name { (k, value) } else { (k, v) })
+            .collect();
+        if !props.iter().any(|(k, _)| *k == name) {
+            return Err(BlockStateError::UnknownState);
+        }
+        self.states
+            .iter()
+            .find(|&&(t, _)| {
+                let (b, p) = states::split(t);
+                b == block && p == want
+            })
+            .map(|&(_, s)| s)
+            .ok_or(BlockStateError::UnknownState)
     }
 }
 
