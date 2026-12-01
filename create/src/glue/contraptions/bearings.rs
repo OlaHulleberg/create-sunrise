@@ -1751,7 +1751,7 @@ fn pistons_from_nbt(
                 &actors::extras_from_nbt(c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c);
+            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
             Some((
                 pos,
                 create_engine::world::Moving {
@@ -1835,7 +1835,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                     &actors::extras_from_nbt(c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
-                limit: super::saved_limit(c),
+                limit: super::saved_limit(c).map(crate::glue::finite_f32),
                 blocks,
             })
         })
@@ -1874,7 +1874,7 @@ fn windmills_from_nbt(
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c);
+            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
             // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
             // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
             // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
