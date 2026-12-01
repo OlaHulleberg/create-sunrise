@@ -28,6 +28,7 @@ pub(super) const HEIGHT: i32 = 384;
 pub(in crate::glue) const AIR: &str = "minecraft:air";
 pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
 pub(in crate::glue) const STONE: &str = "minecraft:stone";
+pub(in crate::glue) const SLIME: &str = "minecraft:slime_block";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
@@ -58,10 +59,11 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 22] = [
+const CART_STATES: [(&str, u16); 23] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
+    (SLIME, 0),
     (ASSEMBLER, 0),
     (ANCHOR, 0),
     (BELT, 0),
@@ -94,7 +96,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE] {
+        for name in [AIR, BARREL, STONE, SLIME] {
             r.block_key(name);
         }
         let kind = r

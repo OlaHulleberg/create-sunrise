@@ -90,9 +90,15 @@ pub fn sign_changed(previous: f32, speed: f32) -> bool {
     previous != 0.0 && signum(previous) != signum(speed)
 }
 
-/// `MechanicalBearingBlockEntity.angle` (`write`'s `Angle`): where the structure has turned
-/// to and the speed it turns at, kept from `since`, for a windmill as much as a mechanical
-/// bearing.
+/// `Math.round(float)`, `floor(a + 1/2)` summed in `f64`: the sum in `f32` can round past a half.
+fn java_round(a: f32) -> f32 {
+    (f64::from(a) + 0.5).floor() as f32
+}
+
+/// `MechanicalBearingBlockEntity.angle` (`write`'s `Angle`): the field as it stands after the
+/// bearing's tick at `since`, and the speed the structure turns at from there, for a windmill as
+/// much as a mechanical bearing. Each tick steps it ([`Turn::settle`]), so a speed change finds
+/// it where Java's `onSpeedChanged` does.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Turn {
     pub angle: f32,
@@ -104,8 +110,8 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// `tick`: `angle += convertToAngular(speed)` (`speed × 0.3`° a tick) each tick, `% 360`.
-    /// Each tick's turn is held to the limit left, which it uses up.
+    /// The angle after the bearing's tick at `now`: `angle += convertToAngular(speed)` each
+    /// tick, `% 360`, each tick's turn held to the limit left, which it uses up.
     pub fn angle_at(&self, now: i64) -> f32 {
         (self.angle + self.turned(now)) % 360.0
     }
@@ -113,7 +119,8 @@ impl Turn {
     /// The degrees turned from `since` to `now`. A limit that is NaN or below zero leaves no
     /// turn (`clamp` panics on both).
     fn turned(&self, now: i64) -> f32 {
-        let d = self.rpm * 0.3 * now.saturating_sub(self.since) as f32;
+        let d =
+            crate::kinetics::convert_to_angular(self.rpm) * now.saturating_sub(self.since) as f32;
         match self.limit {
             Some(l) => {
                 let l = l.max(0.0);
@@ -123,23 +130,22 @@ impl Turn {
         }
     }
 
-    /// `onSpeedChanged(prevSpeed)`, as the tick after it finds the turn: the bearing's speed went
-    /// from `previous` to `speed`, and where that changed sign from a turning one
-    /// ([`sign_changed`]) and the structure was not stalled (`isStalled`), its angle at `now` is
-    /// first rounded to whole degrees (`angle = Math.round(angle)`). From `now` it turns at
-    /// `angular` ([`angular_speed`]), or not at all while an actor stalls it. What is left of the
-    /// limit goes on.
-    pub fn speed_changed(
-        &mut self,
-        now: i64,
-        previous: f32,
-        speed: f32,
-        angular: f32,
-        stalled: bool,
-    ) {
-        self.rebase(now, if stalled { 0.0 } else { angular });
+    /// `MechanicalBearingBlockEntity.tick`'s step, each tick of the bearing: the angle goes on
+    /// to `now` at its speed ([`Self::angle_at`]), as Java's `angle` field does.
+    pub fn settle(&mut self, now: i64) {
+        let rpm = self.rpm;
+        self.rebase(now, rpm);
+    }
+
+    /// `MechanicalBearingBlockEntity.onSpeedChanged(prevSpeed)`, at the change: the bearing's
+    /// speed went from `previous` to `speed`. Where that changed sign from a turning one
+    /// ([`sign_changed`]) and the structure is not stalled (`isStalled`), `angle` is rounded to
+    /// whole degrees (`angle = Math.round(angle)`); a stalled one holds it, as it holds its
+    /// turn. From here the structure turns at `angular` ([`angular_speed`]).
+    pub fn speed_changed(&mut self, previous: f32, speed: f32, angular: f32, stalled: bool) {
+        self.rpm = if stalled { 0.0 } else { angular };
         if !stalled && sign_changed(previous, speed) {
-            self.angle = (self.angle + 0.5).floor();
+            self.angle = java_round(self.angle);
         }
     }
 
@@ -232,8 +238,38 @@ mod tests {
         assert_eq!((t.angle, t.limit, t.since), (30.0, Some(0.0), i64::MAX));
     }
 
-    /// `onSpeedChanged`: reversed, the angle is rounded to a whole degree and the turn goes on
-    /// the other way; stopped, it holds its angle.
+    #[test]
+    fn a_turn_steps_as_javas_angle_field_does() {
+        // 16 rpm: `angle += 4.8f` ten times over in f32, as Java's `tick` leaves it, and
+        // `Math.round` of that is 48.
+        let mut t = Turn {
+            rpm: 16.0,
+            ..Default::default()
+        };
+        for now in 1..=10 {
+            t.settle(now);
+            assert_eq!(t.since, now);
+        }
+        assert_eq!(t.angle, 47.999_996);
+        assert_eq!(java_round(t.angle), 48.0);
+        // A step is `convertToAngular`, not `speed × 0.3`: 3 rpm gives 0.9 as Java computes it.
+        let mut t = Turn {
+            rpm: 3.0,
+            ..Default::default()
+        };
+        t.settle(1);
+        assert_eq!(t.angle, 0.9);
+        // `Math.round` rounds a tie up, and its sum does not round past in f32.
+        assert_eq!(
+            (java_round(4.5), java_round(-4.5), java_round(-4.6)),
+            (5.0, -4.0, -5.0)
+        );
+        assert_eq!(java_round(0.499_999_97), 0.0);
+        assert_eq!((0.499_999_97f32 + 0.5).floor(), 1.0);
+    }
+
+    /// `onSpeedChanged`: reversed, the angle as its tick left it is rounded to a whole degree
+    /// and the turn goes on the other way; stopped, it holds its angle.
     #[test]
     fn a_reversed_or_stopped_bearing_rounds_its_angle_and_goes_on_at_the_new_speed() {
         let mut t = Turn {
@@ -244,12 +280,25 @@ mod tests {
         };
         // 16 rpm is 4.8° a tick: 57 ticks give 273.6.
         assert!((t.angle_at(57) - 273.6).abs() < 1e-3);
-        t.speed_changed(57, 16.0, -16.0, -16.0, false);
-        assert_eq!((t.angle, t.rpm), (274.0, -16.0));
+        // Told of the change after its tick at 57, before the one at 58: 273.6 rounds to 274.
+        t.settle(57);
+        t.speed_changed(16.0, -16.0, -16.0, false);
+        assert_eq!((t.angle, t.since, t.rpm), (274.0, 57, -16.0));
         assert!((t.angle_at(67) - 226.0).abs() < 1e-3);
-        t.speed_changed(70, -16.0, 0.0, 0.0, false);
-        assert_eq!((t.angle, t.rpm), (212.0, 0.0));
+        // Told of the change after its tick at 70, before the one at 71: 211.6 rounds to 212.
+        t.settle(70);
+        t.speed_changed(-16.0, 0.0, 0.0, false);
+        assert_eq!((t.angle, t.since, t.rpm), (212.0, 70, 0.0));
         assert_eq!(t.angle_at(1000), 212.0);
+        // Told before a tick of its own, the angle is the one its last tick left.
+        let mut t = Turn {
+            angle: 211.6,
+            since: 70,
+            rpm: -16.0,
+            limit: None,
+        };
+        t.speed_changed(-16.0, 16.0, 16.0, false);
+        assert_eq!((t.angle, t.since, t.rpm), (212.0, 70, 16.0));
         // A change of speed that keeps its sign rounds nothing.
         let mut t = Turn {
             angle: 276.00012,
@@ -257,7 +306,7 @@ mod tests {
             rpm: 16.0,
             limit: None,
         };
-        t.speed_changed(0, 16.0, 8.0, 8.0, false);
+        t.speed_changed(16.0, 8.0, 8.0, false);
         assert_eq!((t.angle, t.rpm), (276.00012, 8.0));
         // A stalled structure is neither rounded nor set turning.
         let mut t = Turn {
@@ -266,7 +315,7 @@ mod tests {
             rpm: 0.0,
             limit: None,
         };
-        t.speed_changed(10, 16.0, -16.0, -16.0, true);
+        t.speed_changed(16.0, -16.0, -16.0, true);
         assert_eq!((t.angle, t.rpm), (276.00012, 0.0));
         // A windmill whose network a 16 rpm source took over the other way: rounded, and it
         // goes on at its sails' 2 rpm.
@@ -276,8 +325,8 @@ mod tests {
             rpm: 2.0,
             limit: None,
         };
-        t.speed_changed(5, 16.0, -16.0, angular_speed(true, 2.0, -16.0), false);
-        assert_eq!((t.angle, t.rpm), (13.0, 2.0));
+        t.speed_changed(16.0, -16.0, angular_speed(true, 2.0, -16.0), false);
+        assert_eq!((t.angle, t.rpm), (10.0, 2.0));
     }
 
     #[test]

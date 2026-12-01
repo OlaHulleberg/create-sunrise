@@ -396,10 +396,13 @@ pub struct Dimension {
     pub deployer_power_checks: Vec<[i32; 3]>,
     pub gantry_assemble: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
-    /// Bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`, or a
-    /// click on one not running), each with the `prevSpeed` of the change, which its turn is
-    /// still to be told of (none for a click's).
-    pub bearing_checks: Vec<([i32; 3], Option<f32>)>,
+    /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
+    /// or a click on one not running), for their next tick.
+    pub bearing_checks: Vec<[i32; 3]>,
+    /// Structures loaded with a sequenced limit (a bearing's, a piston's, a pulley's, a
+    /// gantry's): the first speed change told of each keeps it, as Create's block entity reads
+    /// its speed with it and no `onSpeedChanged` starts it again.
+    pub loaded_limits: HashSet<[i32; 3]>,
     pub tunnel_fresh: Vec<[i32; 3]>,
     /// Tunnels whose block below changed (`BeltTunnelBlock.neighborChanged` from below, the one
     /// place `canSurvive` is checked).
@@ -710,10 +713,13 @@ pub struct Windmill {
     pub sails: u32,
     pub clockwise: bool,
     pub kind: BearingKind,
-    /// `MechanicalBearingBlockEntity.angle` (`write`'s `Angle`): where the structure has turned
-    /// to and the speed it turns at, kept from `since` (`Turn`), for a windmill as much as a
-    /// mechanical bearing.
+    /// `MechanicalBearingBlockEntity.angle` (`write`'s `Angle`): where the structure stands after
+    /// its bearing's tick at `since` and the speed it turns at from there (`Turn`), for a
+    /// windmill as much as a mechanical bearing.
     pub turn: crate::bearing::Turn,
+    /// `AbstractContraptionEntity.isStalled`: an actor holds the structure, so its turn stands
+    /// still while so, a speed change included.
+    pub stalled: bool,
     /// What it carries besides its blocks, storage and actors (its actors are found again from
     /// its blocks): its contraption controls, the kinds they turned off and its glue.
     pub extras: crate::actors::Carried,
@@ -2806,7 +2812,9 @@ impl CreateWorld {
             d.crafter_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.bearing_checks
-                .retain(|p| (p.0[0] >> 4, p.0[2] >> 4) != (cx, cz));
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.loaded_limits
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.brass_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.chute_saved
@@ -5037,6 +5045,29 @@ impl CreateWorld {
         Some(w)
     }
 
+    /// The bearings' `MechanicalBearingBlockEntity.tick` at game time `now`: every structure's
+    /// angle steps to this tick ([`crate::bearing::Turn::settle`]), and the bearings with
+    /// `assembleNextTick` set are handed to the host for the rest of their tick.
+    pub fn bearings_ticked(&mut self, dim: usize, now: i64) -> Vec<[i32; 3]> {
+        let d = &mut self.dims[dim];
+        for m in d.windmills.values_mut() {
+            m.turn.settle(now);
+        }
+        std::mem::take(&mut d.bearing_checks)
+    }
+
+    /// A structure at `pos` loaded with a sequenced limit: the speed change told of it next
+    /// keeps that limit.
+    pub fn limit_loaded(&mut self, dim: usize, pos: [i32; 3]) {
+        self.dims[dim].loaded_limits.insert(pos);
+    }
+
+    /// Whether the structure at `pos` was just loaded with a sequenced limit, which its speed
+    /// change keeps instead of starting the limit again (once).
+    pub fn keeps_loaded_limit(&mut self, dim: usize, pos: [i32; 3]) -> bool {
+        self.dims[dim].loaded_limits.remove(&pos)
+    }
+
     /// Windmills saved with a column, for when their bearings are found.
     pub fn load_windmills(
         &mut self,
@@ -6549,6 +6580,7 @@ impl CreateWorld {
             return;
         }
         let d = &mut self.dims[dim];
+        let mut bearings = Vec::new();
         for (pos, previous, speed) in notified {
             if let Some(pointer) = d.plumbing.valves.get_mut(&pos) {
                 pointer.speed_changed(speed);
@@ -6575,20 +6607,54 @@ impl CreateWorld {
             {
                 d.crusher_checks.push(pos);
             }
-            // `MechanicalBearingBlockEntity.onSpeedChanged` (a windmill's keeps the flag it
-            // had): `assembleNextTick = true` with `prevSpeed`, looked at in its next tick. A
-            // bearing loaded with its speed (`KineticBlockEntity.read`) has none, so a powered
-            // one standing apart stays apart across a reload.
-            if d.states
+            // `MechanicalBearingBlockEntity.onSpeedChanged`: `assembleNextTick` for the bearing's
+            // next tick (a windmill's keeps the flag it had). A bearing loaded with its speed
+            // (`KineticBlockEntity.read`) has none, so a powered one standing apart stays apart
+            // across a reload.
+            match d
+                .states
                 .get(&pos)
                 .and_then(|&s| self.table.get(s))
-                .is_some_and(|(b, _)| {
-                    matches!(b, Block::MechanicalBearing | Block::WindmillBearing)
-                })
+                .map(|(b, _)| b)
             {
-                d.bearing_checks.push((pos, Some(previous)));
+                Some(Block::MechanicalBearing) => d.bearing_checks.push(pos),
+                Some(Block::WindmillBearing) => {}
+                _ => continue,
             }
+            bearings.push((pos, previous, speed));
         }
+        for (pos, previous, speed) in bearings {
+            self.bearing_speed_changed(dim, pos, previous, speed);
+        }
+    }
+
+    /// `MechanicalBearingBlockEntity.onSpeedChanged(prevSpeed)` on the turn of the structure the
+    /// bearing at `pos` holds, a windmill's too (`WindmillBearingBlockEntity.onSpeedChanged`
+    /// keeps the flag and no more): the angle, as its tick left it ([`crate::bearing::Turn::settle`]),
+    /// is rounded where the speed changed sign from a turning one; the structure turns at the new
+    /// speed from here; its sequenced limit starts again from the context it has now, which a
+    /// structure loaded with one keeps once. Nothing for a bearing holding no structure.
+    fn bearing_speed_changed(&mut self, dim: usize, pos: [i32; 3], previous: f32, speed: f32) {
+        let keeps_limit = self.dims[dim].loaded_limits.remove(&pos);
+        let d = &mut self.dims[dim];
+        let Some(m) = d.windmills.get_mut(&pos) else {
+            return;
+        };
+        let windmill = m.kind == BearingKind::Windmill;
+        let angular = crate::bearing::angular_speed(
+            windmill,
+            crate::contraption::windmill_speed(m.sails, m.clockwise),
+            speed,
+        );
+        m.turn.speed_changed(previous, speed, angular, m.stalled);
+        if !keeps_limit {
+            m.turn.limit = if windmill {
+                None
+            } else {
+                d.kinetics.sequence_limit(pos, false)
+            };
+        }
+        d.windmill_changes.push(pos);
     }
 
     /// FluidValveBlockEntity.write / LerpedFloat.writeNBT: value, chase target and speed.
@@ -8273,6 +8339,7 @@ mod tests {
                 angle,
                 ..Default::default()
             },
+            stalled: false,
             extras: Default::default(),
         };
         let running = [0, 8, 0];
@@ -8310,6 +8377,7 @@ mod tests {
                     rpm: 16.0,
                     ..Default::default()
                 },
+                stalled: false,
                 extras: Default::default(),
             },
         );
@@ -12131,10 +12199,7 @@ mod tests {
         w.block_changed(0, bearing, 0, 11);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, bearing), Some(16.0));
-        assert_eq!(
-            std::mem::take(&mut w.dims[0].bearing_checks),
-            vec![(bearing, Some(0.0))]
-        );
+        assert_eq!(std::mem::take(&mut w.dims[0].bearing_checks), vec![bearing]);
         // Taken apart (nothing running) and its column saved and loaded again: Create's
         // `KineticBlockEntity.read` restores `Speed` 16 and no `onSpeedChanged` comes, so the
         // bearing stays apart (Java: a reloaded powered bearing standing apart keeps whatever
@@ -12154,7 +12219,7 @@ mod tests {
         w.block_changed(0, motor, 10, 0);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, bearing), Some(0.0));
-        assert_eq!(w.dims[0].bearing_checks, vec![(bearing, Some(16.0))]);
+        assert_eq!(w.dims[0].bearing_checks, vec![bearing]);
     }
 
     #[test]
@@ -12190,28 +12255,192 @@ mod tests {
         );
         w.flush_kinetic_callbacks(0);
         assert_eq!(w.speed(0, bearing), Some(-16.0));
-        assert_eq!(
-            w.dims[0].bearing_checks,
-            vec![(bearing, Some(16.0)), (bearing, Some(0.0))]
-        );
+        assert_eq!(w.dims[0].bearing_checks, vec![bearing, bearing]);
         assert!(
             !w.dims[0].kinetics.unsolved(bearing),
             "the speed the propagation gave it is known before the solve reports it"
         );
         // The solve over, the flag is the bearing's own `tick`'s to consume: it stays set.
         w.tick(0, &mut Vec::new());
-        assert_eq!(
-            w.dims[0].bearing_checks,
-            vec![(bearing, Some(16.0)), (bearing, Some(0.0))]
-        );
+        assert_eq!(w.dims[0].bearing_checks, vec![bearing, bearing]);
         assert!(!w.dims[0].kinetics.unsolved(bearing));
         w.dims[0].bearing_checks.clear();
         // Its motor removed.
         w.block_changed(0, motor, 10, 0);
         w.flush_kinetic_callbacks(0);
         assert_eq!(w.speed(0, bearing), Some(0.0));
-        assert_eq!(w.dims[0].bearing_checks, vec![(bearing, Some(-16.0))]);
+        assert_eq!(w.dims[0].bearing_checks, vec![bearing]);
         assert!(!w.dims[0].kinetics.unsolved(bearing));
+    }
+
+    #[test]
+    fn a_speed_change_rebases_a_bearing_s_turn_as_its_last_tick_left_it() {
+        // #652: `onSpeedChanged` runs as the speed changes, on the angle the bearing's last tick
+        // left (`tick` steps it each tick), and `assembleNextTick` is its next tick's.
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            ("create:mechanical_bearing", vec![("facing", "up")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (motor, bearing) = ([0, 7, 0], [0, 8, 0]);
+        w.block_changed(0, motor, 0, 10);
+        w.tick(0, &mut Vec::new());
+        w.block_changed(0, bearing, 0, 11);
+        w.tick(0, &mut Vec::new());
+        w.dims[0].bearing_checks.clear();
+        // Assembled at game time 90 at 16 rpm; its ticks to 99 leave 43.2° (`angle += 4.8f` nine
+        // times).
+        let structure = |kind, sails, turn| Windmill {
+            blocks: vec![([0, 1, 0], 1)],
+            sails,
+            clockwise: true,
+            kind,
+            turn,
+            stalled: false,
+            extras: Default::default(),
+        };
+        let turn = |angle, since, rpm, limit| crate::bearing::Turn {
+            angle,
+            since,
+            rpm,
+            limit,
+        };
+        w.bearing_assembled(
+            0,
+            bearing,
+            structure(BearingKind::Mechanical, 0, turn(0.0, 90, 16.0, None)),
+        );
+        for now in 91..=99 {
+            assert_eq!(w.bearings_ticked(0, now), Vec::<[i32; 3]>::new());
+        }
+        assert_eq!(
+            w.dims[0].windmills[&bearing].turn,
+            turn(43.199_997, 99, 16.0, None)
+        );
+        // A sequenced gearshift's turn of 90° on the motor, which the bearing inherits.
+        let context = crate::kinetics::Context {
+            distance: false,
+            value: 90.0,
+            run: 1,
+        };
+        w.dims[0]
+            .kinetics
+            .set_sequence_context(motor, Some((context, 90.0 / 16.0)));
+        // Its motor reversed on its value box after that tick: `removeSource` →
+        // `onSpeedChanged(16)`, then `propagateNewSource` → `onSpeedChanged(0)`. The angle as
+        // its tick at 99 left it is rounded, and the limit starts again from the context.
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -16.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        assert_eq!(w.dims[0].bearing_checks, vec![bearing, bearing]);
+        assert_eq!(
+            w.dims[0].windmills[&bearing].turn,
+            turn(43.0, 99, -16.0, Some(90.0))
+        );
+        assert!(w.dims[0].windmill_changes.contains(&bearing));
+        // Its tick at 100 steps the rounded angle on, as Java's does, and uses up the limit.
+        assert_eq!(w.bearings_ticked(0, 100), vec![bearing, bearing]);
+        assert_eq!(
+            w.dims[0].windmills[&bearing].turn,
+            turn(38.2, 100, -16.0, Some(85.2))
+        );
+        // A structure loaded with a limit keeps it through the next change told of it, once:
+        // here its motor's removal, whose `onSpeedChanged` finds no context (a reset would
+        // leave none).
+        w.dims[0].windmills.get_mut(&bearing).unwrap().turn.limit = Some(12.5);
+        w.limit_loaded(0, bearing);
+        w.block_changed(0, motor, 10, 0);
+        w.flush_kinetic_callbacks(0);
+        assert_eq!(w.dims[0].windmills[&bearing].turn.limit, Some(12.5));
+        assert!(!w.keeps_loaded_limit(0, bearing), "kept once");
+        // A stalled structure holds its angle through a reversal, rounded or not.
+        w.block_changed(0, motor, 0, 10);
+        w.tick(0, &mut Vec::new());
+        w.dims[0].bearing_checks.clear();
+        w.dims[0]
+            .kinetics
+            .set_sequence_context(motor, Some((context, 90.0 / 16.0)));
+        let stalled = w.dims[0].windmills.get_mut(&bearing).unwrap();
+        stalled.stalled = true;
+        stalled.turn.angle = 50.4;
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -16.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        let turn = w.dims[0].windmills[&bearing].turn;
+        assert_eq!((turn.angle, turn.rpm, turn.limit), (50.4, 0.0, Some(90.0)));
+    }
+
+    #[test]
+    fn a_windmills_turn_is_rebased_by_a_speed_change_with_no_flag() {
+        // `WindmillBearingBlockEntity.onSpeedChanged` keeps the flag it had, and rounds the
+        // angle as its tick left it, going on at what its sails generate.
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            ("create:windmill_bearing", vec![("facing", "up")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (motor, windmill) = ([0, 7, 0], [0, 8, 0]);
+        w.block_changed(0, motor, 0, 10);
+        w.tick(0, &mut Vec::new());
+        w.block_changed(0, windmill, 0, 11);
+        w.tick(0, &mut Vec::new());
+        w.windmill_assembled(
+            0,
+            windmill,
+            11,
+            Windmill {
+                blocks: vec![([0, 1, 0], 1)],
+                sails: 16,
+                clockwise: true,
+                kind: BearingKind::Windmill,
+                turn: crate::bearing::Turn {
+                    angle: 10.4,
+                    since: 100,
+                    rpm: 2.0,
+                    limit: None,
+                },
+                stalled: false,
+                extras: Default::default(),
+            },
+        );
+        w.tick(0, &mut Vec::new());
+        assert_eq!(w.bearings_ticked(0, 100), Vec::<[i32; 3]>::new());
+        let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
+        w.set_settings(
+            0,
+            motor,
+            10,
+            crate::parts::Settings {
+                motor_rpm: -16.0,
+                ..old
+            },
+        );
+        w.flush_kinetic_callbacks(0);
+        let turn = w.dims[0].windmills[&windmill].turn;
+        assert_eq!((turn.angle, turn.since, turn.rpm), (10.0, 100, 2.0));
+        assert!(w.dims[0].bearing_checks.is_empty());
     }
 
     #[test]
@@ -12241,6 +12470,7 @@ mod tests {
                     rpm: 2.0,
                     limit: None,
                 },
+                stalled: false,
                 extras: Default::default(),
             },
         );
