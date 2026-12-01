@@ -625,7 +625,7 @@ fn pave(
     (out, needed)
 }
 
-/// How many of the off hand's item `player` has (its stacks anywhere and the off hand's).
+/// How many of the off hand's item `player` has (in `ITEMS_SLOTS` and the off hand).
 fn count_offhand_kind(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef) -> i32 {
     use crate::platform::Hand;
     let Some(item) = items::held(&*lv.host, player, Hand::Off).map(|s| s.item()) else {
@@ -635,7 +635,7 @@ fn count_offhand_kind(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef) 
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(_, s)| s.item() == item)
+        .filter(|(i, s)| *i < ITEMS_SLOTS && s.item() == item)
         .map(|(_, s)| s.count() as i32)
         .sum();
     slots + items::held(&*lv.host, player, Hand::Off).map_or(0, |s| s.count() as i32)
@@ -654,6 +654,11 @@ fn pay_offhand_kind(
     let last = player.selected_slot(&*lv.host).map(|s| s as u32);
     pay_item(lv, player, item, need, last)
 }
+
+/// How many of a player's inventory slots `tryConnect` pays from before the off hand
+/// (`Inventory.items`' size). The inventory view also lists the armour and the off hand
+/// (slots 36 to 40), which would pay the off hand twice.
+const ITEMS_SLOTS: u32 = 36;
 
 /// Where a stack paid from is: an inventory slot or the off hand.
 #[derive(Clone, Copy)]
@@ -712,7 +717,7 @@ fn pay_item(
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(_, s)| s.item() == item)
+        .filter(|(i, s)| *i < ITEMS_SLOTS && s.item() == item)
         .map(|(i, s)| (Slot::Inventory(i), s))
         .collect();
     stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == last));
