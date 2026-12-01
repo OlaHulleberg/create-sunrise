@@ -54,11 +54,11 @@ API, and remove it once the API has it and the port uses it.
 - **`Block.UPDATE_IMMEDIATE` on a block write** (`BlockUpdateFlags` has no `8`): a structure's blocks leave the world
   with every other flag of Create's write but this one. Create uses: vanilla `Level.setBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE | UPDATE_CLIENTS | UPDATE_IMMEDIATE` in
-  `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)).
+  `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
 - **A block's indirect neighbour shape update** (`BlockState.updateIndirectNeighbourShapes`): after a structure's blocks
   leave the world their neighbours only hear of it (`update_neighbors`), with no indirect shape update. Create uses:
   calls vanilla `BlockState.updateIndirectNeighbourShapes` after `markAndNotifyBlock` in `removeBlocksFromWorld`
-  ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)).
+  ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). Not filed.
 
 ## Rendering
 
