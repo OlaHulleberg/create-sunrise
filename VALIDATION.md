@@ -41,8 +41,8 @@ One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headle
 |---|---|---|
 | Mechanical press over a depot holding 4 iron ingots, creative motor beside it | The press turns the ingots into iron sheets in the depot | Pass: 4 `iron_ingot` became 4 `create:iron_sheet`, read back by empty-hand clicks on the depot |
 | Items put into a basin (a thrown/summoned item entity over it) | The basin takes them | Pass: the basin data lists the andesite and the iron nugget |
-| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. I could not tell the port from my setup, so no claim either way |
-| A block item right-clicked on the basin | Inserted into the basin | The block was placed on the basin's side instead (same click on Create's basin is an insert); not analysed |
+| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. The same setup on a build of `origin/main` (without this branch) also does not mix (`Running: 0`, mixer turning at speed 16), so it is not a regression of the slot writes; an older gap |
+| A block item right-clicked on the basin | Inserted into the basin | Expected: Create's `BasinBlock.useItemOn` passes for a non-fluid item, so a block item is placed beside the basin; items go in by throwing them |
 
 Not run: the schematicannon fed from a belt, the unit tests cover it.
 
