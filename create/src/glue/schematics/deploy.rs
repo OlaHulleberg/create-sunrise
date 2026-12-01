@@ -2,13 +2,13 @@
 //! written schematic while sneaking (`SchematicItem.use`): its anchor typed, its rotation and
 //! mirror chosen; closing it with valid coordinates deploys it there (`super::tools::edited`).
 
-use create_engine::schematic::{Mirror, Rotation};
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionAttempt, InteractionKey,
     InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
     ScreenRenderPostEvent, SoundPlay,
 };
+use create_engine::schematic::{Mirror, Rotation};
 use std::cell::{Cell, RefCell};
 
 const MOD: &str = "create";
@@ -303,7 +303,7 @@ pub(super) fn screen_key_pressed(
     // `keyPressed`'s paste: "x,y,z" from the clipboard into the three fields (Create's
     // `replaceAll(" ", "")` is thrown away, so spaced numbers are not taken).
     if event.key == "key.keyboard.v"
-        && mod_api::ClientModifiers::new(event.modifiers).control()
+        && crate::platform::ClientModifiers::new(event.modifiers).control()
         && let Some(text) = host.clipboard_text()
     {
         let split: Vec<&str> = text.split(',').collect();

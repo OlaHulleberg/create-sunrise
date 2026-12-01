@@ -27,6 +27,7 @@ final class Observations {
         var networks = new java.util.TreeMap<Long, java.util.List<String>>();
         JsonObject sizes = new JsonObject();
         var unspecified = new com.google.gson.JsonArray();
+        JsonObject stale = new JsonObject();
         List<JsonObject> all = new ArrayList<>();
         for (JsonElement b : c.getAsJsonArray("blocks")) all.add(b.getAsJsonObject());
         if (c.has("events"))
@@ -107,8 +108,7 @@ final class Observations {
                     }
                     if (be instanceof com.simibubi.create.content.kinetics.belt.BeltBlockEntity belt) {
                         JsonObject b = new JsonObject();
-                        BlockPos controller = belt.getController().subtract(origin);
-                        b.add("controller",CreateFuzz.GSON.toJsonTree(new int[]{controller.getX(),controller.getY(),controller.getZ()}));
+                        b.add("controller",Persistence.beltController(belt.getController(),belt.beltLength,origin));
                         b.addProperty("length",belt.beltLength);
                         b.addProperty("index",belt.index);
                         b.addProperty("casing",belt.casing.name().toLowerCase(java.util.Locale.ROOT));
@@ -129,6 +129,8 @@ final class Observations {
                             networks.computeIfAbsent(k.network, ignored -> new ArrayList<>())
                                     .add(key);
                             sizes.addProperty(key, networkSize(k));
+                            int removed = staleMembers(k);
+                            if (removed > 0) stale.addProperty(key, removed);
                             if (UNSPECIFIED_SEEDS.contains(k.network)) unspecified.add(key);
                         }
                     }
@@ -168,6 +170,7 @@ final class Observations {
         normalized.add("partitions", CreateFuzz.GSON.toJsonTree(partitions));
         normalized.add("sizes", sizes);
         normalized.add("unspecified", unspecified);
+        normalized.add("stale", stale);
         out.add("networks", normalized);
         return out;
     }
@@ -230,6 +233,18 @@ final class Observations {
 
     static int networkSize(KineticBlockEntity k) {
         return namedNetwork(k).getSize();
+    }
+
+    /**
+     * The members KineticNetwork.calculateStress would prune, those no longer the level's block
+     * entity at their position, counted without pruning them.
+     */
+    static int staleMembers(KineticBlockEntity k) {
+        int stale = 0;
+        for (KineticBlockEntity be : namedNetwork(k).members.keySet())
+            if (be.getLevel().getBlockEntity(be.getBlockPos()) != be)
+                stale++;
+        return stale;
     }
 
     /**

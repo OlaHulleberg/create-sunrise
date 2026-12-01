@@ -17,7 +17,7 @@ use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{may_interact_message, with};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
@@ -594,7 +594,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
         false,
     );
     // The ticker itself, three times its size, beside the window (`renderForeground`).
-    if let Some(item) = mod_api::Identifier::parse("create:stock_ticker")
+    if let Some(item) = crate::platform::Identifier::parse("create:stock_ticker")
         .ok()
         .and_then(|i| host.item_key(&i))
     {

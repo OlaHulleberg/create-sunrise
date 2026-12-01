@@ -29,6 +29,11 @@ pub struct JavaFacts {
     pub impact: Option<f64>,
     /// `CStress.setCapacity(x)`: stress units per RPM of generated speed.
     pub capacity: Option<f64>,
+    /// The `PushReaction` the block answers `getPistonPushReaction` with where it is not
+    /// vanilla's default (`BLOCK`, `PUSH_ONLY`; `NORMAL`, `DESTROY` are the template's): the
+    /// chain's `.pushReaction(..)` or its class's, through the classes it extends, as the
+    /// content declaration names it (`IMMOVEABLE`, `PUSH`).
+    pub push_reaction: Option<&'static str>,
 }
 
 /// `BuilderTransformers` helpers that set a stress impact (BuilderTransformers.java).
@@ -115,19 +120,108 @@ fn text_has_food(text: &str, name: &str) -> bool {
 }
 
 pub fn read_all(java_root: &Path) -> BTreeMap<String, JavaFacts> {
-    let mut out = BTreeMap::new();
     let mut files = Vec::new();
     collect(java_root, &mut files);
     files.sort();
-    for file in files {
-        let Ok(text) = fs::read_to_string(&file) else {
-            continue;
-        };
-        for (name, facts) in chains(&text, ".block(\"") {
-            out.entry(name).or_insert(facts);
+    let texts: Vec<String> = files
+        .iter()
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .collect();
+    let classes = Classes::read(&texts);
+    let mut out = BTreeMap::new();
+    for text in &texts {
+        for (head, name, body) in split_chains(text, ".block(\"") {
+            let mut facts = facts(body);
+            if facts.push_reaction.is_none() {
+                facts.push_reaction = entry_class(head)
+                    .or_else(|| facts.class.clone())
+                    .and_then(|class| classes.push_reaction(&class))
+                    .and_then(declared);
+            }
+            out.entry(name.to_owned()).or_insert(facts);
         }
     }
     out
+}
+
+/// The reaction as a content declaration names it (`PushReaction`): `BLOCK` is `IMMOVEABLE`,
+/// `PUSH_ONLY` is `PUSH`; vanilla's default and the others are the template's.
+fn declared(reaction: &str) -> Option<&'static str> {
+    match reaction {
+        "BLOCK" => Some("IMMOVEABLE"),
+        "PUSH_ONLY" => Some("PUSH"),
+        _ => None,
+    }
+}
+
+/// The block classes of Create's Java: which class extends which, and the constant each answers
+/// `getPistonPushReaction` with.
+#[derive(Default)]
+struct Classes {
+    extends: BTreeMap<String, String>,
+    reactions: BTreeMap<String, String>,
+}
+
+impl Classes {
+    fn read(texts: &[String]) -> Self {
+        let mut classes = Classes::default();
+        for text in texts {
+            // Each class declaration's name and, in its header, the class it extends.
+            let decls: Vec<(usize, String, Option<String>)> = text
+                .match_indices(" class ")
+                .map(|(at, _)| {
+                    let name = ident_start(&text[at + 7..]).to_owned();
+                    let header = &text[at..text[at..].find('{').map_or(text.len(), |i| at + i)];
+                    let extends = header
+                        .find(" extends ")
+                        .map(|i| ident_start(&header[i + 9..]).to_owned());
+                    (at, name, extends)
+                })
+                .collect();
+            for (at, _) in text.match_indices("PushReaction getPistonPushReaction(") {
+                let body = &text[at..];
+                let Some(ret) = body.find("return PushReaction.") else {
+                    continue;
+                };
+                let reaction = ident_after(&body[ret..], "return PushReaction.");
+                let Some((_, class, _)) = decls.iter().rev().find(|(i, _, _)| *i < at) else {
+                    continue;
+                };
+                if let Some(reaction) = reaction {
+                    classes.reactions.insert(class.clone(), reaction.to_owned());
+                }
+            }
+            for (_, name, extends) in decls {
+                if let Some(super_) = extends {
+                    classes.extends.insert(name, super_);
+                }
+            }
+        }
+        classes
+    }
+
+    /// The reaction `class` answers, its own or the nearest ancestor's. Classes are known by
+    /// their simple names, a nested one too (`PulleyBlock.RopeBlock` is `RopeBlock`).
+    fn push_reaction(&self, class: &str) -> Option<&str> {
+        let mut class = class.rsplit('.').next().unwrap_or(class);
+        loop {
+            if let Some(r) = self.reactions.get(class) {
+                return Some(r);
+            }
+            class = self.extends.get(class)?;
+        }
+    }
+}
+
+/// The class the declaration holding a chain names (`BlockEntry<Class>`), the surest name of
+/// the block's class: looked for since the declaration began at the last `;`.
+fn entry_class(head: &str) -> Option<String> {
+    let decl = &head[head.rfind(';').map_or(0, |i| i + 1)..];
+    let at = decl.rfind("BlockEntry<")?;
+    let after = &decl[at + 11..];
+    let end = after.find('>')?;
+    let class = ident_start(after);
+    (class.len() == end).then(|| class.to_owned())
 }
 
 /// The blocks of `names` that have a block entity (`EntityBlock`): every block an
@@ -227,6 +321,19 @@ pub fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// Every `.block("literal", ...)` chain in one file.
 pub fn chains(text: &str, marker: &str) -> Vec<(String, JavaFacts)> {
+    split_chains(text, marker)
+        .into_iter()
+        .filter(|(_, name, _)| {
+            name.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .map(|(_, name, body)| (name.to_owned(), facts(body)))
+        .collect()
+}
+
+/// Each `.block("literal", ...)` chain in `text` (any name, a loop's included): the text before
+/// the chain, its name and its body up to `.register()`.
+fn split_chains<'a>(text: &'a str, marker: &str) -> Vec<(&'a str, &'a str, &'a str)> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find(marker) {
@@ -236,16 +343,14 @@ pub fn chains(text: &str, marker: &str) -> Vec<(String, JavaFacts)> {
         };
         let name = &after[..end_name];
         let body_end = after.find(".register()").unwrap_or(after.len());
-        let body = &after[end_name..body_end];
-        if name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        {
-            out.push((name.to_string(), facts(body)));
-        }
+        out.push((&rest[..at], name, &after[end_name..body_end]));
         rest = &after[end_name..];
     }
     out
+}
+
+fn ident_start(s: &str) -> &str {
+    ident_after(s, "").unwrap_or("")
 }
 
 fn ident_after<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -302,6 +407,7 @@ fn facts(body: &str) -> JavaFacts {
             .iter()
             .any(|t| body.contains(t)),
         requires_tool: body.contains("requiresCorrectToolForDrops()"),
+        push_reaction: ident_after(body, ".pushReaction(PushReaction.").and_then(declared),
         transformed: body.contains("BuilderTransformers."),
         food: body.contains(".food("),
         impact: number_after(body, "CStress.setImpact(")
@@ -345,5 +451,107 @@ mod tests {
         assert_eq!(c[0].1.base.as_deref(), Some("stone"));
         assert_eq!(c[0].1.sound.as_deref(), Some("wood"));
         assert_eq!(c[2].1.class.as_deref(), Some("EncasedShaftBlock"));
+    }
+
+    #[test]
+    fn reads_the_piston_push_reaction_of_a_chain_and_its_class() {
+        let blocks = r#"
+	public static final BlockEntry<PulleyBlock> ROPE_PULLEY = REGISTRATE.block("rope_pulley", PulleyBlock::new)
+		.initialProperties(SharedProperties::stone)
+		.register();
+	public static final BlockEntry<Block> X = REGISTRATE.block("x", Block::new).register();
+	public static final BlockEntry<ElevatorPulleyBlock> ELEVATOR_PULLEY = REGISTRATE.block("elevator_pulley", ElevatorPulleyBlock::new)
+		.register();
+	public static final BlockEntry<PulleyBlock> ROPE_PULLEY = REGISTRATE.block("rope_pulley", PulleyBlock::new)
+		.register();
+	public static final BlockEntry<GearboxBlock> GEARBOX = REGISTRATE.block("gearbox", GearboxBlock::new)
+		.register();
+	public static final BlockEntry<TrackBlock> TRACK = REGISTRATE.block("track", TrackMaterial.ANDESITE::createBlock)
+		.register();
+	public static final BlockEntry<CrushingWheelControllerBlock> CRUSHING_WHEEL_CONTROLLER =
+		REGISTRATE.block("crushing_wheel_controller", CrushingWheelControllerBlock::new)
+			.properties(p -> p.pushReaction(PushReaction.BLOCK))
+			.register();
+	public static final BlockEntry<BlockEntry<Block>> NONE = REGISTRATE.block("none", Block::new).register();
+	public static final BlockEntry<PulleyBlock.RopeBlock> ROPE = REGISTRATE.block("rope", PulleyBlock.RopeBlock::new)
+		.register();
+"#;
+        let classes = r#"
+	public class ElevatorPulleyBlock extends HorizontalDirectionalBlock {
+	}
+	public class GearboxBlock extends Block implements IRotate {
+		@Override
+		public PushReaction getPistonPushReaction(BlockState state) {
+			return PushReaction.PUSH_ONLY;
+		}
+	}
+	public class TrackBlock extends Block {
+		@Override
+		public PushReaction getPistonPushReaction(BlockState pState) {
+			return PushReaction.BLOCK;
+		}
+	}
+	public class HorizontalDirectionalBlock extends Block {
+	}
+	public class PulleyBlock extends HorizontalDirectionalBlock {
+	}
+	private static class RopeBlockBase extends Block {
+		@Override
+		public PushReaction getPistonPushReaction(BlockState state) {
+			return PushReaction.BLOCK;
+		}
+	}
+	public static class RopeBlock extends RopeBlockBase {
+	}
+	public class ElevatorPulleyBlock extends HorizontalDirectionalBlock {
+	}
+	public class SawBlock extends Block {
+		@Override
+		public PushReaction getPistonPushReaction(BlockState state) {
+			return PushReaction.NORMAL;
+		}
+	}
+"#;
+        let read = |texts: &[&str]| {
+            let texts: Vec<String> = texts.iter().map(|s| s.to_string()).collect();
+            let classes = Classes::read(&texts);
+            let mut out = BTreeMap::new();
+            for text in &texts {
+                for (head, name, body) in split_chains(text, ".block(\"") {
+                    let mut facts = facts(body);
+                    if facts.push_reaction.is_none() {
+                        facts.push_reaction = entry_class(head)
+                            .or_else(|| facts.class.clone())
+                            .and_then(|class| classes.push_reaction(&class))
+                            .and_then(declared);
+                    }
+                    out.insert(name.to_owned(), facts.push_reaction);
+                }
+            }
+            out
+        };
+        let all = read(&[classes, blocks]);
+        assert_eq!(
+            all["rope"],
+            Some("IMMOVEABLE"),
+            "a nested class through its base"
+        );
+        assert_eq!(all["rope_pulley"], None, "no override of its own");
+        assert_eq!(all["elevator_pulley"], None);
+        assert_eq!(all["gearbox"], Some("PUSH"));
+        assert_eq!(
+            all["track"],
+            Some("IMMOVEABLE"),
+            "the entry's class, not the factory's"
+        );
+        assert_eq!(
+            all["crushing_wheel_controller"],
+            Some("IMMOVEABLE"),
+            "the chain's own"
+        );
+        assert_eq!(all["x"], None, "vanilla's default");
+        assert_eq!(all["none"], None, "a nested generic is no class");
+        let only_blocks = read(&[blocks]);
+        assert_eq!(only_blocks["rope_pulley"], None, "no class read");
     }
 }

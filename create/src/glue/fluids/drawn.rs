@@ -6,9 +6,9 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::TANK;
 use super::client::fluid_box;
+use crate::platform::{ClientHost, Compound, ItemDisplayContext, Tag};
 use create_engine::kinetics::Dir;
 use create_engine::tank::Codes;
-use mod_api::{ClientHost, Compound, ItemDisplayContext, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -127,10 +127,10 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     if from.axis() == create_engine::kinetics::Axis::Y {
         return;
     }
-    let Some(stack) = mod_api::Identifier::parse(&item)
+    let Some(stack) = crate::platform::Identifier::parse(&item)
         .ok()
         .and_then(|i| host.item_key(&i))
-        .and_then(|k| mod_api::ItemStack::new(k, 1))
+        .and_then(|k| crate::platform::ItemStack::new(k, 1))
     else {
         return;
     };

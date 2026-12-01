@@ -5,10 +5,10 @@
 use super::super::server::ServerLevel;
 use super::with_prop;
 use crate::glue::names::Named as _;
+use crate::platform::{BlockClass, BlockShapeKind, BlockState, Host, HostBlockStates, ItemStack};
 use create_engine::Block;
 use create_engine::copycat::{self as cc, Candidate, Shape, Special};
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{BlockClass, BlockShapeKind, BlockState, Host, HostBlockStates, ItemStack};
 
 /// The default state of the block `stack` places (`BlockItem.getBlock().defaultBlockState()`).
 fn item_block(host: &dyn Host, stack: &ItemStack) -> Option<BlockState> {

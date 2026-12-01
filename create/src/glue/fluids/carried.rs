@@ -6,10 +6,10 @@
 
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
 use create_engine::tank::{Codes, Fluid};
-use mod_api::{Compound, Tag};
 
 const SPOUT: &str = "SpoutTank";
 const DRAIN: &str = "DrainTank";

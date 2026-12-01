@@ -2,12 +2,12 @@
 //! its data (`Item`), and its renderer (`PlacardRenderer`) draws it on the placard's face.
 
 use super::dir_named;
-use create_engine::decor;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, HostBlockStates,
     ItemDisplayContext, ItemStack, Registrar, Tag,
 };
+use create_engine::decor;
+use create_engine::kinetics::Dir;
 
 /// The placard's block entity type.
 pub const TYPE: &str = "create:placard";
@@ -29,10 +29,10 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 struct PlacardEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for PlacardEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for PlacardEntity {
     fn block_entity_update_tag(
         &self,
@@ -46,15 +46,15 @@ impl BlockEntityPart for PlacardEntity {
     /// item at half size, others at three eighths (`FIXED` display).
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
 }
 
 impl PlacardEntity {
-    fn submit(&self, host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some(Tag::Compound(item)) = event.entity.nbt().get(&ITEM.into()) else {
             return;
         };

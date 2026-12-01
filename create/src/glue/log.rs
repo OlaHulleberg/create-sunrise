@@ -4,7 +4,7 @@
 //! and the thread name.
 
 use super::data_dir::{DataDir, Leaf};
-use mod_api::{InstanceDirectory, RegistrationContext};
+use crate::platform::{InstanceDirectory, RegistrationContext};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};

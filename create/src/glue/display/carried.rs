@@ -9,10 +9,10 @@
 
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::display::{Config, Source, is_nixie};
-use mod_api::{Compound, Tag};
 
 const NIXIE: &str = "NixieText";
 const NIXIE_INDEX: &str = "NixieIndex";

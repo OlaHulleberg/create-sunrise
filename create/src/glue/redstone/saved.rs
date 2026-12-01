@@ -6,11 +6,11 @@ use crate::glue::entity_data::Entities;
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::lever::Lever;
 use create_engine::observe::{Observer, Switch};
-use mod_api::{Compound, Tag};
 
 /// What an older version saved with the column, before the column's blocks are found.
 pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {

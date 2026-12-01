@@ -93,10 +93,7 @@ impl Kinetics {
 
     fn refresh_sequencer_part(&mut self, pos: [i32; 3], id: u32) {
         let part = self.entity_part(pos, self.nodes[id as usize].part);
-        if self.nodes[id as usize].part != part {
-            self.nodes[id as usize].part = part;
-            self.nodes[id as usize].fresh = true;
-        }
+        self.nodes[id as usize].part = part;
     }
 
     /// `SequencedGearshiftBlockEntity.onSpeedChanged`, after the base callback.

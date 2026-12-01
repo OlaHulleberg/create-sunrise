@@ -4,11 +4,11 @@
 //! grid is matched by the game (`LevelRef::recipe_for`).
 
 use crate::glue::server::ServerLevel;
+use crate::platform::prelude::RecipesHost;
+use crate::platform::serde_json::Value;
+use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeRule, ReloadContext};
 use create_engine::processing::{Book, Output, Recipe};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
-use mod_api::prelude::RecipesHost;
-use mod_api::serde_json::Value;
-use mod_api::{Identifier, ItemStack, RecipeInput, RecipeRule, ReloadContext};
 use std::cell::RefCell;
 
 /// Create's recipe books, by the machine that runs them.
@@ -86,14 +86,14 @@ const SERIALIZERS: [&str; 19] = [
 ];
 
 /// Declares Create's recipe types and their serializers, which read a file as its JSON.
-pub fn register(r: &mut dyn mod_api::Registrar) {
+pub fn register(r: &mut dyn crate::platform::Registrar) {
     for id in SERIALIZERS {
         r.register_recipe_type(id);
         r.register_raw_recipe_serializer(id, id);
     }
 }
 
-fn item_name(host: &dyn ReloadContext, item: mod_api::ItemKey) -> String {
+fn item_name(host: &dyn ReloadContext, item: crate::platform::ItemKey) -> String {
     host.item_key_id(item)
         .map(str::to_owned)
         .unwrap_or_default()
@@ -102,7 +102,10 @@ fn item_name(host: &dyn ReloadContext, item: mod_api::ItemKey) -> String {
 /// The crafting recipes whose file is of serializer `serializer` (`minecraft:crafting_shaped`,
 /// `minecraft:crafting_shapeless`): the game lists every crafting serializer's recipes under
 /// `minecraft:crafting`.
-pub fn crafting_of(host: &(impl RecipesHost + ?Sized), serializer: &str) -> Vec<mod_api::Recipe> {
+pub fn crafting_of(
+    host: &(impl RecipesHost + ?Sized),
+    serializer: &str,
+) -> Vec<crate::platform::Recipe> {
     host.recipes_of_type("minecraft:crafting")
         .iter()
         .filter(|r| r.json["type"].as_str() == Some(serializer))

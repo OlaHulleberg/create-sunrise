@@ -217,14 +217,12 @@ impl Run {
     }
     pub(super) fn belt_observation(&self, p: Pos) -> Option<crate::belts::Observation> {
         self.segment(p)?;
-        let c = self.w.dims[0].belt_of.get(&p).copied().unwrap_or(p);
-        let b = self.w.dims[0].belts.get(&c);
+        // `BeltBlockEntity`'s own `controller`, `index` and `beltLength`.
+        let saved = self.w.saved_belt_segment(0, p);
         Some(crate::belts::Observation {
-            controller: c,
-            index: b
-                .and_then(|b| b.chain.iter().position(|q| *q == p))
-                .unwrap_or(0) as i32,
-            length: b.map_or(0, |b| b.chain.len() as i32),
+            controller: saved.map(|s| s.controller),
+            index: saved.map_or(0, |s| s.index),
+            length: saved.map_or(0, |s| s.length),
             casing: self.belt_casing.get(&p).cloned().unwrap_or("none".into()),
             covered: self.belt_covered.contains(&p),
             color: self.belt_color.get(&p).cloned(),

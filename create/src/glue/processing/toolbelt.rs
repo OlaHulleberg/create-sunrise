@@ -33,13 +33,13 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::toolbox::{self as tb, STACKS_PER_COMPARTMENT};
-use create_engine::{Block, dye};
-use mod_api::{
+use crate::platform::{
     BlockEntityRef, BlockSide, ClientHost, Compound, DrawContext, Flow, Host, HostTransaction,
     ItemResource, ItemStack, Overanswered, PlayerRef, ResourceHandler, ServerHost, Tag, Text,
     TransactionContext, TransactionError,
 };
+use create_engine::toolbox::{self as tb, STACKS_PER_COMPARTMENT};
+use create_engine::{Block, dye};
 use std::cell::RefCell;
 
 pub(crate) const CHANNEL: &str = "create:toolbelt";
@@ -69,7 +69,7 @@ fn stored(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
 /// `ToolboxInventory.canItemsShareCompartment`: two unstackable damageable items of one kind
 /// (tools worn differently), any two belt connectors, else the same item with the same
 /// components.
-fn same_kind(host: &dyn mod_api::Host, a: &ItemStack, b: &ItemStack) -> bool {
+fn same_kind(host: &dyn crate::platform::Host, a: &ItemStack, b: &ItemStack) -> bool {
     let unstackable_tool = |s: &ItemStack| {
         host.max_stack_size(s.item()).unwrap_or(64) <= 1
             && host.max_damage(s.item()).unwrap_or(0) > 0
@@ -85,7 +85,7 @@ fn same_kind(host: &dyn mod_api::Host, a: &ItemStack, b: &ItemStack) -> bool {
 }
 
 /// A kind from a stack: one of it, as NBT.
-fn kind_of(host: &dyn mod_api::Host, s: &ItemStack) -> Option<Compound> {
+fn kind_of(host: &dyn crate::platform::Host, s: &ItemStack) -> Option<Compound> {
     super::super::packages::body::with_count(s, 1)?.to_nbt(host)
 }
 
@@ -274,11 +274,11 @@ fn settle(lv: &mut ServerLevel<'_>, pos: [i32; 3], c: usize, stacks: Vec<Option<
 /// `ToolboxBlockEntity.registerCapabilities`: the toolbox's `ToolboxInventory`, for hoppers,
 /// pipes and other mods, ahead of the game's plain slots.
 pub(crate) fn provide_items(
-    _level: &dyn mod_api::LevelHost,
+    _level: &dyn crate::platform::LevelHost,
     side: BlockSide,
-    state: mod_api::BlockState,
-    _entity: mod_api::BlockEntityRef,
-    offer: &mut mod_api::BlockCapabilityOffer<'_, dyn ResourceHandler<ItemResource>>,
+    state: crate::platform::BlockState,
+    _entity: crate::platform::BlockEntityRef,
+    offer: &mut crate::platform::BlockCapabilityOffer<'_, dyn ResourceHandler<ItemResource>>,
 ) {
     let toolbox = super::super::states::id(state)
         .and_then(|id| {
@@ -896,7 +896,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
 /// game's pick.
 pub(crate) fn pick_item(
     host: &mut dyn ServerHost,
-    event: &mut mod_api::PlayerPickItemEvent<'_>,
+    event: &mut crate::platform::PlayerPickItemEvent<'_>,
 ) -> Flow {
     if event.from_entity {
         return Flow::Continue;
@@ -904,7 +904,7 @@ pub(crate) fn pick_item(
     let Some(player) = host.player(event.player) else {
         return Flow::Continue;
     };
-    if player.game_mode(&*host) == Some(mod_api::GameMode::Creative) {
+    if player.game_mode(&*host) == Some(crate::platform::GameMode::Creative) {
         return Flow::Continue;
     }
     let hotbar = player.selected_slot(&*host).unwrap_or(0);
@@ -939,7 +939,7 @@ pub(crate) fn pick_item(
 
 /// `ToolboxBlockEntity.isOpenInContainer`: the player's open menu holds the toolbox's at `pos`.
 fn is_open(lv: &ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     host.block_entity(lv.level, pos)
         .and_then(|e| e.viewers(host))
         .is_some_and(|v| v.contains(&player))
@@ -1212,7 +1212,7 @@ pub(crate) fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> Flow {
 // ---------------------------------------------------------------------------------------------
 // Assign the identity of a fresh toolbox; loaded and copied payloads already have one.
 
-pub(super) fn loaded(host: &mut dyn ServerHost, entity: mod_api::BlockEntityRef) {
+pub(super) fn loaded(host: &mut dyn ServerHost, entity: crate::platform::BlockEntityRef) {
     let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
         return;
     };
@@ -1409,7 +1409,7 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
         && host
             .local_player()
             .and_then(|p| p.game_mode(&*host))
-            .is_none_or(|m| m != mod_api::GameMode::Spectator)
+            .is_none_or(|m| m != crate::platform::GameMode::Spectator)
     {
         OUT.with_borrow_mut(|o| o.push(vec![0]));
     }
@@ -1531,7 +1531,7 @@ fn tr(host: &dyn ClientHost, key: &str) -> String {
 /// `RadialToolboxMenu.renderWindow` (and its background), drawn over the mod's screen.
 pub(crate) fn screen_render_post(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenRenderPostEvent<'_>,
+    event: &mut crate::platform::ScreenRenderPostEvent<'_>,
 ) {
     if host.mod_screen() != Some(MOD) {
         return;
@@ -1587,7 +1587,7 @@ fn draw_menu(
     let centre = m.state == State::SelectItemUnequip;
     let mut tip: Option<Text> = None;
     let gold = |t: Text| {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some("gold".to_owned());
         t.with_style(style)
     };
@@ -1665,7 +1665,7 @@ fn draw_menu(
                 let held = host
                     .local_player()
                     .and_then(|p| host.living(p.entity()))
-                    .and_then(|l| l.hand_item(host, mod_api::Hand::Main))
+                    .and_then(|l| l.hand_item(host, crate::platform::Hand::Main))
                     .and_then(|s| host.hover_name(&s).ok())
                     .unwrap_or_default();
                 tip = Some(gold(crate::glue::item_name_message(
@@ -1697,12 +1697,12 @@ fn draw_menu(
 /// `RadialToolboxMenu.mouseClicked`.
 pub(crate) fn screen_mouse_pressed(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
+    event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
 ) -> Flow {
     pressed(host, event.screen, event.button)
 }
 
-fn pressed(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>, button: i32) -> Flow {
+fn pressed(host: &dyn ClientHost, screen: &crate::platform::ScreenView<'_>, button: i32) -> Flow {
     if host.mod_screen() != Some(MOD) || MENU.with_borrow(Option::is_none) {
         return Flow::Continue;
     }
@@ -1761,7 +1761,7 @@ fn pressed(host: &dyn ClientHost, screen: &mod_api::ScreenView<'_>, button: i32)
 /// empty compartments (and missing toolboxes).
 pub(crate) fn screen_mouse_scrolled(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+    event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
 ) -> Flow {
     if host.mod_screen() != Some(MOD) || MENU.with_borrow(Option::is_none) {
         return Flow::Continue;
@@ -1802,7 +1802,7 @@ pub(crate) fn screen_mouse_scrolled(
 /// `RadialToolboxMenu.keyPressed`: hotbar keys 1 to 8 pick that slot of the ring.
 pub(crate) fn screen_key_pressed(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+    event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
 ) -> Flow {
     if host.mod_screen() != Some(MOD) || MENU.with_borrow(Option::is_none) {
         return Flow::Continue;
@@ -1839,7 +1839,7 @@ pub(crate) fn screen_key_pressed(
 /// `RadialToolboxMenu.keyReleased`: letting go of the tool belt key closes the menu.
 pub(crate) fn screen_key_released(
     host: &dyn ClientHost,
-    event: &mut mod_api::ScreenKeyReleasedPreEvent<'_>,
+    event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
 ) -> Flow {
     if host.mod_screen() != Some(MOD) || MENU.with_borrow(Option::is_none) {
         return Flow::Continue;
@@ -1855,7 +1855,10 @@ pub(crate) fn screen_key_released(
 }
 
 /// The screen closed some other way (Escape): it acts as `removed`.
-pub(crate) fn screen_closing(host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+pub(crate) fn screen_closing(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::ScreenClosingEvent<'_>,
+) {
     if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
@@ -1868,7 +1871,10 @@ pub(crate) fn screen_closing(host: &dyn ClientHost, event: &mut mod_api::ScreenC
 
 /// `ToolboxHandlerClient.renderOverlay`: each equipped hotbar slot framed, lit while its toolbox
 /// is in reach.
-pub(crate) fn render_gui_post(host: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+pub(crate) fn render_gui_post(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::RenderGuiPostEvent<'_>,
+) {
     let list = EQUIPPED.with_borrow(Clone::clone);
     if list.is_empty() {
         return;
@@ -1876,7 +1882,7 @@ pub(crate) fn render_gui_post(host: &dyn ClientHost, event: &mut mod_api::Render
     let Some(player) = host.local_player() else {
         return;
     };
-    if player.game_mode(host) == Some(mod_api::GameMode::Spectator) {
+    if player.game_mode(host) == Some(crate::platform::GameMode::Spectator) {
         return;
     }
     let at = player.entity().position(host).unwrap_or([0.0; 3]);
@@ -1906,14 +1912,16 @@ pub(crate) fn render_gui_post(host: &dyn ClientHost, event: &mut mod_api::Render
 /// prediction knows).
 struct CompartmentRules;
 
-#[mod_api::sunrise_part]
-impl mod_api::MenuPart for CompartmentRules {
+#[crate::platform::sunrise_part]
+impl crate::platform::MenuPart for CompartmentRules {
     fn menu_slot_rules(
         &self,
-        host: &dyn mod_api::Host,
-        event: &mut mod_api::MenuSlotRulesEvent<'_>,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::MenuSlotRulesEvent<'_>,
     ) {
-        let (Some(pos), mod_api::MenuContainer::Main) = (event.context.pos, event.container) else {
+        let (Some(pos), crate::platform::MenuContainer::Main) =
+            (event.context.pos, event.container)
+        else {
             return;
         };
         if event.slot >= tb::STORED {
@@ -1966,9 +1974,9 @@ impl mod_api::MenuPart for CompartmentRules {
 }
 
 /// The tool belt key: left Alt (`AllKeys.TOOLBELT`).
-pub(crate) fn register(r: &mut dyn mod_api::Registrar) {
+pub(crate) fn register(r: &mut dyn crate::platform::Registrar) {
     r.menu_part(tb::MENU, CompartmentRules);
-    let mut k = mod_api::KeyRegistration::new(KEY, "key.keyboard.left.alt");
+    let mut k = crate::platform::KeyRegistration::new(KEY, "key.keyboard.left.alt");
     k.label = "create.keyinfo.toolbelt".into();
     r.register_key_mapping(k);
 }
@@ -1981,7 +1989,7 @@ pub(crate) fn toolbox_block(b: Block) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     #[test]
     fn seed_kinds_uses_the_first_occupied_slot_and_never_replaces_a_kind() {

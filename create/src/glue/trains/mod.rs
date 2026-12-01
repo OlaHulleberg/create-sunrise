@@ -92,7 +92,7 @@ pub(crate) use structure::turned_state;
 pub(crate) use tracks::signal_state_of;
 
 use super::states;
-use mod_api::{BlockState, Host, HostBlockStates, PlayerRef, ServerHost, Text};
+use crate::platform::{BlockState, Host, HostBlockStates, PlayerRef, ServerHost, Text};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -222,15 +222,19 @@ pub(super) fn remove_car_cells(
     let brittle: Vec<bool> = cells
         .iter()
         .map(|&(_, s)| {
-            car_state(s)
-                .and_then(|st| state_parts(&*lv.host, st))
-                .is_some_and(|(name, props)| crate::glue::contraptions::brittle(&name, &props))
+            let Some(st) = car_state(s) else {
+                return false;
+            };
+            let Some((name, props)) = state_parts(&*lv.host, st) else {
+                return false;
+            };
+            crate::glue::contraptions::brittle(&*lv.host, st, &name, &props)
         })
         .collect();
     let flags = super::server::update_all()
-        | mod_api::BlockUpdateFlags::KNOWN_SHAPE
-        | mod_api::BlockUpdateFlags::SUPPRESS_DROPS
-        | mod_api::BlockUpdateFlags::MOVE_BY_PISTON;
+        | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
+        | crate::platform::BlockUpdateFlags::SUPPRESS_DROPS
+        | crate::platform::BlockUpdateFlags::MOVE_BY_PISTON;
     let dim = lv.dim;
     crate::glue::contraptions::remove_cells_with(
         cells,

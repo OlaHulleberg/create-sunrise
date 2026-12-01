@@ -38,6 +38,12 @@ use super::world::{level_id, level_index, with_world};
 use super::{kinetics, persist};
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::{
+    AnalogOutputEvent, AttachmentCodec, AttachmentDescriptor, AttachmentKey, BlockPart, Command,
+    CommandArgumentValue, Compound, Flow, HasAnalogOutputEvent, Holder, HostBlockStates,
+    InteractionResult, ItemPart, ItemStack, LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar,
+    RegistrationContext, ServerHost, SetPlacedByEvent, Tag, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
 use create_engine::pos::{saturating_add as add, saturating_sub as sub};
@@ -45,12 +51,6 @@ use create_engine::steam::Face;
 use create_engine::stock::{
     self as st, InventoryId, LevelNetworks, Network, Order, OrderData, Ownership, Panel, PanelPos,
     Promises, RequestType, Requester, SavedNetwork, Source, Summary, Trigger,
-};
-use mod_api::{
-    AnalogOutputEvent, AttachmentCodec, AttachmentDescriptor, AttachmentKey, BlockPart, Command,
-    CommandArgumentValue, Compound, Flow, HasAnalogOutputEvent, Holder, HostBlockStates,
-    InteractionResult, ItemPart, ItemStack, LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar,
-    RegistrationContext, ServerHost, SetPlacedByEvent, Tag, UseItemOnEvent,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -568,8 +568,8 @@ impl Subsystem for Stock {
 
     fn prepare_render_buffers(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         gauge_client::prepare_render_buffers(host, event);
     }
@@ -577,8 +577,8 @@ impl Subsystem for Stock {
     /// A shop's trade overlay (`TableClothOverlayRenderer`).
     fn render_gui_post(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::RenderGuiPostEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
     ) {
         shop::render_overlay(host, event.draw);
     }
@@ -587,7 +587,7 @@ impl Subsystem for Stock {
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        player: mod_api::PlayerRef,
+        player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         _clicked: Dir,
@@ -601,7 +601,7 @@ impl Subsystem for Stock {
     fn break_block(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::BreakBlockEvent<'_>,
+        event: &mut crate::platform::BreakBlockEvent<'_>,
     ) -> Flow {
         if event.cancelled
             || states::id(event.state).and_then(block_of) != Some(Block::FactoryGauge)
@@ -617,7 +617,7 @@ impl Subsystem for Stock {
     fn client_message(
         &self,
         host: &mut dyn ServerHost,
-        player: mod_api::PlayerRef,
+        player: crate::platform::PlayerRef,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -634,7 +634,7 @@ impl Subsystem for Stock {
 
     fn server_message(
         &self,
-        host: &mut dyn mod_api::ClientHost,
+        host: &mut dyn crate::platform::ClientHost,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -651,13 +651,13 @@ impl Subsystem for Stock {
 
     fn interaction_key(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         gauge_client::interaction_key(host, event)
     }
 
-    fn client_tick(&self, host: &mut dyn mod_api::ClientHost) {
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         shop::tick(host);
         keeper::tick(host);
         categories::tick(host);
@@ -679,8 +679,8 @@ impl Subsystem for Stock {
 
     fn screen_render_post(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         keeper::screen_render_post(host, event);
         categories::screen_render_post(host, event);
@@ -691,8 +691,8 @@ impl Subsystem for Stock {
 
     fn screen_mouse_pressed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         if keeper::screen_mouse_pressed(host, event) == Flow::Cancel
             || categories::screen_mouse_pressed(host, event) == Flow::Cancel
@@ -706,16 +706,16 @@ impl Subsystem for Stock {
 
     fn screen_mouse_released(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
         keeper::screen_mouse_released(host, event)
     }
 
     fn screen_mouse_scrolled(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if keeper::screen_mouse_scrolled(host, event) == Flow::Cancel
             || categories::screen_mouse_scrolled(host, event) == Flow::Cancel
@@ -729,8 +729,8 @@ impl Subsystem for Stock {
 
     fn screen_key_pressed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         if keeper::screen_key_pressed(host, event) == Flow::Cancel
             || categories::screen_key_pressed(host, event) == Flow::Cancel
@@ -744,8 +744,8 @@ impl Subsystem for Stock {
 
     fn screen_char_typed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenCharTypedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         if keeper::screen_char_typed(host, event) == Flow::Cancel
             || categories::screen_char_typed(host, event) == Flow::Cancel
@@ -759,8 +759,8 @@ impl Subsystem for Stock {
 
     fn screen_closing(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenClosingEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
     ) {
         keeper::screen_closing(host, event);
         categories::screen_closing(host, event);
@@ -773,13 +773,13 @@ impl Subsystem for Stock {
     /// ticker is its keeper; clicking it opens the ticker's request screen.
     fn entity_interact(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::EntityInteractEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::EntityInteractEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
-        if event.hand != mod_api::Hand::Main || event.kind == "minecraft:player" {
+        if event.hand != crate::platform::Hand::Main || event.kind == "minecraft:player" {
             return None;
         }
         let player = host.players().acting_player()?;
@@ -802,18 +802,18 @@ impl Subsystem for Stock {
     /// go on it).
     fn right_click_block(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         let host = match host {
-            mod_api::HostSide::Server(host) => host,
-            mod_api::HostSide::Client(host) => {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
                 // `FactoryPanelConnectionHandler.onRightClick`: a click off the panels.
                 let click = event.click;
                 let sneaking = host
                     .player(click.player)
                     .is_some_and(|p| super::items::sneaking(&*host, p));
-                if click.hand == mod_api::Hand::Main
+                if click.hand == crate::platform::Hand::Main
                     && gauge_client::hit(&*host, click.pos, click.hit.point).is_none()
                     && gauge_client::right_click_off_panel(host, click.pos, sneaking)
                 {
@@ -827,7 +827,7 @@ impl Subsystem for Stock {
             return Flow::Cancel;
         }
         let click = event.click;
-        if click.hand != mod_api::Hand::Main
+        if click.hand != crate::platform::Hand::Main
             || click
                 .stack
                 .is_some_and(|s| s.item().name(&*host) == "create:goggles")
@@ -867,8 +867,8 @@ impl Subsystem for Stock {
     /// `TableClothBlock.getDrops`: a shop's cloth drops programmed.
     fn block_drops(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        event: &mut mod_api::BlockDropsEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
         if let Some(dim) = level_index(event.dimension.key().id()) {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
@@ -883,7 +883,7 @@ impl Subsystem for Stock {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         if block_of(old).is_some_and(shop::is_cloth) || block_of(new).is_some_and(shop::is_cloth) {
             shop::changed(dim, pos);
@@ -985,7 +985,11 @@ impl Subsystem for Stock {
     /// order (`stock`, `order`; its screen does both), a requester's order (`requester`), and the
     /// gauge's settings and connections (`gauge`, `gauge_connect`, `gauge_craft`: what its
     /// screens do).
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         for usage in [
             "create_debug network <pos:block_pos> <id:text>",
             "create_debug stock <pos:block_pos>",
@@ -1261,7 +1265,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
                 &mut *lv.host,
                 pos,
                 state,
-                mod_api::NeighbourUpdate::OutputSignal,
+                crate::platform::NeighbourUpdate::OutputSignal,
             );
         }
     }
@@ -1514,17 +1518,17 @@ fn requester_succeeded(dim: usize, pos: [i32; 3]) -> Option<bool> {
 /// Links', gauges' and requesters' own moments.
 struct StockBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for StockBlock {
     /// A right click on a stock link or a gauge does nothing here (their screens are
     /// commands): the click is used, so the block's template does nothing either. A linking
     /// item goes on to its own use (tuning it to the block's network).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         if states::id(event.state).and_then(block_of) == Some(Block::FactoryGauge) {
@@ -1554,10 +1558,10 @@ impl BlockPart for StockBlock {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide<'_>,
-        event: &mut mod_api::UseWithoutItemEvent<'_>,
+        host: crate::platform::HostSide<'_>,
+        event: &mut crate::platform::UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         own_use(host, event.state, event.click)
@@ -1571,7 +1575,7 @@ impl BlockPart for StockBlock {
 
     fn analog_output(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
+        _level: &mut dyn crate::platform::LevelRandomHost,
         event: &mut AnalogOutputEvent,
     ) {
         if states::id(event.state).and_then(block_of) != Some(Block::RedstoneRequester) {
@@ -1592,8 +1596,8 @@ impl BlockPart for StockBlock {
 /// keeper, else says it has none (`StockTickerBlock.useItemOn`); links and gauges take the click.
 fn own_use(
     host: &mut dyn ServerHost,
-    state: mod_api::BlockState,
-    click: &mod_api::BlockClick<'_>,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let b = block_of(states::id(state)?)?;
     let player = host.player(click.player)?;
@@ -1638,7 +1642,7 @@ fn own_use(
                 &mut *lv.host,
                 "minecraft:entity.item.pickup",
                 at,
-                mod_api::SoundSource::Players,
+                crate::platform::SoundSource::Players,
                 0.2,
                 pitch,
                 None,
@@ -1648,7 +1652,8 @@ fn own_use(
         if keeper::keeper_present(&lv, click.pos) {
             categories::open(&mut lv, player, click.pos);
         } else {
-            let line = mod_api::Text::translate("create.stock_ticker.keeper_missing", Vec::new());
+            let line =
+                crate::platform::Text::translate("create.stock_ticker.keeper_missing", Vec::new());
             let _ = player.action_bar(lv.host, line);
         }
         return Some(InteractionResult::Success);
@@ -1698,11 +1703,11 @@ const AUTO_REQUEST: &str = "AutoRequest";
 /// keeps `order` and `address`, and is tuned to the ticker's network (its `Freq`).
 pub(super) fn program_requester(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     order: &Order<Key>,
     address: &str,
 ) {
-    let Some(mut stack) = super::items::held(&*lv.host, player, mod_api::Hand::Main) else {
+    let Some(mut stack) = super::items::held(&*lv.host, player, crate::platform::Hand::Main) else {
         return;
     };
     let id = stack.item().name(&*lv.host);
@@ -1729,7 +1734,7 @@ pub(super) fn program_requester(
         }
         super::items::set_custom(&mut stack, &[(AUTO_REQUEST, Some(data))]);
         let _ = stack.set(&Glint, true);
-        super::items::set_held(lv.host, player, mod_api::Hand::Main, Some(stack));
+        super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
         return;
     }
     let net = OPENED.get().and_then(|pos| network_at(lv.dim, pos));
@@ -1742,7 +1747,7 @@ pub(super) fn program_requester(
     if net.is_some() {
         let _ = stack.set(&Glint, true);
     }
-    super::items::set_held(lv.host, player, mod_api::Hand::Main, Some(stack));
+    super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
 }
 
 /// A requester placed from a programmed item: its level, position and order.
@@ -1764,7 +1769,7 @@ pub(super) fn for_ticker<R>(pos: [i32; 3], f: impl FnOnce() -> R) -> R {
 }
 
 /// `AutoRequestData.readFromItem`: the order a programmed requester item carries.
-fn programmed(host: &dyn mod_api::Host, stack: &ItemStack) -> Option<Requester<Key>> {
+fn programmed(host: &dyn crate::platform::Host, stack: &ItemStack) -> Option<Requester<Key>> {
     let Some(Tag::Compound(c)) = super::items::custom(stack)
         .get(&AUTO_REQUEST.into())
         .cloned()
@@ -1785,7 +1790,7 @@ fn programmed(host: &dyn mod_api::Host, stack: &ItemStack) -> Option<Requester<K
 /// `RedstoneRequesterBlock.setPlacedBy`: restore the order from a programmed stack.
 struct RequesterPlacement;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for RequesterPlacement {
     fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut SetPlacedByEvent<'_>) {
         let Some(request) = event.stack.and_then(|stack| programmed(&*host, stack)) else {
@@ -1807,8 +1812,8 @@ impl BlockPart for RequesterPlacement {
 /// `assignFrequency`: the held linking item tuned to the network of the block at `pos`.
 fn tune(
     host: &mut dyn ServerHost,
-    player: mod_api::PlayerRef,
-    hand: mod_api::Hand,
+    player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     mut stack: ItemStack,
     pos: [i32; 3],
 ) -> Option<()> {
@@ -1832,7 +1837,7 @@ fn tune(
     super::items::set_held(host, player, hand, Some(stack));
     let _ = player.action_bar(
         host,
-        mod_api::Text::translate("create.logistically_linked.tuned", Vec::new()),
+        crate::platform::Text::translate("create.logistically_linked.tuned", Vec::new()),
     );
     Some(())
 }
@@ -1855,7 +1860,7 @@ fn linked_block(b: Block) -> bool {
     )
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for StockItem {
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let Some(dimension) = event
@@ -1878,7 +1883,10 @@ impl ItemPart for StockItem {
             gauge::placed(&mut lv, event.pos, event.click, tuned(event.stack));
             let _ = player.action_bar(
                 &mut *lv.host,
-                mod_api::Text::translate("create.logistically_linked.connected", Vec::new()),
+                crate::platform::Text::translate(
+                    "create.logistically_linked.connected",
+                    Vec::new(),
+                ),
             );
             return;
         }
@@ -1889,7 +1897,10 @@ impl ItemPart for StockItem {
         } else {
             "create.logistically_linked.new_network_started"
         };
-        let _ = player.action_bar(&mut *lv.host, mod_api::Text::translate(key, Vec::new()));
+        let _ = player.action_bar(
+            &mut *lv.host,
+            crate::platform::Text::translate(key, Vec::new()),
+        );
         JOINS.with_borrow_mut(|j| j.push((lv.dim, net, event.pos, player.uuid())));
     }
 
@@ -1897,11 +1908,11 @@ impl ItemPart for StockItem {
     /// (`assignFrequency`).
     fn use_on(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::UseOnEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::UseOnEvent<'_>,
     ) -> Option<InteractionResult> {
         match host {
-            mod_api::HostSide::Client(host) => {
+            crate::platform::HostSide::Client(host) => {
                 let player = host.player(event.player)?;
                 if player.entity().is_shift_key_down(&*host) == Some(true) {
                     return None;
@@ -1918,7 +1929,7 @@ impl ItemPart for StockItem {
                     && tuned(event.stack).is_none())
                 .then_some(InteractionResult::Fail)
             }
-            mod_api::HostSide::Server(host) => {
+            crate::platform::HostSide::Server(host) => {
                 let player = host.player(event.player)?;
                 if player.entity().is_shift_key_down(&*host) == Some(true) {
                     return None;
@@ -1943,11 +1954,11 @@ impl ItemPart for StockItem {
     /// `LogisticallyLinkedBlockItem.use`: a tuned item used in the air forgets its network.
     fn use_item(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::UseItemEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::UseItemEvent<'_>,
     ) -> Option<InteractionResult> {
         tuned(event.stack)?;
-        if let mod_api::HostSide::Server(host) = host
+        if let crate::platform::HostSide::Server(host) = host
             && let Some(player) = host.player(event.player)
         {
             let mut stack = event.stack.clone();
@@ -1956,16 +1967,20 @@ impl ItemPart for StockItem {
             super::items::set_held(host, player, event.hand, Some(stack));
             let _ = player.action_bar(
                 host,
-                mod_api::Text::translate("create.logistically_linked.cleared", Vec::new()),
+                crate::platform::Text::translate("create.logistically_linked.cleared", Vec::new()),
             );
         }
         Some(InteractionResult::Success)
     }
 
     /// `appendHoverText` of a tuned item.
-    fn tooltip(&self, _host: &dyn mod_api::ClientHost, event: &mut mod_api::TooltipEvent<'_, '_>) {
+    fn tooltip(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::TooltipEvent<'_, '_>,
+    ) {
         if tuned(event.stack).is_some() {
-            let line = |key: &str| mod_api::Text::translate(key, Vec::new());
+            let line = |key: &str| crate::platform::Text::translate(key, Vec::new());
             let _ = event
                 .lines
                 .push((line("create.logistically_linked.tooltip"), 0xFFAA00));
@@ -1979,7 +1994,7 @@ impl ItemPart for StockItem {
 /// `minecraft:enchantment_glint_override`: a tuned item glints (`isFoil`).
 struct Glint;
 
-impl mod_api::Component for Glint {
+impl crate::platform::Component for Glint {
     type Value = bool;
     fn id(&self) -> &str {
         "minecraft:enchantment_glint_override"
@@ -2118,7 +2133,7 @@ pub(super) fn may_interact_message(
     if may_interact(lv.dim, pos, player) {
         return true;
     }
-    let line = mod_api::Text::translate("create.logistically_linked.protected", Vec::new())
+    let line = crate::platform::Text::translate("create.logistically_linked.protected", Vec::new())
         .with_style(keeper::style("red", false));
     let _ = player.action_bar(lv.host, line);
     false
@@ -2159,7 +2174,7 @@ pub(super) fn set_locked(dim: usize, pos: [i32; 3], player: PlayerRef, lock: boo
 
 /// The ticker's screen (`LogisticalStockRequestPacket`: `getRecentSummary`), or a gauge's state.
 fn describe(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> String {
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let id = |k: &Key| body::item_id(host, &k.0);
     if let Some(line) = gauge::describe(host, dim, pos) {
         return line;
@@ -2183,7 +2198,7 @@ fn describe(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> String {
         return "no network there".into();
     };
     let s = network_stock(lv, dim, net, false);
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let line = s
         .by_count()
         .iter()
@@ -2278,7 +2293,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     if !present() {
         return;
     }
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let now = now(lv);
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let pos_tag = |p: [i32; 3]| Tag::IntArray(p.to_vec());
@@ -2386,7 +2401,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
 /// Links, tickers, requesters and gauges back (`read`): from an older version's column data, or
 /// one block entity's (`entity_data::join`).
 fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let now = now(lv);
     let net_of = |c: &Compound| st::network_from_ints(&ints(c.get(&"Freq".into())));
     with(lv.dim, |n| {
@@ -2528,7 +2543,7 @@ fn level_load(lv: &mut ServerLevel<'_>) {
             return;
         }
     };
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let mut saved: Vec<SavedNetwork<Key>> = Vec::new();
     for c in list(&data, "LogisticsNetworks") {
         let Some(id) = st::network_from_ints(&ints(c.get(&"Id".into()))) else {
@@ -2597,7 +2612,7 @@ fn level_load(lv: &mut ServerLevel<'_>) {
 
 /// The networks as `LogisticsNetworkSavedData.save` writes them, every level's links (loaded
 /// or not) and promises.
-fn networks_tag(host: &dyn mod_api::Host, now: u64) -> Tag {
+fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
     let count = STOCK.with_borrow(|s| s.as_ref().map_or(0, Vec::len));
     let levels: Vec<LevelNetworks<Key>> = (0..count)
         .map(|dim| {
@@ -2683,7 +2698,7 @@ fn level_save(lv: &mut ServerLevel<'_>) {
 /// the panel last looked at (`lastReportedLevelInStorage`, at the gauges' summary age).
 pub(crate) fn gauge_status(lv: &ServerLevel<'_>, link: [i32; 3]) -> Vec<(i64, String)> {
     let dim = lv.dim;
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     super::display::link_panels(dim, link)
         .into_iter()
         .filter_map(|pp| {

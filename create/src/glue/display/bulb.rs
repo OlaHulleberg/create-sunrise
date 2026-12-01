@@ -9,9 +9,9 @@
 use super::super::pipelines::{Pose, Textured};
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::platform::{BlockEntityPart, BlockPart, ClientHost, Compound, Tag};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
-use mod_api::{BlockEntityPart, BlockPart, ClientHost, Compound, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -42,7 +42,7 @@ fn glow_at(since: f32) -> f32 {
 /// `RenderTypes.additive()`, full bright, no diffuse shading).
 pub(super) fn submit_custom_geometry(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     let now = event.view.game_time;
     let partial = event.view.partial_tick;
@@ -102,15 +102,15 @@ pub(super) fn animated(pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bo
 
 pub(super) struct BulbDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BulbDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for BulbDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.state.block() != states::key(Block::DisplayLink) {

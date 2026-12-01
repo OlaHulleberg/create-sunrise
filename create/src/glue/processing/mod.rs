@@ -82,18 +82,18 @@ pub use stacks::{sequenced_progress, set_sequenced_progress};
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use create_engine::parts::StateInfo;
-use mod_api::{
+use crate::platform::{
     BlockEntityRef, BlockPart, ClientHost, Compound, HostBlockStates, HostSide,
     ItemAfterVerticalCollisionEvent, PlayerRef, Registrar, RegistrationContext,
     RightClickBlockEvent, ServerHost,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
+use create_engine::parts::StateInfo;
 
 /// `Container.canPlaceItem` of a kinetic block entity's slots: the millstone's handler and the
 /// basin's inventory (`BasinInventory.insertItem`).
-pub(crate) fn can_place_item(event: &mod_api::CanPlaceItemEvent<'_>) -> Option<bool> {
+pub(crate) fn can_place_item(event: &crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
     let block = event.state.block();
     if block == super::states::key(Block::Millstone) {
         Some(millstone::admits(event.slot, event.stack))
@@ -108,7 +108,7 @@ pub(crate) fn can_place_item(event: &mod_api::CanPlaceItemEvent<'_>) -> Option<b
 /// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, popped at the
 /// basin's centre) and `DeployerBlockEntity.discardPlayer`: the removed block's inventory,
 /// waiting spout items or held stack, with its components and wear.
-pub(crate) fn spill_removed(event: &mut mod_api::PreRemoveSideEffectsEvent<'_>) {
+pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>) {
     let block = event.state.block();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     if block == super::states::key(Block::Deployer) {
@@ -179,7 +179,7 @@ pub struct Processing;
 impl Subsystem for Processing {
     fn draw_carried(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
@@ -239,7 +239,7 @@ impl Subsystem for Processing {
         // The crafter's group inventory, ahead of the game's plain slot (it is the kinetic type's,
         // declared by `Kinetics`).
         let kind = r.block_entity_type_key(super::kinetics::TYPE);
-        r.block_entity_capability_before_game(&mod_api::ITEMS, &kind, provide_items);
+        r.block_entity_capability_before_game(&crate::platform::ITEMS, &kind, provide_items);
         client::register(r);
         air::register(r);
         fan::register(r);
@@ -269,16 +269,16 @@ impl Subsystem for Processing {
     fn entity_join_level(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::EntityJoinLevelEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::EntityJoinLevelEvent<'_>,
+    ) -> crate::platform::Flow {
         crusher::item_joined(host, event);
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 
     fn entity_leave_level(
         &self,
         _host: &mut dyn ServerHost,
-        event: &mut mod_api::EntityLeaveLevelEvent<'_>,
+        event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
         crusher::item_left(event.entity);
     }
@@ -301,12 +301,12 @@ impl Subsystem for Processing {
         &self,
         host: &mut dyn ServerHost,
         event: &mut super::subsystem::Placed,
-    ) -> mod_api::Flow {
+    ) -> crate::platform::Flow {
         if event.cancelled || event.state.block() != super::states::key(Block::Deployer) {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         }
         let Some(placer) = event.placer else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         use crate::glue::names::Named as _;
         let player = placer
@@ -316,10 +316,10 @@ impl Subsystem for Processing {
             placer.uuid(host).filter(|_| player),
             placer.level(&*host).and_then(super::world::level_of),
         ) else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         deployer::placed_by(dim, [event.pos.x, event.pos.y, event.pos.z], uuid);
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 
     fn block_changed(
@@ -328,12 +328,12 @@ impl Subsystem for Processing {
         pos: [i32; 3],
         _old: u32,
         _new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         deployer::placed(dim, pos);
     }
 
-    fn tags_updated(&self, cx: &dyn mod_api::ReloadContext) {
+    fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext) {
         stacks::publish_items(cx);
         recipes::publish(cx);
         basin::recipes_changed();
@@ -492,13 +492,13 @@ impl Subsystem for Processing {
     }
 
     /// The fans' push on the local player, at the start of its tick (its client moves it).
-    fn player_tick_pre(&self, host: HostSide, event: &mut mod_api::PlayerTickPreEvent) {
+    fn player_tick_pre(&self, host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         if let HostSide::Client(host) = host {
             air::push_player(host, event.player);
         }
     }
 
-    fn particle_providers(&self, providers: &mut dyn mod_api::ParticleProviders) {
+    fn particle_providers(&self, providers: &mut dyn crate::platform::ParticleProviders) {
         if let Some(&ty) = air::AIR_FLOW_TYPE.get() {
             providers.register_sprite_set(ty, |_sprites| air::AirFlow);
         }
@@ -510,7 +510,7 @@ impl Subsystem for Processing {
         toolbelt::client_reset();
     }
 
-    fn player_tick(&self, host: HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+    fn player_tick(&self, host: HostSide, event: &mut crate::platform::PlayerTickPostEvent) {
         if let HostSide::Server(host) = host {
             toolbelt::player_tick(host, event.player);
         }
@@ -520,8 +520,8 @@ impl Subsystem for Processing {
     fn left_click_block(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::LeftClickBlockEvent,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::LeftClickBlockEvent,
+    ) -> crate::platform::Flow {
         toolbelt::left_click(host, event.pos)
     }
 
@@ -529,19 +529,23 @@ impl Subsystem for Processing {
     fn player_pick_item(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::PlayerPickItemEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::PlayerPickItemEvent<'_>,
+    ) -> crate::platform::Flow {
         toolbelt::pick_item(host, event)
     }
 
-    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+    fn render_gui_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
+    ) {
         toolbelt::render_gui_post(host, event);
     }
 
     fn screen_render_post(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         toolbelt::screen_render_post(host, event);
     }
@@ -549,36 +553,40 @@ impl Subsystem for Processing {
     fn screen_mouse_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> crate::platform::Flow {
         toolbelt::screen_mouse_pressed(host, event)
     }
 
     fn screen_mouse_scrolled(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
+    ) -> crate::platform::Flow {
         toolbelt::screen_mouse_scrolled(host, event)
     }
 
     fn screen_key_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
+    ) -> crate::platform::Flow {
         toolbelt::screen_key_pressed(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+    fn screen_closing(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
         toolbelt::screen_closing(host, event);
     }
 
     fn screen_key_released(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenKeyReleasedPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
+    ) -> crate::platform::Flow {
         toolbelt::screen_key_released(host, event)
     }
 
@@ -595,13 +603,13 @@ impl Subsystem for Processing {
         &self,
         host: HostSide,
         event: &mut RightClickBlockEvent<'_>,
-    ) -> mod_api::Flow {
+    ) -> crate::platform::Flow {
         match host {
             HostSide::Server(host) => {
                 if deployer::calm_hive_harvest(host, event)
                     || application::apply_in_world(host, event)
                 {
-                    return mod_api::Flow::Cancel;
+                    return crate::platform::Flow::Cancel;
                 }
                 use_block(host, event)
             }
@@ -617,15 +625,15 @@ impl Subsystem for Processing {
                 if let Some(block) = block
                     && client::filter_slot_click(&*host, block, click)
                 {
-                    *event.cancellation_result = mod_api::InteractionResult::Success;
-                    return mod_api::Flow::Cancel;
+                    *event.cancellation_result = crate::platform::InteractionResult::Success;
+                    return crate::platform::Flow::Cancel;
                 }
                 if let Some(block) = block
                     && passes_item_use(&*host, block, click.stack)
                 {
-                    *event.use_block = mod_api::TriState::False;
+                    *event.use_block = crate::platform::TriState::False;
                 }
-                mod_api::Flow::Continue
+                crate::platform::Flow::Continue
             }
         }
     }
@@ -634,9 +642,13 @@ impl Subsystem for Processing {
 /// A toolbox placed from its item takes the contents the item keeps.
 struct ToolboxPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ToolboxPart {
-    fn set_placed_by(&self, host: &mut dyn ServerHost, event: &mut mod_api::SetPlacedByEvent<'_>) {
+    fn set_placed_by(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::SetPlacedByEvent<'_>,
+    ) {
         let Some(stack) = event.stack else {
             return;
         };
@@ -653,9 +665,9 @@ impl BlockPart for ToolboxPart {
 /// it), the block taking no part: `PASS_TO_DEFAULT_BLOCK_INTERACTION` and no `useWithoutItem`.
 /// These blocks are templated on the barrel for their slots, whose own use would take the click.
 fn passes_item_use(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     block: Block,
-    stack: Option<&mod_api::ItemStack>,
+    stack: Option<&crate::platform::ItemStack>,
 ) -> bool {
     let Some(stack) = stack else {
         return false;
@@ -690,13 +702,13 @@ impl Subsystem for Tools {
 /// The `ITEMS` handlers of the processing machines of the kinetic type: a crafter's group's, a
 /// crushing wheel controller's and a saw's. None for the others, whose slots the game offers.
 fn provide_items(
-    _level: &dyn mod_api::LevelHost,
-    side: mod_api::BlockSide,
-    state: mod_api::BlockState,
-    _entity: mod_api::BlockEntityRef,
-    offer: &mut mod_api::BlockCapabilityOffer<
+    _level: &dyn crate::platform::LevelHost,
+    side: crate::platform::BlockSide,
+    state: crate::platform::BlockState,
+    _entity: crate::platform::BlockEntityRef,
+    offer: &mut crate::platform::BlockCapabilityOffer<
         '_,
-        dyn mod_api::ResourceHandler<mod_api::ItemResource>,
+        dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
     >,
 ) {
     let Some(block) = super::states::id(state)
@@ -719,7 +731,7 @@ fn provide_items(
                 pos: side.pos,
             })
         }),
-        Block::MechanicalSaw if side.side != Some(mod_api::Direction::Down) => {
+        Block::MechanicalSaw if side.side != Some(crate::platform::Direction::Down) => {
             let Some(dimension) = super::world::level_id(dim) else {
                 return;
             };
@@ -742,29 +754,29 @@ fn provide_items(
 /// progress with it).
 struct Landing;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Landing {
     fn item_after_vertical_collision(
         &self,
         host: HostSide,
         event: &mut ItemAfterVerticalCollisionEvent<'_>,
-    ) -> mod_api::Flow {
+    ) -> crate::platform::Flow {
         let HostSide::Server(host) = host else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         let pos = event.block_pos;
         let Some(stack) = event.stack.as_ref() else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         let block = lv.info(pos).map(|(b, _)| b);
         let carried = block == Some(Block::MechanicalSaw)
             && stack.damage() == 0
             && stacks::sequenced_progress(stack).is_some();
         if (stack.components().is_some() || stack.damage() != 0) && !carried {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         }
         let before = event.stack.clone();
         match block {
@@ -774,7 +786,7 @@ impl BlockPart for Landing {
             _ => {}
         }
         lv.set_lent(event.entity, event.item_pos, &before, event.stack);
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 }
 
@@ -782,13 +794,13 @@ impl BlockPart for Landing {
 /// a captured blaze, smouldering, facing the player.
 struct BurnerPlacement;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BurnerPlacement {
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
-        event: &mut mod_api::StateForPlacementEvent<'_>,
-    ) -> Option<Option<mod_api::BlockState>> {
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::StateForPlacementEvent<'_>,
+    ) -> Option<Option<crate::platform::BlockState>> {
         let (level, _) = crate::glue::states::level_view(level);
         let c = event.context;
         let (yaw, _, _) = crate::glue::states::placement_view(c.source);
@@ -805,13 +817,13 @@ impl BlockPart for BurnerPlacement {
 /// the held item.
 struct CrafterUse;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CrafterUse {
     fn use_item_on(
         &self,
         host: HostSide<'_>,
-        event: &mut mod_api::UseItemOnEvent<'_>,
-    ) -> Option<mod_api::InteractionResult> {
+        event: &mut crate::platform::UseItemOnEvent<'_>,
+    ) -> Option<crate::platform::InteractionResult> {
         let HostSide::Server(host) = host else {
             return None;
         };
@@ -822,45 +834,48 @@ impl BlockPart for CrafterUse {
         if player.entity().spectator(&*lv.host) == Some(true) {
             return None;
         }
-        let main = click.hand == mod_api::Hand::Main;
+        let main = click.hand == crate::platform::Hand::Main;
         crafter::use_crafter(&mut lv, click.pos, click, player, main)
-            .then_some(mod_api::InteractionResult::Success)
+            .then_some(crate::platform::InteractionResult::Success)
     }
 }
 
 /// `useItemOn` of the machines a player clicks in `right_click_block`: the millstone, the
 /// deployer, the blaze burner and the basin. Cancelled as used when it took the click.
-fn use_block(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) -> mod_api::Flow {
+fn use_block(
+    host: &mut dyn ServerHost,
+    event: &mut RightClickBlockEvent<'_>,
+) -> crate::platform::Flow {
     let click = event.click;
     let dimension = click.dimension.key().id().to_owned();
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     let Some(player) = lv.host.player(click.player) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
     if player.entity().spectator(&*lv.host) == Some(true) {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     }
     let pos = click.pos;
     let Some((block, info)) = lv.info(pos) else {
-        return mod_api::Flow::Continue;
+        return crate::platform::Flow::Continue;
     };
-    let main = click.hand == mod_api::Hand::Main;
+    let main = click.hand == crate::platform::Hand::Main;
     // A filter slot takes the click first (`ValueSettingsInputHandler`).
     if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer)
         && filtering::click(&mut lv, pos, click)
     {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
-        return mod_api::Flow::Cancel;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
+        return crate::platform::Flow::Cancel;
     }
     // `DeployerBlock.useItemOn`: its placement helper first.
     if block == Block::Deployer
         && let Some(f) = info.facing
         && deployer::place_beside(&mut lv, pos, f, click, player)
     {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
-        return mod_api::Flow::Cancel;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
+        return crate::platform::Flow::Cancel;
     }
     // The wrench (`WrenchItem.useOn`, not sneaking): a deployer's front half changes its mode
     // (`onWrenched`), a crafter's edge joins or parts its input (`EdgeInteractionHandler`).
@@ -876,8 +891,8 @@ fn use_block(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) ->
             _ => false,
         };
         if wrenched {
-            *event.cancellation_result = mod_api::InteractionResult::Success;
-            return mod_api::Flow::Cancel;
+            *event.cancellation_result = crate::platform::InteractionResult::Success;
+            return crate::platform::Flow::Cancel;
         }
     }
     let used = match block {
@@ -893,13 +908,13 @@ fn use_block(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) ->
         _ => false,
     };
     if used {
-        *event.cancellation_result = mod_api::InteractionResult::Success;
-        return mod_api::Flow::Cancel;
+        *event.cancellation_result = crate::platform::InteractionResult::Success;
+        return crate::platform::Flow::Cancel;
     }
     if passes_item_use(&*lv.host, block, click.stack) {
-        *event.use_block = mod_api::TriState::False;
+        *event.use_block = crate::platform::TriState::False;
     }
-    mod_api::Flow::Continue
+    crate::platform::Flow::Continue
 }
 
 /// What the processing glue reads of one level.
@@ -954,7 +969,7 @@ impl ServerLevel<'_> {
     }
 
     /// The boxes of the block's shape at `p` (`kind`), in blocks from its corner.
-    pub fn shape(&self, p: [i32; 3], kind: mod_api::BlockShapeKind) -> Vec<[f64; 6]> {
+    pub fn shape(&self, p: [i32; 3], kind: crate::platform::BlockShapeKind) -> Vec<[f64; 6]> {
         self.block_state(p)
             .and_then(|s| crate::glue::block_shape(self.level, &*self.host, s, p, kind))
             .unwrap_or_default()
@@ -972,7 +987,7 @@ impl ServerLevel<'_> {
     /// Whether the block at `at` has a collision shape.
     pub fn blocked(&self, at: [i32; 3]) -> bool {
         !self
-            .shape(at, mod_api::BlockShapeKind::Collision)
+            .shape(at, crate::platform::BlockShapeKind::Collision)
             .is_empty()
     }
 
@@ -1028,7 +1043,8 @@ pub(crate) fn belt_input_sim(
     }
     let count = item.count;
     let stack = || stacks::stack(&*lv.host, &item.item, u32::from(count));
-    let left = |s: &Option<mod_api::ItemStack>| s.as_ref().map_or(0, |s| s.count().min(255) as u8);
+    let left =
+        |s: &Option<crate::platform::ItemStack>| s.as_ref().map_or(0, |s| s.count().min(255) as u8);
     match block {
         // The saw's inventory is offered on every side but its bottom; it takes one item
         // while empty (`ProcessingInventory`, a slot limit of one without bulk cutting).

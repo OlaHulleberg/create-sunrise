@@ -4,7 +4,7 @@
 //! .textTransformation`) and a banner (`BannerRenderer`: pole, flag, base colour and patterns).
 //! The sign's board and a bed are their block models, drawn with the other blocks.
 
-use mod_api::{BlockEntityDrawContext, ClientHost, Compound, ModelPart, Tag};
+use crate::platform::{BlockEntityDrawContext, ClientHost, Compound, ModelPart, Tag};
 use std::cell::RefCell;
 
 /// The block entity data keys a riding sign or banner is drawn from (`Contraption.updateTags`).
@@ -190,7 +190,7 @@ fn sign(
         let Some(Tag::List(messages)) = side.get(&"messages".into()) else {
             continue;
         };
-        let lines: Vec<mod_api::Text> = messages
+        let lines: Vec<crate::platform::Text> = messages
             .iter()
             .take(4)
             .map(|m| {
@@ -199,7 +199,7 @@ fn sign(
                 host.text_from_json(&s)
                     .ok()
                     .flatten()
-                    .unwrap_or_else(|| mod_api::Text::literal(""))
+                    .unwrap_or_else(|| crate::platform::Text::literal(""))
             })
             .collect();
         if lines.iter().all(|t| draw.text_width(t) == 0.0) {

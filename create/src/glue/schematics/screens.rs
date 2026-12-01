@@ -4,8 +4,8 @@
 //! comes in the block entity's menu data slots (`data`), set by the server after each of the
 //! cannon's ticks; its buttons are menu buttons (`ConfigureSchematicannonPacket`).
 
+use crate::platform::{ClientHost, DrawContext, MenuScreenLayout, Text, text::TextStyle};
 use create_engine::schematicannon::{Cannon, Configure, SHOTS_PER_GUNPOWDER, State, Status};
-use mod_api::{ClientHost, DrawContext, MenuScreenLayout, Text, text::TextStyle};
 use std::cell::Cell;
 
 const TEX: &str = "create:gui/schematics_2";
@@ -40,23 +40,23 @@ pub(super) fn cannon_screen() -> MenuScreenLayout {
         width: 213.0,
         height: 251.0,
         slots: vec![
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [15.0, 65.0],
                 no_item_icon: None,
             }),
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [171.0, 65.0],
                 no_item_icon: None,
             }),
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [134.0, 19.0],
                 no_item_icon: None,
             }),
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [174.0, 19.0],
                 no_item_icon: None,
             }),
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [15.0, 19.0],
                 no_item_icon: None,
             }),
@@ -251,7 +251,7 @@ pub(super) fn draw_cannon(
         0xFFDD_EEFF,
         true,
     );
-    if let Some(cannon) = mod_api::Identifier::parse("create:schematicannon")
+    if let Some(cannon) = crate::platform::Identifier::parse("create:schematicannon")
         .ok()
         .and_then(|i| host.item_key(&i))
     {
@@ -306,7 +306,10 @@ pub(super) fn click_cannon(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) ->
         if !active {
             return None;
         }
-        host.play_local_sound(&mod_api::SoundPlay::ui("minecraft:ui.button.click"), 0);
+        host.play_local_sound(
+            &crate::platform::SoundPlay::ui("minecraft:ui.button.click"),
+            0,
+        );
         return match b.id {
             SETTINGS_BUTTON => {
                 SETTINGS.set(!SETTINGS.get());
@@ -450,11 +453,11 @@ pub(super) fn table_screen() -> MenuScreenLayout {
         width: 214.0,
         height: 197.0,
         slots: vec![
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [21.0, 59.0],
                 no_item_icon: None,
             }),
-            Some(mod_api::ScreenSlot {
+            Some(crate::platform::ScreenSlot {
                 position: [166.0, 59.0],
                 no_item_icon: None,
             }),
@@ -552,7 +555,7 @@ pub(super) fn draw_table(
         [r[0] + 1.0, r[1] + 1.0, 16.0, 16.0],
         None,
     );
-    if let Some(table) = mod_api::Identifier::parse("create:schematic_table")
+    if let Some(table) = crate::platform::Identifier::parse("create:schematic_table")
         .ok()
         .and_then(|i| host.item_key(&i))
     {
@@ -579,7 +582,10 @@ pub(super) fn click_table(host: &dyn ClientHost, at: [f32; 2]) -> Option<i32> {
     if files.is_empty() {
         return None;
     }
-    host.play_local_sound(&mod_api::SoundPlay::ui("minecraft:ui.button.click"), 0);
+    host.play_local_sound(
+        &crate::platform::SoundPlay::ui("minecraft:ui.button.click"),
+        0,
+    );
     Some(UPLOAD + CHOSEN.get().min(files.len() - 1) as i32)
 }
 

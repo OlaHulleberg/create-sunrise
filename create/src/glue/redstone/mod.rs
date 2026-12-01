@@ -48,14 +48,14 @@ use super::subsystem::Subsystem;
 use super::world::{try_with_world, with_world};
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use create_engine::parts::StateInfo;
-use mod_api::{
+use crate::platform::{
     BlockState, ClientHost, Compound, Direction, Flow, HostBlockStates, PlayerRef, Registrar,
     RegistrationContext, ScreenClosingEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
+use create_engine::parts::StateInfo;
 
 /// `FactoryPanelSupportBehaviour.notifyLink` of a redstone link (`updateTransmittedSignal`): a
 /// transmitter at `pos` sends again in the level's tick, with its panels' power.
@@ -82,7 +82,10 @@ pub(crate) fn link_receiving(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<bool
 /// `LinkHandler.onBlockActivated` on the client: a click with an item on a redstone link's
 /// frequency slot is the link's (the server tunes it), so the item is not used as well: armour
 /// is not put on, food not eaten (the click is taken, as Create cancels it on both sides).
-fn link_use_predicted(host: &dyn ClientHost, event: &mod_api::RightClickBlockEvent<'_>) -> bool {
+fn link_use_predicted(
+    host: &dyn ClientHost,
+    event: &crate::platform::RightClickBlockEvent<'_>,
+) -> bool {
     let click = event.click;
     let Some(stack) = click.stack else {
         return false;
@@ -125,8 +128,8 @@ const DYED_COLOR: &str = "minecraft:dyed_color";
 /// its colour when dyed (`DYED_COLOR`; Create's `equals` compares nothing else), as
 /// `logistics::items::key_of` names a stack with components ("" for none).
 pub(crate) fn frequency_key(
-    host: &dyn mod_api::Host,
-    stack: Option<&mod_api::ItemStack>,
+    host: &dyn crate::platform::Host,
+    stack: Option<&crate::platform::ItemStack>,
 ) -> String {
     let Some(stack) = stack else {
         return String::new();
@@ -138,7 +141,7 @@ pub(crate) fn frequency_key(
     let Some(colour) = dyed else {
         return id;
     };
-    let mut plain = mod_api::ItemStack::of(stack.item());
+    let mut plain = crate::platform::ItemStack::of(stack.item());
     let patch = Compound::from([(DYED_COLOR.into(), colour)]);
     if plain.set_components(patch).is_err() {
         return id;
@@ -147,7 +150,10 @@ pub(crate) fn frequency_key(
 }
 
 /// The stack a frequency key names, to draw or copy (`Frequency.getStack`).
-pub(crate) fn frequency_stack(host: &dyn mod_api::Host, key: &str) -> Option<mod_api::ItemStack> {
+pub(crate) fn frequency_stack(
+    host: &dyn crate::platform::Host,
+    key: &str,
+) -> Option<crate::platform::ItemStack> {
     if key.is_empty() {
         return None;
     }
@@ -206,7 +212,7 @@ impl Subsystem for Redstone {
     /// `AnalogLeverBlockEntity.addToGoggleTooltip`: its signal strength.
     fn goggle_tooltip(
         &self,
-        _host: &dyn mod_api::ClientHost,
+        _host: &dyn crate::platform::ClientHost,
         pos: [i32; 3],
         block: create_engine::Block,
         lines: &mut Vec<Vec<(String, u32)>>,
@@ -290,7 +296,7 @@ impl Subsystem for Redstone {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let block = |s: u32| info(s).map(|(b, _)| b);
         if old == 0 || new == 0 || block(old) != block(new) {
@@ -351,13 +357,13 @@ impl Subsystem for Redstone {
 
     fn right_click_block(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
-        if let mod_api::HostSide::Client(h) = &host
+        if let crate::platform::HostSide::Client(h) = &host
             && link_use_predicted(&**h, event)
         {
-            *event.cancellation_result = mod_api::InteractionResult::Success;
+            *event.cancellation_result = crate::platform::InteractionResult::Success;
             return Flow::Cancel;
         }
         clipboard_values::right_click_block(host, event)
@@ -366,7 +372,7 @@ impl Subsystem for Redstone {
     fn interaction_key(
         &self,
         host: &mut dyn ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         clipboard_values::interaction_key(host, event)
     }
@@ -409,7 +415,11 @@ impl Subsystem for Redstone {
         switch_screen::screen_closing(host, event);
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         detectors::register_commands(commands);
     }
 
@@ -454,7 +464,7 @@ pub(crate) fn offset(pos: [i32; 3], d: Dir) -> [i32; 3] {
 impl ServerLevel<'_> {
     /// The block name of `state` (`minecraft:redstone_wire`).
     pub(crate) fn state_name(&self, state: BlockState) -> Option<String> {
-        use mod_api::BlockMetadata;
+        use crate::platform::BlockMetadata;
         self.host
             .block_states()
             .name(state.block())
@@ -479,7 +489,7 @@ impl ServerLevel<'_> {
             &mut *self.host,
             sound,
             at,
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             volume,
             pitch,
             None,

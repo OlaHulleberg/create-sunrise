@@ -22,20 +22,20 @@ use super::{center, create_info, in_click_level, name_props, prop};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
-use mod_api::{
+use crate::platform::{
     BlockPart, ClientHost, Command, CommandArgumentValue, CommandSource, Compound, Flow, Hand,
     Host, HostSide, InteractionResult, ItemPart, ItemStack, KeyMappingPreEvent, LivingRef,
     OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
     ServerHost, SoundPlay, SoundSource, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
 use std::cell::{Cell, RefCell};
 
 pub const ITEM: &str = "create:linked_controller";
 
 /// The linked controller's item, for drawing it on lecterns.
-static CONTROLLER_KEY: std::sync::OnceLock<mod_api::ItemKey> = std::sync::OnceLock::new();
+static CONTROLLER_KEY: std::sync::OnceLock<crate::platform::ItemKey> = std::sync::OnceLock::new();
 
 /// The key of whether a lectern controller has a user (`hasUser`), in its block entity's data.
 const LECTERN_USER: &str = "LecternUser";
@@ -50,15 +50,15 @@ const BUTTON_MODEL: &str = "create:item/linked_controller/button";
 /// (`renderDepression`, `buttons` chasing 0 or 1 at 0.4 a tick).
 struct LecternDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LecternDraw {}
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockEntityPart for LecternDraw {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockEntityPart for LecternDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = super::super::states::id(event.state) else {
@@ -89,7 +89,7 @@ impl mod_api::BlockEntityPart for LecternDraw {
         if !(active && draw_powered(draw, host, mine.then_some(t))) {
             draw.item(
                 &ItemStack::of(*key),
-                mod_api::ItemDisplayContext::None,
+                crate::platform::ItemDisplayContext::None,
                 None,
                 0,
             );
@@ -105,7 +105,7 @@ impl mod_api::BlockEntityPart for LecternDraw {
 /// buttons where Create puts them, each sunk by up to 3/4 px as it is pressed when `depression`
 /// (the frame's partial tick) is given. False when the models are missing.
 fn draw_powered(
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     host: &dyn ClientHost,
     depression: Option<f32>,
 ) -> bool {
@@ -113,7 +113,7 @@ fn draw_powered(
     else {
         return false;
     };
-    let options = mod_api::TerrainModelOptions::default;
+    let options = crate::platform::TerrainModelOptions::default;
     // A model is drawn about its centre, as the item renderer does.
     draw.push();
     draw.translate([-0.5; 3]);
@@ -154,13 +154,13 @@ fn draw_powered(
 }
 
 /// The standalone model `id`, resolved once.
-fn model(host: &dyn ClientHost, id: &'static str) -> Option<mod_api::ModelRef> {
+fn model(host: &dyn ClientHost, id: &'static str) -> Option<crate::platform::ModelRef> {
     if let Some(m) = MODELS.with_borrow(|m| m.get(id).copied()) {
         return Some(m);
     }
     let m = host
         .render_assets()
-        .model(&mod_api::Identifier::parse(id).ok()?)
+        .model(&crate::platform::Identifier::parse(id).ok()?)
         .ok()?;
     MODELS.with_borrow_mut(|c| c.insert(id, m));
     Some(m)
@@ -189,7 +189,7 @@ thread_local! {
     /// The buttons' presses (`LinkedControllerItemRenderer.buttons`): a tick ago and now.
     static BUTTONS: RefCell<[(f32, f32); 6]> = const { RefCell::new([(0.0, 0.0); 6]) };
     /// The lecterns' partial models, resolved.
-    static MODELS: RefCell<std::collections::HashMap<&'static str, mod_api::ModelRef>> =
+    static MODELS: RefCell<std::collections::HashMap<&'static str, crate::platform::ModelRef>> =
         RefCell::new(std::collections::HashMap::new());
     /// What each lectern controller's block entity was last told of its user (none yet after
     /// it loads: told once).
@@ -260,7 +260,7 @@ impl Subsystem for Controller {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let lectern = |s: u32| create_info(s).map(|(b, _)| b) == Some(Block::LecternController);
         let (was, is) = (lectern(old), lectern(new));
@@ -382,7 +382,11 @@ impl Subsystem for Controller {
         }
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         commands.push(Command::op(
             "create_debug controller <button:integer> <items:text>",
             2,
@@ -448,7 +452,7 @@ fn is_controller(host: &dyn Host, s: Option<&ItemStack>) -> bool {
 
 /// A new controller holding `items`.
 fn controller_stack(host: &dyn Host, items: &[String]) -> Option<ItemStack> {
-    let key = host.item_key(&mod_api::Identifier::parse(ITEM).ok()?)?;
+    let key = host.item_key(&crate::platform::Identifier::parse(ITEM).ok()?)?;
     let mut stack = ItemStack::of(key);
     set_controller_items(&mut stack, items);
     Some(stack)
@@ -492,7 +496,7 @@ pub(crate) fn sync_movement_capture(host: &mut dyn ClientHost) {
     for mapping in MAPPINGS {
         let down = !captured && crate::glue::keys::physical_down(&*host, mapping);
         if let Err(error) = crate::glue::keys::set_down(host, mapping, down)
-            && error != mod_api::MappingError::Unavailable
+            && error != crate::platform::MappingError::Unavailable
         {
             crate::create_log!("[create] could not set movement mapping {mapping}: {error:?}");
         }
@@ -558,7 +562,7 @@ fn sneaking(host: &dyn Host, player: Option<PlayerRef>) -> bool {
         .unwrap_or(false)
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for ControllerItem {
     /// `LinkedControllerItem.use`: not sneaking, the controller toggles on its holder's client.
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
@@ -589,10 +593,10 @@ impl ItemPart for ControllerItem {
     /// Elsewhere the item's own use follows (`use_item`).
     fn on_item_use_first(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut OnItemUseFirstEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -873,17 +877,17 @@ fn held_controller(host: &dyn ServerHost, living: LivingRef) -> Option<(Hand, It
 
 struct LecternPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LecternPart {
     /// A click on a lectern controller (`LecternControllerBlock.useItemOn`): sneaking with a
     /// controller swaps it for the lectern's; sneaking otherwise takes the lectern's off
     /// (`replaceWithLectern`); else a player in range uses it.
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let me = host.player(event.click.player)?;

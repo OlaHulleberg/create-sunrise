@@ -184,6 +184,9 @@ pub struct Part {
     /// A belt segment's controller (its chain's start): segments of one belt turn together
     /// (`BeltBlockEntity.propagateRotationTo`).
     pub belt: Option<[i32; 3]>,
+    /// Shafts that are a belt segment's pulley, which `BeltBlock.hasShaftTowards` finds through
+    /// the level's block entity (`hasPulley`): a removed segment has none.
+    pub pulley: bool,
     /// A sloped belt segment reaches its neighbours on the slope, across an edge
     /// (`BeltBlockEntity.canPropagateDiagonally`).
     pub diagonal: bool,
@@ -291,6 +294,7 @@ impl Part {
             capacity: 0.0,
             impact: 0.0,
             belt: None,
+            pulley: false,
             diagonal: false,
             chain: None,
             couple: None,
@@ -473,8 +477,9 @@ struct Node {
     stamp: u64,
     state: KineticState,
     live: bool,
-    /// Set or replaced since the last solve: reported even when its speed is unchanged, so the
-    /// game shows every part (a still one too).
+    /// Placed, replaced or cleared since the last solve, and so with no speed of its own until
+    /// that solve attaches and reports it ([`Kinetics::unsolved`]). A speed the propagation or
+    /// a generator sets is the part's at once.
     fresh: bool,
     report_queued: bool,
     load_origin: LoadOrigin,
@@ -506,6 +511,9 @@ pub struct Kinetics {
     /// While the level walks its block entities ([`Kinetics::level_walks`]): those registered
     /// since it began, the only ones the solve still ticks.
     late: Option<Vec<[i32; 3]>>,
+    /// The walk itself is under way: an entity registered now waits for the next pass, as
+    /// `Level.addBlockEntityTicker` puts it among the pending tickers.
+    in_walk: bool,
     /// Parts joined to parts beyond their neighbours at ratio 1 (chain conveyors' chains,
     /// `ChainConveyorBlockEntity.propagateRotationTo`): both sides list each other.
     far: HashMap<[i32; 3], Vec<[i32; 3]>>,
@@ -516,8 +524,9 @@ pub struct Kinetics {
     changed: Vec<u32>,
     saved_dirty: HashSet<[i32; 3]>,
     pending_events: Vec<Event>,
-    /// Synchronous KineticBlockEntity.onSpeedChanged callbacks, separate from reports.
-    speed_notifications: Vec<([i32; 3], f32)>,
+    /// Synchronous KineticBlockEntity.onSpeedChanged callbacks, separate from reports: the part,
+    /// its `prevSpeed` and its `getSpeed()` after.
+    speed_notifications: Vec<([i32; 3], f32, f32)>,
     /// Sequenced gearshifts' sequences (`SequencedGearshiftBlockEntity`).
     sequencers: HashMap<[i32; 3], crate::sequencer::Sequencer>,
     /// Their block states as `run` set them, for the host to show.
@@ -545,6 +554,9 @@ pub struct Kinetics {
     base_pass: u64,
     /// The entities whose base tick the host interrupted after `initialize`.
     begun: Vec<u32>,
+    /// The entity whose subclass tick runs before its `super.tick()` ([`Kinetics::hold_turn`]):
+    /// its slot stays its own until [`Kinetics::finish_held_turn`], removed or not.
+    held: Option<u32>,
 }
 
 /// Create's BlockPos.asLong, used by GeneratingKineticBlockEntity.createNetworkId.
@@ -755,8 +767,9 @@ impl Kinetics {
         }
     }
 
-    /// Whether the part at `pos` is waiting for its first solve: a part just placed or loaded
-    /// has no speed yet, and its first solve reports one. False where there is none.
+    /// Whether the part at `pos` has no speed of its own yet: placed, replaced or cleared, it
+    /// reads 0 until a solve attaches and reports it. The speed a change gave it is known at
+    /// once, so what a speed change told of it can act on it. False where there is no part.
     pub fn unsolved(&self, pos: [i32; 3]) -> bool {
         self.at
             .get(&pos)
@@ -835,11 +848,12 @@ impl Kinetics {
                 self.remove_source(existing);
                 self.nodes[existing as usize].part = part;
                 self.nodes[existing as usize].state.update_speed = true;
+                // Detached, it has no speed until its next tick attaches it again.
+                self.nodes[existing as usize].fresh = true;
             }
             self.pending_events.extend(events);
             // A value change keeps the entity, so its stamp and every ticket keyed by it stay:
             // `validationCountdown` and the generator's reactivation are untouched in Java.
-            self.nodes[existing as usize].fresh = true;
             self.mark_changed(existing);
             self.dirty.push(existing);
             return;
@@ -867,6 +881,7 @@ impl Kinetics {
         };
         self.at.insert(pos, id);
         if let Some(late) = &mut self.late
+            && !self.in_walk
             && self.order.registration_order(pos).is_none()
         {
             late.push(pos);
@@ -887,27 +902,24 @@ impl Kinetics {
     }
 
     /// `KineticBlock.onPlace` / `updateIndirectNeighbourShapes`: retain the entity,
-    /// changing its state-derived part without invoking updateGeneratedRotation.
-    pub fn change_block_state(&mut self, pos: [i32; 3], part: Part, equivalent: bool) {
+    /// changing its state-derived part without invoking updateGeneratedRotation. A write that
+    /// keeps its kinetic information (`preventSpeedUpdate`, or `UPDATE_KNOWN_SHAPE`) changes
+    /// nothing else: no speed is sent and no `onSpeedChanged` follows.
+    pub fn change_block_state(&mut self, pos: [i32; 3], part: Part, retain: bool) {
         let part = self.entity_part(pos, part);
         let Some(&id) = self.at.get(&pos) else {
             self.set(pos, part);
             return;
         };
         self.nodes[id as usize].part = part;
-        if equivalent {
-            let n = &mut self.nodes[id as usize];
-            n.fresh = true;
-            self.mark_changed(id);
-            self.dirty.push(id);
-        } else {
+        if !retain {
             self.clear_kinetic_information(id);
         }
     }
 
     /// `KineticBlock.updateIndirectNeighbourShapes` after a state write that is not kinetically
     /// equivalent: `clearKineticInformation` (no detach, no network removal), then
-    /// `updateSpeed = true`.
+    /// `updateSpeed = true`: it has no speed until its next tick attaches it again.
     fn clear_kinetic_information(&mut self, id: u32) {
         let n = &mut self.nodes[id as usize];
         n.state.speed = 0.0;
@@ -1055,8 +1067,39 @@ impl Kinetics {
             }
         }
         self.nodes[id as usize].live = false;
-        self.free.push(id);
+        if self.nodes[id as usize].part.pulley {
+            self.nodes[id as usize].part.shafts = 0;
+        }
+        if self.held != Some(id) {
+            self.free.push(id);
+        }
         self.removed.push(pos);
+    }
+
+    /// A subclass tick begins at `pos` before its `super.tick()` (`BeltBlockEntity.tick`'s
+    /// `initBelt`): the level ticks the entity it holds, whatever that work does to the block.
+    pub fn hold_turn(&mut self, pos: [i32; 3]) {
+        self.held = self.at.get(&pos).copied();
+    }
+
+    /// The rest of `KineticBlockEntity.tick` for the entity [`Kinetics::hold_turn`] held, when
+    /// the work before `super.tick()` removed it: Java goes on ticking the removed entity. Its
+    /// attach can still join it to a network, and a first tick's `initialize` reads it back
+    /// into its network (`addSilently`) as a member the next recalculation prunes. An entity
+    /// still in the level takes its turn as usual.
+    pub fn finish_held_turn(&mut self) {
+        let Some(id) = self.held.take() else {
+            return;
+        };
+        if self.nodes[id as usize].live {
+            return;
+        }
+        let mut events = Vec::new();
+        if self.begin_tick(id, &mut events) {
+            self.finish_base(id, self.now, &mut events);
+        }
+        self.pending_events.extend(events);
+        self.free.push(id);
     }
 
     /// The positions whose parts left since the last call (for the game to hide them).
@@ -1144,6 +1187,13 @@ impl Kinetics {
         let id = *self.at.get(&pos)?;
         let net = self.nodes[id as usize].state.net;
         Some(self.networks.totals(net, &self.nodes))
+    }
+
+    /// The members of a part's network that `KineticNetwork.calculateStress` would prune, those
+    /// no longer the level's block entity, counted without changing the registry.
+    pub fn network_stale_members(&self, pos: [i32; 3]) -> Option<u32> {
+        let net = self.nodes[*self.at.get(&pos)? as usize].state.net?;
+        Some(self.networks.stale_members(net, &self.nodes))
     }
 
     /// The speed a part generates (`getGeneratedSpeed`), 0 for one that does not.
@@ -1293,7 +1343,7 @@ impl Kinetics {
             let n = &mut self.nodes[id as usize];
             n.state.overstressed = over;
             n.state.speed = shown;
-            self.speed_notifications.push((n.pos, shown));
+            self.speed_notifications.push((n.pos, previous, shown));
             self.mark_changed(id);
             self.on_speed_changed(id, previous);
         }
@@ -1364,8 +1414,9 @@ impl Kinetics {
         }
     }
 
-    /// Deliver onSpeedChanged before a subclass continues its tick.
-    pub(crate) fn take_speed_notifications(&mut self) -> Vec<([i32; 3], f32)> {
+    /// Deliver onSpeedChanged before a subclass continues its tick: the part, `prevSpeed` and
+    /// `getSpeed()` after.
+    pub(crate) fn take_speed_notifications(&mut self) -> Vec<([i32; 3], f32, f32)> {
         std::mem::take(&mut self.speed_notifications)
     }
 
@@ -1409,6 +1460,13 @@ impl Kinetics {
     /// ([`Kinetics::tick_registered_base`]): the solve then ticks only those registered after.
     pub fn level_walks(&mut self) {
         self.late.get_or_insert_with(Vec::new);
+        self.in_walk = true;
+    }
+
+    /// The level's walk of its block entities is over: what registers from now on ticks in
+    /// the solve of this pass.
+    pub fn level_walked(&mut self) {
+        self.in_walk = false;
     }
 
     /// A turn whose `KineticBlockEntity.tick` does not run: the entity's subclass returned
@@ -1461,11 +1519,14 @@ impl Kinetics {
     }
 
     fn begin_base(&mut self, id: u32, events: &mut Vec<Event>) -> bool {
-        if !self.nodes[id as usize].live
-            || self.nodes[id as usize]
-                .state
-                .lifecycle
-                .ran(self.base_pass + 1)
+        self.nodes[id as usize].live && self.begin_tick(id, events)
+    }
+
+    fn begin_tick(&mut self, id: u32, events: &mut Vec<Event>) -> bool {
+        if self.nodes[id as usize]
+            .state
+            .lifecycle
+            .ran(self.base_pass + 1)
         {
             return false;
         }
@@ -2226,6 +2287,23 @@ mod tests {
     }
 
     #[test]
+    fn a_state_write_that_keeps_kinetic_information_reports_nothing() {
+        // `KineticBlock.onPlace` with `preventSpeedUpdate`, or an `UPDATE_KNOWN_SHAPE` write:
+        // no `clearKineticInformation`, no speed sent, no `onSpeedChanged`.
+        let mut k = Kinetics::new();
+        k.set([-1, 0, 0], motor(Dir::East, 16.0));
+        k.set([0, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        k.advance();
+        solve(&mut k);
+        k.change_block_state([0, 0, 0], Part::shaft(Axis::X), true);
+        k.advance();
+        assert!(solve(&mut k).is_empty());
+        assert_eq!(k.speed([0, 0, 0]), Some(16.0));
+        assert!(!k.unsolved([0, 0, 0]));
+    }
+
+    #[test]
     fn a_gearshift_power_change_detaches_without_owing_an_entity_attach() {
         // GearshiftBlock.neighborChanged: handleRemoved, a scheduled tick and an equivalent
         // state write. `updateSpeed` stays false; only GearshiftBlock.tick attaches again.
@@ -2522,6 +2600,35 @@ mod tests {
         assert_eq!(k.take_removed(), [[0, 0, 0]]);
         assert!(k.take_removed().is_empty());
         assert_eq!(k.parts().count(), 0);
+    }
+
+    #[test]
+    fn a_part_is_unsolved_only_until_the_solve_after_it_is_placed_or_cleared() {
+        let mut k = Kinetics::new();
+        let (motor_pos, shaft) = ([0, 0, 0], [1, 0, 0]);
+        k.set(motor_pos, motor(Dir::East, 16.0));
+        k.set(shaft, Part::shaft(Axis::X));
+        // Placed: no speed until the solve attaches and reports them.
+        assert!(k.unsolved(motor_pos) && k.unsolved(shaft));
+        solve(&mut k);
+        assert!(!k.unsolved(motor_pos) && !k.unsolved(shaft));
+        // The speed a generator's new setting gives is the part's at once.
+        k.set(motor_pos, motor(Dir::East, -16.0));
+        assert_eq!(k.speed(shaft), Some(-16.0));
+        assert!(!k.unsolved(motor_pos) && !k.unsolved(shaft));
+        // So is the one a removal leaves.
+        k.remove(motor_pos);
+        assert_eq!(k.speed(shaft), Some(0.0));
+        assert!(!k.unsolved(shaft));
+        // A state write that is not kinetically equivalent clears it: none until its next tick
+        // attaches it again.
+        k.change_block_state(shaft, Part::shaft(Axis::X), false);
+        assert_eq!(k.speed(shaft), Some(0.0));
+        assert!(k.unsolved(shaft));
+        k.advance();
+        solve(&mut k);
+        assert!(!k.unsolved(shaft));
+        assert!(!k.unsolved([9, 9, 9]), "no part there");
     }
 
     #[test]
@@ -2838,6 +2945,21 @@ mod tests {
         assert_eq!(saved.stress, 0.0);
         assert_eq!(saved.added_capacity, 0.0);
         assert_eq!(saved.added_stress, 0.0);
+    }
+
+    #[test]
+    fn an_unloaded_member_counts_as_stale() {
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        k.set([2, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        assert_eq!(k.network_membership([0, 0, 0]).unwrap().1, 3);
+        assert_eq!(k.network_stale_members([0, 0, 0]), Some(0));
+        k.unload([2, 0, 0]);
+        assert_eq!(k.network_membership([0, 0, 0]).unwrap().1, 3);
+        assert_eq!(k.network_stale_members([0, 0, 0]), Some(1));
+        assert_eq!(k.network_stale_members([2, 0, 0]), None);
     }
 
     #[test]

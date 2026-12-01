@@ -8,13 +8,13 @@ use super::super::persist;
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, creative, dir, flag, girders, prop, with, with_props};
-use create_engine::Block;
-use create_engine::decor;
-use create_engine::kinetics::{Axis, Dir};
-use mod_api::{
+use crate::platform::{
     BlockFace, BlockState, HostBlockStates, ItemPart, ItemStack, LevelHost, OnBlockPlacedByEvent,
     PlayerRef, Registrar, ServerHost, StateForPlacementEvent, Text,
 };
+use create_engine::Block;
+use create_engine::decor;
+use create_engine::kinetics::{Axis, Dir};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in [Block::FactoryGauge, Block::Placard] {
@@ -61,11 +61,11 @@ fn props_on(
 
 struct Placement;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Placement {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Placement {
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
@@ -142,7 +142,7 @@ fn dir_of(face: BlockFace) -> Dir {
 /// The items of the blocks whose placement Create finishes after the template's.
 struct Placed;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Placed {
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let Some(id) = states::id(event.state) else {
@@ -254,12 +254,12 @@ fn refuse(lv: &mut ServerLevel<'_>, pos: [i32; 3], placer: Option<PlayerRef>, st
 /// FactoryPanelBlock and PlacardBlock.canAttachLenient: any collision behind the face.
 struct LenientSupport;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for LenientSupport {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for LenientSupport {
     fn can_survive(
         &self,
-        level: mod_api::LevelSide<'_>,
-        event: &mut mod_api::CanSurviveEvent,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
     ) -> Option<bool> {
         let (level, _) = states::level_view(level);
         let (_, info) = states::level_info(level, event.state)?;

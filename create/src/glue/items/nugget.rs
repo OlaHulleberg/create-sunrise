@@ -2,11 +2,13 @@
 //! experience orbs, 3 points a nugget, and used up.
 
 use super::{held, set_held, sneaking};
-use mod_api::{Compound, HostSide, InteractionResult, ItemPart, ServerHost, Tag, UseItemEvent};
+use crate::platform::{
+    Compound, HostSide, InteractionResult, ItemPart, ServerHost, Tag, UseItemEvent,
+};
 
 pub(super) struct Nugget;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Nugget {
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         if let HostSide::Server(host) = host {

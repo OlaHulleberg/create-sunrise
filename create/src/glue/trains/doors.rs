@@ -10,8 +10,8 @@
 
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{Compound, Tag};
 
 /// `DoorControlBehaviour`'s data key.
 pub const KEY: &str = "DoorControl";
@@ -229,7 +229,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 &mut *lv.host,
                 "minecraft:block.iron_door.open",
                 p,
-                mod_api::SoundSource::Blocks,
+                crate::platform::SoundSource::Blocks,
                 0.125,
                 1.0,
                 None,

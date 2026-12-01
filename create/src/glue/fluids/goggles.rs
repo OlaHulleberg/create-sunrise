@@ -5,9 +5,9 @@
 
 use super::super::states;
 use super::{BOILER, TANK, tank_in};
+use crate::platform::{ClientHost, Compound, Tag};
 use create_engine::Block;
 use create_engine::tank::{MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
-use mod_api::{ClientHost, Compound, Tag};
 
 /// The block entity data of the block at `pos` this client has.
 fn data_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Compound> {

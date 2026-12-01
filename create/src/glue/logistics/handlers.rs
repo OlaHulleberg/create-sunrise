@@ -7,20 +7,20 @@
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::items::filters;
-use create_engine::Block;
-use mod_api::{
+use crate::platform::{
     BlockEntityItemError, BlockEntityRef, BlockSide, ItemResource, ItemStack, LevelRef,
     Overanswered, ResourceHandler, ServerHost, TransactionContext, TransactionError,
 };
+use create_engine::Block;
 
 /// The engine's index of `level`.
-fn dim_of(host: &dyn mod_api::Host, level: LevelRef) -> Option<usize> {
+fn dim_of(host: &dyn crate::platform::Host, level: LevelRef) -> Option<usize> {
     level_index(&level.dimension().id(host).map(str::to_owned)?)
 }
 
 /// The Create block at `pos` and its state's facts.
 fn block_at(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     level: LevelRef,
     pos: [i32; 3],
 ) -> Option<(Block, create_engine::parts::StateInfo)> {
@@ -31,11 +31,11 @@ fn block_at(
 /// Offers the handler `side` asks the block of: a depot's, a belt segment's, a vault's or a
 /// chute's; none for the rest.
 pub fn offer(
-    _level: &dyn mod_api::LevelHost,
+    _level: &dyn crate::platform::LevelHost,
     side: BlockSide,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     _entity: BlockEntityRef,
-    offer: &mut mod_api::BlockCapabilityOffer<'_, dyn ResourceHandler<ItemResource>>,
+    offer: &mut crate::platform::BlockCapabilityOffer<'_, dyn ResourceHandler<ItemResource>>,
 ) {
     if let Some(handler) = provide(side, state) {
         offer.offer(|| handler);
@@ -44,7 +44,7 @@ pub fn offer(
 
 fn provide(
     side: BlockSide,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
 ) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
     let id = states::id(state)?;
     let block = with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten()?;
@@ -93,23 +93,27 @@ struct At {
 }
 
 impl At {
-    fn entity(&self, host: &dyn mod_api::Host, pos: [i32; 3]) -> Option<BlockEntityRef> {
+    fn entity(&self, host: &dyn crate::platform::Host, pos: [i32; 3]) -> Option<BlockEntityRef> {
         host.block_entity(self.level, pos)
     }
 }
 
-fn read(host: &dyn mod_api::Host, e: Option<BlockEntityRef>, slot: usize) -> Option<ItemStack> {
+fn read(
+    host: &dyn crate::platform::Host,
+    e: Option<BlockEntityRef>,
+    slot: usize,
+) -> Option<ItemStack> {
     e?.item_slot(host, slot as u32).ok().flatten()
 }
 
-fn limit(host: &dyn mod_api::Host, resource: &ItemResource) -> u32 {
+fn limit(host: &dyn crate::platform::Host, resource: &ItemResource) -> u32 {
     host.max_stack_size(resource.item())
         .unwrap_or(64)
         .clamp(1, 64)
 }
 
 /// `getStackInSlot(slot).getOrDefault(MAX_STACK_SIZE, 64)`.
-fn held_limit(host: &dyn mod_api::Host, e: Option<BlockEntityRef>, slot: usize) -> u32 {
+fn held_limit(host: &dyn crate::platform::Host, e: Option<BlockEntityRef>, slot: usize) -> u32 {
     read(host, e, slot).map_or(64, |s| host.max_stack_size(s.item()).unwrap_or(64))
 }
 
@@ -334,7 +338,7 @@ impl BeltItems {
     /// the segment's offset in its belt.
     fn stack_at(
         &self,
-        host: &dyn mod_api::Host,
+        host: &dyn crate::platform::Host,
     ) -> Option<([i32; 3], i32, create_engine::belt::Item)> {
         let dim = dim_of(host, self.0.level)?;
         with_world(|w| {
@@ -605,7 +609,7 @@ fn chute_given(host: &mut dyn ServerHost, at: At) {
 }
 
 /// `ChuteBlockEntity.canAcceptItem` / `SmartChuteBlockEntity.canAcceptItem`.
-fn accepts(host: &dyn mod_api::Host, at: At, stack: &ItemStack) -> bool {
+fn accepts(host: &dyn crate::platform::Host, at: At, stack: &ItemStack) -> bool {
     match block_at(host, at.level, at.pos) {
         Some((Block::Chute, _)) => true,
         Some((Block::SmartChute, info)) => {

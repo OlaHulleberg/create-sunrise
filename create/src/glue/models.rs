@@ -8,8 +8,8 @@
 //! without its own `uv` is left out (Create's partials give every face one).
 
 use super::pipelines::{Pose, face_corners};
-use mod_api::serde_json::{Map, Value};
-use mod_api::{BlockEntityDrawContext, ClientHost, Identifier, PackType};
+use crate::platform::serde_json::{Map, Value};
+use crate::platform::{BlockEntityDrawContext, ClientHost, Identifier, PackType};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -76,7 +76,7 @@ pub fn get(host: &dyn ClientHost, id: &'static str) -> Option<Rc<Model>> {
         let reader = host
             .open_resource(PackType::ClientResources, &name)
             .ok()??;
-        match mod_api::serde_json::from_reader(reader).ok()? {
+        match crate::platform::serde_json::from_reader(reader).ok()? {
             Value::Object(o) => Some(o),
             _ => None,
         }
@@ -208,7 +208,7 @@ pub fn cubes(draw: &mut dyn BlockEntityDrawContext, model: &Model, tint: u32) {
 
 /// `model`'s faces placed by `pose`, in `color`, as quads of a world pipeline that samples one
 /// sprite: each face's uv in that sprite, turned by its `rotation` as a baked face's are.
-pub fn quads(pose: &Pose, model: &Model, color: u32, out: &mut Vec<mod_api::PipelineQuad>) {
+pub fn quads(pose: &Pose, model: &Model, color: u32, out: &mut Vec<crate::platform::PipelineQuad>) {
     for e in &model.elements {
         let pose = match e.rotation {
             Some((axis, angle, origin)) => pose.rotate(
@@ -237,7 +237,7 @@ pub fn quads(pose: &Pose, model: &Model, color: u32, out: &mut Vec<mod_api::Pipe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::serde_json::json;
+    use crate::platform::serde_json::json;
 
     /// A made-up model and parent, in the format's shape.
     fn file(id: &str) -> Option<Map<String, Value>> {

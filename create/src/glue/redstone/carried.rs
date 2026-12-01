@@ -7,10 +7,10 @@
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::observe::Observer;
-use mod_api::{Compound, Tag};
 
 const LINK: &str = "LinkFrequency";
 const LINK_TRANSMIT: &str = "LinkTransmit";

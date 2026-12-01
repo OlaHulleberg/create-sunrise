@@ -39,6 +39,13 @@ use super::{net, persist, stock};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::{
+    AnalogOutputEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost,
+    Command, CommandArgumentValue, CommandSource, Compound, Direction, Flow, Hand,
+    HasAnalogOutputEvent, InteractionResult, ItemDisplayContext, ItemKey, ItemStack, LevelHost,
+    NeighbourUpdate, PlayerRef, Registrar, RegistrationContext, ResourceHandler as _, ServerHost,
+    SoundSource, Tag, Text, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::chain_conveyor::{self as chain, Drawn, Parcel};
 use create_engine::kinetics::Dir;
@@ -46,13 +53,6 @@ use create_engine::package;
 use create_engine::port::{Out, Packaging, Target};
 use create_engine::pos::saturating_add as add;
 use inv::Inv;
-use mod_api::{
-    AnalogOutputEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost,
-    Command, CommandArgumentValue, CommandSource, Compound, Direction, Flow, Hand,
-    HasAnalogOutputEvent, InteractionResult, ItemDisplayContext, ItemKey, ItemStack, LevelHost,
-    NeighbourUpdate, PlayerRef, Registrar, RegistrationContext, ResourceHandler as _, ServerHost,
-    SoundSource, Tag, Text, UseItemOnEvent,
-};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -185,7 +185,7 @@ fn speed_of(dim: usize, pos: [i32; 3]) -> f32 {
 }
 
 /// `minecraft:happy_villager`, for a postbox trading with a train.
-static HAPPY: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static HAPPY: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 
 /// A postbox used on the station at `station` by `player` (`onUse`): chosen for the next
 /// postbox placed.
@@ -203,10 +203,12 @@ pub(crate) fn package_stations(
 }
 
 /// `minecraft:block`, for the rope's dust as a frogport catches.
-static BLOCK_PARTICLE: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static BLOCK_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
+    std::sync::OnceLock::new();
 
 /// `minecraft:dust`, for a frogport's line to its point (`animateConnection`).
-static DUST_PARTICLE: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static DUST_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
+    std::sync::OnceLock::new();
 
 pub struct Packages;
 
@@ -276,21 +278,21 @@ impl Subsystem for Packages {
     /// (taken on both sides; the server keeps the first conveyor chosen).
     fn right_click_block(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         let click = event.click;
-        let id = |h: &dyn mod_api::Host| click.stack.map(|s| s.item().name(h));
+        let id = |h: &dyn crate::platform::Host| click.stack.map(|s| s.item().name(h));
         let chains = match &host {
-            mod_api::HostSide::Client(h) => id(&**h),
-            mod_api::HostSide::Server(h) => id(&**h),
+            crate::platform::HostSide::Client(h) => id(&**h),
+            crate::platform::HostSide::Server(h) => id(&**h),
         };
         // `PackagePortTargetSelectionHandler.onUse`: a postbox used on a station chooses it.
         if chains
             .as_deref()
             .is_some_and(|i| i.starts_with("create:") && i.ends_with("_postbox"))
         {
-            if let mod_api::HostSide::Client(h) = host
+            if let crate::platform::HostSide::Client(h) = host
                 && click.hand == Hand::Main
                 && frog_target::choose_station(h, click.pos)
             {
@@ -301,7 +303,7 @@ impl Subsystem for Packages {
         }
         if chains.as_deref() == Some("create:package_frogport") {
             // `ChainConveyorInteractionHandler.onUse`: a chain point under the crosshair.
-            if let mod_api::HostSide::Client(h) = host
+            if let crate::platform::HostSide::Client(h) = host
                 && click.hand == Hand::Main
                 && frog_target::use_on_chain(h)
             {
@@ -314,7 +316,7 @@ impl Subsystem for Packages {
             return Flow::Continue;
         }
         match host {
-            mod_api::HostSide::Client(host) => {
+            crate::platform::HostSide::Client(host) => {
                 let Some(level) = host.level(host.dimension()) else {
                     return Flow::Continue;
                 };
@@ -330,7 +332,7 @@ impl Subsystem for Packages {
                     return Flow::Continue;
                 }
             }
-            mod_api::HostSide::Server(host) => {
+            crate::platform::HostSide::Server(host) => {
                 let Some(player) = host.player(click.player) else {
                     return Flow::Continue;
                 };
@@ -382,7 +384,7 @@ impl Subsystem for Packages {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let (o, n) = (
             block_of(old).filter(|b| ours(*b)),
@@ -556,7 +558,7 @@ impl Subsystem for Packages {
     fn screen_render_post(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         port_screen::screen_render_post(host, event);
     }
@@ -564,7 +566,7 @@ impl Subsystem for Packages {
     fn screen_mouse_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         port_screen::screen_mouse_pressed(host, event)
     }
@@ -572,7 +574,7 @@ impl Subsystem for Packages {
     fn screen_key_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+        event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         port_screen::screen_key_pressed(host, event)
     }
@@ -580,19 +582,23 @@ impl Subsystem for Packages {
     fn screen_char_typed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenCharTypedPreEvent<'_>,
+        event: &mut crate::platform::ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         port_screen::screen_char_typed(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+    fn screen_closing(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
         port_screen::screen_closing(host, event);
     }
 
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         frog_draw::submit_custom_geometry(host, event);
     }
@@ -600,7 +606,7 @@ impl Subsystem for Packages {
     fn prepare_render_buffers(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         frog_target::prepare_render_buffers(host, event);
     }
@@ -657,7 +663,11 @@ impl Subsystem for Packages {
 
     /// Our debug commands, standing in for the clipboard (`address`; signs are read), the frogport
     /// item's selection (`frogport`) and the chain item (`chain`, `unchain`).
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         for usage in [
             "create_debug address <pos:block_pos> <address:text>",
             "create_debug frogport <pos:block_pos> <target:text>",
@@ -713,9 +723,9 @@ impl Subsystem for Packages {
 
 /// The `ITEMS` handler of the packager `side` asks, if it is one (`automation`).
 pub(crate) fn packager_items(
-    side: mod_api::BlockSide,
+    side: crate::platform::BlockSide,
     dim: usize,
-) -> Option<Box<dyn mod_api::ResourceHandler<mod_api::ItemResource>>> {
+) -> Option<Box<dyn crate::platform::ResourceHandler<crate::platform::ItemResource>>> {
     if !present() {
         return None;
     }
@@ -1276,7 +1286,7 @@ fn update_sign_address(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) {
 
 /// The written text of the sign at `pos` (`getSign`): its front's lines, else its back's.
 fn sign_text(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let state = lv.block_state(pos)?;
     if crate::glue::block_in_tag(host.tags(), state.block(), "minecraft:all_signs") != Some(true) {
         return None;
@@ -1402,7 +1412,7 @@ fn attempt_repackage(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) {
                 .collect(),
         });
     }
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let time = lv.game_time();
     let boxes = create_engine::stock::repack(
         &frags,
@@ -1770,7 +1780,7 @@ pub fn arm_extract(lv: &mut ServerLevel<'_>, pos: [i32; 3], simulate: bool) -> O
 /// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's screen.
 pub(crate) fn use_port(
     host: &mut dyn ServerHost,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     if player.entity().is_shift_key_down(&*host) == Some(true) {
@@ -1851,13 +1861,13 @@ fn address_to_clipboard(clip: &ItemStack, address: &str) -> Option<(ItemStack, S
 /// read of each.
 struct PackageBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for PackageBlock {
     /// A packager's slots changed: automation took its box or put a package in (`automation`).
     fn contents_changed(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut mod_api::ContentsChangedEvent,
+        event: &mut crate::platform::ContentsChangedEvent,
     ) {
         let Some(dimension) = event
             .level
@@ -1887,10 +1897,10 @@ impl BlockPart for PackageBlock {
 
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let b = block_of(states::id(event.state)?)?;
@@ -1913,10 +1923,10 @@ impl BlockPart for PackageBlock {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide<'_>,
-        event: &mut mod_api::UseWithoutItemEvent<'_>,
+        host: crate::platform::HostSide<'_>,
+        event: &mut crate::platform::UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         if block_of(states::id(event.state)?)? != Block::PackageFrogport {
@@ -1931,7 +1941,7 @@ impl BlockPart for PackageBlock {
 
     fn analog_output(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
+        _level: &mut dyn crate::platform::LevelRandomHost,
         event: &mut AnalogOutputEvent,
     ) {
         let Some(dim) = level_index(event.dimension.key().id()) else {
@@ -2015,7 +2025,7 @@ thread_local! {
 }
 
 fn chain_status(lv: &mut ServerLevel<'_>, player: PlayerRef, key: &str, red: bool) {
-    let mut style = mod_api::text::TextStyle::default();
+    let mut style = crate::platform::text::TextStyle::default();
     if red {
         style.color = Some("red".to_owned());
     }
@@ -2335,7 +2345,7 @@ fn rigging(item: &str) -> Option<&'static str> {
 type SentChains = HashMap<(usize, [i32; 3]), (Vec<i32>, bool)>;
 
 thread_local! {
-    static CONVEYOR_MODEL_REFS: RefCell<HashMap<&'static str, mod_api::ModelRef>> =
+    static CONVEYOR_MODEL_REFS: RefCell<HashMap<&'static str, crate::platform::ModelRef>> =
         RefCell::new(HashMap::new());
     /// What each conveyor's block entity was last told of its chains.
     static CHAINS_SENT: RefCell<SentChains> =
@@ -2343,7 +2353,7 @@ thread_local! {
 }
 
 fn conveyor_model(
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     host: &dyn ClientHost,
     file: &'static str,
 ) {
@@ -2352,7 +2362,7 @@ fn conveyor_model(
             .then(|| CONVEYOR_MODEL_REFS.with_borrow(|m| m.get(file).copied()))
             .flatten();
         let model = cached.or_else(|| {
-            let id = mod_api::Identifier::parse(file).ok()?;
+            let id = crate::platform::Identifier::parse(file).ok()?;
             let m = host.render_assets().model(&id).ok()?;
             CONVEYOR_MODEL_REFS.with_borrow_mut(|c| c.insert(file, m));
             Some(m)
@@ -2360,9 +2370,9 @@ fn conveyor_model(
         let Some(m) = model else { return };
         // Vanilla's chain model names no render type (its block's layer is cutout): drawn
         // cut out, as `RenderTypes.chain`.
-        let mut options = mod_api::TerrainModelOptions::default();
+        let mut options = crate::platform::TerrainModelOptions::default();
         if file.ends_with("iron_chain") || file.contains("chain_conveyor/chain_") {
-            options.material = mod_api::TerrainMaterial::Cutout;
+            options.material = crate::platform::TerrainMaterial::Cutout;
         }
         match draw.terrain_model(m, options) {
             Ok(()) => return,
@@ -2409,7 +2419,7 @@ fn sync_chains(lv: &mut ServerLevel<'_>, conveyors: &[[i32; 3]]) {
 /// shaft turning at the conveyor's speed, and each chain running from the wheel to the next
 /// (`renderChain`: crossed quads of the chain's sprite, scrolling along at the speed).
 fn draw_conveyor(
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     host: &dyn ClientHost,
     pos: [i32; 3],
     nbt: &Compound,
@@ -2471,7 +2481,7 @@ fn draw_conveyor(
 /// sprite), its texture scrolled by `animation` (`minV`), to the pixel: the models
 /// `chain_conveyor/chain_<k>` generated by `create-data registry` shift the chain `k` pixels.
 fn draw_chain(
-    draw: &mut dyn mod_api::BlockEntityDrawContext,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
     host: &dyn ClientHost,
     length: f32,
     animation: f64,
@@ -2523,15 +2533,15 @@ const CHAIN_MODELS: [&str; 15] = [
 /// (`ChainConveyorInteractionHandler.onUse`).
 struct FrogportItem;
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for FrogportItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for FrogportItem {
     fn use_item(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::UseItemEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::UseItemEvent<'_>,
     ) -> Option<InteractionResult> {
         match host {
-            mod_api::HostSide::Client(h) if event.hand == Hand::Main => {
+            crate::platform::HostSide::Client(h) if event.hand == Hand::Main => {
                 frog_target::use_on_chain(h).then_some(InteractionResult::Success)
             }
             _ => None,
@@ -2543,15 +2553,15 @@ impl mod_api::ItemPart for FrogportItem {
 /// wheel turning about the conveyor at its speed, along a chain gliding at the chain's.
 struct ConveyorDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ConveyorDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for ConveyorDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.block != "create:chain_conveyor" {
@@ -2644,7 +2654,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     if !present() {
         return;
     }
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let parcel_tag = |p: &Parcel<ItemStack>| {
         Tag::compound([
@@ -2853,7 +2863,7 @@ pub fn list(data: &Compound, key: &str) -> Vec<Compound> {
     }
 }
 
-fn parcel_from(host: &dyn mod_api::Host, t: Option<&Tag>) -> Option<Parcel<ItemStack>> {
+fn parcel_from(host: &dyn crate::platform::Host, t: Option<&Tag>) -> Option<Parcel<ItemStack>> {
     let Some(Tag::Compound(c)) = t else {
         return None;
     };
@@ -2867,7 +2877,7 @@ fn parcel_from(host: &dyn mod_api::Host, t: Option<&Tag>) -> Option<Parcel<ItemS
 /// block entity's (`entity_data::join`).
 fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     let dim = lv.dim;
-    let host: &dyn mod_api::Host = &*lv.host;
+    let host: &dyn crate::platform::Host = &*lv.host;
     let mut conveyors = Vec::new();
     let mut ports_loaded = Vec::new();
     with(dim, |pk| {

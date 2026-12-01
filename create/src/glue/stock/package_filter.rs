@@ -13,7 +13,7 @@ use super::keeper::{Reader, put_str};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
-use mod_api::{
+use crate::platform::{
     ClientHost, Flow, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
@@ -35,7 +35,7 @@ const ADDRESS: &str = create_engine::package::ADDRESS_KEY;
 /// screen.
 pub(super) struct PackageFilterPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for PackageFilterPart {
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         used(host, event.player, event.hand)
@@ -253,7 +253,12 @@ fn suggestions(host: &dyn ClientHost, o: &Open) -> Vec<String> {
         .collect()
 }
 
-fn icon_button(draw: &mut dyn mod_api::DrawContext, r: [f32; 4], icon: [f32; 2], hovered: bool) {
+fn icon_button(
+    draw: &mut dyn crate::platform::DrawContext,
+    r: [f32; 4],
+    icon: [f32; 2],
+    hovered: bool,
+) {
     let u = if hovered { 18.0 } else { 0.0 };
     draw.sprite("create:gui/widgets", [u, 0.0, 18.0, 18.0], r, None);
     draw.sprite(
@@ -314,7 +319,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
         if let Some(f) = &o.filter {
             draw.item_stack(f, [x + BG[0] + 8.0, y + BG[1] - 52.0], 64.0);
         }
-        if let Some(item) = mod_api::Identifier::parse("create:cardboard_package_12x12")
+        if let Some(item) = crate::platform::Identifier::parse("create:cardboard_package_12x12")
             .ok()
             .and_then(|i| host.item_key(&i))
         {
@@ -345,7 +350,7 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
                 draw.text(s, [a[0], sy + 2.0 + i as f32 * 12.0], color, true);
             }
         } else if super::keeper::addresses(host).is_empty()
-            && let Some(item) = mod_api::Identifier::parse("create:clipboard")
+            && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
                 .ok()
                 .and_then(|i| host.item_key(&i))
         {

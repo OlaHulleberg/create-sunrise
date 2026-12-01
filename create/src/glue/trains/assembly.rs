@@ -10,6 +10,10 @@ use super::super::world::with_world;
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
 use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockClick, BlockPart, BlockState, HostBlockStates, InteractionResult, PlayerRef, ServerHost,
+    Text, UseItemOnEvent, UseWithoutItemEvent,
+};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::schedule::Runtime;
@@ -17,10 +21,6 @@ use create_engine::track::TrackShape;
 use create_engine::trains::{
     AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Structure, Train,
     TrainOnTrack, layout,
-};
-use mod_api::{
-    BlockClick, BlockPart, BlockState, HostBlockStates, InteractionResult, PlayerRef, ServerHost,
-    Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -31,8 +31,8 @@ pub struct Station;
 /// The off hand's turn after an empty main hand: Create's station and track answer the main
 /// hand on the client too, so the off hand is never tried; here the client can't know.
 fn after_empty_main(host: &dyn ServerHost, player: PlayerRef, click: &BlockClick<'_>) -> bool {
-    click.hand == mod_api::Hand::Off
-        && crate::glue::items::held(host, player, mod_api::Hand::Main)
+    click.hand == crate::platform::Hand::Off
+        && crate::glue::items::held(host, player, crate::platform::Hand::Main)
             .is_none_or(|s| s.count() == 0)
 }
 
@@ -74,14 +74,14 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
     Some(InteractionResult::SuccessServer)
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Station {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         click_station(host, event.click)
@@ -89,10 +89,10 @@ impl BlockPart for Station {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         click_station(host, event.click)
@@ -102,24 +102,24 @@ impl BlockPart for Station {
     /// schedules: a schedule landing on a station with none becomes its auto-schedule.
     fn item_after_vertical_collision(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::ItemAfterVerticalCollisionEvent<'_>,
-    ) -> mod_api::Flow {
-        let mod_api::HostSide::Server(host) = host else {
-            return mod_api::Flow::Continue;
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::ItemAfterVerticalCollisionEvent<'_>,
+    ) -> crate::platform::Flow {
+        let crate::platform::HostSide::Server(host) = host else {
+            return crate::platform::Flow::Continue;
         };
         if event.client {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         }
         let Some(stack) = event.stack.as_ref() else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         if stack.item().name(&*host) != "create:schedule" {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         }
         let schedule = super::schedule_screen::schedule_of(stack).unwrap_or_default();
         let Some(lv) = ServerLevel::new(host, event.dimension) else {
-            return mod_api::Flow::Continue;
+            return crate::platform::Flow::Continue;
         };
         let (dim, pos) = (lv.dim, event.block_pos);
         let took = with_world(|w| {
@@ -137,7 +137,7 @@ impl BlockPart for Station {
             // A train standing there takes it at once (`applyAutoSchedule` from the callback).
             super::conductor::apply_auto(dim, pos, true);
         }
-        mod_api::Flow::Continue
+        crate::platform::Flow::Continue
     }
 }
 
@@ -275,7 +275,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         && let Some(Some(s)) = super::conductor::take_schedule(dim, train)
     {
         let empty_hand = player.is_some_and(|p| {
-            crate::glue::items::held(&*lv.host, p, mod_api::Hand::Main)
+            crate::glue::items::held(&*lv.host, p, crate::platform::Hand::Main)
                 .is_none_or(|s| s.count() == 0)
         });
         match player {
@@ -335,8 +335,8 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
             lv,
             &blocks,
             update_all()
-                | mod_api::BlockUpdateFlags::KNOWN_SHAPE
-                | mod_api::BlockUpdateFlags::MOVE_BY_PISTON,
+                | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
+                | crate::platform::BlockUpdateFlags::MOVE_BY_PISTON,
         );
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
@@ -733,14 +733,14 @@ fn click_track(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Inte
         .then_some(InteractionResult::SuccessServer)
 }
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for TrackClick {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         click_track(host, event.click)
@@ -748,10 +748,10 @@ impl BlockPart for TrackClick {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         click_track(host, event.click)
@@ -767,8 +767,8 @@ impl BlockPart for TrackClick {
 fn track_clicked(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
-    hand: mod_api::Hand,
-    stack: Option<&mod_api::ItemStack>,
+    hand: crate::platform::Hand,
+    stack: Option<&crate::platform::ItemStack>,
     pos: [i32; 3],
 ) -> bool {
     let dim = lv.dim;
@@ -803,8 +803,8 @@ fn track_clicked(
 fn bogey_clicked(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
-    hand: mod_api::Hand,
-    stack: Option<&mod_api::ItemStack>,
+    hand: crate::platform::Hand,
+    stack: Option<&crate::platform::ItemStack>,
     pos: [i32; 3],
     d: [i32; 3],
     offset: i32,
@@ -837,7 +837,7 @@ fn bogey_clicked(
                 &mut *lv.host,
                 "create:wrench_rotate",
                 p.map(|v| f64::from(v) + 0.5),
-                mod_api::SoundSource::Blocks,
+                crate::platform::SoundSource::Blocks,
                 1.0,
                 1.0,
                 None,
@@ -882,7 +882,7 @@ fn bogey_clicked(
         &mut *lv.host,
         "minecraft:block.netherite_block.place",
         pos.map(|v| f64::from(v) + 0.5),
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         1.0,
         0.8,
         None,
@@ -899,10 +899,10 @@ mod tests {
     use super::super::{car_id, cargo};
     use super::*;
     use crate::glue::{persist, world::with_test_world};
+    use crate::platform::BlockUpdateFlags;
+    use crate::platform::{Compound, Tag};
     use create_engine::glue::Glue;
     use create_engine::world::{CreateWorld, StateTable};
-    use mod_api::BlockUpdateFlags;
-    use mod_api::{Compound, Tag};
 
     const ALL: [(&str, u16); 5] = [
         ("minecraft:air", 0),
@@ -1217,7 +1217,7 @@ mod tests {
         server
             .fake
             .registries
-            .resolve_items([mod_api::Identifier::parse("minecraft:diamond").unwrap()])
+            .resolve_items([crate::platform::Identifier::parse("minecraft:diamond").unwrap()])
             .unwrap();
         cargo::from_nbt(&server.level(), TRAIN, Some(&Tag::List(carriages)));
     }
@@ -1225,7 +1225,7 @@ mod tests {
     fn mounted_counts() -> Vec<u32> {
         let mut counts: Vec<u32> = cargo::stacks(0, TRAIN, 2)
             .iter()
-            .map(mod_api::ItemStack::count)
+            .map(crate::platform::ItemStack::count)
             .collect();
         counts.sort();
         counts

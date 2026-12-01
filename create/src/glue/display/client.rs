@@ -6,13 +6,13 @@
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
 use crate::glue::{client_table, kinetics, models, states};
-use create_engine::Block;
-use create_engine::display::{self, Board, Face, Shown};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
     ClientHost, Registrar, SoundPlay, Tag, Text,
 };
+use create_engine::Block;
+use create_engine::display::{self, Board, Face, Shown};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -237,7 +237,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         let volume = (flaps as f32 / 20.0).clamp(0.25, 1.5);
         let bg = (flaps as f32 / 40.0).clamp(0.25, 1.0);
         let at = |id: &str, volume: f32, pitch: f32| {
-            SoundPlay::at(id, mod_api::SoundSource::Blocks, middle)
+            SoundPlay::at(id, crate::platform::SoundSource::Blocks, middle)
                 .with_volume(volume)
                 .with_pitch(pitch)
         };
@@ -248,7 +248,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
 }
 
 /// The first part's speed the kinetic block entity's data holds (`Speeds`).
-fn speed_of(nbt: &mod_api::Compound) -> f32 {
+fn speed_of(nbt: &crate::platform::Compound) -> f32 {
     match nbt.get(&"Speeds".into()) {
         Some(Tag::List(l)) => match l.first() {
             Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
@@ -286,15 +286,15 @@ fn draw_text(
 /// The tubes' and boards' renderers, on the kinetic block entity type.
 struct DisplayEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for DisplayEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for DisplayEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -350,7 +350,7 @@ impl BlockEntityPart for DisplayEntity {
 fn draw_nixie(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     block: Block,
     facing: Dir,
     pos: [i32; 3],
@@ -396,7 +396,7 @@ fn signal_behind(
 fn draw_nixie_signal(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     facing: Dir,
     pos: [i32; 3],
 ) -> bool {
@@ -508,7 +508,7 @@ const GLOW_VIEW_DISTANCE: f64 = 96.0;
 /// blends over the lights inside it instead of hiding them.
 pub(super) fn render_signal_glows(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     let time = event.view.game_time as f64 + f64::from(event.view.partial_tick);
     let eye = event.view.camera_position();
@@ -622,7 +622,7 @@ pub(super) fn render_signal_glows(
 fn draw_nixie_text(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     block: Block,
     facing: Dir,
     left: &str,
@@ -740,7 +740,7 @@ pub(super) fn draw_carried(
 fn draw_carried_board(
     host: &dyn ClientHost,
     event: &mut crate::glue::Submit<'_>,
-    c: &mod_api::Compound,
+    c: &crate::platform::Compound,
 ) {
     let Some(b) = super::carried::board_of(c) else {
         return;

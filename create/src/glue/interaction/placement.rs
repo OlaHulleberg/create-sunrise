@@ -16,7 +16,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Hand, Host, HostBlockStates, ItemKey, PlayerRef, ServerHost,
 };
 use std::cell::{Cell, RefCell};
@@ -253,7 +253,7 @@ const INDICATOR: &str = "create:gui/placement_indicator";
 /// The ghost at the current target (`GhostBlocks.renderAll`): shown while a helper has one.
 pub(super) fn draw_ghost(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     let Some(target) = TARGET.get() else {
         return;

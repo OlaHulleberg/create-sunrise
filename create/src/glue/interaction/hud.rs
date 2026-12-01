@@ -5,8 +5,8 @@
 use super::super::items::{self, Item};
 use super::board::{self, block_at};
 use crate::glue::owned::OwnedEquipment as _;
+use crate::platform::{ClientHost, CrosshairTarget, DrawContext, EquipmentSlot};
 use create_engine::kinetics::Dir;
-use mod_api::{ClientHost, CrosshairTarget, DrawContext, EquipmentSlot};
 
 /// The block under the crosshair, when it is Create's.
 fn aimed(host: &dyn ClientHost) -> Option<[i32; 3]> {
@@ -336,7 +336,7 @@ fn translated(host: &dyn ClientHost, key: &str, english: &str) -> String {
 }
 
 /// The data of the block entity at `pos` on this client.
-fn data_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<mod_api::Compound> {
+fn data_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::Compound> {
     let level = host.level(host.dimension())?;
     host.block_entity(level, pos)?.data(host)
 }
@@ -359,8 +359,10 @@ fn bearing_hint(host: &dyn ClientHost, pos: [i32; 3], block: create_engine::Bloc
         return false;
     };
     let speed = match data.get(&super::super::kinetics::SPEEDS.into()) {
-        Some(mod_api::Tag::List(l)) => match l.first() {
-            Some(mod_api::Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
+        Some(crate::platform::Tag::List(l)) => match l.first() {
+            Some(crate::platform::Tag::Float(bits)) => {
+                crate::glue::finite_f32(f32::from_bits(*bits))
+            }
             _ => 0.0,
         },
         _ => 0.0,
@@ -370,7 +372,7 @@ fn bearing_hint(host: &dyn ClientHost, pos: [i32; 3], block: create_engine::Bloc
     }
     let running = matches!(
         super::super::kinetics::synced(&data, super::super::contraptions::draw_key()),
-        Some(mod_api::Tag::Compound(_))
+        Some(crate::platform::Tag::Compound(_))
     );
     if running {
         return false;
@@ -388,7 +390,7 @@ fn bearing_hint(host: &dyn ClientHost, pos: [i32; 3], block: create_engine::Bloc
     };
     level
         .block_state(host, front)
-        .and_then(|s| mod_api::HostBlockStates::block_states(host).replaceable(s))
+        .and_then(|s| crate::platform::HostBlockStates::block_states(host).replaceable(s))
         == Some(false)
 }
 
@@ -432,7 +434,7 @@ fn pole_length(host: &dyn ClientHost, pos: [i32; 3]) -> Option<u32> {
 /// The message of the last assembly the block at `pos` failed (`AssemblyException`), its
 /// arguments filled in (an unmovable block's name in the client's language).
 fn assembly_exception(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
-    use mod_api::Tag;
+    use crate::platform::Tag;
     let data = data_at(host, pos)?;
     let Some(Tag::Compound(c)) =
         super::super::kinetics::synced(&data, super::super::contraptions::LAST_EXCEPTION)
@@ -519,9 +521,9 @@ fn cut_hint(draw: &dyn DrawContext, text: &str) -> Vec<Vec<(String, u32)>> {
 /// (`value_box_outline` draws the frame with it).
 pub(super) fn prepare_render_buffers(
     host: &dyn ClientHost,
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
-    use mod_api::{WorldDepth, WorldLine};
+    use crate::platform::{WorldDepth, WorldLine};
     let mut panel = Vec::new();
     if crate::glue::stock::gauge_client::hover_outline(host, &mut panel) {
         crate::glue::subsystem::prepare_lines(event, &panel);
@@ -578,7 +580,7 @@ pub(super) fn prepare_render_buffers(
 /// to draw (`value_text`).
 pub(super) fn value_box_outline(
     host: &dyn ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     if crate::glue::stock::gauge_client::hover_outline(host, &mut Vec::new()) {
         return;
@@ -596,7 +598,8 @@ pub(super) fn value_box_outline(
     // The option's icon on the box of the face looked at (`ScrollValueRenderer` draws the box
     // of the face looked at, hovered or not).
     if let Some(icons) = icons
-        && let Some(mod_api::CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target()
+        && let Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) =
+            host.crosshair_target()
         && let Some(side) = Dir::from_offset(hit.face)
     {
         let pos = [pos.x, pos.y, pos.z];
@@ -641,10 +644,10 @@ pub(super) fn value_box_outline(
 const VALUE_BOX_HOVER_4PX: [f32; 2] = [48.0, 128.0];
 
 /// `AllIcons.render`: the icon at `cell` on the unit square `at` maps, white, full bright.
-fn icon_quad(at: impl Fn(f64, f64) -> [f64; 3], cell: [f32; 2]) -> mod_api::PipelineQuad {
+fn icon_quad(at: impl Fn(f64, f64) -> [f64; 3], cell: [f32; 2]) -> crate::platform::PipelineQuad {
     let (u0, v0) = (cell[0] / 256.0, cell[1] / 256.0);
     let (u1, v1) = ((cell[0] + 16.0) / 256.0, (cell[1] + 16.0) / 256.0);
-    mod_api::PipelineQuad::new(
+    crate::platform::PipelineQuad::new(
         [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0), at(1.0, 0.0)],
         [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
         0xFFFF_FFFF,

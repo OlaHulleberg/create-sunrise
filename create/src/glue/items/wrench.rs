@@ -15,16 +15,16 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::{give_back, sneaking};
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart, ServerHost, UseOnEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
 use std::collections::BTreeMap;
 
 pub(super) struct Wrench;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Wrench {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {
@@ -123,7 +123,11 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
 }
 
 /// `KineticBlockEntity.switchToBlockState`, shared by block interactions and wrench overrides.
-pub(crate) fn switch_state(lv: &mut ServerLevel<'_>, pos: [i32; 3], next: mod_api::BlockState) {
+pub(crate) fn switch_state(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    next: crate::platform::BlockState,
+) {
     if lv.block_state(pos) == Some(next) {
         return;
     }
@@ -150,7 +154,7 @@ pub(crate) fn rotate_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// Whether `state` is in `create:wrench_pickup` (`WrenchItem.canWrenchPickup`).
-fn pickup(host: &dyn mod_api::Host, state: mod_api::BlockState) -> bool {
+fn pickup(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), "create:wrench_pickup") == Some(true)
 }
 
@@ -159,9 +163,9 @@ fn pickup(host: &dyn mod_api::Host, state: mod_api::BlockState) -> bool {
 /// and a netherite block's hit, each at .25 and .75 times) at a pitch of `nextFloat() * .5 + .5`.
 fn remove(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
-    wrench: &mod_api::ItemStack,
+    wrench: &crate::platform::ItemStack,
 ) {
     if !super::creative(&*lv.host, player) {
         let drops = lv
@@ -194,7 +198,7 @@ fn sound(lv: &mut ServerLevel<'_>, name: &str, pos: [i32; 3], volume: f32, pitch
         &mut *lv.host,
         name,
         at,
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         volume,
         pitch,
         None,
@@ -203,7 +207,11 @@ fn sound(lv: &mut ServerLevel<'_>, name: &str, pos: [i32; 3], volume: f32, pitch
 
 /// `IWrenchable.getRotatedBlockState`: the state at `pos` turned about the clicked face's axis,
 /// or None when it doesn't turn.
-fn turned(lv: &ServerLevel<'_>, pos: [i32; 3], clicked: Dir) -> Option<mod_api::BlockState> {
+fn turned(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    clicked: Dir,
+) -> Option<crate::platform::BlockState> {
     let state = lv.block_state(pos)?;
     let text = lv.host.block_state_string(state)?;
     let (name, own) = states::split(&text);

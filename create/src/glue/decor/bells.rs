@@ -12,12 +12,12 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult, Registrar,
     ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -96,8 +96,8 @@ fn clockwise(d: Dir) -> Dir {
 
 /// A bell state's facing and attachment.
 fn bell_state(
-    host: &dyn mod_api::Host,
-    state: Option<mod_api::BlockState>,
+    host: &dyn crate::platform::Host,
+    state: Option<crate::platform::BlockState>,
 ) -> Option<(Dir, String)> {
     let text = host.block_state_string(state?)?;
     let (_, props) = states::split(&text);
@@ -178,14 +178,14 @@ fn clicked(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Interact
 
 struct BellBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BellBlock {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         clicked(host, event.click)
@@ -193,10 +193,10 @@ impl BlockPart for BellBlock {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         clicked(host, event.click)
@@ -216,15 +216,15 @@ fn swing_angle(time: f32) -> f32 {
 
 pub(super) struct BellDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BellDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for BellDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let name = match event.block {

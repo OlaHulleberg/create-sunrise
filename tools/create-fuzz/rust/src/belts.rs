@@ -6,7 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
-    pub controller: Pos,
+    pub controller: Option<Pos>,
     pub index: i32,
     pub length: i32,
     pub casing: String,

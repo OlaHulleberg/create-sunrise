@@ -8,10 +8,10 @@ use super::super::world::with_world;
 use super::belt::{belt_segment, insert_into_from};
 use super::info_at;
 use super::items::{self, face, random_angle, upright};
+use crate::platform::{Direction, HostBlockStates, StateConstraint};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{Direction, HostBlockStates, StateConstraint};
 
 /// A funnel's state as its rules read it: its kind (brass or not), facing, `powered`,
 /// `extracting`, and a belt funnel's shape (None for a funnel on an inventory).
@@ -26,7 +26,11 @@ pub struct FunnelState {
 
 /// Whether the funnel at `pos` lets `stack` through: a brass funnel's filter slot
 /// (`FilteringBehaviour.test`); an andesite funnel's always does.
-pub fn funnel_passes(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &mod_api::ItemStack) -> bool {
+pub fn funnel_passes(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    stack: &crate::platform::ItemStack,
+) -> bool {
     let dim = lv.dim;
     with_world(|w| {
         crate::glue::items::filters::passes(&*lv.host, w.dims[dim].chute_filters.get(&pos), stack)
@@ -41,7 +45,7 @@ pub fn funnel_passes(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &mod_api::ItemS
 pub fn use_funnel_filter(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> bool {
     let Some(f) = funnel_at(lv, pos) else {
         return false;
@@ -81,8 +85,8 @@ pub fn use_funnel_filter(
 pub(crate) fn set_funnel_filter(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    p: mod_api::PlayerRef,
-    hand: mod_api::Hand,
+    p: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
 ) {
     use crate::glue::items::filters;
     let filter = filters::take_filter(lv.host, p, hand);
@@ -121,7 +125,7 @@ fn take_filtered(
     behind: [i32; 3],
     side: Direction,
     (amount, exact): (u32, bool),
-) -> Option<mod_api::ItemStack> {
+) -> Option<crate::platform::ItemStack> {
     let dim = lv.dim;
     let filter = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten();
     let Some(filter) = filter else {
@@ -210,7 +214,7 @@ pub(crate) fn export_up(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     side: Dir,
-    stack: &mod_api::ItemStack,
+    stack: &crate::platform::ItemStack,
 ) -> Option<u32> {
     let above = [pos[0], pos[1] + 1, pos[2]];
     let f = funnel_at(lv, above)?;
@@ -497,7 +501,7 @@ pub fn tick_funnel_shapes(lv: &mut ServerLevel<'_>) {
             .collect();
         let next = {
             let facts = lv.host.block_states();
-            mod_api::BlockState::of(&facts, states::key(block), &constraints)
+            crate::platform::BlockState::of(&facts, states::key(block), &constraints)
         };
         if let Ok(next) = next
             && next != state

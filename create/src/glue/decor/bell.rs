@@ -6,9 +6,9 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::platform::{BlockEntityPart, BlockPart, ClientHost, Compound, Tag};
 use create_engine::Block;
 use create_engine::kinetics::Dir;
-use mod_api::{BlockEntityPart, BlockPart, ClientHost, Compound, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -66,15 +66,15 @@ const CENTRE: [f32; 3] = [0.5; 3];
 
 pub(super) struct BellDraw;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BellDraw {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for BellDraw {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.state.block() != states::key(Block::DeskBell) {
@@ -113,7 +113,7 @@ impl BlockEntityPart for BellDraw {
                     .wrapping_mul(0x9E37_79B9_7F4A_7C15);
             (h >> 40) as f32 / (1u64 << 24) as f32 * std::f32::consts::TAU
         });
-        let turn = |draw: &mut dyn mod_api::BlockEntityDrawContext| {
+        let turn = |draw: &mut dyn crate::platform::BlockEntityDrawContext| {
             draw.rotate_about(UP, horizontal_angle(facing), CENTRE);
             draw.rotate_about(EAST, vertical_angle(facing) + 90.0, CENTRE);
         };

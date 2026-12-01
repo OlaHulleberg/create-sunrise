@@ -4,15 +4,16 @@
 //! filters (`SidedFilteringBehaviour`, by side: no `transform` turns them in Create either),
 //! its selection mode and the stack it distributes; a belt's items (`BeltBlockEntity.write`'s
 //! `Inventory`: the whole belt moves with any of its segments, `Contraption.moveBelt`), kept by
-//! the first of its segments taken, with where its controller was from there.
+//! the first of its segments taken, with where its controller was from there, and landed again
+//! from that (`land_belts`).
 
 use super::{brass_from_tag, brass_to_nbt, tunnel_filters_from_nbt, tunnel_filters_to_nbt};
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::pos::checked_add;
-use mod_api::{Compound, Tag};
 
 pub(crate) const FILTER: &str = "Filter";
 const AMOUNT: &str = "FilterAmount";
@@ -111,55 +112,116 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
     });
 }
 
-/// The carried record may ride on any segment, but Java loads Inventory only on the controller.
-/// A controller this landing wrote that heads a whole belt chain takes its items; for any other
-/// cell (refused controller, non-controller segment, broken or partial belt chain, or overflowing
-/// offset) they come back as drops, each with where it falls.
-///
-/// `placed` gates only the controller, while `whole_chain` reads the live world (`level_state`)
-/// for the rest of the chain. That is deliberate: `initialize_belt` forms a belt whenever a newly
-/// written `Part::Start` controller heads a complete live chain, including when an end or middle
-/// segment already stood in the world and its own write was refused, and it consumes
-/// `belt_saved` at the controller. A written controller whose chain is incomplete, or whose
-/// block is not a start, cannot form a belt, so its items drop; a controller this landing did
-/// not write never consumes them either.
-pub(crate) fn restore_belt_items(
-    world: &mut create_engine::world::CreateWorld,
-    dim: usize,
-    pos: [i32; 3],
-    data: &Compound,
+/// A belt segment a moving structure carried, landing (`Contraption.addBlocksToWorld`): where
+/// the structure put it, and what the engine kept for it.
+pub(crate) struct CarriedBelt<'a> {
+    pub at: [i32; 3],
+    pub engine: &'a Compound,
+}
+
+impl CarriedBelt<'_> {
+    /// The belt inventories it holds (`write_formed_belt`, `write_staged_belt`), each with the
+    /// cell of its controller: its `pos` offset from the segment, turned as the structure was.
+    /// None for an offset that overflows: it names no cell, and its items fall at the segment.
+    fn inventories(
+        &self,
+        turn: create_engine::contraption::Transform,
+    ) -> Vec<(Option<[i32; 3]>, create_engine::belt::Inventory)> {
+        let Some(Tag::List(list)) = self.engine.get(&BELT_ITEMS.into()) else {
+            return Vec::new();
+        };
+        super::belts_from_list(list)
+            .into_iter()
+            .map(|(offset, items)| {
+                (
+                    turn.checked_vec(offset)
+                        .and_then(|o| checked_add(self.at, o)),
+                    items,
+                )
+            })
+            .collect()
+    }
+}
+
+/// The belt inventories of belt segments that stand as they were, an assembly having refused
+/// to take them ([`return_standing_belt_items`] gave a standing controller its own back): the
+/// rest, each at its controller's cell, the segment's own when its offset overflows.
+fn dropped_belt_inventories(
+    belts: &[CarriedBelt<'_>],
+    turn: create_engine::contraption::Transform,
+) -> Vec<([i32; 3], create_engine::belt::Item)> {
+    belts
+        .iter()
+        .flat_map(|b| {
+            b.inventories(turn)
+                .into_iter()
+                .map(move |(controller, items)| (controller.unwrap_or(b.at), items.items))
+        })
+        .flat_map(|(at, items)| items.into_iter().map(move |item| (at, item)))
+        .collect()
+}
+
+/// [`dropped_belt_inventories`] as stacks.
+pub(crate) fn dropped_belt_items(
+    lv: &ServerLevel<'_>,
+    belts: &[CarriedBelt<'_>],
+    turn: create_engine::contraption::Transform,
+) -> Vec<([i32; 3], ItemStack)> {
+    dropped_belt_inventories(belts, turn)
+        .into_iter()
+        .filter_map(|(p, item)| Some((p, super::belt::belt_stack(lv, &item)?)))
+        .collect()
+}
+
+/// The belts a moving structure carried, landed (`Contraption.addBlocksToWorld`). Each segment
+/// written lands as a moved block entity: `BeltBlockEntity.read` skips its `Controller`, `Index`
+/// and `Length` (`BeltBlockEntity.java:233-239`, `wasMoved`), so it runs `BeltBlock.initBelt` at
+/// its first turn ([`create_engine::world::CreateWorld::land_belt_segments`]), and a controller
+/// keeps its `Inventory` (`:241-242`) for the belt that forms. A segment the host refused to
+/// write is the block `addBlocksToWorld` skips (`Contraption.java:1130-1141`), which in Create
+/// is never a belt. Returns the belt items that drop, each with where: those of a controller
+/// not written as a belt (Create loses them, the port drops them).
+pub(crate) fn land_belts(
+    lv: &mut ServerLevel<'_>,
+    belts: &[CarriedBelt<'_>],
     turn: create_engine::contraption::Transform,
     placed: impl Fn([i32; 3]) -> bool,
-    level_state: impl Fn([i32; 3]) -> u32,
-) -> Vec<([i32; 3], create_engine::belt::Item)> {
-    let Some(Tag::List(list)) = data.get(&BELT_ITEMS.into()) else {
+) -> Vec<([i32; 3], ItemStack)> {
+    if belts.is_empty() {
         return Vec::new();
-    };
+    }
+    let dim = lv.dim;
+    let (landed, refused): (Vec<[i32; 3]>, Vec<[i32; 3]>) = belts
+        .iter()
+        .map(|b| b.at)
+        .partition(|&p| placed(p) && super::belt::segment_at(lv, p).is_some());
+    with_world(|w| w.land_belt_segments(dim, &landed, &refused));
     let mut drops = Vec::new();
-    for (offset, items) in super::belts_from_list(list) {
-        let controller = turn.checked_vec(offset).and_then(|o| checked_add(pos, o));
-        if let Some(controller) = controller
-            && placed(controller)
-            && create_engine::belt::whole_chain(controller, |p| {
-                world.table.belt_segment(level_state(p))
-            })
-            .is_some()
-        {
-            world.read_belt_items(dim, controller, items);
-        } else {
-            // A malformed offset that overflows has no controller: it never writes the world,
-            // and its items fall at the anchor.
-            let drop_pos = controller.unwrap_or(pos);
-            drops.extend(items.items.into_iter().map(|item| (drop_pos, item)));
+    for b in belts {
+        for (controller, items) in b.inventories(turn) {
+            match controller {
+                Some(c) if landed.contains(&c) => {
+                    with_world(|w| w.read_belt_items(dim, c, items));
+                }
+                c => drops.extend(
+                    items
+                        .items
+                        .into_iter()
+                        .map(|item| (c.unwrap_or(b.at), item)),
+                ),
+            }
         }
     }
     drops
+        .into_iter()
+        .filter_map(|(p, item)| Some((p, super::belt::belt_stack(lv, &item)?)))
+        .collect()
 }
 
 /// A staged controller that never left (its removal was refused)
 /// takes its items straight back: it still stands as a belt segment, so they need no whole chain
 /// (its member column may be unloaded). Its former length applies only to the controller at `pos`.
-/// Items whose controller no longer stands as a belt stay in `data` for `restore_belt_items` to drop.
+/// Items whose controller no longer stands as a belt stay in `data` for `dropped_belt_items` to drop.
 pub(crate) fn return_standing_belt_items(
     world: &mut create_engine::world::CreateWorld,
     dim: usize,
@@ -271,64 +333,21 @@ mod tests {
     use create_engine::world::{CreateWorld, StateTable};
 
     const CONTROLLER: [i32; 3] = [0, 8, 0];
-    const END: [i32; 3] = [0, 8, 1];
-    const MIDDLE: [i32; 3] = [0, 8, 1];
-    const END2: [i32; 3] = [0, 8, 2];
 
-    /// The live whole belt from `CONTROLLER` to `END` (states 10 start, 11 end).
-    fn whole_belt(p: [i32; 3]) -> u32 {
-        match p {
-            CONTROLLER => 10,
-            END => 11,
-            _ => 0,
-        }
+    fn iron() -> Item {
+        Item::new("minecraft:iron_ingot", 3, 0, false)
     }
 
-    /// States 10 start, 11 end, 12 middle.
-    fn belt_landing_at(offset: [i32; 3]) -> (CreateWorld, Compound) {
-        let table = StateTable::new(
-            10,
-            ["start", "end", "middle"].into_iter().map(|part| {
-                (
-                    "create:belt",
-                    [("facing", "south"), ("slope", "horizontal"), ("part", part)].into_iter(),
-                )
-            }),
-        );
-        let world = CreateWorld::new(table);
-        let data = Compound::from([(
+    /// The engine data of a carried belt segment: its belt's inventory, its controller `offset`
+    /// from the segment.
+    fn carried(offset: [i32; 3]) -> Compound {
+        Compound::from([(
             BELT_ITEMS.into(),
-            super::super::belts_to_nbt(&[(
-                offset,
-                Inventory::fresh(vec![Item::new("minecraft:iron_ingot", 3, 0, false)]),
-            )]),
-        )]);
-        (world, data)
+            super::super::belts_to_nbt(&[(offset, Inventory::fresh(vec![iron()]))]),
+        )])
     }
 
-    fn belt_landing() -> (CreateWorld, Compound) {
-        belt_landing_at([1, 0, 0])
-    }
-
-    /// The items of the belt that starts at `start` (and ends one block south of it) once it has
-    /// formed.
-    fn finish_belt(world: &mut CreateWorld, start: [i32; 3]) -> Inventory {
-        world.block_loaded(0, start, 10);
-        world.block_loaded(0, [start[0], start[1], start[2] + 1], 11);
-        belt_items_after_tick(world, start)
-    }
-
-    fn belt_items_after_tick(world: &mut CreateWorld, start: [i32; 3]) -> Inventory {
-        let mut turns = world.block_entity_ticks(0, 0);
-        while turns.next(world).is_some() {}
-        let mut belts = world.column_belts(0, start[0] >> 4, start[2] >> 4);
-        assert_eq!(belts.len(), 1);
-        let (controller, inventory) = belts.pop().unwrap();
-        assert_eq!(controller, start);
-        inventory
-    }
-
-    fn iron(drops: &[([i32; 3], Item)]) -> Vec<([i32; 3], &str, u8)> {
+    fn iron_at(drops: &[([i32; 3], Item)]) -> Vec<([i32; 3], &str, u8)> {
         drops
             .iter()
             .map(|(p, i)| (*p, i.item.as_str(), i.count))
@@ -368,7 +387,9 @@ mod tests {
         world.block_loaded(0, controller, 10);
         world.block_loaded(0, [15, 9, 0], 11);
         world.block_loaded(0, [16, 10, 0], 12);
-        assert!(belt_items_after_tick(&mut world, controller).is_empty());
+        let mut turns = world.block_entity_ticks(0, 0);
+        while turns.next(&mut world).is_some() {}
+        assert!(world.column_belts(0, 0, 0)[0].1.items.is_empty());
         let mut item = Item::new("minecraft:iron_ingot", 3, 0, false);
         item.position = 1.5;
         world.read_belt_items(0, controller, Inventory::fresh(vec![item]));
@@ -398,16 +419,16 @@ mod tests {
         assert_eq!(belts[0].1.items.len(), 1);
         assert_eq!(belts[0].1.items[0].item, "minecraft:iron_ingot");
         assert_eq!(belts[0].1.items[0].count, 3);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            controller,
-            &data,
-            Transform::NONE,
-            |_| true,
-            only_controller,
+        assert!(
+            dropped_belt_inventories(
+                &[CarriedBelt {
+                    at: controller,
+                    engine: &data,
+                }],
+                Transform::NONE
+            )
+            .is_empty()
         );
-        assert!(drops.is_empty());
 
         world.apply_block_change(0, controller, 10, 0, false);
         let [drop] = world.dims[0].belt_drops.as_slice() else {
@@ -421,189 +442,59 @@ mod tests {
 
     #[test]
     fn return_standing_belt_items_keeps_items_when_controller_is_not_a_belt() {
-        let (mut world, mut data) = belt_landing_at([0, 0, 0]);
+        let mut world = CreateWorld::new(StateTable::new(
+            10,
+            ["start", "end", "middle"].into_iter().map(|part| {
+                (
+                    "create:belt",
+                    [("facing", "south"), ("slope", "horizontal"), ("part", part)].into_iter(),
+                )
+            }),
+        ));
+        let mut data = carried([0, 0, 0]);
         return_standing_belt_items(&mut world, 0, CONTROLLER, &mut data, None, |_| 0);
         assert!(data.get(&BELT_ITEMS.into()).is_some());
         assert!(world.column_belts(0, 0, 0).is_empty());
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            CONTROLLER,
-            &data,
-            Transform::NONE,
-            |_| true,
-            |_| 0,
+        let belts = [CarriedBelt {
+            at: CONTROLLER,
+            engine: &data,
+        }];
+        assert_eq!(
+            iron_at(&dropped_belt_inventories(&belts, Transform::NONE)),
+            [(CONTROLLER, "minecraft:iron_ingot", 3)]
         );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
     }
 
     #[test]
-    fn refused_belt_landing_does_not_seed_a_new_belt() {
-        let (mut world, data) = belt_landing();
-        let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        // The landing did not write the existing controller position.
-        let drops = restore_belt_items(&mut world, 0, END, &data, turn, |p| p == END, whole_belt);
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(finish_belt(&mut world, CONTROLLER).is_empty());
-    }
-
-    #[test]
-    fn landed_belt_controller_keeps_inventory_when_record_segment_is_refused() {
-        let (mut world, data) = belt_landing();
-        let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        // END already stands in the world as `Part::End` (its write was refused) and joins the
-        // newly written CONTROLLER start into a whole chain.
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            END,
-            &data,
-            turn,
-            |p| p == CONTROLLER,
-            whole_belt,
-        );
-        assert!(drops.is_empty());
-        let inventory = finish_belt(&mut world, CONTROLLER);
-        assert_eq!(inventory.items.len(), 1);
-        assert_eq!(inventory.items[0].item, "minecraft:iron_ingot");
-        assert_eq!(inventory.items[0].count, 3);
-    }
-
-    #[test]
-    fn non_belt_at_placed_controller_drops_carried_belt_items() {
-        let (mut world, data) = belt_landing();
-        let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            END,
-            &data,
-            turn,
-            |p| p == CONTROLLER,
-            |p| if p == END { 11 } else { 0 },
-        );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(finish_belt(&mut world, CONTROLLER).is_empty());
-    }
-
-    #[test]
-    fn written_non_controller_belt_segment_drops_carried_belt_items() {
-        let (mut world, data) = belt_landing();
-        let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            END,
-            &data,
-            turn,
-            |p| p == CONTROLLER,
-            |p| if p == CONTROLLER || p == END { 11 } else { 0 },
-        );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        assert!(finish_belt(&mut world, CONTROLLER).is_empty());
-    }
-
-    #[test]
-    fn partial_belt_landing_without_end_drops_carried_belt_items() {
-        let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        // Two segments: the start was written, the end was refused and holds air.
-        let (mut world, data) = belt_landing();
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            END,
-            &data,
-            turn,
-            |p| p == CONTROLLER,
-            |p| if p == CONTROLLER { 10 } else { 0 },
-        );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        assert!(finish_belt(&mut world, CONTROLLER).is_empty());
-        // Three segments: start and middle were written, the end was refused.
-        let (mut world, data) = belt_landing_at([2, 0, 0]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            END2,
-            &data,
-            turn,
-            |p| p == CONTROLLER || p == MIDDLE,
-            |p| match p {
-                CONTROLLER => 10,
-                MIDDLE => 12,
-                _ => 0,
-            },
-        );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        // The belt that forms there later starts empty.
-        world.block_loaded(0, CONTROLLER, 10);
-        world.block_loaded(0, MIDDLE, 12);
-        world.block_loaded(0, END2, 11);
-        assert!(belt_items_after_tick(&mut world, CONTROLLER).is_empty());
-    }
-
-    #[test]
-    fn overflowing_belt_offset_never_writes_world_and_drops_at_anchor() {
-        // A whole live belt stands at `at`, so only the overflow refuses the landing.
-        let belt_at = |at: [i32; 3]| {
-            move |p: [i32; 3]| {
-                if p == at {
-                    10
-                } else if p == [at[0], at[1], at[2] + 1] {
-                    11
-                } else {
-                    0
-                }
-            }
-        };
+    fn an_overflowing_offset_drops_its_items_at_the_segment() {
         // The sum with the anchor overflows.
-        let pos = [i32::MAX, 8, 0];
-        let (mut world, data) = belt_landing_at([1, 0, 0]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            pos,
-            &data,
-            Transform::NONE,
-            |_| true,
-            belt_at(pos),
+        let at = [i32::MAX, 8, 0];
+        let belts = [CarriedBelt {
+            at,
+            engine: &carried([1, 0, 0]),
+        }];
+        assert_eq!(
+            iron_at(&dropped_belt_inventories(&belts, Transform::NONE)),
+            [(at, "minecraft:iron_ingot", 3)]
         );
-        assert_eq!(iron(&drops), [(pos, "minecraft:iron_ingot", 3)]);
-        // (No belt is formed at this edge: a kinetic part there would look past `i32::MAX`.)
-        assert!(world.column_belts(0, pos[0] >> 4, pos[2] >> 4).is_empty());
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        // The same overflow with a live belt, away from `i32::MAX` for kinetic neighbours.
-        let pos = [i32::MAX - 10, 8, 0];
-        let (mut world, data) = belt_landing_at([11, 0, 0]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            pos,
-            &data,
-            Transform::NONE,
-            |_| true,
-            belt_at(pos),
-        );
-        assert_eq!(iron(&drops), [(pos, "minecraft:iron_ingot", 3)]);
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        assert!(finish_belt(&mut world, pos).is_empty());
-        // The turned offset overflows: `i32::MIN` has no negation.
-        let (mut world, data) = belt_landing_at([i32::MIN, 0, 0]);
+        // A turned offset that overflows: `i32::MIN` has no negation.
+        let belts = [
+            CarriedBelt {
+                at: CONTROLLER,
+                engine: &carried([i32::MIN, 0, 0]),
+            },
+            CarriedBelt {
+                at: [1, 8, 0],
+                engine: &carried([0, 0, 0]),
+            },
+        ];
         let turn = Transform::from_place(|[x, y, z]| [z, y, -x]);
-        let drops = restore_belt_items(
-            &mut world,
-            0,
-            CONTROLLER,
-            &data,
-            turn,
-            |_| true,
-            belt_at(CONTROLLER),
+        assert_eq!(
+            iron_at(&dropped_belt_inventories(&belts, turn)),
+            [
+                (CONTROLLER, "minecraft:iron_ingot", 3),
+                ([1, 8, 0], "minecraft:iron_ingot", 3)
+            ]
         );
-        assert_eq!(iron(&drops), [(CONTROLLER, "minecraft:iron_ingot", 3)]);
-        assert!(world.take_belt_saved_changes(0).is_empty());
-        assert!(finish_belt(&mut world, CONTROLLER).is_empty());
     }
 }

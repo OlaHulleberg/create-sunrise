@@ -15,11 +15,11 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
-use create_engine::Block;
-use mod_api::{
+use crate::platform::{
     BlockEntityLoadAdditionalEvent, BlockEntityPart, BlockEntitySaveAdditionalEvent,
     BlockEntityTypeKey, BlockPart, Compound, LevelHost, LevelRef, Registrar, Tag,
 };
+use create_engine::Block;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -77,10 +77,10 @@ fn own_fields(systems: &[&dyn Subsystem], block: Block, tag: &Compound) -> Compo
 
 struct SavedFields;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for SavedFields {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for SavedFields {
     fn block_entity_save_additional(
         &self,

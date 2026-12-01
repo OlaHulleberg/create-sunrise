@@ -7,14 +7,15 @@
 use super::states;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use mod_api::{
+use crate::platform::{
     BlockState, BlockUpdateFlags, Compound, Direction, Host, HostBlockStates, LevelRef,
     NeighbourUpdate, PlayerRef, ServerHost, Tag,
 };
 
 /// `minecraft:block`'s particle key, for block break particles (set at registration by the
 /// water wheels, the first to draw them).
-pub static BLOCK_PARTICLE: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+pub static BLOCK_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
+    std::sync::OnceLock::new();
 
 pub struct ServerLevel<'a> {
     pub host: &'a mut dyn ServerHost,

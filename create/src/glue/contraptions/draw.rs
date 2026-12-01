@@ -13,17 +13,17 @@ use super::actor_draw::{self, Frame, Motion};
 use super::state_text;
 use crate::glue::EntityData;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::client::{self, Draw, Model};
-use create_engine::contraption::Turn;
-use create_engine::elevator::{ColumnKey, Elevator};
-use create_engine::kinetics::{Axis, Dir};
-use mod_api::{
+use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
     BlockState, ClientHost, Compound, Host, HostBlockStates, LevelRef, Registrar,
     RegistrationContext, StateConstraint, Tag,
 };
+use create_engine::Block;
+use create_engine::bearing::Turn;
+use create_engine::client::{self, Draw, Model};
+use create_engine::elevator::{ColumnKey, Elevator};
+use create_engine::kinetics::{Axis, Dir};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -413,7 +413,7 @@ fn vec3(v: &[i32]) -> [i32; 3] {
 /// A block of a structure as the client draws it: its offset, block and properties.
 struct Drawn {
     at: [f32; 3],
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     entity: Option<Compound>,
     block: BlockKey,
@@ -660,7 +660,8 @@ impl WorldPose {
             let v = level.and_then(|l| l.brightness(host, layer, at));
             v.unwrap_or(unloaded).clamp(0, 15) as u32 * 16
         };
-        read(mod_api::LightLayer::Sky, 15) | read(mod_api::LightLayer::Block, 0) << 8
+        read(crate::platform::LightLayer::Sky, 15)
+            | read(crate::platform::LightLayer::Block, 0) << 8
     }
 }
 
@@ -874,7 +875,7 @@ fn draw_entity_block(
     }
     let Some(stack) = host
         .block_item(block)
-        .and_then(|i| mod_api::ItemStack::new(i, 1))
+        .and_then(|i| crate::platform::ItemStack::new(i, 1))
     else {
         return;
     };
@@ -901,7 +902,7 @@ fn draw_entity_block(
         draw.rotate_about([0.0, 1.0, 0.0], -y_rot, [0.5; 3]);
     }
     draw.translate([0.5; 3]);
-    draw.item(&stack, mod_api::ItemDisplayContext::None, None, 0);
+    draw.item(&stack, crate::platform::ItemDisplayContext::None, None, 0);
     draw.pop();
 }
 
@@ -1016,18 +1017,18 @@ impl BlockEntityDrawContext for Unkept<'_> {
         &mut self,
         from: [f32; 3],
         to: [f32; 3],
-        faces: [Option<mod_api::CubeFace<'_>>; 6],
+        faces: [Option<crate::platform::CubeFace<'_>>; 6],
         tint: u32,
     ) -> bool {
         self.0.cube(from, to, faces, tint)
     }
-    fn block(&mut self, state: mod_api::BlockState) -> bool {
+    fn block(&mut self, state: crate::platform::BlockState) -> bool {
         self.0.block(state)
     }
     fn item(
         &mut self,
-        stack: &mod_api::ItemStack,
-        display: mod_api::ItemDisplayContext,
+        stack: &crate::platform::ItemStack,
+        display: crate::platform::ItemDisplayContext,
         owner_yaw: Option<f32>,
         seed: i32,
     ) -> bool {
@@ -1047,37 +1048,41 @@ impl BlockEntityDrawContext for Unkept<'_> {
             self.1 = false;
         }
     }
-    fn model(&mut self, model: mod_api::ModelRef, tint: u32) -> Result<(), mod_api::ModelError> {
+    fn model(
+        &mut self,
+        model: crate::platform::ModelRef,
+        tint: u32,
+    ) -> Result<(), crate::platform::ModelError> {
         self.0.model(model, tint)
     }
     fn terrain_model(
         &mut self,
-        model: mod_api::ModelRef,
-        options: mod_api::TerrainModelOptions<'_>,
-    ) -> Result<(), mod_api::ModelError> {
+        model: crate::platform::ModelRef,
+        options: crate::platform::TerrainModelOptions<'_>,
+    ) -> Result<(), crate::platform::ModelError> {
         self.0.terrain_model(model, options)
     }
     fn text(
         &mut self,
-        text: &mod_api::Text,
+        text: &crate::platform::Text,
         at: [f32; 2],
         color: u32,
         glowing: bool,
         outline: Option<u32>,
-    ) -> Result<f32, mod_api::TextFormError> {
+    ) -> Result<f32, crate::platform::TextFormError> {
         self.0.text(text, at, color, glowing, outline)
     }
-    fn text_width(&self, text: &mod_api::Text) -> f32 {
+    fn text_width(&self, text: &crate::platform::Text) -> f32 {
         self.0.text_width(text)
     }
-    fn model_part(&mut self, part: &mod_api::ModelPart, sprite: &str, tint: u32) -> bool {
+    fn model_part(&mut self, part: &crate::platform::ModelPart, sprite: &str, tint: u32) -> bool {
         self.0.model_part(part, sprite, tint)
     }
     fn fluid_box(
         &mut self,
-        stack: &mod_api::FluidStack,
+        stack: &crate::platform::FluidStack,
         bounds: [f32; 6],
-        options: mod_api::FluidBoxOptions,
+        options: crate::platform::FluidBoxOptions,
     ) {
         self.0.fluid_box(stack, bounds, options);
     }
@@ -1465,7 +1470,7 @@ struct Picked {
 /// on) meets, its ray turned back into the structure's own frame. None while the crosshair is on
 /// an entity.
 fn pick_controls(host: &dyn ClientHost) -> Option<Picked> {
-    use mod_api::CrosshairTarget;
+    use crate::platform::CrosshairTarget;
     if SHOWN.with_borrow(HashMap::is_empty) {
         return None;
     }
@@ -1565,9 +1570,9 @@ fn elevator_of<R>(
 /// then).
 pub fn use_key(
     host: &mut dyn ClientHost,
-    event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
-) -> mod_api::Flow {
-    use mod_api::{Flow, Hand, InteractionKey};
+    event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+) -> crate::platform::Flow {
+    use crate::platform::{Flow, Hand, InteractionKey};
     if event.key != InteractionKey::Use || event.hand != Hand::Main || event.cancelled {
         return Flow::Continue;
     }
@@ -1648,9 +1653,12 @@ pub fn scroll(host: &mut dyn ClientHost, delta: f64) -> bool {
         let at = SHOWN.with_borrow(|s| s.get(&p.anchor).and_then(|x| x.drawn_at));
         if let Some(at) = at {
             let point = [0, 1, 2].map(|i| (at[i] + f64::from(p.local[i]) + p.hit[i]).floor() + 0.5);
-            let sound =
-                mod_api::SoundPlay::at("create:scroll_value", mod_api::SoundSource::Players, point)
-                    .with_pitch(pitch);
+            let sound = crate::platform::SoundPlay::at(
+                "create:scroll_value",
+                crate::platform::SoundSource::Players,
+                point,
+            )
+            .with_pitch(pitch);
             host.play_local_sound(&sound, 0);
         }
     }
@@ -1757,7 +1765,7 @@ fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
 }
 
 /// An elevator pulley's turn by its state's facing.
-fn facing_turn(host: &dyn ClientHost, state: mod_api::BlockState) -> f32 {
+fn facing_turn(host: &dyn ClientHost, state: crate::platform::BlockState) -> f32 {
     let facing = host
         .block_state_string(state)
         .and_then(|t| {
@@ -1784,10 +1792,10 @@ pub(super) fn elevator_turn(facing: Dir) -> f32 {
 /// The part every Create block entity carries that draws a structure its block anchors.
 struct StructurePart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for StructurePart {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for StructurePart {
     /// An anchor came back with a structure in its data: the level tick looks whether it runs.
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
@@ -1817,7 +1825,7 @@ impl BlockEntityPart for StructurePart {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let top = match event.block {

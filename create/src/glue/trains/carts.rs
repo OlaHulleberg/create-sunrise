@@ -31,13 +31,7 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::Block;
-use create_engine::cart::{self, Assembler, RailType};
-use create_engine::coupling::{self, Body, Couplings};
-use create_engine::glue::Glue;
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::mounted::{self, Mode, Mounted, RailShape};
-use mod_api::{
+use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
     BlockPart, BlockState, ClientHost, Compound, EntityInteractEvent, EntityJoinLevelEvent,
     EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow, GeneralEntityCategory,
@@ -46,6 +40,12 @@ use mod_api::{
     RemovalReason, ServerHost, SoundSource, SpawnBody, SubmitCustomGeometryEvent, Tag, Text,
     UseItemOnEvent, UseOnEvent,
 };
+use create_engine::Block;
+use create_engine::cart::{self, Assembler, RailType};
+use create_engine::coupling::{self, Body, Couplings};
+use create_engine::glue::Glue;
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::mounted::{self, Mode, Mounted, RailShape};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -83,7 +83,7 @@ enum RiderMotion {
     Live(Arc<OnCart>),
 }
 
-fn encode_motion(motion: &RiderMotion) -> Result<Compound, mod_api::AttachmentError> {
+fn encode_motion(motion: &RiderMotion) -> Result<Compound, crate::platform::AttachmentError> {
     let yaw = match motion {
         RiderMotion::Saved(yaw) => *yaw,
         RiderMotion::Live(on) => on.m.turn.yaw,
@@ -91,12 +91,12 @@ fn encode_motion(motion: &RiderMotion) -> Result<Compound, mod_api::AttachmentEr
     Ok(Compound::from([("Yaw".into(), Tag::Float(yaw.to_bits()))]))
 }
 
-fn decode_motion(saved: &Compound) -> Result<RiderMotion, mod_api::AttachmentError> {
+fn decode_motion(saved: &Compound) -> Result<RiderMotion, crate::platform::AttachmentError> {
     match get(saved, "Yaw") {
         Some(Tag::Float(bits)) => Ok(RiderMotion::Saved(crate::glue::finite_f32(f32::from_bits(
             *bits,
         )))),
-        _ => Err(mod_api::AttachmentError::Decode),
+        _ => Err(crate::platform::AttachmentError::Decode),
     }
 }
 
@@ -107,7 +107,7 @@ struct PendingDrop {
 }
 
 #[allow(clippy::ptr_arg)]
-fn encode_drops(drops: &Vec<PendingDrop>) -> Result<Compound, mod_api::AttachmentError> {
+fn encode_drops(drops: &Vec<PendingDrop>) -> Result<Compound, crate::platform::AttachmentError> {
     let rows = drops
         .iter()
         .map(|drop| {
@@ -119,9 +119,9 @@ fn encode_drops(drops: &Vec<PendingDrop>) -> Result<Compound, mod_api::Attachmen
     Ok(Compound::from([("Drops".into(), Tag::List(rows))]))
 }
 
-fn decode_drops(saved: &Compound) -> Result<Vec<PendingDrop>, mod_api::AttachmentError> {
+fn decode_drops(saved: &Compound) -> Result<Vec<PendingDrop>, crate::platform::AttachmentError> {
     let Some(Tag::List(rows)) = get(saved, "Drops") else {
-        return Err(mod_api::AttachmentError::Decode);
+        return Err(crate::platform::AttachmentError::Decode);
     };
     Ok(rows
         .iter()
@@ -324,7 +324,7 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         // The cart's own items (a chest minecart's), lent after the storage blocks.
         let items = nc
             .entity
-            .capability(lv.host, &mod_api::ENTITY_ITEMS, ())
+            .capability(lv.host, &crate::platform::ENTITY_ITEMS, ())
             .filter(|_| nc.kind == "minecraft:chest_minecart");
         let before: Vec<Option<ItemStack>> = match &items {
             Some(items) => {
@@ -367,7 +367,7 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         }
         // What the actors put into the cart's own inventory goes into it.
         if let (Some(items), Some(after)) = (&items, after) {
-            let _ = mod_api::HostTransaction::transaction(&mut *lv.host, |h, tx| {
+            let _ = crate::platform::HostTransaction::transaction(&mut *lv.host, |h, tx| {
                 for (i, now) in after.iter().enumerate() {
                     let Some(now) = now else { continue };
                     let was = before.get(i).cloned().flatten();
@@ -379,7 +379,7 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
                         None => now.count(),
                     };
                     if added > 0 {
-                        let r = mod_api::ItemResource::of(now);
+                        let r = crate::platform::ItemResource::of(now);
                         items.insert_at(h, tx, i, &r, added).map_err(|_| ())?;
                     }
                 }
@@ -451,7 +451,7 @@ struct State {
     /// Assemblers with a cart to handle or cooling down.
     busy: Vec<(usize, [i32; 3])>,
     /// A player's first click with a coupling (`CouplingHandlerClient.selectedCart`).
-    selected: HashMap<u128, (mod_api::PlayerRef, EntityRef)>,
+    selected: HashMap<u128, (crate::platform::PlayerRef, EntityRef)>,
     /// The players' couplings each level's players were last told of (`coupling_draw`), and
     /// when.
     told: HashMap<usize, (Vec<(u32, u32)>, i64)>,
@@ -479,10 +479,10 @@ thread_local! {
 
 pub struct Carts;
 
-static END_ROD: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
-static DUST: std::sync::OnceLock<mod_api::ParticleKey> = std::sync::OnceLock::new();
+static END_ROD: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
+static DUST: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 /// The rail items by `RailType::ALL` order, requested at registration.
-static RAIL_ITEMS: std::sync::OnceLock<[mod_api::ItemKey; 5]> = std::sync::OnceLock::new();
+static RAIL_ITEMS: std::sync::OnceLock<[crate::platform::ItemKey; 5]> = std::sync::OnceLock::new();
 
 impl Subsystem for Carts {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -495,7 +495,7 @@ impl Subsystem for Carts {
             GeneralSavePolicy::Save,
             false,
             false,
-            Some(mod_api::PushReaction::IgnoreEntity),
+            Some(crate::platform::PushReaction::IgnoreEntity),
             5,
             3,
             1,
@@ -526,9 +526,19 @@ impl Subsystem for Carts {
         RAILS.with_borrow_mut(HashMap::clear);
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
-        commands.push(mod_api::Command::op("create_debug carts <args:text>", 2));
-        commands.push(mod_api::Command::op("create_debug station <args:text>", 2));
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
+        commands.push(crate::platform::Command::op(
+            "create_debug carts <args:text>",
+            2,
+        ));
+        commands.push(crate::platform::Command::op(
+            "create_debug station <args:text>",
+            2,
+        ));
     }
 
     fn run_mod_command(
@@ -546,7 +556,7 @@ impl Subsystem for Carts {
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        _player: mod_api::PlayerRef,
+        _player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         _clicked: Dir,
@@ -599,7 +609,7 @@ impl Subsystem for Carts {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         if assembler(old).is_some() && assembler(new).is_none() {
             CARTS.with_borrow_mut(|c| {
@@ -667,8 +677,8 @@ impl Subsystem for Carts {
     /// reaches the drops (a player's, a piston's, water's) gets it, and a cancelled break gets none.
     fn block_drops(
         &self,
-        _level: &dyn mod_api::LevelHost,
-        event: &mut mod_api::BlockDropsEvent<'_>,
+        _level: &dyn crate::platform::LevelHost,
+        event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         if let Some(drop) = assembler_rail_drop(event.state, pos)
@@ -747,7 +757,7 @@ fn debug_command(
         return Flow::Continue;
     }
     let args = match cmd.argument("args") {
-        Some(mod_api::CommandArgumentValue::String(s)) => s.clone(),
+        Some(crate::platform::CommandArgumentValue::String(s)) => s.clone(),
         _ => String::new(),
     };
     let words: Vec<&str> = args.split_whitespace().collect();
@@ -755,7 +765,7 @@ fn debug_command(
         ["mode", x, y, z, m] => {
             let p = [x, y, z].map(|v| v.parse::<i32>().unwrap_or(0));
             let dim = match event.source {
-                mod_api::CommandSource::Player { player, .. } => player
+                crate::platform::CommandSource::Player { player, .. } => player
                     .dimension(&*host)
                     .and_then(|d| level_index(&d.to_string())),
                 _ => None,
@@ -766,7 +776,7 @@ fn debug_command(
         }
         _ => {
             let dim = match event.source {
-                mod_api::CommandSource::Player { player, .. } => player
+                crate::platform::CommandSource::Player { player, .. } => player
                     .dimension(&*host)
                     .and_then(|d| level_index(&d.to_string())),
                 _ => None,
@@ -842,11 +852,11 @@ fn assembler(state: u32) -> Option<create_engine::parts::StateInfo> {
 }
 
 /// The one `kind` rail an assembler broken at `pos` drops, popped from its centre.
-fn rail_drop(kind: RailType, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+fn rail_drop(kind: RailType, pos: [i32; 3]) -> Option<crate::platform::ItemDrop> {
     let index = RailType::ALL.iter().position(|k| *k == kind)?;
     let item = *RAIL_ITEMS.get()?.get(index)?;
     let [x, y, z] = pos.map(|v| f64::from(v) + 0.5);
-    Some(mod_api::ItemDrop::new(
+    Some(crate::platform::ItemDrop::new(
         ItemStack::of(item),
         [x, y, z],
         [0.0, 0.2, 0.0],
@@ -856,14 +866,14 @@ fn rail_drop(kind: RailType, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
 
 /// The rail drop of `state` when it is a cart assembler (its `rail_type`, a powered rail for a
 /// state that has none, as everywhere else in this module).
-fn assembler_rail_drop(state: BlockState, pos: [i32; 3]) -> Option<mod_api::ItemDrop> {
+fn assembler_rail_drop(state: BlockState, pos: [i32; 3]) -> Option<crate::platform::ItemDrop> {
     let info = states::id(state).and_then(assembler)?;
     rail_drop(info.rail_type.unwrap_or(RailType::PoweredRail), pos)
 }
 
 /// One of item `id`.
 fn item_stack(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
-    let key = host.item_key(&mod_api::Identifier::parse(id).ok()?)?;
+    let key = host.item_key(&crate::platform::Identifier::parse(id).ok()?)?;
     ItemStack::new(key, count)
 }
 
@@ -907,14 +917,14 @@ fn rail_under(lv: &ServerLevel<'_>, pos: [f64; 3]) -> Option<RailFacts> {
     rail_at(lv, [p[0], p[1] - 1, p[2]]).or_else(|| rail_at(lv, p))
 }
 
-fn status(host: &mut dyn ServerHost, player: Option<mod_api::PlayerRef>, text: &str) {
+fn status(host: &mut dyn ServerHost, player: Option<crate::platform::PlayerRef>, text: &str) {
     if let Some(p) = player {
         super::action_bar(host, p, Text::literal(text));
     }
 }
 
 /// The stack in the hand the click used shrinks by one (not in creative).
-fn use_one(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
+fn use_one(host: &mut dyn ServerHost, player: crate::platform::PlayerRef) {
     if player.is_creative(&*host) == Some(true) {
         return;
     }
@@ -939,7 +949,7 @@ fn use_one(host: &mut dyn ServerHost, player: mod_api::PlayerRef) {
 /// The assembler's part: the carts that pass it, and clicks on it.
 struct AssemblerBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for AssemblerBlock {
     /// `onMinecartPass`: a cart Create may load (`canAssembleTo`) is handled at its next tick
     /// (`assembleNextTick`: the first cart to pass since then).
@@ -1020,7 +1030,7 @@ impl BlockPart for AssemblerBlock {
 
 fn wrench_assembler(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
     state: BlockState,
     info: &create_engine::parts::StateInfo,
@@ -1063,7 +1073,7 @@ fn wrench_assembler(
 /// rail becomes an assembler holding it.
 struct AssemblerItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for AssemblerItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
@@ -1081,7 +1091,7 @@ impl ItemPart for AssemblerItem {
     }
 }
 
-fn place_assembler(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, pos: [i32; 3]) {
+fn place_assembler(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, pos: [i32; 3]) {
     let Some(state) = lv.block_state(pos) else {
         return;
     };
@@ -1650,7 +1660,7 @@ fn board_contraption(lv: &mut ServerLevel<'_>, cart: &Cart) -> Option<EntityRef>
 
 struct ContraptionRider;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl EntityPart for ContraptionRider {
     fn general_entity_tick(&self, event: &mut GeneralEntityTickEvent<'_>) {
         let Some(rider) = event.subject.with_view(|v| v.handle()) else {
@@ -1841,7 +1851,7 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], on: OnCart
         keys.drops.set(host, holder, drops)?;
         keys.payload.remove(host, holder)?;
         keys.motion.remove(host, holder)?;
-        Ok::<_, mod_api::AttachmentError>(())
+        Ok::<_, crate::platform::AttachmentError>(())
     });
     if let Err(e) = result {
         crate::create_log!("[create] saving refused cart drops: {e:?}");
@@ -2152,7 +2162,7 @@ fn item_contraption(stack: &ItemStack) -> Option<Compound> {
 /// facing the player's way (`createAtYaw`); elsewhere nothing (`FAIL`).
 struct ContraptionItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for ContraptionItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
@@ -2292,7 +2302,7 @@ fn interact_entity(
 /// `onCouplingInteractOnMinecart` and `CouplingHandlerClient.onCartClicked`: a fully coupled
 /// cart says so; otherwise the first cart clicked is selected and the second is coupled to it
 /// (`tryToCoupleCarts`), the coupling used up.
-fn click_coupling(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, nc: &Cart) {
+fn click_coupling(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, nc: &Cart) {
     let uuid = player.uuid();
     let ordinary = CARTS.with_borrow(|c| c.couplings.get(nc.uuid));
     let sides = usize::from(ordinary.leading.is_some())
@@ -2360,13 +2370,15 @@ fn selection_particles(lv: &mut ServerLevel<'_>, cart: EntityRef, highlight: boo
     let (key, options) = if highlight {
         (
             END_ROD.get(),
-            END_ROD.get().map(|k| mod_api::ParticleOptions::simple(*k)),
+            END_ROD
+                .get()
+                .map(|k| crate::platform::ParticleOptions::simple(*k)),
         )
     } else {
         (
             DUST.get(),
             DUST.get()
-                .map(|k| mod_api::ParticleOptions::dust(*k, [1.0; 3], 1.0)),
+                .map(|k| crate::platform::ParticleOptions::dust(*k, [1.0; 3], 1.0)),
         )
     };
     let (Some(_), Some(options)) = (key, options) else {
@@ -2395,10 +2407,10 @@ fn tick_selected(lv: &mut ServerLevel<'_>) {
     if CARTS.with_borrow(|c| c.selected.is_empty()) {
         return;
     }
-    let selected: Vec<(u128, mod_api::PlayerRef, EntityRef)> =
+    let selected: Vec<(u128, crate::platform::PlayerRef, EntityRef)> =
         CARTS.with_borrow(|c| c.selected.iter().map(|(u, (p, e))| (*u, *p, *e)).collect());
     for (uuid, player, cart) in selected {
-        let holds = [mod_api::Hand::Main, mod_api::Hand::Off]
+        let holds = [crate::platform::Hand::Main, crate::platform::Hand::Off]
             .into_iter()
             .any(|h| {
                 crate::glue::items::held(&*lv.host, player, h)
@@ -2786,7 +2798,7 @@ impl coupling::HardMoves for CouplingMoves<'_, '_> {
     fn move_off_rail(&mut self, i: usize, correction: [f64; 3]) -> [f64; 3] {
         let entity = self.carts[i].entity;
         let host = &mut *self.lv.host;
-        let _ = entity.move_by(host, correction, mod_api::MoveCause::SelfMovement);
+        let _ = entity.move_by(host, correction, crate::platform::MoveCause::SelfMovement);
         self.motion[i] = self.motion[i].map(|v| v * f64::from(0.95f32));
         entity.set_velocity(host, self.motion[i]);
         entity.position(&*host).unwrap_or(self.carts[i].pos)
@@ -2974,8 +2986,8 @@ fn load(lv: &mut ServerLevel<'_>) {
 mod tests {
     use super::*;
     use crate::glue::{contraptions::actors, world::with_test_world};
+    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
     use create_engine::belt::{Inventory, Item};
-    use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     use super::super::test_server::{
         AIR, ASSEMBLER, BARREL, BELT, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
@@ -3125,7 +3137,7 @@ mod tests {
                         assert!(w.dims[0].belt_drops.is_empty());
                         // A leftover quiet marker would swallow this ordinary removal.
                         w.apply_block_change(0, refused_belt, belt_id, 0, false);
-                        let [(pos, _, _, dropped)] = w.dims[0].belt_drops.as_slice() else {
+                        let [(pos, _, _, dropped, _)] = w.dims[0].belt_drops.as_slice() else {
                             panic!("ordinary removal of the standing belt should drop its item");
                         };
                         assert_eq!(*pos, refused_belt);
@@ -3722,7 +3734,7 @@ mod tests {
     }
 
     /// The five rail items' keys, set as registration sets them.
-    fn rail_keys() -> [mod_api::ItemKey; 5] {
+    fn rail_keys() -> [crate::platform::ItemKey; 5] {
         let mut host = FakeHost::new();
         let ids = RailType::ALL.map(|kind| Identifier::parse(kind.item()).unwrap());
         host.registries.resolve_items(ids.clone()).unwrap();

@@ -60,6 +60,14 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
+use crate::platform::{
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey,
+    BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockShapeKind, BlockState, BlockUpdateFlags,
+    ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction, Flow,
+    Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource, ItemStack, MenuPart,
+    MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef, Registrar, RegistrationContext,
+    ServerHost, SoundSource, Tag,
+};
 use create_engine::Block;
 use create_engine::pos::{checked_add, saturating_add};
 use create_engine::schematic::{
@@ -68,14 +76,6 @@ use create_engine::schematic::{
 use create_engine::schematicannon::{
     self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Loaded, Options, Printer,
     Requirement, Spot,
-};
-use mod_api::{
-    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey,
-    BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockShapeKind, BlockState, BlockUpdateFlags,
-    ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction, Flow,
-    Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource, ItemStack, MenuPart,
-    MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef, Registrar, RegistrationContext,
-    ServerHost, SoundSource, Tag,
 };
 use saved_data::Access;
 use std::cell::{Cell, RefCell};
@@ -277,7 +277,7 @@ impl Subsystem for Schematics {
         true
     }
 
-    fn client_tick(&self, host: &mut dyn mod_api::ClientHost) {
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         quill::tick(host);
         deploy::tick(host);
         tools::tick(host);
@@ -292,8 +292,8 @@ impl Subsystem for Schematics {
 
     fn interaction_key(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         if quill::interaction_key(host, event) == Flow::Cancel
             || deploy::interaction_key(host, event) == Flow::Cancel
@@ -305,24 +305,24 @@ impl Subsystem for Schematics {
 
     fn input_key(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::InputKeyEvent<'_>,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InputKeyEvent<'_>,
     ) {
         tools::input_key(host, event);
     }
 
     fn render_gui_post(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::RenderGuiPostEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
     ) {
         tools::render_gui_post(host, event);
     }
 
     fn mouse_scrolling(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::MouseScrollingEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::MouseScrollingEvent,
     ) -> Flow {
         if quill::mouse_scrolling(host, event) == Flow::Cancel {
             return Flow::Cancel;
@@ -332,16 +332,16 @@ impl Subsystem for Schematics {
 
     fn submit_custom_geometry(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         tools::submit_custom_geometry(host, event);
     }
 
     fn prepare_render_buffers(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         quill::prepare_render_buffers(host, event);
         tools::prepare_render_buffers(event);
@@ -349,8 +349,8 @@ impl Subsystem for Schematics {
 
     fn screen_render_post(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         quill::screen_render_post(host, event);
         deploy::screen_render_post(host, event);
@@ -358,8 +358,8 @@ impl Subsystem for Schematics {
 
     fn screen_mouse_pressed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         if quill::screen_mouse_pressed(host, event) == Flow::Cancel {
             return Flow::Cancel;
@@ -369,8 +369,8 @@ impl Subsystem for Schematics {
 
     fn screen_mouse_scrolled(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if TABLE_OPEN.get() && event.scroll[1] != 0.0 && host.mod_screen().is_none() {
             screens::scroll_table(host, event.scroll[1] > 0.0);
@@ -381,8 +381,8 @@ impl Subsystem for Schematics {
 
     fn screen_key_pressed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         if quill::screen_key_pressed(host, event) == Flow::Cancel {
             return Flow::Cancel;
@@ -392,8 +392,8 @@ impl Subsystem for Schematics {
 
     fn screen_char_typed(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenCharTypedPreEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         if quill::screen_char_typed(host, event) == Flow::Cancel {
             return Flow::Cancel;
@@ -403,8 +403,8 @@ impl Subsystem for Schematics {
 
     fn screen_closing(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::ScreenClosingEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
     ) {
         TABLE_OPEN.set(false);
         quill::screen_closing(host, event);
@@ -446,7 +446,7 @@ impl Subsystem for Schematics {
         for (menu, factory) in [
             (
                 CANNON_MENU,
-                Arc::new(cannon_screen) as Arc<dyn mod_api::MenuScreenFactory>,
+                Arc::new(cannon_screen) as Arc<dyn crate::platform::MenuScreenFactory>,
             ),
             (TABLE_MENU, Arc::new(table_screen)),
         ] {
@@ -484,7 +484,7 @@ impl Subsystem for Schematics {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let (was, is) = (
             block_of(old) == Some(Block::Schematicannon),
@@ -561,7 +561,11 @@ impl Subsystem for Schematics {
         });
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         for usage in [
             // The schematic and quill's two corners and its prompt (`instant`: the creative
             // convert button).
@@ -653,7 +657,7 @@ impl Subsystem for Schematics {
 
 /// An inventory a cannon takes from (`attachedInventories`): any block's `ITEMS` through the
 /// face toward the cannon.
-type Items = mod_api::Capability<dyn mod_api::ResourceHandler<ItemResource>>;
+type Items = crate::platform::Capability<dyn crate::platform::ResourceHandler<ItemResource>>;
 
 /// What a cannon reaches of the game while it ticks.
 struct World<'a, 'l> {
@@ -1194,7 +1198,9 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
     };
     let valid = requirement != Requirement::Invalid;
     let ignore = sch::ignored(&name, &props, valid.then_some(&need));
-    let defer = sch::deferred(&name, &props);
+    let defer = sch::deferred(&name, &props, || {
+        state.is_some_and(|s| crate::glue::contraptions::in_tag(host, s, "create:brittle"))
+    });
     let other = sch::other_half(&props);
     let belt = is_belt.then(|| belt_piece(host, &props)).flatten();
     let plain_air = name == sch::AIR;
@@ -1385,7 +1391,7 @@ impl TableUpload {
 /// the world while its button is handled).
 fn table_button(
     host: &mut dyn ServerHost,
-    context: &mod_api::item::menu::MenuButtonContext,
+    context: &crate::platform::item::menu::MenuButtonContext,
     action: TableUpload,
 ) {
     let Some(player) = host.player(context.player) else {
@@ -1427,7 +1433,7 @@ fn run_uploads(lv: &mut ServerLevel<'_>) {
 /// `ConfigureSchematicannonPacket` from the cannon's screen.
 fn cannon_button(
     host: &mut dyn ServerHost,
-    context: &mod_api::item::menu::MenuButtonContext,
+    context: &crate::platform::item::menu::MenuButtonContext,
     option: screens::CannonOption,
 ) {
     let Some(player) = host.player(context.player) else {
@@ -1566,10 +1572,10 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
 /// (`SchematicannonRenderer`), their server-side menu actions, and column data once they load.
 struct SchematicEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for SchematicEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for SchematicEntity {
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
@@ -1595,7 +1601,7 @@ impl BlockEntityPart for SchematicEntity {
     fn block_entity_submit(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         if event.block != "create:schematicannon" {
@@ -1624,7 +1630,7 @@ impl BlockEntityPart for SchematicEntity {
     /// gunpowder to the fuel slot (`SchematicannonInventory.isItemValid`); the table takes blank
     /// schematics, quills and schematics in its input. The game's own routing (the first slot
     /// with room) is replaced by the destination order of Create’s menu, including whole stacks.
-    fn menu_quick_move(&self, event: &mut mod_api::MenuQuickMoveEvent<'_>) -> Flow {
+    fn menu_quick_move(&self, event: &mut crate::platform::MenuQuickMoveEvent<'_>) -> Flow {
         if event.slot < event.container_slots {
             return Flow::Continue;
         }
@@ -1697,7 +1703,10 @@ fn quick_move_slot<T, E>(
 }
 
 /// The cannon's screen (`SchematicannonScreen`), over its menu's data slots.
-fn cannon_screen(_host: &dyn ClientHost, open: mod_api::MenuScreenOpen<'_>) -> Option<MenuScreen> {
+fn cannon_screen(
+    _host: &dyn ClientHost,
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<MenuScreen> {
     (open.block == Some("create:schematicannon")).then_some(())?;
     Some(
         MenuScreen::new(screens::cannon_screen())
@@ -1714,7 +1723,10 @@ fn cannon_screen(_host: &dyn ClientHost, open: mod_api::MenuScreenOpen<'_>) -> O
 }
 
 /// The table's screen (`SchematicTableScreen`): its input and output slots.
-fn table_screen(_host: &dyn ClientHost, open: mod_api::MenuScreenOpen<'_>) -> Option<MenuScreen> {
+fn table_screen(
+    _host: &dyn ClientHost,
+    open: crate::platform::MenuScreenOpen<'_>,
+) -> Option<MenuScreen> {
     (open.block == Some("create:schematic_table")).then_some(())?;
     Some(
         MenuScreen::new(screens::table_screen())
@@ -1750,12 +1762,12 @@ impl SchematicAction {
 /// The cannon's and the table's menu buttons.
 struct SchematicMenus;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl MenuPart for SchematicMenus {
     fn menu_button_valid(
         &self,
         _host: &dyn Host,
-        event: &mut mod_api::MenuButtonValidEvent<'_>,
+        event: &mut crate::platform::MenuButtonValidEvent<'_>,
     ) -> Flow {
         if SchematicAction::decode(event.menu, event.block, event.id).is_some() {
             Flow::Cancel
@@ -1764,7 +1776,7 @@ impl MenuPart for SchematicMenus {
         }
     }
 
-    fn menu_button(&self, event: &mut mod_api::MenuButtonEvent<'_>) {
+    fn menu_button(&self, event: &mut crate::platform::MenuButtonEvent<'_>) {
         let context = event.context;
         let Some(action) = SchematicAction::decode(event.menu, event.block, context.id) else {
             return;
@@ -1788,7 +1800,7 @@ impl MenuPart for SchematicMenus {
 /// A cannon's slots changed (a player's click in its menu): it looks at them again.
 struct CannonBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for CannonBlock {
     fn contents_changed(&self, host: &mut dyn ServerHost, event: &mut ContentsChangedEvent) {
         if OWN_WRITE.get() {
@@ -1813,7 +1825,7 @@ impl BlockPart for CannonBlock {
 /// `applyImplicitComponents`' default).
 struct CannonItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for CannonItem {
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let Some(player) = event.placer else {
@@ -2459,7 +2471,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
     let Some(&slot) = rest.first() else {
         return;
     };
-    if player.game_mode(&*host) != Some(mod_api::GameMode::Creative) {
+    if player.game_mode(&*host) != Some(crate::platform::GameMode::Creative) {
         return;
     }
     let access = Access::for_player(player.can_use_game_master_blocks(&*host));
@@ -2932,7 +2944,7 @@ mod menu_tests {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
-    use mod_api::testing::FakeHost;
+    use crate::platform::testing::FakeHost;
 
     #[test]
     fn aim_data_decodes_only_its_five_numbers_and_a_finite_yaw() {
@@ -2993,7 +3005,7 @@ mod hardening_tests {
     #[test]
     fn world_closed_forgets_cannons_events_states_and_uploads() {
         let host = FakeHost::new();
-        let state = mod_api::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
+        let state = crate::platform::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
         assert_eq!(intern(state), 1);
         with(0, |d| {
             d.cannons

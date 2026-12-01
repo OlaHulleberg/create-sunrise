@@ -10,11 +10,11 @@
 
 use super::transform::Placing;
 use crate::glue::names::Named as _;
-use create_engine::schematic::{self as sch, Mirror, Rotation, Structure};
-use mod_api::{
+use crate::platform::{
     BlockState, ClientHost, Direction, HostBlockStates, LightCoords, LightLayer, ModelInstance,
     ModelRef, Overlay, SubmitCustomGeometryEvent,
 };
+use create_engine::schematic::{self as sch, Mirror, Rotation, Structure};
 use std::collections::{HashMap, HashSet};
 
 /// One block cell in a mirrored schematic variant: local coordinates and culled face mask.
@@ -239,7 +239,7 @@ fn hidden_face_mask(local: [i32; 3], solid_cells: &HashSet<[i32; 3]>) -> u8 {
 
 fn sample_light(
     host: &dyn ClientHost,
-    level: Option<mod_api::LevelRef>,
+    level: Option<crate::platform::LevelRef>,
     at: [f64; 3],
     emission: u8,
 ) -> LightCoords {

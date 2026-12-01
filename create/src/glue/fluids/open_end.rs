@@ -8,9 +8,9 @@ use super::super::server::ServerLevel;
 use super::{all, property, state_with};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::{ActiveEffect, EntityRef, HostBlockStates, SoundSource, Tag};
 use create_engine::open_end::{self, Effect};
 use create_engine::tank::Fluid;
-use mod_api::{ActiveEffect, EntityRef, HostBlockStates, SoundSource, Tag};
 
 /// `OpenPipeEffectHandler.apply` of `fluid` let out at `out` by a pipe pointing `down` or not.
 pub(super) fn apply(lv: &mut ServerLevel<'_>, out: [i32; 3], down: bool, fluid: Fluid) {
@@ -326,13 +326,13 @@ pub(super) struct Front<'l, 'a> {
 }
 
 impl Front<'_, '_> {
-    fn set(&mut self, state: Option<mod_api::BlockState>) {
+    fn set(&mut self, state: Option<crate::platform::BlockState>) {
         if let Some(state) = state {
             self.lv.set_state(self.pos, state, all());
         }
     }
 
-    fn with(&self, key: &str, value: &str) -> Option<mod_api::BlockState> {
+    fn with(&self, key: &str, value: &str) -> Option<crate::platform::BlockState> {
         let meta = self.lv.host.block_states();
         self.lv
             .block_state(self.pos)
@@ -351,7 +351,7 @@ impl Front<'_, '_> {
         };
         let converts = matches!(
             lv.level.game_rule(&*lv.host, rule),
-            Ok(Some(mod_api::GameRuleValue::Bool(true)))
+            Ok(Some(crate::platform::GameRuleValue::Bool(true)))
         );
         if !converts {
             return false;

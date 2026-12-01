@@ -24,14 +24,14 @@ use super::renderer::Preview;
 use super::transform::{Placing, block_pos, trace_until};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use create_engine::kinetics::Dir;
-use create_engine::schematic::{Mirror, Rotation, SchematicData};
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, GameMode, Hand, InputKeyEvent, InteractionAttempt,
     InteractionKey, InteractionKeyMappingTriggeredEvent, ItemStack, KeyAction, MouseScrollingEvent,
     PipelineQuad, PrepareRenderBuffersEvent, SubmitCustomGeometryEvent, WorldDepth, WorldQuad,
     WorldRenderView,
 };
+use create_engine::kinetics::Dir;
+use create_engine::schematic::{Mirror, Rotation, SchematicData};
 use std::cell::RefCell;
 
 const MOD: &str = "create";
@@ -417,7 +417,7 @@ fn update_selection(host: &dyn ClientHost) {
         let face = super::quill::face_of([hit.block_x, hit.block_y, hit.block_z], at);
         let replaceable = block_pos(at)
             .and_then(|p| host.level(host.dimension())?.block_state(host, p))
-            .and_then(|s| mod_api::HostBlockStates::block_states(host).replaceable(s))
+            .and_then(|s| crate::platform::HostBlockStates::block_states(host).replaceable(s))
             .unwrap_or(false);
         if matches!(face, Dir::Up | Dir::Down) && !replaceable {
             let o = face.offset().map(f64::from);
@@ -1090,7 +1090,10 @@ fn centered(draw: &mut dyn DrawContext, text: &str, x: f32, y: f32, argb: u32) {
 
 /// `SchematicHandler.render(GuiGraphics)`: the schematic's hotbar slot marked
 /// (`SchematicHotbarSlotOverlay`) and the tool overlay (`ToolSelectionScreen.renderPassive`).
-pub(super) fn render_gui_post(host: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+pub(super) fn render_gui_post(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::RenderGuiPostEvent<'_>,
+) {
     let Some((tools, selection, focused, y_offset, slot)) = HANDLER.with_borrow(|h| {
         h.active.then(|| {
             (
@@ -1194,8 +1197,8 @@ pub(super) fn render_gui_post(host: &dyn ClientHost, event: &mut mod_api::Render
 }
 
 /// The tool menu key: left Alt (`AllKeys.TOOL_MENU`, "Focus Schematic Overlay").
-pub(super) fn register(r: &mut dyn mod_api::Registrar) {
-    let mut k = mod_api::KeyRegistration::new(TOOL_MENU, "key.keyboard.left.alt");
+pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
+    let mut k = crate::platform::KeyRegistration::new(TOOL_MENU, "key.keyboard.left.alt");
     k.label = "create.keyinfo.toolmenu".into();
     r.register_key_mapping(k);
 }

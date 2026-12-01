@@ -3,10 +3,10 @@
 
 use super::super::world::{level_index, with_world};
 use crate::glue::subsystem::CommandCall;
-use mod_api::{CommandArgumentValue, Flow, ServerHost, Text};
+use crate::platform::{CommandArgumentValue, Flow, ServerHost, Text};
 
-pub(super) fn register(commands: &mut Vec<mod_api::Command>) {
-    commands.push(mod_api::Command::op(
+pub(super) fn register(commands: &mut Vec<crate::platform::Command>) {
+    commands.push(crate::platform::Command::op(
         "create_debug speed <pos:block_pos>",
         2,
     ));

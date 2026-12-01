@@ -330,23 +330,22 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
             ..Part::cog(Axis::Y, false)
         }),
         // BeltBlock: turns on its axis, with a shaft through its pulleys; its segments turn
-        // together once their chain is whole.
-        Block::Belt => match (s.belt, settings.belt) {
-            (Some(seg), Some(controller)) => {
-                let axis = seg.rotation_axis();
-                let mut p = Part::shaft(axis);
-                if !seg.has_pulley() {
-                    p.shafts = 0;
-                }
-                p.belt = Some(controller);
-                p.diagonal = matches!(
-                    seg.slope,
-                    crate::belt::Slope::Upward | crate::belt::Slope::Downward
-                );
-                one(p)
+        // together once `initBelt` gives them a chain. One with none is a kinetic block entity
+        // still, joined to nothing but through its pulley.
+        Block::Belt => s.belt.map(|seg| {
+            let axis = seg.rotation_axis();
+            let mut p = Part::shaft(axis);
+            if !seg.has_pulley() {
+                p.shafts = 0;
             }
-            _ => None,
-        },
+            p.belt = settings.belt;
+            p.pulley = true;
+            p.diagonal = matches!(
+                seg.slope,
+                crate::belt::Slope::Upward | crate::belt::Slope::Downward
+            );
+            p
+        }),
         // WindmillBearingBlock (BearingBlock): a shaft out of its back; while its sails are
         // assembled it generates `WindmillBearingBlockEntity.getGeneratedSpeed`, not converted
         // to its facing.

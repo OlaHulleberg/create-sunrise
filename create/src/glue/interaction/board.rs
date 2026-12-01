@@ -10,13 +10,13 @@ use super::item_use_overrides;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::names::Named as _;
 use crate::glue::stock::gauge_client as gauge;
-use create_engine::Block as B;
-use create_engine::board::{self, Board, Hold, Layout, Settings, Step};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     ClientHost, CrosshairTarget, DrawContext, Flow, Hand, InteractionResult, PlayerRef,
     RightClickBlockEvent,
 };
+use create_engine::Block as B;
+use create_engine::board::{self, Board, Hold, Layout, Settings, Step};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -318,9 +318,11 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
 /// swing, so the held item is not used and nothing else is clicked (Create's board is a screen,
 /// which takes the input while open, and `onBlockActivated` cancels the clicks on the box before
 /// it opens).
-pub(super) fn interaction_key(event: &mut mod_api::InteractionKeyMappingTriggeredEvent) -> Flow {
+pub(super) fn interaction_key(
+    event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+) -> Flow {
     let busy = HOLD.with_borrow(Option::is_some) || BOARD.with_borrow(Option::is_some);
-    if event.key != mod_api::InteractionKey::Use || !busy {
+    if event.key != crate::platform::InteractionKey::Use || !busy {
         return Flow::Continue;
     }
     event.swing_hand = false;
@@ -431,7 +433,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
 }
 
 /// While a board is open the camera keeps the view it opened on (`compute_camera_angles`).
-pub(super) fn camera_angles(event: &mut mod_api::ComputeCameraAnglesEvent) {
+pub(super) fn camera_angles(event: &mut crate::platform::ComputeCameraAnglesEvent) {
     if let Some([yaw, pitch]) = BOARD.with_borrow(|b| b.as_ref().and_then(|o| o.frozen)) {
         event.yaw = yaw;
         event.pitch = pitch;

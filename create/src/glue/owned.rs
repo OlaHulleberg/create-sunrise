@@ -2,7 +2,7 @@
 //! equipment, a dropped item's and a place's stack, and a level's entities and players. None
 //! where the API lends none.
 
-use mod_api::{
+use crate::platform::{
     EntityRef, EquipmentSlot, Hand, Host, ItemEntityRef, ItemPlace, ItemStack, LevelRef, LivingRef,
     PlayerRef, ServerHost,
 };

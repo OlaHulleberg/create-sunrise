@@ -13,15 +13,15 @@ use super::{
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::Block;
-use create_engine::decor;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockSignalEvent, Flow, Hand, HostBlockStates, HostTransaction, ITEMS,
     InteractionResult, IsSignalSourceEvent, ItemResource, ItemStack, LeftClickBlockEvent,
     LevelHost, NeighbourUpdate, PlayerRef, Registrar, ServerHost, Text, UseItemOnEvent,
     UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::decor;
+use create_engine::kinetics::Dir;
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in [
@@ -69,14 +69,14 @@ fn local(click: &BlockClick<'_>) -> [f64; 3] {
 /// The placard, clipboard, desk bell, creative crate, item hatch and girder.
 struct DecorBlock;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for DecorBlock {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for DecorBlock {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -136,10 +136,10 @@ impl mod_api::BlockPart for DecorBlock {
     /// `DeskBellBlock.useWithoutItem`: its ding, `powered` for 20 ticks.
     fn use_without_item(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -487,14 +487,14 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
 /// Table cloths: `TableClothBlock.useItemOn`.
 struct TableCloth;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for TableCloth {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for TableCloth {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         if event.click.stack.is_none() {
@@ -505,10 +505,10 @@ impl mod_api::BlockPart for TableCloth {
 
     fn use_without_item(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         use_cloth(host, event.click, event.state)
@@ -521,7 +521,7 @@ impl mod_api::BlockPart for TableCloth {
 fn use_cloth(
     host: &mut dyn ServerHost,
     click: &BlockClick<'_>,
-    state: mod_api::BlockState,
+    state: crate::platform::BlockState,
 ) -> Option<InteractionResult> {
     // `TableClothBlockEntity.use` reads the main hand: the off hand's click (a client that
     // didn't take the main hand's asks for both) leaves the cloth alone.
@@ -630,17 +630,17 @@ pub(crate) fn helper_target(
 /// Sails and sail frames: `SailBlock.useItemOn`.
 struct Sail;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for Sail {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for Sail {
     /// Not sneaking, a sail or sail frame goes on the nearest free side of the clicked one in
     /// its plane, facing its way (`SailBlock.PlacementHelper`); shears make sails frames and a
     /// dye gives cloth sails its colour (`applyDye`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;

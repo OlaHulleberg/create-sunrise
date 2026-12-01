@@ -11,14 +11,14 @@ use crate::glue::names::Named as _;
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::states;
 use crate::glue::world::{level_index, try_with_world, with_world};
-use create_engine::Block;
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockPart, BlockSignalEvent, BlockState, ContentsChangedEvent, Flow, HostSide,
     InteractionResult, IsSignalSourceEvent, LevelHost, LevelWriteHost, MinecartPassEvent,
     Registrar, ServerHost, StateForPlacementEvent, TickBlockEvent, UseItemOnEvent,
     UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 
 /// The blocks this part is on.
@@ -77,7 +77,7 @@ const VANILLA_CONTAINERS: [&str; 12] = [
 /// The part on vanilla's containers: their changes reach the detectors watching them.
 struct WatchedContainer;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for WatchedContainer {
     fn contents_changed(&self, host: &mut dyn ServerHost, event: &mut ContentsChangedEvent) {
         // Most containers have no detector on them: nothing more than this look.
@@ -101,7 +101,7 @@ impl BlockPart for WatchedContainer {
 
 struct RedstoneBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for RedstoneBlock {
     /// `BlockState.getSignal` / `getDirectSignal`. The hook names the face touching the reader;
     /// vanilla's direction points from the reader to the block.
@@ -231,7 +231,7 @@ impl BlockPart for RedstoneBlock {
         );
         cart.set_velocity(host, motion);
         if let Some(m) = host.minecart(cart)
-            && m.kind(&*host) == Some(mod_api::MinecartKind::Furnace)
+            && m.kind(&*host) == Some(crate::platform::MinecartKind::Furnace)
         {
             m.set_push(host, [push[0], 0.0, push[1]]);
         }
@@ -243,7 +243,7 @@ impl BlockPart for RedstoneBlock {
     /// what it will watch once placed (`place_detectors`).
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, server) = states::level_view(level);
@@ -376,7 +376,7 @@ pub(super) fn place_detectors(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let next = {
-            use mod_api::HostBlockStates;
+            use crate::platform::HostBlockStates;
             let facts = lv.host.block_states();
             state
                 .with(&facts, "target", target.name())

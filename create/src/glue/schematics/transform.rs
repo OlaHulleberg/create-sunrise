@@ -242,7 +242,7 @@ impl Placing {
 
     /// The affine map of [`apply`](Self::apply) split into the world-space image of `(0, 0, 0)`
     /// (`origin`, in `f64`) and the 3×4 row-major linear part (`[f32; 12]`, zero translation) for
-    /// [`mod_api::ModelInstance`].
+    /// [`crate::platform::ModelInstance`].
     pub(super) fn block_transform(&self, pt: f32) -> (Vec3, [f32; 12]) {
         let origin = self.apply([0.0, 0.0, 0.0], pt);
         let ex = sub(self.apply([1.0, 0.0, 0.0], pt), origin);

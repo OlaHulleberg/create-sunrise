@@ -5,15 +5,15 @@
 use super::{recipes, stacks};
 use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
+use crate::platform::{EquipmentSlot, InteractionResult, RightClickBlockEvent, ServerHost};
 use create_engine::processing::Rng;
-use mod_api::{EquipmentSlot, InteractionResult, RightClickBlockEvent, ServerHost};
 
 /// Applies the held item to the clicked block when a recipe takes both: true when it did (the
 /// click is then the recipe's).
 pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) -> bool {
     let click = event.click;
     // The main hand's item: `take_held` and `hurt_and_break` act on it.
-    if click.hand != mod_api::Hand::Main {
+    if click.hand != crate::platform::Hand::Main {
         return false;
     }
     let Some(stack) = click.stack else {
@@ -118,7 +118,7 @@ fn sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         &mut *lv.host,
         "minecraft:block.copper.break",
         at,
-        mod_api::SoundSource::Players,
+        crate::platform::SoundSource::Players,
         1.0,
         1.45,
         None,

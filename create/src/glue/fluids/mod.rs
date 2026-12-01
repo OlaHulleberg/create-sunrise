@@ -66,13 +66,13 @@ use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::parts::StateInfo;
-use create_engine::tank::{Codes, Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
-use mod_api::{
+use crate::platform::{
     BlockState, BlockUpdateFlags, Compound, Flow, HostBlockStates, HostSide, Registrar,
     RegistrationContext, RightClickBlockEvent, StateConstraint, Tag,
 };
+use create_engine::Block;
+use create_engine::parts::StateInfo;
+use create_engine::tank::{Codes, Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -219,15 +219,15 @@ impl Subsystem for Fluids {
     /// The steam engines' and whistles' jets (`engine::render_jets`).
     fn submit_custom_geometry(
         &self,
-        _host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        _host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         engine::render_jets(event);
     }
 
     fn draw_carried(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
@@ -334,7 +334,7 @@ impl Subsystem for Fluids {
     }
 
     /// The time clients' pipe flows are measured by (`flows`).
-    fn client_tick(&self, host: &mut dyn mod_api::ClientHost) {
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         flows::client_tick(&*host);
     }
 
@@ -345,7 +345,7 @@ impl Subsystem for Fluids {
         pos: [i32; 3],
         _old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         flows::forget(dim, pos);
         engine::changed(dim, pos, new);
@@ -400,7 +400,7 @@ impl Subsystem for Fluids {
     /// Tanks' and boilers', spouts' and drains' goggle lines (`goggles`).
     fn goggle_tooltip(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         pos: [i32; 3],
         block: Block,
         lines: &mut Vec<Vec<(String, u32)>>,
@@ -413,7 +413,7 @@ impl Subsystem for Fluids {
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        player: mod_api::PlayerRef,
+        player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         clicked: create_engine::kinetics::Dir,

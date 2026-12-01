@@ -14,15 +14,15 @@ use super::pipes::pipe_sides_of;
 use super::{flag, info_at, state_with};
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::drain::Emptying;
-use create_engine::kinetics::Dir;
-use create_engine::tank::Fluid;
-use mod_api::{
+use crate::platform::{
     BlockPart, ClientHost, Flow, Hand, HostSide, InteractionResult,
     ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, RightClickBlockEvent, SoundSource,
     UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::drain::Emptying;
+use create_engine::kinetics::Dir;
+use create_engine::tank::Fluid;
 
 /// The blocks whose clicks are this module's.
 pub(super) const CLICKED: [Block; 8] = [
@@ -39,14 +39,14 @@ pub(super) const CLICKED: [Block; 8] = [
 /// The part on `CLICKED`.
 pub(super) struct Clicks;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Clicks {
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -501,8 +501,8 @@ fn holds_fluid(item: &str) -> bool {
 }
 
 /// Whether item `id` places a block (`instanceof BlockItem`).
-fn is_block_item(host: &dyn mod_api::Host, id: &str) -> bool {
-    mod_api::Identifier::parse(id)
+fn is_block_item(host: &dyn crate::platform::Host, id: &str) -> bool {
+    crate::platform::Identifier::parse(id)
         .ok()
         .and_then(|i| host.item_key(&i))
         .is_some_and(|k| host.item_block(k).is_some())

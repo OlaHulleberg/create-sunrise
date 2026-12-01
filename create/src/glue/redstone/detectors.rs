@@ -10,15 +10,15 @@ use crate::glue::persist;
 use crate::glue::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use crate::glue::subsystem::CommandCall;
 use crate::glue::world::{try_with_world, with_world};
+use crate::platform::{
+    BlockClick, Command, CommandArgumentValue, Flow, HostTransaction, InteractionResult, ItemStack,
+    PlayerRef, ServerHost, Text,
+};
 use create_engine::Block;
 use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 use create_engine::observe::{self, CENTRE_REACH, Seen, Slot, Watch};
 use create_engine::parts::StateInfo;
-use mod_api::{
-    BlockClick, Command, CommandArgumentValue, Flow, HostTransaction, InteractionResult, ItemStack,
-    PlayerRef, ServerHost, Text,
-};
 
 /// `getSignal` / `getDirectSignal` of an analog lever (its block entity's state), a smart
 /// observer (15 while `powered`) or a threshold switch (15 after its delay), none into an
@@ -175,11 +175,11 @@ pub(super) fn detects(lv: &mut ServerLevel<'_>, at: [i32; 3], observer: bool) ->
         return true;
     }
     lv.level
-        .capability(&mut *lv.host, &mod_api::ITEMS, at, None)
+        .capability(&mut *lv.host, &crate::platform::ITEMS, at, None)
         .is_some()
         || lv
             .level
-            .capability(&mut *lv.host, &mod_api::FLUIDS, at, None)
+            .capability(&mut *lv.host, &crate::platform::FLUIDS, at, None)
             .is_some()
 }
 
@@ -251,7 +251,7 @@ pub(crate) fn max_stack(lv: &ServerLevel<'_>, stack: &ItemStack) -> u32 {
 fn container_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Slot<ItemStack>>> {
     let handler = lv
         .level
-        .capability(&mut *lv.host, &mod_api::ITEMS, pos, None)?;
+        .capability(&mut *lv.host, &crate::platform::ITEMS, pos, None)?;
     let size = handler.size(&mut *lv.host);
     let mut slots = Vec::with_capacity(size);
     for i in 0..size {
@@ -400,7 +400,7 @@ fn capability_tanks(
 ) -> Option<Vec<create_engine::observe::TankSlot>> {
     let handler = lv
         .level
-        .capability(&mut *lv.host, &mod_api::FLUIDS, pos, None)?;
+        .capability(&mut *lv.host, &crate::platform::FLUIDS, pos, None)?;
     let size = handler.size(&mut *lv.host);
     let mut tanks = Vec::with_capacity(size);
     for i in 0..size {
@@ -408,10 +408,9 @@ fn capability_tanks(
         let resource = handler.resource(&mut *lv.host, i).filter(|_| amount > 0);
         let Some(r) = resource else {
             // An empty tank's capacity for nothing in particular: water's.
-            let water = lv
-                .host
-                .fluid_key("minecraft:water")
-                .map(|k| mod_api::FluidResource::of(&mod_api::FluidStack::new(k, 1)));
+            let water = lv.host.fluid_key("minecraft:water").map(|k| {
+                crate::platform::FluidResource::of(&crate::platform::FluidStack::new(k, 1))
+            });
             let capacity = water.map_or(0, |w| handler.capacity(&mut *lv.host, i, Some(&w)));
             tanks.push(create_engine::observe::TankSlot::of(None, capacity));
             continue;
@@ -425,7 +424,7 @@ fn capability_tanks(
         let drained = match lv.host.transaction(|host, tx| {
             Err::<(), u32>(handler.extract_at(host, tx, i, &r, amount).unwrap_or(0))
         }) {
-            Err(mod_api::TransactionError::Aborted(n)) => n,
+            Err(crate::platform::TransactionError::Aborted(n)) => n,
             _ => 0,
         };
         tanks.push(create_engine::observe::TankSlot {
@@ -713,7 +712,7 @@ const THRESHOLD_USAGE: &str =
 /// `/create_debug threshold <pos> <offBelow> <onAbove> [inverted] [stacks]`, standing in for
 /// the switch's screen (`ConfigureThresholdSwitchPacket.applySettings`), and
 /// `/create_debug redstone_state <pos>`: what a lever, observer or switch holds. For tests.
-pub(super) fn register_commands(commands: &mut Vec<mod_api::Command>) {
+pub(super) fn register_commands(commands: &mut Vec<crate::platform::Command>) {
     commands.push(Command::op(
         "create_debug threshold <pos:block_pos> <values:text>",
         2,

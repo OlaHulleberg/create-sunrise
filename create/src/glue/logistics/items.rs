@@ -6,12 +6,12 @@ use super::super::contraptions::actors;
 use super::super::server::ServerLevel;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use create_engine::kinetics::Dir;
-use create_engine::potion::Contents;
-use mod_api::{
+use crate::platform::{
     BlockEntityRef, Capability, Direction, EntityRef, Host, HostTransaction, ITEMS, Identifier,
     ItemResource, ItemStack, ResourceHandler, ServerHost,
 };
+use create_engine::kinetics::Dir;
+use create_engine::potion::Contents;
 
 /// An `ITEMS` handler.
 pub type Items = Capability<dyn ResourceHandler<ItemResource>>;
@@ -44,7 +44,7 @@ pub fn key_of(host: &dyn Host, stack: &ItemStack) -> String {
         return id;
     };
     nbt.remove(&"count".into());
-    let Ok(bytes) = mod_api::Tag::Compound(nbt).to_network_bytes() else {
+    let Ok(bytes) = crate::platform::Tag::Compound(nbt).to_network_bytes() else {
         return id;
     };
     let mut key = potion.unwrap_or(id);
@@ -63,8 +63,8 @@ pub fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
         let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
             .map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
             .collect();
-        let (tag, _) = mod_api::Tag::from_network_bytes(&bytes?, None).ok()?;
-        let mod_api::Tag::Compound(nbt) = tag else {
+        let (tag, _) = crate::platform::Tag::from_network_bytes(&bytes?, None).ok()?;
+        let crate::platform::Tag::Compound(nbt) = tag else {
             return None;
         };
         let stack = ItemStack::from_nbt(host, &nbt)?;
@@ -78,7 +78,7 @@ pub fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
     let mut stack = ItemStack::new(key, count)?;
     // `PotionFluidHandler.fillBottle`: the bottle holds the fluid's contents (none: empty).
     if let Some(tag) = contents.as_ref().and_then(contents_tag) {
-        let patch = mod_api::Compound::from([(POTION_CONTENTS.into(), tag)]);
+        let patch = crate::platform::Compound::from([(POTION_CONTENTS.into(), tag)]);
         let _ = stack.set_components(patch);
     }
     Some(stack)
@@ -112,8 +112,8 @@ fn only_potion_contents(stack: &ItemStack) -> bool {
 /// `PotionContents` as its codec reads `tag`: a lone potion's id, or a compound of `potion`,
 /// `custom_color`, `custom_name` and `custom_effects` (kept whole; their ids, amplifiers and
 /// `show_particles` read for the colour).
-pub fn contents_of_tag(tag: &mod_api::Tag) -> Contents {
-    use mod_api::Tag;
+pub fn contents_of_tag(tag: &crate::platform::Tag) -> Contents {
+    use crate::platform::Tag;
     let text = |t: Option<&Tag>| match t {
         Some(Tag::String(s)) => Some(s.to_string_lossy()),
         _ => None,
@@ -157,12 +157,12 @@ pub fn contents_of_tag(tag: &mod_api::Tag) -> Contents {
 
 /// The `potion_contents` tag of `c`; None for `PotionContents.EMPTY` (the component left out,
 /// `PotionFluid.addPotionToFluidStack`).
-pub fn contents_tag(c: &Contents) -> Option<mod_api::Tag> {
-    use mod_api::Tag;
+pub fn contents_tag(c: &Contents) -> Option<crate::platform::Tag> {
+    use crate::platform::Tag;
     if c.is_empty() {
         return None;
     }
-    let mut out = mod_api::Compound::new();
+    let mut out = crate::platform::Compound::new();
     if let Some(p) = &c.potion {
         out.insert("potion".into(), Tag::String(p.as_str().into()));
     }
@@ -314,7 +314,7 @@ pub fn items_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Option<Direction>
 /// into empty indices. How much went in.
 fn insert_stacked(
     host: &mut dyn ServerHost,
-    tx: &mod_api::TransactionContext,
+    tx: &crate::platform::TransactionContext,
     to: &Items,
     resource: &ItemResource,
     count: u32,
@@ -417,7 +417,7 @@ pub fn insert_room(
         Err::<(), u32>(insert_stacked(host, tx, &to, &resource, count, limit).unwrap_or(0))
     });
     Some(match room {
-        Err(mod_api::TransactionError::Aborted(n)) => n,
+        Err(crate::platform::TransactionError::Aborted(n)) => n,
         _ => 0,
     })
 }

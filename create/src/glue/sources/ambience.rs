@@ -12,12 +12,12 @@
 //! `SoundRef::move_to` when the mean changes, without restarting it.
 
 use super::super::kinetics;
-use create_engine::Block;
-use create_engine::pos::closer_than;
-use mod_api::{
+use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityPart, BlockPart, ClientHost, HostSide,
     OnChunkUnloadedEvent, Registrar, SoundPlay, SoundRef, SoundSource, Tag,
 };
+use create_engine::Block;
+use create_engine::pos::closer_than;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -217,7 +217,10 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             });
             // A new group starts at once; one whose sound ended starts again on an update.
             let stopped = scape.sound.is_none_or(|s| {
-                matches!(s.state(&*host), Some(mod_api::SoundState::Stopped) | None)
+                matches!(
+                    s.state(&*host),
+                    Some(crate::platform::SoundState::Stopped) | None
+                )
             });
             if fresh || (stopped && update) {
                 if let Some(s) = scape.sound.take() {
@@ -247,10 +250,10 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
 /// Hears each kinetic block's speed.
 struct Listen;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Listen {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for Listen {
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
         let Some(Tag::List(speeds)) = event.tag.get(&kinetics::SPEEDS.into()) else {

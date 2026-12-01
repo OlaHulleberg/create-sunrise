@@ -13,17 +13,17 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockEntityPart, BlockPart, BlockState, CanSurviveEvent, ClientHost, Compound, Flow,
+    FluidPassageEvent, Hand, HostBlockStates, HostSide, InteractionResult, LevelHost, Registrar,
+    RightClickBlockEvent, Tag, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::client::{Draw, Model};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::pos::saturating_add as add;
 use create_engine::waterwheel::{DEFAULT_WOOD, frame_holds, wood_of_planks};
-use mod_api::{
-    BlockEntityPart, BlockPart, BlockState, CanSurviveEvent, ClientHost, Compound, Flow,
-    FluidPassageEvent, Hand, HostBlockStates, HostSide, InteractionResult, LevelHost, Registrar,
-    RightClickBlockEvent, Tag, UseItemOnEvent,
-};
 
 /// The key of a wheel's material in its block entity data (`WaterWheelBlockEntity.write`).
 pub const MATERIAL: &str = "Material";
@@ -149,11 +149,11 @@ pub fn wood_of(data: &Compound) -> &'static str {
 /// axis, and be beside it along that axis.
 struct Spaced;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Spaced {
     fn can_survive(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut CanSurviveEvent,
     ) -> Option<bool> {
         let (level, _) = states::level_view(level);
@@ -180,7 +180,7 @@ impl BlockPart for Spaced {
 /// of another wood become the wheel's material (`applyMaterialIfValid`).
 struct Wheel;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Wheel {
     fn use_item_on(
         &self,
@@ -234,7 +234,7 @@ fn break_effect(lv: &mut ServerLevel<'_>, pos: [i32; 3], planks: &str) {
 
 /// The partial of a wheel in `wood`: the small wheel, or the large one (its extension when it
 /// reaches the next wheel along its axis).
-fn partial(block: Block, extension: bool, wood: &str) -> Option<mod_api::BlockKey> {
+fn partial(block: Block, extension: bool, wood: &str) -> Option<crate::platform::BlockKey> {
     let wheel = match (block, extension) {
         (Block::WaterWheel, _) => "water_wheel",
         (_, false) => "large_water_wheel",
@@ -255,15 +255,15 @@ fn large_facing(axis: Axis) -> Dir {
 /// `WaterWheelRenderer`: the wheel in its material, turning on its axis.
 struct Drawn;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Drawn {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for Drawn {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {

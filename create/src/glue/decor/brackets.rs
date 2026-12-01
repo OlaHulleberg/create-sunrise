@@ -11,13 +11,13 @@ use super::{
     use_one, with,
 };
 use crate::glue::names::Named as _;
-use create_engine::Block;
-use create_engine::decor::{self, BracketKind};
-use create_engine::kinetics::{Axis, Dir};
-use mod_api::{
+use crate::platform::{
     BlockEntityPart, BlockPart, ClientHost, HostSide, InteractionResult, ItemPart, PlayerRef,
     Registrar, Tag, UseItemOnEvent, UseOnEvent,
 };
+use create_engine::Block;
+use create_engine::decor::{self, BracketKind};
+use create_engine::kinetics::{Axis, Dir};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for name in ["create:metal_bracket", "create:wooden_bracket"] {
@@ -63,7 +63,7 @@ fn straight_pipe_axis(open: impl Fn(Dir) -> bool) -> Option<Axis> {
 /// The bracket items.
 struct BracketItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for BracketItem {
     /// `BracketBlockItem.useOn`: on a shaft, cog or pipe, the bracket for the clicked face (else
     /// the face toward the player) replaces any it had, which goes back to the player; the
@@ -164,17 +164,17 @@ pub(super) fn removed_effect(lv: &mut ServerLevel<'_>, pos: [i32; 3], b: decor::
 /// Shafts, cogs and pipes: the wrench's `onWrenched` reaches their bracket first.
 struct Bracketed;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for Bracketed {
     /// `WrenchItem.useOn` → `IWrenchableWithBracket.onWrenched`, not sneaking (a sneaking wrench
     /// picks the block up, its bracket dropping as it goes): the bracket comes off and the block
     /// stays as it is. Without a bracket the wrench does what it does to the block.
     fn use_item_on(
         &self,
-        host: mod_api::HostSide,
+        host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let click = event.click;
@@ -195,23 +195,23 @@ impl BlockPart for Bracketed {
 /// The bracket a shaft's, cog's or pipe's block entity draws.
 struct BracketEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for BracketEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for BracketEntity {
     /// `BracketedKineticBlockEntityRenderer`: the bracket block's model, still.
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         self.submit(host, &mut crate::glue::Submit::of(event));
     }
 }
 
 impl BracketEntity {
-    fn submit(&self, _host: &dyn mod_api::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, _host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some(Tag::String(text)) = event.entity.nbt().get(&BRACKET.into()) else {
             return;
         };

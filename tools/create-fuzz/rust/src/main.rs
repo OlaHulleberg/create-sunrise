@@ -50,6 +50,7 @@ mod records;
 mod repeat_java;
 mod scenario;
 mod sequenced_gearshift;
+mod set_down;
 mod shrink;
 mod slicer;
 mod steam_engine;
@@ -399,6 +400,9 @@ fn record_inner(sc: &Scenario, j: &Snapshot, counts: &mut Counts, verify_java: b
         }
     }
     if diffs.is_empty() {
+        if allow::stale_network_members_differ(j, &r) {
+            println!("seed {}: network sizes differ by stale members", sc.seed);
+        }
         counts.matched += 1;
         return true;
     }

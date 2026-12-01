@@ -6,12 +6,12 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use super::belt::{belt_segment, handle_insertion};
 use super::info_at;
+use crate::platform::HostBlockStates;
 use create_engine::Block;
 use create_engine::belt::Slope;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::tunnel;
-use mod_api::HostBlockStates;
 
 /// A tunnel's axis and shape at `pos`; None for any other block.
 pub fn tunnel_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Axis, tunnel::Shape)> {
@@ -211,7 +211,7 @@ pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> boo
         &mut *lv.host,
         "minecraft:entity.item.pickup",
         pos.map(|v| f64::from(v) + 0.5),
-        mod_api::SoundSource::Players,
+        crate::platform::SoundSource::Players,
         0.2,
         1.0 + seed,
         None,
@@ -224,12 +224,12 @@ pub fn grab_stacks(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> boo
 /// its shape (`getStateForPlacement`) and looks at its connections (`onPlace`) at once.
 pub struct TunnelItem;
 
-#[mod_api::sunrise_part]
-impl mod_api::ItemPart for TunnelItem {
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for TunnelItem {
     fn on_block_placed_by(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::OnBlockPlacedByEvent<'_>,
+        host: &mut dyn crate::platform::ServerHost,
+        event: &mut crate::platform::OnBlockPlacedByEvent<'_>,
     ) {
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
             return;
@@ -479,7 +479,7 @@ fn collect_brass_info(
 pub fn use_tunnel_filter(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> bool {
     use crate::glue::items::filters;
     let Some((axis, shape)) = tunnel_state(lv, pos) else {
@@ -526,7 +526,7 @@ pub const SIDE_FILTERS: &str = "SideFilters";
 pub fn show_tunnel_filters(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     use crate::glue::items::filters;
     let dim = lv.dim;
-    let ids: Vec<mod_api::Tag> = Dir::ALL
+    let ids: Vec<crate::platform::Tag> = Dir::ALL
         .iter()
         .map(|side| {
             let f =
@@ -535,11 +535,14 @@ pub fn show_tunnel_filters(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 .and_then(|f| filters::filter_stack(&*lv.host, &f))
                 .map(|s| super::items::id_of(&*lv.host, &s))
                 .unwrap_or_default();
-            mod_api::Tag::String(id.as_str().into())
+            crate::platform::Tag::String(id.as_str().into())
         })
         .collect();
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
-        let data = mod_api::Compound::from([(SIDE_FILTERS.into(), mod_api::Tag::List(ids))]);
+        let data = crate::platform::Compound::from([(
+            SIDE_FILTERS.into(),
+            crate::platform::Tag::List(ids),
+        )]);
         let _ = e.merge_data(&mut *lv.host, data);
     }
 }
@@ -677,15 +680,15 @@ fn valid_outputs_of(lv: &ServerLevel<'_>, t: [i32; 3], own: bool) -> Vec<([i32; 
 /// `BlockHelper.hasBlockSolidSide` of the block at `pos` on side `face`.
 fn solid_toward(lv: &ServerLevel<'_>, pos: [i32; 3], face: Dir) -> bool {
     let face = match face {
-        Dir::Down => mod_api::BlockFace::Down,
-        Dir::Up => mod_api::BlockFace::Up,
-        Dir::North => mod_api::BlockFace::North,
-        Dir::South => mod_api::BlockFace::South,
-        Dir::West => mod_api::BlockFace::West,
-        Dir::East => mod_api::BlockFace::East,
+        Dir::Down => crate::platform::BlockFace::Down,
+        Dir::Up => crate::platform::BlockFace::Up,
+        Dir::North => crate::platform::BlockFace::North,
+        Dir::South => crate::platform::BlockFace::South,
+        Dir::West => crate::platform::BlockFace::West,
+        Dir::East => crate::platform::BlockFace::East,
     };
     lv.level
-        .block_face_sturdy(&*lv.host, pos, face, mod_api::SupportType::Full)
+        .block_face_sturdy(&*lv.host, pos, face, crate::platform::SupportType::Full)
         == Some(true)
 }
 

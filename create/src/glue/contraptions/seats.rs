@@ -21,15 +21,15 @@ use super::super::world::{level_index, with_world};
 use super::{clicker, in_click_level};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use create_engine::Block;
-use create_engine::dye::{self, DyeColor};
-use create_engine::{seat, turntable};
-use mod_api::{
+use crate::platform::{
     BlockPart, ClientHost, EntityInsideEvent, EntityJoinLevelEvent, EntityMountEvent, EntityRef,
     EntitySpawn, FallOnEvent, Flow, GeneralEntityCategory, GeneralSavePolicy, InteractionResult,
     LeashHolder, LevelRandomHost, Registrar, RegistrationContext, RemovalReason, ServerHost,
     SpawnBody, UseItemOnEvent,
 };
+use create_engine::Block;
+use create_engine::dye::{self, DyeColor};
+use create_engine::{seat, turntable};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -439,8 +439,10 @@ fn turn_local_player(host: &mut dyn ClientHost) {
         .block_entity(level, below)
         .and_then(|b| b.data(&*host))
         .map_or(0.0, |d| match d.get(&"Speeds".into()) {
-            Some(mod_api::Tag::List(l)) => match l.first() {
-                Some(mod_api::Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
+            Some(crate::platform::Tag::List(l)) => match l.first() {
+                Some(crate::platform::Tag::Float(bits)) => {
+                    crate::glue::finite_f32(f32::from_bits(*bits))
+                }
                 _ => 0.0,
             },
             _ => 0.0,
@@ -453,17 +455,17 @@ fn turn_local_player(host: &mut dyn ClientHost) {
 
 struct SeatPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for SeatPart {
     /// `SeatBlock.useItemOn` on the server: sneaking passes; a dye of another colour recolours
     /// the seat (`BlockHelper.copyProperties`); a seat a player sits on passes; otherwise the
     /// clicking player sits down (taking the seat from a mob on it), at the level's next tick.
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -505,8 +507,8 @@ impl BlockPart for SeatPart {
     /// (the game takes 0.8 of that for one not living); a mob that will sit doesn't bounce.
     fn bounce_restitution(
         &self,
-        _level: mod_api::LevelSide<'_>,
-        event: &mut mod_api::BounceRestitutionEvent<'_>,
+        _level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::BounceRestitutionEvent<'_>,
     ) {
         // The part is on the seats and the turntable.
         if event.state.block() == key(Block::Turntable) {

@@ -3,20 +3,22 @@
 //! assembly tests, the carts and the rider's lifecycle.
 
 use crate::glue::{server::ServerLevel, states, world::with_world};
-use create_engine::glue::Glue;
-use create_engine::world::CreateWorld;
-use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
-use mod_api::prelude::*;
-use mod_api::testing::FakeHost;
-use mod_api::{
+use crate::platform::__private::game::Fields as _;
+use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
+use crate::platform::prelude::*;
+use crate::platform::testing::FakeHost;
+use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, Hooks, Host, Identifier,
-    ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef, LevelWriteError,
-    MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, Registrar, RegistrationContext,
-    RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError, StartRidingRefusal,
-    TransactionContext, TransactionScopeError, TriggerCriterionError,
+    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks,
+    Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
+    LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, PushReaction, Registrar,
+    RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
+    StartRidingRefusal, StateConstraint, Tags, TransactionContext, TransactionScopeError,
+    TriggerCriterionError,
 };
+use create_engine::glue::Glue;
+use create_engine::world::CreateWorld;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -26,16 +28,30 @@ pub(super) const HEIGHT: i32 = 384;
 pub(in crate::glue) const AIR: &str = "minecraft:air";
 pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
 pub(in crate::glue) const STONE: &str = "minecraft:stone";
+pub(in crate::glue) const SLIME: &str = "minecraft:slime_block";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
 pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
+pub(in crate::glue) const BELT_EAST: &str = "create:belt[facing=east,part=start,slope=horizontal]";
+pub(in crate::glue) const BELT_MIDDLE_EAST: &str =
+    "create:belt[facing=east,part=middle,slope=horizontal]";
+pub(in crate::glue) const BELT_END_EAST: &str =
+    "create:belt[facing=east,part=end,slope=horizontal]";
+pub(in crate::glue) const BELT_MIDDLE: &str =
+    "create:belt[facing=south,part=middle,slope=horizontal]";
+pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
 pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
+/// A motor under a mechanical bearing, both facing up at the block above them.
+pub(in crate::glue) const MOTOR_UP: &str = "create:creative_motor[facing=up]";
+pub(in crate::glue) const BEARING_UP: &str = "create:mechanical_bearing[facing=up]";
+/// A small cogwheel on y: between the motor and the bearing, with room for a second one beside.
+pub(in crate::glue) const COG_Y: &str = "create:cogwheel[axis=y]";
 /// A gantry along +x: the shaft line's states by place in it, and a carriage on its middle one.
 pub(in crate::glue) const GANTRY_START: &str =
     "create:gantry_shaft[facing=east,part=start,powered=false]";
@@ -45,10 +61,28 @@ pub(in crate::glue) const GANTRY_END: &str =
     "create:gantry_shaft[facing=east,part=end,powered=false]";
 pub(in crate::glue) const GANTRY_CARRIAGE: &str =
     "create:gantry_carriage[facing=up,axis_along_first=false]";
-const CART_STATES: [(&str, u16); 15] = [
+/// A mechanical piston facing east turned by a motor below it (`axis_along_first`: about y),
+/// retracted, moving and extended; the pole behind it and the head it pushes out.
+pub(in crate::glue) const PISTON_EAST: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=retracted]";
+pub(in crate::glue) const PISTON_EAST_MOVING: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=moving]";
+pub(in crate::glue) const PISTON_EAST_EXTENDED: &str =
+    "create:mechanical_piston[axis_along_first=true,facing=east,state=extended]";
+pub(in crate::glue) const POLE_EAST: &str = "create:piston_extension_pole[facing=east]";
+pub(in crate::glue) const HEAD_EAST: &str =
+    "create:mechanical_piston_head[facing=east,type=normal]";
+/// A plant with no collision shape, which a moving structure passes through.
+pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
+/// A rope pulley turned about x, and what it lets down.
+pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
+pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
+pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
+const CART_STATES: [(&str, u16); 33] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
+    (SLIME, 0),
     (ASSEMBLER, 0),
     (ANCHOR, 0),
     (BELT, 0),
@@ -61,6 +95,23 @@ const CART_STATES: [(&str, u16); 15] = [
     (GANTRY_MIDDLE, 1),
     (GANTRY_END, 2),
     (GANTRY_CARRIAGE, 0),
+    (BELT_EAST, 2),
+    (BELT_MIDDLE_EAST, 3),
+    (BELT_END_EAST, 4),
+    (BELT_MIDDLE, 5),
+    (SHAFT_X, 0),
+    (MOTOR_UP, 1),
+    (BEARING_UP, 0),
+    (PISTON_EAST, 0),
+    (PISTON_EAST_MOVING, 1),
+    (PISTON_EAST_EXTENDED, 2),
+    (POLE_EAST, 0),
+    (HEAD_EAST, 0),
+    (GRASS, 0),
+    (ROPE_PULLEY_X, 0),
+    (ROPE, 0),
+    (MAGNET, 0),
+    (COG_Y, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -69,16 +120,27 @@ struct CartRegistration {
     attachments: fn(&mut dyn Registrar),
 }
 
-#[mod_api::__subscriptions]
+#[crate::platform::__subscriptions]
 impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE] {
+        for name in [AIR, BARREL, STONE, SLIME, GRASS] {
             r.block_key(name);
         }
+        let kind = r
+            .block_entity_type(crate::glue::kinetics::TYPE)
+            .blocks(&["create:belt"])
+            .build();
+        let _ = KINETIC.set(kind);
+        crate::glue::logistics::register_belt_drops(r);
     }
 }
+
+/// The kinetic block entity type the cart tests register, which a Create block entity placed
+/// in the fake level is.
+static KINETIC: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+    std::sync::OnceLock::new();
 
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
 #[derive(Clone)]
@@ -95,20 +157,30 @@ pub(in crate::glue) struct TestServer {
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
-    pub(super) refuse: HashSet<[i32; 3]>,
+    pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
     /// state, as a neighbour update would, while still reporting its own success.
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
     /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
-    pub(super) block_items: Vec<(BlockKey, ItemKey)>,
+    pub(in crate::glue) block_items: Vec<(BlockKey, ItemKey)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The blocks broken with `destroy_block`, in order: where, and whether it dropped.
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
     /// The states with no collision shape; every other state is a full cube.
     pub(in crate::glue) hollow: HashSet<BlockState>,
+    /// The destroy speed of the states a test gave one (`getDestroySpeed`); every other state
+    /// breaks as stone does.
+    pub(in crate::glue) destroy_speeds: HashMap<BlockState, f32>,
+    /// The piston push reaction of the states a test gave one (`getPistonPushReaction`); every
+    /// other state's is vanilla's default.
+    pub(in crate::glue) push_reactions: HashMap<BlockState, PushReaction>,
     /// The world's glue before each attempted write, or `None` if no world was open.
     pub(super) glue_at_write: Vec<Option<Vec<Glue>>>,
-    pub(super) dropped: Vec<([f64; 3], u32)>,
+    /// Each item spawned in the level: where, and its count.
+    pub(in crate::glue) dropped: Vec<([f64; 3], u32)>,
+    /// Each item spawned in the level, and the loot of each block broken with its drops: where,
+    /// and the item's id.
+    pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
     pub(super) carts: Vec<FakeCart>,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
@@ -117,7 +189,15 @@ pub(in crate::glue) struct TestServer {
     pub(super) teleports: Vec<EntityRef>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
+    /// The saved data of each Create block entity in the fake level.
+    pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
+    /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
+    pub(in crate::glue) held_notices: Option<Vec<Notice>>,
 }
+
+/// A held `block_changed`: where, the old and new states, and the write's flags.
+type Notice = ([i32; 3], u32, u32, BlockUpdateFlags);
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
@@ -155,8 +235,11 @@ impl TestServer {
             writes: Vec::new(),
             destroyed: Vec::new(),
             hollow: HashSet::new(),
+            destroy_speeds: HashMap::new(),
+            push_reactions: HashMap::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
+            dropped_items: Vec::new(),
             carts: Vec::new(),
             spawned: Vec::new(),
             rider: None,
@@ -164,18 +247,25 @@ impl TestServer {
             removed: Vec::new(),
             teleports: Vec::new(),
             criteria: Vec::new(),
+            entity_data: HashMap::new(),
+            held_notices: None,
         }
     }
 
     /// A server whose block states are `table`: a name and its ordinal each, all of one block.
     pub(in crate::glue) fn with_states(table: &[(&'static str, u16)]) -> Self {
         let fake = FakeHost::new();
-        let key = mod_api::LevelHost::block_state(&fake, [0, 0, 0])
+        let key = crate::platform::LevelHost::block_state(&fake, [0, 0, 0])
             .unwrap()
             .block();
         let states = table
             .iter()
-            .map(|&(n, ord)| (n, mod_api::__private::block_state_from_ordinal(key, ord)))
+            .map(|&(n, ord)| {
+                (
+                    n,
+                    crate::platform::__private::block_state_from_ordinal(key, ord),
+                )
+            })
             .collect();
         Self::blank(fake, states)
     }
@@ -186,7 +276,7 @@ impl TestServer {
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
-        mod_api::__private::part_tests::install_parts_fixture(&[ModEntry::new(
+        crate::platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
             "create",
             Box::new(CartRegistration { attachments }),
         )])
@@ -194,17 +284,18 @@ impl TestServer {
         let states = CART_STATES
             .into_iter()
             .map(|(text, ordinal)| {
-                let key = mod_api::__private::part_tests::block_key(states::split(text).0);
+                let key = crate::platform::__private::part_tests::block_key(states::split(text).0);
                 (
                     text,
-                    mod_api::__private::block_state_from_ordinal(key, ordinal),
+                    crate::platform::__private::block_state_from_ordinal(key, ordinal),
                 )
             })
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
-        let diamond = Identifier::parse(DIAMOND).unwrap();
-        server.fake.registries.resolve_items([diamond]).unwrap();
+        let items = [DIAMOND, AIR, "create:shaft", "create:belt_connector"]
+            .map(|id| Identifier::parse(id).unwrap());
+        server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
             server.fake.level.entity(id, MINECART);
@@ -275,6 +366,34 @@ impl TestServer {
         self.fake.join(uuid, 100);
     }
 
+    /// The mod's `block_changed` of a committed write, now or once the held notices go out.
+    fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
+        match &mut self.held_notices {
+            Some(held) => held.push((pos, old, new, flags)),
+            None => {
+                use crate::glue::subsystem::Subsystem as _;
+                crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+            }
+        }
+    }
+
+    /// The held `block_changed` notices go out, in the order of their writes.
+    pub(in crate::glue) fn release_notices(&mut self) {
+        use crate::glue::subsystem::Subsystem as _;
+        for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
+            crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+        }
+    }
+
+    /// The block entity at `pos` loads `data` (`BlockEntity.loadWithComponents`): the engine
+    /// reads it as the mod's `block_entity_on_load` does.
+    fn load_entity(&mut self, pos: [i32; 3], data: &Compound) {
+        let Some(state) = self.blocks.get(&pos).copied().and_then(states::id) else {
+            return;
+        };
+        with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data, None, false));
+    }
+
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
         let level = self.fake.level.level();
         ServerLevel {
@@ -286,14 +405,22 @@ impl TestServer {
     }
 }
 
-mod_api::__mod_api_impl_host_areas!(
-    TestServer,
-    except(block_entities, block_states, items, mod_state, players)
-);
-mod_api::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
-mod_api::__mod_api_impl_backend_areas!(
+crate::platform::__mod_api_impl_host_areas!(
     TestServer,
     except(
+        block_entities,
+        block_states,
+        items,
+        mod_state,
+        players,
+        tags
+    )
+);
+crate::platform::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
+crate::platform::__mod_api_impl_backend_areas!(
+    TestServer,
+    except(
+        block_entities,
         block_states,
         entity_identity,
         entity_physics,
@@ -312,9 +439,11 @@ mod_api::__mod_api_impl_backend_areas!(
         player_world
     )
 );
-mod_api::__mod_api_impl_backend_mut_areas!(
+crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
+        block_entities,
+        level_datapacks,
         entity_identity,
         entity_lifetime,
         entity_position,
@@ -330,6 +459,13 @@ mod_api::__mod_api_impl_backend_mut_areas!(
 impl Host for TestServer {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
+    }
+}
+
+/// The fake level's tags are the SDK fake's: no block is in any.
+impl TagsHost for TestServer {
+    fn tags(&self) -> &dyn Tags {
+        TagsHost::tags(&self.fake)
     }
 }
 
@@ -351,8 +487,8 @@ impl ServerHost for TestServer {
     }
 }
 
-impl mod_api::Backend for TestServer {}
-impl mod_api::BackendMut for TestServer {}
+impl crate::platform::Backend for TestServer {}
+impl crate::platform::BackendMut for TestServer {}
 
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
@@ -429,10 +565,17 @@ impl BlockStatesHost for TestServer {
             .find_map(|&(_, state)| (state.block() == block).then_some(state))
     }
 
+    /// The item a test gave the block (`block_items`); `create:belt` has none, so the game
+    /// answers air (`Block.asItem`).
     fn block_item(&self, block: BlockKey) -> Option<ItemKey> {
         self.block_items
             .iter()
             .find_map(|&(b, item)| (b == block).then_some(item))
+            .or_else(|| {
+                (block == states::key(create_engine::Block::Belt))
+                    .then(|| self.item_key(&Identifier::parse(AIR).ok()?))
+                    .flatten()
+            })
     }
 
     /// The block a test gave an item (`block_items`); an item with none places no block.
@@ -449,6 +592,47 @@ impl BlockStatesBackend for TestServer {
         Some(self.block_state_string(state)? == AIR)
     }
 
+    /// A state a test gave a destroy speed breaks at it; every other as stone does.
+    fn block_state_destroy_speed(&self, state: BlockState) -> Option<f32> {
+        self.block_state_string(state)
+            .map(|_| self.destroy_speeds.get(&state).copied().unwrap_or(1.5))
+    }
+
+    /// A state a test gave a piston push reaction answers it; every other vanilla's default.
+    fn block_state_piston_push_reaction(
+        &self,
+        state: BlockState,
+    ) -> Result<Option<PushReaction>, LevelReadError> {
+        Ok(Some(
+            self.push_reactions
+                .get(&state)
+                .copied()
+                .unwrap_or(PushReaction::PushPull),
+        ))
+    }
+
+    /// The fake level holds no fluid.
+    fn block_state_fluid_state(&self, _: BlockState) -> Result<Option<FluidState>, LevelReadError> {
+        Err(LevelReadError::Unavailable)
+    }
+
+    /// A state's property, as its text names it.
+    fn block_metadata_property(
+        &self,
+        state: BlockState,
+        name: &str,
+    ) -> Result<Option<&str>, BlockStateError> {
+        let Some(text) = self
+            .states
+            .iter()
+            .find_map(|&(text, s)| (s == state).then_some(text))
+        else {
+            return Err(BlockStateError::UnknownState);
+        };
+        let (_, props) = states::split(text);
+        Ok(props.into_iter().find(|(k, _)| *k == name).map(|(_, v)| v))
+    }
+
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
         let first = self.block_state_default(block)?;
         let len = self
@@ -461,6 +645,25 @@ impl BlockStatesBackend for TestServer {
         BlockStateRange::new(first, len).ok()
     }
 
+    /// The first state of `block` whose properties take every one of `properties`.
+    fn block_metadata_of(
+        &self,
+        block: BlockKey,
+        properties: &[StateConstraint],
+    ) -> Result<BlockState, BlockStateError> {
+        self.states
+            .iter()
+            .find(|&&(text, state)| {
+                let (_, props) = states::split(text);
+                state.block() == block
+                    && properties
+                        .iter()
+                        .all(|c| props.iter().any(|(k, v)| *k == c.name && *v == c.value))
+            })
+            .map(|&(_, state)| state)
+            .ok_or(BlockStateError::UnknownState)
+    }
+
     fn block_metadata_with(
         &self,
         state: BlockState,
@@ -468,10 +671,27 @@ impl BlockStatesBackend for TestServer {
         value: &str,
     ) -> Result<BlockState, BlockStateError> {
         if self.block_state_id(ANCHOR) == Some(state) && (name, value) == ("axis", "x") {
-            Ok(state)
-        } else {
-            Err(BlockStateError::UnknownState)
+            return Ok(state);
         }
+        let text = self
+            .block_state_string(state)
+            .ok_or(BlockStateError::UnknownState)?;
+        let (block, props) = states::split(&text);
+        let want: Vec<(&str, &str)> = props
+            .iter()
+            .map(|&(k, v)| if k == name { (k, value) } else { (k, v) })
+            .collect();
+        if !props.iter().any(|(k, _)| *k == name) {
+            return Err(BlockStateError::UnknownState);
+        }
+        self.states
+            .iter()
+            .find(|&&(t, _)| {
+                let (b, p) = states::split(t);
+                b == block && p == want
+            })
+            .map(|&(_, s)| s)
+            .ok_or(BlockStateError::UnknownState)
     }
 }
 
@@ -492,8 +712,10 @@ impl ItemsHost for TestServer {
 
     fn built_creative_tabs(
         &self,
-    ) -> Result<Option<std::sync::Arc<mod_api::CreativeModeTabs>>, mod_api::CreativeTabReadError>
-    {
+    ) -> Result<
+        Option<std::sync::Arc<crate::platform::CreativeModeTabs>>,
+        crate::platform::CreativeTabReadError,
+    > {
         Ok(None)
     }
 }
@@ -505,6 +727,86 @@ impl KeysBackend for TestServer {
 
     fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName> {
         self.fake.entity_type_key_id(key)
+    }
+
+    fn block_entity_type_key_id(&self, key: crate::platform::BlockEntityTypeKey) -> Option<&str> {
+        (KINETIC.get() == Some(&key)).then_some(crate::glue::kinetics::TYPE)
+    }
+}
+
+impl BlockEntitiesBackend for TestServer {
+    fn block_entity_kind(
+        &self,
+        entity: BlockEntityRef,
+    ) -> Option<crate::platform::BlockEntityTypeKey> {
+        self.fake.block_entity_kind(entity)
+    }
+
+    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+        self.entity_data.get(&entity.fields().position).cloned()
+    }
+
+    /// A Create block entity of the fake level declares no item slots.
+    fn block_entity_item_slot(
+        &self,
+        _: BlockEntityRef,
+        _: u32,
+    ) -> Result<Option<ItemStack>, crate::platform::BlockEntityItemError> {
+        Err(crate::platform::BlockEntityItemError::Unavailable)
+    }
+}
+
+impl LevelDatapacksBackendMut for TestServer {
+    /// A block's loot table drops that block's item, the belt's its connector.
+    fn level_roll_loot(
+        &mut self,
+        _: LevelRef,
+        table: &str,
+        _: [f64; 3],
+        _: Option<&ItemStack>,
+        _: Option<EntityRef>,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+        let item = match table {
+            "create:blocks/belt" => "create:belt_connector",
+            _ => return Ok(None),
+        };
+        let stack = self
+            .item_key(&Identifier::parse(item).unwrap())
+            .and_then(|key| ItemStack::new(key, 1));
+        Ok(Some(stack.into_iter().collect()))
+    }
+}
+
+impl BlockEntitiesBackendMut for TestServer {
+    /// Merges `data` into the Create block entity's and loads it as the game does
+    /// (`loadWithComponents`, the mod's `block_entity_on_load`).
+    fn block_entity_merge_data(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(crate::platform::BlockEntityError::Stale);
+        };
+        saved.extend(data);
+        let saved = saved.clone();
+        self.load_entity(pos, &saved);
+        Ok(true)
+    }
+
+    fn block_entity_replace_data(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(crate::platform::BlockEntityError::Stale);
+        };
+        *saved = data.clone();
+        self.load_entity(pos, &data);
+        Ok(true)
     }
 }
 
@@ -590,9 +892,37 @@ impl LevelBlocksBackendMut for TestServer {
             return Ok(None);
         }
         self.destroyed.push((pos, drop));
+        if drop
+            && let Some(name) = self.block_state_string(old)
+            && let Some(block) = states::split(&name).0.strip_prefix("create:")
+            && let Ok(Some(loot)) = self.level_roll_loot(
+                level,
+                &format!("create:blocks/{block}"),
+                [0.0; 3],
+                None,
+                None,
+            )
+        {
+            let at = pos.map(|v| f64::from(v) + 0.5);
+            for stack in loot {
+                let id = self
+                    .fake
+                    .item_key_id(stack.item())
+                    .unwrap_or("?")
+                    .to_owned();
+                self.dropped_items.push((at, id));
+            }
+        }
         self.blocks.insert(pos, air);
         self.fake.level.set_block(pos, states::split(AIR).0);
         self.fake.level.remove_block_entity(pos);
+        self.entity_data.remove(&pos);
+        self.notify(
+            pos,
+            states::id_or_none(old),
+            states::id_or_none(air),
+            crate::glue::server::update_all(),
+        );
         Ok(Some(Vec::new()))
     }
 
@@ -623,15 +953,22 @@ impl LevelBlocksBackendMut for TestServer {
                 self.fake.level.set_block(pos, states::split(&name).0);
             }
             self.fake.level.remove_block_entity(pos);
-            with_world(|w| {
-                w.apply_block_change(
-                    0,
-                    pos,
-                    old.map_or(0, states::id_or_none),
-                    states::id_or_none(state),
-                    flags.contains(BlockUpdateFlags::KNOWN_SHAPE),
-                );
-            });
+            self.entity_data.remove(&pos);
+            if let Some(id) = states::id(state)
+                && with_world(|w| w.table.belt_segment(id).is_some()) == Some(true)
+            {
+                self.fake
+                    .level
+                    .block_entity(pos)
+                    .of_type(crate::glue::kinetics::TYPE);
+                self.entity_data.insert(pos, Compound::new());
+            }
+            self.notify(
+                pos,
+                old.map_or(0, states::id_or_none),
+                states::id_or_none(state),
+                flags,
+            );
         }
         Ok(true)
     }
@@ -639,6 +976,18 @@ impl LevelBlocksBackendMut for TestServer {
 
 /// The fake level's shapes: a full cube, none for a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
+    /// Every face of a full cube is sturdy.
+    fn level_block_face_sturdy(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        _: crate::platform::BlockFace,
+        _: crate::platform::SupportType,
+    ) -> Option<bool> {
+        let state = self.level_block_state(level, pos)?;
+        Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
+    }
+
     fn level_visit_block_shape(
         &self,
         _: LevelRef,
@@ -700,6 +1049,12 @@ impl LevelEntitiesBackendMut for TestServer {
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.dropped.push(([x, y, z], stack.count()));
+        let id = self
+            .fake
+            .item_key_id(stack.item())
+            .unwrap_or("?")
+            .to_owned();
+        self.dropped_items.push(([x, y, z], id));
         Ok(None)
     }
 }

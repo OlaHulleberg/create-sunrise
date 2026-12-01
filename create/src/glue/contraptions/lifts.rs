@@ -27,18 +27,19 @@ use super::{
     actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
     state_text, state_with, take_blocks,
 };
+use crate::platform::{
+    BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
+    IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
+};
 use create_engine::Block;
 use create_engine::actors::Carried;
+use create_engine::bearing::Assembly;
 use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use create_engine::pos::saturating_sub;
-use mod_api::{
-    BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
-    IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
-};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// An elevator column's floors.
 type Floors = Vec<create_engine::elevator::Floor>;
@@ -109,8 +110,18 @@ fn below(p: [i32; 3], n: i32) -> [i32; 3] {
     saturating_sub(p, [0, n, 0])
 }
 
+/// `KineticBlockEntity.getSpeed` of the kinetic block at `pos`: 0 while its network is
+/// overstressed.
 fn speed(dim: usize, pos: [i32; 3]) -> f32 {
     with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0)
+}
+
+/// `KineticBlockEntity.getTheoreticalSpeed` of the kinetic block at `pos`: its `speed` field,
+/// which overstress leaves ([`speed`] is `getSpeed`).
+fn theoretical(dim: usize, pos: [i32; 3]) -> f32 {
+    with_world(|w| w.theoretical(dim, pos))
+        .flatten()
+        .unwrap_or(0.0)
 }
 
 /// Blocks a structure took go back: each where it was, or dropped where something else took
@@ -192,14 +203,19 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         .chain(rope_cells.into_iter().map(|r| (r, "create:rope")))
     {
         // `getDestroySpeed != -1`: what is there breaks, unless it can't.
-        if found(lv, c).is_some_and(|f| !f.movable) {
+        if lv
+            .block_state(c)
+            .is_some_and(|s| super::unbreakable(&*lv.host, s))
+        {
             continue;
         }
         let here = lv.block_name(c);
         let wet = here.as_deref() == Some("minecraft:water");
         // Air, or nothing loaded, is not broken.
         if !wet && !here.as_deref().is_none_or(|n| super::AIRS.contains(&n)) {
-            let drops = lv.shape(c, mod_api::BlockShapeKind::Collision).is_empty();
+            let drops = lv
+                .shape(c, crate::platform::BlockShapeKind::Collision)
+                .is_empty();
             lv.destroy_block(c, drops);
         }
         let w = if wet { "true" } else { "false" };
@@ -286,6 +302,12 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     tick_elevators(lv);
     tick_contacts(lv);
     contact_names(lv);
+    show_changes(lv);
+}
+
+/// The clocks, pulleys and elevators that changed, to their clients.
+fn show_changes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
     let changes = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].lifts.changes);
         v.sort();
@@ -348,39 +370,11 @@ fn show_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     );
 }
 
-/// `ClockworkBearingBlockEntity.tick`: a bearing whose speed changed or that was clicked
-/// (`assembleNextTick`) assembles if it isn't running, comes apart if it is and stopped; running
-/// clocks turn their hands toward the day time, their clients told when a hand's speed changes.
+/// `ClockworkBearingBlockEntity.tick`: running clocks turn their hands toward the day time,
+/// their clients told when a hand's speed changes. A bearing whose speed changed or that was
+/// clicked answers at its turn ([`clock_turn`]).
 fn tick_clocks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mut checks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.clock_checks)).unwrap_or_default();
-    checks.sort();
-    checks.dedup();
-    for pos in checks {
-        let Some((Block::ClockworkBearing, info)) = create_info(lv.block(pos)) else {
-            continue;
-        };
-        let Some(facing) = info.facing else {
-            continue;
-        };
-        let rpm = speed(dim, pos);
-        let running = with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
-        if running {
-            if rpm == 0.0 {
-                disassemble_clock(lv, pos);
-            } else {
-                with_world(|w| {
-                    if let Some(c) = w.dims[dim].lifts.clocks.get_mut(&pos) {
-                        c.rpm = rpm;
-                    }
-                });
-                show_clock(lv, pos);
-            }
-        } else {
-            assemble_clock(lv, pos, facing, rpm);
-        }
-    }
     let running: Vec<([i32; 3], f32, Dir)> = with_world(|w| {
         w.dims[dim]
             .lifts
@@ -391,7 +385,9 @@ fn tick_clocks(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for (pos, rpm, facing) in running {
-        if rpm == 0.0 {
+        // One told of its speed answers it at its turn instead (`assembleNextTick` returns).
+        let flagged = with_world(|w| w.dims[dim].lifts.clock_checks.contains(&pos)) == Some(true);
+        if rpm == 0.0 || flagged {
             continue;
         }
         let sky = sky(lv, rpm, facing);
@@ -409,6 +405,35 @@ fn tick_clocks(lv: &mut ServerLevel<'_>) {
             show_clock(lv, pos);
         }
     }
+}
+
+/// `ClockworkBearingBlockEntity.tick` with `assembleNextTick` set, at the clock's turn, decided
+/// by its `speed` field (`getTheoreticalSpeed`): a still clock assembles its hands (`assemble`);
+/// a running one at field 0 puts them back (`disassemble`); any other keeps its hands, turning
+/// them at `getSpeed` (0 under overstress).
+pub(super) fn clock_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some((Block::ClockworkBearing, info)) = create_info(lv.block(pos)) else {
+        return;
+    };
+    let Some(facing) = info.facing else {
+        return;
+    };
+    let rpm = speed(dim, pos);
+    let running = with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
+    match create_engine::clock::assemble_next_tick(running, theoretical(dim, pos)) {
+        Assembly::Disassemble => disassemble_clock(lv, pos),
+        Assembly::Keep => {
+            with_world(|w| {
+                if let Some(c) = w.dims[dim].lifts.clocks.get_mut(&pos) {
+                    c.rpm = rpm;
+                }
+            });
+            show_clock(lv, pos);
+        }
+        Assembly::Assemble => assemble_clock(lv, pos, facing, rpm),
+    }
+    show_changes(lv);
 }
 
 /// The clock's hand arrangement picked on its value box (`operationMode`): a running clock's
@@ -543,58 +568,18 @@ fn pulley_origin(p: &create_engine::pulley::Pulley, offset: f32) -> [f64; 3] {
     ]
 }
 
-/// `LinearActuatorBlockEntity.tick` for rope pulleys: speed changes start, stop or turn them
-/// (`assembleNextTick`); running ones move and stop at their ends, against the world, or (an
-/// empty rope) at the block they reach.
+/// `LinearActuatorBlockEntity.tick` for rope pulleys: running ones move and stop at their ends,
+/// against the world, or (an empty rope) at the block they reach. Speed changes are answered at
+/// the pulley's turn ([`pulley_turn`]).
 fn tick_pulleys(lv: &mut ServerLevel<'_>) {
-    use create_engine::pulley::{Step, grid_offset};
+    use create_engine::pulley::Step;
     let dim = lv.dim;
-    let mut checks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.pulley_checks)).unwrap_or_default();
-    checks.sort();
-    checks.dedup();
-    let mut later = Vec::new();
-    for &pos in &checks {
-        if !matches!(create_info(lv.block(pos)), Some((Block::RopePulley, _))) {
-            continue;
-        }
-        // Loaded moving, it goes on once its network has a speed.
-        if super::unsolved(dim, pos) {
-            later.push(pos);
-            continue;
-        }
-        let rpm = speed(dim, pos);
-        let running = with_world(|w| {
-            let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
-            let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
-            // `onSpeedChanged`: one kept together by its mode moves again, and its limit
-            // starts again from the context it has now.
-            p.waiting = false;
-            if !super::keeps_loaded_limit(dim, pos) {
-                p.limit = limit;
-            }
-            if rpm != 0.0 {
-                p.speed_changed(rpm);
-            }
-            Some(grid_offset(p.offset, p.range))
-        })
-        .flatten();
-        match running {
-            Some(grid) if rpm == 0.0 => try_stop_pulley(lv, pos, grid),
-            Some(_) => show_pulley(lv, pos),
-            None if rpm != 0.0 => assemble_pulley(lv, pos, rpm),
-            None => {}
-        }
-    }
-    if !later.is_empty() {
-        with_world(|w| w.dims[dim].lifts.pulley_checks.extend(later));
-    }
-    let checked: HashSet<[i32; 3]> = checks.into_iter().collect();
     let moving: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].lifts.pulleys.keys().copied().collect()).unwrap_or_default();
     for pos in moving {
-        // A pulley told of its speed this tick only answers it (`sendData`).
-        if checked.contains(&pos) || super::unsolved(dim, pos) {
+        // A pulley told of its speed answers it at its turn instead (`sendData`).
+        let flagged = with_world(|w| w.dims[dim].lifts.pulley_checks.contains(&pos)) == Some(true);
+        if flagged || super::unsolved(dim, pos) {
             continue;
         }
         let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.remove(&pos)).flatten() else {
@@ -629,8 +614,10 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
                                 .is_some_and(|k| actors::breaker_clears(lv, pos, k, l, c))
                         })
                 },
+                // `visitNewPosition`: a block that needs moving and isn't brittle.
                 |c| {
-                    found(lv, c).is_some_and(|f| f.movable)
+                    found(lv, c).is_some_and(|f| f.necessary)
+                        && !super::brittle_at(lv, c)
                         && lv
                             .block_name(c)
                             .is_none_or(|n| n != "create:rope" && n != "create:pulley_magnet")
@@ -652,6 +639,49 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
             }
         }
     }
+}
+
+/// `LinearActuatorBlockEntity.tick` with `assembleNextTick` set, at the pulley's turn: a still
+/// pulley turning assembles (`assemble`), a moving one stopped comes apart or waits
+/// (`tryDisassemble`), one moving on is shown at its new speed (`sendData`).
+pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    use create_engine::pulley::grid_offset;
+    let dim = lv.dim;
+    if !matches!(create_info(lv.block(pos)), Some((Block::RopePulley, _))) {
+        return;
+    }
+    // Loaded moving, it goes on once its network has a speed.
+    if super::unsolved(dim, pos) {
+        with_world(|w| w.dims[dim].lifts.pulley_checks.push(pos));
+        return;
+    }
+    let rpm = speed(dim, pos);
+    let running = with_world(|w| {
+        if !w.dims[dim].lifts.pulleys.contains_key(&pos) {
+            return None;
+        }
+        // `onSpeedChanged`: one kept together by its mode moves again, and its limit
+        // starts again from the context it has now.
+        let limit = (!w.keeps_loaded_limit(dim, pos))
+            .then(|| w.dims[dim].kinetics.sequence_limit(pos, true));
+        let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
+        p.waiting = false;
+        if let Some(limit) = limit {
+            p.limit = limit;
+        }
+        if rpm != 0.0 {
+            p.speed_changed(rpm);
+        }
+        Some(grid_offset(p.offset, p.range))
+    })
+    .flatten();
+    match running {
+        Some(grid) if rpm == 0.0 => try_stop_pulley(lv, pos, grid),
+        Some(_) => show_pulley(lv, pos),
+        None if rpm != 0.0 => assemble_pulley(lv, pos, rpm),
+        None => {}
+    }
+    show_changes(lv);
 }
 
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the
@@ -963,7 +993,7 @@ pub(super) fn put_lift(lv: &mut ServerLevel<'_>, pos: [i32; 3], carried: Carried
 /// reach, `callToContactAndUpdate` unpowered). False when `key` is no running elevator.
 pub(super) fn elevator_controls_clicked(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     key: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -989,7 +1019,7 @@ pub(super) fn elevator_controls_clicked(
         f64::from(cell[2]) + 0.5,
     ];
     let pos = at.map(|v| v.floor() + 0.5);
-    let blocks = mod_api::SoundSource::Blocks;
+    let blocks = crate::platform::SoundSource::Blocks;
     lv.level.play_sound(
         &mut *lv.host,
         "create:controller_click",
@@ -1028,22 +1058,24 @@ pub(super) fn elevator_controls_clicked(
     true
 }
 
-/// Elevators: clicked pulleys assemble or come apart (`clicked`); travelling ones move toward
-/// their column's floor and light its contact when they arrive; settled ones wait for a call.
+/// `ElevatorPulleyBlockEntity.clicked`, at the elevator's turn: a running one comes apart
+/// (`disassemble`), a still one assembles (`assembleNextTick`, `assemble`).
+pub(super) fn elevator_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let running = with_world(|w| w.dims[dim].lifts.elevators.contains_key(&pos)) == Some(true);
+    if running {
+        disassemble_elevator(lv, pos);
+    } else {
+        assemble_elevator(lv, pos);
+    }
+    show_changes(lv);
+}
+
+/// Elevators: travelling ones move toward their column's floor and light its contact when they
+/// arrive; settled ones wait for a call. Clicked pulleys answer at their turns
+/// ([`elevator_turn`]).
 fn tick_elevators(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mut clicks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.elevator_clicks)).unwrap_or_default();
-    clicks.sort();
-    clicks.dedup();
-    for pos in clicks {
-        let running = with_world(|w| w.dims[dim].lifts.elevators.contains_key(&pos)) == Some(true);
-        if running {
-            disassemble_elevator(lv, pos);
-        } else {
-            assemble_elevator(lv, pos);
-        }
-    }
     let now = lv.game_time();
     // `SmartBlockEntity.tick`'s lazy tick, before the rest of each tick: every 4 ticks
     // (`LinearActuatorBlockEntity` rate 3) an elevator standing at its floor lights that floor's
@@ -1372,7 +1404,7 @@ fn elevator_doors(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             &mut *lv.host,
             "minecraft:block.iron_door.open",
             super::center(at),
-            mod_api::SoundSource::Blocks,
+            crate::platform::SoundSource::Blocks,
             0.125,
             1.0,
             None,
@@ -1707,17 +1739,17 @@ fn call_contact(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, powered: b
 
 struct LiftPart(Block);
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for LiftPart {
     /// A right click on a clockwork bearing, rope pulley or elevator pulley with an empty hand,
     /// not sneaking (`useItemOn`): a running clock or elevator comes apart, else it assembles on
     /// the next tick; a rope pulley looks at its speed again (`assembleNextTick`).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let c = clicker(&*host, event.click);
@@ -1798,13 +1830,13 @@ pub(crate) fn contact_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 struct ContactPart;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ContactPart {
     /// `RedstoneContactBlock.getStateForPlacement`: facing away from the player's view, or onto
     /// the clicked face when sneaking or a contact is there; powered when a contact faces back.
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, server) = states::level_view(level);
@@ -1844,10 +1876,10 @@ impl BlockPart for ContactPart {
     /// it on the client; here the server sends what the contact holds).
     fn use_item_on(
         &self,
-        host: mod_api::HostSide<'_>,
+        host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let mod_api::HostSide::Server(host) = host else {
+        let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
         let (Block::ElevatorContact, _) = states::id(event.state).and_then(create_info)? else {
@@ -2067,7 +2099,7 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
 /// text each). None when either is missing, the offsets are not whole threes or the two differ
 /// in length; a state the game no longer has drops its block.
 fn saved_blocks(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     c: &Compound,
     suffix: &str,
 ) -> Option<Vec<([i32; 3], u32)>> {
@@ -2096,7 +2128,7 @@ fn saved_blocks(
 /// One structure `chunk_save` wrote, read without publishing anything: its position, what it
 /// holds and its column's floor call. None for an entry that is damaged (a missing or ragged
 /// array, a direction or hand arrangement that is none, a rope range out of bounds).
-fn decode_saved(host: &dyn mod_api::Host, c: &Compound) -> Option<Saved> {
+fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved> {
     use create_engine::pulley::MAX_ROPE_LENGTH;
     let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
         return None;
@@ -2473,6 +2505,8 @@ mod tests {
         s.place([0, 67, 0], BEDROCK);
         s.place([0, 68, 0], BEDROCK);
         let (bedrock, rope) = (s.state(BEDROCK), s.state(ROPE));
+        // `getDestroySpeed`: -1.
+        s.destroy_speeds.insert(bedrock, -1.0);
         place_ropes(&mut s.level(), [0, 70, 0], 3);
 
         assert!(s.destroyed.is_empty());
@@ -2543,7 +2577,7 @@ mod tests {
                         moved(clock_entry(&one, &[STONE], 2, -1)),
                     ];
                     chunk_load(&mut lv, &lifts_data(damaged));
-                    assert!(ELEVATOR_MOVED.with_borrow(HashSet::is_empty));
+                    assert!(ELEVATOR_MOVED.with_borrow(std::collections::HashSet::is_empty));
                     assert!(PULLEY_CARRIED.with_borrow(HashMap::is_empty));
                     assert_eq!(saved_in_column(), 0);
 

@@ -11,12 +11,12 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::with_world;
 use super::items;
+use crate::platform::{ClientHost, Host, HostBlockStates, PlayerRef, Tag};
 use create_engine::Block;
 use create_engine::board::FilterAmount;
 use create_engine::filter::Filter;
 use create_engine::funnel::BeltShape;
 use create_engine::kinetics::Dir;
-use mod_api::{ClientHost, Host, HostBlockStates, PlayerRef, Tag};
 
 /// `getMaxStackSize(filter)`: 64 for an empty slot, else the filter stack's size.
 pub(crate) fn filter_max(host: &dyn Host, filter: Option<&Filter>) -> i32 {
@@ -143,16 +143,16 @@ pub(crate) fn value_settings(
     let max = shown(lv, pos)?;
     let dim = lv.dim;
     if short {
-        let held = super::super::items::held(&*lv.host, player, mod_api::Hand::Main)
+        let held = super::super::items::held(&*lv.host, player, crate::platform::Hand::Main)
             .map(|s| items::id_of(&*lv.host, &s));
         let bypass = held
             .as_deref()
             .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"));
         if !bypass {
             if brass_funnel {
-                super::funnel::set_funnel_filter(lv, pos, player, mod_api::Hand::Main);
+                super::funnel::set_funnel_filter(lv, pos, player, crate::platform::Hand::Main);
             } else {
-                super::chute::set_smart_chute_filter(lv, pos, player, mod_api::Hand::Main);
+                super::chute::set_smart_chute_filter(lv, pos, player, crate::platform::Hand::Main);
             }
         }
     } else if let Some(pick) = pick {
@@ -177,7 +177,7 @@ pub(crate) fn value_settings(
 /// `ValueSettingsBehaviour.playFeedbackSound`.
 fn feedback_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let at = pos.map(|v| f64::from(v) + 0.5);
-    let blocks = mod_api::SoundSource::Blocks;
+    let blocks = crate::platform::SoundSource::Blocks;
     let sounds = [
         ("minecraft:entity.item_frame.add_item", 0.25, 2.0),
         ("minecraft:block.note_block.iron_xylophone", 0.03, 1.125),

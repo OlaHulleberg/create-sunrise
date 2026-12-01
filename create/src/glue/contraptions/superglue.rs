@@ -19,11 +19,11 @@ use super::super::world::with_world;
 use super::{center, found};
 use crate::glue::names::Named as _;
 use crate::glue::pipelines::Textured;
-use create_engine::glue;
-use mod_api::{
+use crate::platform::{
     EquipmentSlot, Flow, Hand, HostSide, InteractionResult, ItemPart, LeftClickBlockEvent,
     PlayerRef, Registrar, RightClickBlockEvent, ServerHost, SoundSource, TriState, UseOnEvent,
 };
+use create_engine::glue;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -128,9 +128,12 @@ pub(super) fn from_server(data: &[u8]) {
 /// corner to the block looked at (`getCurrentSelectionBox`; `FAIL` 24 blocks or more away, or
 /// sneaking to discard).
 fn outlines(
-    host: &dyn mod_api::ClientHost,
-) -> (Vec<mod_api::WorldLine>, Vec<mod_api::PipelineQuad>) {
-    use mod_api::CrosshairTarget;
+    host: &dyn crate::platform::ClientHost,
+) -> (
+    Vec<crate::platform::WorldLine>,
+    Vec<crate::platform::PipelineQuad>,
+) {
+    use crate::platform::CrosshairTarget;
     let Some(player) = host.local_player() else {
         return Default::default();
     };
@@ -178,8 +181,8 @@ fn outlines(
 
 /// The glue areas' and the selection's faces (`outlines`), textured.
 pub(super) fn render(
-    host: &dyn mod_api::ClientHost,
-    event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+    host: &dyn crate::platform::ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
     let (_, faces) = outlines(host);
     if !faces.is_empty()
@@ -191,8 +194,8 @@ pub(super) fn render(
 
 /// The glue areas' and the selection's edges (`outlines`).
 pub(super) fn prepare_render_buffers(
-    host: &dyn mod_api::ClientHost,
-    event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+    host: &dyn crate::platform::ClientHost,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
 ) {
     let (lines, _) = outlines(host);
     crate::glue::subsystem::prepare_lines(event, &lines);
@@ -202,7 +205,7 @@ pub(super) fn prepare_render_buffers(
 /// to `max`, 1/128 out (in, with the camera inside), the texture once a block, in `colour` at
 /// half its alpha.
 fn box_faces(
-    faces: &mut Vec<mod_api::PipelineQuad>,
+    faces: &mut Vec<crate::platform::PipelineQuad>,
     (min, max): ([i32; 3], [i32; 3]),
     colour: u32,
     camera: Option<[f64; 3]>,
@@ -255,7 +258,7 @@ fn box_faces(
             sy,
         ),
     ] {
-        faces.push(mod_api::PipelineQuad::new(
+        faces.push(crate::platform::PipelineQuad::new(
             corners,
             [[0.0, 0.0], [0.0, v], [u, v], [u, 0.0]],
             colour,
@@ -265,12 +268,12 @@ fn box_faces(
 
 /// The twelve edges of the blocks `min` to `max` (inclusive), a hair outside them.
 fn box_lines(
-    lines: &mut Vec<mod_api::WorldLine>,
+    lines: &mut Vec<crate::platform::WorldLine>,
     (min, max): ([i32; 3], [i32; 3]),
     colour: u32,
     width: f32,
 ) {
-    use mod_api::{WorldDepth, WorldLine};
+    use crate::platform::{WorldDepth, WorldLine};
     let lo = min.map(|v| f64::from(v) - 0.005);
     let hi = max.map(|v| f64::from(v) + 1.005);
     let c = |x: usize, y: usize, z: usize| {
@@ -300,7 +303,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 struct GlueItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for GlueItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         // `onMouseInput` reads the main hand only.
@@ -407,7 +410,9 @@ fn click_at(host: &mut dyn ServerHost, id: u128, pos: [i32; 3]) -> Option<Intera
     };
     // `confirm`, then `SuperGlueSelectionPacket.handle`: the corners must hold together.
     let placed = glue::place(from, pos, |p| {
-        found(&lv, p).map(|_| super::actors::sticky_sides(&lv, p))
+        found(&lv, p)
+            .filter(|f| f.necessary)
+            .map(|_| super::actors::sticky_sides(&lv, p))
     });
     let Ok(g) = placed else {
         let key = match placed {

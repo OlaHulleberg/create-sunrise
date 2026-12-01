@@ -15,9 +15,11 @@ use super::tunnel::tunnel_state;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::platform::{
+    BlockFace, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType,
+};
 use create_engine::belt;
 use create_engine::kinetics::{Axis, Dir};
-use mod_api::{BlockFace, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType};
 
 /// The segment state of the belt block at `pos`.
 pub(super) fn segment_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<belt::Segment> {
@@ -48,7 +50,7 @@ pub fn use_belt_with(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: u128,
-    hand: mod_api::Hand,
+    hand: crate::platform::Hand,
     held: Option<&str>,
     hit: (Dir, [f64; 3]),
 ) -> bool {
@@ -77,7 +79,7 @@ pub fn use_belt_with(
         }
     }
     match held {
-        None => hand == mod_api::Hand::Main && use_belt(lv, pos, player),
+        None => hand == crate::platform::Hand::Main && use_belt(lv, pos, player),
         Some("create:shaft") => {
             let Some((_, _, seg)) = belt_segment(lv, pos) else {
                 return false;
@@ -104,7 +106,7 @@ pub fn use_belt_with(
                 &mut *lv.host,
                 "minecraft:block.wood.place",
                 at,
-                mod_api::SoundSource::Blocks,
+                crate::platform::SoundSource::Blocks,
                 1.0,
                 0.8,
                 None,
@@ -119,7 +121,7 @@ pub fn use_belt_with(
 pub fn belt_color(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
     let e = lv.host.block_entity(lv.level, pos)?;
     match e.data(&*lv.host)?.get(&super::BELT_COLOR.into()) {
-        Some(mod_api::Tag::String(c)) => {
+        Some(crate::platform::Tag::String(c)) => {
             Some(c.to_string_lossy().to_string()).filter(|c| !c.is_empty())
         }
         _ => None,
@@ -129,10 +131,10 @@ pub fn belt_color(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
 /// Dyes the belt segment at `pos` `color` (None: undyed), for its clients to draw.
 fn set_segment_color(lv: &mut ServerLevel<'_>, pos: [i32; 3], color: Option<&str>) {
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
-        let tag = mod_api::Tag::String(color.unwrap_or("").into());
+        let tag = crate::platform::Tag::String(color.unwrap_or("").into());
         let _ = e.merge_data(
             &mut *lv.host,
-            mod_api::Compound::from([(super::BELT_COLOR.into(), tag)]),
+            crate::platform::Compound::from([(super::BELT_COLOR.into(), tag)]),
         );
     }
 }
@@ -168,7 +170,7 @@ pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
         let had = e
             .data(&*lv.host)
             .and_then(|d| match d.get(&super::BELT_CASING.into()) {
-                Some(mod_api::Tag::String(k)) => {
+                Some(crate::platform::Tag::String(k)) => {
                     Some(k.to_string_lossy()).filter(|k| !k.is_empty())
                 }
                 _ => None,
@@ -182,10 +184,10 @@ pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
         {
             lv.destroy_effect(pos, state);
         }
-        let tag = mod_api::Tag::String(kind.unwrap_or("").into());
+        let tag = crate::platform::Tag::String(kind.unwrap_or("").into());
         let _ = e.merge_data(
             &mut *lv.host,
-            mod_api::Compound::from([(super::BELT_CASING.into(), tag)]),
+            crate::platform::Compound::from([(super::BELT_CASING.into(), tag)]),
         );
     }
     crate::glue::items::wrench::switch_property(lv, pos, "casing", flag);
@@ -235,13 +237,13 @@ pub fn update_cover(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let was = matches!(
         e.data(&*lv.host)
             .and_then(|d| d.get(&super::BELT_COVERED.into()).cloned()),
-        Some(mod_api::Tag::Byte(1))
+        Some(crate::platform::Tag::Byte(1))
     );
     if was != covered {
-        let tag = mod_api::Tag::Byte(i8::from(covered));
+        let tag = crate::platform::Tag::Byte(i8::from(covered));
         let _ = e.merge_data(
             &mut *lv.host,
-            mod_api::Compound::from([(super::BELT_COVERED.into(), tag)]),
+            crate::platform::Compound::from([(super::BELT_COVERED.into(), tag)]),
         );
     }
 }
@@ -252,7 +254,7 @@ pub fn update_cover(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 pub fn wrench_belt(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     clicked: Dir,
 ) -> bool {
     let Some((_, _, seg)) = belt_segment(lv, pos) else {
@@ -312,7 +314,7 @@ pub fn use_belt(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> bool {
 /// item by its id with its progress apart, any other by `items::key_of`,
 /// its components kept (a package, a potion, a named or damaged item).
 pub fn belt_name(
-    host: &dyn mod_api::Host,
+    host: &dyn crate::platform::Host,
     stack: &ItemStack,
 ) -> (String, Option<create_engine::sequenced::Progress>) {
     let progress = (!stack.is_damaged())
@@ -683,6 +685,74 @@ pub(super) fn eject_item(
     }
 }
 
+/// `create:shaft`, which a belt's pulley drops.
+static SHAFT_ITEM: std::sync::OnceLock<crate::platform::ItemKey> = std::sync::OnceLock::new();
+
+pub(crate) fn register_drops(r: &mut dyn crate::platform::Registrar) {
+    let _ = SHAFT_ITEM.set(r.item_key("create:shaft"));
+}
+
+/// The belt segment `state` is, from the engine's table.
+fn segment_of(state: crate::platform::BlockState) -> Option<belt::Segment> {
+    let id = states::id(state)?;
+    with_world(|w| w.table.belt_segment(id)).flatten()
+}
+
+/// `BeltBlock.getDrops` (`BeltBlock.java:143-150`) beyond the loot table's connector: the shaft
+/// of a segment broken with its block entity, when it has a pulley (`hasPulley`).
+pub(crate) fn pulley_drop(
+    state: crate::platform::BlockState,
+    pos: [i32; 3],
+) -> Option<crate::platform::ItemDrop> {
+    if !segment_of(state)?.has_pulley() {
+        return None;
+    }
+    Some(crate::platform::ItemDrop::new(
+        ItemStack::of(*SHAFT_ITEM.get()?),
+        pos.map(|v| f64::from(v) + 0.5),
+        [0.0, 0.2, 0.0],
+        10,
+    ))
+}
+
+/// `Block.dropResources(state, level, pos, null)` of a belt segment the host would not write
+/// (`Contraption.addBlocksToWorld`, `Contraption.java:1130-1141`): `BeltBlock.getDrops` with no
+/// block entity, its loot table alone.
+pub(crate) fn drop_skipped_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let center = pos.map(|v| f64::from(v) + 0.5);
+    let drops = lv
+        .level
+        .roll_loot(&mut *lv.host, "create:blocks/belt", center, None, None)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    for stack in drops {
+        items::drop_stack(lv, center, [0.0; 3], stack, 10);
+    }
+}
+
+/// `BeltBlock.onRemove`'s replacement of the segment at `b.pos`: the shaft of a segment with a
+/// pulley, else air (`BeltBlock.java:503-506`).
+pub(super) fn replace_belt(lv: &mut ServerLevel<'_>, b: create_engine::world::BeltBreak) {
+    let state = {
+        let facts = lv.host.block_states();
+        match b.shaft {
+            Some(a) => crate::platform::BlockState::of(
+                &facts,
+                states::key(create_engine::Block::Shaft),
+                &[StateConstraint::new("axis", axis_name(a))],
+            )
+            .ok(),
+            None => lv.host.block_state_id("minecraft:air"),
+        }
+    };
+    if let Some(state) = state {
+        // `world.setBlock` inside `onRemove`: the next segment's removal, and every block
+        // entity's later turn, see it.
+        crate::glue::kinetics::write_now(lv, b.pos, |lv| lv.set_state(b.pos, state, update_all()));
+    }
+}
+
 /// World writes for the engine's `BeltBlock.onRemove` cascade.
 struct BeltBreakWorld<'a, 'l>(&'a mut ServerLevel<'l>);
 
@@ -696,25 +766,7 @@ impl belt::BreakWorld for BeltBreakWorld<'_, '_> {
     }
 
     fn replace(&mut self, b: create_engine::world::BeltBreak) {
-        let lv = &mut *self.0;
-        let state = {
-            let facts = lv.host.block_states();
-            match b.shaft {
-                Some(a) => mod_api::BlockState::of(
-                    &facts,
-                    states::key(create_engine::Block::Shaft),
-                    &[StateConstraint::new("axis", axis_name(a))],
-                )
-                .ok(),
-                None => lv
-                    .host
-                    .block_key("minecraft:air")
-                    .and_then(|air| mod_api::BlockState::of(&facts, air, &[]).ok()),
-            }
-        };
-        if let Some(state) = state {
-            lv.set_state(b.pos, state, update_all());
-        }
+        replace_belt(self.0, b);
     }
 }
 
@@ -736,18 +788,24 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
+    crate::glue::kinetics::forget_written_now(lv.dim);
     belt::break_cascade(&mut BeltBreakWorld(lv));
+    flush_belt_drops(lv);
+}
+
+/// What broken belts held, thrown off them (`BeltInventory.ejectAll`).
+fn flush_belt_drops(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].belt_drops)).unwrap_or_default();
-    for (c, seg, length, item) in drops {
-        eject_item(lv, c, &seg, length, 0.0, &item);
+    for (c, seg, length, item, rpm) in drops {
+        eject_item(lv, c, &seg, length, rpm, &item);
     }
 }
 
 /// The level's block entities in `Level.blockEntityTickers` order, each at its turn after its
 /// `KineticBlockEntity.tick` ([`create_engine::world::BlockEntityTicks`]): pipes, tanks, spouts,
-/// drains, depots, ejectors, tunnels, funnels, belts and the processing machines, each applied
-/// before the next entity's turn.
+/// drains, depots, ejectors, tunnels, funnels, belts, the processing machines and the
+/// contraption anchors' assemblies, each applied before the next entity's turn.
 pub fn tick_transport(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     crate::glue::fluids::pipes::tick_pipes(lv);
@@ -764,6 +822,16 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             create_engine::world::EntityTurn::Breaks(events) => {
                 crate::glue::kinetics::apply_breaks(lv, events);
+                continue;
+            }
+            create_engine::world::EntityTurn::DestroyBelt(at) => {
+                crate::glue::kinetics::write_now(lv, at, |lv| lv.destroy_block(at, true));
+                belt::break_cascade(&mut BeltBreakWorld(lv));
+                flush_belt_drops(lv);
+                continue;
+            }
+            create_engine::world::EntityTurn::BeltEjected => {
+                flush_belt_drops(lv);
                 continue;
             }
             create_engine::world::EntityTurn::WheelFlow { pos, axis, large } => {
@@ -846,6 +914,10 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                 crate::glue::processing::crafter_turn(lv, p);
                 continue;
             }
+            create_engine::world::EntityTurn::Assembly(p) => {
+                crate::glue::contraptions::assembly_turn(lv, p);
+                continue;
+            }
             create_engine::world::EntityTurn::Belt(c) => c,
         };
         let Some((seg, length, mut belt_items)) = with_world(|w| {
@@ -908,29 +980,19 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         send_belts(lv, &players, &changed);
         // A belt that starts carrying is drawn again (its drawing was kept while empty).
         for c in changed {
-            let members = with_world(|w| {
-                w.dims[dim]
-                    .belts
-                    .get(&c)
-                    .map(|b| b.chain.clone())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-            for pos in members {
-                if let Some(saved) = with_world(|w| w.saved_belt_segment(dim, pos)).flatten() {
-                    lv.write_entity_field(
-                        pos,
-                        "BeltState",
-                        mod_api::Compound::from([
-                            (
-                                "Controller".into(),
-                                mod_api::Tag::IntArray(saved.controller.to_vec()),
-                            ),
-                            ("Index".into(), mod_api::Tag::Int(saved.index)),
-                            ("Length".into(), mod_api::Tag::Int(saved.length)),
-                        ]),
-                    );
-                }
+            let records = with_world(|w| w.belt_records(dim, c)).unwrap_or_default();
+            for (pos, saved) in records {
+                let fields = saved.map_or_else(crate::platform::Compound::new, |saved| {
+                    crate::platform::Compound::from([
+                        (
+                            "Controller".into(),
+                            crate::platform::Tag::IntArray(saved.controller.to_vec()),
+                        ),
+                        ("Index".into(), crate::platform::Tag::Int(saved.index)),
+                        ("Length".into(), crate::platform::Tag::Int(saved.length)),
+                    ])
+                });
+                lv.write_entity_field(pos, crate::glue::kinetics::BELT_STATE, fields);
             }
         }
     }
@@ -1358,7 +1420,7 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         if let (Some(living), Some(key)) = (living, slowness) {
             living.add_effect(
                 &mut *lv.host,
-                &mod_api::ActiveEffect::new(key, 10, 1, false, false, false),
+                &crate::platform::ActiveEffect::new(key, 10, 1, false, false, false),
             );
         }
         e.reset_fall_distance(&mut *lv.host);
@@ -1382,9 +1444,9 @@ type BeltContact = ([i32; 3], belt::Segment);
 
 /// The legacy slope path looks first in the feet cell and below it, then at the footprint edge.
 fn legacy_belt_contact(
-    host: &dyn mod_api::Host,
-    level: mod_api::LevelRef,
-    entity: mod_api::EntityRef,
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
+    entity: crate::platform::EntityRef,
     at: [i32; 3],
 ) -> Option<BeltContact> {
     let segment = |p| client_segment(host, level, p);
@@ -1426,8 +1488,8 @@ fn player_belt_contact(
 
 /// Keep the pre-existing sloped-belt push until the pin exposes footprint contact on slopes.
 fn push_on_slope(
-    host: &mut dyn mod_api::ClientHost,
-    level: mod_api::LevelRef,
+    host: &mut dyn crate::platform::ClientHost,
+    level: crate::platform::LevelRef,
     feet: [f64; 3],
     (pos, seg): BeltContact,
 ) {
@@ -1450,8 +1512,8 @@ fn push_on_slope(
 }
 
 fn client_segment(
-    host: &dyn mod_api::Host,
-    level: mod_api::LevelRef,
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> Option<belt::Segment> {
     let id = states::id(level.block_state(host, pos)?)?;
@@ -1462,8 +1524,8 @@ fn client_segment(
 /// A belt face at the player's exact foot-centre contact. A client cannot read its
 /// supporting block or receive the contact sweep; do not register overhangs or proximity.
 fn belt_support(
-    host: &dyn mod_api::Host,
-    level: mod_api::LevelRef,
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
     feet: [f64; 3],
 ) -> Option<BeltContact> {
     let [x, y, z] = feet;
@@ -1471,8 +1533,8 @@ fn belt_support(
         host,
         [x, y + 1.0, z],
         [x, y - 1.0, z],
-        mod_api::ClipBlock::Collider,
-        mod_api::ClipFluid::None,
+        crate::platform::ClipBlock::Collider,
+        crate::platform::ClipFluid::None,
     )?;
     if hit.miss
         || hit.inside
@@ -1489,14 +1551,14 @@ fn belt_support(
 /// `BeltMovementHandler.shouldIgnoreBlocking`: a hanging entity, one pistons ignore, or one
 /// riding `me`. None when the client cannot read `other`.
 fn ignores_blocking(
-    host: &dyn mod_api::Host,
-    me: mod_api::EntityRef,
-    other: mod_api::EntityRef,
+    host: &dyn crate::platform::Host,
+    me: crate::platform::EntityRef,
+    other: crate::platform::EntityRef,
 ) -> Option<bool> {
     if other.is_hanging(host).ok()? == Some(true) {
         return Some(true);
     }
-    if other.piston_push_reaction(host).ok()? == Some(mod_api::PushReaction::IgnoreEntity) {
+    if other.piston_push_reaction(host).ok()? == Some(crate::platform::PushReaction::IgnoreEntity) {
         return Some(true);
     }
     Some(other.vehicle(host).is_some() && other.root_vehicle(host) == Some(me))
@@ -1504,7 +1566,7 @@ fn ignores_blocking(
 
 /// `BeltMovementHandler.transportEntity` for the local player after travel, before its position
 /// report. Use one contact for either flat SELF movement or the legacy slope push.
-pub fn carry_local_player(host: &mut dyn mod_api::ClientHost, player: PlayerRef) {
+pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     if host.local_player() != Some(player) {
         return;
     }
@@ -1530,7 +1592,7 @@ pub fn carry_local_player(host: &mut dyn mod_api::ClientHost, player: PlayerRef)
     };
     let boots = host
         .living(e)
-        .and_then(|living| living.equipment(&*host, mod_api::EquipmentSlot::Feet));
+        .and_then(|living| living.equipment(&*host, crate::platform::EquipmentSlot::Feet));
     if boots
         .as_ref()
         .is_some_and(|s| super::super::equipment::wears_diving_boots(&*host, s))

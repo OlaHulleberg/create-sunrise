@@ -9,6 +9,7 @@ Create as a native Rust mod on the mod SDK (`mod_api`). Paths are under `create/
 | `sunrise-mod.toml` | Identity, the pinned Sunrise build, Create's jar (`[[jar]]`, by SHA-512). |
 | `src/lib.rs` | The one `impl Hooks`. Each hook hands off to every subsystem; every Create block carries the `CreateBlock` part. |
 | `src/engine/` | `create-engine`: Create's rules as plain Rust, no game types, unit-tested. |
+| `src/platform.rs` | The one place the glue reaches `mod_api`; a plain re-export. Glue files name `crate::platform::...`. |
 | `src/glue/` | Game glue on `mod_api`, one module per subsystem. |
 | `data/`, `assets/` | Generated block, item and fluid declarations and partial-model block states. |
 | `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. |
@@ -78,8 +79,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
 
 ## Rules
 
-- Glue uses only `mod_api` and `create_engine`; no game internals or `[[native.mixin]]`. The engine uses
-  pinned `flate2` for schematic DEFLATE and CRC.
+- Glue uses only `mod_api` and `create_engine`; no game internals or `[[native.mixin]]`. It reaches `mod_api`
+  through `src/platform.rs`, never by name (a test checks). The engine uses pinned `flate2` for schematic DEFLATE
+  and CRC.
 - Hot paths (block changes, ticks, per-block parts) return early for anything not Create's and allocate nothing
   when nothing changed.
 - Per-object helpers go on the handle they act on, in the subsystem's own module.

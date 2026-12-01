@@ -6,7 +6,7 @@
 //! order sent, and goes first at the next level tick.
 
 use super::subsystem::Subsystem;
-use mod_api::{
+use crate::platform::{
     ClientHost, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError, PayloadId,
     PayloadSendError, PlayerRef, Registrar, ServerHost,
     wire::{Reader, Writer},

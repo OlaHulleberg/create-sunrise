@@ -27,7 +27,7 @@ pub(crate) mod values;
 
 use super::subsystem::Subsystem;
 use crate::glue::subsystem::CommandCall;
-use mod_api::{
+use crate::platform::{
     ClientHost, Flow, HostSide, MouseScrollingEvent, PlayerRef, Registrar, RegistrationContext,
     RenderGuiPostEvent, RightClickBlockEvent, ServerHost,
 };
@@ -40,7 +40,7 @@ pub struct Interaction;
 pub(crate) type HelperTarget = ([i32; 3], Vec<(&'static str, String)>);
 
 /// The copycat placement ghost's world pipeline (`ghost.rs`).
-pub(crate) fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
+pub(crate) fn register_pipelines(event: &mut crate::platform::RegisterRenderPipelinesEvent<'_>) {
     ghost::register(event);
 }
 
@@ -59,7 +59,7 @@ impl Subsystem for Interaction {
     }
 
     /// The placement helpers' targets, for their indicator.
-    fn player_tick(&self, host: HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+    fn player_tick(&self, host: HostSide, event: &mut crate::platform::PlayerTickPostEvent) {
         if let HostSide::Server(host) = host {
             placement::player_tick(host, event.player);
         }
@@ -124,7 +124,7 @@ impl Subsystem for Interaction {
     fn compute_camera_angles(
         &self,
         _host: &dyn ClientHost,
-        event: &mut mod_api::ComputeCameraAnglesEvent,
+        event: &mut crate::platform::ComputeCameraAnglesEvent,
     ) {
         board::camera_angles(event);
     }
@@ -133,7 +133,7 @@ impl Subsystem for Interaction {
     fn interaction_key(
         &self,
         _host: &mut dyn ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         board::interaction_key(event)
     }
@@ -157,7 +157,7 @@ impl Subsystem for Interaction {
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         hud::value_box_outline(host, event);
         placement::draw_ghost(host, event);
@@ -167,12 +167,16 @@ impl Subsystem for Interaction {
     fn prepare_render_buffers(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         hud::prepare_render_buffers(host, event);
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         commands::register(commands);
     }
 

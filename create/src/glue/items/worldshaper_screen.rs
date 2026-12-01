@@ -14,12 +14,12 @@ use super::gadget_gui::{
     selection_tooltip, square, tr,
 };
 use crate::glue::net;
-use create_engine::worldshaper::{self as ws, Brush, Pattern, Placement, Tool};
-use mod_api::{
+use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenClosingEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, Text,
 };
+use create_engine::worldshaper::{self as ws, Brush, Pattern, Placement, Tool};
 use std::cell::RefCell;
 
 /// Client to server: the settings chosen (`ConfigureWorldshaperPacket`).
@@ -434,7 +434,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f32
     if let Some(state) = o.block.as_deref().and_then(|b| host.block_state_id(b)) {
         let _ = draw.draw_scene(
             [x + 14.0, y + 21.0, x + 50.0, y + 57.0],
-            &mod_api::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
+            &crate::platform::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
             SceneView::new([0.5, 0.5, 0.5], 45.0, 25.0, 20.0),
         );
     }

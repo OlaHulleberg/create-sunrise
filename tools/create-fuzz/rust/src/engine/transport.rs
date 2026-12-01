@@ -437,6 +437,18 @@ impl Run {
                     self.apply_breaks(events);
                     continue;
                 }
+                // The glue's `destroy_block(at, true)` and `break_pass`.
+                create_engine::world::EntityTurn::DestroyBelt(at) => {
+                    self.break_block(at, false);
+                    self.belt_breaks();
+                    self.flush_block_drops();
+                    continue;
+                }
+                create_engine::world::EntityTurn::BeltEjected => {
+                    self.belt_breaks();
+                    self.flush_block_drops();
+                    continue;
+                }
                 // The glue's `determine_flow` in the wheel's lazy tick.
                 create_engine::world::EntityTurn::WheelFlow { pos, .. } => {
                     self.apply_flow(pos);
@@ -525,6 +537,8 @@ impl Run {
                     continue;
                 }
                 create_engine::world::EntityTurn::Crafter(_) => continue,
+                // The glue's `assembly_turn`: no contraption moves here.
+                create_engine::world::EntityTurn::Assembly(_) => continue,
                 // The glue's `basin_turn` (`BasinBlockEntity.tick`: lazy tick, the spout's
                 // hand-off, then the change of contents, at the basin's own turn).
                 create_engine::world::EntityTurn::Basin(p) => {

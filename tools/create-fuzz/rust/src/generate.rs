@@ -153,7 +153,19 @@ pub const FAMILIES: &[Family] = &[
     family("fluid_pipes", &[(32, 16)], crate::fluid_pipes::generate),
     family("fluids", &[(32, 8)], crate::fluids::generate),
     family("transport", &[(32, 9)], crate::transport::generate),
-    family("belts", &[(16, 15)], crate::belts::generate),
+    // Its residue 47 mod 128 went to belt/set_down.
+    family(
+        "belts",
+        &[(64, 15), (64, 31), (64, 63), (128, 111)],
+        crate::belts::generate,
+    ),
+    // Every seed of 47 mod 128 has `seed & 32` set: half reload, by `index`.
+    reloading(
+        "belt/set_down",
+        &[(128, 47)],
+        crate::set_down::generate,
+        every_other_reloads,
+    ),
     // Belt logistics histories, one residue each. Four keep half the actions lane they had
     // before the table (the halves whose sweep seeds the third round's issues cite); the rest
     // take the residues geometry/states, transmission/crank and transmission/flicker gave up.
@@ -257,13 +269,13 @@ pub const FAMILIES: &[Family] = &[
         "processing/mixing",
         &[(256, 77)],
         crate::basin::mixing,
-        basin_reloads,
+        every_other_reloads,
     ),
     reloading(
         "processing/compacting",
         &[(256, 93)],
         crate::basin::compacting,
-        basin_reloads,
+        every_other_reloads,
     ),
     // Stationary block breaking, on geometry/stress_boundary's 64 and 192; neither reloads by
     // seed bit (the drill history reloads by its own actions).
@@ -323,9 +335,10 @@ fn deployers_reload(seed: u64) -> bool {
     crate::deployers::reloads(index(seed))
 }
 
-/// The basin families reload every other seed of theirs (`index` odd), so each of their
-/// histories (running or idle at the reload the sampled phase decides) comes both ways.
-fn basin_reloads(seed: u64) -> bool {
+/// Every other seed of a family reloads (`index` odd), so each of its histories comes both
+/// ways: the basin families' (running or idle at the reload the sampled phase decides) and
+/// belt/set_down's.
+fn every_other_reloads(seed: u64) -> bool {
     index(seed) % 2 == 1
 }
 
@@ -628,16 +641,17 @@ mod tests {
         assert_eq!(
             moved(at_9f00743),
             [
-                23, 29, 35, 39, 55, 61, 64, 66, 77, 78, 87, 93, 94, 99, 103, 110, 119, 124, 125,
-                126
+                23, 29, 35, 39, 47, 55, 61, 64, 66, 77, 78, 87, 93, 94, 99, 103, 110, 119, 124,
+                125, 126
             ]
         );
-        // #7's own moves and the belt families'; 87 and 119 are actions' again.
+        // #7's own moves and the belt families'; 87 and 119 are actions' again; 47 is
+        // belt/set_down's.
         assert_eq!(
             moved(before),
             [
-                23, 29, 35, 39, 55, 61, 64, 66, 74, 75, 76, 77, 78, 90, 91, 92, 93, 94, 99, 103,
-                106, 107, 108, 109, 110, 122, 123, 124, 125, 126
+                23, 29, 35, 39, 47, 55, 61, 64, 66, 74, 75, 76, 77, 78, 90, 91, 92, 93, 94, 99,
+                103, 106, 107, 108, 109, 110, 122, 123, 124, 125, 126
             ]
         );
     }

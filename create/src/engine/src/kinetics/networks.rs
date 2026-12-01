@@ -320,6 +320,15 @@ impl TorquePropagator {
             })
             .unwrap_or_default()
     }
+    /// The members a network's next `calculateStress` prunes.
+    pub(super) fn stale_members(&self, id: i64, nodes: &[Node]) -> u32 {
+        self.networks.get(&id).map_or(0, |n| {
+            n.members
+                .iter()
+                .filter(|(entity, member)| !member.live(nodes, entity))
+                .count() as u32
+        })
+    }
     /// A network's stress and capacity as its next recalculation sums them, read without pruning.
     pub(super) fn totals(&self, id: Option<i64>, nodes: &[Node]) -> (f32, f32) {
         id.and_then(|id| self.networks.get(&id))

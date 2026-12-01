@@ -20,9 +20,9 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::math::{Mat4, Vec3};
-use mod_api::{Compound, Tag};
 
 /// A display riding over a block: its entity type, its own data (`item`, `text` and the rest),
 /// and its pose from the block's corner.
@@ -36,7 +36,7 @@ pub struct Extra {
 /// item classification separate from the model-dependent client renderer.
 pub(crate) struct DisplayItemLayout;
 impl crate::glue::logistics::client::ItemLayout for DisplayItemLayout {
-    fn solid(&self, host: &dyn mod_api::Host, id: &str) -> bool {
+    fn solid(&self, host: &dyn crate::platform::Host, id: &str) -> bool {
         let id = create_engine::arm::item_id(id);
         let id = create_engine::tank::split_potion_item(id).map_or(id, |(item, _)| item);
         crate::glue::logistics::items::is_block_item(host, id)
@@ -114,13 +114,13 @@ pub fn extras(lv: &ServerLevel<'_>, car: u32, entity: &Compound) -> Vec<Extra> {
 /// block display, at the pose it was drawn at (from the block's corner). Its parts stand still,
 /// at rest.
 struct Recorder<'a> {
-    host: &'a dyn mod_api::Host,
+    host: &'a dyn crate::platform::Host,
     stack: Vec<Mat4>,
     out: Vec<Extra>,
 }
 
 impl<'a> Recorder<'a> {
-    fn new(host: &'a dyn mod_api::Host) -> Self {
+    fn new(host: &'a dyn crate::platform::Host) -> Self {
         Recorder {
             host,
             stack: vec![Mat4::IDENTITY],
@@ -154,7 +154,7 @@ fn rotation(axis: [f32; 3], degrees: f32) -> Mat4 {
     ])
 }
 
-impl mod_api::BlockEntityDrawContext for Recorder<'_> {
+impl crate::platform::BlockEntityDrawContext for Recorder<'_> {
     fn push(&mut self) {
         let t = *self.top();
         self.stack.push(t);
@@ -200,12 +200,12 @@ impl mod_api::BlockEntityDrawContext for Recorder<'_> {
         &mut self,
         _: [f32; 3],
         _: [f32; 3],
-        _: [Option<mod_api::CubeFace<'_>>; 6],
+        _: [Option<crate::platform::CubeFace<'_>>; 6],
         _: u32,
     ) -> bool {
         false
     }
-    fn block(&mut self, state: mod_api::BlockState) -> bool {
+    fn block(&mut self, state: crate::platform::BlockState) -> bool {
         let Some((name, properties)) = super::state_parts(self.host, state) else {
             return false;
         };
@@ -227,8 +227,8 @@ impl mod_api::BlockEntityDrawContext for Recorder<'_> {
     }
     fn item(
         &mut self,
-        stack: &mod_api::ItemStack,
-        display: mod_api::ItemDisplayContext,
+        stack: &crate::platform::ItemStack,
+        display: crate::platform::ItemDisplayContext,
         _owner_yaw: Option<f32>,
         _seed: i32,
     ) -> bool {
@@ -237,9 +237,9 @@ impl mod_api::BlockEntityDrawContext for Recorder<'_> {
         };
         nbt.insert("count".into(), Tag::Int(1));
         let context = match display {
-            mod_api::ItemDisplayContext::Fixed => "fixed",
-            mod_api::ItemDisplayContext::Ground => "ground",
-            mod_api::ItemDisplayContext::Gui => "gui",
+            crate::platform::ItemDisplayContext::Fixed => "fixed",
+            crate::platform::ItemDisplayContext::Ground => "ground",
+            crate::platform::ItemDisplayContext::Gui => "gui",
             _ => "none",
         };
         let pose = *self.top();
@@ -260,33 +260,43 @@ impl mod_api::BlockEntityDrawContext for Recorder<'_> {
     fn still(&mut self) {
         self.pop();
     }
-    fn model(&mut self, _: mod_api::ModelRef, _: u32) -> Result<(), mod_api::ModelError> {
+    fn model(
+        &mut self,
+        _: crate::platform::ModelRef,
+        _: u32,
+    ) -> Result<(), crate::platform::ModelError> {
         Ok(())
     }
     fn terrain_model(
         &mut self,
-        _: mod_api::ModelRef,
-        _: mod_api::TerrainModelOptions<'_>,
-    ) -> Result<(), mod_api::ModelError> {
+        _: crate::platform::ModelRef,
+        _: crate::platform::TerrainModelOptions<'_>,
+    ) -> Result<(), crate::platform::ModelError> {
         Ok(())
     }
     fn text(
         &mut self,
-        _: &mod_api::Text,
+        _: &crate::platform::Text,
         _: [f32; 2],
         _: u32,
         _: bool,
         _: Option<u32>,
-    ) -> Result<f32, mod_api::TextFormError> {
+    ) -> Result<f32, crate::platform::TextFormError> {
         Ok(0.0)
     }
-    fn text_width(&self, _: &mod_api::Text) -> f32 {
+    fn text_width(&self, _: &crate::platform::Text) -> f32 {
         0.0
     }
-    fn model_part(&mut self, _: &mod_api::ModelPart, _: &str, _: u32) -> bool {
+    fn model_part(&mut self, _: &crate::platform::ModelPart, _: &str, _: u32) -> bool {
         false
     }
-    fn fluid_box(&mut self, _: &mod_api::FluidStack, _: [f32; 6], _: mod_api::FluidBoxOptions) {}
+    fn fluid_box(
+        &mut self,
+        _: &crate::platform::FluidStack,
+        _: [f32; 6],
+        _: crate::platform::FluidBoxOptions,
+    ) {
+    }
 }
 
 /// `FlapDisplayRenderer` for a controlling board: each line's flaps as they stood when the

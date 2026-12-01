@@ -6,10 +6,10 @@
 
 use super::with;
 use crate::glue::server::ServerLevel;
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::decor::Bracket;
-use mod_api::{Compound, ItemStack, Tag};
 
 const BRACKET: &str = "Bracket";
 const PLACARD: &str = "PlacardItem";

@@ -9,12 +9,12 @@ use super::gadget_gui::{
     self as gui, CURIOSITIES, I_CONFIRM, corner, icon_button, inside, selection_tooltip, tr,
 };
 use crate::glue::net;
-use create_engine::symmetry::Kind;
-use mod_api::{
+use crate::platform::{
     ClientHost, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenClosingEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
 };
+use create_engine::symmetry::Kind;
 use std::cell::RefCell;
 
 /// Client to server: the mirror chosen (`ConfigureSymmetryWandPacket`).
@@ -159,7 +159,12 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
 }
 
 /// `renderWindow` and the widgets.
-fn draw(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, o: &Open, mouse: [f32; 2]) {
+fn draw(
+    host: &dyn ClientHost,
+    draw: &mut dyn crate::platform::DrawContext,
+    o: &Open,
+    mouse: [f32; 2],
+) {
     super::gadget_gui::dim(host, draw);
     let (x, y) = corner(draw.size(), SIZE, OFFSET_X);
     draw.sprite(
@@ -188,7 +193,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, o: &Open, mo
         if let Some(state) = host.block_state_id(part) {
             let _ = draw.draw_scene(
                 [x + 18.0, y + 15.0, x + 50.0, y + 47.0],
-                &mod_api::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
+                &crate::platform::Scene::new(vec![SceneBlock::new([0, 0, 0], state, None)]),
                 SceneView::new([0.5, 0.5, 0.5], turn - 22.5, 6.5, 16.0),
             );
         }
@@ -210,9 +215,9 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn mod_api::DrawContext, o: &Open, mo
         o.pressed,
     );
     // The wand, four times its size, right of the window, turned (`rotate(-70, 20, 20)`).
-    let view = mod_api::Gui3dView::new([x + 210.0, y + 77.0], 64.0, wand_turn());
+    let view = crate::platform::Gui3dView::new([x + 210.0, y + 77.0], 64.0, wand_turn());
     if draw
-        .model_3d(mod_api::Gui3dSubject::Item(&o.wand), view)
+        .model_3d(crate::platform::Gui3dSubject::Item(&o.wand), view)
         .is_err()
     {
         draw.item_stack(&o.wand, [x + 178.0, y + 45.0], 64.0);

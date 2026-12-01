@@ -6,11 +6,11 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
-use create_engine::processing::Slot;
-use mod_api::{
+use crate::platform::{
     Compound, EntityRef, Host, HostTransaction, Identifier, ItemEntityRef, ItemKey, ItemStack,
     PlayerRef, Tag,
 };
+use create_engine::processing::Slot;
 
 thread_local! {
     /// Every item's id by key and key by id, read once per data load, for the hooks that are
@@ -22,7 +22,7 @@ thread_local! {
 }
 
 /// Reads every item's id for [`known_id`] and [`known_stack`].
-pub fn publish_items(host: &dyn mod_api::ReloadContext) {
+pub fn publish_items(host: &dyn crate::platform::ReloadContext) {
     let keys = host.item_keys();
     ITEMS.with_borrow_mut(|(ids, keys_by_id)| {
         ids.clear();
@@ -379,7 +379,7 @@ pub struct Remainder {
 }
 
 impl Remainder {
-    pub fn of(host: &dyn mod_api::Host, left: Option<ItemStack>) -> Remainder {
+    pub fn of(host: &dyn crate::platform::Host, left: Option<ItemStack>) -> Remainder {
         let Some(s) = left else {
             return Remainder {
                 kept: None,
@@ -424,7 +424,7 @@ impl Dropped {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     #[test]
     fn an_item_past_its_stack_limit_keeps_one_stack_and_the_rest_lies_beside_it() {

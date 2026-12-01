@@ -5,12 +5,12 @@
 //! connector, and the connector from the first end to the second, stretched to its length. The
 //! carts' places are the client's own, eased between its ticks by the frame's partial tick.
 
-use create_engine::coupling;
-use create_engine::mounted::RailShape;
-use mod_api::{
+use crate::platform::{
     ClientHost, Identifier, LightCoords, LightLayer, ModelInstance, ModelRef, Overlay,
     SubmitCustomGeometryEvent,
 };
+use create_engine::coupling;
+use create_engine::mounted::RailShape;
 use std::cell::RefCell;
 use std::collections::HashMap;
 

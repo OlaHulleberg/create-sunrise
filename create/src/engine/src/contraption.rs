@@ -7,13 +7,22 @@ use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
-/// `SailBlock` and its `facing`), whether it is slime or honey, and whether it can move at all.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// `SailBlock` and its `facing`), whether it is slime or honey, whether it needs moving at all
+/// and whether it can move.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub state: u32,
     pub sail_facing: Option<Dir>,
     pub sticky: Option<Sticky>,
+    /// `BlockMovementChecks.isMovementNecessary`: false for a block a structure passes through
+    /// (no collision shape, nothing brittle), which the search skips wherever it stands. A
+    /// piston still asks [`Found::movable`] of the one ahead of it.
+    pub necessary: bool,
+    /// `BlockMovementChecks.isMovementAllowed`: whether it can move at all.
     pub movable: bool,
+    /// `getPistonPushReaction() == PUSH_ONLY` (glazed terracotta, a gearbox): a piston pushes
+    /// it but pulls nothing, and no sticky block holds it.
+    pub push_only: bool,
     /// A linear chassis (`LinearChassisBlock`) and what it holds on to.
     pub chassis: Option<Chassis>,
     /// Its faces super glue holds to the block beside them (`SuperGlueEntity.isGlued`, a
@@ -29,6 +38,26 @@ pub struct Found {
     pub unsupportive: u8,
     /// A belt segment (`BeltBlock`): the whole belt moves with it (`moveBelt`).
     pub belt: Option<crate::belt::Segment>,
+}
+
+/// A plain block: one that needs moving and may.
+impl Default for Found {
+    fn default() -> Self {
+        Found {
+            state: 0,
+            sail_facing: None,
+            sticky: None,
+            necessary: true,
+            movable: true,
+            push_only: false,
+            chassis: None,
+            glued: 0,
+            sticker: None,
+            attached: 0,
+            unsupportive: 0,
+            belt: None,
+        }
+    }
 }
 
 /// `Contraption.moveBlock`'s extended sticker: the block it faces joins the frontier (an
@@ -111,7 +140,7 @@ fn radial_reach(
                 continue;
             }
             // `isMovementNecessary`, and nothing brittle.
-            let Some(f) = at(p).filter(|f| f.unsupportive != 0x3F) else {
+            let Some(f) = at(p).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
                 continue;
             };
             visited.insert(p);
@@ -210,7 +239,7 @@ pub fn chassis_reach(
                 break;
             };
             // Up to air, a brittle block, or a face that pushes nothing on.
-            let Some(f) = at(current).filter(|f| f.unsupportive != 0x3F) else {
+            let Some(f) = at(current).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
                 break;
             };
             out.push(current);
@@ -258,19 +287,19 @@ pub(crate) fn not_supportive(f: &Found, facing: Dir) -> bool {
 }
 
 /// `canStickTo` both ways, as vanilla pistons treat sticky blocks: slime and honey blocks stick
-/// to any block but each other.
+/// to any block but each other, and to nothing a piston only pushes.
 pub(crate) fn sticks(a: &Found, b: &Found) -> bool {
     let either = a.sticky.is_some() || b.sticky.is_some();
     let clash = matches!(
         (a.sticky, b.sticky),
         (Some(Sticky::Slime), Some(Sticky::Honey)) | (Some(Sticky::Honey), Some(Sticky::Slime))
     );
-    either && !clash
+    either && !clash && !a.push_only && !b.push_only
 }
 
 /// `BearingContraption.assemble` for a windmill bearing at `bearing` facing `facing`: the blocks
 /// (offset from the bearing, state) and how many of them are sails. `at` reads the world: None
-/// for a block that needn't move (air, a fluid).
+/// for air and a fluid (what else needn't move is found with `necessary` false).
 pub fn gather_windmill(
     bearing: [i32; 3],
     facing: Dir,
@@ -349,6 +378,10 @@ pub(crate) fn search(
         let Some(found) = at(pos) else {
             continue;
         };
+        // `moveBlock`: what needn't move is passed over where it stands.
+        if !found.necessary {
+            continue;
+        }
         if !found.movable {
             return Err(Refused::Unmovable(pos));
         }
@@ -371,10 +404,15 @@ pub(crate) fn search(
                 continue;
             };
             let pushed = pushes && Some(d) == forced;
+            // Asked of every neighbour, what needn't move included: ahead of a piston, an
+            // unmovable block there refuses the move.
             if !other.movable {
                 if pushed {
                     return Err(Refused::Unmovable(next));
                 }
+                continue;
+            }
+            if !other.necessary {
                 continue;
             }
             if sticks(&found, &other)
@@ -401,48 +439,6 @@ pub(crate) fn search(
 pub fn windmill_speed(sails: u32, clockwise: bool) -> f32 {
     let rpm = (sails / SAILS_PER_RPM).clamp(1, 16) as f32;
     if clockwise { rpm } else { -rpm }
-}
-
-/// A mechanical bearing's turning (`MechanicalBearingBlockEntity.angle`): the angle at game time
-/// `since` and the speed since then; the angle at any later tick follows without ticking.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Turn {
-    pub angle: f32,
-    pub since: i64,
-    pub rpm: f32,
-    /// `sequencedAngleLimit`: the degrees it may still turn from `since` (a sequenced
-    /// gearshift's or valve handle's turn), none for no limit.
-    pub limit: Option<f32>,
-}
-
-impl Turn {
-    /// `angle += convertToAngular(speed)` (`speed × 0.3`° a tick) each tick, `% 360`.
-    /// Each tick's turn is held to the limit left, which it uses up.
-    pub fn angle_at(&self, now: i64) -> f32 {
-        (self.angle + self.turned(now)) % 360.0
-    }
-
-    /// The degrees turned from `since` to `now`. A limit that is NaN or below zero leaves no
-    /// turn (`clamp` panics on both).
-    fn turned(&self, now: i64) -> f32 {
-        let d = self.rpm * 0.3 * now.saturating_sub(self.since) as f32;
-        match self.limit {
-            Some(l) => {
-                let l = l.max(0.0);
-                d.clamp(-l, l)
-            }
-            None => d,
-        }
-    }
-
-    /// The speed changed at `now`; what is left of the limit goes on.
-    pub fn rebase(&mut self, now: i64, rpm: f32) {
-        let turned = self.turned(now);
-        self.angle = (self.angle + turned) % 360.0;
-        self.limit = self.limit.map(|l| (l - turned.abs()).max(0.0));
-        self.since = now;
-        self.rpm = rpm;
-    }
 }
 
 /// `StructureTransform`'s angle: the nearest quarter turn (`Math.round(angle / 90) × 90`, in
@@ -645,36 +641,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sequenced_turn_stops_at_its_limit() {
-        // 32 rpm (9.6° a tick) held to 45°: stops after 4.7 ticks, at 45.
-        let mut t = Turn {
-            angle: 10.0,
-            since: 0,
-            rpm: -32.0,
-            limit: Some(45.0),
-        };
-        assert!((t.angle_at(2) - (10.0 - 19.2)).abs() < 1e-3);
-        assert!((t.angle_at(7) + 35.0).abs() < 1e-3);
-        // A stall part way keeps what is left.
-        t.rebase(2, 0.0);
-        assert!((t.limit.unwrap() - 25.8).abs() < 1e-3);
-        t.rebase(5, -32.0);
-        assert!((t.angle_at(9) + 35.0).abs() < 1e-3);
-    }
-
-    #[test]
     fn a_stopped_bearing_snaps_to_the_nearest_quarter_turn() {
         use crate::kinetics::Axis;
-        let mut t = Turn {
-            angle: 0.0,
-            since: 0,
-            rpm: 16.0,
-            limit: None,
-        };
-        // 16 rpm: 4.8° a tick; after 20 ticks 96°.
-        assert!((t.angle_at(20) - 96.0).abs() < 1e-3);
-        t.rebase(20, -16.0);
-        assert!((t.angle_at(30) - 48.0).abs() < 1e-3);
         assert_eq!(
             (
                 quarter(96.0),
@@ -812,6 +780,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_sticks_to_a_block_a_piston_only_pushes() {
+        // Slime at the origin, stone east of it, a block a piston only pushes north of it.
+        let at = |p: [i32; 3]| match p {
+            [0, 0, 0] => Some(Found {
+                state: 1,
+                sticky: Some(Sticky::Slime),
+                ..Default::default()
+            }),
+            [1, 0, 0] => Some(Found {
+                state: 2,
+                ..Default::default()
+            }),
+            [0, 0, -1] => Some(Found {
+                state: 3,
+                push_only: true,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        let mut got = gather_from([0, 0, 0], [0, 0, 0], |_| false, at).unwrap().0;
+        got.sort();
+        assert_eq!(got, vec![([0, 0, 0], 1), ([1, 0, 0], 2)]);
+    }
+
+    #[test]
     fn too_few_sails_or_an_unmovable_block_refuse() {
         let few = |p: [i32; 3]| (p[2] == -1 && p[0] == 0 && (0..3).contains(&p[1])).then(sail);
         assert_eq!(
@@ -862,39 +855,6 @@ mod tests {
 
     const MAX: i32 = i32::MAX;
     const MIN: i32 = i32::MIN;
-
-    #[test]
-    fn a_turn_with_an_unusable_limit_or_extreme_times_never_panics() {
-        let turn = |limit| Turn {
-            angle: 0.0,
-            since: 0,
-            rpm: 16.0,
-            limit,
-        };
-        for limit in [f32::NAN, -5.0, f32::NEG_INFINITY, 0.0] {
-            assert_eq!(turn(Some(limit)).angle_at(10).abs(), 0.0, "{limit}");
-            let mut t = turn(Some(limit));
-            t.rebase(10, 8.0);
-            assert_eq!((t.angle.abs(), t.limit), (0.0, Some(0.0)), "{limit}");
-        }
-        // No upper bound to hold it to.
-        assert!((turn(Some(f32::INFINITY)).angle_at(2) - 9.6).abs() < 1e-3);
-        for (since, now) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN), (i64::MIN, 0)] {
-            for limit in [None, Some(45.0), Some(f32::NAN)] {
-                let t = Turn {
-                    since,
-                    ..turn(limit)
-                };
-                assert!(!t.angle_at(now).is_nan(), "{since} {now} {limit:?}");
-            }
-        }
-        let mut t = Turn {
-            since: i64::MIN,
-            ..turn(Some(30.0))
-        };
-        t.rebase(i64::MAX, 4.0);
-        assert_eq!((t.angle, t.limit, t.since), (30.0, Some(0.0), i64::MAX));
-    }
 
     #[test]
     fn a_quarter_of_an_angle_that_is_not_finite_or_is_huge_stays_in_range() {

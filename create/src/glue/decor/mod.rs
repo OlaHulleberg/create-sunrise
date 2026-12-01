@@ -51,10 +51,10 @@ mod tick;
 /// ladders): where `item` clicked at `point` on the block at `pos` would go.
 pub(crate) fn helper_target(
     lv: &super::server::ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
     point: [f64; 3],
-    item: mod_api::ItemKey,
+    item: crate::platform::ItemKey,
 ) -> Option<crate::glue::interaction::HelperTarget> {
     let id = item.name(&*lv.host);
     clicks::helper_target(lv, player, pos, point, &id)
@@ -66,14 +66,14 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
+use crate::platform::{
+    BlockFace, BlockState, Compound, Direction, Flow, Hand, Host, HostBlockStates, ItemStack,
+    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost, SoundSource,
+};
 use create_engine::Block;
 use create_engine::decor::Bracket;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
-use mod_api::{
-    BlockFace, BlockState, Compound, Direction, Flow, Hand, Host, HostBlockStates, ItemStack,
-    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost, SoundSource,
-};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -291,7 +291,7 @@ fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &Ite
 
 /// `count` of item `id`, if the game has it.
 fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
-    let key = host.item_key(&mod_api::Identifier::parse(id).ok()?)?;
+    let key = host.item_key(&crate::platform::Identifier::parse(id).ok()?)?;
     ItemStack::new(key, count)
 }
 
@@ -325,7 +325,7 @@ impl Subsystem for Decor {
 
     fn draw_carried(
         &self,
-        host: &dyn mod_api::ClientHost,
+        host: &dyn crate::platform::ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
@@ -403,13 +403,17 @@ impl Subsystem for Decor {
     }
 
     /// A held haunted bell's pulses (`HauntedBellPulser`).
-    fn player_tick(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
-        if let mod_api::HostSide::Server(host) = host {
+    fn player_tick(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::PlayerTickPostEvent,
+    ) {
+        if let crate::platform::HostSide::Server(host) = host {
             souls::player_tick(host, event.player);
         }
     }
 
-    fn particle_providers(&self, providers: &mut dyn mod_api::ParticleProviders) {
+    fn particle_providers(&self, providers: &mut dyn crate::platform::ParticleProviders) {
         if let Some(&[soul, base]) = souls::TYPES.get() {
             providers.register_sprite_set(soul, |_| souls::Soul);
             providers.register_sprite_set(base, |_| souls::SoulBase);
@@ -430,7 +434,7 @@ impl Subsystem for Decor {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: mod_api::BlockUpdateFlags,
+        _: crate::platform::BlockUpdateFlags,
     ) {
         let (o, n) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
         let mine = |b: Option<Block>| b.is_some_and(ours);
@@ -578,7 +582,7 @@ pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<String> {
 
 /// A clipboard of no pages.
 pub(crate) fn clipboard_stack(host: &dyn Host) -> Option<ItemStack> {
-    mod_api::Identifier::parse("create:clipboard")
+    crate::platform::Identifier::parse("create:clipboard")
         .ok()
         .and_then(|i| host.item_key(&i))
         .map(ItemStack::of)

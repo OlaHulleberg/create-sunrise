@@ -17,17 +17,17 @@ use super::super::world::with_world;
 use super::client;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::text::TextStyle;
+use crate::platform::{
+    BlockState, ClientHost, CrosshairTarget, Flow, Hand, Host, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, RenderGuiPostEvent,
+    ServerHost, Text,
+};
 use create_engine::Block;
 use create_engine::train_controls::{
     self as tc, Driver, Driving, Frame, Inputs, Prompt, Target, ToClient, ToServer,
 };
 use create_engine::train_hud::{self as th, Hud};
-use mod_api::text::TextStyle;
-use mod_api::{
-    BlockState, ClientHost, CrosshairTarget, Flow, Hand, Host, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, RenderGuiPostEvent,
-    ServerHost, Text,
-};
 use std::cell::{Cell, RefCell};
 
 pub struct TrainControls;
@@ -132,7 +132,11 @@ impl Subsystem for TrainControls {
         interaction(host, event)
     }
 
-    fn movement_input_update(&self, _host: &dyn ClientHost, input: &mut mod_api::MovementInput) {
+    fn movement_input_update(
+        &self,
+        _host: &dyn ClientHost,
+        input: &mut crate::platform::MovementInput,
+    ) {
         // Keep this tick's already sampled input from moving the player between clears.
         if !DRIVING.get() {
             return;
@@ -829,11 +833,11 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mod_api::__private::game::{BackendRefOf, ClientBackendMutRefOf};
-    use mod_api::prelude::*;
-    use mod_api::testing::FakeHost;
-    use mod_api::wire::Reader;
-    use mod_api::{
+    use crate::platform::__private::game::{BackendRefOf, ClientBackendMutRefOf};
+    use crate::platform::prelude::*;
+    use crate::platform::testing::FakeHost;
+    use crate::platform::wire::Reader;
+    use crate::platform::{
         BackendRef, ClientBackendMutRef, ClientModifiers, MappingError, ModKeyMappingRef,
         ModKeyRefusal, PayloadAccepted, PayloadBytes, PayloadId, PayloadSendError, Text,
         VanillaKeyMappingRef,
@@ -849,7 +853,7 @@ mod tests {
     ];
 
     fn name(mapping: VanillaKeyMappingRef) -> &'static str {
-        NAMES[mod_api::__private::vanilla_key_mapping_parts(mapping).1]
+        NAMES[crate::platform::__private::vanilla_key_mapping_parts(mapping).1]
     }
 
     const TARGET: Target = Target {
@@ -871,10 +875,13 @@ mod tests {
         effects: Vec<Effect>,
     }
 
-    mod_api::__mod_api_impl_host_areas!(Client);
-    mod_api::__mod_api_impl_client_host_areas!(Client, except(client_input, menus, payloads));
-    mod_api::__mod_api_impl_backend_areas!(Client, except(client_input));
-    mod_api::__mod_api_impl_client_backend_mut_areas!(Client, except(client_input));
+    crate::platform::__mod_api_impl_host_areas!(Client);
+    crate::platform::__mod_api_impl_client_host_areas!(
+        Client,
+        except(client_input, menus, payloads)
+    );
+    crate::platform::__mod_api_impl_backend_areas!(Client, except(client_input));
+    crate::platform::__mod_api_impl_client_backend_mut_areas!(Client, except(client_input));
     impl Host for Client {
         fn backend(&self) -> Option<BackendRef<'_>> {
             Some(BackendRef::of(self))
@@ -885,8 +892,8 @@ mod tests {
             Some(ClientBackendMutRef::of(self))
         }
     }
-    impl mod_api::Backend for Client {}
-    impl mod_api::ClientBackendMut for Client {}
+    impl crate::platform::Backend for Client {}
+    impl crate::platform::ClientBackendMut for Client {}
     impl ClientInputClientBackend for Client {
         fn vanilla_key_mapping_binding(
             &self,
@@ -961,7 +968,7 @@ mod tests {
                 .ok_or(MappingError::Unknown {
                     key: key.to_owned(),
                 })?;
-            Ok(mod_api::__private::vanilla_key_mapping_ref(
+            Ok(crate::platform::__private::vanilla_key_mapping_ref(
                 std::num::NonZeroU64::MIN,
                 slot,
             ))

@@ -9,17 +9,17 @@ use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::{level_index, with_world};
+use crate::platform::HostBlockStates;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
+    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
+    RegistrationContext, Tag,
+};
 use create_engine::Block;
 use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
-use mod_api::HostBlockStates;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityTypeKey,
-    BlockEntityUpdateTagEvent, BlockKey, BlockPart, ClientHost, Compound, Registrar,
-    RegistrationContext, Tag,
-};
 use std::sync::OnceLock;
 
 /// The type's id: every Create block the world keeps state for.
@@ -33,6 +33,8 @@ pub const THEORY: &str = "Theory";
 pub const OVER: &str = "Over";
 /// Whether a speed controller shows its bracket (`SpeedControllerBlockEntity.hasBracket`).
 pub(crate) const BRACKET: &str = "Bracket";
+/// A belt segment's chain (`BeltBlockEntity.write`'s `Controller`, `Index` and `Length`).
+pub(crate) const BELT_STATE: &str = "BeltState";
 /// `ScrollValueBehaviour`'s saved value.
 pub(crate) const SCROLL_VALUE: &str = "ScrollValue";
 /// A speed setting a moving structure carries (`Subsystem::carry_out`).
@@ -62,6 +64,48 @@ thread_local! {
     /// Speed controllers to look at again: one, or the large cog over one, came or went.
     static BRACKETS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Writes of the mod's own that the engine takes as they are made ([`write_now`]), by level
+    /// and cell: the state each replaced, and whether the engine has the change yet.
+    static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// By level and cell, a write's replaced state and whether the engine has the change.
+type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, bool)>;
+
+/// A write that Create makes inside another block's `setBlock` or tick, where what follows reads
+/// it at once (`BeltBlock.onRemove`'s cascade, `initBelt`'s `destroyBlock`). The host tells the
+/// mod of its own writes after the block-entity walk, so the engine takes this one as it is
+/// made, and the host's notice of it, whenever it comes, is not applied again. False when the
+/// host refused the write.
+pub(crate) fn write_now(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    write: impl FnOnce(&mut ServerLevel<'_>) -> bool,
+) -> bool {
+    let dim = lv.dim;
+    let old = lv.block_state(pos).map_or(0, states::id_or_none);
+    WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
+    let written = write(lv);
+    let pending = WRITTEN_NOW.with_borrow_mut(|m| {
+        let pending = m.get(&(dim, pos)).is_some_and(|(_, taken)| !taken);
+        if pending && !written {
+            m.remove(&(dim, pos));
+        }
+        pending
+    });
+    if written && pending {
+        let new = lv.block_state(pos).map_or(0, states::id_or_none);
+        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, true)));
+        with_world(|w| w.apply_block_change(dim, pos, old, new, false));
+    }
+    written
+}
+
+/// Forgets the writes [`write_now`] gave the engine whose notice never came (the host sends it
+/// within the tick).
+pub(crate) fn forget_written_now(dim: usize) {
+    WRITTEN_NOW.with_borrow_mut(|m| m.retain(|(d, _), _| *d != dim));
 }
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
@@ -93,8 +137,8 @@ impl Subsystem for Kinetics {
 
     fn client_message(
         &self,
-        host: &mut dyn mod_api::ServerHost,
-        player: mod_api::PlayerRef,
+        host: &mut dyn crate::platform::ServerHost,
+        player: crate::platform::PlayerRef,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -116,7 +160,7 @@ impl Subsystem for Kinetics {
     fn screen_render_post(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
         super::sequencer::screen_render_post(host, event);
     }
@@ -124,27 +168,31 @@ impl Subsystem for Kinetics {
     fn screen_mouse_pressed(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> crate::platform::Flow {
         super::sequencer::screen_mouse_pressed(host, event)
     }
 
     fn screen_mouse_scrolled(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
-    ) -> mod_api::Flow {
+        event: &mut crate::platform::ScreenMouseScrolledPreEvent<'_>,
+    ) -> crate::platform::Flow {
         super::sequencer::screen_mouse_scrolled(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+    fn screen_closing(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::ScreenClosingEvent<'_>,
+    ) {
         super::sequencer::screen_closing(host, event);
     }
 
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        _player: mod_api::PlayerRef,
+        _player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         clicked: Dir,
@@ -231,16 +279,25 @@ impl Subsystem for Kinetics {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        flags: mod_api::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
+        let taken = WRITTEN_NOW.with_borrow_mut(|m| match m.get(&(dim, pos)) {
+            Some(&(from, taken)) if from == old => {
+                m.remove(&(dim, pos));
+                taken
+            }
+            _ => false,
+        });
         let watched = with_world(|w| {
-            w.apply_block_change(
-                dim,
-                pos,
-                old,
-                new,
-                flags.contains(mod_api::BlockUpdateFlags::KNOWN_SHAPE),
-            );
+            if !taken {
+                w.apply_block_change(
+                    dim,
+                    pos,
+                    old,
+                    new,
+                    flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE),
+                );
+            }
             [old, new].iter().any(|&s| {
                 matches!(
                     w.table.get(s).map(|(b, _)| b),
@@ -268,6 +325,68 @@ impl Subsystem for Kinetics {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick_inputs(lv);
     }
+}
+
+/// `BlockEntity.loadWithComponents` of the Create block entity of `state` at `pos` from its
+/// saved `data` (its kinetic snapshot `saved`), into the engine: the Create block there.
+pub(crate) fn read_entity(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    state: u32,
+    data: &Compound,
+    saved: Option<Compound>,
+    legacy: bool,
+) -> Option<Block> {
+    w.block_loaded(dim, pos, state);
+    // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
+    // the entity's before its first tick, so its part turns as it did when saved.
+    if let Some(Tag::Compound(wheel)) = data.get(&WHEEL.into())
+        && let Some(Tag::Int(flow)) = wheel.get(&"FlowScore".into())
+    {
+        w.restore_wheel_flow(dim, pos, *flow);
+    }
+    if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
+        w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
+    }
+    let signal = match data.get(&"Signal".into()) {
+        Some(Tag::Int(signal)) => *signal,
+        _ => 0,
+    };
+    w.restore_chain_signal(dim, pos, signal);
+    // BeltBlockEntity.read restores Controller/Index/Length before initialize.
+    // Register the saved kinetic part before asking restore_state to read it.
+    if let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
+        && let Some(segment) = belt_segment_from_nbt(belt)
+    {
+        w.restore_belt_segment(dim, pos, segment);
+    }
+    if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
+        w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
+    }
+    if let Some(Tag::Compound(handle)) = data.get(&"HandleState".into()) {
+        w.restore_handle(dim, pos, handle_from_nbt(handle));
+    }
+    if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
+        w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
+    }
+    match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
+        Some(SavedKinetics::State(saved)) => {
+            w.restore_kinetic_state(dim, pos, saved);
+        }
+        Some(SavedKinetics::TwoParts) => {
+            crate::create_log!(
+                "[create] {pos:?} was saved as two kinetic parts, which Create's one \
+                     kinetic block entity cannot hold: its rotation is rebuilt from its \
+                     network instead"
+            );
+            w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
+        }
+        Some(SavedKinetics::Empty) => {}
+        None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        None => {}
+    }
+    w.block_at(dim, pos)
 }
 
 /// The kinetic solve, after every tick that may change what turns: `w.tick` and its events.
@@ -578,7 +697,7 @@ fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
 /// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
 /// the engine detaches and takes the new state, which is written here as Java's `setBlock` does.
 pub(crate) fn transmission_neighbor_changed(
-    level: &mut dyn mod_api::LevelWriteHost,
+    level: &mut dyn crate::platform::LevelWriteHost,
     dim: usize,
     pos: [i32; 3],
     state: u32,
@@ -595,7 +714,7 @@ pub(crate) fn transmission_neighbor_changed(
     };
     let value = if signal { "true" } else { "false" };
     let flags = if write.known_shape {
-        super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE
+        super::server::UPDATE_CLIENTS | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
     } else {
         super::server::UPDATE_CLIENTS
     };
@@ -637,7 +756,8 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
                         lv.set_state(
                             pos,
                             next,
-                            super::server::UPDATE_CLIENTS | mod_api::BlockUpdateFlags::KNOWN_SHAPE,
+                            super::server::UPDATE_CLIENTS
+                                | crate::platform::BlockUpdateFlags::KNOWN_SHAPE,
                         )
                     })
             } else {
@@ -1022,8 +1142,8 @@ pub fn forget_freeze() {
 /// The theoretical speed of the first part of the block entity at `pos` of `level`, and whether
 /// its network is overstressed, as its clients last heard.
 pub fn shown_theory(
-    host: &dyn mod_api::Host,
-    level: mod_api::LevelRef,
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> (f32, bool) {
     let Some(d) = host.block_entity(level, pos).and_then(|e| e.data(host)) else {
@@ -1039,7 +1159,11 @@ pub fn shown_theory(
 
 /// The speeds the block entity at `pos` of `level` shows (on a client, what its update tag
 /// brought).
-pub fn shown_speeds(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> [f32; 2] {
+pub fn shown_speeds(
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+) -> [f32; 2] {
     host.block_entity(level, pos)
         .and_then(|e| e.data(host))
         .map_or([0.0; 2], |d| speeds_of(&d))
@@ -1048,19 +1172,19 @@ pub fn shown_speeds(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i3
 /// The kinetic block entity: found by the world when it loads, drawn by its parts.
 struct KineticEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for KineticEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for KineticEntity {
-    fn can_place_item(&self, event: &mut mod_api::CanPlaceItemEvent<'_>) -> Option<bool> {
+    fn can_place_item(&self, event: &mut crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
         super::processing::can_place_item(event)
     }
 
     fn pre_remove_side_effects(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::PreRemoveSideEffectsEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
     ) {
         super::processing::spill_removed(event);
     }
@@ -1090,58 +1214,7 @@ impl BlockEntityPart for KineticEntity {
         // Previous builds persisted drawing state but no kinetic snapshot. A brand-new
         // player's block entity has neither: it must retain Create's placement lifecycle.
         let legacy = loading_legacy_save(&data);
-        let block = with_world(|w| {
-            w.block_loaded(dim, pos, state);
-            // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
-            // the entity's before its first tick, so its part turns as it did when saved.
-            if let Some(Tag::Compound(wheel)) = data.get(&WHEEL.into())
-                && let Some(Tag::Int(flow)) = wheel.get(&"FlowScore".into())
-            {
-                w.restore_wheel_flow(dim, pos, *flow);
-            }
-            if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
-                w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
-            }
-            let signal = match data.get(&"Signal".into()) {
-                Some(Tag::Int(signal)) => *signal,
-                _ => 0,
-            };
-            w.restore_chain_signal(dim, pos, signal);
-            // BeltBlockEntity.read restores Controller/Index/Length before initialize.
-            // Register the saved kinetic part before asking restore_state to read it.
-            if let Some(Tag::Compound(belt)) = data.get(&"BeltState".into())
-                && let Some(segment) = belt_segment_from_nbt(belt)
-            {
-                w.restore_belt_segment(dim, pos, segment);
-            }
-            if let Some(Tag::Compound(depot)) = data.get(&"DepotState".into()) {
-                w.restore_depot(dim, pos, super::logistics::depot::saved_from_nbt(depot));
-            }
-            if let Some(Tag::Compound(handle)) = data.get(&"HandleState".into()) {
-                w.restore_handle(dim, pos, handle_from_nbt(handle));
-            }
-            if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
-                w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
-            }
-            match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
-                Some(SavedKinetics::State(saved)) => {
-                    w.restore_kinetic_state(dim, pos, saved);
-                }
-                Some(SavedKinetics::TwoParts) => {
-                    crate::create_log!(
-                        "[create] {pos:?} was saved as two kinetic parts, which Create's one \
-                         kinetic block entity cannot hold: its rotation is rebuilt from its \
-                         network instead"
-                    );
-                    w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
-                }
-                Some(SavedKinetics::Empty) => {}
-                None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
-                None => {}
-            }
-            w.block_at(dim, pos)
-        })
-        .flatten();
+        let block = with_world(|w| read_entity(w, dim, pos, state, &data, saved, legacy)).flatten();
         if block == Some(Block::SequencedGearshift) {
             super::sequencer::loaded(&*host, dim, pos, entity);
         }
@@ -1183,7 +1256,7 @@ impl BlockEntityPart for KineticEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(id) = states::id(event.state) else {
@@ -1390,7 +1463,7 @@ fn draw_turning_colored(
         return draw_turning(draw, block, own, d);
     };
     draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
-    let options = mod_api::TerrainModelOptions::default().with_color(color);
+    let options = crate::platform::TerrainModelOptions::default().with_color(color);
     if draw.terrain_model(model, options).is_err() {
         crate::glue::states::draw_block(&mut *draw, key, &props);
     }

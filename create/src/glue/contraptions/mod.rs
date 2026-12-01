@@ -1,8 +1,8 @@
 //! Create's contraptions: mechanical, windmill and clockwork bearings, gantries, mechanical
 //! pistons, rope and elevator pulleys, chassis, and what rides them (`actors`). Their structures
 //! leave the world while they move and come back where they stop, as Create's
-//! `ControlledContraptionEntity` does; the rules are the engine's (`contraption`, `piston`,
-//! `gantry`, `pulley`, `elevator`, `clock`, `lifts`, `actors`, `glue`).
+//! `ControlledContraptionEntity` does; the rules are the engine's (`bearing`, `contraption`,
+//! `piston`, `gantry`, `pulley`, `elevator`, `clock`, `lifts`, `actors`, `glue`).
 //!
 //! A moving structure is not an entity here: the mod API's entity types are template copies
 //! (no mod entity carrying blocks), so each structure is kept by the engine, keyed by its
@@ -114,14 +114,15 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::contraption::{Chassis, Found, Sticky};
-use create_engine::kinetics::{Axis, Dir};
-use create_engine::pos::saturating_add as add;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
     LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
+use create_engine::Block;
+use create_engine::contraption::{Chassis, Found, Sticky};
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
+use create_engine::pos::saturating_add as add;
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
@@ -166,7 +167,6 @@ impl Subsystem for Contraptions {
     }
 
     fn world_closed(&self) {
-        LOADED_LIMITS.with_borrow_mut(std::collections::HashSet::clear);
         bearings::forget();
         lifts::forget();
         actors::forget();
@@ -201,13 +201,13 @@ impl Subsystem for Contraptions {
         super::entity_data::split(&data, "pos", &STRUCTURES, out);
         super::entity_data::split(&data, "Pos", &CONTACTS, out);
         for (list, key) in PACKED {
-            let Some(mod_api::Tag::IntArray(v)) = data.get(&list.into()) else {
+            let Some(crate::platform::Tag::IntArray(v)) = data.get(&list.into()) else {
                 continue;
             };
             for c in v.as_chunks::<4>().0 {
                 out.entry([c[0], c[1], c[2]])
                     .or_default()
-                    .insert(key.into(), mod_api::Tag::Int(c[3]));
+                    .insert(key.into(), crate::platform::Tag::Int(c[3]));
             }
         }
     }
@@ -215,8 +215,8 @@ impl Subsystem for Contraptions {
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
         let mut data = super::entity_data::join(tag, pos, "pos", &STRUCTURES);
         for (list, key) in PACKED {
-            if let Some(mod_api::Tag::Int(v)) = tag.get(&key.into()) {
-                let packed = mod_api::Tag::IntArray(vec![pos[0], pos[1], pos[2], *v]);
+            if let Some(crate::platform::Tag::Int(v)) = tag.get(&key.into()) {
+                let packed = crate::platform::Tag::IntArray(vec![pos[0], pos[1], pos[2], *v]);
                 data.insert(list.into(), packed);
             }
         }
@@ -249,10 +249,13 @@ impl Subsystem for Contraptions {
         })
         .unwrap_or_default();
         if let Some(o) = option {
-            out.insert(CARRIED_OPTION.into(), mod_api::Tag::Int(i32::from(o)));
+            out.insert(
+                CARRIED_OPTION.into(),
+                crate::platform::Tag::Int(i32::from(o)),
+            );
         }
         if let Some(r) = range {
-            out.insert(CARRIED_RANGE.into(), mod_api::Tag::Int(r));
+            out.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(r));
         }
     }
 
@@ -266,7 +269,7 @@ impl Subsystem for Contraptions {
     ) {
         let dim = lv.dim;
         let int = |k: &str| match data.get(&k.into()) {
-            Some(mod_api::Tag::Int(v)) => Some(*v),
+            Some(crate::platform::Tag::Int(v)) => Some(*v),
             _ => None,
         };
         let (option, range) = (int(CARRIED_OPTION), int(CARRIED_RANGE));
@@ -291,7 +294,8 @@ impl Subsystem for Contraptions {
 
     /// Before the kinetic solve, in this order: mechanical bearings and their actors,
     /// gantries, windmills, stickers, pistons, mounted blocks, then clocks, pulleys and
-    /// elevators.
+    /// elevators. Their assemblies and stops wait for their own turns in logistics'
+    /// block-entity walk ([`assembly_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         bearings::tick_bearings(lv);
         bearings::tick_bearing_actors(lv);
@@ -334,8 +338,8 @@ impl Subsystem for Contraptions {
     /// raycasts the structures the client draws).
     fn interaction_key(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::InteractionKeyMappingTriggeredEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
         draw::use_key(host, event)
     }
@@ -344,8 +348,8 @@ impl Subsystem for Contraptions {
     /// a floor.
     fn mouse_scrolling(
         &self,
-        host: &mut dyn mod_api::ClientHost,
-        event: &mut mod_api::MouseScrollingEvent,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::MouseScrollingEvent,
     ) -> Flow {
         if draw::scroll(host, event.scroll[1]) {
             Flow::Cancel
@@ -356,7 +360,7 @@ impl Subsystem for Contraptions {
 
     fn server_message(
         &self,
-        _host: &mut dyn mod_api::ClientHost,
+        _host: &mut dyn crate::platform::ClientHost,
         channel: &str,
         data: &[u8],
     ) -> bool {
@@ -377,16 +381,16 @@ impl Subsystem for Contraptions {
 
     fn submit_custom_geometry(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         superglue::render(host, event);
     }
 
     fn prepare_render_buffers(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         superglue::prepare_render_buffers(host, event);
     }
@@ -394,8 +398,8 @@ impl Subsystem for Contraptions {
     /// A right click with super glue in hand picks a corner, not the block hit.
     fn right_click_block(
         &self,
-        mut host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        mut host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         superglue::right_click_block(&mut host, event)
     }
@@ -408,7 +412,11 @@ impl Subsystem for Contraptions {
         Flow::Continue
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         actors::register_commands(commands);
     }
 
@@ -419,6 +427,28 @@ impl Subsystem for Contraptions {
 
 // ---------------------------------------------------------------------------------------------
 // Value boxes
+
+/// The anchor at `pos` at its turn in the block-entity walk, answering its `assembleNextTick`
+/// inside its own tick as Create does ([`create_engine::world::EntityTurn::Assembly`]).
+pub fn assembly_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some(block) = lv.create_block(pos) else {
+        return;
+    };
+    if with_world(|w| w.dims[dim].answer_assembly(block, pos)) != Some(true) {
+        return;
+    }
+    match block {
+        Block::MechanicalPiston | Block::StickyMechanicalPiston => bearings::piston_turn(lv, pos),
+        Block::MechanicalBearing => bearings::bearing_turn(lv, pos),
+        Block::WindmillBearing => bearings::windmill_turn(lv, pos),
+        Block::GantryCarriage => bearings::gantry_turn(lv, pos),
+        Block::ClockworkBearing => lifts::clock_turn(lv, pos),
+        Block::RopePulley => lifts::pulley_turn(lv, pos),
+        Block::ElevatorPulley => lifts::elevator_turn(lv, pos),
+        _ => {}
+    }
+}
 
 /// The option a contraption block's value box is on (`ScrollOptionBehaviour.get`): a bearing's,
 /// piston's or pulley's movement mode, a windmill's direction, a clock's hands, a roller's mode.
@@ -436,43 +466,30 @@ pub fn scroll_option(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
 /// (`SequencedAngleLimit`, `SequencedOffsetLimit`), when it has one.
 const SEQUENCED_LIMIT: &str = "SequencedLimit";
 
-thread_local! {
-    /// Structures loaded with a sequenced limit: the first speed check after the load keeps it
-    /// (Create's block entity reads its speed with it, so no `onSpeedChanged` starts it again).
-    static LOADED_LIMITS: std::cell::RefCell<std::collections::HashSet<(usize, [i32; 3])>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
 /// What is left of a sequenced limit, into a saved structure's compound.
 fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
     if let Some(l) = limit {
         c.insert(
             SEQUENCED_LIMIT.into(),
-            mod_api::Tag::Float(l.max(0.0).to_bits()),
+            crate::platform::Tag::Float(l.max(0.0).to_bits()),
         );
     }
 }
 
-/// A saved structure's sequenced limit at `pos`; one there is kept by its next speed check
-/// ([`keeps_loaded_limit`]).
+/// A saved structure's sequenced limit at `pos`; one there is kept by its next speed change
+/// (`CreateWorld::keeps_loaded_limit`).
 fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
     let limit = saved_limit(c)?;
-    LOADED_LIMITS.with_borrow_mut(|l| l.insert((dim, pos)));
+    with_world(|w| w.limit_loaded(dim, pos));
     Some(limit)
 }
 
 /// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it.
 fn saved_limit(c: &Compound) -> Option<f32> {
     match c.get(&SEQUENCED_LIMIT.into()) {
-        Some(mod_api::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+        Some(crate::platform::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
         _ => None,
     }
-}
-
-/// Whether the structure at `pos` was just loaded with a sequenced limit, which its speed
-/// check keeps instead of starting the limit again (once).
-fn keeps_loaded_limit(dim: usize, pos: [i32; 3]) -> bool {
-    LOADED_LIMITS.with_borrow_mut(|l| l.remove(&(dim, pos)))
 }
 
 /// Whether the kinetic part at `pos` (a bearing, piston, pulley or gantry shaft) was just placed
@@ -670,7 +687,7 @@ impl ServerLevel<'_> {
     fn moved_through(&self, pos: [i32; 3]) -> bool {
         self.replaceable(pos)
             || self
-                .shape(pos, mod_api::BlockShapeKind::Collision)
+                .shape(pos, crate::platform::BlockShapeKind::Collision)
                 .is_empty()
     }
 
@@ -679,8 +696,13 @@ impl ServerLevel<'_> {
         is_passable_name(self.block_name(pos).as_deref())
     }
 
-    /// Drops the block of `state` as an item at the middle of `pos`, if it has an item.
+    /// Drops the block of `state` as an item at the middle of `pos`, if it has an item; a belt
+    /// segment by `BeltBlock.getDrops`.
     pub(crate) fn drop_block(&mut self, pos: [i32; 3], state: BlockState) {
+        if state.block() == states::key(Block::Belt) {
+            crate::glue::logistics::drop_skipped_segment(self, pos);
+            return;
+        }
         let Some(item) = self.host.block_item(state.block()) else {
             return;
         };
@@ -712,26 +734,41 @@ impl ServerLevel<'_> {
 /// Whether the block of state `id` is brittle (`BlockMovementChecks.isBrittle`): it hangs on to
 /// another and breaks without it.
 fn brittle_state(host: &dyn Host, id: u32) -> bool {
-    name_props(host, id).is_some_and(|(n, p)| brittle(&n, &p))
+    let Some((name, props)) = name_props(host, id) else {
+        return false;
+    };
+    unnum(id).is_some_and(|s| brittle(host, s, &name, &props))
 }
 
-/// Blocks that can't be broken (`getDestroySpeed == -1`) and so are never replaced.
-fn unbreakable(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:bedrock"
-            | "minecraft:barrier"
-            | "minecraft:end_portal_frame"
-            | "minecraft:end_portal"
-            | "minecraft:end_gateway"
-            | "minecraft:nether_portal"
-            | "minecraft:command_block"
-            | "minecraft:chain_command_block"
-            | "minecraft:repeating_command_block"
-            | "minecraft:structure_block"
-            | "minecraft:jigsaw"
-            | "minecraft:light"
-    )
+/// `BlockMovementChecks.isBrittle` for the block at `p`.
+pub(crate) fn brittle_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
+    let Some(state) = lv.block_state(p) else {
+        return false;
+    };
+    name_props(&*lv.host, num(state))
+        .is_some_and(|(name, props)| brittle(&*lv.host, state, &name, &props))
+}
+
+/// Whether `state`'s block is in the block tag `tag` (`BlockState.is`).
+pub(crate) fn in_tag(host: &dyn Host, state: BlockState, tag: &str) -> bool {
+    crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
+}
+
+/// `BlockMovementChecks.isBrittle` for `state`, the block `name` with `props`.
+pub(crate) fn brittle(
+    host: &dyn Host,
+    state: BlockState,
+    name: &str,
+    props: &impl movement_checks::Properties,
+) -> bool {
+    movement_checks::brittle(name, props, || in_tag(host, state, "create:brittle"))
+}
+
+/// `state.getDestroySpeed(world, pos) == -1`: a block that can't be broken, so a structure
+/// lands beside it as a drop (`Contraption.addBlocksToWorld`) and a pulley's rope skips it
+/// (`PulleyBlockEntity.disassemble`).
+pub(crate) fn unbreakable(host: &dyn Host, state: BlockState) -> bool {
+    host.block_states().destroy_speed(state) == Some(-1.0)
 }
 
 /// Puts `blocks` (world positions) back (`Contraption.addBlocksToWorld`) with the flags the
@@ -830,14 +867,7 @@ impl Landing for Cells<'_, '_> {
         let text = self.lv.host.block_state_string(s);
         let name = text.as_deref().map(|t| states::split(t).0);
         let free = is_passable_name(name);
-        let unbreakable = !free
-            && (self
-                .lv
-                .host
-                .block_states()
-                .destroy_speed(s)
-                .is_some_and(|h| h < 0.0)
-                || name.is_some_and(unbreakable));
+        let unbreakable = !free && unbreakable(&*self.lv.host, s);
         Dest {
             free,
             unbreakable,
@@ -947,6 +977,7 @@ fn remove_cells(
     air: BlockState,
     standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
+    // Create's `UPDATE_IMMEDIATE` has no API flag (API_GAPS.md).
     let flags = BlockUpdateFlags::MOVE_BY_PISTON
         | BlockUpdateFlags::SUPPRESS_DROPS
         | BlockUpdateFlags::KNOWN_SHAPE
@@ -1093,39 +1124,75 @@ pub(super) fn count_sails(host: &dyn Host, blocks: &[Cell]) -> u32 {
     sails.count() as u32
 }
 
-/// Blocks Create's structure searches never move
-/// (`BlockMovementChecksImpl.isMovementAllowedFallback`): the unbreakable ones
-/// (`getDestroySpeed < 0`) and the water wheel's structural cells, whose block is
-/// `PushReaction.BLOCK`. Shared by every search (`found`, `trains::structure`).
-pub(crate) fn is_unmovable(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:bedrock"
-            | "minecraft:barrier"
-            | "minecraft:end_portal_frame"
-            | "minecraft:command_block"
-            | "minecraft:chain_command_block"
-            | "minecraft:repeating_command_block"
-            | "minecraft:structure_block"
-            | "minecraft:jigsaw"
-            | "create:water_wheel_structure"
-    )
+/// What the game says of `state` where it stands at `p`, as `BlockMovementChecks` asks it
+/// (`BlockMovementChecksImpl`'s fallbacks).
+pub(crate) fn facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Facts {
+    let host: &dyn Host = &*lv.host;
+    let states = host.block_states();
+    let (dim, block) = (
+        lv.dim,
+        states::id(state).and_then(create_info).map(|(b, _)| b),
+    );
+    Facts {
+        destroy_speed: states.destroy_speed(state),
+        push_reaction: states
+            .piston_push_reaction(state)
+            .ok()
+            .flatten()
+            .map(push_reaction),
+        collision_empty: no_collision(lv, p, state),
+        replaceable: states.replaceable(state) == Some(true),
+        tags: Tags {
+            brittle: in_tag(host, state, "create:brittle"),
+            movable_empty_collider: in_tag(host, state, "create:movable_empty_collider"),
+            non_movable: in_tag(host, state, "create:non_movable"),
+            relocation_not_supported: host.tags().block_in_tag(
+                state.block(),
+                crate::platform::tags::c::blocks::RELOCATION_NOT_SUPPORTED,
+            ) == Some(true),
+        },
+        running: with_world(|w| block.and_then(|b| w.dims[dim].assembled(b, p))).flatten(),
+    }
 }
 
-/// What a structure search finds at `p` (`contraption_found`): None for air and fluids. Blocks
-/// Create can't move (`is_unmovable`) are unmovable; block entities ride with what they hold
+/// `state.getCollisionShape(world, p).isEmpty()`; false where the shape can't be read.
+fn no_collision(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> bool {
+    lv.level
+        .visit_block_shape(
+            &*lv.host,
+            state,
+            p,
+            crate::platform::BlockShapeKind::Collision,
+            &mut |_| std::ops::ControlFlow::Break(()),
+        )
+        .is_some_and(|walk| walk.is_continue())
+}
+
+/// The game's `PushReaction` as the engine's.
+fn push_reaction(reaction: crate::platform::PushReaction) -> PushReaction {
+    match reaction {
+        crate::platform::PushReaction::PushPull => PushReaction::Normal,
+        crate::platform::PushReaction::Push => PushReaction::PushOnly,
+        crate::platform::PushReaction::Popped => PushReaction::Destroy,
+        crate::platform::PushReaction::Immoveable => PushReaction::Block,
+        crate::platform::PushReaction::IgnoreEntity => PushReaction::Ignore,
+    }
+}
+
+/// What a structure search finds at `p` (`contraption_found`): None for air and fluids; what
+/// needn't move (`BlockMovementChecks.isMovementNecessary`: a block with no collision shape) is
+/// found, for a piston to ask whether it may move, and skipped where it stands; a block Create
+/// can't move (`isMovementAllowed`) is unmovable; block entities ride with what they hold
 /// (`actors::carry_storage`).
 pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
-    let id = lv.state_num(p)?;
-    let (name, props) = name_props(&*lv.host, id)?;
-    if AIRS.contains(&name.as_str()) || name == "minecraft:water" || name == "minecraft:lava" {
+    let state = lv.block_state(p)?;
+    let (name, props) = name_props(&*lv.host, num(state))?;
+    if is_passable_name(Some(&name)) {
         return None;
     }
+    let facts = facts(lv, p, state);
     let sail_facing = sail_facing(&name, &props);
-    let unmovable = is_unmovable(&name);
-    let sticker = (name == "create:sticker" && flag(&props, "extended"))
-        .then(|| prop(&props, "facing").and_then(dir_of))
-        .flatten();
+    let sticker = sticker_facing(lv, p, &name, &props);
     let chassis = match name.as_str() {
         // LinearChassisBlock: its kind, axis and glued ends.
         "create:linear_chassis" | "create:secondary_linear_chassis" => Some(Chassis {
@@ -1140,7 +1207,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         _ => None,
     };
     Some(Found {
-        state: id,
+        state: num(state),
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
@@ -1149,13 +1216,43 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         },
         glued: actors::glued_at(lv.dim, p),
         sticker,
-        movable: !unmovable,
+        necessary: movement_checks::necessary(&name, &props, &facts),
+        movable: movement_checks::allowed(&name, &props, &facts),
+        push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
-        attached: attached_sides(&name, &props) | joined_sides(lv.dim, p, &name),
-        unsupportive: unsupportive_faces(&name, &props),
+        attached: movement_checks::attached(&name, &props) | joined_sides(lv.dim, p, &name),
+        unsupportive: movement_checks::unsupportive(&name, &props, || facts.tags.brittle),
         belt: (name == "create:belt")
-            .then(|| create_info(id).and_then(|(_, i)| i.belt))
+            .then(|| create_info(num(state)).and_then(|(_, i)| i.belt))
             .flatten(),
+    })
+}
+
+/// An extended sticker's facing (`StickerBlock.EXTENDED`): the block it takes, unless that
+/// pushes nothing toward it (`Contraption.moveBlock`).
+pub(crate) fn sticker_facing(
+    lv: &ServerLevel<'_>,
+    p: [i32; 3],
+    name: &str,
+    props: &[(String, String)],
+) -> Option<Dir> {
+    (name == "create:sticker" && flag(props, "extended"))
+        .then(|| prop(props, "facing").and_then(dir_of))
+        .flatten()
+        .filter(|f| !pushes_nothing_toward(lv, add(p, f.offset()), f.opposite()))
+}
+
+/// `BlockMovementChecks.isNotSupportive` for the block at `p` toward `facing`: its own faces, or
+/// a sail's flat sides.
+pub(crate) fn pushes_nothing_toward(lv: &ServerLevel<'_>, p: [i32; 3], facing: Dir) -> bool {
+    let Some(state) = lv.block_state(p) else {
+        return false;
+    };
+    name_props(&*lv.host, num(state)).is_some_and(|(name, props)| {
+        movement_checks::unsupportive(&name, &props, || in_tag(&*lv.host, state, "create:brittle"))
+            & facing.bit()
+            != 0
+            || sail_facing(&name, &props).is_some_and(|d| d.axis() == facing.axis())
     })
 }
 
@@ -1188,172 +1285,6 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
         })
     })
     .unwrap_or(0)
-}
-
-fn bits(dirs: &[Dir]) -> u8 {
-    dirs.iter().fold(0, |acc, d| acc | d.bit())
-}
-
-/// `BlockMovementChecksImpl.isBrittleFallback`: blocks that hang on to another and break
-/// without it.
-pub(super) fn brittle(name: &str, props: &[(String, String)]) -> bool {
-    let id = name.strip_prefix("minecraft:").unwrap_or(name);
-    prop(props, "hanging").is_some()
-        || id == "ladder"
-        || torch(name)
-        || id.ends_with("_sign")
-        || id.ends_with("_pressure_plate")
-        || (prop(props, "face").is_some()
-            && !matches!(name, "minecraft:grindstone" | "create:packager_link"))
-        || (rail(name) && name != "create:cart_assembler")
-        || diode(name)
-        || id == "redstone_wire"
-        || wool_carpet(name)
-        || matches!(
-            name,
-            "create:steam_whistle" | "create:steam_whistle_extension" | "create:brass_funnel"
-        )
-}
-
-fn torch(name: &str) -> bool {
-    name.starts_with("minecraft:") && name.ends_with("torch")
-}
-
-fn rail(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:rail"
-            | "minecraft:powered_rail"
-            | "minecraft:detector_rail"
-            | "minecraft:activator_rail"
-            | "create:controller_rail"
-    )
-}
-
-/// `DiodeBlock`: repeaters, comparators and Create's brass diodes and latches.
-fn diode(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:repeater"
-            | "minecraft:comparator"
-            | "create:pulse_repeater"
-            | "create:pulse_extender"
-            | "create:pulse_timer"
-            | "create:powered_latch"
-            | "create:powered_toggle_latch"
-    )
-}
-
-/// `WoolCarpetBlock`: the sixteen wool carpets (not moss).
-fn wool_carpet(name: &str) -> bool {
-    name.starts_with("minecraft:") && name.ends_with("_carpet") && !name.ends_with("moss_carpet")
-}
-
-/// `AttachedActorBlock`: harvesters, ploughs and rollers, hanging on to the block behind them.
-fn attached_actor(name: &str) -> bool {
-    matches!(
-        name,
-        "create:mechanical_harvester" | "create:mechanical_plough" | "create:mechanical_roller"
-    )
-}
-
-/// `BlockMovementChecksImpl.isBlockAttachedTowardsFallback` (all but sails, fluid tanks and
-/// vaults, stickers and bogeys, which the search reads on their own): the sides a block hangs on
-/// to its neighbour by, a `Dir::bit` each.
-pub(crate) fn attached_sides(name: &str, props: &[(String, String)]) -> u8 {
-    use Dir::{Down, Up};
-    let facing = prop(props, "facing").and_then(dir_of);
-    let back = facing.map_or(0, |f| f.opposite().bit());
-    let id = name.strip_prefix("minecraft:").unwrap_or(name);
-    let wall_facing = |n: &str| n.ends_with("wall_torch") || n.ends_with("_wall_sign");
-    if id == "ladder" || wall_facing(id) {
-        return back;
-    }
-    if id.ends_with("_sign") && !id.ends_with("hanging_sign") {
-        return Down.bit();
-    }
-    if id.ends_with("_door") && prop(props, "half").is_some() {
-        return if prop(props, "half") == Some("lower") {
-            bits(&[Up, Down])
-        } else {
-            Down.bit()
-        };
-    }
-    if id.ends_with("_bed") {
-        let toward = if prop(props, "part") == Some("head") {
-            facing.map(Dir::opposite)
-        } else {
-            facing
-        };
-        return toward.map_or(0, Dir::bit);
-    }
-    if name == "create:redstone_link" || attached_actor(name) {
-        return back;
-    }
-    if matches!(name, "create:hand_crank" | "create:nozzle") {
-        return back;
-    }
-    if id.ends_with("_pressure_plate")
-        || id == "flower_pot"
-        || id.starts_with("potted_")
-        || diode(name)
-        || id == "redstone_wire"
-        || wool_carpet(name)
-        || torch(name)
-        || (rail(name) && name != "create:cart_assembler")
-        || name == "create:steam_whistle_extension"
-    {
-        return Down.bit();
-    }
-    if let Some(face) = prop(props, "face") {
-        return match face {
-            "ceiling" => Up.bit(),
-            "floor" => Down.bit(),
-            _ => back,
-        };
-    }
-    if let Some(h) = prop(props, "hanging") {
-        return if h == "true" { Up.bit() } else { Down.bit() };
-    }
-    if id == "bell" {
-        return match prop(props, "attachment") {
-            Some("floor") => Down.bit(),
-            Some("ceiling") => Up.bit(),
-            _ => facing.map_or(0, Dir::bit),
-        };
-    }
-    if name == "create:steam_whistle" {
-        return if flag(props, "wall") {
-            facing.map_or(0, Dir::bit)
-        } else {
-            Down.bit()
-        };
-    }
-    0
-}
-
-/// `BlockMovementChecksImpl.isNotSupportiveFallback` (but sails, read by the search): the faces
-/// of a block that push nothing in front of them, a `Dir::bit` each.
-pub(crate) fn unsupportive_faces(name: &str, props: &[(String, String)]) -> u8 {
-    let facing = prop(props, "facing").and_then(dir_of);
-    let front = facing.map_or(0, Dir::bit);
-    let across = |f: Dir| bits(&Dir::ALL) & !bits(&[f, f.opposite()]);
-    match name {
-        "create:mechanical_drill"
-        | "create:mechanical_bearing"
-        | "create:mechanical_saw"
-        | "create:portable_storage_interface" => front,
-        "create:cart_assembler" | "create:rope_pulley" => Dir::Down.bit(),
-        "create:mechanical_harvester" | "create:mechanical_plough" => front,
-        "create:piston_extension_pole" | "create:mechanical_piston_head" => {
-            facing.map_or(0, across)
-        }
-        "create:sticker" if !flag(props, "extended") => front,
-        _ if wool_carpet(name) => Dir::Up.bit(),
-        _ if name.ends_with("sliding_door") => 0,
-        _ if brittle(name, props) => bits(&Dir::ALL),
-        _ => 0,
-    }
 }
 
 /// A block state turned `quarter`° about `axis` (`StructureTransform.apply`): its `facing` or
@@ -1415,7 +1346,7 @@ fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
             ));
         }
         if let Some(t) = prop(&props, "shape")
-            .filter(|_| rail(&name))
+            .filter(|_| movement_checks::rail(&name))
             .and_then(|shape| turned_rail(shape, &turn_dir))
         {
             changed.push(("shape".into(), t));
@@ -1539,9 +1470,9 @@ fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
         .and_then(|p| p.entity().is_shift_key_down(host))
         .unwrap_or(false);
     let held = click.stack.map(|s| s.item().name(host));
-    let after_empty_main = click.hand == mod_api::Hand::Off
+    let after_empty_main = click.hand == crate::platform::Hand::Off
         && player.is_none_or(|p| {
-            super::items::held(host, p, mod_api::Hand::Main).is_none_or(|s| s.count() == 0)
+            super::items::held(host, p, crate::platform::Hand::Main).is_none_or(|s| s.count() == 0)
         });
     Clicker {
         player,
@@ -1562,6 +1493,8 @@ fn in_click_level<R>(
     Some(f(&mut lv))
 }
 
+#[cfg(test)]
+mod belt_landing;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,14 +14,14 @@
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::clipboard::{self as cb, Content, Editor, Entry, Key, Kind};
-use mod_api::{
+use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, HostSide, InteractionResult, ItemPart, ItemStack,
     PlayerRef, Registrar, RegistrationContext, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
     UseItemEvent, UseOnEvent,
 };
+use create_engine::clipboard::{self as cb, Content, Editor, Entry, Key, Kind};
 use std::cell::RefCell;
 
 const CUSTOM_DATA: &str = "minecraft:custom_data";
@@ -123,7 +123,7 @@ pub(crate) fn copied_values(stack: &ItemStack) -> Option<Compound> {
 
 /// The clipboard with `values` copied (`setCopiedValues`), written on (`ClipboardType.WRITTEN`).
 pub(crate) fn with_copied_values(
-    _host: &dyn mod_api::Host,
+    _host: &dyn crate::platform::Host,
     stack: &ItemStack,
     values: Compound,
 ) -> ItemStack {
@@ -229,10 +229,10 @@ pub fn open(
 fn use_clipboard(
     host: HostSide,
     uuid: u128,
-    hand: mod_api::Hand,
+    hand: crate::platform::Hand,
     stack: &ItemStack,
 ) -> Option<InteractionResult> {
-    if hand != mod_api::Hand::Main {
+    if hand != crate::platform::Hand::Main {
         return None;
     }
     let HostSide::Server(host) = host else {
@@ -253,7 +253,7 @@ fn use_clipboard(
 
 struct ClipboardItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for ClipboardItem {
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
         use_clipboard(host, event.player, event.hand, event.stack)
@@ -638,7 +638,7 @@ fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, cursor: [f32; 2]) {
             continue;
         }
         if let Some((item, _)) = &e.icon
-            && let Some(key) = mod_api::Identifier::parse(item)
+            && let Some(key) = crate::platform::Identifier::parse(item)
                 .ok()
                 .and_then(|id| host.item_key(&id))
         {

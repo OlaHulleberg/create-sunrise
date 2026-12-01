@@ -21,6 +21,12 @@ use super::saved;
 use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
+use crate::platform::{
+    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
+    BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,
+    ClientHost, Compound, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseOnEvent,
+};
 use create_engine::Block;
 use create_engine::network::Target;
 use create_engine::pos::{checked_add, checked_sub};
@@ -28,12 +34,6 @@ use create_engine::track::{self, End, Failure, Request, TrackShape};
 use create_engine::track_curves::Saved;
 use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
 use create_engine::trains::SignalState;
-use mod_api::{
-    BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
-    BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,
-    ClientHost, Compound, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseOnEvent,
-};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -86,7 +86,7 @@ fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
 /// shows on the action bar. Outside creative the tracks laid are paid for (`pay_tracks`).
 struct TrackItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for TrackItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let host = match host {
@@ -163,7 +163,7 @@ fn place_state(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState) -> bo
 /// side whose block has a sturdy top under no sturdy bottom.
 fn placement_shape(
     lv: &ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
 ) -> Option<TrackShape> {
     let look = player.entity().view_vector(&*lv.host)?;
@@ -204,7 +204,7 @@ fn placement_look(view: [f64; 3], rotation: Option<[f32; 2]>) -> [f64; 3] {
     [-yaw.sin(), 0.0, yaw.cos()]
 }
 
-fn say(lv: &mut ServerLevel<'_>, player: mod_api::PlayerRef, key: &str) {
+fn say(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, key: &str) {
     super::action_bar(
         lv.host,
         player,
@@ -225,7 +225,7 @@ fn continued_pick(
 }
 
 /// The track the stack's marker says it picked.
-fn selection_marker(stack: &mod_api::ItemStack) -> Option<[i32; 3]> {
+fn selection_marker(stack: &crate::platform::ItemStack) -> Option<[i32; 3]> {
     let c = items::custom(stack);
     let Some(Tag::IntArray(p)) = c.get(&SELECTION.into()) else {
         return None;
@@ -236,11 +236,11 @@ fn selection_marker(stack: &mod_api::ItemStack) -> Option<[i32; 3]> {
 /// The track item's click, with `stack` in `hand`; whether it was the track's.
 fn use_track(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     pos: [i32; 3],
     face: [i32; 3],
-    hand: mod_api::Hand,
-    stack: &mod_api::ItemStack,
+    hand: crate::platform::Hand,
+    stack: &crate::platform::ItemStack,
 ) -> bool {
     let uuid = player.uuid();
     let entity = player.entity();
@@ -316,9 +316,9 @@ fn lay_track(
     from: End,
     to: ([i32; 3], BlockState),
     look: [f64; 3],
-    player: mod_api::PlayerRef,
-    hand: mod_api::Hand,
-    item: mod_api::ItemKey,
+    player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
+    item: crate::platform::ItemKey,
 ) -> Result<Option<Failure>, Option<Failure>> {
     let (pos2, state2) = to;
     let Some(shape2) = shape_of(&*lv.host, state2) else {
@@ -343,7 +343,7 @@ fn lay_track(
     }
     // `TrackBlockItem.useOn`: metal girders in the off hand lay a girder curve. A block in the
     // off hand paves under the run (`paveTracks`), costing what it lays.
-    let girder = items::held(&*lv.host, player, mod_api::Hand::Off)
+    let girder = items::held(&*lv.host, player, crate::platform::Hand::Off)
         .is_some_and(|s| s.item().name(&*lv.host) == "create:metal_girder");
     let (paving, pavement) = match paver(lv, player, info.positions[0]) {
         Some(p) => pave(lv, &info, &p),
@@ -451,9 +451,9 @@ struct Paver {
 
 /// `tryConnect`'s `shouldPave` and `paveTracks`' refusals: a block item in the off hand but the
 /// brackets (`INVALID_FOR_TRACK_PAVING`), whose block has no block entity and collides (at `at`).
-fn paver(lv: &ServerLevel<'_>, player: mod_api::PlayerRef, at: [i32; 3]) -> Option<Paver> {
+fn paver(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef, at: [i32; 3]) -> Option<Paver> {
     let host = &*lv.host;
-    let stack = items::held(host, player, mod_api::Hand::Off)?;
+    let stack = items::held(host, player, crate::platform::Hand::Off)?;
     let id = stack.item().name(host);
     if matches!(
         id.as_str(),
@@ -480,7 +480,7 @@ fn paver(lv: &ServerLevel<'_>, player: mod_api::PlayerRef, at: [i32; 3]) -> Opti
         host,
         state,
         at,
-        mod_api::BlockShapeKind::Collision,
+        crate::platform::BlockShapeKind::Collision,
     )
     .is_some_and(|s| !s.is_empty());
     if !collides {
@@ -623,8 +623,8 @@ fn pave(
 }
 
 /// How many of the off hand's item `player` has (its stacks anywhere and the off hand's).
-fn count_offhand_kind(lv: &ServerLevel<'_>, player: mod_api::PlayerRef) -> i32 {
-    use mod_api::Hand;
+fn count_offhand_kind(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef) -> i32 {
+    use crate::platform::Hand;
     let Some(item) = items::held(&*lv.host, player, Hand::Off).map(|s| s.item()) else {
         return 0;
     };
@@ -643,10 +643,10 @@ fn count_offhand_kind(lv: &ServerLevel<'_>, player: mod_api::PlayerRef) -> i32 {
 /// (with nothing taken) when they could not be paid.
 fn pay_offhand_kind(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     need: i32,
-) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
-    let item = items::held(&*lv.host, player, mod_api::Hand::Off)?.item();
+) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
+    let item = items::held(&*lv.host, player, crate::platform::Hand::Off)?.item();
     pay_item(lv, player, item, need, None)
 }
 
@@ -675,9 +675,9 @@ fn plan_debit(counts: &[u32], need: u32) -> Option<Vec<(usize, u32)>> {
 /// Writes `stack` into `slot`; whether the game took it.
 fn write_slot(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     slot: Slot,
-    stack: Option<mod_api::ItemStack>,
+    stack: Option<crate::platform::ItemStack>,
 ) -> bool {
     match slot {
         Slot::Inventory(i) => player.set_inventory_slot(&mut *lv.host, i, stack).is_ok(),
@@ -686,7 +686,7 @@ fn write_slot(
                 return false;
             };
             matches!(
-                living.set_hand_item(&mut *lv.host, mod_api::Hand::Off, stack),
+                living.set_hand_item(&mut *lv.host, crate::platform::Hand::Off, stack),
                 Ok(true)
             )
         }
@@ -698,12 +698,12 @@ fn write_slot(
 /// taken, and None. Otherwise the stacks taken from, as they were (`refund` gives them back).
 fn pay_item(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    item: mod_api::ItemKey,
+    player: crate::platform::PlayerRef,
+    item: crate::platform::ItemKey,
     need: i32,
     last: Option<u32>,
-) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
-    let mut stacks: Vec<(Slot, mod_api::ItemStack)> = player
+) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
+    let mut stacks: Vec<(Slot, crate::platform::ItemStack)> = player
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
@@ -711,7 +711,8 @@ fn pay_item(
         .map(|(i, s)| (Slot::Inventory(i), s))
         .collect();
     stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == last));
-    if let Some(s) = items::held(&*lv.host, player, mod_api::Hand::Off).filter(|s| s.item() == item)
+    if let Some(s) =
+        items::held(&*lv.host, player, crate::platform::Hand::Off).filter(|s| s.item() == item)
     {
         stacks.push((Slot::Offhand, s));
     }
@@ -732,8 +733,8 @@ fn pay_item(
 /// Puts back the stacks a payment took from, the last taken first.
 fn refund(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    taken: Vec<(Slot, mod_api::ItemStack)>,
+    player: crate::platform::PlayerRef,
+    taken: Vec<(Slot, crate::platform::ItemStack)>,
 ) {
     for (slot, original) in taken.into_iter().rev() {
         if !write_slot(lv, player, slot, Some(original)) {
@@ -775,7 +776,7 @@ const SELECTION: &str = "create:track_connecting_from";
 /// `minecraft:enchantment_glint_override`: a picking track shines (`isFoil`).
 struct Glint;
 
-impl mod_api::Component for Glint {
+impl crate::platform::Component for Glint {
     type Value = bool;
     fn id(&self) -> &str {
         "minecraft:enchantment_glint_override"
@@ -796,8 +797,8 @@ impl mod_api::Component for Glint {
 /// has paid from it since the click.
 fn mark_selection(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    hand: mod_api::Hand,
+    player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     from: Option<[i32; 3]>,
 ) {
     let Some(mut stack) = items::held(&*lv.host, player, hand) else {
@@ -821,12 +822,12 @@ fn mark_selection(
 /// nothing taken, when they have too few or the game refuses a slot.
 fn pay_tracks(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    hand: mod_api::Hand,
-    item: mod_api::ItemKey,
+    player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
+    item: crate::platform::ItemKey,
     need: i32,
-) -> Option<Vec<(Slot, mod_api::ItemStack)>> {
-    let last = if matches!(hand, mod_api::Hand::Main) {
+) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
+    let last = if matches!(hand, crate::platform::Hand::Main) {
         player.selected_slot(&*lv.host).map(|s| s as u32)
     } else {
         None
@@ -961,7 +962,7 @@ pub const TARGET_TRACK: &str = "TargetTrack";
 pub const TARGET_DIRECTION: &str = "TargetDirection";
 
 /// The pick a signal stack holds.
-fn stack_pick(stack: &mod_api::ItemStack) -> Option<Target> {
+fn stack_pick(stack: &crate::platform::ItemStack) -> Option<Target> {
     let c = items::custom(stack);
     let Some(Tag::IntArray(p)) = c.get(&PICK_POS.into()) else {
         return None;
@@ -979,9 +980,9 @@ fn stack_pick(stack: &mod_api::ItemStack) -> Option<Target> {
 /// Sets (or clears) the pick on `stack`, the signal stack `player` holds in `hand`.
 fn set_stack_pick(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
-    hand: mod_api::Hand,
-    mut stack: mod_api::ItemStack,
+    player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
+    mut stack: crate::platform::ItemStack,
     pick: Option<Target>,
 ) {
     items::set_custom(
@@ -1028,13 +1029,13 @@ pub fn data_target(pos: [i32; 3], data: &Compound) -> Option<Target> {
 /// A `create.track_target.*` line on the action bar, coloured as Create's.
 fn say_target(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     key: &str,
     color: Option<&str>,
 ) {
     let mut line = Text::translate(format!("create.track_target.{key}"), Vec::new());
     if let Some(c) = color {
-        let mut style = mod_api::text::TextStyle::default();
+        let mut style = crate::platform::text::TextStyle::default();
         style.color = Some(c.to_owned());
         line = line.with_style(style);
     }
@@ -1051,7 +1052,7 @@ fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, p
         &mut *lv.host,
         id,
         at,
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         volume,
         pitch,
         None,
@@ -1077,7 +1078,7 @@ fn within_signal_reach(track: [i32; 3], placed: [i32; 3]) -> bool {
 /// block item places it).
 fn use_signal(
     lv: &mut ServerLevel<'_>,
-    player: mod_api::PlayerRef,
+    player: crate::platform::PlayerRef,
     event: &UseOnEvent<'_>,
 ) -> Option<InteractionResult> {
     let pos = event.pos;
@@ -1133,7 +1134,7 @@ fn use_signal(
 /// The signal item (`TrackTargetingBlockItem`).
 struct SignalItem;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for SignalItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let host = match host {
@@ -1204,7 +1205,7 @@ impl ItemPart for SignalItem {
             return;
         }
         with_world(|w| w.dims[dim].railway.set_signal_target(pos, Some(target)));
-        for hand in [mod_api::Hand::Main, mod_api::Hand::Off] {
+        for hand in [crate::platform::Hand::Main, crate::platform::Hand::Off] {
             if let Some(stack) = items::held(&*lv.host, player, hand)
                 && stack_pick(&stack).is_some()
             {
@@ -1223,7 +1224,11 @@ pub fn blinking(nbt: &Compound) -> bool {
 /// A signal's light into its block entity's data: dark, red or blinking (`SignalRenderer`,
 /// `SignalState::light`), and its whole state (`SIGNAL_STATE`, `SignalState`'s ordinal) for a
 /// nixie tube in front of it.
-fn set_light(host: &mut dyn ServerHost, entity: mod_api::BlockEntityRef, state: SignalState) {
+fn set_light(
+    host: &mut dyn ServerHost,
+    entity: crate::platform::BlockEntityRef,
+    state: SignalState,
+) {
     let data = Compound::from([
         (LIGHT.into(), Tag::Byte(state.light() as i8)),
         (SIGNAL_STATE.into(), Tag::Byte(state.index() as i8)),
@@ -1333,10 +1338,10 @@ fn expand_curve_bounds(bounds: &mut [f32; 6], origin: [i32; 3], endpoints: [[i32
 /// when they come in, carried to clients, and drawn there.
 pub struct TrackEntity;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for TrackEntity {}
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockEntityPart for TrackEntity {
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
@@ -1414,7 +1419,7 @@ impl BlockEntityPart for TrackEntity {
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         // Hot: every kept block's draw; three compares for any other block.
@@ -1514,7 +1519,7 @@ fn partial_state(host: &dyn ClientHost, name: &str, facing: &str) -> Option<Bloc
     BlockState::of(
         &host.block_states(),
         key,
-        &[mod_api::StateConstraint::new("facing", facing)],
+        &[crate::platform::StateConstraint::new("facing", facing)],
     )
     .ok()
 }

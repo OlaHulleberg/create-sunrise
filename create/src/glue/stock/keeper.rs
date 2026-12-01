@@ -29,15 +29,15 @@ use super::{Key, broadcast, network_at, network_stock, with};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
-use create_engine::Block;
-use create_engine::stock::{INF, Order, RequestType};
-use mod_api::text::TextStyle;
-use mod_api::{
+use crate::platform::text::TextStyle;
+use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
     ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ServerHost, SoundPlay, Tag, Text,
 };
+use create_engine::Block;
+use create_engine::stock::{INF, Order, RequestType};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -140,7 +140,7 @@ pub(super) fn keeper_present(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// The screen's `stockKeeper` (`init`): the rider of a seat beside the ticker or below that, the
 /// last one found, as Create's search keeps it; None when a blaze burner beside it is found
 /// first.
-fn keeper_entity(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<mod_api::EntityRef> {
+fn keeper_entity(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<crate::platform::EntityRef> {
     let mut found = None;
     for dy in [0, 1] {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -170,14 +170,17 @@ fn keeper_entity(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<mod_api::EntityR
     found
 }
 
-pub(super) fn seat_vehicle(host: &dyn Host, entity: mod_api::EntityRef) -> bool {
+pub(super) fn seat_vehicle(host: &dyn Host, entity: crate::platform::EntityRef) -> bool {
     entity
         .kind(host)
         .is_some_and(|kind| kind.name(host) == super::super::contraptions::seats::ENTITY_TYPE)
 }
 
 /// `getStockTickerPosition`: the one stock ticker beside a seated entity, or above that.
-pub(super) fn ticker_beside(lv: &ServerLevel<'_>, entity: mod_api::EntityRef) -> Option<[i32; 3]> {
+pub(super) fn ticker_beside(
+    lv: &ServerLevel<'_>,
+    entity: crate::platform::EntityRef,
+) -> Option<[i32; 3]> {
     let root = entity.root_vehicle(&*lv.host)?;
     if root == entity || !seat_vehicle(&*lv.host, root) {
         return None;
@@ -199,7 +202,7 @@ pub(super) fn ticker_beside(lv: &ServerLevel<'_>, entity: mod_api::EntityRef) ->
 /// `interactWithLogisticsManagerAt`: a shopping list in the main hand is handed over
 /// (`interactWithShop`); else the request screen opens.
 pub(super) fn interact(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
-    let held = super::super::items::held(&*lv.host, player, mod_api::Hand::Main);
+    let held = super::super::items::held(&*lv.host, player, crate::platform::Hand::Main);
     if held.is_some_and(|s| s.item().name(&*lv.host) == "create:shopping_list") {
         super::shop::checkout(lv, player, pos);
         return;
@@ -229,7 +232,7 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     }) else {
         return;
     };
-    let held = super::super::items::held(&*lv.host, player, mod_api::Hand::Main);
+    let held = super::super::items::held(&*lv.host, player, crate::platform::Hand::Main);
     let held_id = held.as_ref().map(|s| s.item().name(&*lv.host));
     // `encodeRequester`: a redstone requester or a table cloth in hand is programmed.
     let encode = held_id.as_deref().is_some_and(|i| {
@@ -485,7 +488,7 @@ fn order(
                 &mut *lv.host,
                 "create:confirm",
                 center,
-                mod_api::SoundSource::Blocks,
+                crate::platform::SoundSource::Blocks,
                 1.0,
                 1.0,
                 None,
@@ -511,7 +514,7 @@ fn order(
         &mut *lv.host,
         "create:stock_ticker_request",
         center,
-        mod_api::SoundSource::Blocks,
+        crate::platform::SoundSource::Blocks,
         1.0,
         1.0,
         None,
@@ -1409,12 +1412,15 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
         let ex = x - 35.0 - (wide as i32) as f32;
         let ey = y + l.h - 47.0 - (tall as i32) as f32;
         let _ = draw.entity(
-            &mod_api::GuiEntity::existing(keeper),
-            mod_api::GuiEntityView::new(
+            &crate::platform::GuiEntity::existing(keeper),
+            crate::platform::GuiEntityView::new(
                 [ex - 100.0, ey - 100.0, ex + 100.0, ey + 100.0],
                 50.0,
                 0.0,
-                mod_api::GuiEntityLook::At([mouse[0], mouse[1].clamp(ey - 50.0, ey + 10.0)]),
+                crate::platform::GuiEntityLook::At([
+                    mouse[0],
+                    mouse[1].clamp(ey - 50.0, ey + 10.0),
+                ]),
             ),
         );
     }
@@ -1422,18 +1428,22 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     // block, the blaze in it lit and wearing the logistics hat.
     if let Some((state, mut nbt)) = blaze_keeper(host, o.pos) {
         nbt.insert(KEEPER_KEY.into(), Tag::Byte(1));
-        let fields = mod_api::item::containers::ModBlockEntityFields {
+        let fields = crate::platform::item::containers::ModBlockEntityFields {
             nbt,
             ..Default::default()
         };
-        let entity = mod_api::Identifier::parse(super::super::kinetics::TYPE)
+        let entity = crate::platform::Identifier::parse(super::super::kinetics::TYPE)
             .ok()
-            .map(|id| mod_api::SceneBlockEntity::new(id, fields));
+            .map(|id| crate::platform::SceneBlockEntity::new(id, fields));
         let (ex, ey) = (x - 35.0, y + l.h - 43.0);
         let _ = draw.draw_scene(
             [ex - 50.0, ey - 70.0, ex + 50.0, ey + 30.0],
-            &mod_api::Scene::new(vec![mod_api::SceneBlock::new([0, 0, 0], state, entity)]),
-            mod_api::SceneView::new([0.5, 0.5, 0.5], -45.0, 22.5, 48.0),
+            &crate::platform::Scene::new(vec![crate::platform::SceneBlock::new(
+                [0, 0, 0],
+                state,
+                entity,
+            )]),
+            crate::platform::SceneView::new([0.5, 0.5, 0.5], -45.0, 22.5, 48.0),
         );
     }
     // The requester or table cloth being programmed (`itemToProgram`, the main hand's),
@@ -1441,7 +1451,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
     if o.encode
         && let Some(item) = host
             .local_player()
-            .and_then(|p| super::super::items::held(host, p, mod_api::Hand::Main))
+            .and_then(|p| super::super::items::held(host, p, crate::platform::Hand::Main))
     {
         draw.item(item.item(), [x + WIDTH + 5.0, y + l.h - 70.0], 56.0);
     }
@@ -1495,7 +1505,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
             draw.text(s, [ax, sy + 2.0 + i as f32 * 12.0], color, true);
         }
     } else if options.is_empty()
-        && let Some(item) = mod_api::Identifier::parse("create:clipboard")
+        && let Some(item) = crate::platform::Identifier::parse("create:clipboard")
             .ok()
             .and_then(|i| host.item_key(&i))
     {
@@ -1683,7 +1693,7 @@ fn keeper_mob(
     host: &dyn ClientHost,
     pos: [i32; 3],
     id: Option<u32>,
-) -> Option<(mod_api::EntityRef, [[f64; 3]; 2])> {
+) -> Option<(crate::platform::EntityRef, [[f64; 3]; 2])> {
     let id = id?;
     let level = host.level(host.dimension())?;
     let lo = [pos[0] - 1, pos[1] - 1, pos[2] - 1].map(f64::from);
@@ -1700,7 +1710,7 @@ fn keeper_mob(
 fn blaze_keeper(
     host: &dyn ClientHost,
     pos: [i32; 3],
-) -> Option<(mod_api::BlockState, mod_api::Compound)> {
+) -> Option<(crate::platform::BlockState, crate::platform::Compound)> {
     let level = host.level(host.dimension())?;
     [[1, 0], [-1, 0], [0, 1], [0, -1]]
         .iter()

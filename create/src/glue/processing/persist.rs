@@ -5,10 +5,10 @@
 
 use crate::glue::entity_data::Entities;
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::{
     Block, basin, basin_operator, burner, crafter_input, crusher, deployer, press, tank,
 };
-use mod_api::{Compound, Tag};
 
 /// What an older version saved with the column, handed to the engine before the column's blocks
 /// are found.

@@ -5,11 +5,11 @@
 
 use super::{Pk, body, parcel, with};
 use crate::glue::server::ServerLevel;
-use create_engine::chain_conveyor::Parcel;
-use create_engine::package;
-use mod_api::{
+use crate::platform::{
     Capability, Direction, HostTransaction, ITEMS, ItemResource, ItemStack, ResourceHandler,
 };
+use create_engine::chain_conveyor::Parcel;
+use create_engine::package;
 
 pub type Items = Capability<dyn ResourceHandler<ItemResource>>;
 
@@ -151,7 +151,7 @@ pub fn fits(lv: &mut ServerLevel<'_>, items: &Items, stacks: &[ItemStack]) -> bo
             }
             Err(true)
         }),
-        Err(mod_api::TransactionError::Aborted(true))
+        Err(crate::platform::TransactionError::Aborted(true))
     )
 }
 

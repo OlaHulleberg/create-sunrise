@@ -10,8 +10,8 @@
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::owned::LevelLists as _;
+use crate::platform::{Compound, EntityRef, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
-use mod_api::{Compound, EntityRef, ServerHost, Tag};
 use std::cell::RefCell;
 
 /// The tag on the stand-ins.
@@ -119,7 +119,7 @@ pub fn passengers(dim: usize) -> std::collections::HashMap<u32, i32> {
 }
 
 /// Whether the carriage block `at` is a seat (`SeatBlock`), by its state.
-pub fn is_seat(host: &dyn ServerHost, state: mod_api::BlockState) -> bool {
+pub fn is_seat(host: &dyn ServerHost, state: crate::platform::BlockState) -> bool {
     super::state_parts(host, state)
         .is_some_and(|(name, _)| name.starts_with("create:") && name.ends_with("_seat"))
 }

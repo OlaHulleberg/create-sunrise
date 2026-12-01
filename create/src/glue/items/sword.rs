@@ -5,7 +5,7 @@
 //! `CardboardSwordItem` also stops the attacker’s sprint after a positive-strength blow.
 
 use super::{Item, held, is};
-use mod_api::{
+use crate::platform::{
     ActiveEffect, AttackEntityEvent, Flow, Hand, LeftClickBlockEvent, MobCategory, ServerHost,
     SoundSource,
 };
@@ -41,8 +41,8 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &LeftClickBlockEvent)
 
 /// `cardboardSwordsMakeNoiseOnClick`: the starting click sounds locally immediately.
 pub(super) fn client_mining(
-    host: &dyn mod_api::ClientHost,
-    event: &mod_api::ClientMiningPredictEvent,
+    host: &dyn crate::platform::ClientHost,
+    event: &crate::platform::ClientMiningPredictEvent,
 ) {
     if !event.prediction.starting {
         return;
@@ -58,7 +58,7 @@ pub(super) fn client_mining(
     }
     let at = event.prediction.pos.map(|v| f64::from(v) + 0.5);
     host.play_local_sound(
-        &mod_api::SoundPlay::at("create:cardboard_bonk", SoundSource::Players, at)
+        &crate::platform::SoundPlay::at("create:cardboard_bonk", SoundSource::Players, at)
             .with_volume(0.5)
             .with_pitch(1.85),
         0,
@@ -105,7 +105,7 @@ pub(super) fn attack(host: &mut dyn ServerHost, event: &AttackEntityEvent<'_>) -
 
 /// `MobEffectInstance(MOVEMENT_SLOWDOWN, 60, 9, true, false, false)` on a creature or a
 /// `MISC` mob the sword hits (players are left out by the caller).
-fn slow_creature(host: &mut dyn ServerHost, target: mod_api::EntityRef) {
+fn slow_creature(host: &mut dyn ServerHost, target: crate::platform::EntityRef) {
     if !matches!(
         target.classification(&*host),
         Some(MobCategory::Creature | MobCategory::Misc)
@@ -122,7 +122,11 @@ fn slow_creature(host: &mut dyn ServerHost, target: mod_api::EntityRef) {
 /// The knockback of `player.attack()`, without the hurt: `ATTACK_KNOCKBACK` (0) + 2, one more
 /// for a sprinting blow, through `LivingEntity.knockback(strength / 2, sin yaw, -cos yaw)`;
 /// then the attacker's own motion is cut to 0.6 across.
-fn knock_back(host: &mut dyn ServerHost, player: mod_api::PlayerRef, target: mod_api::EntityRef) {
+fn knock_back(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    target: crate::platform::EntityRef,
+) {
     let attacker = player.entity();
     target.stop_riding(host);
     let yaw = attacker.rotation(&*host).map_or(0.0, |r| r[0]).to_radians();
@@ -139,13 +143,13 @@ fn knock_back(host: &mut dyn ServerHost, player: mod_api::PlayerRef, target: mod
     let enchanted = held(&*host, player, Hand::Main)
         .and_then(|s| super::filters::component(&*host, &s, "minecraft:enchantments"))
         .and_then(|t| match t {
-            mod_api::Tag::Compound(c) => {
+            crate::platform::Tag::Compound(c) => {
                 let map = match c.get(&"levels".into()) {
-                    Some(mod_api::Tag::Compound(l)) => l.clone(),
+                    Some(crate::platform::Tag::Compound(l)) => l.clone(),
                     _ => c,
                 };
                 match map.get(&"minecraft:knockback".into()) {
-                    Some(mod_api::Tag::Int(i)) => Some(f64::from(*i)),
+                    Some(crate::platform::Tag::Int(i)) => Some(f64::from(*i)),
                     _ => None,
                 }
             }

@@ -3,7 +3,7 @@
 //! server keeps each copycat's material as it shows it (`show`), by level, and a client what its
 //! copycats' block entities draw.
 
-use mod_api::BlockState;
+use crate::platform::BlockState;
 use std::cell::RefCell;
 use std::collections::HashMap;
 

@@ -8,18 +8,18 @@ use super::super::server::{self, ServerLevel, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::{creative, custom, held, set_custom, set_held, sneaking};
+use crate::platform::{
+    BlockState, ClientHost, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    ItemStack, PlayerRef, ServerHost, SoundSource, Tag, UseOnEvent,
+};
 use create_engine::Block;
 use create_engine::belt::Segment;
 use create_engine::belt_connector::{self as bc, FIRST_SHAFT_KEY};
 use create_engine::kinetics::Axis;
-use mod_api::{
-    BlockState, ClientHost, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    ItemStack, PlayerRef, ServerHost, SoundSource, Tag, UseOnEvent,
-};
 
 pub(super) struct Connector;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl ItemPart for Connector {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         match host {

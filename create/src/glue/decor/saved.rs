@@ -6,10 +6,10 @@
 use super::super::entity_data::Entities;
 use super::super::server::ServerLevel;
 use super::{DECOR, KEY, with};
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::decor::{Bracket, BracketKind};
 use create_engine::kinetics::Dir;
-use mod_api::{Compound, ItemStack, Tag};
 
 const BRACKET: &str = "BracketState";
 const PLACARD: &str = "PlacardItem";

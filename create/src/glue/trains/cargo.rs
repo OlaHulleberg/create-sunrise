@@ -12,12 +12,12 @@
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::contraptions::{actors, create_info};
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::glue::Glue;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::pos::{saturating_add, saturating_sub};
-use mod_api::{Compound, ItemStack, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -343,8 +343,8 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::testing::FakeHost;
     use create_engine::actors::Controls;
-    use mod_api::testing::FakeHost;
     use std::collections::HashSet;
 
     fn drop_refused_in_level(

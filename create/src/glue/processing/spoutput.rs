@@ -14,10 +14,10 @@ use super::stacks;
 use crate::glue::logistics::{self, items};
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::world::with_world;
+use crate::platform::{Compound, Tag};
 use create_engine::basin;
 use create_engine::kinetics::Dir;
 use create_engine::tank::{Codes, Fluid};
-use mod_api::{Compound, Tag};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -438,7 +438,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         }
     }
     if after != before {
-        let changes: Vec<(usize, Option<mod_api::ItemStack>)> = basin::OUTPUTS
+        let changes: Vec<(usize, Option<crate::platform::ItemStack>)> = basin::OUTPUTS
             .filter(|&i| before[i].is_some())
             .map(|i| (i, None))
             .collect();

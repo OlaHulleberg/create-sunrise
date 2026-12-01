@@ -3,8 +3,8 @@
 //! `ScrollInput` and `SelectionScrollInput` (their tooltips and `SCROLL_VALUE` sound), drawn
 //! on a mod's own screen (`ClientHost::mod_screen_open`).
 
-use mod_api::text::TextStyle;
-use mod_api::{ClientHost, DrawContext, SoundPlay, Text};
+use crate::platform::text::TextStyle;
+use crate::platform::{ClientHost, DrawContext, SoundPlay, Text};
 
 /// `create:textures/gui/widgets.png`, `icons.png` (`AllIcons`, 16 pixel cells) and
 /// `curiosities.png` (`WAND_OF_SYMMETRY`, `TERRAINZAPPER`).

@@ -10,8 +10,8 @@
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::world::with_world;
+use crate::platform::{BlockPart, ContentsChangedEvent, ModContainer, Registrar, ServerHost};
 use create_engine::{Block, basin, toolbox};
-use mod_api::{BlockPart, ContentsChangedEvent, ModContainer, Registrar, ServerHost};
 
 /// The toolboxes' block entity type.
 pub const TOOLBOX_TYPE: &str = "create:toolbox";
@@ -35,7 +35,11 @@ pub fn register(r: &mut dyn Registrar) {
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let kind = r.block_entity_type(TOOLBOX_TYPE).blocks(&names).build();
-    r.block_entity_capability_before_game(&mod_api::ITEMS, &kind, super::toolbelt::provide_items);
+    r.block_entity_capability_before_game(
+        &crate::platform::ITEMS,
+        &kind,
+        super::toolbelt::provide_items,
+    );
     super::super::entity_data::attach(r, &kind);
     if let Err(e) = r.block_entity_part(&kind, ToolboxDraw) {
         crate::create_log!("[create] the toolboxes' drawing part was refused: {e:?}");
@@ -46,12 +50,12 @@ pub fn register(r: &mut dyn Registrar) {
 /// (the lid and drawers stay closed: the port keeps no count of players looking in).
 struct ToolboxDraw;
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockPart for ToolboxDraw {}
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for ToolboxDraw {}
 
-#[mod_api::sunrise_part]
-impl mod_api::BlockEntityPart for ToolboxDraw {
-    fn block_entity_on_load(&self, event: &mut mod_api::BlockEntityOnLoadEvent<'_>) {
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockEntityPart for ToolboxDraw {
+    fn block_entity_on_load(&self, event: &mut crate::platform::BlockEntityOnLoadEvent<'_>) {
         if let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) {
             super::toolbelt::loaded(host, entity);
         }
@@ -59,8 +63,8 @@ impl mod_api::BlockEntityPart for ToolboxDraw {
 
     fn pre_remove_side_effects(
         &self,
-        _level: &mut dyn mod_api::LevelRandomHost,
-        event: &mut mod_api::PreRemoveSideEffectsEvent<'_>,
+        _level: &mut dyn crate::platform::LevelRandomHost,
+        event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
     ) {
         // `ToolboxBlock.onRemove` does not spill. Its loot table carries the contents instead.
         event.effects.set_keep_contents(true);
@@ -68,8 +72,8 @@ impl mod_api::BlockEntityPart for ToolboxDraw {
 
     fn block_entity_submit(
         &self,
-        host: &dyn mod_api::ClientHost,
-        event: &mut mod_api::BlockEntitySubmitEvent<'_>,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
         let Some(text) = host.block_state_string(event.state) else {
@@ -93,7 +97,7 @@ impl mod_api::BlockEntityPart for ToolboxDraw {
             _ => 90.0,
         };
         let draw = &mut *event.draw;
-        let part = |draw: &mut dyn mod_api::BlockEntityDrawContext, name: &str, up: f32| {
+        let part = |draw: &mut dyn crate::platform::BlockEntityDrawContext, name: &str, up: f32| {
             if let Some(key) = states::partial(name) {
                 draw.push();
                 draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5; 3]);
@@ -191,7 +195,7 @@ fn containers() -> Vec<(Block, ModContainer)> {
 /// container) put into or took from its slots.
 struct ContentsChanged;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for ContentsChanged {
     fn contents_changed(&self, host: &mut dyn ServerHost, event: &mut ContentsChangedEvent) {
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {

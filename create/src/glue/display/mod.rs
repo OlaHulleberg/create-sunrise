@@ -54,13 +54,7 @@ use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
-use create_engine::Block;
-use create_engine::display::{
-    self, Board, BoardState, Config, Face, Lang, Link, NixieState, Reading, Shown, Source, Stats,
-    Target,
-};
-use create_engine::kinetics::Dir;
-use mod_api::{
+use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Command, CommandArgumentValue, Compound, Flow,
     Host, HostSide, InteractionResult, ItemStack, PlayerRef, Registrar, RegistrationContext,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
@@ -68,6 +62,12 @@ use mod_api::{
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, StateForPlacementEvent, Tag,
     Text, UseItemOnEvent, UseWithoutItemEvent,
 };
+use create_engine::Block;
+use create_engine::display::{
+    self, Board, BoardState, Config, Face, Lang, Link, NixieState, Reading, Shown, Source, Stats,
+    Target,
+};
+use create_engine::kinetics::Dir;
 use std::collections::{HashMap, HashSet};
 
 pub struct Display;
@@ -113,8 +113,8 @@ impl Subsystem for Display {
 
     fn right_click_block(
         &self,
-        host: mod_api::HostSide,
-        event: &mut mod_api::RightClickBlockEvent<'_>,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
         link_item::right_click_block(&host, event);
         Flow::Continue
@@ -247,7 +247,7 @@ impl Subsystem for Display {
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
-        event: &mut mod_api::SubmitCustomGeometryEvent<'_>,
+        event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         bulb::submit_custom_geometry(host, event);
         client::render_signal_glows(host, event);
@@ -320,7 +320,11 @@ impl Subsystem for Display {
         link_screen::reset();
     }
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, commands: &mut Vec<mod_api::Command>) {
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
         // A display link's target (the display link item's selection) and its screen's source
         // and settings, and what a link, nixie tube or display board holds, for tests.
         commands.push(Command::op(
@@ -886,7 +890,7 @@ fn package_address(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
     };
     match lv
         .level
-        .capability(&mut *lv.host, &mod_api::ITEMS, target, None)
+        .capability(&mut *lv.host, &crate::platform::ITEMS, target, None)
     {
         Some(handler) => {
             let size = handler.size(&mut *lv.host);
@@ -1635,7 +1639,7 @@ fn nixie_power(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> i32 {
         let at = super::redstone::offset(pos, d);
         power = power.max(lv.signal(at, super::redstone::direction(d)));
         if facing.opposite() != d {
-            power = power.max(lv.signal(at, mod_api::Direction::Up));
+            power = power.max(lv.signal(at, crate::platform::Direction::Up));
         }
     }
     power
@@ -1706,7 +1710,7 @@ fn update_nixie_power(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// The nixie tubes' clicks (`NixieTubeBlock.useItemOn`).
 struct NixieBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for NixieBlock {
     fn use_item_on(
         &self,
@@ -1847,7 +1851,7 @@ fn use_nixie(
 /// (facing the player, or as the board it was placed against unless sneaking).
 struct DisplayBlock;
 
-#[mod_api::sunrise_part]
+#[crate::platform::sunrise_part]
 impl BlockPart for DisplayBlock {
     /// `DisplayLinkBlock.useWithoutItem` takes any hand (the item's own use passes to it); a
     /// display board takes a click on one of its lines (`FlapDisplayBlock.useItemOn`).
@@ -1890,7 +1894,7 @@ impl BlockPart for DisplayBlock {
 
     fn state_for_placement(
         &self,
-        level: mod_api::LevelSide<'_>,
+        level: crate::platform::LevelSide<'_>,
         event: &mut StateForPlacementEvent<'_>,
     ) -> Option<Option<BlockState>> {
         let (level, _) = states::level_view(level);
@@ -1936,7 +1940,7 @@ impl BlockPart for DisplayBlock {
 /// sneaking.
 fn use_board(
     host: &mut dyn ServerHost,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     if super::items::sneaking(&*host, player) {
@@ -1968,8 +1972,8 @@ fn use_board(
     let item = stack.map(|s| s.item().name(&*lv.host));
     // Create answers on the client too, so the off hand is never tried after a main hand the
     // board took; this client can't know, and tries it.
-    if click.hand == mod_api::Hand::Off {
-        let main = super::items::held(&*lv.host, player, mod_api::Hand::Main);
+    if click.hand == crate::platform::Hand::Off {
+        let main = super::items::held(&*lv.host, player, crate::platform::Hand::Main);
         let main_id = main.as_ref().map(|s| s.item().name(&*lv.host));
         let took = match main_id.as_deref() {
             None => running,
@@ -2063,7 +2067,7 @@ fn use_board(
 fn place_board(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
-    click: &mod_api::BlockClick<'_>,
+    click: &crate::platform::BlockClick<'_>,
     stack: &ItemStack,
 ) -> InteractionResult {
     let pos = click.pos;
@@ -2080,7 +2084,7 @@ fn place_board(
         .block_state(at)
         .and_then(|s| lv.host.block_state_string(s))
         .is_some_and(|t| t.starts_with("minecraft:water"));
-    let facts = mod_api::HostBlockStates::block_states(&*lv.host);
+    let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
     let props = [
         ("up", "false"),
         ("down", "false"),
@@ -2130,7 +2134,7 @@ pub(crate) fn helper_target(
     }
     let facing = board_at(lv, pos)?.facing;
     let name = lv.block_state(pos).and_then(|s| {
-        let facts = mod_api::HostBlockStates::block_states(&*lv.host);
+        let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
         s.property(&facts, "facing")
             .ok()
             .flatten()
@@ -2932,7 +2936,7 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
 #[cfg(test)]
 mod tests {
     use super::{ItemStack, count_stacks, panels_of};
-    use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     /// A carried link's gauges and a saved one's (and the older column's) share one slot bound.
     #[test]
@@ -2949,9 +2953,9 @@ mod tests {
         let plain = ItemStack::of(host.item_key(&id).unwrap());
         let mut named = plain.clone();
         named
-            .apply_components(&mod_api::Compound::from([(
+            .apply_components(&crate::platform::Compound::from([(
                 "minecraft:custom_name".into(),
-                mod_api::Tag::String("Sample".into()),
+                crate::platform::Tag::String("Sample".into()),
             )]))
             .unwrap();
         let mut two = plain.clone();

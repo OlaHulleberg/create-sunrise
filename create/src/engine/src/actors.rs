@@ -1265,9 +1265,9 @@ pub fn roller_slot(facing: Dir, filter: bool) -> ([f64; 3], f64) {
 
 /// `Contraption.startMoving` with `disableActorOnStart`: the actor kinds turned off as a
 /// contraption starts, from its controls set off (each filter once), applied to its actors.
-pub fn start_moving(carried: &mut Carried, controls: &[Controls]) {
+pub fn start_moving<'a>(carried: &mut Carried, controls: impl IntoIterator<Item = &'a Controls>) {
     carried.disabled.clear();
-    for c in controls.iter().filter(|c| c.disabled) {
+    for c in controls.into_iter().filter(|c| c.disabled) {
         if !carried.disabled.contains(&c.filter) {
             carried.disabled.push(c.filter.clone());
         }

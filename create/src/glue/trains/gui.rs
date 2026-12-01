@@ -1,7 +1,7 @@
 //! What the trains' screens (the station's, the schedule's) share: their wire encoding, Create's
 //! translated text, its buttons (`IconButton`, `WideIconButton`) and word wrapping.
 
-use mod_api::{ClientHost, DrawContext, SoundPlay, Text};
+use crate::platform::{ClientHost, DrawContext, SoundPlay, Text};
 
 pub fn put_i32(out: &mut Vec<u8>, v: i32) {
     out.extend_from_slice(&v.to_le_bytes());

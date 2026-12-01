@@ -127,6 +127,134 @@ pub fn cached_network_figures(_java: (f32, f32), _port: (f32, f32)) -> bool {
     true
 }
 
+/// Whether two network sizes agree, as `(size, stale)`: compared without the members no longer in
+/// the level, on either side.
+///
+/// `KineticNetwork.getSize` is `unloadedMembers + members.size()` (`KineticNetwork.java:177-179`).
+/// A block entity leaves the level without leaving `members`; only `calculateStress` (:149-163,
+/// from `updateNetwork` :123-131 in a `networkDirty` member's `KineticBlockEntity.tick`) prunes
+/// it, the entries for which `getLevel().getBlockEntity(getBlockPos()) != be`.
+/// `KineticNetwork.remove` (:92-95) flags `members.keySet().stream().findFirst()`, the first entry
+/// of a `HashMap` of identity-hashed block entities. When that is such an entry, which never ticks
+/// again, nothing recalculates and `getSize` keeps it.
+///
+/// Measured on Java 6.0.11 (`b62e837`), seed 74927 of `belt/set_down` (#655): run alone at origin
+/// 0 eight times, the motor's network read 4,5,5,4,4,4,4,4, and a DEBUG log placed the dirty flag
+/// on the removed belt segment in a size-5 run. With the members observed (`networks.stale`, the
+/// harness's `Observations.staleMembers`), `repeat-java 16 --compact 74927 99119` read 74927's
+/// final sizes as 5 in 4 of 32 runs and 4 in 28; each differing pair had one stale member at
+/// every block of the network on its size-5 side and none on the other, and nothing else differed.
+/// Seed 99119 of the same family repeated its sizes in 32 of 32 runs, and held one stale member at
+/// tick 41 in each of 3 runs read alone.
+///
+/// The port flags the same way (#659): `TorquePropagator::mark_dirty` takes `members.iter().next()`
+/// of a `HashMap` seeded per map (`kinetics/networks.rs`), and `networks.stale` counts the members
+/// `Kinetics::network_stale_members` finds gone. A motor and three shafts, the third unloaded and
+/// the fourth removed, kept the stale member in 96 of 300 fresh networks. The driver's `rust`
+/// command, run 40 times on each generated case of `belt/set_down`: seed 142255 read size 4 at
+/// tick 41 with one stale member at each of its 3 blocks in 27 runs and 3 with none in 13; seed
+/// 74927 read final size 5 with one stale member at each of its 4 blocks in 7 runs and 4 with none
+/// in 33. Both read the same size without the stale members in every run, 3 and 4.
+///
+/// Not a port bug: Create does not define which member it flags, so whether a stale member is
+/// still counted is not specified. Stale members are left out of the size everywhere, so a port
+/// apart from Java only by a stale member Java repeats, as 99119's is, matches too. The rest of the
+/// size is compared exactly: where neither side holds a stale member that is the size itself.
+pub fn stale_network_members(java: (i32, i32), port: (i32, i32)) -> bool {
+    java.0 - java.1 == port.0 - port.1
+}
+
+/// Whether some network size of the two differs as observed where either side holds stale members.
+pub fn stale_network_members_differ(a: &crate::Snapshot, b: &crate::Snapshot) -> bool {
+    std::iter::once((a, b))
+        .chain(
+            a.checkpoints
+                .iter()
+                .filter_map(|(t, x)| b.checkpoints.get(t).map(|y| (x, y))),
+        )
+        .any(|(x, y)| match (&x.networks, &y.networks) {
+            (Some(nx), Some(ny)) => nx.sizes.iter().any(|(k, size)| {
+                ny.sizes.get(k).is_some_and(|other| other != size)
+                    && (nx.stale.contains_key(k) || ny.stale.contains_key(k))
+            }),
+            _ => false,
+        })
+}
+
+#[cfg(test)]
+mod stale_member_tests {
+    use crate::Snapshot;
+    use crate::compare::diff;
+
+    const KEYS: [&str; 4] = ["-1,8,0", "0,8,0", "0,8,1", "1,8,0"];
+
+    fn run(size: i32, stale: i32) -> Snapshot {
+        let networks = crate::observation::Networks {
+            partitions: vec![KEYS.map(String::from).to_vec()],
+            sizes: KEYS.iter().map(|k| (k.to_string(), size)).collect(),
+            stale: KEYS
+                .iter()
+                .filter(|_| stale > 0)
+                .map(|k| (k.to_string(), stale))
+                .collect(),
+            ..Default::default()
+        };
+        let tick = Snapshot {
+            networks: Some(networks.clone()),
+            ..Snapshot::default()
+        };
+        Snapshot {
+            networks: Some(networks),
+            checkpoints: [(130, tick)].into_iter().collect(),
+            ..Snapshot::default()
+        }
+    }
+
+    const SIZES: [&str; 2] = ["network sizes differ", "tick 130: network sizes differ"];
+
+    #[test]
+    fn a_stale_member_on_either_side_compares_the_live_part() {
+        for (java, port) in [((5, 1), (4, 0)), ((4, 0), (5, 1)), ((5, 1), (5, 1))] {
+            let (java, port) = (run(java.0, java.1), run(port.0, port.1));
+            assert!(diff(&java, &port).is_empty());
+            assert!(diff(&port, &java).is_empty());
+        }
+        assert!(super::stale_network_members_differ(&run(5, 1), &run(4, 0)));
+        assert!(!super::stale_network_members_differ(&run(5, 1), &run(5, 1)));
+        assert!(!super::stale_network_members_differ(&run(5, 0), &run(4, 0)));
+    }
+
+    #[test]
+    fn a_live_part_apart_still_differs() {
+        for (java, port) in [
+            ((5, 1), (3, 0)),
+            ((5, 1), (5, 0)),
+            ((5, 1), (6, 1)),
+            ((4, 0), (6, 1)),
+        ] {
+            let (java, port) = (run(java.0, java.1), run(port.0, port.1));
+            assert_eq!(diff(&java, &port), SIZES);
+            assert_eq!(diff(&port, &java), SIZES);
+        }
+    }
+
+    #[test]
+    fn without_stale_members_the_sizes_are_compared_as_they_are() {
+        assert!(diff(&run(4, 0), &run(4, 0)).is_empty());
+        assert_eq!(diff(&run(5, 0), &run(4, 0)), SIZES);
+        let mut port = run(4, 0);
+        port.checkpoints
+            .get_mut(&130)
+            .unwrap()
+            .networks
+            .as_mut()
+            .unwrap()
+            .sizes
+            .insert("0,8,0".into(), 5);
+        assert_eq!(diff(&run(4, 0), &port), [SIZES[1]]);
+    }
+}
+
 #[cfg(test)]
 mod measured_tests {
     #[test]
