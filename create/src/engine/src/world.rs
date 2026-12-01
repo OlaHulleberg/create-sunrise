@@ -395,6 +395,9 @@ pub struct Dimension {
     /// Deployers whose neighbours changed, to look at their power (`redstoneLocked`).
     pub deployer_power_checks: Vec<[i32; 3]>,
     pub gantry_assemble: Vec<[i32; 3]>,
+    /// Carriages to ask `canSurvive`: placed or loaded (`initialize`), or whose shaft changed
+    /// (`neighborChanged`).
+    pub gantry_survive: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
     /// or a click on one not running), for their next tick.
@@ -1555,6 +1558,8 @@ impl CreateWorld {
         if block == Block::GantryCarriage {
             // `checkValidGantryShaft` when it is placed.
             d.gantry_assemble.push(pos);
+            // `GantryCarriageBlockEntity.initialize`.
+            d.gantry_survive.push(pos);
         }
         if block == Block::RedstoneLink {
             if d.links.links.contains_key(&pos) {
@@ -2263,6 +2268,20 @@ impl CreateWorld {
                 Some(Block::AndesiteTunnel | Block::BrassTunnel)
             ) {
                 self.dims[dim].tunnel_survive.push(above);
+            }
+        }
+        // `GantryCarriageBlock.neighborChanged`: only a change of the carriage's shaft asks `canSurvive`.
+        if old != new && self.table.get(old).map(|(b, _)| b) == Some(Block::GantryShaft) {
+            for facing in crate::kinetics::Dir::ALL {
+                let carriage = crate::pos::saturating_add(pos, facing.offset());
+                let faces_shaft = self.dims[dim]
+                    .states
+                    .get(&carriage)
+                    .and_then(|s| self.table.get(*s))
+                    .is_some_and(|(b, i)| b == Block::GantryCarriage && i.facing == Some(facing));
+                if faces_shaft {
+                    self.dims[dim].gantry_survive.push(carriage);
+                }
             }
         }
         let kind = |s: u32| self.table.get(s).map(|(b, _)| b);
@@ -15142,6 +15161,29 @@ mod tests {
         assert_eq!(w.take_redstone(0), [at]);
         assert_eq!(w.dims[0].gantry_checks, [at]);
         assert!(w.dims[0].funnel_shapes.is_empty());
+    }
+
+    /// `GantryCarriageBlock.neighborChanged` asks `canSurvive` only for a change of the block
+    /// behind the carriage, and `initialize` asks it when the carriage is placed or loaded.
+    #[test]
+    fn a_carriage_asks_can_survive_when_placed_or_its_shaft_changes() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:gantry_shaft", vec![("facing", "east")]),
+            ("create:gantry_carriage", vec![("facing", "up")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (shaft, carriage) = ([0, 64, 0], [0, 65, 0]);
+        w.block_changed(0, shaft, 0, 10);
+        w.block_changed(0, carriage, 0, 11);
+        assert_eq!(std::mem::take(&mut w.dims[0].gantry_survive), [carriage]);
+        w.block_changed(0, [1, 64, 0], 0, 10);
+        w.block_changed(0, [3, 65, 0], 0, 0);
+        assert!(w.dims[0].gantry_survive.is_empty());
+        w.block_changed(0, shaft, 10, 0);
+        assert_eq!(w.dims[0].gantry_survive, [carriage]);
     }
 
     /// The states the replacement tests place, ids from 10, in this order.

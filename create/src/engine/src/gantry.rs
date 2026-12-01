@@ -60,6 +60,12 @@ pub fn can_assemble_on(part: Part, powered: bool, speed: f32) -> bool {
     }
 }
 
+/// `GantryCarriageBlock.canSurvive`: the block behind the carriage is a gantry shaft, of which
+/// `shaft` is the facing, not along the carriage's own axis.
+pub fn carriage_survives(facing: Dir, shaft: Option<Dir>) -> bool {
+    shaft.is_some_and(|s| s.axis() != facing.axis())
+}
+
 /// A moving gantry: where its carriage started, the shaft line's facing, how far along it has
 /// gone and how fast, and its blocks (offsets from the start, states).
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +161,15 @@ impl Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_carriage_survives_only_on_a_shaft_across_its_facing() {
+        assert!(carriage_survives(Dir::Up, Some(Dir::East)));
+        assert!(carriage_survives(Dir::North, Some(Dir::Up)));
+        assert!(!carriage_survives(Dir::Up, Some(Dir::Down)));
+        assert!(!carriage_survives(Dir::East, Some(Dir::West)));
+        assert!(!carriage_survives(Dir::Up, None));
+    }
 
     #[test]
     fn a_carriage_runs_the_line_and_stops_on_its_last_shaft() {

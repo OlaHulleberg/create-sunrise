@@ -109,33 +109,17 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     })
 }
 
-/// A block state turned `quarter`° about `axis` (`StructureTransform`): its `facing` or `axis`
-/// turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times); a state
-/// that has no such turned form stays as it was.
+/// A block state turned `quarter`° about `axis`: `contraptions::turned_state`
+/// (`StructureTransform.apply`), on this side's state numbers.
 pub fn turned_state(host: &dyn Host, state: BlockState, quarter: i32, axis: Axis) -> BlockState {
-    let turns = create_engine::contraption::clockwise_turns(quarter);
-    if turns == 0 {
-        return state;
-    }
-    let turn_dir = |d: Dir| (0..turns).fold(d, |d, _| create_engine::wrench::clockwise(d, axis));
-    if let Some(d) = super::property(host, state, "facing").and_then(|f| dir_named(&f)) {
-        let name = super::super::kinetics::dir_name(turn_dir(d));
-        return super::with_props(host, state, &[("facing", name)]).unwrap_or(state);
-    }
-    if let Some(a) = super::property(host, state, "axis") {
-        let d = match a.as_str() {
-            "x" => Dir::East,
-            "y" => Dir::Up,
-            _ => Dir::South,
-        };
-        let name = match turn_dir(d).axis() {
-            Axis::X => "x",
-            Axis::Y => "y",
-            Axis::Z => "z",
-        };
-        return super::with_props(host, state, &[("axis", name)]).unwrap_or(state);
-    }
-    state
+    use crate::glue::contraptions;
+    contraptions::unnum(contraptions::turned_state(
+        host,
+        contraptions::num(state),
+        quarter,
+        axis,
+    ))
+    .unwrap_or(state)
 }
 
 #[cfg(test)]
@@ -195,6 +179,27 @@ mod tests {
         reaction: crate::platform::PushReaction,
     ) -> bool {
         both_searches(name, speed, reaction) == (Some(true), Some(true))
+    }
+
+    /// `BeltBlock.rotate` (BeltBlock.java:616-631): a vertical belt turned a quarter clockwise (-90°) about Y
+    /// goes from facing south (+Z) to west (-Z), so its start and end swap.
+    #[test]
+    fn a_vertical_belt_on_a_cart_swaps_its_ends_when_its_direction_flips() {
+        use crate::glue::trains::test_server::{
+            BELT_VERTICAL, BELT_VERTICAL_TURNED, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::trains::structure::tests::a_vertical_belt_on_a_cart_swaps_its_ends_when_its_direction_flips",
+            || {
+                let (s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    assert_eq!(
+                        turned_state(&s, s.state(BELT_VERTICAL), -90, Axis::Y),
+                        s.state(BELT_VERTICAL_TURNED)
+                    );
+                });
+            },
+        );
     }
 
     #[test]
