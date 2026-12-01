@@ -21,7 +21,7 @@ use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemStack,
-    OnItemUseFirstEvent, PlayerRef, Registrar, ServerHost, SoundSource, UseItemOnEvent,
+    OnItemUseFirstEvent, PlayerRef, Registrar, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};

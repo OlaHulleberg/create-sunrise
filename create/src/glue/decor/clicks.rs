@@ -12,7 +12,6 @@ use super::{
     with_props,
 };
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockClick, BlockSignalEvent, Flow, Hand, HostBlockStates, HostTransaction, ITEMS,
