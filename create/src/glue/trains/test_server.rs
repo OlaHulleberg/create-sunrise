@@ -40,6 +40,10 @@ pub(in crate::glue) const BELT_END_EAST: &str =
     "create:belt[facing=east,part=end,slope=horizontal]";
 pub(in crate::glue) const BELT_MIDDLE: &str =
     "create:belt[facing=south,part=middle,slope=horizontal]";
+pub(in crate::glue) const BELT_VERTICAL: &str =
+    "create:belt[facing=south,part=start,slope=vertical]";
+pub(in crate::glue) const BELT_VERTICAL_TURNED: &str =
+    "create:belt[facing=west,part=end,slope=vertical]";
 pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
@@ -79,7 +83,10 @@ pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
 pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
 pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
 pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
-const CART_STATES: [(&str, u16); 33] = [
+/// A linear chassis along x.
+pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
+    "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
+const CART_STATES: [(&str, u16); 36] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -100,6 +107,8 @@ const CART_STATES: [(&str, u16); 33] = [
     (BELT_MIDDLE_EAST, 3),
     (BELT_END_EAST, 4),
     (BELT_MIDDLE, 5),
+    (BELT_VERTICAL, 6),
+    (BELT_VERTICAL_TURNED, 7),
     (SHAFT_X, 0),
     (MOTOR_UP, 1),
     (BEARING_UP, 0),
@@ -113,6 +122,7 @@ const CART_STATES: [(&str, u16); 33] = [
     (ROPE, 0),
     (MAGNET, 0),
     (COG_Y, 0),
+    (LINEAR_CHASSIS_X, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -451,6 +461,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_riding,
         level_block_updates,
         level_blocks,
+        level_effects,
         level_entities,
         level_spawning,
         player_progress
@@ -525,6 +536,13 @@ impl PlayerProgressBackendMut for TestServer {
     ) -> Result<(), TriggerCriterionError> {
         self.criteria.push((player.uuid(), trigger.to_string()));
         Ok(())
+    }
+}
+
+/// A fake level has no clients to show a break to.
+impl LevelEffectsBackendMut for TestServer {
+    fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
+        true
     }
 }
 

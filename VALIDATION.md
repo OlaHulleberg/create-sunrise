@@ -33,6 +33,50 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of `cs/fuzz-belts` (this branch plus
+#677) and the uncommitted tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/belt-baseline/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Five waterlogged belt segments (start, three middle, end, `facing=east`) set under `tick freeze`; the middle one at x=12 broken with a left click | Breaking a belt breaks the chain: the pulleys (start, end) are replaced by a shaft and the other segments by air; with water in them, `ProperWaterloggedBlock` leaves the shafts waterlogged and the cells water | x=10 and x=14 became `create:shaft[axis=z,waterlogged=true...]`, x=11..13 `minecraft:water[level=0]` (shots `belt_water_before`/`after`; break particles are not asserted) |
+| An andesite casing, a wrench, a brass casing, a wrench used on a middle segment | `BeltBlock.useItemOn` casing and `onWrenched` (`BeltBlock.java:313-352`): the casing property turns on with a casing item and off with the wrench | `casing=true`, `casing=false`, `casing=true`, `casing=false` in that order |
+
+Not run: Java Create; survival; the break particles on each segment.
+
+## Gantry carriage (#667, #668) in game on Dev `ba1f24e` (branch `cs-integrator-gantry`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Creative world, `tick freeze` for exact setup.
+
+| Case | Create | Port |
+|---|---|---|
+| A carriage on a five-shaft gantry (x 10..14, stone glued on top), the shaft under it removed | `GantryCarriageBlock.neighborChanged`/`canSurvive`: without its shaft the carriage breaks and drops itself | The cell became air and one `create:gantry_carriage` item appeared; the stone stayed |
+| A moving carriage with a stone and planks glued above it on a 13-shaft gantry (motor at the east end of x 9..22 pulling west), run 4 s, `save`, quit, relaunch | The carriage is a contraption that moves along the shafts and is placed back where it stands on disassembly or load | While moving, the carriage cells read air (as in Create). After the reload (game time 2041 -> 3794) the carriage, stone and planks stood stacked at x=10 (the start end), y 151/152/153, nothing lost or duplicated |
+
+Not run: #669's debug log; Java Create; survival; the carriage stalled against another block.
+
+## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
+socket), with launcher 1.3.7 and Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` at
+`9209b75e` plus the one uncommitted tag file of #359 (`data/c/tags/block/barrels.json`), built by
+`sunrise-launcher native-build`. A creative world, `tick freeze` and `tick step N` for exact counts, blocks set with
+`/setblock` (single belts only survive when placed under `tick freeze`), contraptions glued with `/create_debug glue`.
+Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/structure/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Two belt chains (a start and an end each) glued to stones on a mechanical bearing `facing=east` at 16 rpm (a creative motor behind it), one chain `facing=south` and one `facing=east`, both `slope=horizontal`; the bearing turned a quarter turn about x (the stones moved up to south: +90°) and the motor taken away so it set the structure down | `BeltBlock.transform` goes to `transformInner` for a rotation about a non-Y axis (`BeltBlock.java:633-641`). A bearing angle of 90 is `StructureTransform`'s `COUNTERCLOCKWISE_90`, three quarter turns (`StructureTransform.java:87-96`). Per loop (`:652-686`): the south horizontal belt (axis z, not the rotation axis x) becomes `vertical` and its direction flips to north at the second turn; the east horizontal belt (axis x, the rotation axis) becomes `sideways`. After three turns: `facing=north,slope=vertical` and `facing=east,slope=sideways`. | The south chain stood at (11,149,10) start and (11,148,10) end as `create:belt[facing=north,part=start|end,slope=vertical]`; the east chain at (12,150,11) and (13,150,11) as `create:belt[facing=east,part=start|end,slope=sideways]`. The stones moved with them. This is the three-turn result for both, and not the one-turn one (`south,vertical`). |
+| A rope pulley (axis x, creative motor at 16 rpm) carrying a `mechanical_drill[facing=down]` down onto obsidian two blocks below the drill | The drill stalls the contraption while it mines the obsidian (`BlockBreakingMovementBehaviour`, `context.stall`); `AbstractContraptionEntity.isStalled` is sent to clients (`ContraptionStallPacket`), which then stop moving it | The pulley's `Contraption` data went from `PerTick: 0.03125f` to `PerTick: 0.0f, Offset: 7.875f` as the drill met the obsidian (the value the client draws from), and back to `PerTick: 0.03125f, Offset: 7.90625f` a few seconds after `/setblock … air` took the obsidian away. Two shots 2 s apart of the stalled drill differ in 1,840 of 921,600 pixels, two of the running one in 21,795 (`04`/`05` and `06`/`07`; clouds and bobbing off, chat hidden) |
+
+Not run: the minecart contraption carrying a vertical belt turned and set down; an elevator stalled against a block; a
+chassis group past 256 cells (#427) and the carried-range clamps (#431, #432) beyond the unit tests; Java Create;
+survival; `main`'s build.
+
 ## Track placement and paving (#638) in game on Dev `ba1f24e` (branch `create-lead-tracks-baseline-462`)
 
 Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless: Xvfb and software Vulkan, driven by the
