@@ -33,6 +33,19 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Slot writes (#681) in game on Dev `ba1f24e` (branch `cs-integrator-slot-writes`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
+
+| Case | Create | Port |
+|---|---|---|
+| Mechanical press over a depot holding 4 iron ingots, creative motor beside it | The press turns the ingots into iron sheets in the depot | Pass: 4 `iron_ingot` became 4 `create:iron_sheet`, read back by empty-hand clicks on the depot |
+| Items put into a basin (a thrown/summoned item entity over it) | The basin takes them | Pass: the basin data lists the andesite and the iron nugget |
+| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. I could not tell the port from my setup, so no claim either way |
+| A block item right-clicked on the basin | Inserted into the basin | The block was placed on the basin's side instead (same click on Create's basin is an insert); not analysed |
+
+Not run: the schematicannon fed from a belt, the unit tests cover it.
+
 ## Generated block tags (#359, #486, #492) in game on Dev `ba1f24e` (branch `cs-integrator-docs-data`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
