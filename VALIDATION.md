@@ -48,6 +48,38 @@ assembler assembles), an unpowered `powered_rail` further along as the brake.
 
 Not run: the vault saved and reloaded while the chute pulls; the chest-only cart and the fluid interface with a tank cart; the duplicate check on disassembly. These stay with the unit tests.
 
+## Minecart contraptions (#678) in game on Dev `ba1f24e` (branch `cs-integrator-carts-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. A creative world, rails laid along x, carts given a push with `Motion`.
+
+| Case | Create | Port |
+|---|---|---|
+| A cart assembler item used on a rail | `CartAssemblerBlockItem` puts the assembler in the rail's place with its shape | `create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]` |
+| A wrench, then a powered, an activator, a detector and a plain rail used on that assembler (in creative, and a powered rail in survival) | `onWrenched` turns its shape; `CartAssemblerBlock.useItemOn` sets `rail_type` to the held rail (`CartAssemblerBlock.java:169-190`) | **Nothing changed**, in either gamemode, with the click on the assembler (looking_at its position, face north) and no log line. The same wrench click turned a shaft. A build of current `main` (`origin/main`) behaves the same, so this is not new in this branch |
+| A furnace minecart pushed along the rails over an assembler powered by a redstone block (a regular assembler assembles when powered, `getActionForCart`), a barrel of 16 coal and a plank block glued above it | The cart passes, the contraption is assembled onto it, and the furnace cart burns coal from the contraption's storage | `create_debug carts list` read `3 blocks ... stored 15` after it passed (16 coal to 15), the structure left the rail position, the cart's `Fuel` read 2866 s and it ran to the end of the rails |
+| A chest minecart pushed over the same assembler with a `mechanical_drill[facing=east]` and a plank block glued above it, a row of stone in its way | The drill mines the stone and the drops go into the chest cart's own inventory (`addExtraInventories`) | One `minecraft:cobblestone` in the chest minecart's `Items` after it hit the first stone (the cart left the rails after that and did not mine more) |
+
+Not run: an assembler with a swapped rail type in game (see the second row); the other rail types' behaviour; disassembly on an unpowered assembler; Java Create; the survival give-back of the swapped rail.
+
+## Contraption actors (#412-#417, #421, #423-#426, #456, #475-#477, #481, #482, #484) in game on Dev `ba1f24e` (branch `cs-integrator-actors`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/actors/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Mechanical piston `facing=east` on a creative motor (three poles behind it), two `mechanical_drill[facing=east]` and a `contraption_controls` glued in front, obsidian in the drills' way; once the contraption stalled (`Actors.S: 1b`), the controls clicked with `/create_debug controls <piston> block` | `ContraptionControlsMovingInteraction.handlePlayerInteraction` toggles all actors of the contraption off with the status line `All Actors: Off` and the lower click sound (`ContraptionControlsBlock.java:35-43`); the drills stop breaking | The reply was `all actors off`, the action bar read `All Actors: Off`, `CtlOff` held both drills and the controls, `Off` the cells, and the stall flag fell to `S: 0b` (shots `crack_on`/`crack_off`; the drills carry on into the cell, as Create's piston does once nothing stalls it) |
+| Mechanical piston `facing=east` on a creative motor (three poles behind it) carrying a `deployer[facing=east]` that held a diamond pickaxe and was set to punching with the wrench's click on its front face; a stone block in its way, a `minecraft:diamond` item lying beside it. `/execute if entity @e[type=item,nbt={Item:{id:"minecraft:diamond"}}]` before and after (#423) | `DeployerMovementBehaviour` in `Mode.PUNCH` breaks the block it reaches and collects only that block's drops; an item lying nearby is not picked up (`DeployerMovementBehaviour.activate`) | Before: `Test passed. Count: 1`. After the contraption ran: the same count of 1, and the item list held exactly one `minecraft:cobblestone` plus the original diamond; the stone was gone |
+| The same piston with a `mechanical_roller[facing=east]` (a roller only works moving the way it faces: `RollerMovementBehaviour.isActive`), a barrel of 64 cobblestone glued on top, the roller's filter set to cobblestone by a right click on its filter slot, ground two blocks below it (#424) | The roller paves the cell it passes over with its filter block, taking one item from the contraption's storage per placed block, in `straight_fill` and in `tunnel_pave` | In both modes four cells at y=148 along the path became `minecraft:cobblestone` and the barrel went from 64 to 60 |
+| A stick as the roller's filter | `RollerBlockEntity.isValidMaterial` refuses an item whose paving state is air (`RollerBlockEntity.java:69-83`) | A right click with a stick on the filter slot left the roller with `no material` (cobblestone at the same spot set it): refused, as Create does. So the non-block filter case cannot be reached from the game |
+
+Left to the unit tests: the cracks clearing on both drills and the controls' click sound (a crack stage was not visible in the shots and the control socket has no audio). The controls were clicked with `/create_debug controls`, because a real click on the moving controls did not reach the contraption through the control socket.
+
+Not run: rollers across a chunk boundary after save/reload (a roller's mode is not readable without changing it); Java Create; survival.
+
 ## Generated block tags (#359, #486, #492) in game on Dev `ba1f24e` (branch `cs-integrator-docs-data`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
