@@ -909,7 +909,6 @@ fn engine_facing(info: &StateInfo) -> Option<crate::kinetics::Dir> {
     Some(crate::steam::connected_direction(info.face?, info.facing?))
 }
 
-/// Create's latches, by block.
 /// A gauge's kind (`GaugeBlock.Type`), for a speedometer or a stressometer.
 pub fn gauge_kind(block: Block) -> Option<crate::gauge::Kind> {
     match block {
@@ -919,6 +918,7 @@ pub fn gauge_kind(block: Block) -> Option<crate::gauge::Kind> {
     }
 }
 
+/// Create's latches, by block.
 pub fn latch_kind(block: Block) -> Option<crate::latch::Kind> {
     match block {
         Block::PoweredLatch => Some(crate::latch::Kind::Powered),
@@ -1741,8 +1741,6 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         if block == Block::FluidTank {
             d.boiler_checks.push(pos);
-        }
-        if block == Block::FluidTank {
             // Loaded: a saved tank's controller takes its blocks back (`read`).
             let saved = d.tank_saved.remove(&pos);
             if let Some(saved) = saved {
@@ -2038,6 +2036,10 @@ impl CreateWorld {
         new: u32,
         skip_shape_updates: bool,
     ) {
+        let (old_block, new_block) = (
+            self.table.get(old).map(|(b, _)| b),
+            self.table.get(new).map(|(b, _)| b),
+        );
         // `BeltInventory.eject` reads the speed the belt turned at before the segment left.
         let belt_rpm = self
             .table
@@ -2121,9 +2123,8 @@ impl CreateWorld {
                 .chute_shapes
                 .push(crate::chute::target(pos, f));
         }
-        let kind_of = |s: u32| self.table.get(s).map(|(b, _)| b);
         if let Some(f) = chute(old)
-            && kind_of(old) != kind_of(new)
+            && old_block != new_block
         {
             let d = &mut self.dims[dim];
             d.chute_shapes.push(crate::chute::target(pos, f));
@@ -2147,7 +2148,7 @@ impl CreateWorld {
         }
         if let Some((gone, info)) = self.table.get(old)
             && is_plumbing(gone) | (gone == Block::FluidTank)
-            && Some(gone) != self.table.get(new).map(|(b, _)| b)
+            && Some(gone) != new_block
         {
             let info = *info;
             self.plumbing_removed(dim, pos, Some((gone, info)));
@@ -2156,7 +2157,7 @@ impl CreateWorld {
             .lifts
             .changed(pos, self.table.get(old), self.table.get(new));
         if let Some((gone, _)) = self.table.get(old)
-            && Some(gone) != self.table.get(new).map(|(b, _)| b)
+            && Some(gone) != new_block
         {
             // A nixie tube dyed another colour keeps its block entity (`withColor`).
             let recoloured = crate::display::is_nixie(gone)
@@ -2265,17 +2266,16 @@ impl CreateWorld {
                 self.dims[dim].tunnel_survive.push(above);
             }
         }
-        let kind = |s: u32| self.table.get(s).map(|(b, _)| b);
-        if kind(old) == Some(Block::ItemVault) && kind(new) != Some(Block::ItemVault) {
+        if old_block == Some(Block::ItemVault) && new_block != Some(Block::ItemVault) {
             // `ItemVaultBlock.onRemove`: its vault splits.
             self.dims[dim].vaults.removed(pos);
         }
         // `AbstractFunnelBlock.onRemove` / `FunnelBlock.onRemove`: a funnel replaced by any block
         // that does not keep the same `FunnelBlockEntity` (including another Create block) drops
         // its funnel entries before `place` runs for the new block.
-        if kind(old).is_some_and(crate::funnel::is_funnel)
-            && !kind(old)
-                .zip(kind(new))
+        if old_block.is_some_and(crate::funnel::is_funnel)
+            && !old_block
+                .zip(new_block)
                 .is_some_and(|(o, n)| keeps_block_entity(o, n))
         {
             let d = &mut self.dims[dim];
@@ -2293,7 +2293,7 @@ impl CreateWorld {
             Some(Block::Deployer) => Some(4),
             _ => None,
         };
-        if family(kind(old)).is_some() && family(kind(new)) != family(kind(old)) {
+        if family(old_block).is_some() && family(new_block) != family(old_block) {
             let d = &mut self.dims[dim];
             d.chute_pulls.forget(pos);
             if d.filter_amounts.remove(&pos).is_some() {
@@ -2309,8 +2309,8 @@ impl CreateWorld {
         // Blocks that ride contraptions, and track observers: what they hold goes with them (a
         // filter item drops, `FilteringBehaviour.destroy`). A contraption taking them away moves
         // their settings first (`create_actors::carry`).
-        if let Some(gone) = kind(old)
-            && kind(new) != Some(gone)
+        if let Some(gone) = old_block
+            && new_block != Some(gone)
         {
             let d = &mut self.dims[dim];
             let had = match gone {
@@ -2337,19 +2337,17 @@ impl CreateWorld {
         }
         // What the block that was here kept goes with it, whatever replaces it: air, another
         // mod's block or another of Create's blocks.
-        if kind(old) == Some(Block::Basin) && kind(new) != Some(Block::Basin) {
+        if old_block == Some(Block::Basin) && new_block != Some(Block::Basin) {
             // `BasinBlockEntity.remove` -> `onEmptied`, as when it is simply broken.
             self.dims[dim].basin_contents.remove(&pos);
             self.dims[dim].basin_emptied(pos);
         }
-        if kind(new).and_then(diode_kind).is_none() && kind(old).and_then(diode_kind).is_some() {
+        if new_block.and_then(diode_kind).is_none() && old_block.and_then(diode_kind).is_some() {
             self.diode_removed(dim, pos);
         }
         self.block_entity_removed(dim, pos, old, new);
         if is {
-            if self.table.get(new).is_some_and(|(b, _)| follows_power(b))
-                && self.table.get(old).map(|(b, _)| b) != self.table.get(new).map(|(b, _)| b)
-            {
+            if new_block.is_some_and(follows_power) && old_block != new_block {
                 self.dims[dim].redstone.push(pos);
             }
             let tunnel = |s: u32| {
@@ -2367,23 +2365,21 @@ impl CreateWorld {
                 // `updateShape` keeps a state whose window fits, so it is not recomputed.
                 self.dims[dim].tunnel_fresh.push(pos);
             }
-            if self.table.get(new).map(|(b, _)| b) == Some(Block::Millstone) {
+            if new_block == Some(Block::Millstone) {
                 self.dims[dim].millstones.entry(pos).or_default();
             }
-            if self.table.get(new).map(|(b, _)| b) == Some(Block::Basin) {
+            if new_block == Some(Block::Basin) {
                 self.dims[dim].basins.entry(pos).or_default();
             }
-            if self.table.get(new).map(|(b, _)| b) == Some(Block::WaterWheel)
-                && self.table.get(old).map(|(b, _)| b) != Some(Block::WaterWheel)
-            {
+            if new_block == Some(Block::WaterWheel) && old_block != Some(Block::WaterWheel) {
                 self.dims[dim]
                     .wheels
                     .entry(pos)
                     .or_insert_with(|| crate::block_entity::SmartBlockEntity::new(60));
                 self.dims[dim].wheel_checks.push(pos);
             }
-            if self.table.get(new).map(|(b, _)| b) == Some(Block::LargeWaterWheel)
-                && self.table.get(old).map(|(b, _)| b) != Some(Block::LargeWaterWheel)
+            if new_block == Some(Block::LargeWaterWheel)
+                && old_block != Some(Block::LargeWaterWheel)
             {
                 let d = &mut self.dims[dim];
                 d.wheels
@@ -2412,7 +2408,7 @@ impl CreateWorld {
         // `BeltBlock.onRemove` tests block identity, not whether the replacement is
         // kinetic. A pulley becomes a shaft and still removes its next belt segments.
         if let Some(seg) = self.table.belt_segment(old)
-            && self.table.get(new).map(|(b, _)| b) != Some(Block::Belt)
+            && new_block != Some(Block::Belt)
         {
             self.belt_removed(dim, pos, seg, belt_rpm);
         }
@@ -2595,8 +2591,6 @@ impl CreateWorld {
         }
     }
 
-    /// One section of a column that joined the level: `base` is its lowest corner, `states` its
-    /// 4,096 states in vanilla's index order (`y << 8 | z << 4 | x`).
     /// `CuckooClockBlockEntity.tick` on the server at `hours:minutes` of a natural dimension:
     /// turning clocks with nothing running start what is due, running ones go on. Each start
     /// (to tell the clients) and each surprise going off. Nothing is looked at without turning
@@ -2698,6 +2692,8 @@ impl CreateWorld {
         }
     }
 
+    /// One section of a column that joined the level: `base` is its lowest corner, `states` its
+    /// 4,096 states in vanilla's index order (`y << 8 | z << 4 | x`).
     pub fn section_loaded(&mut self, dim: usize, base: [i32; 3], states: &[u32; 4096]) {
         for (i, &s) in states.iter().enumerate() {
             if self.table.is_kinetic(s) || self.table.has_block_entity(s) {
@@ -3473,7 +3469,6 @@ impl CreateWorld {
         }
     }
 
-    /// Settings saved with a column, before its blocks are scanned.
     /// A creative motor's or speed controller's speed setting, taken from it as a moving
     /// structure carries it away (`ScrollValueBehaviour.write`); none for another block.
     pub fn take_motor_setting(&mut self, dim: usize, pos: [i32; 3]) -> Option<i32> {
@@ -3482,6 +3477,7 @@ impl CreateWorld {
         Some(rpm as i32)
     }
 
+    /// Settings saved with a column, before its blocks are scanned.
     pub fn load_settings(&mut self, dim: usize, saved: impl Iterator<Item = ([i32; 3], i32)>) {
         for (pos, rpm) in saved {
             self.dims[dim].settings.insert(
@@ -5175,8 +5171,6 @@ impl CreateWorld {
         changed
     }
 
-    /// A transmitter's input read (`transmit`): its receivers' new signals are queued, the column
-    /// saved when it changed.
     /// The slots of the block at `pos` changed: the detectors looking at it (or at another
     /// block of its vault) look again. One test when no detector is in the dimension.
     pub fn detectors_contents_changed(&mut self, dim: usize, pos: [i32; 3]) {
@@ -5207,6 +5201,8 @@ impl CreateWorld {
         }
     }
 
+    /// A transmitter's input read (`transmit`): its receivers' new signals are queued, the column
+    /// saved when it changed.
     pub fn link_transmit(&mut self, dim: usize, pos: [i32; 3], power: i32) {
         let d = &mut self.dims[dim];
         if d.links.links.get(&pos).is_some_and(|l| l.transmit != power) {
@@ -6272,7 +6268,6 @@ impl CreateWorld {
         out
     }
 
-    /// The column of `pos` must be saved again (its belt's items moved).
     /// `SidedFilteringBehaviour.updateFilterPresence`: the brass tunnel at `pos` keeps the
     /// filters of its open sides `sides` only, a filter item on another side dropping
     /// (`removeFilter` → `FilteringBehaviour.destroy`). True when one went.
@@ -6301,6 +6296,7 @@ impl CreateWorld {
         removed
     }
 
+    /// The column of `pos` must be saved again (its belt's items moved).
     pub fn mark_unsaved(&mut self, dim: usize, pos: [i32; 3]) {
         self.dims[dim].unsaved.push((pos[0] >> 4, pos[2] >> 4));
     }
@@ -6568,8 +6564,6 @@ fn update_parts_in_place(
     true
 }
 
-/// `HandCrankBlockEntity.tick` and `ValveHandleBlockEntity.tick`: the use a turned handle
-/// counts down, and the crank it stops turning (`updateGeneratedRotation`).
 /// The subclass ticks the engine owns, after the entity's `super.tick()` (the kinetic base) and
 /// before any entity registered after it has ticked: `SequencedGearshiftBlockEntity.tick`, and
 /// `HandCrankBlockEntity.tick` when the cranks tick.
@@ -6580,6 +6574,8 @@ fn engine_subclass_tick(k: &mut Kinetics, pos: [i32; 3], cranks: Option<&mut Han
     }
 }
 
+/// `HandCrankBlockEntity.tick` and `ValveHandleBlockEntity.tick`: the use a turned handle
+/// counts down, and the crank it stops turning (`updateGeneratedRotation`).
 struct HandleTick<'a> {
     table: &'a StateTable,
     block_states: &'a HashMap<[i32; 3], u32>,
