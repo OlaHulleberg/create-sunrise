@@ -1895,14 +1895,6 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
 mod tests {
     use super::*;
 
-    fn seg(facing: Dir, slope: Slope, part: Part) -> Segment {
-        Segment {
-            facing,
-            slope,
-            part,
-        }
-    }
-
     /// Each case's result was found by turning the segment's `vector` about the axis by hand.
     #[test]
     fn a_belt_turns_about_a_level_axis_as_its_vector_does() {
