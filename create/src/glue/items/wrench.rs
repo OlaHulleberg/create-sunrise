@@ -113,7 +113,9 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
         else {
             return Some(InteractionResult::Pass);
         };
-        switch_state(&mut lv, pos, next);
+        if !switch_state(&mut lv, pos, next) {
+            return Some(InteractionResult::Pass);
+        }
         rotate_sound(&mut lv, pos);
         if matches!(block, Block::RedstoneContact | Block::ElevatorContact) {
             crate::glue::contraptions::contact_wrenched(&mut lv, pos);
@@ -123,27 +125,39 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
 }
 
 /// `KineticBlockEntity.switchToBlockState`, shared by block interactions and wrench overrides.
+/// The engine detaches the block's kinetics before the write, as Java does: the block-changed
+/// hook would otherwise see the new state. False when the world refused the write.
+#[must_use]
 pub(crate) fn switch_state(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     next: crate::platform::BlockState,
-) {
+) -> bool {
     if lv.block_state(pos) == Some(next) {
-        return;
+        return true;
     }
     if let Some(id) = states::id(next) {
         with_world(|w| w.switching_block_state(lv.dim, pos, id));
     }
-    lv.set_state(pos, next, update_all());
+    lv.set_state(pos, next, update_all())
 }
 
-/// Switch one property through `KineticBlockEntity.switchToBlockState`.
-pub(crate) fn switch_property(lv: &mut ServerLevel<'_>, pos: [i32; 3], key: &str, value: &str) {
-    if let Some(state) = lv.block_state(pos)
-        && let Ok(next) = state.with(&lv.host.block_states(), key, value)
-    {
-        switch_state(lv, pos, next);
-    }
+/// Switch one property through `KineticBlockEntity.switchToBlockState`. False when the block
+/// has no such property or value, or the world refused the write.
+#[must_use]
+pub(crate) fn switch_property(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    key: &str,
+    value: &str,
+) -> bool {
+    let Some(state) = lv.block_state(pos) else {
+        return false;
+    };
+    let Ok(next) = state.with(&lv.host.block_states(), key, value) else {
+        return false;
+    };
+    switch_state(lv, pos, next)
 }
 
 /// `IWrenchable.playRotateSound`: `WRENCH_ROTATE` (the wooden trapdoor's close at .25 and 1.25

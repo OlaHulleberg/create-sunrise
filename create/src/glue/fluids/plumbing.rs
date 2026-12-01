@@ -188,10 +188,7 @@ impl create_engine::hose::Level for HoseLevel<'_, '_> {
             return Space::Solid;
         };
         let name = state.block().name(&*lv.host);
-        if matches!(
-            name.as_str(),
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-        ) {
+        if crate::glue::is_air(&name) {
             return Space::Replaceable;
         }
         let fluid = world_fluid(lv, p);
@@ -311,7 +308,7 @@ pub(crate) fn tick_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .filter(|(b, _)| *b == Block::FluidValve)
         .map(|(_, i)| i.enabled);
     if let Some(open) = with_world(|w| w.tick_fluid_entity(lv.dim, pos, enabled)).flatten() {
-        crate::glue::items::wrench::switch_property(lv, pos, "enabled", flag(open));
+        let _ = crate::glue::items::wrench::switch_property(lv, pos, "enabled", flag(open));
     }
     super::pipes::tick_tank_states(lv);
 }

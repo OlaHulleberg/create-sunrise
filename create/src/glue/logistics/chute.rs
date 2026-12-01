@@ -193,12 +193,11 @@ fn place_diagonal(
     let Ok(state) = state else {
         return false;
     };
-    lv.set_state(at, state, super::super::server::update_all());
-    if free {
+    if !lv.set_state(at, state, super::super::server::update_all()) {
+        return false;
+    }
+    if free && crate::glue::items::use_one(&mut *lv.host, player, click.hand) {
         lv.place_sound(at);
-        if !crate::glue::items::creative(&*lv.host, player) {
-            crate::glue::items::shrink_held(&mut *lv.host, player, click.hand, 1);
-        }
     }
     true
 }
@@ -907,7 +906,9 @@ pub(crate) fn set_smart_chute_filter(
     p: crate::platform::PlayerRef,
     hand: crate::platform::Hand,
 ) {
-    let filter = filters::take_filter(lv.host, p, hand);
+    let Some(filter) = filters::take_filter(lv.host, p, hand) else {
+        return;
+    };
     let max = super::amount::filter_max(&*lv.host, filter.as_ref());
     let dim = lv.dim;
     let shown = filter.clone();

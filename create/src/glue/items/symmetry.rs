@@ -75,8 +75,9 @@ impl ItemPart for WandPart {
                     let mut w = wand(&stack);
                     w.used();
                     set_wand(&mut stack, &w);
-                    set_held(host, player, event.hand, Some(stack));
-                    sync_player(host, player, true);
+                    if set_held(host, player, event.hand, Some(stack)) {
+                        sync_player(host, player, true);
+                    }
                 }
             }
             HostSide::Client(host) => {
@@ -110,7 +111,9 @@ fn clicked(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<()> {
     let mut w = wand(&stack);
     w.clicked(at, symmetry::faces_z(yaw), yaw);
     set_wand(&mut stack, &w);
-    set_held(host, player, event.hand, Some(stack));
+    if !set_held(host, player, event.hand, Some(stack)) {
+        return None;
+    }
     sync_player(host, player, true);
     Some(())
 }
@@ -322,10 +325,7 @@ pub(crate) fn obstructed(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3])
 
 /// Whether `state` is air (`BlockState.isAir`).
 fn is_air(host: &dyn Host, state: BlockState) -> bool {
-    matches!(
-        state.block().name(host).as_str(),
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-    )
+    crate::glue::is_air(state.block().name(host).as_str())
 }
 
 /// `SymmetryHandler.onBlockDestroyed` → `SymmetryWandItem.remove`: the mirror images of the
@@ -402,8 +402,9 @@ pub(super) fn configure(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8
     w.kind = kind;
     w.set_orientation(orientation);
     set_wand(&mut stack, &w);
-    set_held(host, player, hand, Some(stack));
-    sync_player(host, player, true);
+    if set_held(host, player, hand, Some(stack)) {
+        sync_player(host, player, true);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

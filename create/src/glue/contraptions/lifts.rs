@@ -212,7 +212,7 @@ fn place_ropes(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         let here = lv.block_name(c);
         let wet = here.as_deref() == Some("minecraft:water");
         // Air, or nothing loaded, is not broken.
-        if !wet && !here.as_deref().is_none_or(|n| super::AIRS.contains(&n)) {
+        if !wet && !here.as_deref().is_none_or(crate::glue::is_air) {
             let drops = lv
                 .shape(c, crate::platform::BlockShapeKind::Collision)
                 .is_empty();

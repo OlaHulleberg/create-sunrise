@@ -1810,12 +1810,13 @@ pub(crate) fn port_clipboard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [
     };
     let filter = with(lv.dim, |pk| pk.ports.get(&pos).map(|p| p.filter.clone()));
     if let Some((clip, address)) = filter.and_then(|f| address_to_clipboard(&clip, &f)) {
-        super::items::set_held(lv.host, player, Hand::Main, Some(clip));
-        let line = Text::translate(
-            "create.clipboard.address_added",
-            vec![Text::literal(address)],
-        );
-        let _ = player.action_bar(lv.host, line);
+        if super::items::set_held(lv.host, player, Hand::Main, Some(clip)) {
+            let line = Text::translate(
+                "create.clipboard.address_added",
+                vec![Text::literal(address)],
+            );
+            let _ = player.action_bar(lv.host, line);
+        }
     }
     true
 }

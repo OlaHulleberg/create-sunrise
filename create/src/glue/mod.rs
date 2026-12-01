@@ -77,6 +77,14 @@ pub(crate) fn item_name_message(
     })
 }
 
+/// `BlockState.isAir` by block name: air, cave air, void air.
+pub(crate) fn is_air(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    )
+}
+
 /// A saved float: the NaN or infinity a damaged save holds reads as 0.
 pub(crate) fn finite_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
@@ -510,5 +518,25 @@ mod float_tests {
         assert_eq!(unit_f32(7.0), 1.0);
         assert_eq!(unit_f32(0.25), 0.25);
         assert_eq!(unit_f32(1.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod air_tests {
+    use super::is_air;
+
+    #[test]
+    fn air_is_the_three_air_blocks_only() {
+        for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
+            assert!(is_air(name), "{name}");
+        }
+        for name in [
+            "minecraft:structure_void",
+            "minecraft:water",
+            "air",
+            "create:shaft",
+        ] {
+            assert!(!is_air(name), "{name}");
+        }
     }
 }

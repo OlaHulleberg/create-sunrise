@@ -148,23 +148,41 @@ pub(crate) fn held(host: &dyn Host, player: PlayerRef, hand: Hand) -> Option<Ite
     host.living(player.entity())?.hand_item(host, hand)
 }
 
-/// Puts `stack` in `player`'s `hand` (None empties it).
+/// Puts `stack` in `player`'s `hand` (None empties it). False when the hand did not take it:
+/// callers refuse the whole action then.
+#[must_use]
 pub(crate) fn set_held(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     hand: Hand,
     stack: Option<ItemStack>,
-) {
-    if let Some(living) = host.living(player.entity()) {
-        let _ = living.set_hand_item(host, hand, stack);
-    }
+) -> bool {
+    let Some(living) = host.living(player.entity()) else {
+        return false;
+    };
+    living.set_hand_item(host, hand, stack) == Ok(true)
 }
 
-/// `shrink(n)` of the stack in `player`'s `hand`.
-pub(crate) fn shrink_held(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, n: u32) {
-    if let Some(stack) = held(&*host, player, hand) {
-        set_held(host, player, hand, stack.shrink(n));
-    }
+/// `shrink(n)` of the stack in `player`'s `hand`. False when there was no stack or the hand
+/// did not take the rest.
+#[must_use]
+pub(crate) fn shrink_held(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    hand: Hand,
+    n: u32,
+) -> bool {
+    let Some(stack) = held(&*host, player, hand) else {
+        return false;
+    };
+    set_held(host, player, hand, stack.shrink(n))
+}
+
+/// One of the stack in the hand the click used is used up, keeping its components (not in
+/// creative). False when it could not be taken from the hand.
+#[must_use]
+pub(crate) fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> bool {
+    creative(&*host, player) || shrink_held(host, player, hand, 1)
 }
 
 /// `Inventory.placeItemBackInInventory`: into the inventory, the rest dropped at the player.
@@ -590,13 +608,16 @@ pub(crate) enum Slot {
     Inventory(u32),
 }
 
-/// Puts `stack` back where `slot_stack` found it.
-pub(crate) fn set_slot(host: &mut dyn ServerHost, player: PlayerRef, slot: Slot, stack: ItemStack) {
+/// Puts `stack` back where `slot_stack` found it. False when the slot did not take it.
+pub(crate) fn set_slot(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    slot: Slot,
+    stack: ItemStack,
+) -> bool {
     match slot {
         Slot::Hand(hand) => set_held(host, player, hand, Some(stack)),
-        Slot::Inventory(i) => {
-            let _ = player.set_inventory_slot(host, i, Some(stack));
-        }
+        Slot::Inventory(i) => player.set_inventory_slot(host, i, Some(stack)).is_ok(),
     }
 }
 

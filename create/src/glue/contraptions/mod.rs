@@ -650,11 +650,9 @@ fn center(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
-pub(crate) const AIRS: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
-
 fn is_passable_name(name: Option<&str>) -> bool {
     name.is_some_and(|name| {
-        AIRS.contains(&name) || matches!(name, "minecraft:water" | "minecraft:lava")
+        crate::glue::is_air(name) || matches!(name, "minecraft:water" | "minecraft:lava")
     })
 }
 

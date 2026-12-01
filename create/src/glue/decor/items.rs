@@ -2,6 +2,7 @@
 //! `BlazeBurnerBlockItem.empty`): they place their block as a block item does, and an empty blaze
 //! burner catches a blaze, from its spawner or the blaze itself.
 
+use super::super::items::set_held;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::{add, creative, give, player_dimension, stack_of, state_with, use_one};
@@ -36,14 +37,14 @@ impl ItemPart for PlacingItem {
         let item = event.stack.item().name(&*lv.host);
         // `BlazeBurnerBlockItem.useOn`: on a spawner of a capturable mob, the burner catches it.
         if item == "create:empty_blaze_burner" && spawns_capturable(&lv, event.pos) {
-            give_burner(
+            return give_burner(
                 &mut lv,
                 player,
                 event.hand,
                 event.stack,
                 super::center(event.pos),
-            );
-            return Some(InteractionResult::Success);
+            )
+            .then_some(InteractionResult::Success);
         }
         place_item(&mut lv, player, event, item == "create:vertical_gearbox");
         Some(InteractionResult::Success)
@@ -71,7 +72,9 @@ impl ItemPart for PlacingItem {
         let dimension = player_dimension(&*host, player)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
         // `spawnCaptureEffects` at the blaze; here beside the player who caught it.
-        give_burner(&mut lv, player, event.hand, event.stack, at);
+        if !give_burner(&mut lv, player, event.hand, event.stack, at) {
+            return None;
+        }
         let _ = entity.discard(&mut *lv.host);
         Some(InteractionResult::Success)
     }
@@ -120,14 +123,27 @@ fn spawns_capturable(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 }
 
 /// `spawnCaptureEffects` (its sounds) and `giveBurnerItemTo`: the held stack shrinks, the burner
-/// goes to the hand or the inventory.
+/// goes to the hand or the inventory. False, with nothing done, when the hand refused.
 fn give_burner(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     hand: Hand,
     stack: &ItemStack,
     at: [f64; 3],
-) {
+) -> bool {
+    if stack.count() <= 1 && !creative(&*lv.host, player) {
+        let Some(burner) = stack_of(&*lv.host, "create:blaze_burner", 1) else {
+            return false;
+        };
+        if !set_held(&mut *lv.host, player, hand, Some(burner)) {
+            return false;
+        }
+    } else {
+        if !use_one(&mut *lv.host, player, hand) {
+            return false;
+        }
+        give(&mut *lv.host, player, "create:blaze_burner");
+    }
     let host = &mut *lv.host;
     lv.level.play_sound(
         host,
@@ -147,19 +163,7 @@ fn give_burner(
         0.75,
         None,
     );
-    let single = stack.count() <= 1;
-    let creative = creative(&*host, player);
-    if single && !creative {
-        if let (Some(living), Some(burner)) = (
-            host.living(player.entity()),
-            stack_of(&*host, "create:blaze_burner", 1),
-        ) {
-            let _ = living.set_hand_item(host, hand, Some(burner));
-        }
-        return;
-    }
-    use_one(host, player, hand, stack);
-    give(host, player, "create:blaze_burner");
+    true
 }
 
 fn axis_name(a: Axis) -> &'static str {
@@ -262,7 +266,8 @@ fn place_item(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'_
     let Some(state) = state else {
         return;
     };
-    lv.put(at, state);
+    if !lv.put(at, state) || !use_one(&mut *lv.host, player, event.hand) {
+        return;
+    }
     lv.block_sound(sound, at, 1.0, 0.8);
-    use_one(&mut *lv.host, player, event.hand, event.stack);
 }

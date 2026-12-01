@@ -9,7 +9,7 @@
 //! `entity_place` (the placer's ownership, the symmetry wand) coming from `place_block`, the
 //! place sound, one used up outside creative.
 
-use super::super::items::{creative, obstructed, sneaking};
+use super::super::items::{obstructed, sneaking};
 use super::super::server::ServerLevel;
 use super::super::states;
 use crate::glue::names::Named as _;
@@ -163,11 +163,9 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     {
         return Some(InteractionResult::Fail);
     }
-    lv.place_sound(up);
-    if !creative(&*lv.host, player)
-        && let Some(living) = lv.host.living(player.entity())
-    {
-        let _ = living.set_hand_item(&mut *lv.host, event.hand, event.stack.clone().shrink(1));
+    if !crate::glue::items::use_one(&mut *lv.host, player, event.hand) {
+        return Some(InteractionResult::Fail);
     }
+    lv.place_sound(up);
     Some(InteractionResult::Success)
 }
