@@ -484,12 +484,13 @@ fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
     Some(limit)
 }
 
-/// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it: what a damaged save holds
-/// that is no number or is negative reads as 0 (`clamp(-limit, limit)` needs a limit above 0).
+/// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it. A limit below 0 is no
+/// limit (`GantryContraptionEntity.readAdditional`, `LinearActuatorBlockEntity.read`: every use
+/// tests `>= 0`), so a damaged save that holds a negative, NaN or infinite number reads as none.
 fn saved_limit(c: &Compound) -> Option<f32> {
     match c.get(&SEQUENCED_LIMIT.into()) {
         Some(crate::platform::Tag::Float(bits)) => {
-            Some(super::finite_f32(f32::from_bits(*bits)).max(0.0))
+            Some(f32::from_bits(*bits)).filter(|l| l.is_finite() && *l >= 0.0)
         }
         _ => None,
     }
@@ -1295,7 +1296,7 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
 /// sides of fences, walls and panes, a rail's `shape`); a half turn about a level axis flips
 /// slabs and top or bottom halves; and Create's chassis turn their glued sides
 /// (`ITransformableBlock`). A state that has no such turned form stays as it was.
-fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
+pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
     let turns = create_engine::contraption::clockwise_turns(quarter);
     if turns == 0 {
         return state;
@@ -1563,7 +1564,7 @@ mod tests {
     const B: [i32; 3] = [1, 0, 0];
 
     #[test]
-    fn a_damaged_saved_limit_reads_as_zero() {
+    fn a_damaged_saved_limit_reads_as_no_limit() {
         let read = |limit: f32| {
             let mut c = Compound::new();
             c.insert(
@@ -1573,8 +1574,9 @@ mod tests {
             saved_limit(&c)
         };
         for damaged in [f32::NAN, -1.0, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(read(damaged), Some(0.0), "{damaged}");
+            assert_eq!(read(damaged), None, "{damaged}");
         }
+        assert_eq!(read(0.0), Some(0.0));
         assert_eq!(read(2.5), Some(2.5));
         assert_eq!(saved_limit(&Compound::new()), None);
     }
