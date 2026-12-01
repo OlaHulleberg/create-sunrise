@@ -278,7 +278,7 @@ impl Subsystem for Contraptions {
                 d.scroll_options.insert(pos, o.clamp(0, 255) as u8);
             }
             if let Some(r) = range {
-                d.chassis_range.insert(pos, r);
+                d.chassis_range.insert(pos, r.clamp(1, 16));
             }
         });
     }
@@ -360,12 +360,12 @@ impl Subsystem for Contraptions {
 
     fn server_message(
         &self,
-        _host: &mut dyn crate::platform::ClientHost,
+        host: &mut dyn crate::platform::ClientHost,
         channel: &str,
         data: &[u8],
     ) -> bool {
         if channel == actors::THROW_CHANNEL {
-            actors::thrown(_host, data);
+            actors::thrown(host, data);
             return true;
         }
         if channel != superglue::CHANNEL {
@@ -484,10 +484,14 @@ fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
     Some(limit)
 }
 
-/// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it.
+/// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it. A limit below 0 is no
+/// limit (`GantryContraptionEntity.readAdditional`, `LinearActuatorBlockEntity.read`: every use
+/// tests `>= 0`), so a damaged save that holds a negative, NaN or infinite number reads as none.
 fn saved_limit(c: &Compound) -> Option<f32> {
     match c.get(&SEQUENCED_LIMIT.into()) {
-        Some(crate::platform::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+        Some(crate::platform::Tag::Float(bits)) => {
+            Some(f32::from_bits(*bits)).filter(|l| l.is_finite() && *l >= 0.0)
+        }
         _ => None,
     }
 }
@@ -1222,9 +1226,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         chassis,
         attached: movement_checks::attached(&name, &props) | joined_sides(lv.dim, p, &name),
         unsupportive: movement_checks::unsupportive(&name, &props, || facts.tags.brittle),
-        belt: (name == "create:belt")
-            .then(|| create_info(num(state)).and_then(|(_, i)| i.belt))
-            .flatten(),
+        belt: create_info(num(state)).and_then(|(_, i)| i.belt),
     })
 }
 
@@ -1288,12 +1290,13 @@ pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
 }
 
 /// A block state turned `quarter`° about `axis` (`StructureTransform.apply`): its `facing` or
-/// `axis` turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times);
+/// `axis` turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times; a
+/// belt by `BeltBlock.transform`);
 /// about the vertical, also what vanilla's `BlockState.rotate` turns (a sign's `rotation`, the
 /// sides of fences, walls and panes, a rail's `shape`); a half turn about a level axis flips
 /// slabs and top or bottom halves; and Create's chassis turn their glued sides
 /// (`ITransformableBlock`). A state that has no such turned form stays as it was.
-fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
+pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
     let turns = create_engine::contraption::clockwise_turns(quarter);
     if turns == 0 {
         return state;
@@ -1317,7 +1320,15 @@ fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis) -> u32 {
         turn_dir(d).axis()
     });
     let mut changed = Vec::<(String, String)>::new();
-    if let Some(d) = prop(&props, "facing").and_then(dir_of) {
+    if let Some((_, info)) = create_info(state)
+        && let Some(belt) = info.belt
+    {
+        // `BeltBlock.transform`: its slope and ends turn with its facing.
+        let t = belt.turned(axis, turns);
+        changed.push(("facing".into(), dir_name(t.facing).into()));
+        changed.push(("slope".into(), t.slope.name().into()));
+        changed.push(("part".into(), t.part.name().into()));
+    } else if let Some(d) = prop(&props, "facing").and_then(dir_of) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
     } else if let Some(a) = turned_axis {
         changed.push(("axis".into(), axis_name(a).into()));
@@ -1551,6 +1562,52 @@ mod tests {
 
     const A: [i32; 3] = [0, 0, 0];
     const B: [i32; 3] = [1, 0, 0];
+
+    #[test]
+    fn a_damaged_saved_limit_reads_as_no_limit() {
+        let read = |limit: f32| {
+            let mut c = Compound::new();
+            c.insert(
+                SEQUENCED_LIMIT.into(),
+                crate::platform::Tag::Float(limit.to_bits()),
+            );
+            saved_limit(&c)
+        };
+        for damaged in [f32::NAN, -1.0, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(read(damaged), None, "{damaged}");
+        }
+        assert_eq!(read(0.0), Some(0.0));
+        assert_eq!(read(2.5), Some(2.5));
+        assert_eq!(saved_limit(&Compound::new()), None);
+    }
+
+    #[test]
+    fn a_carried_chassis_range_is_held_to_one_to_sixteen() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_carried_chassis_range_is_held_to_one_to_sixteen",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    for (carried, range) in [(0, 1), (-5, 1), (9, 9), (17, 16), (i32::MAX, 16)] {
+                        let mut data = Compound::new();
+                        data.insert(CARRIED_RANGE.into(), crate::platform::Tag::Int(carried));
+                        Contraptions.carry_in(
+                            &mut lv,
+                            [1, 64, 1],
+                            Block::LinearChassis,
+                            &data,
+                            create_engine::contraption::Transform::NONE,
+                        );
+                        assert_eq!(chassis_range(0, [1, 64, 1]), range, "{carried}");
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn preflight_writes_checks_height_loaded_distinct_and_state() {

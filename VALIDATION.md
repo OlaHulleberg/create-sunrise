@@ -46,6 +46,24 @@ tag file of #359. Creative world, `tick freeze` for exact setup.
 
 Not run: #669's debug log; Java Create; survival; the carriage stalled against another block.
 
+## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
+socket), with launcher 1.3.7 and Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` at
+`9209b75e` plus the one uncommitted tag file of #359 (`data/c/tags/block/barrels.json`), built by
+`sunrise-launcher native-build`. A creative world, `tick freeze` and `tick step N` for exact counts, blocks set with
+`/setblock` (single belts only survive when placed under `tick freeze`), contraptions glued with `/create_debug glue`.
+Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/structure/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Two belt chains (a start and an end each) glued to stones on a mechanical bearing `facing=east` at 16 rpm (a creative motor behind it), one chain `facing=south` and one `facing=east`, both `slope=horizontal`; the bearing turned a quarter turn about x (the stones moved up to south: +90°) and the motor taken away so it set the structure down | `BeltBlock.transform` goes to `transformInner` for a rotation about a non-Y axis (`BeltBlock.java:633-641`). A bearing angle of 90 is `StructureTransform`'s `COUNTERCLOCKWISE_90`, three quarter turns (`StructureTransform.java:87-96`). Per loop (`:652-686`): the south horizontal belt (axis z, not the rotation axis x) becomes `vertical` and its direction flips to north at the second turn; the east horizontal belt (axis x, the rotation axis) becomes `sideways`. After three turns: `facing=north,slope=vertical` and `facing=east,slope=sideways`. | The south chain stood at (11,149,10) start and (11,148,10) end as `create:belt[facing=north,part=start|end,slope=vertical]`; the east chain at (12,150,11) and (13,150,11) as `create:belt[facing=east,part=start|end,slope=sideways]`. The stones moved with them. This is the three-turn result for both, and not the one-turn one (`south,vertical`). |
+| A rope pulley (axis x, creative motor at 16 rpm) carrying a `mechanical_drill[facing=down]` down onto obsidian two blocks below the drill | The drill stalls the contraption while it mines the obsidian (`BlockBreakingMovementBehaviour`, `context.stall`); `AbstractContraptionEntity.isStalled` is sent to clients (`ContraptionStallPacket`), which then stop moving it | The pulley's `Contraption` data went from `PerTick: 0.03125f` to `PerTick: 0.0f, Offset: 7.875f` as the drill met the obsidian (the value the client draws from), and back to `PerTick: 0.03125f, Offset: 7.90625f` a few seconds after `/setblock … air` took the obsidian away. Two shots 2 s apart of the stalled drill differ in 1,840 of 921,600 pixels, two of the running one in 21,795 (`04`/`05` and `06`/`07`; clouds and bobbing off, chat hidden) |
+
+Not run: the minecart contraption carrying a vertical belt turned and set down; an elevator stalled against a block; a
+chassis group past 256 cells (#427) and the carried-range clamps (#431, #432) beyond the unit tests; Java Create;
+survival; `main`'s build.
+
 ## Track placement and paving (#638) in game on Dev `ba1f24e` (branch `create-lead-tracks-baseline-462`)
 
 Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless: Xvfb and software Vulkan, driven by the

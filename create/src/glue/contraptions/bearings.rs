@@ -57,7 +57,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 // ---------------------------------------------------------------------------------------------
 // Chassis
 
-/// `ChassisBlockEntity.collectChassisGroup`: the chassis joined to `pos`, of its kind and axis
+/// `ChassisBlockEntity.collectChassisGroup` (ChassisBlockEntity.java:101-166): the chassis joined to `pos`, of its kind and axis
 /// (a radial chassis' group: the radial chassis on its axis either side). For the value box's
 /// range (`ChassisScrollValueBehaviour`, `World::set_chassis_range`).
 pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
@@ -77,7 +77,7 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
     let mut group = vec![pos];
     let mut seen = HashSet::from([pos]);
     let mut i = 0;
-    while i < group.len() && group.len() < 256 {
+    while i < group.len() {
         let p = group[i];
         i += 1;
         for d in Dir::ALL {
@@ -85,6 +85,10 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
                 continue;
             }
             let n = add(p, d.offset());
+            // An unloaded neighbour ends this chassis' search (`level.isLoaded`).
+            if !lv.is_loaded(n) {
+                break;
+            }
             // Each cell is looked at once, whether or not it joins.
             if seen.insert(n) && kind(n).as_ref() == Some(&own) {
                 group.push(n);
@@ -1824,7 +1828,7 @@ fn pistons_from_nbt(
                 &actors::extras_from_nbt(c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             Some((
                 pos,
                 create_engine::world::Moving {
@@ -1910,7 +1914,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                     &actors::extras_from_nbt(c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
-                limit: super::saved_limit(c).map(crate::glue::finite_f32),
+                limit: super::saved_limit(c),
                 blocks,
             })
         })
@@ -1949,7 +1953,7 @@ fn windmills_from_nbt(
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
             // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
             // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
@@ -2886,9 +2890,9 @@ mod assembly_order_tests {
     use crate::glue::server::update_all;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
-        AIR, BEARING_UP, BELT, GRASS, HEAD_EAST, MAGNET, MOTOR as MOTOR_EAST, MOTOR_UP,
-        PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING, POLE_EAST, ROPE, ROPE_PULLEY_X,
-        STONE, TestServer, isolated_assembly,
+        AIR, BEARING_UP, BELT, GRASS, HEAD_EAST, LINEAR_CHASSIS_X, MAGNET, MOTOR as MOTOR_EAST,
+        MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING, POLE_EAST, ROPE,
+        ROPE_PULLEY_X, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::BlockUpdateFlags;
@@ -3209,6 +3213,24 @@ mod assembly_order_tests {
                         s.level().block_state(PISTON),
                         Some(s.state(PISTON_EAST_EXTENDED))
                     );
+                });
+            },
+        );
+    }
+
+    /// `ChassisBlockEntity.collectChassisGroup` walks the loaded group to its end.
+    #[test]
+    fn a_chassis_group_of_over_256_blocks_is_collected_whole() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_chassis_group_of_over_256_blocks_is_collected_whole",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    for x in 0..300 {
+                        place(&mut s, [x, 64, 0], LINEAR_CHASSIS_X);
+                    }
+                    let group = super::chassis_group(&s.level(), [0, 64, 0]);
+                    assert_eq!(group.len(), 300);
                 });
             },
         );
