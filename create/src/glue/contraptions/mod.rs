@@ -7,7 +7,7 @@
 //! A moving structure is not an entity here: the mod API's entity types are template copies
 //! (no mod entity carrying blocks), so each structure is kept by the engine, keyed by its
 //! anchor (a bearing, piston, pulley, or the shaft a gantry carriage started on), saved with
-//! the anchor's column, and drawn by the anchor's block entity (`draw`), which carries it to
+//! the anchor's block entity (a gantry's with its carriage's column), and drawn by the anchor's block entity (`draw`), which carries it to
 //! clients in its data.
 //!
 //! The movement mode on a bearing's, piston's or pulley's value box (`RotationMode`,
@@ -64,8 +64,8 @@
 //!
 //! A sequenced gearshift's or valve handle's limit on a bearing, piston, pulley or gantry
 //! (`sequencedAngleLimit`, `sequencedOffsetLimit`) is saved with the structure, a turning
-//! bearing's turn as it follows from its last change; a moving gantry is saved with the gantry
-//! shaft its carriage started from. A structure loaded moving waits for its network's first solve
+//! bearing's turn as it follows from its last change; a moving gantry is saved with the column its
+//! carriage started in, as its carriage is no block while it moves. A structure loaded moving waits for its network's first solve
 //! rather than stopping at the speed 0 it loads with.
 //!
 //! Deployers work while moving (`DeployerMovementBehaviour`), redstone contacts power the
@@ -139,20 +139,18 @@ const CARRIED_OPTION: &str = "ScrollOption";
 const CARRIED_RANGE: &str = "ChassisRange";
 
 /// The column lists an older version kept and the block entity keys their entries are now.
-const STRUCTURES: [(&str, &str); 4] = [
+const STRUCTURES: [(&str, &str); 3] = [
     ("windmills", "Bearing"),
     ("pistons", "Piston"),
-    ("gantries", "Gantry"),
     ("create_lifts", "Lift"),
 ];
 const CONTACTS: [(&str, &str); 1] = [("create_contacts", "ElevatorContact")];
 /// The packed column arrays (x, y, z, value) an older version kept, and their block entity keys.
 const PACKED: [(&str, &str); 2] = [("modes", CARRIED_OPTION), ("chassis", CARRIED_RANGE)];
-const SAVED_KEYS: [&str; 7] = [
+const SAVED_KEYS: [&str; 6] = [
     STRUCTURES[0].1,
     STRUCTURES[1].1,
     STRUCTURES[2].1,
-    STRUCTURES[3].1,
     CONTACTS[0].1,
     CARRIED_OPTION,
     CARRIED_RANGE,
@@ -180,9 +178,10 @@ impl Subsystem for Contraptions {
         actors::glue_chunk_load(&*lv.host, lv.dim, data);
     }
 
-    /// Superglue is no block entity's: it stays with the column.
+    /// Superglue and moving gantries are no block entity's: they stay with the column.
     fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
         actors::glue_chunk_save(&*lv.host, lv.dim, chunk, data);
+        bearings::gantries_save(lv, chunk, data);
     }
 
     /// The bearings', pistons', gantries', clocks', pulleys' and elevators' `write` (with the
@@ -300,6 +299,7 @@ impl Subsystem for Contraptions {
         bearings::tick_bearings(lv);
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
+        bearings::gantry_carriages_survive(lv);
         bearings::tick_windmills(lv);
         actors::tick_stickers(lv);
         bearings::tick_pistons(lv);
