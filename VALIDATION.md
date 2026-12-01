@@ -33,6 +33,72 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Track placement and paving (#638) in game on Dev `ba1f24e` (branch `create-lead-tracks-baseline-462`)
+
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless: Xvfb and software Vulkan, driven by the
+control socket), with launcher 1.3.7 (`launcher@1.3.7`, checked against its `SHA256SUMS`), the resources prepared by the
+build's `sunrise-prepare` and Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` plus the
+one uncommitted tag file of #359 (`data/c/tags/block/barrels.json`; without it the game stops at "unresolved block
+tags"), built by `sunrise-launcher native-build` at each head the runs went through: `647b4e30`
+(`native-ba1f24e-7d672170965d`), `2038d717` (`b27868e59b4d`), `00730f32` (`0d96c1d5d090`) and `9ccdd99e`
+(`70a90f74c827`), the head of this section. The three differences below were found on the earlier heads and fixed by the
+commits named with them. The rows say which head they ran on: the paving and payment rows on `00730f32` (the paving
+costs were the same on `647b4e30`), and the off-hand, save/reload and regression rows on `9ccdd99e`. The host's logs that were kept (the
+last eight launches; the older ones rotated out) hold no `panicked`, `disabled`, `Mod callback` or `ERROR` line. One new world `tracks638` (seed 1). Its smooth stone platform at y 100 (x 140..220,
+z 140..220) has a hole under each rig, so that the cells the paver fills are air. The tracks were set with `/setblock`
+on the hole's edges. Picks and joins are right clicks in survival with `create:track` in hotbar slot 0 (selected), each
+rig built fresh. Counts are read from `ctl inventory`, blocks from `ctl blocks`, and messages from the action bar.
+Compared with Create's code at `37ea4af` (the `mc1.21.1/dev` checkout in the references; the line numbers match
+`b62e837`'s as quoted in the review). Java Create was not run. Screenshots `NN-…` were taken at each step and can be shared on PR #638.
+
+Checks on `9ccdd99e` (Rust 1.99.1, release tool and SDK of `sdk-ba1f24e…`): the table above all pass. That is 368
+glue tests, 1176 engine tests and 57 `create-data` tests, and `registry --check`: "3664 data overlays, 726 verified
+item definitions and 204 visual assets". `cargo sunrise-mod build` refuses with "native package exceeds its entry or
+size limit" while `src/engine/target/` (the engine rows' build output, 227 MB) is in the tree, and passes once it is
+removed; the same on `647b4e30` and `00730f32`, where the rest of the table also passed.
+
+Rigs: a flat 90° turn, track (161,101,161) `zo` picked from the south and joined to (171,101,171) `xo` from the east.
+A rising one: the same with the second track a block higher, at (171,102,196). A straight run: (201,101,161) `zo` to
+(201,101,167) `zo`. Paver `minecraft:stone` or `minecraft:stone_slab`, 64 in the off hand and 64 in inventory slot 9.
+
+| Check | Result |
+|---|---|
+| 1. A curve paved with a full block and with slabs, against a straight run | **Pass, as Create.** Flat turn, stone: 54 stones laid at y 100. That is 18 under the two straight runs (3 wide, `end1Extent`/`end2Extent` 2, plus the curve's 1) and 36 on the curve. 90 stones paid, 16 tracks paid: 4 straight and 12 for the curve (`02`). Removing the curve left 12 item entities, its tracks. Flat turn, stone slab: the same 54 cells, all `type=double`, 108 paid (`03`). Rising turn, stone: 54 stones (40 at y 100, 14 at y 101), 90 paid (`04`). Rising turn, slab: 67 slabs, 108 paid (`05`). That is 18 straight doubles, 23 curve columns as doubles, and 13 columns as a `type=bottom` half at y 101 over a `type=top` half at y 100. Straight run, stone: 21 cells (x 200..202, z 161..167), 21 paid, 5 tracks; slab: 21 doubles, 42 paid (`06`). As `paveStraight`'s `itemsNeeded += slabLike ? 2 : 1` (`TrackPaver.java:79-80`, the paver's double slab, `:38-39`). And as `paveCurve`'s `itemsNeeded += !placeSlab ? 2 : 1` (`:164-165`), 2 for any full block of a paver that is no slab, with `placeSlab = slabLike && yValue - floor >= .5` (`:153`) and the top half below `itemsNeeded++` (`:166-171`). Flat: 18 + 36 × 2 = 90, and 18 × 2 + 36 × 2 = 108. Rising slab: 36 + 23 × 2 + 13 × (1 + 1) = 108. Tracks: `placeTracks`' `requiredTracks++` for each replaceable cell (`TrackPlacement.java:523-532`) plus `(getSegmentCount() + 1) / 2` for the curve (`:564-567`), the same count `spawnItems` drops. |
+| 2. Refused payments (flat stone turn, which needs 16 tracks and 90 stones) | **Pass, as Create.** 15 tracks, 90 stones: "Not holding enough tracks". 15 and 89: "Not holding enough tracks". 16 and 89: "Not holding enough pavement blocks", with the 16 tracks back in the main hand (`07`). 64 stones in the off hand alone: "Not holding enough pavement blocks". 16 and 90: laid, with every stack emptied. Tracks in the off hand: 8 in the main hand and 7 in the off hand, "Not holding enough tracks"; 8 and 8, laid, with both emptied. In every refusal nothing is laid, the inventory is as before and the stack keeps its pick. As `tryConnect`'s simulate pass: it counts the other slots, then the selected slot, then the off hand (`:414-451`), and returns `not_enough_tracks` before `not_enough_pavement` (`:453-465`). `useOn` returns on `!info.valid` before the pick is cleared (`TrackBlockItem.java:114-117`). |
+| 3. An off-hand track click | **Pass, as Create.** Main hand empty, 5 tracks in the off hand. A click on the platform's top placed `create:track[shape=zo]` (looking south), 1 taken, the stack with no marker or glint (`13`). A click on the top of track (161,101,161) placed nothing and took nothing (`14`). As `useOn`'s `if (pContext.getHand() == InteractionHand.OFF_HAND) return super.useOn(pContext)` (`TrackBlockItem.java:66-67`), with `TrackBlock.canSurvive`'s `reader.getBlockState(pos.below()).getBlock() != this` (`TrackBlock.java:472-475`). A track on the platform kept its state through `/setblock` changes beside and below it, and so did one set on another track with `/setblock`, as `TrackBlock.updateShape` checks only portals (`:311-331`). Every main-hand click on a track in rows 1, 2 and 4 picked it: `create:track_connecting_from` and `enchantment_glint_override` on the stack. |
+| 4. Save/reload with a pending pick | **Pass, as Create.** Picked (161,101,161): the stack holds `create:track_connecting_from {pos: [I; 161, 101, 161], axis: [0.0d, 0.0d, 1.0d], normal: [0.0d, 1.0d, 0.0d], end: [161.5d, 101.0d, 162.0d]}` and the glint (`10`). Quit and relaunch: the same. The click on (171,101,171) joined the two, 16 tracks paid, the marker and glint gone (`11`). Picked again, quit and relaunch: a click on the platform at (166,100,158) went to the join and was refused, "Turn too sharp", nothing placed or paid, the pick kept (`12`). As `select`'s `heldItem.set(AllDataComponents.TRACK_CONNECTING_FROM, new ConnectingFrom(pos, axis, normal, end))` (`TrackBlockItem.java:164`), read back by `tryConnect` (`TrackPlacement.java:154-160`). For the platform click, `useOn`'s `getPlacementState` and `tryConnect` (`TrackBlockItem.java:100-117`): the two are parallel and offset, with `t` 2 under `targetT = u * 2` = 10, so `too_sharp` (`TrackPlacement.java:229-253`). |
+| Regression on `9ccdd99e` | The flat stone turn: 16 tracks and 89 stones, "Not holding enough pavement blocks" with nothing taken; 16 and 90, laid, both stacks emptied. |
+
+Differences from Create, found on earlier heads and fixed:
+
+1. **The off hand was counted and paid twice** (`647b4e30`; fixed by `2038d717`). The player's inventory view also
+   lists the armour and off-hand slots (36 to 40), so `count_offhand_kind` and `pay_item` took the off hand both as
+   slot 40 and as the off hand. Flat stone turn (90 needed) with stone in the off hand only: 64 laid it and paid 26
+   (38 left), 45 laid it and paid all 45, 44 was refused (`01`). With a stack in slot 9 as well (the rising stone turn, both slab turns),
+   the charge came out at Create's 90 and 108. Create pays from `inv.items` (36 slots) and then `inv.offhand` once (`:414-451`).
+   `2038d717` reads slots below 36, then the off hand: on it, 89 refused and 90 laid with 0 left.
+2. **With both short, the port asked for pavement** (`2038d717`; fixed by `00730f32`). With 15 tracks and 89 stones it
+   said "Not holding enough pavement blocks", where Create's simulate pass returns `not_enough_tracks` first
+   (`:453`). `00730f32` pays the tracks, then the pavement, and refunds the tracks when the pavement is short (row 2).
+3. **A pick did not outlast a save, and an off-hand click stacked a track on a track** (`00730f32`; fixed by `9ccdd99e`
+   and `f02201c7`). The pick was kept per player in memory, which closing the world cleared, while the stack kept its
+   marker and glint. After a relaunch, a click on the second track picked it afresh (nothing laid). A click on the
+   platform placed a plain track and paid 1, with the stale marker left on the stack (`15`-`17`). `9ccdd99e` keeps the whole pick
+   on the stack as `ConnectingFrom`'s fields (row 4). An off-hand click on the top of a track placed a second track on
+   it and took 1 (`09`), where `TrackBlock.canSurvive` refuses it. `f02201c7` gives the track block that `can_survive` (row 3).
+
+Found on the way:
+- `ctl look-at block X Y Z up` finds no visible face of a track; `ctl look-at X Y+0.05 Z` (the centre of its top) puts
+  the crosshair on it. A click that misses goes to the block behind and places a track there.
+- `/item replace … with ITEM 89` is refused above the stack size (64), and the case ran with no paver: then nothing is
+  paved and only the 16 tracks are paid.
+- `gamerule doDaylightCycle` does not exist here; `gamerule advance_time false` does.
+- With the chat shown, the action bar sits behind it; the shots were taken with `chatVisibility` 2 (set back to 0).
+
+Not run: Java Create; a girder or wall paver; a slab paver's half columns on a straight slope; a curve over water or
+flowers (`canBeReplaced() || is(FLOWERS)`, `:530`); sneaking to clear a pick; the extended curve (sprint,
+`TRACK_EXTENDED_CURVE`); the client's placement preview and its requirement overlay; sound (audio off); `main`'s build.
+
 ## Overstressed bearings (#661) in game on Dev `ba1f24e` (branch `fix/bearing-overstress`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
