@@ -91,11 +91,11 @@ pub fn fake_track_along(curve: &Curve) -> Vec<[i32; 3]> {
 }
 
 impl Curves {
-    /// `addConnection` on both ends: `from`'s copy primary, `to`'s the reverse.
+    /// `addConnection` on both ends: `from`'s copy primary, `to`'s the reverse. An end that
+    /// already holds the same curve to the same block is left as it is
+    /// (`BezierConnection.equalsSansMaterial`).
     pub fn add(&mut self, s: Saved) {
         let curve = s.curve();
-        self.fake
-            .extend(fake_track_along(&curve).into_iter().map(|p| (p, true)));
         let back = Curve::new(
             [s.starts[1], s.starts[0]],
             [s.axes[1], s.axes[0]],
@@ -105,17 +105,34 @@ impl Curves {
             [(s.from, s.to, curve, true), (s.to, s.from, back, false)]
         {
             let list = self.at.entry(here).or_default();
+            if list
+                .iter()
+                .any(|c| c.to == there && c.curve == curve && c.girder == s.girder)
+            {
+                continue;
+            }
             list.retain(|c| c.to != there);
+            if primary {
+                self.fake
+                    .extend(fake_track_along(&curve).into_iter().map(|p| (p, true)));
+            }
             list.push(Connection {
                 to: there,
                 curve,
                 primary,
                 girder: s.girder,
             });
+            self.changed.push(here);
+            self.revision += 1;
         }
-        self.changed.push(s.from);
-        self.changed.push(s.to);
-        self.revision += 1;
+    }
+
+    /// `TrackBlockEntity.getConnections().containsKey`: whether the track at `from` holds a
+    /// curve to the track at `to`.
+    pub fn connected(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.at
+            .get(&from)
+            .is_some_and(|l| l.iter().any(|c| c.to == to))
     }
 
     /// The track at `pos` is gone (`TrackBlockEntity.removeInboundConnections`): its curves
@@ -325,6 +342,28 @@ mod tests {
         let gone: Vec<[i32; 3]> = c.fake.iter().filter(|f| !f.1).map(|f| f.0).collect();
         assert!(!laid.is_empty());
         assert_eq!(laid, gone);
+    }
+
+    #[test]
+    fn adding_the_same_curve_again_changes_nothing() {
+        let mut c = Curves::default();
+        c.add(turn());
+        assert!(c.connected([0, 0, 0], [8, 0, 8]) && c.connected([8, 0, 8], [0, 0, 0]));
+        assert!(!c.connected([0, 0, 0], [1, 0, 0]));
+        let (changed, fake, revision) = (c.changed.len(), c.fake.len(), c.revision);
+        c.add(turn());
+        assert_eq!(
+            (c.changed.len(), c.fake.len(), c.revision),
+            (changed, fake, revision)
+        );
+        assert_eq!(c.at[&[0, 0, 0]].len(), 1);
+        // A different curve between the same ends replaces it.
+        let mut other = turn();
+        other.girder = true;
+        c.add(other);
+        assert_eq!(c.at[&[0, 0, 0]].len(), 1);
+        assert!(c.at[&[0, 0, 0]][0].girder);
+        assert_eq!(c.revision, revision + 2);
     }
 
     #[test]
