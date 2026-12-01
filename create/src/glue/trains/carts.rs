@@ -396,18 +396,33 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
                 );
             }
         }
-        // `PortableStorageInterfaceBlockEntity` reaches the contraption's storage while it is
-        // connected, not only while the actors tick: it stays lent until the next tick takes
-        // it back (`reclaim_lent`).
-        if actors::interface_holds(dim, key) {
-            actors::lend_storage(dim, key, on.storage.clone());
-            actors::storage_from_nbt(lv, key, on.held.as_ref());
-        }
     }
 }
 
-/// What interfaces did to the storage left lent after the last tick (`tick_cart_actors`) goes
-/// back into `on`.
+/// `PortableStorageInterfaceBlockEntity.canTransfer`: a contraption an interface is connected to
+/// lends its storage to the logistics that follow this tick, actors or not. `Carts::write_entities`
+/// takes it back and saves it before the level tick ends, so no save sees the storage without
+/// what the transfers did.
+fn lend_to_interfaces(lv: &mut ServerLevel<'_>, riders: &[Arc<OnCart>]) {
+    use crate::glue::contraptions::actors;
+    for on in riders {
+        if on.storage.is_empty() && on.held.is_none() {
+            continue;
+        }
+        let key = held_key(on.cart);
+        if !actors::interface_holds(lv.dim, key) {
+            continue;
+        }
+        let Some(rider) = CARTS.with_borrow(|c| c.known.get(&on.cart).and_then(|k| k.rider)) else {
+            continue;
+        };
+        actors::lend_storage(lv.dim, key, on.storage.clone());
+        actors::storage_from_nbt(lv, key, on.held.as_ref());
+        CARTS.with_borrow_mut(|c| c.lent.push((lv.dim, on.cart, rider)));
+    }
+}
+
+/// What interfaces did to the storage lent by `lend_to_interfaces` goes back into `on`.
 fn reclaim_lent(lv: &ServerLevel<'_>, on: &mut OnCart) {
     let Some((storage, held)) = crate::glue::contraptions::actors::take_lent(lv, held_key(on.cart))
     else {
@@ -504,6 +519,8 @@ struct State {
     /// The players' couplings each level's players were last told of (`coupling_draw`), and
     /// when.
     told: HashMap<usize, (Vec<(u32, u32)>, i64)>,
+    /// Riders whose storage is lent to interfaces until `write_entities`: level, cart, rider.
+    lent: Vec<(usize, u128, EntityRef)>,
     /// The saved data was read.
     loaded: bool,
     dirty: bool,
@@ -709,6 +726,34 @@ impl Subsystem for Carts {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         level_tick(lv);
+    }
+
+    /// What interfaces moved in or out of the storage lent this tick is the rider's saved storage.
+    fn write_entities(&self, lv: &mut ServerLevel<'_>) {
+        let lent = CARTS.with_borrow_mut(|c| {
+            if c.lent.is_empty() {
+                return Vec::new();
+            }
+            let mine: Vec<_> = c
+                .lent
+                .iter()
+                .filter(|(dim, ..)| *dim == lv.dim)
+                .map(|&(_, cart, rider)| (cart, rider))
+                .collect();
+            c.lent.retain(|(dim, ..)| *dim != lv.dim);
+            mine
+        });
+        for (cart, rider) in lent {
+            let Some(before) = payload(lv.host, rider) else {
+                let _ = crate::glue::contraptions::actors::take_lent(lv, held_key(cart));
+                continue;
+            };
+            let mut on = (*before).clone();
+            reclaim_lent(lv, &mut on);
+            if on != *before {
+                save_rider(lv.host, rider, Arc::new(on));
+            }
+        }
     }
 
     fn entity_interact(
@@ -1582,8 +1627,6 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
     // What their block entities and the engine keep for its other blocks rides too.
     let key = held_key(nc.uuid);
-    // What an earlier contraption of this cart left lent is not this one's.
-    let _ = actors::take_lent(lv, key);
     let taken_parts = actors::carry_held(lv, key, pos, &blocks);
     // `removeBlocksFromWorld`: anchors stay. A block that refuses to go stays standing.
     let cells: Vec<([i32; 3], u32)> = blocks
@@ -2562,6 +2605,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         }
         carts = follow(lv);
         visuals = tick_mounted(lv, &carts);
+        lend_to_interfaces(lv, &visuals);
         tick_couplings(lv, &carts, &visuals);
         // Only a resident rider, its paired cart, or an ordinary coupling needs an index entry.
         let held: HashSet<u128> = visuals
@@ -2752,7 +2796,6 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         }
         let mut on = (*before).clone();
         on.m.turn = turn;
-        reclaim_lent(lv, &mut on);
         // The coal burnt is only taken from the saved storage; the fuel it gives is set once
         // that is saved.
         let mut refuels = Vec::new();
@@ -3782,59 +3825,56 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_interface_reaches_the_carts_storage_between_ticks() {
+    fn a_save_after_the_logistics_keeps_what_an_interface_moved_out_of_a_carts_storage() {
         isolated_assembly(
-            "glue::trains::carts::tests::a_connected_interface_reaches_the_carts_storage_between_ticks",
+            "glue::trains::carts::tests::a_save_after_the_logistics_keeps_what_an_interface_moved_out_of_a_carts_storage",
             || {
                 let (mut s, world) =
                     TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
                 let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
                 let diamond = s
                     .item_key(&Identifier::parse("minecraft:diamond").unwrap())
                     .unwrap();
                 let key = held_key(nc.uuid);
-                let mut on = OnCart {
-                    cart: nc.uuid,
-                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
-                    link: None,
-                    storage: vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)])],
-                    glue: Vec::new(),
-                    held: None,
-                    carried: create_engine::actors::Carried {
-                        actors: vec![create_engine::actors::Actor::new(
-                            [0, 1, 0],
-                            Kind::Deployer,
-                            Dir::Up,
-                            -1,
-                        )],
-                        ..Default::default()
-                    },
-                };
                 with_test_world(world, || {
-                    let mut lv = s.level();
-                    tick_cart_actors(&mut lv, &nc, &mut on);
-                    assert!(actors::storage_stacks(0, key).is_empty());
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on =
+                        (*payload(&mut s, rider).expect("the cart carries blocks")).clone();
+                    assert!(on.carried.actors.is_empty());
+                    on.storage = vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)])];
+                    let on = Arc::new(on);
+                    assert!(save_rider(&mut s, rider, on.clone()));
 
                     let mut connected = create_engine::psi::Stationary::default();
                     connected.start_transferring_to(key, 1.0);
                     connected.on_content_transferred();
-                    crate::glue::world::with_world(|w| {
-                        w.dims[0].psis.insert([9, 64, 9], connected)
-                    });
-                    tick_cart_actors(&mut lv, &nc, &mut on);
+                    with_world(|w| w.dims[0].psis.insert([9, 64, 9], connected));
+                    lend_to_interfaces(&mut s.level(), &[on]);
                     let held: u32 = actors::storage_stacks(0, key)
                         .iter()
                         .map(ItemStack::count)
                         .sum();
                     assert_eq!(held, 3);
 
-                    // An interface took two between the ticks; the next tick keeps that.
+                    // The logistics of the tick take two out of the lent storage.
                     let (offset, mut slots) = actors::lent_back(0, key).remove(0);
                     slots[0] = slots[0].take().and_then(|s| s.shrink(2));
                     actors::lend_storage(0, key, vec![(offset, slots)]);
-                    reclaim_lent(&lv, &mut on);
-                    assert_eq!(on.storage[0].1[0].as_ref().map(ItemStack::count), Some(1));
+                    Carts.write_entities(&mut s.level());
+
+                    // A save now, read from the attachment as a reload reads it.
+                    let holder = Holder::Entity(rider.id());
+                    keys().unwrap().motion.remove(&mut s, holder).unwrap();
+                    let saved = payload(&mut s, rider).expect("the saved rider decodes");
+                    assert_eq!(
+                        saved.storage[0].1[0].as_ref().map(ItemStack::count),
+                        Some(1)
+                    );
                     assert!(actors::storage_stacks(0, key).is_empty());
+                    assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
                 });
             },
         );
