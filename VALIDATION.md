@@ -33,6 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Contraption actors (#412-#417, #421, #423-#426, #456, #475-#477, #481, #482, #484) in game on Dev `ba1f24e` (branch `cs-integrator-actors`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/actors/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Mechanical piston `facing=east` on a creative motor (three poles behind it), two `mechanical_drill[facing=east]` and a `contraption_controls` glued in front, obsidian in the drills' way; once the contraption stalled (`Actors.S: 1b`), the controls clicked with `/create_debug controls <piston> block` | `ContraptionControlsMovingInteraction.handlePlayerInteraction` toggles all actors of the contraption off with the status line `All Actors: Off` and the lower click sound (`ContraptionControlsBlock.java:35-43`); the drills stop breaking | The reply was `all actors off`, the action bar read `All Actors: Off`, `CtlOff` held both drills and the controls, `Off` the cells, and the stall flag fell to `S: 0b` (shots `crack_on`/`crack_off`; the drills carry on into the cell, as Create's piston does once nothing stalls it) |
+
+Not run: the cracks clearing on both drills (a crack stage was not visible in either shot, so this is unobserved); the click sound (the control socket has no audio); the right-click on the controls block itself (a real click on the moving block did not reach the contraption through the control socket, so the debug command stood in for it); a moving deployer punching a block beside a dropped item; a roller paving with a filter, and the tunnel-pave non-block filter case; rollers across a chunk boundary after save/reload (a roller's mode is not readable without changing it).
+
 ## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
