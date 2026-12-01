@@ -107,10 +107,9 @@ what it receives on to its own neighbours unless it is one of the blocks Create 
   member on a schedule its `HashMap` order picks, so Java does not repeat them (`allow.rs`,
   `cached_network_figures`). The network's recalculated totals are (`network_stress`, `network_capacity`),
   as its live size is, except for a network a reload re-seeded from a stale saved figure (`networks.unspecified`).
-- Where Java's reruns differ only in network sizes, by members no longer in the level (`networks.stale`), the case
-  is not unstable: Create prunes those only when its `HashMap` order flags a member that still ticks. The port's
-  sizes there are compared without the stale members on either side, everywhere else as they are (`allow.rs`,
-  `StaleNetworkMembers`).
+- Network sizes are compared without members no longer in the level (`networks.stale`), on either side: Create prunes
+  those only when its `HashMap` order flags a member that still ticks, and the port picks the same way. Where neither
+  side holds one, the sizes are compared as they are (`allow.rs`, `stale_network_members`).
 - A placed block's state starts from the port's `default_state` (`create/data/create/sunrise/block/<name>.json` in the
   checkout `run.sh` drives, `CREATE_HORIZON_DIR`), as the game's placement starts from the block's default.
 - The port's glue rules the engine lacks (a crank breaks when its support goes) are mirrored in `rust/src/engine.rs`.

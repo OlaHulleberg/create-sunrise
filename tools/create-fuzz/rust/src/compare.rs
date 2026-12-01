@@ -82,14 +82,19 @@ pub(crate) fn diff_exact(java: &Snapshot, rust: &Snapshot) -> Vec<String> {
         if normalize(&j.partitions) != normalize(&r.partitions) {
             out.push("network partitions differ".into());
         }
-        let specified = |sizes: &std::collections::BTreeMap<String, i32>| {
-            sizes
+        let specified = |n: &crate::observation::Networks| {
+            n.sizes
                 .iter()
                 .filter(|(k, _)| !unspecified.contains(k))
-                .map(|(k, v)| (k.clone(), *v))
-                .collect::<std::collections::BTreeMap<_, _>>()
+                .map(|(k, &size)| (k.clone(), (size, n.stale.get(k).copied().unwrap_or(0))))
+                .collect::<Vec<_>>()
         };
-        if specified(&j.sizes) != specified(&r.sizes) {
+        let (js, rs) = (specified(j), specified(r));
+        if js.len() != rs.len()
+            || js.iter().zip(&rs).any(|((jk, jv), (rk, rv))| {
+                jk != rk || !crate::allow::stale_network_members(*jv, *rv)
+            })
+        {
             out.push("network sizes differ".into());
         }
     }

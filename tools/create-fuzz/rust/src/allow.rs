@@ -127,8 +127,8 @@ pub fn cached_network_figures(_java: (f32, f32), _port: (f32, f32)) -> bool {
     true
 }
 
-/// The network sizes at which two Java runs of a case differ only by members no longer in the
-/// level, as `(checkpoint, block)` with `None` for the final snapshot.
+/// Whether two network sizes agree, as `(size, stale)`: compared without the members no longer in
+/// the level, on either side.
 ///
 /// `KineticNetwork.getSize` is `unloadedMembers + members.size()` (`KineticNetwork.java:177-179`).
 /// A block entity leaves the level without leaving `members`; only `calculateStress` (:149-163,
@@ -147,80 +147,44 @@ pub fn cached_network_figures(_java: (f32, f32), _port: (f32, f32)) -> bool {
 /// Seed 99119 of the same family repeated its sizes in 32 of 32 runs, and held one stale member at
 /// tick 41 in each of 3 runs read alone.
 ///
-/// Not a port bug: Create does not define which member it flags. The port flags the same way,
-/// `TorquePropagator::remove` taking `members.iter().next()` of a `HashMap` seeded per map
-/// (`kinetics/networks.rs`): a motor and three shafts, the third unloaded and the fourth removed,
-/// kept the stale member in 96 of 300 fresh networks. So where Java disagrees with itself this way,
-/// sizes there are compared without the stale members on either side. Everywhere else they are
-/// compared as they are: where Java repeats a stale member, as 99119 does, a port without it
-/// differs.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct StaleNetworkMembers(std::collections::BTreeSet<(Option<u32>, String)>);
+/// The port flags the same way (#659): `TorquePropagator::mark_dirty` takes `members.iter().next()`
+/// of a `HashMap` seeded per map (`kinetics/networks.rs`), and `networks.stale` counts the members
+/// `Kinetics::network_stale_members` finds gone. A motor and three shafts, the third unloaded and
+/// the fourth removed, kept the stale member in 96 of 300 fresh networks. The driver's `rust`
+/// command, run 40 times on each generated case of `belt/set_down`: seed 142255 read size 4 at
+/// tick 41 with one stale member at each of its 3 blocks in 27 runs and 3 with none in 13; seed
+/// 74927 read final size 5 with one stale member at each of its 4 blocks in 7 runs and 4 with none
+/// in 33. Both read the same size without the stale members in every run, 3 and 4.
+///
+/// Not a port bug: Create does not define which member it flags, so whether a stale member is
+/// still counted is not specified. Stale members are left out of the size everywhere, so a port
+/// apart from Java only by a stale member Java repeats, as 99119's is, matches too. The rest of the
+/// size is compared exactly: where neither side holds a stale member that is the size itself.
+pub fn stale_network_members(java: (i32, i32), port: (i32, i32)) -> bool {
+    java.0 - java.1 == port.0 - port.1
+}
 
-impl StaleNetworkMembers {
-    /// The sizes at which two Java runs differ by stale members alone, when they differ in nothing
-    /// else.
-    pub fn between(a: &crate::Snapshot, b: &crate::Snapshot) -> Option<Self> {
-        let views = std::iter::once((None, a, b)).chain(
+/// Whether some network size of the two differs as observed where either side holds stale members.
+pub fn stale_network_members_differ(a: &crate::Snapshot, b: &crate::Snapshot) -> bool {
+    std::iter::once((a, b))
+        .chain(
             a.checkpoints
                 .iter()
-                .filter_map(|(t, x)| b.checkpoints.get(t).map(|y| (Some(*t), x, y))),
-        );
-        let mut found = Self::default();
-        for (tick, x, y) in views {
-            let (Some(nx), Some(ny)) = (&x.networks, &y.networks) else {
-                continue;
-            };
-            let live = |n: &crate::observation::Networks, k: &String, size: i32| {
-                size - n.stale.get(k).copied().unwrap_or(0)
-            };
-            for (k, &sx) in &nx.sizes {
-                if let Some(&sy) = ny.sizes.get(k)
-                    && sx != sy
-                    && live(nx, k, sx) == live(ny, k, sy)
-                {
-                    found.0.insert((tick, k.clone()));
-                }
-            }
-        }
-        if found.0.is_empty() {
-            return None;
-        }
-        let (mut a, mut b) = (a.clone(), b.clone());
-        found.apply(&mut a);
-        found.apply(&mut b);
-        crate::compare::diff(&a, &b).is_empty().then_some(found)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn merge(&mut self, other: Self) {
-        self.0.extend(other.0);
-    }
-
-    /// A snapshot with its stale members left out of the sizes at these entries.
-    pub fn apply(&self, s: &mut crate::Snapshot) {
-        for (tick, key) in &self.0 {
-            let view = match tick {
-                None => Some(&mut *s),
-                Some(t) => s.checkpoints.get_mut(t),
-            };
-            if let Some(n) = view.and_then(|v| v.networks.as_mut())
-                && let Some(stale) = n.stale.remove(key)
-                && let Some(size) = n.sizes.get_mut(key)
-            {
-                *size -= stale;
-            }
-        }
-    }
+                .filter_map(|(t, x)| b.checkpoints.get(t).map(|y| (x, y))),
+        )
+        .any(|(x, y)| match (&x.networks, &y.networks) {
+            (Some(nx), Some(ny)) => nx.sizes.iter().any(|(k, size)| {
+                ny.sizes.get(k).is_some_and(|other| other != size)
+                    && (nx.stale.contains_key(k) || ny.stale.contains_key(k))
+            }),
+            _ => false,
+        })
 }
 
 #[cfg(test)]
 mod stale_member_tests {
-    use super::StaleNetworkMembers;
     use crate::Snapshot;
+    use crate::compare::diff;
 
     const KEYS: [&str; 4] = ["-1,8,0", "0,8,0", "0,8,1", "1,8,0"];
 
@@ -246,50 +210,48 @@ mod stale_member_tests {
         }
     }
 
-    fn port_diff(java: &Snapshot, again: &Snapshot, port: &Snapshot) -> Vec<String> {
-        let (mut java, mut port) = (java.clone(), port.clone());
-        if let Some(stale) = StaleNetworkMembers::between(&java, again) {
-            stale.apply(&mut java);
-            stale.apply(&mut port);
+    const SIZES: [&str; 2] = ["network sizes differ", "tick 130: network sizes differ"];
+
+    #[test]
+    fn a_stale_member_on_either_side_compares_the_live_part() {
+        for (java, port) in [((5, 1), (4, 0)), ((4, 0), (5, 1)), ((5, 1), (5, 1))] {
+            let (java, port) = (run(java.0, java.1), run(port.0, port.1));
+            assert!(diff(&java, &port).is_empty());
+            assert!(diff(&port, &java).is_empty());
         }
-        crate::compare::diff(&java, &port)
+        assert!(super::stale_network_members_differ(&run(5, 1), &run(4, 0)));
+        assert!(!super::stale_network_members_differ(&run(5, 1), &run(5, 1)));
+        assert!(!super::stale_network_members_differ(&run(5, 0), &run(4, 0)));
     }
 
     #[test]
-    fn java_runs_apart_only_by_a_stale_member_compare_the_rest() {
-        let found = StaleNetworkMembers::between(&run(5, 1), &run(4, 0)).unwrap();
-        assert_eq!(found.0.len(), 2 * KEYS.len());
-        assert!(StaleNetworkMembers::between(&run(4, 0), &run(5, 1)).is_some());
-        assert!(port_diff(&run(5, 1), &run(4, 0), &run(4, 0)).is_empty());
-        assert!(port_diff(&run(5, 1), &run(4, 0), &run(5, 1)).is_empty());
-        assert!(port_diff(&run(4, 0), &run(5, 1), &run(4, 0)).is_empty());
-    }
-
-    #[test]
-    fn a_size_apart_without_stale_members_is_still_unstable() {
-        assert_eq!(StaleNetworkMembers::between(&run(5, 0), &run(4, 0)), None);
-        assert_eq!(StaleNetworkMembers::between(&run(5, 1), &run(5, 0)), None);
-        assert_eq!(StaleNetworkMembers::between(&run(6, 1), &run(4, 0)), None);
-        let mut other = run(4, 0);
-        other.blocks.insert("0,8,0".into(), Default::default());
-        assert_eq!(StaleNetworkMembers::between(&run(5, 1), &other), None);
-    }
-
-    #[test]
-    fn a_port_off_in_the_live_members_still_differs() {
-        for port in [run(3, 0), run(5, 0), run(6, 1)] {
-            assert!(
-                port_diff(&run(5, 1), &run(4, 0), &port).contains(&"network sizes differ".into())
-            );
+    fn a_live_part_apart_still_differs() {
+        for (java, port) in [
+            ((5, 1), (3, 0)),
+            ((5, 1), (5, 0)),
+            ((5, 1), (6, 1)),
+            ((4, 0), (6, 1)),
+        ] {
+            let (java, port) = (run(java.0, java.1), run(port.0, port.1));
+            assert_eq!(diff(&java, &port), SIZES);
+            assert_eq!(diff(&port, &java), SIZES);
         }
     }
 
     #[test]
-    fn a_stale_member_java_repeats_is_compared() {
-        assert_eq!(StaleNetworkMembers::between(&run(5, 1), &run(5, 1)), None);
-        assert!(
-            port_diff(&run(5, 1), &run(5, 1), &run(4, 0)).contains(&"network sizes differ".into())
-        );
+    fn without_stale_members_the_sizes_are_compared_as_they_are() {
+        assert!(diff(&run(4, 0), &run(4, 0)).is_empty());
+        assert_eq!(diff(&run(5, 0), &run(4, 0)), SIZES);
+        let mut port = run(4, 0);
+        port.checkpoints
+            .get_mut(&130)
+            .unwrap()
+            .networks
+            .as_mut()
+            .unwrap()
+            .sizes
+            .insert("0,8,0".into(), 5);
+        assert_eq!(diff(&run(4, 0), &port), [SIZES[1]]);
     }
 }
 
