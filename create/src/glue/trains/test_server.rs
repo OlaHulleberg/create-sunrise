@@ -1039,6 +1039,18 @@ impl LevelEntitiesBackend for TestServer {
 }
 
 impl LevelEntitiesBackendMut for TestServer {
+    fn level_spawn_item(
+        &mut self,
+        level: LevelRef,
+        x: f64,
+        y: f64,
+        z: f64,
+        stack: ItemStack,
+        pickup_delay: i32,
+    ) -> Result<Option<EntityRef>, StackWriteError> {
+        self.level_spawn_item_with_motion(level, x, y, z, stack, [0.0; 3], pickup_delay)
+    }
+
     fn level_spawn_item_with_motion(
         &mut self,
         _: LevelRef,
