@@ -1123,18 +1123,22 @@ pub(super) fn piston_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let rpm = speed(dim, pos);
     // `onSpeedChanged`: a piston kept together by its mode moves again.
     let running = with_world(|w| {
-        let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
-        let m = w.dims[dim].pistons.get_mut(&pos)?;
-        m.waiting = false;
+        if !w.dims[dim].pistons.contains_key(&pos) {
+            return false;
+        }
         // The limit starts again from the context it has now (not for the speed it is
         // loaded with).
-        if !super::keeps_loaded_limit(dim, pos) {
+        let limit = (!w.keeps_loaded_limit(dim, pos))
+            .then(|| w.dims[dim].kinetics.sequence_limit(pos, true));
+        let Some(m) = w.dims[dim].pistons.get_mut(&pos) else {
+            return false;
+        };
+        m.waiting = false;
+        if let Some(limit) = limit {
             m.limit = limit;
         }
-        Some(())
-    })
-    .flatten()
-    .is_some();
+        true
+    }) == Some(true);
     match (running, rpm != 0.0) {
         (false, true) => assemble_piston(lv, pos, rpm),
         (true, false) => try_disassemble_piston(lv, pos),
@@ -2591,8 +2595,9 @@ mod assembly_order_tests {
     use crate::glue::server::update_all;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
-        BEARING_UP, BELT, GRASS, HEAD_EAST, MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED,
-        PISTON_EAST_MOVING, POLE_EAST, STONE, TestServer, isolated_assembly,
+        AIR, BEARING_UP, BELT, GRASS, HEAD_EAST, MAGNET, MOTOR as MOTOR_EAST, MOTOR_UP,
+        PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING, POLE_EAST, ROPE, ROPE_PULLEY_X,
+        STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::BlockUpdateFlags;
@@ -2810,6 +2815,66 @@ mod assembly_order_tests {
         );
     }
 
+    /// The offsets of the structure `of` reads after each of up to `ticks` game ticks, until it
+    /// is set down; `change` runs before tick `at`.
+    fn offsets(
+        s: &mut TestServer,
+        ticks: usize,
+        of: impl Fn(&create_engine::world::CreateWorld) -> Option<f32>,
+        at: usize,
+        change: impl Fn(&mut TestServer),
+    ) -> Vec<f32> {
+        let mut out = Vec::new();
+        for tick in 0..ticks {
+            if tick == at {
+                change(s);
+            }
+            game_tick(s);
+            match with_world(|w| of(w)).flatten() {
+                Some(offset) => out.push(offset),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// `LinearActuatorBlockEntity.onSpeedChanged` on a moving piston: `assembleNextTick`, which
+    /// its next tick answers with `sendData` (no move); then it goes on at its new speed.
+    #[test]
+    fn a_moving_piston_whose_speed_changes_goes_on_at_its_new_speed() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_moving_piston_whose_speed_changes_goes_on_at_its_new_speed",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    for (pos, name) in [(MOTOR, MOTOR_UP), (POLE, POLE_EAST), (PISTON, PISTON_EAST)]
+                    {
+                        place(&mut s, pos, name);
+                    }
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    game_tick(&mut s);
+                    game_tick(&mut s);
+                    let moved = offsets(
+                        &mut s,
+                        60,
+                        |w| w.dims[0].pistons.get(&PISTON).map(|m| m.offset),
+                        8,
+                        |_| {
+                            with_world(|w| w.scroll_motor(0, MOTOR, -16));
+                        },
+                    );
+                    let steps: Vec<f32> = moved.windows(2).map(|w| w[1] - w[0]).collect();
+                    assert!(steps.contains(&0.0625), "{moved:?}");
+                    assert_eq!(
+                        s.level().block_state(PISTON),
+                        Some(s.state(PISTON_EAST_EXTENDED))
+                    );
+                    assert_eq!(s.level().block_state(SEGMENT), Some(s.state(HEAD_EAST)));
+                });
+            },
+        );
+    }
+
     /// A piston that meets the world halfway stops there (`tryDisassemble`) with its speed
     /// unchanged; the stop's own writes (`3 | 16`) are no speed change, so it stays put.
     #[test]
@@ -2852,6 +2917,62 @@ mod assembly_order_tests {
                     assert_eq!(
                         s.level().block_state(PISTON),
                         Some(s.state(PISTON_EAST_EXTENDED))
+                    );
+                });
+            },
+        );
+    }
+
+    const PULLEY_MOTOR: [i32; 3] = [20, 70, 0];
+    const PULLEY: [i32; 3] = [21, 70, 0];
+    const HUNG: [i32; 3] = [21, 69, 0];
+
+    /// `PulleyBlockEntity`: a pulley lowering a stone has its speed changed and then loses its
+    /// motor; its turns answer each change, and it stops with the rope and magnet above the
+    /// stone.
+    #[test]
+    fn a_moving_pulley_answers_its_speed_changes_at_its_turns() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_moving_pulley_answers_its_speed_changes_at_its_turns",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    place(&mut s, HUNG, STONE);
+                    place(&mut s, PULLEY_MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, PULLEY_MOTOR, 16));
+                    let of = |w: &create_engine::world::CreateWorld| {
+                        w.dims[0].lifts.pulleys.get(&PULLEY).map(|p| p.offset)
+                    };
+                    let mut ticks = 0;
+                    while with_world(|w| of(w)).flatten().is_none() {
+                        assert!(ticks < 5, "the pulley assembles");
+                        game_tick(&mut s);
+                        ticks += 1;
+                    }
+                    let faster = offsets(&mut s, 12, of, 4, |_| {
+                        with_world(|w| w.scroll_motor(0, PULLEY_MOTOR, 16));
+                    });
+                    assert_eq!(faster.len(), 12, "{faster:?}");
+                    let steps: Vec<f32> = faster.windows(2).map(|w| w[1] - w[0]).collect();
+                    assert!(steps.contains(&0.0625), "{faster:?}");
+                    let stopped = offsets(&mut s, 5, of, 0, |s| {
+                        let air = s.state(AIR);
+                        assert!(s.level().set_state(PULLEY_MOTOR, air, update_all()));
+                    });
+                    assert!(stopped.len() < 5, "it stops: {stopped:?}");
+                    let rope = s.state(ROPE);
+                    let grid = faster.last().unwrap().round() as i32;
+                    for y in 1..grid {
+                        assert_eq!(s.level().block_state([21, 70 - y, 0]), Some(rope));
+                    }
+                    assert_eq!(
+                        s.level().block_state([21, 70 - grid, 0]),
+                        Some(s.state(MAGNET))
+                    );
+                    assert_eq!(
+                        s.level().block_state([21, 69 - grid, 0]),
+                        Some(s.state(STONE))
                     );
                 });
             },

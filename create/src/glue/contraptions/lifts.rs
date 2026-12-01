@@ -647,12 +647,16 @@ pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     let rpm = speed(dim, pos);
     let running = with_world(|w| {
-        let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
-        let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
+        if !w.dims[dim].lifts.pulleys.contains_key(&pos) {
+            return None;
+        }
         // `onSpeedChanged`: one kept together by its mode moves again, and its limit
         // starts again from the context it has now.
+        let limit = (!w.keeps_loaded_limit(dim, pos))
+            .then(|| w.dims[dim].kinetics.sequence_limit(pos, true));
+        let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
         p.waiting = false;
-        if !super::keeps_loaded_limit(dim, pos) {
+        if let Some(limit) = limit {
             p.limit = limit;
         }
         if rpm != 0.0 {

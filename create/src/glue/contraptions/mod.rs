@@ -477,7 +477,7 @@ fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
 }
 
 /// A saved structure's sequenced limit at `pos`; one there is kept by its next speed change
-/// ([`keeps_loaded_limit`]).
+/// (`CreateWorld::keeps_loaded_limit`).
 fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
     let limit = saved_limit(c)?;
     with_world(|w| w.limit_loaded(dim, pos));
@@ -490,12 +490,6 @@ fn saved_limit(c: &Compound) -> Option<f32> {
         Some(crate::platform::Tag::Float(bits)) => Some(f32::from_bits(*bits)),
         _ => None,
     }
-}
-
-/// Whether the structure at `pos` was just loaded with a sequenced limit, which its speed
-/// change keeps instead of starting the limit again (once).
-fn keeps_loaded_limit(dim: usize, pos: [i32; 3]) -> bool {
-    with_world(|w| w.keeps_loaded_limit(dim, pos)).unwrap_or(false)
 }
 
 /// Whether the kinetic part at `pos` (a bearing, piston, pulley or gantry shaft) was just placed

@@ -72,7 +72,11 @@ pub(in crate::glue) const HEAD_EAST: &str =
     "create:mechanical_piston_head[facing=east,type=normal]";
 /// A plant with no collision shape, which a moving structure passes through.
 pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
-const CART_STATES: [(&str, u16); 29] = [
+/// A rope pulley turned about x, and what it lets down.
+pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
+pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
+pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
+const CART_STATES: [(&str, u16); 32] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -102,6 +106,9 @@ const CART_STATES: [(&str, u16); 29] = [
     (POLE_EAST, 0),
     (HEAD_EAST, 0),
     (GRASS, 0),
+    (ROPE_PULLEY_X, 0),
+    (ROPE, 0),
+    (MAGNET, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
