@@ -83,12 +83,17 @@ fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
 /// it (`select`; a junction can't start a curve); the next, on another track or where a new
 /// one goes (`getPlacementState`), joins the two as `TrackPlacement.tryConnect` decides and lays
 /// the track (`placeTracks`); sneaking with a pick clears it. Create's message for a failure
-/// shows on the action bar. Outside creative the tracks laid are paid for (`pay_tracks`).
+/// shows on the action bar. Outside creative the tracks laid are paid for (`pay_tracks`). A
+/// click with the off hand is the item's ordinary placement (`useOn`'s
+/// `if (pContext.getHand() == InteractionHand.OFF_HAND) return super.useOn(pContext)`).
 struct TrackItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for TrackItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        if event.hand == crate::platform::Hand::Off {
+            return None;
+        }
         let host = match host {
             HostSide::Server(host) => host,
             // The client's `useOn`: a pick or a join is the server's, so the client places no
@@ -109,15 +114,8 @@ impl ItemPart for TrackItem {
             .id(&*host)
             .map(str::to_owned)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
-        use_track(
-            &mut lv,
-            player,
-            event.pos,
-            event.face,
-            event.hand,
-            event.stack,
-        )
-        .then_some(InteractionResult::SuccessServer)
+        use_track(&mut lv, player, event.pos, event.face, event.stack)
+            .then_some(InteractionResult::SuccessServer)
     }
 
     /// `TrackBlock.getStateForPlacement` with a player: the straight or diagonal shape nearest
@@ -233,13 +231,12 @@ fn selection_marker(stack: &crate::platform::ItemStack) -> Option<[i32; 3]> {
     <[i32; 3]>::try_from(p.as_slice()).ok()
 }
 
-/// The track item's click, with `stack` in `hand`; whether it was the track's.
+/// The track item's click, with `stack` in the main hand; whether it was the track's.
 fn use_track(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
     face: [i32; 3],
-    hand: crate::platform::Hand,
     stack: &crate::platform::ItemStack,
 ) -> bool {
     let uuid = player.uuid();
@@ -266,12 +263,12 @@ fn use_track(
         }
         let end = End::select(pos, shape, look);
         TRACK_FROM.with_borrow_mut(|m| m.insert(uuid, (dim, end)));
-        mark_selection(lv, player, hand, Some(pos));
+        mark_selection(lv, player, Some(pos));
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
         TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
-        mark_selection(lv, player, hand, None);
+        mark_selection(lv, player, None);
         say(lv, player, "track.selection_cleared");
         return true;
     }
@@ -295,20 +292,20 @@ fn use_track(
             (p, s)
         }
     };
-    let laid = lay_track(lv, from, (pos2, state2), look, player, hand, stack.item());
+    let laid = lay_track(lv, from, (pos2, state2), look, player, stack.item());
     if let Ok(Some(m)) | Err(Some(m)) = laid {
         say(lv, player, &format!("track.{}", m.key()));
     }
     if laid.is_ok() {
         TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
-        mark_selection(lv, player, hand, None);
+        mark_selection(lv, player, None);
     }
     true
 }
 
 /// `TrackPlacement.tryConnect` and `placeTracks` from end `from` to the track (or the track
 /// state to place) `state2` at `pos2` (`to`), picked along `look`: the straight runs and the
-/// curve between them laid, paid for in `item`, the track the player used from `hand`. Ok with
+/// curve between them laid, paid for in `item`, the track in the player's main hand. Ok with
 /// Create's message, if any; Err with the failure's message when they can't be joined (None
 /// when there is nothing to join). The curve is kept only when both its ends were written.
 fn lay_track(
@@ -317,7 +314,6 @@ fn lay_track(
     to: ([i32; 3], BlockState),
     look: [f64; 3],
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
     item: crate::platform::ItemKey,
 ) -> Result<Option<Failure>, Option<Failure>> {
     let (pos2, state2) = to;
@@ -377,7 +373,7 @@ fn lay_track(
         if pavement > 0 && count_offhand_kind(lv, player) < pavement {
             return Err(Some(Failure::NotEnoughPavement));
         }
-        let Some(tracks) = pay_tracks(lv, player, hand, item, need) else {
+        let Some(tracks) = pay_tracks(lv, player, item, need) else {
             return Err(Some(Failure::NotEnoughTracks));
         };
         if pavement > 0 && pay_offhand_kind(lv, player, pavement).is_none() {
@@ -511,10 +507,17 @@ fn free_for(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Option<Bloc
     Some(with_waterlogged(host, state, is_water_source(host, at)))
 }
 
-/// The items a paved block costs: a double slab two, any other block (a full block, a half
-/// slab) one. `paver_slab`: the paver is a slab; `half`: this block is its half.
-fn block_cost(paver_slab: bool, half: bool) -> i32 {
-    if paver_slab && !half { 2 } else { 1 }
+/// The items a block paved under a straight run costs: a slab paver's double slab two, any
+/// other block one (`TrackPaver.paveStraight`'s `itemsNeeded += slabLike ? 2 : 1`).
+fn straight_cost(paver_slab: bool) -> i32 {
+    if paver_slab { 2 } else { 1 }
+}
+
+/// The items a block paved on a curve costs: a half slab one, any other block two, a full
+/// block of a paver that is no slab included (`TrackPaver.paveCurve`'s
+/// `itemsNeeded += !placeSlab ? 2 : 1`). The half slab's other half below costs one more.
+fn curve_cost(half: bool) -> i32 {
+    if half { 1 } else { 2 }
 }
 
 /// A column of a paved curve: the block it paves, whether that is a half slab, and the block
@@ -539,7 +542,7 @@ fn curve_cell(key: [i32; 2], y: f64, paver_slab: bool) -> Option<CurveCell> {
 }
 
 /// `paveTracks`: under each end's straight run (`paveStraight`) and the curve (`paveCurve`),
-/// the blocks to place and the items they cost (a slab's double two, its half one). A girder
+/// the blocks to place and the items they cost (`straight_cost`, `curve_cost`). A girder
 /// run along an axis lies along it (`AXIS`, its `x` or `z` side, neither top nor bottom); a
 /// wall-like curve paves nothing but costs a girder curve two girders per two sleeper segments.
 fn pave(
@@ -580,7 +583,7 @@ fn pave(
             }
             if let Some(s) = free_for(lv, p, state) {
                 out.push((p, s));
-                needed += block_cost(paver.slab, false);
+                needed += straight_cost(paver.slab);
             }
         }
     }
@@ -608,7 +611,7 @@ fn pave(
         }
         if let Some(s) = free_for(lv, cell.target, state) {
             out.push((cell.target, s));
-            needed += block_cost(paver.slab, cell.slab);
+            needed += curve_cost(cell.slab);
         }
         if cell.slab
             && let Some(below) = cell.below
@@ -616,7 +619,7 @@ fn pave(
             && let Some(s) = half("top").and_then(|top| free_for(lv, below, top))
         {
             out.push((below, s));
-            needed += block_cost(paver.slab, true);
+            needed += 1;
         }
     }
     (out, needed)
@@ -792,16 +795,16 @@ impl crate::platform::Component for Glint {
     }
 }
 
-/// Marks the track `player` clicked with in `hand` as picking the track at `from`
+/// Marks the track `player` clicked with in their main hand as picking the track at `from`
 /// (`TRACK_CONNECTING_FROM`, which makes it shine), or not. The stack is read again: a join
 /// has paid from it since the click.
 fn mark_selection(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
     from: Option<[i32; 3]>,
 ) {
-    let Some(mut stack) = items::held(&*lv.host, player, hand) else {
+    use crate::platform::Hand;
+    let Some(mut stack) = items::held(&*lv.host, player, Hand::Main) else {
         return;
     };
     items::set_custom(
@@ -813,25 +816,20 @@ fn mark_selection(
     } else {
         stack.remove(&Glint);
     }
-    items::set_held(lv.host, player, hand, Some(stack));
+    items::set_held(lv.host, player, Hand::Main, Some(stack));
 }
 
-/// Takes `need` of the track `item` used from `hand` from `player` (`tryConnect`'s two passes:
-/// counted first, then taken from the inventory with the selected slot last behind a main-hand
-/// click, then the off hand). The stacks taken from (`refund` gives them back), or None, with
-/// nothing taken, when they have too few or the game refuses a slot.
+/// Takes `need` of the track `item` from `player` (`tryConnect`'s two passes: counted first,
+/// then taken from the inventory with the selected slot last, then the off hand). The stacks
+/// taken from (`refund` gives them back), or None, with nothing taken, when they have too few
+/// or the game refuses a slot.
 fn pay_tracks(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
     item: crate::platform::ItemKey,
     need: i32,
 ) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
-    let last = if matches!(hand, crate::platform::Hand::Main) {
-        player.selected_slot(&*lv.host).map(|s| s as u32)
-    } else {
-        None
-    };
+    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
     pay_item(lv, player, item, need, last)
 }
 
@@ -1595,35 +1593,25 @@ fn decompose(m: &Mat4) -> ([f32; 3], [f32; 3], f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, block_cost,
-        connected_of, connected_to_nbt, continued_pick, curve_cell, data_target, decompose,
-        expand_curve_bounds, plan_debit, ramp_neighbour, within_signal_reach,
+        CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, connected_of,
+        connected_to_nbt, continued_pick, curve_cell, curve_cost, data_target, decompose,
+        expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, within_signal_reach,
     };
 
     #[test]
-    fn a_paved_block_costs_one_item_but_a_double_slab_two() {
+    fn paving_costs_what_creates_track_paver_charges() {
         // A straight run lays the paver's own block: a slab paver's is the double slab.
-        assert_eq!(block_cost(false, false), 1);
-        assert_eq!(block_cost(true, false), 2);
-        // A curve's column: a full block (a paver that is no slab) is one, a half slab one, and
-        // a slab paver's full height the double slab, two.
+        assert_eq!(straight_cost(false), 1);
+        assert_eq!(straight_cost(true), 2);
+        // A curve's column costs two unless it is a half slab, a full block of a paver that is
+        // no slab included, as `paveCurve` charges.
+        assert_eq!(curve_cost(curve_cell([0, 0], 64.0, false).unwrap().slab), 2);
         assert_eq!(
-            block_cost(false, curve_cell([0, 0], 64.0, false).unwrap().slab),
-            1
-        );
-        assert_eq!(
-            block_cost(true, curve_cell([0, 0], 64.25, true).unwrap().slab),
+            curve_cost(curve_cell([0, 0], 64.75, false).unwrap().slab),
             2
         );
-        assert_eq!(
-            block_cost(true, curve_cell([0, 0], 64.5, true).unwrap().slab),
-            1
-        );
-        // Even a high column of a full-block paver is no half slab.
-        assert_eq!(
-            block_cost(false, curve_cell([0, 0], 64.75, false).unwrap().slab),
-            1
-        );
+        assert_eq!(curve_cost(curve_cell([0, 0], 64.25, true).unwrap().slab), 2);
+        assert_eq!(curve_cost(curve_cell([0, 0], 64.5, true).unwrap().slab), 1);
     }
 
     #[test]
