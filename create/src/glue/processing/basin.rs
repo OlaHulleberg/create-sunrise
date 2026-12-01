@@ -343,22 +343,26 @@ pub fn use_basin(
     if let Some(e) = &emptying {
         let mut inputs = tanks.input;
         if basin::fill(&mut inputs, e.fluid, e.amount) == e.amount {
-            tanks.input = inputs;
-            with_world(|w| w.set_basin_fluids(dim, pos, tanks));
             if !creative {
                 let left = e
                     .leftover
                     .as_deref()
                     .and_then(|l| crate::glue::logistics::items::stack_of(&*lv.host, l, 1));
                 if stack.count() <= 1 {
-                    items::set_held(lv.host, player, hand, left);
+                    if !items::set_held(lv.host, player, hand, left) {
+                        return true;
+                    }
                 } else {
-                    items::shrink_held(lv.host, player, hand, 1);
+                    if !items::shrink_held(lv.host, player, hand, 1) {
+                        return true;
+                    }
                     if let Some(left) = left {
                         items::give_back(lv.host, player, left);
                     }
                 }
             }
+            tanks.input = inputs;
+            with_world(|w| w.set_basin_fluids(dim, pos, tanks));
             return true;
         }
     }
@@ -379,14 +383,16 @@ pub fn use_basin(
         if need > have {
             continue;
         }
-        *slot = (have > need).then_some((fluid, have - need));
-        with_world(|w| w.set_basin_fluids(dim, pos, tanks));
         if !creative {
-            items::shrink_held(lv.host, player, hand, 1);
+            if !items::shrink_held(lv.host, player, hand, 1) {
+                return true;
+            }
             if let Some(out) = crate::glue::logistics::items::stack_of(&*lv.host, &out, 1) {
                 items::give_back(lv.host, player, out);
             }
         }
+        *slot = (have > need).then_some((fluid, have - need));
+        with_world(|w| w.set_basin_fluids(dim, pos, tanks));
         return true;
     }
     // An item that could be emptied or filled is used up all the same.

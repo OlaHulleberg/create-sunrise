@@ -87,11 +87,8 @@ pub fn use_belt_with(
             if seg.part != belt::Part::Middle {
                 return false;
             }
-            if !crate::glue::items::creative(&*lv.host, p) {
-                crate::glue::items::shrink_held(&mut *lv.host, p, hand, 1);
-            }
-            crate::glue::items::wrench::switch_property(lv, pos, "part", "pulley");
-            true
+            crate::glue::items::wrench::switch_property(lv, pos, "part", "pulley")
+                && crate::glue::items::use_one(&mut *lv.host, p, hand)
         }
         Some(c @ ("create:andesite_casing" | "create:brass_casing")) => {
             let kind = if c == "create:brass_casing" {
@@ -190,7 +187,7 @@ pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
             crate::platform::Compound::from([(super::BELT_CASING.into(), tag)]),
         );
     }
-    crate::glue::items::wrench::switch_property(lv, pos, "casing", flag);
+    let _ = crate::glue::items::wrench::switch_property(lv, pos, "casing", flag);
     update_cover(lv, pos);
 }
 
@@ -274,8 +271,8 @@ pub fn wrench_belt(
         return true;
     }
     if seg.part == belt::Part::Pulley && clicked.axis() != Axis::Y {
-        crate::glue::items::wrench::switch_property(lv, pos, "part", "middle");
-        if !crate::glue::items::creative(&*lv.host, player)
+        if crate::glue::items::wrench::switch_property(lv, pos, "part", "middle")
+            && !crate::glue::items::creative(&*lv.host, player)
             && let Some(shaft) = items::stack_of(&*lv.host, "create:shaft", 1)
         {
             crate::glue::items::give_back(&mut *lv.host, player, shaft);

@@ -161,9 +161,10 @@ impl ItemPart for Honeycomb {
         let state = lv.block_state(pos)?;
         let block = create_block(&*lv.host, state)?;
         let waxed = as_block(&*lv.host, state, decor::copper_waxed(block)?)?;
+        if !lv.put(pos, waxed) || !use_one(&mut *lv.host, player, event.hand) {
+            return None;
+        }
         let _ = player.trigger_item_used_on_block(&mut *lv.host, pos, event.stack);
-        use_one(&mut *lv.host, player, event.hand, event.stack);
-        lv.put(pos, waxed);
         let context = GameEventContext {
             source_entity: Some(player.entity()),
             affected_state: Some(waxed),

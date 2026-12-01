@@ -14,13 +14,13 @@
 //! from particles and the sound, `ServerLevel::destroy_effect`). Left out for want of API:
 //! connected casing textures (`CTModel`), see `API_GAPS.md`.
 
-use super::items::{creative, sneaking};
+use super::items::sneaking;
 use super::server::{ServerLevel, update_all};
 use super::states;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockState, Hand, HostBlockStates, HostSide, InteractionResult, ItemStack,
+    BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemStack,
     OnItemUseFirstEvent, PlayerRef, Registrar, ServerHost, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
@@ -127,16 +127,6 @@ impl ServerLevel<'_> {
     }
 }
 
-/// One of the held stack used up, outside creative.
-fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &ItemStack) {
-    if creative(&*host, player) {
-        return;
-    }
-    if let Some(living) = host.living(player.entity()) {
-        let _ = living.set_hand_item(host, hand, stack.clone().shrink(1));
-    }
-}
-
 /// `CogwheelBlockItem.onItemUseFirst`: a cog item clicked on any cog block places beside or
 /// diagonally before the block's own `useItemOn` runs.
 struct CogItem(bool);
@@ -159,7 +149,7 @@ impl crate::platform::ItemPart for CogItem {
         }
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
-        cog_helper(&mut lv, player, click, event.stack, self.0, click.pos)
+        cog_helper(&mut lv, player, click, self.0, click.pos)
     }
 }
 
@@ -203,13 +193,16 @@ impl crate::platform::BlockPart for Clicked {
                         Block::MetalGirderEncasedShaft,
                         &[("axis", axis_name(axis)), ("waterlogged", water)],
                     )?;
-                    super::items::wrench::switch_state(&mut lv, pos, next);
-                    use_one(&mut *lv.host, player, click.hand, stack);
+                    if !super::items::wrench::switch_state(&mut lv, pos, next)
+                        || !super::items::use_one(&mut *lv.host, player, click.hand)
+                    {
+                        return Some(InteractionResult::Pass);
+                    }
                     return Some(InteractionResult::Success);
                 }
-                pole(&mut lv, player, click, stack, &item, axis)
+                pole(&mut lv, player, click, &item, axis)
             }
-            Block::PoweredShaft => pole(&mut lv, player, click, stack, &item, info.axis?),
+            Block::PoweredShaft => pole(&mut lv, player, click, &item, info.axis?),
             // CogWheelBlock.useItemOn: casing.
             Block::Cogwheel | Block::LargeCogwheel => {
                 encase(&mut lv, block, info.axis?, pos, &item)
@@ -224,7 +217,6 @@ fn cog_helper(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    stack: &ItemStack,
     large: bool,
     pos: [i32; 3],
 ) -> Option<InteractionResult> {
@@ -235,7 +227,7 @@ fn cog_helper(
     } else {
         Block::Cogwheel
     };
-    Some(place_helped(lv, player, click, stack, block, at, new_axis))
+    Some(place_helped(lv, player, click, block, at, new_axis))
 }
 
 /// Where a cog item (`large` or small) clicked at `point` on the cog at `pos` goes, and its axis.
@@ -330,7 +322,6 @@ fn pole(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    stack: &ItemStack,
     item: &str,
     axis: Axis,
 ) -> Option<InteractionResult> {
@@ -342,7 +333,7 @@ fn pole(
         _ => return None,
     };
     let at = pole_target(lv, click.pos, click.hit.point, axis)?;
-    Some(place_helped(lv, player, click, stack, block, at, axis))
+    Some(place_helped(lv, player, click, block, at, axis))
 }
 
 /// `PlacementOffset.placeInWorld`: the held block at `at` on `axis` (waterlogged in water), its
@@ -351,7 +342,6 @@ fn place_helped(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    stack: &ItemStack,
     block: Block,
     at: [i32; 3],
     axis: Axis,
@@ -376,9 +366,13 @@ fn place_helped(
     let Some(state) = state_of(&*lv.host, block, &props) else {
         return InteractionResult::Pass;
     };
-    lv.set_state(at, state, update_all());
+    if !lv.set_state(at, state, update_all()) {
+        return InteractionResult::Pass;
+    }
+    if !super::items::use_one(&mut *lv.host, player, click.hand) {
+        return InteractionResult::Pass;
+    }
     lv.place_sound(at);
-    use_one(&mut *lv.host, player, click.hand, stack);
     InteractionResult::Success
 }
 
@@ -417,7 +411,9 @@ fn encase(
         }
     }
     let next = state_of(&*lv.host, encased, &props)?;
-    super::items::wrench::switch_state(lv, pos, next);
+    if !super::items::wrench::switch_state(lv, pos, next) {
+        return None;
+    }
     lv.place_sound(pos);
     Some(InteractionResult::Success)
 }
@@ -469,10 +465,10 @@ pub fn wrench_used(
             let powered = lv.has_neighbor_signal(pos);
             next = next.and_then(|s| s.with(&facts, "powered", flag(powered)));
         }
-        if let Ok(next) = next {
-            super::items::wrench::switch_state(lv, pos, next);
-        }
-        if lv.block_state(pos) != Some(state) {
+        if let Ok(next) = next
+            && next != state
+            && super::items::wrench::switch_state(lv, pos, next)
+        {
             super::items::wrench::rotate_sound(lv, pos);
         }
         return true;
@@ -499,8 +495,9 @@ pub fn wrench_used(
             }
             let v = if info.vertical { "false" } else { "true" };
             let facts = lv.host.block_states();
-            if let Ok(next) = state.with(&facts, "vertical", v) {
-                super::items::wrench::switch_state(lv, pos, next);
+            if let Ok(next) = state.with(&facts, "vertical", v)
+                && super::items::wrench::switch_state(lv, pos, next)
+            {
                 super::items::wrench::rotate_sound(lv, pos);
             }
             return true;
@@ -517,7 +514,7 @@ pub fn wrench_used(
             bare,
             &[("axis", axis_name(axis)), ("waterlogged", water)],
         ) {
-            super::items::wrench::switch_state(lv, pos, next);
+            let _ = super::items::wrench::switch_state(lv, pos, next);
         }
         return true;
     }
@@ -532,8 +529,9 @@ pub fn wrench_used(
         } else {
             ("bottom_shaft", info.bottom_shaft)
         };
-        if let Ok(next) = state.with(&facts, key, if on { "false" } else { "true" }) {
-            super::items::wrench::switch_state(lv, pos, next);
+        if let Ok(next) = state.with(&facts, key, if on { "false" } else { "true" })
+            && super::items::wrench::switch_state(lv, pos, next)
+        {
             super::items::wrench::rotate_sound(lv, pos);
         }
         return true;
@@ -558,8 +556,8 @@ pub fn wrench_used(
         .and_then(|s| s.with(&facts, "bottom_shaft", flag(bottom)));
     if let Ok(next) = next
         && next != state
+        && super::items::wrench::switch_state(lv, pos, next)
     {
-        super::items::wrench::switch_state(lv, pos, next);
         super::items::wrench::rotate_sound(lv, pos);
     }
     true

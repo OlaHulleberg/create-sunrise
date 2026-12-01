@@ -10,8 +10,8 @@ use super::{add, block_of, dir_named, prop, use_one, with_props};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    BlockClick, BlockState, CanSurviveEvent, Hand, InteractionResult, ItemStack, PlayerRef,
-    Registrar, SupportType, UseItemOnEvent,
+    BlockClick, BlockState, CanSurviveEvent, Hand, InteractionResult, PlayerRef, Registrar,
+    SupportType, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -84,7 +84,7 @@ impl crate::platform::BlockPart for Ladder {
         if !states::id(base).is_some_and(is_ladder) {
             return None;
         }
-        extend(&mut lv, player, click, stack, event.state, base)
+        extend(&mut lv, player, click, event.state, base)
     }
 }
 
@@ -120,7 +120,6 @@ fn extend(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    stack: &ItemStack,
     state: BlockState,
     base: BlockState,
 ) -> Option<InteractionResult> {
@@ -137,9 +136,10 @@ fn extend(
             ("waterlogged", if water { "true" } else { "false" }),
         ],
     )?;
-    lv.set_state(at, next, update_all());
+    if !lv.set_state(at, next, update_all()) || !use_one(&mut *lv.host, player, click.hand) {
+        return None;
+    }
     lv.place_sound(at);
-    use_one(&mut *lv.host, player, click.hand, stack);
     Some(InteractionResult::Success)
 }
 

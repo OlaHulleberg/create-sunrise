@@ -53,7 +53,7 @@ fn segment_state(
 /// `BeltSlicer` changes existing segments through `switchToBlockState`.
 fn set_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3], seg: Segment, casing: bool) {
     if let Some(state) = segment_state(lv, pos, seg, casing) {
-        crate::glue::items::wrench::switch_state(lv, pos, state);
+        let _ = crate::glue::items::wrench::switch_state(lv, pos, state);
     }
 }
 

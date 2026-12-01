@@ -14,7 +14,7 @@ use super::super::persist::{mark_pos_unsaved, mark_unsaved};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states::{self, key};
 use super::super::world::with_world;
-use super::{AIRS, add, center, create_info, dir_of, flag, found, prop};
+use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
@@ -2421,7 +2421,7 @@ impl actors::Probe for Reader<'_, '_> {
         };
         let name = lv.block_name(pos).unwrap_or_default();
         let same = match filter {
-            None => AIRS.contains(&name.as_str()),
+            None => crate::glue::is_air(&name),
             Some(item) => pave_name(lv, item).is_some_and(|p| p == name),
         };
         if same {
@@ -2467,7 +2467,7 @@ impl actors::Probe for Reader<'_, '_> {
         let lv = self.lv;
         let state = lv.block_state(pos)?;
         let name = lv.block_name(pos).unwrap_or_default();
-        let air = AIRS.contains(&name.as_str());
+        let air = crate::glue::is_air(&name);
         let replaceable = lv.host.block_states().replaceable(state).unwrap_or(false);
         let liquid = state
             .fluid_state(&lv.host.block_states())
@@ -2821,7 +2821,7 @@ type Props = Vec<(String, String)>;
 /// What a harvester reads of the plant at `p`.
 fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::Reached)> {
     let (name, props) = lv.name_props(p)?;
-    if AIRS.contains(&name.as_str()) {
+    if crate::glue::is_air(&name) {
         return None;
     }
     let bush = lv.in_tag(p, "minecraft:flowers") || lv.in_tag(p, "minecraft:saplings");

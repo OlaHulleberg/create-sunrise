@@ -872,7 +872,10 @@ fn bogey_clicked(
     else {
         return false;
     };
-    lv.set_state(up, bogey, update_all());
+    if !lv.set_state(up, bogey, update_all()) || !crate::glue::items::use_one(lv.host, player, hand)
+    {
+        return false;
+    }
     super::action_bar(
         lv.host,
         player,
@@ -887,9 +890,6 @@ fn bogey_clicked(
         0.8,
         None,
     );
-    if !creative {
-        crate::glue::items::shrink_held(lv.host, player, hand, 1);
-    }
     true
 }
 

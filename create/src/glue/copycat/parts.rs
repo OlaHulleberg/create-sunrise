@@ -1,6 +1,7 @@
 //! The copycats' Parts: their blocks' clicks and placement, the copycat items' `setPlacedBy`,
 //! and the block entity that draws the material.
 
+use super::super::items::use_one;
 use super::super::persist;
 use super::super::server::ServerLevel;
 use super::super::states;
@@ -31,16 +32,6 @@ fn one(stack: &ItemStack) -> ItemStack {
     one
 }
 
-/// One of the stack in `player`'s `hand` used up (not in creative).
-fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &ItemStack) {
-    if player.is_creative(&*host) == Some(true) {
-        return;
-    }
-    if let Some(living) = host.living(player.entity()) {
-        let _ = living.set_hand_item(host, hand, stack.clone().shrink(1));
-    }
-}
-
 fn play(lv: &mut ServerLevel<'_>, sound: &str, pos: [i32; 3], volume: f32, pitch: f32) {
     lv.level.play_sound(
         &mut *lv.host,
@@ -63,7 +54,6 @@ fn helper(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &crate::platform::BlockClick<'_>,
-    stack: &ItemStack,
     state: BlockState,
     shape: Shape,
 ) -> Option<InteractionResult> {
@@ -89,9 +79,13 @@ fn helper(
             next = n;
         }
     }
-    lv.set_state(at, next, crate::glue::server::update_all());
+    if !lv.set_state(at, next, crate::glue::server::update_all()) {
+        return None;
+    }
+    if !use_one(&mut *lv.host, player, click.hand) {
+        return None;
+    }
     lv.place_sound(at);
-    use_one(&mut *lv.host, player, click.hand, stack);
     Some(InteractionResult::Success)
 }
 
@@ -188,7 +182,7 @@ impl BlockPart for CopycatBlock {
                 Shape::Step { .. } => "create:copycat_step",
             };
             if stack.item().name(&*lv.host) == own {
-                return helper(&mut lv, player, click, stack, event.state, shape);
+                return helper(&mut lv, player, click, event.state, shape);
             }
         }
         let clicked = Dir::from_offset(click.hit.face);
@@ -231,6 +225,9 @@ impl BlockPart for CopycatBlock {
                 Some(InteractionResult::Success)
             }
             Use::Apply => {
+                if !use_one(&mut *lv.host, player, click.hand) {
+                    return pass;
+                }
                 set_material(&mut lv, pos, material);
                 with(dim, |d| {
                     d.copycats.entry(pos).or_default().item = Some(one(stack))
@@ -239,7 +236,6 @@ impl BlockPart for CopycatBlock {
                 if let Some(sound) = body::place_sound(&*lv.host, material) {
                     play(&mut lv, &sound, pos, 1.0, 0.75);
                 }
-                use_one(&mut *lv.host, player, click.hand, stack);
                 Some(InteractionResult::Success)
             }
         }
@@ -466,12 +462,14 @@ impl ItemPart for CopycatItem {
         }) {
             return;
         }
+        if !use_one(&mut *lv.host, player, Hand::Off) {
+            return;
+        }
         set_material(&mut lv, pos, material);
         with(dim, |d| {
             d.copycats.entry(pos).or_default().item = Some(one(&offhand))
         });
         persist::mark_pos_unsaved(dim, pos);
-        use_one(&mut *lv.host, player, Hand::Off, &offhand);
     }
 }
 

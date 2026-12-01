@@ -575,7 +575,7 @@ fn pay_offhand_kind(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef
     if left > 0
         && let Some(s) = held(&*lv.host, player, Hand::Off)
     {
-        set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
+        let _ = set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
     }
 }
 
@@ -651,7 +651,7 @@ fn mark_selection(
     } else {
         stack.remove(&Glint);
     }
-    items::set_held(lv.host, player, Hand::Main, Some(stack));
+    let _ = items::set_held(lv.host, player, Hand::Main, Some(stack));
 }
 
 /// Takes `need` of the held track item from `player` (`tryConnect`'s two passes: counted first,
@@ -689,7 +689,7 @@ fn pay_tracks(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, need
     if left > 0
         && let Some(s) = offhand
     {
-        set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
+        return set_held(lv.host, player, Hand::Off, s.shrink(left as u32));
     }
     true
 }
@@ -854,7 +854,7 @@ fn set_stack_pick(
             (PICK_DIRECTION, pick.map(|t| Tag::Byte(i8::from(t.front)))),
         ],
     );
-    items::set_held(lv.host, player, hand, Some(stack));
+    let _ = items::set_held(lv.host, player, hand, Some(stack));
 }
 
 /// Where a click on `pos` (holding `here`) places a block: `pos` itself when its block is
