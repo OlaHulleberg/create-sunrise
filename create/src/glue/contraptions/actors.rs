@@ -247,10 +247,7 @@ pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
 
 /// Everything still lent under `key` (its storage and its block data as a save keeps it), taken
 /// back; None when nothing was lent.
-pub(crate) fn take_lent(
-    lv: &ServerLevel<'_>,
-    key: [i32; 3],
-) -> Option<(Vec<([i32; 3], Vec<Option<ItemStack>>)>, Option<Tag>)> {
+pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted, Option<Tag>)> {
     let storage = STORAGE.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
     if storage.is_none() && !HELD.with_borrow(|m| m.contains_key(&(lv.dim, key))) {
         return None;
