@@ -460,6 +460,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_riding,
         level_block_updates,
         level_blocks,
+        level_effects,
         level_entities,
         level_spawning,
         player_progress
@@ -534,6 +535,13 @@ impl PlayerProgressBackendMut for TestServer {
     ) -> Result<(), TriggerCriterionError> {
         self.criteria.push((player.uuid(), trigger.to_string()));
         Ok(())
+    }
+}
+
+/// A fake level has no clients to show a break to.
+impl LevelEffectsBackendMut for TestServer {
+    fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
+        true
     }
 }
 
