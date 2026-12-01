@@ -42,13 +42,13 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
     let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();
     // A storage block's items ride with it (`MountedStorageManager`, `cargo`).
-    let foreign_entity = lv
-        .host
-        .block_entity(lv.level, p)
-        .is_some_and(|e| e.kind(&*lv.host) != kinetics::kind())
-        && !(storage && crate::glue::contraptions::actors::is_storage(lv, p))
-        // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
-        && !(storage && super::doors::is_sliding_door(&name));
+    let foreign_entity = lv.host.block_entity(lv.level, p).is_some_and(|e| {
+        e.kind(&*lv.host) != kinetics::kind()
+            && !(storage
+                && (crate::glue::contraptions::actors::is_storage_name(&name)
+                    // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
+                    || super::doors::is_sliding_door(&name)))
+    });
     let movable = !foreign_entity && create_engine::movement_checks::allowed(&name, &props, &facts);
     let dim = lv.dim;
     let range = with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
@@ -82,8 +82,9 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         }
         _ => None,
     };
+    let id = super::car_id(state);
     Some(Found {
-        state: super::car_id(state),
+        state: id,
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
@@ -103,10 +104,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
             facts.tags.brittle
         }),
         belt: (name == "create:belt")
-            .then(|| {
-                let id = super::car_id(state);
-                crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt)
-            })
+            .then(|| crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt))
             .flatten(),
     })
 }
