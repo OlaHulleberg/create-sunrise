@@ -33,6 +33,21 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Minecart contraptions (#678) in game on Dev `ba1f24e` (branch `cs-integrator-carts-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. A creative world, rails laid along x, carts given a push with `Motion`.
+
+| Case | Create | Port |
+|---|---|---|
+| A cart assembler item used on a rail | `CartAssemblerBlockItem` puts the assembler in the rail's place with its shape | `create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]` |
+| A wrench, then a powered, an activator, a detector and a plain rail used on that assembler (in creative, and a powered rail in survival) | `onWrenched` turns its shape; `CartAssemblerBlock.useItemOn` sets `rail_type` to the held rail (`CartAssemblerBlock.java:169-190`) | **Nothing changed**, in either gamemode, with the click on the assembler (looking_at its position, face north) and no log line. The same wrench click turned a shaft. A build of current `main` (`origin/main`) behaves the same, so this is not new in this branch |
+| A furnace minecart pushed along the rails over an assembler powered by a redstone block (a regular assembler assembles when powered, `getActionForCart`), a barrel of 16 coal and a plank block glued above it | The cart passes, the contraption is assembled onto it, and the furnace cart burns coal from the contraption's storage | `create_debug carts list` read `3 blocks ... stored 15` after it passed (16 coal to 15), the structure left the rail position, the cart's `Fuel` read 2866 s and it ran to the end of the rails |
+| A chest minecart pushed over the same assembler with a `mechanical_drill[facing=east]` and a plank block glued above it, a row of stone in its way | The drill mines the stone and the drops go into the chest cart's own inventory (`addExtraInventories`) | One `minecraft:cobblestone` in the chest minecart's `Items` after it hit the first stone (the cart left the rails after that and did not mine more) |
+
+Not run: an assembler with a swapped rail type in game (see the second row); the other rail types' behaviour; disassembly on an unpowered assembler; Java Create; the survival give-back of the swapped rail.
+
 ## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
