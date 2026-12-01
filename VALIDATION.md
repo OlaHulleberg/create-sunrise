@@ -33,6 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Generated block tags (#359, #486, #492) in game on Dev `ba1f24e` (branch `cs-integrator-docs-data`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` of this branch, with no hand-added tag file.
+
+| Case | Create | Port |
+|---|---|---|
+| Build and start the mod from this branch | Create's block tags reference `#c:barrels`; a missing tag stops the game's tag load | The branch ships the generated `data/c/tags/block/barrels.json`; the game started, Create loaded, and there was no "unresolved block tags" stop. The jar's block tags reference only `#c:barrels` among `c:` tags, so none are missing |
+| `/setblock` a `create:gearbox` and read it back | The block exists and keeps its state | It set and read back as `create:gearbox` |
+
+Not run: the item and fluid `c:` tags beyond reading the jar's references; Java Create; survival.
+
 ## Belt connector and wrench on waterlogged ends (#677, #673) in game on Dev `ba1f24e` (branch `cs-integrator-fuzz-belts`)
 
 Same run, build and screenshots as the belt-baseline section (this branch is stacked on it).

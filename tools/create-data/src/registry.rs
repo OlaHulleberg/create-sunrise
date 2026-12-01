@@ -419,14 +419,25 @@ fn kept(path: &str) -> bool {
         .any(|prefix| path.starts_with(prefix))
 }
 
-/// The `c:` item tag files the port writes (`c_tags`): for each `c:` tag Create's recipes and
-/// item tags name (and the `c:` tags those name in turn), the vanilla members the port gives it
-/// after the members of Create's own file at that path, if there is one; (file, contents).
-fn c_tag_files(files: &BTreeMap<String, Vec<u8>>) -> Vec<(String, Value)> {
+/// The `c:` tag files the port writes (`c_tags`), item tags or (`blocks`) block tags: for each
+/// `c:` tag Create's recipes and item tags (or its block tags) name (and the `c:` tags those name
+/// in turn), the vanilla members the port gives it after the members of Create's own file at that
+/// path, if there is one; (file, contents). A mod's block tag naming a `c:` tag nothing defines
+/// stops the game at startup.
+fn c_tag_files(files: &BTreeMap<String, Vec<u8>>, blocks: bool) -> Vec<(String, Value)> {
+    let (kind, members): (_, fn(&str) -> Vec<String>) = if blocks {
+        ("block", crate::c_tags::block_members)
+    } else {
+        ("item", crate::c_tags::members)
+    };
     let mut named = std::collections::BTreeSet::new();
     for (path, bytes) in files {
-        let item_data = path.starts_with("data/create/recipe/") || path.contains("/tags/item/");
-        if item_data
+        let data = if blocks {
+            path.contains("/tags/block/")
+        } else {
+            path.starts_with("data/create/recipe/") || path.contains("/tags/item/")
+        };
+        if data
             && kept(path)
             && let Ok(doc) = serde_json::from_slice::<Value>(bytes)
         {
@@ -439,7 +450,7 @@ fn c_tag_files(files: &BTreeMap<String, Vec<u8>>) -> Vec<(String, Value)> {
         if !done.insert(path.clone()) {
             continue;
         }
-        let members = crate::c_tags::members(&path);
+        let members = members(&path);
         if members.is_empty() {
             continue;
         }
@@ -448,7 +459,7 @@ fn c_tag_files(files: &BTreeMap<String, Vec<u8>>) -> Vec<(String, Value)> {
                 named.insert(t.to_owned());
             }
         }
-        let rel = format!("data/c/tags/item/{path}.json");
+        let rel = format!("data/c/tags/{kind}/{path}.json");
         let mut values: Vec<Value> = files
             .get(&rel)
             .and_then(|b| serde_json::from_slice::<Value>(b).ok())
@@ -692,8 +703,10 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
             out.insert(path.clone(), crate::pretty(&doc));
         }
     }
-    for (path, doc) in c_tag_files(files) {
-        out.insert(path, crate::pretty(&doc));
+    for blocks in [false, true] {
+        for (path, doc) in c_tag_files(files, blocks) {
+            out.insert(path, crate::pretty(&doc));
+        }
     }
     Ok(out)
 }
@@ -934,7 +947,7 @@ mod tests {
             "data/c/tags/item/glass_blocks/colorless.json".to_owned(),
             br#"{"values": ["create:framed_glass"]}"#.to_vec(),
         );
-        let tags = c_tag_files(&files);
+        let tags = c_tag_files(&files, false);
         let get = |p: &str| {
             let rel = format!("data/c/tags/item/{p}.json");
             tags.iter().find(|(r, _)| *r == rel).map(|(_, d)| d.clone())
@@ -950,6 +963,27 @@ mod tests {
         );
         assert!(get("glass_blocks").is_some());
         assert!(get("ingots/tin").is_none());
+    }
+
+    #[test]
+    fn writes_the_c_block_tags_create_s_block_tags_name() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "data/create/tags/block/single_block_inventories.json".to_owned(),
+            br##"{"values": ["minecraft:chest", "#c:barrels", "#c:ingots/iron"]}"##.to_vec(),
+        );
+        let tags = c_tag_files(&files, true);
+        let get = |p: &str| {
+            let rel = format!("data/c/tags/block/{p}.json");
+            tags.iter().find(|(r, _)| *r == rel).map(|(_, d)| d.clone())
+        };
+        assert_eq!(
+            get("barrels").unwrap()["values"],
+            json!(["minecraft:barrel"])
+        );
+        // An item-only tag has no block members.
+        assert!(get("ingots/iron").is_none());
+        assert!(c_tag_files(&files, false).is_empty());
     }
 
     #[test]
@@ -1300,7 +1334,7 @@ mod c_tags_resolve {
         };
         let files = read_data(&mut open_jar(&jar).unwrap()).unwrap();
         // The port's file stands over the jar's at the same path.
-        let written: BTreeMap<String, Value> = c_tag_files(&files).into_iter().collect();
+        let written: BTreeMap<String, Value> = c_tag_files(&files, false).into_iter().collect();
         let values = |path: &str| -> Option<Vec<Value>> {
             let rel = format!("data/c/tags/item/{path}.json");
             let doc = written
