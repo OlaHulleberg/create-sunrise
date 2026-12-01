@@ -262,16 +262,15 @@ impl BlockPart for MechanicalBearingPart {
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {
             let dim = lv.dim;
-            let now = lv.game_time();
             let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))?;
             match turn {
                 Some(turn) => {
                     let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
-                    let quarter = contraption::quarter(turn.angle_at(now));
+                    let quarter = contraption::quarter(turn.angle);
                     let w = disassemble_bearing(lv, pos)?;
                     put_back_turned(lv, pos, facing, quarter, w);
                 }
-                None => with_world(|w| w.dims[dim].bearing_checks.push((pos, None)))?,
+                None => with_world(|w| w.dims[dim].bearing_checks.push(pos))?,
             }
             Some(InteractionResult::Success)
         })?
@@ -422,12 +421,12 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
         // Its actors stop first, and go with it.
         cancel_bearing_actors(lv, pos);
         // A mechanical bearing broken mid-turn leaves its structure where it had turned to
-        // (`remove` → `disassemble`: the entity keeps its angle). A windmill zeroes its angle
-        // first (`disassemble`'s `applyRotation`), so its sails go back where they were taken
-        // from.
+        // (`remove` → `disassemble`: the entity keeps its angle, as its bearing's last tick left
+        // it). A windmill zeroes its angle first (`disassemble`'s `applyRotation`), so its sails
+        // go back where they were taken from.
         match (w.kind, facing) {
             (BearingKind::Mechanical, Some(facing)) => {
-                let quarter = contraption::quarter(w.turn.angle_at(lv.game_time()));
+                let quarter = contraption::quarter(w.turn.angle);
                 put_back_turned(lv, pos, facing, quarter, w);
             }
             _ => put_back(lv, pos, w),
@@ -483,6 +482,7 @@ pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
                 rpm: contraption::windmill_speed(sails, clockwise),
                 limit: None,
             },
+            stalled: false,
             blocks,
             sails,
             clockwise,
@@ -578,6 +578,7 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
             // Held while an actor stalls it, and turning on at its speed after (`isStalled`).
             with_world(|w| {
                 if let Some(m) = w.dims[dim].windmills.get_mut(&pos) {
+                    m.stalled = stalled;
                     m.turn
                         .rebase(now, if stalled { 0.0 } else { turn_rpm(m, rpm) });
                 }
@@ -643,60 +644,40 @@ fn turn_rpm(w: &create_engine::world::Windmill, speed: f32) -> f32 {
     bearing::angular_speed(windmill, windmill_speed(w.sails, w.clockwise), speed)
 }
 
-/// Whether an actor stalls the turning structure of the bearing at `pos`.
-fn is_stalled(dim: usize, pos: [i32; 3]) -> bool {
-    BEARING_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|c| c.stalled))
-}
-
-/// The bearings with `assembleNextTick` set: `MechanicalBearingBlockEntity.tick` decides each by
-/// its speed now. A mechanical bearing not running turns what is in front of it (`assemble`);
-/// a running one stopped puts its structure back where its movement mode says so
-/// (`disassemble`, `ROTATE_PLACE`); otherwise its angle runs on at the new speed
-/// (`onSpeedChanged`). A windmill neither assembles nor comes apart from a speed change (its
-/// `onSpeedChanged` keeps its assembly): only its angle runs on. A bearing placed, replaced or
-/// cleared since the last solve has no speed yet: its flag waits for the tick after that solve.
-/// Nothing runs without a flag.
+/// The bearings' tick (`MechanicalBearingBlockEntity.tick`): each structure's angle steps to
+/// now, then a bearing with `assembleNextTick` set is decided by its speed: a mechanical
+/// bearing not running turns what is in front of it (`assemble`); a running one stopped puts
+/// its structure back where its movement mode says so (`disassemble`, `ROTATE_PLACE`); otherwise
+/// it runs on, at the speed `onSpeedChanged` gave its turn as the speed changed (the engine's,
+/// `flush_kinetic_callbacks`). A windmill neither assembles nor comes apart from a speed change
+/// (its `onSpeedChanged` keeps its assembly). A bearing placed, replaced or cleared since the
+/// last solve has no speed yet: its flag waits for the tick after that solve. Nothing else runs
+/// without a flag.
 pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let Some(mut checks) = with_world(|w| std::mem::take(&mut w.dims[dim].bearing_checks)) else {
+    let now = lv.game_time();
+    let Some(mut checks) = with_world(|w| w.bearings_ticked(dim, now)) else {
         return;
     };
     if checks.is_empty() {
         return;
     }
-    checks.sort_by_key(|&(pos, _)| pos);
+    checks.sort();
     checks.dedup();
-    let now = lv.game_time();
     let mut later = Vec::new();
-    for (pos, previous) in checks {
+    for pos in checks {
         let state = lv.block(pos);
-        let Some((block, facing)) = super::create_info(state)
-            .and_then(|(b, i)| i.facing.map(|f| (b, f)))
-            .filter(|(b, _)| matches!(b, Block::MechanicalBearing | Block::WindmillBearing))
+        let Some(facing) = super::create_info(state)
+            .filter(|(b, _)| *b == Block::MechanicalBearing)
+            .and_then(|(_, i)| i.facing)
         else {
             continue;
         };
         if super::unsolved(dim, pos) {
-            later.push((pos, previous));
+            later.push(pos);
             continue;
         }
         let rpm = speed(dim, pos);
-        let stalled = is_stalled(dim, pos);
-        if block == Block::WindmillBearing {
-            with_world(|w| {
-                if let Some(m) = w.dims[dim]
-                    .windmills
-                    .get_mut(&pos)
-                    .filter(|m| m.kind == BearingKind::Windmill)
-                {
-                    let at = turn_rpm(m, rpm);
-                    m.turn
-                        .speed_changed(now, previous.unwrap_or(rpm), rpm, at, stalled);
-                    w.dims[dim].windmill_changes.push(pos);
-                }
-            });
-            continue;
-        }
         let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
         let angle = running.map_or(0.0, |t| t.angle_at(now));
         let mode = bearing::RotationMode::from_index(super::option_at(dim, pos) as u8);
@@ -708,23 +689,7 @@ pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
                 }
             }
             bearing::Assembly::Assemble => assemble_bearing(lv, pos, facing, rpm, now),
-            bearing::Assembly::Keep => {
-                let Some(mut turn) = running else {
-                    continue;
-                };
-                turn.speed_changed(now, previous.unwrap_or(rpm), rpm, rpm, stalled);
-                // `onSpeedChanged`: the limit starts again from the context it has now (not
-                // for the speed it is loaded with).
-                if !super::keeps_loaded_limit(dim, pos) {
-                    turn.limit = sequence_limit(dim, pos, false);
-                }
-                with_world(|w| {
-                    if let Some(m) = w.dims[dim].windmills.get_mut(&pos) {
-                        m.turn = turn;
-                    }
-                    w.dims[dim].windmill_changes.push(pos);
-                });
-            }
+            bearing::Assembly::Keep => {}
         }
     }
     if !later.is_empty() {
@@ -781,6 +746,7 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
             rpm,
             limit: sequence_limit(dim, pos, false),
         },
+        stalled: false,
     };
     with_world(|world| world.bearing_assembled(dim, pos, w));
 }
@@ -1966,6 +1932,7 @@ fn windmills_from_nbt(
                     clockwise: clockwise != 0,
                     kind,
                     turn,
+                    stalled: false,
                     extras: actors::extras_from_nbt(c),
                 },
             ))
@@ -2197,6 +2164,7 @@ mod nbt_tests {
                         rpm: 16.0,
                         limit: Some(30.0),
                     },
+                    stalled: false,
                     extras: Default::default(),
                 };
                 let tag = windmills_to_nbt(&lv, &[(key, saved.clone())]);
@@ -2243,10 +2211,10 @@ mod nbt_tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{chunk_load, chunk_save, tick_bearings};
+    use super::{chunk_load, chunk_save, tick_bearings, tick_windmills};
     use crate::glue::contraptions::num;
     use crate::glue::trains::test_server::{
-        AIR, BEARING_UP, MOTOR_UP, STONE, TestServer, isolated_assembly,
+        AIR, BEARING_UP, MOTOR_UP, SLIME, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::Compound;
@@ -2369,17 +2337,205 @@ mod stop_tests {
                         w.read_motor_setting(0, MOTOR, -16);
                         w.flush_kinetic_callbacks(0);
                     });
+                    // `onSpeedChanged` rounded the angle as the change was told, before any tick,
+                    // and its tick leaves it there: the structure turns on the other way.
+                    let reversed = Turn {
+                        angle: 274.0,
+                        since: 0,
+                        rpm: -16.0,
+                        limit: None,
+                    };
+                    assert_eq!(turn(), reversed);
                     tick_bearings(&mut s.level());
-                    // It turns on; `onSpeedChanged` rounded the angle to a whole degree.
                     assert!(s.level().is_air(BLOCK));
-                    assert_eq!(
-                        turn(),
-                        Turn {
-                            angle: 274.0,
-                            since: 0,
-                            rpm: -16.0,
-                            limit: None
+                    assert_eq!(turn(), reversed);
+                });
+            },
+        );
+    }
+
+    /// A stone east of the bearing's axis, held by the slime block above the bearing: where it
+    /// lands tells the quarter turn the structure was set down at.
+    const ARM: [i32; 3] = [11, 66, 20];
+    /// `ARM` after 90° about the bearing's axis (east taken north, as a quarter turn clockwise
+    /// seen from above).
+    const ARM_NORTH: [i32; 3] = [10, 66, 19];
+
+    /// A motor under the bearing, a slime block above it with `ARM` beside that, the motor
+    /// turning the bearing, whose structure is assembled: the engine ids of the motor, the
+    /// bearing and the air. The bearing has the movement mode `mode`.
+    fn arm_assembled(s: &mut TestServer, mode: u8) -> (u32, u32, u32) {
+        for (pos, name) in [
+            (MOTOR, MOTOR_UP),
+            (BEARING, BEARING_UP),
+            (BLOCK, SLIME),
+            (ARM, STONE),
+        ] {
+            s.place(pos, name);
+        }
+        let [motor, bearing, slime, stone] =
+            [MOTOR_UP, BEARING_UP, SLIME, STONE].map(|n| num(s.state(n)));
+        let air = num(s.state(AIR));
+        with_world(|w| {
+            for (pos, id) in [MOTOR, BEARING, BLOCK, ARM]
+                .into_iter()
+                .zip([motor, bearing, slime, stone])
+            {
+                w.apply_block_change(0, pos, 0, id, false);
+            }
+            w.dims[0].scroll_options.insert(BEARING, mode);
+            w.tick(0, &mut Vec::new());
+        });
+        tick_bearings(&mut s.level());
+        assert!(s.level().is_air(BLOCK) && s.level().is_air(ARM));
+        (motor, bearing, air)
+    }
+
+    /// The structure assembled again: the motor set back turns the bearing, which takes it two
+    /// ticks later.
+    fn assembled_again(s: &mut TestServer, motor: u32, air: u32) {
+        s.place(MOTOR, MOTOR_UP);
+        with_world(|w| w.apply_block_change(0, MOTOR, air, motor, false));
+        for _ in 0..2 {
+            with_world(|w| w.flush_kinetic_callbacks(0));
+            tick_bearings(&mut s.level());
+            with_world(|w| w.tick(0, &mut Vec::new()));
+        }
+        assert!(
+            s.level().is_air(BLOCK) && s.level().is_air(ARM),
+            "assembled again"
+        );
+    }
+
+    /// #652: `onSpeedChanged` rounds the angle as the bearing's last tick left it, 4.8° behind
+    /// what its next tick would reach. A structure whose motor is removed at 43.2° (nine ticks
+    /// at 16 rpm) comes back at 0°; one removed at 48.0° (ten ticks) at 90°.
+    #[test]
+    fn a_structure_comes_back_at_the_quarter_of_the_angle_its_bearing_last_ticked_to() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::a_structure_comes_back_at_the_quarter_of_the_angle_its_bearing_last_ticked_to",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (motor, _bearing, air) = arm_assembled(&mut s, 0);
+                    let mut again = false;
+                    for (angle, since, lands, empty) in [
+                        // Told of the removal after its tick at -1, before the one at 0.
+                        (43.199_997, -1, ARM, ARM_NORTH),
+                        // Told after its tick at 0.
+                        (47.999_996, 0, ARM_NORTH, ARM),
+                    ] {
+                        if again {
+                            assembled_again(&mut s, motor, air);
                         }
+                        again = true;
+                        with_world(|w| {
+                            w.dims[0].windmills.get_mut(&BEARING).unwrap().turn = Turn {
+                                angle,
+                                since,
+                                rpm: 16.0,
+                                limit: None,
+                            };
+                        });
+                        motor_removed(&mut s, motor);
+                        let (slime, stone, air) = (s.state(SLIME), s.state(STONE), s.state(AIR));
+                        assert_eq!(
+                            (
+                                s.level().block_state(BLOCK),
+                                s.level().block_state(lands),
+                                s.level().block_state(empty)
+                            ),
+                            (Some(slime), Some(stone), Some(air)),
+                            "set down at the quarter of {angle}"
+                        );
+                        assert!(
+                            with_world(|w| w.dims[0].windmills.contains_key(&BEARING))
+                                == Some(false),
+                            "nothing runs"
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    /// A bearing that keeps its stopped structure reads the angle rounded as its last tick left
+    /// it: 43.0 at nine ticks, 48.0 at ten.
+    #[test]
+    fn a_stopped_bearing_reads_the_angle_its_last_tick_left_rounded() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::a_stopped_bearing_reads_the_angle_its_last_tick_left_rounded",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (motor, _bearing, air) = arm_assembled(&mut s, 1);
+                    let mut again = false;
+                    for (angle, since, reads) in [
+                        // Told of the removal after its tick at -1, before the one at 0.
+                        (43.199_997, -1, 43.0),
+                        // Told after its tick at 0.
+                        (47.999_996, 0, 48.0),
+                    ] {
+                        if again {
+                            assembled_again(&mut s, motor, air);
+                        }
+                        again = true;
+                        with_world(|w| {
+                            w.dims[0].windmills.get_mut(&BEARING).unwrap().turn = Turn {
+                                angle,
+                                since,
+                                rpm: 16.0,
+                                limit: None,
+                            };
+                        });
+                        motor_removed(&mut s, motor);
+                        // `canDisassemble` is false: it keeps its structure, at the rounded angle.
+                        assert!(s.level().is_air(BLOCK) && s.level().is_air(ARM));
+                        assert_eq!(
+                            turn(),
+                            Turn {
+                                angle: reads,
+                                since: 0,
+                                rpm: 0.0,
+                                limit: None
+                            }
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    /// A bearing broken mid-turn leaves its structure where its last tick left it (`remove` →
+    /// `disassemble` keeps the angle): broken at 43.2°, it comes back at 0°.
+    #[test]
+    fn a_broken_bearing_s_structure_lands_where_its_last_tick_left_it() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::a_broken_bearing_s_structure_lands_where_its_last_tick_left_it",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (_motor, bearing, air) = arm_assembled(&mut s, 0);
+                    s.place(BEARING, AIR);
+                    with_world(|w| {
+                        w.dims[0].windmills.get_mut(&BEARING).unwrap().turn = Turn {
+                            angle: 43.199_997,
+                            since: -1,
+                            rpm: 16.0,
+                            limit: None,
+                        };
+                        w.apply_block_change(0, BEARING, bearing, air, false);
+                    });
+                    tick_windmills(&mut s.level());
+                    let (slime, stone, air) = (s.state(SLIME), s.state(STONE), s.state(AIR));
+                    assert_eq!(
+                        (
+                            s.level().block_state(BLOCK),
+                            s.level().block_state(ARM),
+                            s.level().block_state(ARM_NORTH)
+                        ),
+                        (Some(slime), Some(stone), Some(air)),
+                        "set down at the quarter of 43.2"
                     );
                 });
             },

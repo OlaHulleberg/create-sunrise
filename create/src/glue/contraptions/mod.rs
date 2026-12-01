@@ -167,7 +167,6 @@ impl Subsystem for Contraptions {
     }
 
     fn world_closed(&self) {
-        LOADED_LIMITS.with_borrow_mut(std::collections::HashSet::clear);
         bearings::forget();
         lifts::forget();
         actors::forget();
@@ -444,13 +443,6 @@ pub fn scroll_option(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
 /// (`SequencedAngleLimit`, `SequencedOffsetLimit`), when it has one.
 const SEQUENCED_LIMIT: &str = "SequencedLimit";
 
-thread_local! {
-    /// Structures loaded with a sequenced limit: the first speed check after the load keeps it
-    /// (Create's block entity reads its speed with it, so no `onSpeedChanged` starts it again).
-    static LOADED_LIMITS: std::cell::RefCell<std::collections::HashSet<(usize, [i32; 3])>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
 /// What is left of a sequenced limit, into a saved structure's compound.
 fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
     if let Some(l) = limit {
@@ -461,11 +453,11 @@ fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
     }
 }
 
-/// A saved structure's sequenced limit at `pos`; one there is kept by its next speed check
+/// A saved structure's sequenced limit at `pos`; one there is kept by its next speed change
 /// ([`keeps_loaded_limit`]).
 fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
     let limit = saved_limit(c)?;
-    LOADED_LIMITS.with_borrow_mut(|l| l.insert((dim, pos)));
+    with_world(|w| w.limit_loaded(dim, pos));
     Some(limit)
 }
 
@@ -478,9 +470,9 @@ fn saved_limit(c: &Compound) -> Option<f32> {
 }
 
 /// Whether the structure at `pos` was just loaded with a sequenced limit, which its speed
-/// check keeps instead of starting the limit again (once).
+/// change keeps instead of starting the limit again (once).
 fn keeps_loaded_limit(dim: usize, pos: [i32; 3]) -> bool {
-    LOADED_LIMITS.with_borrow_mut(|l| l.remove(&(dim, pos)))
+    with_world(|w| w.keeps_loaded_limit(dim, pos)).unwrap_or(false)
 }
 
 /// Whether the kinetic part at `pos` (a bearing, piston, pulley or gantry shaft) was just placed
