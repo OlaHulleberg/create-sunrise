@@ -93,7 +93,7 @@ impl Run {
                 let layout = bc::layout(start, p, axis, |p| bc::Ground::shaft(self, p));
                 for (p, seg) in layout {
                     // `BeltConnectorItem.createBelts` (BeltConnectorItem.java:138-142): `ProperWaterloggedBlock.withWater` keeps the cell's water source.
-                    let water = matches!(self.world_fluid(p), Some((Fluid::Water, 0)));
+                    let water = self.water_source(p);
                     if self.at(p) != AIR {
                         self.set(p, AIR);
                     }
@@ -234,19 +234,16 @@ impl Run {
         );
         self.id(&s)
     }
-    /// The `waterlogged` property of the state at `p`, which `BeltSlicer`'s `segment_state` keeps.
-    fn waterlogged(&self, p: Pos) -> bool {
-        self.w
-            .table
-            .get(self.at(p))
-            .is_some_and(|(_, i)| i.waterlogged)
+    /// `ProperWaterloggedBlock.withWater`: the cell at `p` holds a water source.
+    fn water_source(&self, p: Pos) -> bool {
+        matches!(self.world_fluid(p), Some((Fluid::Water, 0)))
     }
     fn set_segment(&mut self, p: Pos, seg: belt::Segment, cased: bool) {
-        let id = self.segment_state(seg, cased, self.waterlogged(p));
+        let id = self.segment_state(seg, cased, self.water_source(p));
         self.switch(p, id);
     }
     fn set_segment_direct(&mut self, p: Pos, seg: belt::Segment, cased: bool) {
-        let id = self.segment_state(seg, cased, self.waterlogged(p));
+        let id = self.segment_state(seg, cased, self.water_source(p));
         self.set(p, id);
     }
     /// `BeltSlicer.useWrench`/`useConnector` as the glue's `logistics/slicer.rs` does them:
@@ -412,7 +409,7 @@ impl Run {
                 v
             },
         );
-        if self.at(next) != AIR {
+        if !self.replaceable(next) {
             let Some(other) = self.segment(next) else {
                 return false;
             };
@@ -561,6 +558,32 @@ mod tests {
         .unwrap();
         let blocks = crate::engine::run(&sc).checkpoints[&25].blocks.clone();
         for (pos, water) in [("0,8,0", "true"), ("0,8,1", "false"), ("0,8,2", "false")] {
+            let state = &blocks[pos].state;
+            assert!(state.starts_with("create:belt["), "{pos}: {state}");
+            assert!(
+                state.contains(&format!("waterlogged={water}")),
+                "{pos}: {state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lengthened_belt_takes_the_water_of_the_cell_it_grows_into() {
+        let sc: crate::scenario::Scenario = serde_json::from_value(serde_json::json!({
+            "ticks": 50, "checkpoints": [45], "blocks": [
+                {"pos": [0, 8, 0], "state": "create:shaft[axis=x,waterlogged=false]"},
+                {"pos": [0, 8, 2], "state": "create:shaft[axis=x,waterlogged=false]"},
+                {"pos": [0, 8, 3], "state": "minecraft:water[level=0]"}
+            ], "events": [
+                {"tick": 10, "pos": [0, 8, 0], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 1.0, 0.5], "yaw": 0.0, "pitch": 0.0, "sneaking": false}},
+                {"tick": 20, "pos": [0, 8, 2], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 1.0, 0.5], "yaw": 0.0, "pitch": 0.0, "sneaking": false}},
+                {"tick": 30, "pos": [0, 8, 0], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 0.5, 0.0], "yaw": 0.0, "pitch": 0.0, "sneaking": false}},
+                {"tick": 35, "pos": [0, 8, 2], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 0.5, 1.0], "yaw": 0.0, "pitch": 0.0, "sneaking": false}}
+            ]
+        }))
+        .unwrap();
+        let blocks = crate::engine::run(&sc).checkpoints[&45].blocks.clone();
+        for (pos, water) in [("0,8,-1", "false"), ("0,8,3", "true")] {
             let state = &blocks[pos].state;
             assert!(state.starts_with("create:belt["), "{pos}: {state}");
             assert!(

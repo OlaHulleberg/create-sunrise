@@ -3,7 +3,7 @@
 //! (`World::take_belt`), its segments' states are changed, and its items go to the belts its
 //! segments form again at their own ticks (`World::reform_belt`).
 
-use super::super::server::{ServerLevel, update_all};
+use super::super::server::{ServerLevel, is_water_source, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::belt::{belt_color, belt_segment, eject_item, segment_at};
@@ -22,7 +22,8 @@ fn flag(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> bool {
         .is_some_and(|s| s.property(&lv.host.block_states(), key).ok().flatten() == Some("true"))
 }
 
-/// Sets the belt segment at `pos` to `seg`, cased or not, keeping its water.
+/// The belt segment `seg` for the cell at `pos`, cased or not, with the water of the fluid there
+/// (`ProperWaterloggedBlock.withWater`).
 fn segment_state(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -30,7 +31,9 @@ fn segment_state(
     casing: bool,
 ) -> Option<crate::platform::BlockState> {
     let b = |v: bool| if v { "true" } else { "false" };
-    let water = flag(lv, pos, "waterlogged");
+    let water = lv
+        .block_state(pos)
+        .is_some_and(|s| is_water_source(&*lv.host, s));
     let facing = super::super::kinetics::dir_name(seg.facing);
     let props = [
         ("facing", facing),
