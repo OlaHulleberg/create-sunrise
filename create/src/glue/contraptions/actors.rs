@@ -2283,17 +2283,23 @@ struct Reader<'a, 'b> {
 impl ServerLevel<'_> {
     fn in_tag(&self, pos: [i32; 3], tag: &str) -> bool {
         self.block_state(pos)
-            .and_then(|s| crate::glue::block_in_tag(self.host.tags(), s.block(), tag))
-            .unwrap_or(false)
+            .is_some_and(|s| self.state_in_tag(s, tag))
     }
 
-    /// The state's collision boxes (`getCollisionShape`).
-    fn collision(&self, pos: [i32; 3]) -> Vec<[f64; 6]> {
-        self.block_state(pos)
-            .and_then(|s| {
-                crate::glue::block_shape(self.level, &*self.host, s, pos, BlockShapeKind::Collision)
-            })
-            .unwrap_or_default()
+    fn state_in_tag(&self, state: crate::platform::BlockState, tag: &str) -> bool {
+        crate::glue::block_in_tag(self.host.tags(), state.block(), tag).unwrap_or(false)
+    }
+
+    /// `state`'s collision boxes at `pos` (`getCollisionShape`).
+    fn collision(&self, state: crate::platform::BlockState, pos: [i32; 3]) -> Vec<[f64; 6]> {
+        crate::glue::block_shape(
+            self.level,
+            &*self.host,
+            state,
+            pos,
+            BlockShapeKind::Collision,
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -2380,19 +2386,22 @@ fn valid_pave_material(lv: &ServerLevel<'_>, item: &str) -> bool {
     !block_entity && full && !name.ends_with("_stairs")
 }
 
-const FALLING: [&str; 11] = [
+/// The vanilla blocks that are a `FallingBlock` (suspicious sand and gravel, scaffolding and
+/// pointed dripstone are `Fallable` only); concrete powder is matched by name.
+const FALLING: [&str; 7] = [
     "minecraft:sand",
     "minecraft:red_sand",
-    "minecraft:suspicious_sand",
     "minecraft:gravel",
-    "minecraft:suspicious_gravel",
     "minecraft:anvil",
     "minecraft:chipped_anvil",
     "minecraft:damaged_anvil",
     "minecraft:dragon_egg",
-    "minecraft:scaffolding",
-    "minecraft:pointed_dripstone",
 ];
+
+/// `block instanceof FallingBlock`.
+fn is_falling(name: &str) -> bool {
+    FALLING.contains(&name) || name.ends_with("_concrete_powder")
+}
 
 impl actors::Probe for Reader<'_, '_> {
     /// `RollerMovementBehaviour.visitNewPosition`: read conduction at the visited cell.
@@ -2419,7 +2428,7 @@ impl actors::Probe for Reader<'_, '_> {
         let Some(state) = lv.block_state(pos) else {
             return actors::Fill::Blocked;
         };
-        let name = lv.block_name(pos).unwrap_or_default();
+        let name = lv.state_name(state).unwrap_or_default();
         let same = match filter {
             None => AIRS.contains(&name.as_str()),
             Some(item) => pave_name(lv, item).is_some_and(|p| p == name),
@@ -2428,10 +2437,10 @@ impl actors::Probe for Reader<'_, '_> {
             return actors::Fill::Same;
         }
         let replaceable = lv.host.block_states().replaceable(state).unwrap_or(false);
-        let empty = lv.collision(pos).is_empty();
-        if !lv.in_tag(pos, "minecraft:leaves")
+        let empty = lv.collision(state, pos).is_empty();
+        if !lv.state_in_tag(state, "minecraft:leaves")
             && !replaceable
-            && (!empty || lv.in_tag(pos, "minecraft:portals"))
+            && (!empty || lv.state_in_tag(state, "minecraft:portals"))
         {
             return actors::Fill::Blocked;
         }
@@ -2450,30 +2459,20 @@ impl actors::Probe for Reader<'_, '_> {
     }
 
     fn pave_falls(&self, item: &str) -> bool {
-        // The falling blocks the breakers know (`FallingBlock`).
-        pave_name(self.lv, item).is_some_and(|n| {
-            matches!(
-                n.as_str(),
-                "minecraft:sand"
-                    | "minecraft:red_sand"
-                    | "minecraft:gravel"
-                    | "minecraft:anvil"
-                    | "minecraft:dragon_egg"
-            ) || n.ends_with("_concrete_powder")
-        })
+        pave_name(self.lv, item).is_some_and(|n| is_falling(&n))
     }
 
     fn breakable(&self, kind: Kind, pos: [i32; 3]) -> Option<f32> {
         let lv = self.lv;
         let state = lv.block_state(pos)?;
-        let name = lv.block_name(pos).unwrap_or_default();
+        let name = lv.state_name(state).unwrap_or_default();
         let air = AIRS.contains(&name.as_str());
         let replaceable = lv.host.block_states().replaceable(state).unwrap_or(false);
         let liquid = state
             .fluid_state(&lv.host.block_states())
             .is_some_and(|f| f.amount > 0)
             && replaceable;
-        let no_collision = lv.collision(pos).is_empty();
+        let no_collision = lv.collision(state, pos).is_empty();
         let track = name == "create:track";
         let hardness = lv.host.block_states().destroy_speed(state).unwrap_or(0.0);
         if kind == Kind::Plough {
@@ -2484,20 +2483,20 @@ impl actors::Probe for Reader<'_, '_> {
                     .is_some_and(|n| n == "minecraft:farmland"),
                 liquid: liquid || name == "minecraft:bubble_column",
                 track,
-                blacklisted: lv.in_tag(pos, "create:plough_blacklist"),
-                whitelisted: lv.in_tag(pos, "create:plough_whitelist"),
+                blacklisted: lv.state_in_tag(state, "create:plough_blacklist"),
+                whitelisted: lv.state_in_tag(state, "create:plough_whitelist"),
                 no_collision,
             };
             // `getDestroySpeed` still paces it (grass breaks at once).
             return actors::plough_breaks(&p).then_some(hardness.max(0.0));
         }
         // `BlockBreakingKineticBlockEntity.isBreakable`.
-        if air || liquid || hardness < 0.0 || lv.in_tag(pos, "create:non_breakable") {
+        if air || liquid || hardness < 0.0 || lv.state_in_tag(state, "create:non_breakable") {
             return None;
         }
         let ok = match kind {
             Kind::Drill => !no_collision && !track,
-            Kind::Saw => sawable(lv, pos, &name),
+            Kind::Saw => sawable(lv, state, &name),
             // RollerMovementBehaviour.canBreak: nothing beside a portal, not track, not without
             // collision.
             Kind::Roller => {
@@ -2513,21 +2512,19 @@ impl actors::Probe for Reader<'_, '_> {
     }
 
     fn falling(&self, pos: [i32; 3]) -> bool {
-        self.lv
-            .block_name(pos)
-            .is_some_and(|n| FALLING.contains(&n.as_str()) || n.ends_with("_concrete_powder"))
+        self.lv.block_name(pos).is_some_and(|n| is_falling(&n))
     }
 }
 
 /// `SawBlockEntity.isSawable`: logs, leaves, roots, bamboo, cactus, sugar cane, kelp, chorus
 /// plants and Create's solid crops; not saplings.
-fn sawable(lv: &ServerLevel<'_>, pos: [i32; 3], name: &str) -> bool {
-    if lv.in_tag(pos, "minecraft:saplings") {
+fn sawable(lv: &ServerLevel<'_>, state: crate::platform::BlockState, name: &str) -> bool {
+    if lv.state_in_tag(state, "minecraft:saplings") {
         return false;
     }
-    lv.in_tag(pos, "minecraft:logs")
-        || lv.in_tag(pos, "minecraft:leaves")
-        || lv.in_tag(pos, "create:solid_crops")
+    lv.state_in_tag(state, "minecraft:logs")
+        || lv.state_in_tag(state, "minecraft:leaves")
+        || lv.state_in_tag(state, "create:solid_crops")
         || matches!(
             name,
             "minecraft:mangrove_roots"
@@ -2590,23 +2587,29 @@ fn contact_reached(lv: &mut ServerLevel<'_>, p: [i32; 3], facing: Dir) {
 /// The drops, for the actor to collect or drop.
 fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>) -> Vec<ItemStack> {
     let ice = lv.block_name(at).is_some_and(|n| n == "minecraft:ice");
-    let drops = lv
+    let Ok(Some(drops)) = lv
         .level
         .destroy_block(&mut *lv.host, at, true, tool, None, true)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    // `IceBlock.playerDestroy`: over a block that blocks motion or a liquid, water.
-    if ice {
+    else {
+        return Vec::new();
+    };
+    // `IceBlock.playerDestroy`: over a block that blocks motion or a liquid, water, where the
+    // ice left nothing else.
+    if ice
+        && lv
+            .block_name(at)
+            .is_some_and(|n| AIRS.contains(&n.as_str()))
+    {
         let under = [at[0], at[1] - 1, at[2]];
-        let liquid = lv
-            .block_state(under)
-            .and_then(|s| s.fluid_state(&lv.host.block_states()))
-            .is_some_and(|f| f.amount > 0);
-        if (!lv.collision(under).is_empty() || liquid)
-            && let Some(water) = lv.host.block_state_id("minecraft:water")
-        {
-            lv.set_state(at, water, update_all());
+        if let Some(below) = lv.block_state(under) {
+            let liquid = below
+                .fluid_state(&lv.host.block_states())
+                .is_some_and(|f| f.amount > 0);
+            if (!lv.collision(below, under).is_empty() || liquid)
+                && let Some(water) = lv.host.block_state_id("minecraft:water")
+            {
+                lv.set_state(at, water, update_all());
+            }
         }
     }
     drops
@@ -2756,36 +2759,13 @@ pub fn tick_posed_actors(
     pivot: [f64; 3],
     turns: &actors::Turns,
 ) -> bool {
-    let mut stalled = false;
-    for i in 0..carried.actors.len() {
-        let mut effects = Vec::new();
-        let a = &mut carried.actors[i];
+    tick_each(lv, key, carried, |a| {
         a.turns = *turns;
-        let position = actors::posed_position(a, pivot, turns);
-        if let Kind::Interface { fluid } = a.kind {
-            stalled |= tick_interface(lv, key, a, position, fluid);
-            continue;
-        }
-        let facing = actors::posed_facing(a.facing, turns);
-        let mut stall = a.tick(
-            position,
-            facing,
-            actors::CONTROLLED_LOWER,
-            &Reader { lv, key },
-            &mut effects,
-        );
-        if !effects.is_empty() {
-            let a = carried.actors[i].clone();
-            for e in effects {
-                if let Some(s) = apply(lv, key, &a, e) {
-                    carried.actors[i].stall = s;
-                    stall = s;
-                }
-            }
-        }
-        stalled |= stall;
-    }
-    stalled
+        (
+            actors::posed_position(a, pivot, turns),
+            actors::posed_facing(a.facing, turns),
+        )
+    })
 }
 
 /// `ContraptionCollider.isCollidingWithWorld` for an actor: the contraption's block at `local`
@@ -2820,19 +2800,21 @@ type Props = Vec<(String, String)>;
 
 /// What a harvester reads of the plant at `p`.
 fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::Reached)> {
-    let (name, props) = lv.name_props(p)?;
+    let state = lv.block_state(p)?;
+    let (name, props) = super::name_props(&*lv.host, super::num(state))?;
     if AIRS.contains(&name.as_str()) {
         return None;
     }
-    let bush = lv.in_tag(p, "minecraft:flowers") || lv.in_tag(p, "minecraft:saplings");
+    let bush =
+        lv.state_in_tag(state, "minecraft:flowers") || lv.state_in_tag(state, "minecraft:saplings");
     let age = prop(&props, "age")
         .and_then(|v| v.parse::<u8>().ok())
         .zip(actors::age_max(&name));
     let r = actors::Reached {
         plant: actors::plant_of(&name, bush),
         age,
-        no_collision: lv.collision(p).is_empty(),
-        leaves: lv.in_tag(p, "minecraft:leaves"),
+        no_collision: lv.collision(state, p).is_empty(),
+        leaves: lv.state_in_tag(state, "minecraft:leaves"),
     };
     Some((name, props, r))
 }
@@ -2851,12 +2833,24 @@ pub fn tick_actors(
     carried: &mut Carried,
     translation: [f64; 3],
 ) -> bool {
+    tick_each(lv, key, carried, |a| {
+        (actors::translated_position(a, translation), a.facing)
+    })
+}
+
+/// Ticks each of `carried`'s actors where `pose` puts it (its position and facing in the world
+/// now), and does what each does. Returns whether one stalls the contraption.
+fn tick_each(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    carried: &mut Carried,
+    pose: impl Fn(&mut Actor) -> ([f64; 3], Dir),
+) -> bool {
     let mut stalled = false;
     for i in 0..carried.actors.len() {
         let mut effects = Vec::new();
         let a = &mut carried.actors[i];
-        let position = actors::translated_position(a, translation);
-        let facing = a.facing;
+        let (position, facing) = pose(a);
         if let Kind::Interface { fluid } = a.kind {
             stalled |= tick_interface(lv, key, a, position, fluid);
             continue;
@@ -2907,15 +2901,20 @@ fn apply(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, e: Effect) -> Optio
             }
         }
         Effect::Destroy(p) => {
+            let state = lv.block_state(p);
             // The plough's snow drops as an iron shovel digs it (`onBlockBroken`).
-            let snow =
-                a.kind == Kind::Plough && lv.block_name(p).is_some_and(|n| n == "minecraft:snow");
+            let snow = a.kind == Kind::Plough
+                && state
+                    .and_then(|s| lv.state_name(s))
+                    .is_some_and(|n| n == "minecraft:snow");
             // `RollerMovementBehaviour.destroyBlock`: nothing from a block needing an iron,
             // stone or diamond tool, else each stack kept one time in two.
             let no_harvest = a.kind == Kind::Roller
-                && (lv.in_tag(p, "minecraft:needs_iron_tool")
-                    || lv.in_tag(p, "minecraft:needs_stone_tool")
-                    || lv.in_tag(p, "minecraft:needs_diamond_tool"));
+                && state.is_some_and(|s| {
+                    lv.state_in_tag(s, "minecraft:needs_iron_tool")
+                        || lv.state_in_tag(s, "minecraft:needs_stone_tool")
+                        || lv.state_in_tag(s, "minecraft:needs_diamond_tool")
+                });
             let shovel = snow
                 .then(|| stack_of(lv, "minecraft:iron_shovel"))
                 .flatten();
@@ -3144,8 +3143,9 @@ fn deployer_should_use(lv: &ServerLevel<'_>, held: Option<&(String, u8)>, at: [i
     let Some((item, _)) = held else {
         return true;
     };
+    let state = lv.block_state(at);
     if let Some(block) = item_key_of(lv, item).and_then(|k| lv.host.item_block(k))
-        && lv.level.block(&*lv.host, at) == Some(block)
+        && state.map(|s| s.block()) == Some(block)
     {
         return false;
     }
@@ -3154,8 +3154,11 @@ fn deployer_should_use(lv: &ServerLevel<'_>, held: Option<&(String, u8)>, at: [i
         "minecraft:lava_bucket" => "minecraft:lava",
         _ => return true,
     };
-    lv.block_name(at).as_deref() != Some(fluid)
-        || lv.property(at, "level").is_some_and(|l| l != "0")
+    let Some(state) = state else {
+        return true;
+    };
+    lv.state_name(state).as_deref() != Some(fluid)
+        || lv.state_property(state, "level").is_some_and(|l| l != "0")
 }
 
 /// `ItemHelper.extract(storage, filter, 1, false)` for a deployer's empty hand: one of the first
@@ -3172,6 +3175,18 @@ fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<Item
             .get(&crate::glue::logistics::carried::FILTER.into())?;
         filters::filter_from_nbt(host, tag)
     });
+    extract_one(dim, key, |stack| {
+        filters::passes(host, filter.as_ref(), stack)
+    })
+}
+
+/// `ItemHelper.extract(storage, test, 1, false)`: one of the first stack in contraption `key`'s
+/// storage that `accepts`.
+fn extract_one(
+    dim: usize,
+    key: [i32; 3],
+    accepts: impl Fn(&ItemStack) -> bool,
+) -> Option<ItemStack> {
     STORAGE.with_borrow_mut(|m| {
         let list = m.get_mut(&(dim, key))?;
         for (_, s) in list.iter_mut() {
@@ -3179,7 +3194,7 @@ fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<Item
                 let Some(stack) = slot.as_ref() else {
                     continue;
                 };
-                if !filters::passes(host, filter.as_ref(), stack) {
+                if !accepts(stack) {
                     continue;
                 }
                 let mut one = stack.clone();
@@ -3243,6 +3258,12 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
         let back = facing.offset().map(|v| v.saturating_mul(2));
         let origin = saturating_sub(pos, back);
         let before = d.held.clone();
+        let punched = (d.mode == Mode::Punch).then(|| {
+            let lo = pos.map(|v| f64::from(v) - 0.25);
+            let hi = pos.map(|v| f64::from(v) + 1.25);
+            let items: Vec<u32> = lv.items_in(lo, hi).iter().map(|i| i.entity.id()).collect();
+            (lo, hi, lv.block_state(pos), items)
+        });
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
         stall = d.breaking.is_some();
@@ -3262,12 +3283,12 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
             }
         }
         // `tryHarvestBlock`: the broken block's drops go into the fake player's inventory
-        // (the game's break drops them where the block was).
-        if d.mode == Mode::Punch && !stall {
-            let lo = pos.map(|v| f64::from(v) - 0.25);
-            let hi = pos.map(|v| f64::from(v) + 1.25);
+        // (the game's break drops them where the block was): the items its break spawned.
+        if let Some((lo, hi, block, items)) = punched
+            && lv.block_state(pos) != block
+        {
             for drop in lv.items_in(lo, hi) {
-                if drop.item.age(&*lv.host) == Some(0) {
+                if !items.contains(&drop.entity.id()) {
                     other.push(drop.stack.clone());
                     lv.set_dropped(&drop, None, [0.0; 3]);
                 }
@@ -3386,33 +3407,19 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
 /// filter).
 fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let filter = a.filter.as_deref();
-    let dim = lv.dim;
-    let host = &*lv.host;
-    let taken = STORAGE.with_borrow_mut(|m| {
-        let list = m.get_mut(&(dim, key))?;
-        for (_, s) in list.iter_mut() {
-            for slot in s.iter_mut() {
-                let Some(stack) = slot.as_ref() else {
-                    continue;
-                };
-                if filter.is_some_and(|f| stack.item().name(host) != f) {
-                    continue;
-                }
-                *slot = slot.take().and_then(|s| s.shrink(1));
-                return Some(());
-            }
-        }
-        None
-    });
-    if taken.is_none() {
-        return;
-    }
     let state = match filter {
         Some(item) => pave_state(lv, item),
         None => super::state_with(&*lv.host, "minecraft:air", &[]),
     };
-    if let Some(s) = state {
-        lv.set_num(p, s, update_all());
+    let Some(state) = state else {
+        return;
+    };
+    let host = &*lv.host;
+    let taken = extract_one(lv.dim, key, |stack| {
+        filter.is_none_or(|f| stack.item().name(host) == f)
+    });
+    if taken.is_some() {
+        lv.set_num(p, state, update_all());
     }
 }
 
@@ -3886,7 +3893,9 @@ pub(crate) fn set_mounted_filter(
         }
     });
     if roller {
-        share_roller(lv, pos);
+        if let Some((state, facing)) = roller_at(lv, pos) {
+            share_roller(lv, pos, state, facing);
+        }
     } else {
         super::actor_draw::sync_controls(lv, pos);
     }
@@ -3894,11 +3903,8 @@ pub(crate) fn set_mounted_filter(
     true
 }
 
-fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: u32, facing: Dir) {
     let dim = lv.dim;
-    let Some((state, facing)) = roller_at(lv, pos) else {
-        return;
-    };
     let Some(v) = with_world(|w| w.dims[dim].rollers.get(&pos).cloned()).flatten() else {
         return;
     };
@@ -3910,6 +3916,7 @@ fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 break;
             }
             with_world(|w| w.dims[dim].rollers.insert(p, v.clone()));
+            mark_pos_unsaved(dim, p);
         }
     }
     mark_pos_unsaved(dim, pos);
@@ -3924,13 +3931,12 @@ pub(super) fn set_roller_mode(lv: &mut ServerLevel<'_>, pos: [i32; 3], mode: i32
     else {
         return;
     };
-    if roller_at(lv, pos).is_none() {
+    let Some((state, facing)) = roller_at(lv, pos) else {
         return;
-    }
+    };
     let dim = lv.dim;
     with_world(|w| w.dims[dim].rollers.entry(pos).or_default().1 = m);
-    share_roller(lv, pos);
-    mark_pos_unsaved(dim, pos);
+    share_roller(lv, pos, state, facing);
 }
 
 /// After the contraptions moved: rollers placed take a neighbour's settings, contraption
@@ -3961,7 +3967,7 @@ pub(super) fn tick_mounted(lv: &mut ServerLevel<'_>) {
                 continue;
             };
             with_world(|w| w.dims[dim].rollers.insert(pos, v));
-            share_roller(lv, pos);
+            share_roller(lv, pos, state, facing);
             break;
         }
     }
@@ -4198,9 +4204,9 @@ fn debug_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], mode: &str) -> String {
     let Some(m) = actors::RollingMode::read(mode) else {
         return "modes: tunnel_pave, straight_fill, wide_fill".into();
     };
-    if roller_at(lv, pos).is_none() {
+    let Some((state, facing)) = roller_at(lv, pos) else {
         return format!("no roller at {} {} {}", pos[0], pos[1], pos[2]);
-    }
+    };
     let dim = lv.dim;
     let filter = with_world(|w| {
         let r = w.dims[dim].rollers.entry(pos).or_default();
@@ -4208,7 +4214,7 @@ fn debug_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], mode: &str) -> String {
         r.0.clone()
     })
     .flatten();
-    share_roller(lv, pos);
+    share_roller(lv, pos, state, facing);
     format!(
         "roller {} {} {}: {} {}",
         pos[0],
@@ -4286,11 +4292,13 @@ fn take_carried(lv: &mut ServerLevel<'_>, key: [i32; 3]) -> Option<(Holder, Carr
     let world = with_world(|w| {
         let d = &mut w.dims[dim];
         if let Some(m) = d.pistons.get_mut(&key) {
-            let origin = m.anchor;
+            let origin =
+                super::bearings::piston_world(m.anchor, [0; 3], m.facing?, m.offset.round() as i32);
             return Some((Holder::Piston, std::mem::take(&mut m.carried), origin));
         }
         let g = d.gantries.iter_mut().find(|g| g.start == key)?;
-        Some((Holder::Gantry, std::mem::take(&mut g.carried), g.start))
+        let origin = g.carriage();
+        Some((Holder::Gantry, std::mem::take(&mut g.carried), origin))
     })
     .flatten();
     if let Some((holder, carried, origin)) = world {
@@ -4365,11 +4373,14 @@ fn toggle_controls(
     let mut effects = Vec::new();
     let kinds: Vec<&str> = carried.actors.iter().map(|a| a.kind.item()).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
-    actors::set_active(&mut carried.actors, &filter, !disable, &mut effects);
-    let breaker = carried.actors.first().map_or(0, |a| a.breaker_id);
+    for a in &mut carried.actors {
+        let mut own = Vec::new();
+        actors::set_active(std::slice::from_mut(a), &filter, !disable, &mut own);
+        effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
+    }
     put_carried(lv, key, holder, carried);
     // The actors turned off stop (`cancelStall`): cracks go, contacts look again.
-    for e in effects {
+    for (breaker, e) in effects {
         match e {
             Effect::Crack(p, stage) => {
                 lv.level
