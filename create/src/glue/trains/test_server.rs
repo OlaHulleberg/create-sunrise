@@ -78,7 +78,10 @@ pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
 pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
 pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
 pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
-const CART_STATES: [(&str, u16); 33] = [
+/// A linear chassis along x.
+pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
+    "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
+const CART_STATES: [(&str, u16); 34] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -112,6 +115,7 @@ const CART_STATES: [(&str, u16); 33] = [
     (ROPE, 0),
     (MAGNET, 0),
     (COG_Y, 0),
+    (LINEAR_CHASSIS_X, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own

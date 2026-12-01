@@ -590,16 +590,23 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
             continue;
         }
         // Its actors first (`tickActors`); while one stalls, the pulley holds (`isStalled`).
+        let mut resumed = false;
         if let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
             let at = pulley_origin(&p, p.offset);
+            let was = carried.stalled;
             let stalled = actors::tick_actors(lv, pos, &mut carried, at);
             carried.stalled = stalled;
             super::actor_draw::show_actors(lv, pos, pos, &carried);
             PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
             if stalled {
                 with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+                // Clients hear when it stalls (`ContraptionStallPacket`).
+                if !was {
+                    show_pulley(lv, pos);
+                }
                 continue;
             }
+            resumed = was;
         }
         let before = p.offset;
         let step = {
@@ -628,6 +635,9 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
             crate::glue::advancements::award_placer(lv, pos, "pulley_maxed");
         }
         with_world(|w| w.dims[dim].lifts.pulleys.insert(pos, p));
+        if resumed {
+            show_pulley(lv, pos);
+        }
         match step {
             // Its offset is saved now and then while it moves, as a piston's is.
             Step::Move(_) if lv.game_time() % 10 == 0 => mark_unsaved(lv, pos),
@@ -824,6 +834,8 @@ fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(p) = with_world(|w| w.dims[dim].lifts.pulleys.get(&pos).cloned()).flatten() else {
         return;
     };
+    let stalled =
+        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|carried| carried.stalled));
     // The magnet and rope are drawn with it (`draw_hanging`).
     let origin = saturating_sub(add(p.anchor, [0, p.initial, 0]), pos);
     draw::show_glide(
@@ -835,7 +847,11 @@ fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             blocks: &p.blocks,
             dir: [0, -1, 0],
             offset: p.offset,
-            per_tick: if p.waiting { 0.0 } else { p.speed(p.rpm) },
+            per_tick: if p.waiting || stalled {
+                0.0
+            } else {
+                p.speed(p.rpm)
+            },
             clamp: Some(match p.limit {
                 Some(l) => ((p.offset - l).max(0.0), (p.offset + l).min(p.range as f32)),
                 None => (0.0, p.range as f32),
@@ -856,7 +872,10 @@ fn show_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     .flatten() else {
         return;
     };
-    draw::show_elevator(lv, pos, &e, rpm, target);
+    // A stalled elevator is shown at rest (`ContraptionStallPacket`).
+    let stalled =
+        PULLEY_CARRIED.with_borrow(|c| c.get(&(dim, pos)).is_some_and(|carried| carried.stalled));
+    draw::show_elevator(lv, pos, &e, if stalled { 0.0 } else { rpm }, target);
 }
 
 /// `ElevatorColumn.compileNamesList`: the floors of `column`, bottom up, each an elevator
@@ -1100,6 +1119,7 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
         with_world(|w| w.dims[dim].lifts.travelling.iter().copied().collect()).unwrap_or_default();
     for pos in travelling {
         // Its actors first (`tickActors`); while one stalls, the elevator holds.
+        let mut resumed = false;
         if let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
             let at = with_world(|w| {
                 w.dims[dim].lifts.elevators.get(&pos).map(|e| {
@@ -1111,13 +1131,18 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
                 })
             })
             .flatten();
+            let was = carried.stalled;
             let stalled = at.is_some_and(|at| actors::tick_actors(lv, pos, &mut carried, at));
             carried.stalled = stalled;
             super::actor_draw::show_actors(lv, pos, pos, &carried);
             PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
             if stalled {
+                if !was {
+                    show_elevator(lv, pos);
+                }
                 continue;
             }
+            resumed = was;
         }
         let rpm = speed(dim, pos);
         let done = with_world(|w| {
@@ -1160,8 +1185,10 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
         if let Some(c) = reached {
             trigger_contact(lv, c, now);
         }
-        if settled {
+        if settled || resumed {
             show_elevator(lv, pos);
+        }
+        if settled {
             mark_unsaved(lv, pos);
         }
     }
@@ -2235,8 +2262,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
         }
         if let Held::Pulley(x) = &mut held {
-            x.limit =
-                super::limit_from_nbt(dim, pos, c).map(|l| crate::glue::finite_f32(l).max(0.0));
+            x.limit = super::limit_from_nbt(dim, pos, c);
         }
         // Its actors found again from its blocks, with what it carried besides.
         let extras = actors::extras_from_nbt(c);
@@ -2639,6 +2665,52 @@ mod tests {
                     sorted.sort();
                     assert_eq!(saved.len(), 12);
                     assert_eq!(saved, sorted);
+                });
+            },
+        );
+    }
+
+    /// A pulley running at 64 rpm moves 64 / 512 blocks a tick; clients are told 0 while an
+    /// actor stalls it (`ContraptionStallPacket`).
+    #[test]
+    fn a_stalled_pulley_is_shown_at_rest() {
+        use crate::glue::trains::test_server::{BELT, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::a_stalled_pulley_is_shown_at_rest",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    // Any block with a block entity in the fake level holds what is shown.
+                    let pos = [0, 70, 0];
+                    let belt = s.state(BELT);
+                    assert!(s.level().set_state(pos, belt, update_all()));
+                    let mut p = create_engine::pulley::Pulley::new([0, 60, 0], 3, 20, Vec::new());
+                    p.rpm = 64.0;
+                    with_world(|w| w.dims[0].lifts.pulleys.insert(pos, p));
+                    let per_tick = |s: &mut TestServer, stalled: bool| {
+                        PULLEY_CARRIED.with_borrow_mut(|c| {
+                            c.insert(
+                                (0, pos),
+                                Carried {
+                                    stalled,
+                                    ..Carried::default()
+                                },
+                            )
+                        });
+                        show_pulley(&mut s.level(), pos);
+                        let Some(Tag::Compound(shown)) = s.entity_data[&pos].get(&draw::KEY.into())
+                        else {
+                            panic!("nothing shown");
+                        };
+                        match shown.get(&"PerTick".into()) {
+                            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+                            other => panic!("no speed: {other:?}"),
+                        }
+                    };
+                    assert_eq!(per_tick(&mut s, true), 0.0);
+                    assert_eq!(per_tick(&mut s, false), 0.125);
                 });
             },
         );

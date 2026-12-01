@@ -203,6 +203,61 @@ impl Segment {
         }
     }
 
+    /// `BeltBlock.transform` (BeltBlock.java:633-725; `rotate` :616): the segment after `turns` quarter turns about `axis`
+    /// (`StructureTransform.rotation.ordinal()`, [`crate::contraption::clockwise_turns`]).
+    /// About the vertical it is `BeltBlock.rotate`, about a level axis `transformInner`.
+    pub fn turned(self, axis: Axis, turns: u8) -> Segment {
+        use crate::wrench::clockwise;
+        let ccw = |d: Dir| (0..3).fold(d, |d, _| clockwise(d, Axis::Y));
+        let mut s = self;
+        if axis == Axis::Y {
+            let facing = (0..turns).fold(s.facing, |d, _| clockwise(d, Axis::Y));
+            if s.slope == Slope::Vertical && facing.positive() != s.facing.positive() {
+                s.part = match s.part {
+                    Part::Start => Part::End,
+                    Part::End => Part::Start,
+                    p => p,
+                };
+            }
+            s.facing = facing;
+            return s;
+        }
+        let flip = |slope| match slope {
+            Slope::Upward => Slope::Downward,
+            Slope::Downward => Slope::Upward,
+            s => s,
+        };
+        if !matches!(s.slope, Slope::Upward | Slope::Downward) {
+            for _ in 0..turns {
+                let d = s.facing;
+                let along = d.axis() == axis;
+                (s.facing, s.slope) = match s.slope {
+                    Slope::Vertical if along => (ccw(d), Slope::Sideways),
+                    Slope::Vertical if d.axis() == Axis::Z => (d.opposite(), Slope::Horizontal),
+                    Slope::Vertical => (d, Slope::Horizontal),
+                    Slope::Sideways if along => (d, Slope::Horizontal),
+                    Slope::Sideways => (ccw(d), Slope::Vertical),
+                    // Horizontal.
+                    _ if along => (d, Slope::Sideways),
+                    _ if d.axis() == Axis::Z => (d, Slope::Vertical),
+                    _ => (d.opposite(), Slope::Vertical),
+                };
+            }
+        } else if s.facing.axis() != axis {
+            for _ in 0..turns {
+                let downward = s.slope == Slope::Downward;
+                if s.facing.positive() ^ downward ^ (s.facing.axis() == Axis::Z) {
+                    s.slope = flip(s.slope);
+                } else {
+                    s.facing = s.facing.opposite();
+                }
+            }
+        } else if turns == 2 {
+            s.slope = flip(s.slope);
+        }
+        s
+    }
+
     /// `BeltBlock.getRotationAxis`.
     pub fn rotation_axis(&self) -> Axis {
         if self.slope == Slope::Sideways {
@@ -1839,6 +1894,61 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seg(facing: Dir, slope: Slope, part: Part) -> Segment {
+        Segment {
+            facing,
+            slope,
+            part,
+        }
+    }
+
+    /// Each case's result was found by turning the segment's `vector` about the axis by hand.
+    #[test]
+    fn a_belt_turns_about_a_level_axis_as_its_vector_does() {
+        use Slope::{Downward, Horizontal, Sideways, Upward, Vertical};
+        let p = Part::Middle;
+        for (from, axis, turns, to) in [
+            // South (+z) about x goes up, east (+x) about z goes down, north about x goes down.
+            ((Dir::South, Horizontal), Axis::X, 1, (Dir::South, Vertical)),
+            ((Dir::East, Horizontal), Axis::Z, 1, (Dir::West, Vertical)),
+            ((Dir::North, Horizontal), Axis::X, 1, (Dir::North, Vertical)),
+            // Along the axis it only lies on its side.
+            ((Dir::East, Horizontal), Axis::X, 1, (Dir::East, Sideways)),
+            (
+                (Dir::South, Horizontal),
+                Axis::X,
+                2,
+                (Dir::North, Horizontal),
+            ),
+            // Up (facing south) about x goes north; up (facing east) about x goes north, sideways.
+            ((Dir::South, Vertical), Axis::X, 1, (Dir::North, Horizontal)),
+            ((Dir::East, Vertical), Axis::X, 1, (Dir::North, Sideways)),
+            // Sideways south (+z) about x goes up.
+            ((Dir::South, Sideways), Axis::X, 1, (Dir::East, Vertical)),
+            // (1, 1, 0) about z: a quarter turn gives (1, -1, 0), a half turn (-1, -1, 0).
+            ((Dir::East, Upward), Axis::Z, 1, (Dir::East, Downward)),
+            ((Dir::East, Upward), Axis::Z, 2, (Dir::West, Downward)),
+            // About x it has no quarter turn form, and a half turn gives (1, -1, 0).
+            ((Dir::East, Upward), Axis::X, 1, (Dir::East, Upward)),
+            ((Dir::East, Upward), Axis::X, 2, (Dir::East, Downward)),
+        ] {
+            let turned = seg(from.0, from.1, p).turned(axis, turns);
+            assert_eq!((turned.facing, turned.slope, turned.part), (to.0, to.1, p));
+        }
+    }
+
+    /// `BeltBlock.rotate`: a vertical belt turned to the other end of its axis swaps its ends.
+    #[test]
+    fn a_vertical_belt_turned_about_y_swaps_its_ends_when_its_direction_flips() {
+        let start = seg(Dir::South, Slope::Vertical, Part::Start);
+        let turned = start.turned(Axis::Y, 1);
+        assert_eq!((turned.facing, turned.part), (Dir::West, Part::End));
+        let turned = seg(Dir::East, Slope::Vertical, Part::Start).turned(Axis::Y, 1);
+        assert_eq!((turned.facing, turned.part), (Dir::South, Part::Start));
+        let flat = seg(Dir::South, Slope::Horizontal, Part::Start).turned(Axis::Y, 1);
+        assert_eq!((flat.facing, flat.part), (Dir::West, Part::Start));
+    }
 
     #[test]
     fn eject_goes_along_the_chain_from_just_past_its_end() {
