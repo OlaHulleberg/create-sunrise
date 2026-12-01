@@ -804,8 +804,8 @@ fn flush_belt_drops(lv: &mut ServerLevel<'_>) {
 
 /// The level's block entities in `Level.blockEntityTickers` order, each at its turn after its
 /// `KineticBlockEntity.tick` ([`create_engine::world::BlockEntityTicks`]): pipes, tanks, spouts,
-/// drains, depots, ejectors, tunnels, funnels, belts and the processing machines, each applied
-/// before the next entity's turn.
+/// drains, depots, ejectors, tunnels, funnels, belts, the processing machines and the
+/// contraption anchors' assemblies, each applied before the next entity's turn.
 pub fn tick_transport(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     crate::glue::fluids::pipes::tick_pipes(lv);
@@ -912,6 +912,10 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             create_engine::world::EntityTurn::Crafter(p) => {
                 crate::glue::processing::crafter_turn(lv, p);
+                continue;
+            }
+            create_engine::world::EntityTurn::Assembly(p) => {
+                crate::glue::contraptions::assembly_turn(lv, p);
                 continue;
             }
             create_engine::world::EntityTurn::Belt(c) => c,

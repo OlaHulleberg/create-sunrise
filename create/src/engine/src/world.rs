@@ -575,6 +575,37 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// Whether the contraption anchor `block` at `pos` has an assembly or a stop to answer at
+    /// its next turn: a piston's, a bearing's, a clock's or a pulley's `assembleNextTick`, a
+    /// windmill's or a gantry carriage's queued assembly, an elevator's click.
+    pub fn assembles_next_tick(&mut self, block: Block, pos: [i32; 3]) -> bool {
+        self.assembly_queue(block).is_some_and(|q| q.contains(&pos))
+    }
+
+    /// The anchor at `pos` answers what [`Dimension::assembles_next_tick`] held for it
+    /// (`assembleNextTick = false`): whether there was anything.
+    pub fn answer_assembly(&mut self, block: Block, pos: [i32; 3]) -> bool {
+        let Some(q) = self.assembly_queue(block) else {
+            return false;
+        };
+        let before = q.len();
+        q.retain(|p| *p != pos);
+        q.len() != before
+    }
+
+    fn assembly_queue(&mut self, block: Block) -> Option<&mut Vec<[i32; 3]>> {
+        Some(match block {
+            Block::MechanicalPiston | Block::StickyMechanicalPiston => &mut self.piston_checks,
+            Block::MechanicalBearing => &mut self.bearing_checks,
+            Block::WindmillBearing => &mut self.windmill_assemble,
+            Block::ClockworkBearing => &mut self.lifts.clock_checks,
+            Block::RopePulley => &mut self.lifts.pulley_checks,
+            Block::ElevatorPulley => &mut self.lifts.elevator_clicks,
+            Block::GantryCarriage => &mut self.gantry_assemble,
+            _ => return None,
+        })
+    }
+
     /// The basin operator at `pos`: the state the mixer or the press there shares
     /// (`BasinOperatingBlockEntity`).
     pub fn operator_mut(&mut self, pos: [i32; 3]) -> Option<&mut crate::basin_operator::Operator> {
@@ -959,6 +990,12 @@ pub enum EntityTurn {
     Crusher([i32; 3]),
     /// `MechanicalCrafterBlockEntity.tick`.
     Crafter([i32; 3]),
+    /// A contraption anchor's `assembleNextTick` (or a gantry carriage's, a windmill's queued
+    /// assembly, an elevator's click), answered inside its own tick
+    /// (`LinearActuatorBlockEntity.tick`, `MechanicalBearingBlockEntity.tick`,
+    /// `ClockworkBearingBlockEntity.tick`, `GantryCarriageBlockEntity.tick`): the host assembles
+    /// or stops it before the next entity's turn ([`Dimension::assembles_next_tick`]).
+    Assembly([i32; 3]),
     /// `CrushingWheelBlockEntity.onSpeedChanged` of the wheels whose speed the last base tick
     /// changed: their controllers are looked at (`fixControllers`) before anything else ticks.
     Wheels,
@@ -1192,6 +1229,19 @@ impl BlockEntityTicks {
                 EntityTurn::Crusher(p)
             }
             Block::MechanicalCrafter => EntityTurn::Crafter(p),
+            Block::MechanicalPiston
+            | Block::StickyMechanicalPiston
+            | Block::MechanicalBearing
+            | Block::WindmillBearing
+            | Block::ClockworkBearing
+            | Block::RopePulley
+            | Block::ElevatorPulley
+            | Block::GantryCarriage => {
+                if !d.assembles_next_tick(block, p) {
+                    return None;
+                }
+                EntityTurn::Assembly(p)
+            }
             Block::Belt => {
                 if !Self::controller_turn(world, dim, p) {
                     return None;
@@ -5046,14 +5096,12 @@ impl CreateWorld {
     }
 
     /// The bearings' `MechanicalBearingBlockEntity.tick` at game time `now`: every structure's
-    /// angle steps to this tick ([`crate::bearing::Turn::settle`]), and the bearings with
-    /// `assembleNextTick` set are handed to the host for the rest of their tick.
-    pub fn bearings_ticked(&mut self, dim: usize, now: i64) -> Vec<[i32; 3]> {
-        let d = &mut self.dims[dim];
-        for m in d.windmills.values_mut() {
+    /// angle steps to this tick ([`crate::bearing::Turn::settle`]). A bearing's
+    /// `assembleNextTick` is answered at its own turn ([`EntityTurn::Assembly`]).
+    pub fn bearings_ticked(&mut self, dim: usize, now: i64) {
+        for m in self.dims[dim].windmills.values_mut() {
             m.turn.settle(now);
         }
-        std::mem::take(&mut d.bearing_checks)
     }
 
     /// A structure at `pos` loaded with a sequenced limit: the speed change told of it next
@@ -8727,6 +8775,70 @@ mod tests {
         std::iter::from_fn(|| turns.next(w)).collect()
     }
 
+    #[test]
+    fn a_flagged_anchor_assembles_at_its_own_turn_in_ticker_order() {
+        // `LinearActuatorBlockEntity.tick`, `MechanicalBearingBlockEntity.tick`,
+        // `ClockworkBearingBlockEntity.tick` and `GantryCarriageBlockEntity.tick` answer
+        // `assembleNextTick` inside their own tick: each flagged anchor gets its turn where its
+        // ticker stands, registered here from east to west; an unflagged one gets none.
+        let names = [
+            (
+                "create:mechanical_piston",
+                vec![
+                    ("axis_along_first", "true"),
+                    ("facing", "east"),
+                    ("state", "retracted"),
+                ],
+            ),
+            ("create:mechanical_bearing", vec![("facing", "up")]),
+            ("create:windmill_bearing", vec![("facing", "up")]),
+            ("create:clockwork_bearing", vec![("facing", "up")]),
+            ("create:rope_pulley", vec![("horizontal_axis", "x")]),
+            ("create:elevator_pulley", vec![("facing", "north")]),
+            (
+                "create:gantry_carriage",
+                vec![("axis_along_first", "false"), ("facing", "up")],
+            ),
+            (
+                "create:sticky_mechanical_piston",
+                vec![
+                    ("axis_along_first", "true"),
+                    ("facing", "east"),
+                    ("state", "retracted"),
+                ],
+            ),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let at = |i: i32| [7 - i, 64, 0];
+        for i in 0..8 {
+            w.block_changed(0, at(i), 0, 10 + i as u32);
+        }
+        let d = &mut w.dims[0];
+        d.piston_checks.push(at(0));
+        d.bearing_checks.push(at(1));
+        d.windmill_assemble.push(at(2));
+        d.lifts.clock_checks.push(at(3));
+        d.lifts.pulley_checks.push(at(4));
+        d.lifts.elevator_clicks.push(at(5));
+        d.gantry_assemble.push(at(6));
+        let assemblies: Vec<EntityTurn> = walk_turns(&mut w)
+            .into_iter()
+            .filter(|t| matches!(t, EntityTurn::Assembly(_)))
+            .collect();
+        assert_eq!(
+            assemblies,
+            (0..7)
+                .map(|i| EntityTurn::Assembly(at(i)))
+                .collect::<Vec<_>>()
+        );
+        assert!(w.dims[0].answer_assembly(Block::MechanicalBearing, at(1)));
+        assert!(!w.dims[0].answer_assembly(Block::MechanicalBearing, at(1)));
+        assert!(!w.dims[0].assembles_next_tick(Block::StickyMechanicalPiston, at(7)));
+    }
+
     /// The shared walk for `ticks` entity turns, ticking each ejector as its block entity does:
     /// its kinetic base (the walk's), then the depot behaviour it extends, then its own tick.
     fn walk_ejectors(w: &mut CreateWorld, ticks: usize) {
@@ -12314,7 +12426,8 @@ mod tests {
             structure(BearingKind::Mechanical, 0, turn(0.0, 90, 16.0, None)),
         );
         for now in 91..=99 {
-            assert_eq!(w.bearings_ticked(0, now), Vec::<[i32; 3]>::new());
+            w.bearings_ticked(0, now);
+            assert!(w.dims[0].bearing_checks.is_empty());
         }
         assert_eq!(
             w.dims[0].windmills[&bearing].turn,
@@ -12350,7 +12463,7 @@ mod tests {
         );
         assert!(w.dims[0].windmill_changes.contains(&bearing));
         // Its tick at 100 steps the rounded angle on, as Java's does, and uses up the limit.
-        assert_eq!(w.bearings_ticked(0, 100), vec![bearing, bearing]);
+        w.bearings_ticked(0, 100);
         assert_eq!(
             w.dims[0].windmills[&bearing].turn,
             turn(38.2, 100, -16.0, Some(85.2))
@@ -12426,7 +12539,8 @@ mod tests {
             },
         );
         w.tick(0, &mut Vec::new());
-        assert_eq!(w.bearings_ticked(0, 100), Vec::<[i32; 3]>::new());
+        w.bearings_ticked(0, 100);
+        assert!(w.dims[0].bearing_checks.is_empty());
         let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
         w.set_settings(
             0,

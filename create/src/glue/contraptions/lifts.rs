@@ -38,7 +38,7 @@ use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use create_engine::pos::saturating_sub;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// An elevator column's floors.
 type Floors = Vec<create_engine::elevator::Floor>;
@@ -291,6 +291,12 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     tick_elevators(lv);
     tick_contacts(lv);
     contact_names(lv);
+    show_changes(lv);
+}
+
+/// The clocks, pulleys and elevators that changed, to their clients.
+fn show_changes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
     let changes = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].lifts.changes);
         v.sort();
@@ -353,39 +359,11 @@ fn show_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     );
 }
 
-/// `ClockworkBearingBlockEntity.tick`: a bearing whose speed changed or that was clicked
-/// (`assembleNextTick`) assembles if it isn't running, comes apart if it is and stopped; running
-/// clocks turn their hands toward the day time, their clients told when a hand's speed changes.
+/// `ClockworkBearingBlockEntity.tick`: running clocks turn their hands toward the day time,
+/// their clients told when a hand's speed changes. A bearing whose speed changed or that was
+/// clicked answers at its turn ([`clock_turn`]).
 fn tick_clocks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mut checks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.clock_checks)).unwrap_or_default();
-    checks.sort();
-    checks.dedup();
-    for pos in checks {
-        let Some((Block::ClockworkBearing, info)) = create_info(lv.block(pos)) else {
-            continue;
-        };
-        let Some(facing) = info.facing else {
-            continue;
-        };
-        let rpm = speed(dim, pos);
-        let running = with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
-        if running {
-            if rpm == 0.0 {
-                disassemble_clock(lv, pos);
-            } else {
-                with_world(|w| {
-                    if let Some(c) = w.dims[dim].lifts.clocks.get_mut(&pos) {
-                        c.rpm = rpm;
-                    }
-                });
-                show_clock(lv, pos);
-            }
-        } else {
-            assemble_clock(lv, pos, facing, rpm);
-        }
-    }
     let running: Vec<([i32; 3], f32, Dir)> = with_world(|w| {
         w.dims[dim]
             .lifts
@@ -396,7 +374,9 @@ fn tick_clocks(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for (pos, rpm, facing) in running {
-        if rpm == 0.0 {
+        // One told of its speed answers it at its turn instead (`assembleNextTick` returns).
+        let flagged = with_world(|w| w.dims[dim].lifts.clock_checks.contains(&pos)) == Some(true);
+        if rpm == 0.0 || flagged {
             continue;
         }
         let sky = sky(lv, rpm, facing);
@@ -414,6 +394,36 @@ fn tick_clocks(lv: &mut ServerLevel<'_>) {
             show_clock(lv, pos);
         }
     }
+}
+
+/// `ClockworkBearingBlockEntity.tick` with `assembleNextTick` set, at the clock's turn: a
+/// still clock assembles its hands (`assemble`); a running one stopped puts them back
+/// (`disassemble`), one turning on goes on at its new speed.
+pub(super) fn clock_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some((Block::ClockworkBearing, info)) = create_info(lv.block(pos)) else {
+        return;
+    };
+    let Some(facing) = info.facing else {
+        return;
+    };
+    let rpm = speed(dim, pos);
+    let running = with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
+    if running {
+        if rpm == 0.0 {
+            disassemble_clock(lv, pos);
+        } else {
+            with_world(|w| {
+                if let Some(c) = w.dims[dim].lifts.clocks.get_mut(&pos) {
+                    c.rpm = rpm;
+                }
+            });
+            show_clock(lv, pos);
+        }
+    } else {
+        assemble_clock(lv, pos, facing, rpm);
+    }
+    show_changes(lv);
 }
 
 /// The clock's hand arrangement picked on its value box (`operationMode`): a running clock's
@@ -548,58 +558,18 @@ fn pulley_origin(p: &create_engine::pulley::Pulley, offset: f32) -> [f64; 3] {
     ]
 }
 
-/// `LinearActuatorBlockEntity.tick` for rope pulleys: speed changes start, stop or turn them
-/// (`assembleNextTick`); running ones move and stop at their ends, against the world, or (an
-/// empty rope) at the block they reach.
+/// `LinearActuatorBlockEntity.tick` for rope pulleys: running ones move and stop at their ends,
+/// against the world, or (an empty rope) at the block they reach. Speed changes are answered at
+/// the pulley's turn ([`pulley_turn`]).
 fn tick_pulleys(lv: &mut ServerLevel<'_>) {
-    use create_engine::pulley::{Step, grid_offset};
+    use create_engine::pulley::Step;
     let dim = lv.dim;
-    let mut checks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.pulley_checks)).unwrap_or_default();
-    checks.sort();
-    checks.dedup();
-    let mut later = Vec::new();
-    for &pos in &checks {
-        if !matches!(create_info(lv.block(pos)), Some((Block::RopePulley, _))) {
-            continue;
-        }
-        // Loaded moving, it goes on once its network has a speed.
-        if super::unsolved(dim, pos) {
-            later.push(pos);
-            continue;
-        }
-        let rpm = speed(dim, pos);
-        let running = with_world(|w| {
-            let limit = w.dims[dim].kinetics.sequence_limit(pos, true);
-            let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
-            // `onSpeedChanged`: one kept together by its mode moves again, and its limit
-            // starts again from the context it has now.
-            p.waiting = false;
-            if !super::keeps_loaded_limit(dim, pos) {
-                p.limit = limit;
-            }
-            if rpm != 0.0 {
-                p.speed_changed(rpm);
-            }
-            Some(grid_offset(p.offset, p.range))
-        })
-        .flatten();
-        match running {
-            Some(grid) if rpm == 0.0 => try_stop_pulley(lv, pos, grid),
-            Some(_) => show_pulley(lv, pos),
-            None if rpm != 0.0 => assemble_pulley(lv, pos, rpm),
-            None => {}
-        }
-    }
-    if !later.is_empty() {
-        with_world(|w| w.dims[dim].lifts.pulley_checks.extend(later));
-    }
-    let checked: HashSet<[i32; 3]> = checks.into_iter().collect();
     let moving: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].lifts.pulleys.keys().copied().collect()).unwrap_or_default();
     for pos in moving {
-        // A pulley told of its speed this tick only answers it (`sendData`).
-        if checked.contains(&pos) || super::unsolved(dim, pos) {
+        // A pulley told of its speed answers it at its turn instead (`sendData`).
+        let flagged = with_world(|w| w.dims[dim].lifts.pulley_checks.contains(&pos)) == Some(true);
+        if flagged || super::unsolved(dim, pos) {
             continue;
         }
         let Some(mut p) = with_world(|w| w.dims[dim].lifts.pulleys.remove(&pos)).flatten() else {
@@ -659,6 +629,49 @@ fn tick_pulleys(lv: &mut ServerLevel<'_>) {
             }
         }
     }
+}
+
+/// `LinearActuatorBlockEntity.tick` with `assembleNextTick` set, at the pulley's turn: a still
+/// pulley turning assembles (`assemble`), a moving one stopped comes apart or waits
+/// (`tryDisassemble`), one moving on is shown at its new speed (`sendData`).
+pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    use create_engine::pulley::grid_offset;
+    let dim = lv.dim;
+    if !matches!(create_info(lv.block(pos)), Some((Block::RopePulley, _))) {
+        return;
+    }
+    // Loaded moving, it goes on once its network has a speed.
+    if super::unsolved(dim, pos) {
+        with_world(|w| w.dims[dim].lifts.pulley_checks.push(pos));
+        return;
+    }
+    let rpm = speed(dim, pos);
+    let running = with_world(|w| {
+        if !w.dims[dim].lifts.pulleys.contains_key(&pos) {
+            return None;
+        }
+        // `onSpeedChanged`: one kept together by its mode moves again, and its limit
+        // starts again from the context it has now.
+        let limit = (!w.keeps_loaded_limit(dim, pos))
+            .then(|| w.dims[dim].kinetics.sequence_limit(pos, true));
+        let p = w.dims[dim].lifts.pulleys.get_mut(&pos)?;
+        p.waiting = false;
+        if let Some(limit) = limit {
+            p.limit = limit;
+        }
+        if rpm != 0.0 {
+            p.speed_changed(rpm);
+        }
+        Some(grid_offset(p.offset, p.range))
+    })
+    .flatten();
+    match running {
+        Some(grid) if rpm == 0.0 => try_stop_pulley(lv, pos, grid),
+        Some(_) => show_pulley(lv, pos),
+        None if rpm != 0.0 => assemble_pulley(lv, pos, rpm),
+        None => {}
+    }
+    show_changes(lv);
 }
 
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the
@@ -1035,22 +1048,24 @@ pub(super) fn elevator_controls_clicked(
     true
 }
 
-/// Elevators: clicked pulleys assemble or come apart (`clicked`); travelling ones move toward
-/// their column's floor and light its contact when they arrive; settled ones wait for a call.
+/// `ElevatorPulleyBlockEntity.clicked`, at the elevator's turn: a running one comes apart
+/// (`disassemble`), a still one assembles (`assembleNextTick`, `assemble`).
+pub(super) fn elevator_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let running = with_world(|w| w.dims[dim].lifts.elevators.contains_key(&pos)) == Some(true);
+    if running {
+        disassemble_elevator(lv, pos);
+    } else {
+        assemble_elevator(lv, pos);
+    }
+    show_changes(lv);
+}
+
+/// Elevators: travelling ones move toward their column's floor and light its contact when they
+/// arrive; settled ones wait for a call. Clicked pulleys answer at their turns
+/// ([`elevator_turn`]).
 fn tick_elevators(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mut clicks =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.elevator_clicks)).unwrap_or_default();
-    clicks.sort();
-    clicks.dedup();
-    for pos in clicks {
-        let running = with_world(|w| w.dims[dim].lifts.elevators.contains_key(&pos)) == Some(true);
-        if running {
-            disassemble_elevator(lv, pos);
-        } else {
-            assemble_elevator(lv, pos);
-        }
-    }
     let now = lv.game_time();
     // `SmartBlockEntity.tick`'s lazy tick, before the rest of each tick: every 4 ticks
     // (`LinearActuatorBlockEntity` rate 3) an elevator standing at its floor lights that floor's
@@ -2552,7 +2567,7 @@ mod tests {
                         moved(clock_entry(&one, &[STONE], 2, -1)),
                     ];
                     chunk_load(&mut lv, &lifts_data(damaged));
-                    assert!(ELEVATOR_MOVED.with_borrow(HashSet::is_empty));
+                    assert!(ELEVATOR_MOVED.with_borrow(std::collections::HashSet::is_empty));
                     assert!(PULLEY_CARRIED.with_borrow(HashMap::is_empty));
                     assert_eq!(saved_in_column(), 0);
 

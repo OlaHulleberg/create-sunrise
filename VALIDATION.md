@@ -33,6 +33,198 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Anchor assembly order and piston flags (#649, #653) in game on Dev `ba1f24e` (branch `fix/piston-assembly-order`)
+
+Re-check on 2026-12-01, after `a26c8ff0` and `9f3256fa` fixed the panic the section below found, of the Linux build of
+Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control socket), with launcher 1.3.7. The
+branch's own build is `git archive` of `create/` at `9f3256fa` plus the tag file of #359, `native-ba1f24e-1b59126053c3`,
+for the first four launches. **No panic and no "Mod callback disabled" at any point**: the host's log (`logs/latest.log`
+of the game home, kept per launch as `gv-664b-run{1,3,4,5,6,7}-host.log`; run 2's was read and not kept) has no
+`panicked`, `disabled` or `Mod callback` line in any of the seven launches and no `ERROR` line in the six kept, through
+a piston extending and retracting five times in a row and reversing in mid-move, a pulley rising, descending and
+reversing in mid-move, and six relaunches. The first difference's cause was read on two DEBUG builds of the same code,
+not committed: `native-ba1f24e-432b77c9a18f` (runs 5 and 6: a line in `gantries_to_nbt` and one in `entity_data::save`)
+and `cf74c9b2e78a` (run 7: each moving gantry's step and stop); their logs are `gv-debug-664b-run5-debug.log` and
+`gv-debug-664b-run7-debug.log` beside the screenshots. One new creative world `anchor664b` on a smooth stone platform at
+y 148 (x −8..60, z −10..70), relaunched for each reload. Rigs as in the section below:
+`create:piston_extension_pole[facing=east]` (x−1),
+`create:mechanical_piston[facing=east,axis_along_first=true,state=retracted]` (x) and a creative motor `[facing=down]`
+above, its default extending it; the chests `facing=north` with 3 diamonds and 2 iron ingots; glue with `/create_debug
+glue`. A motor was reversed on its value box with a clipboard (`copied_values.Speed`): a motor `[facing=down]` or
+`[facing=west]` generates its default 16 as `Gen: -16.0f` (`KineticBlockEntity.convertToDirection`, `:506-508`), so
+`Speed {Value: 16, Row: 1}` is that default and `{Value: 16, Row: 0}` reverses it. Under `tick freeze`, `tick step N`,
+with the pastes and the bearing clicks made while the game runs. The camera flew (creative flight's double tap of jump),
+since `tp` sets the player down on the ground; the chat was hidden for the shots. Compared with Create 6.0.11
+(`b62e837`) by its code: Java Create was not run. Screenshots `b664b-NN-…` are in `/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| 1. Short grass and a poppy in front of an extending piston | **Pass, as Create, on the branch's build.** Rigs at x 20–22 on z 0, 2, 4 and 6, short grass at (22,149,0) and (22,149,4), poppies at (22,149,2) and (22,149,6) (`01`); the four motors set frozen at T: T+1 `Speeds: [-16.0f, 0.0f]`, still `retracted`; T+2 `moving`, the poles gone, the four plants standing (`02`); T+11 the same (`03`); the motors of the z 4 and z 6 rigs removed at T+11: T+13 both `retracted` with their poles back and the grass and the poppy standing (`04`); the z 0 and z 2 rigs `moving` to T+33 and `extended` at T+34, 32 ticks after their assembly, `create:mechanical_piston_head[facing=east,type=normal]` in both plants' cells, one poppy item at (22.77, 149.85, 2.48) and nothing from the short grass (`05`, `06`). As the section below quotes: `PistonContraption.customBlockRemoval`'s `66 | 16` (`:225`), `Contraption.addBlocksToWorld`'s `world.destroyBlock(targetPos, shouldDropBlocks)` (`:1148`) and `LinearActuatorBlockEntity.tick`'s `if (getSpeed() == 0) tryDisassemble()` (`:95-110`). |
+| Re-check: a piston out and in several times, and reversed in mid-move | **Pass.** Pole (20,149,10), piston (21,149,10), a stone at (22,149,10): the motor placed, `extended` with the head at 22 and the stone at 23 (`12`); `Row 0`: `retracted`, the pole back, the stone left at 23 (`13`); `Row 1`: `extended` (`14`); `Row 0`: `retracted` (`15`); `Row 1`: `extended` (`16`); then `Row 0` at tick 16509 and `Row 1` at 16529, 18 ticks into the retraction: `moving` at 16535 and `extended` with its head again by 16549, never `retracted` (`17`). An `extended` piston whose motor is set again, to extend, stays `extended`, as `MechanicalPistonBlockEntity.assemble`'s "Check if not at limit already" (`:68-74`). |
+| 2. A lone belt segment in front of a piston or a bearing, by ticker order | **Pass, as Create.** Piston (1,149,10) with its pole (0,149,10) and motor (1,150,10) placed at T, its segment `/setblock`ed at (2,149,10) at T+1: T+2 `moving` with `States: [head, pole, create:belt[…]]` and the segment's cell air, taken in the piston's turn; at T+34 `extended`, the head at (2,149,10) and the segment at (3,149,10); at T+35 its cell air with a connector at (3.58, 149.32, 10.38) and a shaft at (3.5, 149.66, 10.5) (`07`–`09`). Segment (2,149,12) placed first, then the pole, piston and motor: at T+1 its cell air with a connector at (2.32, 149.25, 12.62) and a shaft at (2.5, 149.5, 12.5), and the piston out at T+34 with its head alone, (3,149,12) air (`08`, `09`). Bearing (30,150,20) `facing=up` on a motor (30,149,20), its segment at (30,151,20) placed at T+1: T+2 `Contraption {States: ["create:belt[…part=start…]"], Blocks: [0, 1, 0], Since: 6431L, Rpm: 16.0f}`; its motor removed at T+36: T+37 `Speeds: [0.0f, 0.0f]` with no contraption, T+38 the cell air with a connector at (30.46, 151.68, 20.39) and a shaft at (30.5, 151.78, 20.5) (`10`, `11`). Segment (30,151,22) first, then the motor (30,149,22) and the bearing (30,150,22): at T+1 its cell air with a connector at (30.34, 151.18, 22.58) and a shaft at (30.5, 151.5, 22.5), the bearing at `Speeds: [16.0f, 0.0f]` with no contraption (`10`, `11`). As `LinearActuatorBlockEntity.tick` (`:95-110`), `MechanicalBearingBlockEntity.tick` (`:228-252`) and `BeltBlock.initBelt`'s `if (beltChain.size() < 2) { world.destroyBlock(currentPos, true); return; }` (`:443-445`), run from `BeltBlockEntity.tick` (`:111-114`) at a segment's first tick. |
+| 3. Regression: each anchor assembles, moves and places back stone + planks + a chest of items | **Pass, as Create.** Piston: pole (0,149,30), piston (1,149,30), stone (2), planks (3), chest (4) (`18`); the motor at T″, T″+2 `moving` with the three cells air, the contraption holding head, pole, stone, planks and chest (`20`); T″+34 `extended`, head (2), stone (3), planks (4), chest (5) with the items (`21`); its motor removed while extended: `Speeds: [0.0f, 0.0f]`, still `extended`, as `tick`'s `if (getSpeed() != 0) assemble()` under a `running` of false (`:102-106`); set again and reversed: `retracted`, the pole back at (0,149,30), the structure left at 3–5, a normal piston pulling nothing; extended again and the motor removed 6 ticks after the paste: `retracted`, stone (2), planks (3), chest (4) with the items (`22`); removed 26 ticks after the paste: `extended` with the structure at 3–5, as `getGridOffset`'s `clamp((int) (offset + .5f), 0, getExtensionRange())` (`:179-181`). Sticky piston (1,149,32) with the same structure: `extended` with its head `type=sticky` (2), stone (3), planks (4), chest (5) with the items (`23`); its motor reversed: `retracted`, the pole back, the stone back at 2, the planks and the chest, unglued, where they were at 4 and 5 with the items (`24`), as `PistonContraption.addToInitialFrontier`'s `if (offset == 1 && retracting) return true` (`:165`). Mechanical bearing (10,150,40) `facing=up` on a motor (10,149,40), stone (10,151,40), planks (11,151,40), chest (12,151,40) glued (`19`): an empty-hand click at (10.5, 150.9, 40.0), the top edge of its north face, and one stepped tick: `Contraption {Blocks: [0, 1, 0, 1, 1, 0, 2, 1, 0], Since: 18678L, Rpm: 16.0f}`, the cells air; 19 stepped ticks (`25`); the click again, one stepped tick: no contraption, stone (10,151,40), planks (10,151,39), chest (10,151,38) `facing=west` with the items (`26`). Windmill bearing (20,150,50) `facing=up` on `create:gearbox[axis=x]` (20,149,50), a sail frame (20,151,50), 8 `create:white_sail[facing=up]`, the stone (20,152,50) on the frame, planks (21,152,50) and chest (22,152,50) glued to it (`create_debug glue 20 151 50 22 152 50`): an empty-hand click at (20.5, 150.7, 50.0) and one stepped tick: `Gen: 1.0f`, `Speeds: [1.0f, 0.0f]`, `sails: [9, 1, 0, 0]`, 12 states in `Contraption`, the gearbox at 1 rpm in a network of `Size: 2`; 100 stepped ticks: the sails and the structure turned 30° (`27`); 160: 48° (`28`); the click again, one stepped tick: `Speeds: [0.0f, 0.0f]`, frame, 8 sails, stone, planks and chest `facing=north` back where built, with the items (`29`), as `MechanicalBearingBlockEntity.disassemble`'s `angle = 0; … if (isWindmill()) applyRotation();` before `movedContraption.disassemble()` (`:208-216`). Clockwork bearing (40,150,50) `facing=up`, the hour hand a stone (40,151,50) with planks (41,151,50) glued to it, the minute hand the chest (40,152,50) on the axis: the motor (40,149,50) at T, T+2 `Contraption {Blocks: [0, 1, 0, 1, 1, 0], Blocks2: [0, 2, 0], Since: 18869L}`, the cells air, the storage holding the chest's items; running at daytime 13000, `Angle: 150.0f` with `Speed: 0.0f` (19:00 on the 12-hour dial of `getHourTarget`'s `-360 / 12f * (hours % 12)`, `:182-192`), the chest at 0°; `time set 18000`: `Speed: -2.4f`, `Angle: 147.6f`, then `Angle: 0.0f`; the motor removed: stone (40,151,50), planks (41,151,50), chest (40,152,50) `facing=north` with the items (`31`), as `ClockworkBearingBlockEntity.disassemble`'s `hourAngle = 0; minuteAngle = 0; applyRotations();` (`:278-280`). Gantry: `create:gantry_shaft[facing=east]` (31–36,149,60), a carriage `facing=up` (32,150,60) with stone (32,151,60), planks (33,151,60) and chest (34,151,60) glued (`32`); a motor `[facing=east]` (30,149,60) under `tick freeze`: 3 stepped ticks and the carriage and the three cells are air, the shaft under the carriage holding `Contraption {Blocks: [0, 0, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0], PerTick: -0.03125f, Dir: [1, 0, 0]}`; the carriage at (31,150,60), the shaft's start, with the structure at x 31–33 and the items (`34`): DEBUG (run 7) `gantry tick: start [32, 150, 60] offset -0.46875 move -0.03125 (game time 31851)` then `gantry stop: … offset -0.5 -> carriage [31, 150, 60] (game time 31852)`, 16 ticks, as `GantryContraptionEntity.checkPinionShaft` reads the shaft under the carriage's centre and disassembles once `canAssembleOn()` is false there, a `START` at a negative pinion speed (`:129-142`; `GantryShaftBlockEntity.canAssembleOn` `:82-100`, `getPinionMovementSpeed` `:103-108`). A motor `[facing=west]` (37,149,60) instead: `PerTick: 0.03125f`, still moving at 43 (`33`) and 123 ticks (`35`), then the carriage at (36,150,60), the shaft's end, with the structure at x 36–38 and the items (4.5 blocks, between 123 and 163 ticks); the east motor again: back to (31,150,60) with the structure at 31–33, 5 blocks, between 123 and 163 ticks. Rope pulley (40,154,60) `[axis=x]`, two ropes, a magnet, the stone glued to it, the planks and the chest (`36`): a motor `[facing=west]` (41,154,60), 3 stepped ticks: `Speeds: [-16.0f, 0.0f]`, the ropes and the magnet gone, `Contraption {Blocks: [0, 0, 0, 1, 0, 0, 2, 0, 0], Rope: 1b, Min: 0.0f, Max: 217.0f, Dir: [0, -1, 0], PerTick: -0.03125f, Offset: 3.0f}`; by 103 stepped ticks `Stop(0)`: stone (40,153,60), planks (41,153,60), chest (42,153,60) with the items, no rope or magnet (`38`); a motor `[facing=east]` (39,154,60) instead: `Speeds: [16.0f, 0.0f]`, `PerTick: 0.03125f`, descending (`39`); reversed in mid-move, `Row 0` at tick 38322 (`Speeds: [-16.0f, 0.0f]`, `PerTick: -0.03125f`, rising) and `Row 1` at 38400 (`PerTick: 0.03125f`): moving at 38469 and set down by 38505 at `Stop(4)`, magnet (40,150,60), rope (40,151–153,60), stone (40,149,60) on the platform, planks, chest with the items (`40`, `41`), as `PulleyBlockEntity.assemble`'s `getSpeed() > 0 ? Direction.DOWN : Direction.UP` (`:138`). |
+| 3 (continued). Save/reload once | **Pass for the piston, the windmill, the clockwork, the pulley and the bearing; the gantry's carriage and structure are lost (difference 1).** (a) Frozen with the piston (1,149,30) `moving`, carrying head, pole, stone, planks and chest (`42`), the clockwork assembled and the windmill assembled (`43`); after quit and relaunch the piston `extended` with head (2), stone (3), planks (4), chest (5) and the items (`44`), the clockwork still assembled (`Angle: -90.0f`), the windmill still assembled (`Angle: 4.5f, Since: 26451`, the gearbox at 1 rpm); the clockwork's motor removed and the windmill clicked: both set down with the items (`45`). (b) Quit with the game running while the pulley was on its way up (`Speeds: [-16.0f, 0.0f]`, `PerTick: -0.03125f`, the magnet's and the stone's cells air) and the gantry carriage on its way east (no carriage cell, `Contraption` on the shaft at (31,149,60)); after the relaunch the pulley went on rising to `Stop(0)` (`PulleyRest: 0`, stone (40,153,60), planks, chest with the items), and the gantry's shaft stood empty: no carriage, stone, planks or chest in the world, no drop (`46`). (c) The bearing assembled by a click (`Blocks: [0, 1, 0, 0, 1, -1, 0, 1, -2]`), quit; after the relaunch still assembled (`Angle: 124.8f, Since: 29031`, `Speeds: [16.0f, 0.0f]`, the cells air, `47`); its motor removed: no contraption, stone (10,151,40), planks (10,151,41), chest (10,151,42) `facing=east` with the items, the quarter nearest its angle at the removal (`48`), as in the #652 section. A gantry that had stopped before its quit (carriage at (36,150,60), structure at 36–38) reloaded whole with the items. |
+
+Differences from Create:
+
+1. **A gantry saved while its carriage moves loses the carriage and its structure.** Unchanged from the section below on
+   `9f3256fa` (the two commits touch neither path). DEBUG (`gv-debug-664b-run5-debug.log`, build `432b77c9a18f`; a
+   carriage moving east from (31,150,60), `ctl save`): every half second `gantries_to_nbt: entry at start [31, 150, 60]
+   (cell block id 0, carriage_facing Up), 4 blocks, offset 0.03125` … `1.96875` and `entity_data::save chunk [1, 3]:
+   entry at [31, 150, 60] dropped: block id 0 is no Create block`. The moving gantry is written as a column entry at
+   `pos = g.start` (`gantries_to_nbt`, `bearings.rs:1791`), the carriage's own cell, which is air while the carriage is
+   carried, and `entity_data::save` keeps only the entries whose cell holds a Create block
+   (`glue/entity_data.rs:235-236`), so nothing is written: after the reload no carriage, stone, planks or chest, no
+   contraption on any shaft and no item entity (`46`). In Create the carriage and its blocks belong to the
+   `GantryContraptionEntity`, saved with it: `AbstractContraptionEntity.addAdditionalSaveData` → `writeAdditional`'s
+   `compound.put("Contraption", contraption.writeNBT(registries, spawnPacket))` (`:612-618`). The same code is on
+   `main`: `gantries_to_nbt` and `entity_data.rs` are identical at `b338b215` and `9f3256fa`.
+
+Found on the way:
+- **A gantry carriage whose shaft is gone stays.** A `create:gantry_carriage[facing=down]` set above a shaft (its shaft
+  side pointing at air) and one `facing=up` whose shaft (32,149,60) was then removed both stayed, no drop (run 6).
+  Create destroys it: `GantryCarriageBlock.canSurvive` wants a gantry shaft at `pos.relative(FACING.getOpposite())`
+  (`:35-40`), `neighborChanged`'s `if (updatePos.equals(pos.relative(state.getValue(FACING).getOpposite())) &&
+  !canSurvive(state, world, pos)) world.destroyBlock(pos, true)` (`:80-85`) and `GantryCarriageBlockEntity.initialize`'s
+  `if (!getBlockState().canSurvive(level, worldPosition)) level.destroyBlock(worldPosition, true)` (`:52-56`). The port
+  has no `can_survive` for the carriage (read in the code, not traced with DEBUG); outside this PR. A carriage's
+  `facing` points away from its shaft (`getFacingForPlacement` is the clicked face, `GantryCarriageBlock.java:54-55`):
+  `facing=up` on top of a shaft, `axis_along_first=true` for a shaft along x (`getValidGantryShaftAxis`, `:111-121`);
+  the `facing=down` one above a shaft stays at `Speeds: [0.0f, 0.0f]` and never assembles.
+- The section below's "not traced" paste: a motor's stored speed is 16 by default and `convertToDirection` negates it
+  for `facing=down` and `facing=west`, so `Speed {Value: 16, Row: 1}` changes nothing on such a motor and `{Value: 16,
+  Row: 0}` reverses it. `ctl select` right after `/give` can run before the hotbar syncs: the click then goes out with
+  an empty hand and breaks the motor (one motor lost that way and set again).
+- Under `tick freeze` a click on a bearing is not answered: click while the game runs, and with an empty hand (a right
+  click with the clipboard in hand copies).
+- The host's `logs/` keeps the last seven logs of a day, named as they are rotated: this run's launches pushed the
+  section below's two oldest (07:46) out and renamed the rest, whose copies are kept beside the screenshots as
+  `gv-debug-664-host-2026-12-01-N.log.gz`.
+- `tp` puts the player on the heightmap's ground through command-placed pillars: a stone pillar set with `/fill` or
+  `/setblock` does not hold the player here, where the section below's camera stood on one. Creative flight (two taps of
+  jump) keeps the camera where `tp` sets it.
+- Each `sunrise-ctl` call is two or three game ticks: a paste, `ctl wait 10`, a read and a `/setblock` removed the motor
+  26 ticks after the paste.
+- The block data of a moving piston, bearing or clockwork under `tick freeze` is written when its turn changes, not each
+  tick (`Offset: 0.0f` at T+11, `Angle: 0.3f` after 100 stepped ticks of a windmill).
+
+Not run: Java Create; survival; an elevator, a cart assembler (#663) and the pistons' other movement modes; a gantry's
+or a bearing's speed change in mid-move (a piston's and a pulley's were); a gantry saved while moving after a fix;
+`main`'s build.
+
+## Anchor assembly order and piston flags (#649, #653) in game on Dev `ba1f24e` (branch `fix/piston-assembly-order`)
+
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+control socket), with launcher 1.3.7. The branch's own build is `git archive` of `create/` at `d84254c0` plus the one
+uncommitted tag file of #359 (`data/c/tags/block/barrels.json`), `native-ba1f24e-4b1697c90e4d`. **It panics inside its
+level tick at a piston's first turn after its assembly, and the host then disables that hook for the session: nothing
+Create does in a level tick runs any more (first difference below).** Rows 2 and 3, and row 1's second half, were
+therefore taken on DEBUG builds of the same code with that one nested borrow undone, not committed:
+`native-ba1f24e-83ac8f0f2ea3` (DEBUG lines: each `world_running` change, each solve, each moving piston's inputs, each
+assembly turn, each block write with its flags), `500bc023afb4` (a backtrace when `with_world` is entered while
+borrowed), `90bb61abf34e` (the undo: `piston_turn` and `pulley_turn` read `keeps_loaded_limit` on the world they
+already hold), `e8601dccfce2` (the pulley's per-tick state) and `17c4cc54d0ef` (the gantry's). Their logs are
+`gv-debug-664-run1` (world `anchor664d`, stepped), `run2` (its reload, with the backtrace), `run4`–`run7` (world
+`anchor664w`), each `-debug.log`, and `gv-debug-664-host-errors.log` beside the screenshots.
+Worlds: `anchor664` for the branch's build, `anchor664d` for the first DEBUG runs and `anchor664w` for the rest (the
+first two removed afterwards), all new creative worlds on a smooth stone platform at y 148. Pistons:
+`create:piston_extension_pole[facing=east]` (x−1),
+`create:mechanical_piston[facing=east,axis_along_first=true,state=retracted]` (x) and a creative motor `[facing=down]`
+above, its default −16 at the piston extending it (16 rpm is 0.03125 blocks a tick, 32 ticks a block); the plants at
+x+1 on the platform. Belts were placed with `/setblock` under `tick freeze`; the bearings, the windmill and the
+structures with stone, oak planks and a chest `facing=north` of 3 diamonds and 2 iron ingots, glued with
+`/create_debug glue`; the camera stood on stone pillars, since `tp` sets the player down on the ground; the chat was
+hidden for the shots. Compared with Create 6.0.11 (`b62e837`) by its code: Java Create was not run. Screenshots
+`b664-NN-…` are in `/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| 1. Short grass and a poppy in front of an extending piston | **Pass, as Create, on the DEBUG builds; the branch's build gets two ticks in.** The branch's build, world `anchor664`: grass at (2,149,0) and (2,149,4), poppies at (2,149,2) and (2,149,6) (`01`); the four motors set frozen at T, T+1: `Speeds: [-16.0f, 0.0f]`, still `retracted`; T+2: `moving`, the poles gone, the four plants standing (`02`); T+3 and T+12 the same (`03`, which already shows the host's notice of the first difference), and still at T+42 and 190 running ticks later, no head ever placed. DEBUG build `90bb61abf34e`, world `anchor664w`: the rig at x 20–22 (`06`); motors at T′, T′+2: `moving`, poles gone, plants standing (`07`); T′+11 the same (`08`); the motors of the z 4 and z 6 rigs removed at T′+11, T′+13: both `retracted` with their poles back and the grass and the poppy standing (`09`); the z 0 and z 2 rigs `moving` to T′+34, T′+35: `extended`, `create:mechanical_piston_head[facing=east,type=normal]` in both plants' cells, one poppy item at (22.43, 149.59, 1.24) and nothing from the short grass (`10`). DEBUG writes: `set_state [21, 149, z] -> "…state=moving" flags BlockUpdateFlags(82)`, the pole's removal 114, and at the end `[21, 149, z] -> "…state=extended" flags BlockUpdateFlags(19)` with `[22, 149, z] -> head flags BlockUpdateFlags(67)`; the stop short `[20, 149, z] -> pole flags BlockUpdateFlags(67)` and `[21, 149, z] -> "…state=retracted" flags BlockUpdateFlags(19)`. As `PistonContraption.customBlockRemoval`'s `world.setBlock(pos, blockState.setValue(MechanicalPistonBlock.STATE, PistonState.MOVING), 66 | 16)` (`:225`), `Contraption.addBlocksToWorld`'s `world.destroyBlock(targetPos, shouldDropBlocks)` (`:1148`, the drop only where a block lands) and `setBlock(targetPos, state, Block.UPDATE_MOVE_BY_PISTON | Block.UPDATE_ALL)` (`:1160`), `MechanicalPistonBlockEntity.disassemble`'s `3 | 16` (`:99-100`), `customBlockPlacement`'s (`:213-214`), and `LinearActuatorBlockEntity.tick`'s `if (getSpeed() == 0) tryDisassemble()` (`:95-110`). A piston extended by one pole leaves the pole's cell air: the pole lands in the piston's own cell, where `customBlockPlacement` places nothing. |
+| 2. A lone belt segment in front of a piston or a bearing, by ticker order | **Pass, as Create (DEBUG build `90bb61abf34e`).** Piston (1,149,10) with its pole and motor placed at T, its segment `/setblock`ed at (2,149,10) at T+1, after the flag: T+2 `set_state [2, 149, 10] -> "minecraft:air" flags BlockUpdateFlags(114)` in the piston's own turn, before any `initBelt`, the piston `moving` with the segment; at its end the head at (2,149,10) and the segment landed at (3,149,10), where it broke as a lone segment: a connector at (3.17, 149.47, 10.03) and a shaft at (3.5, 149.83, 10.5) (`11`). Segment (2,149,12) placed first, then the pole, piston and motor: at T+1 its cell air with a connector and a shaft at (2.49, 149.43, 12.31) and (2.5, 149.66, 12.5), and the piston then out with its head alone, (3,149,12) air (`11`). Bearing (30,150,20) `facing=up` on a motor, its segment at (30,151,20) placed at T+1: T+2 `Contraption {States: ["create:belt[…part=start…]"], Blocks: [0, 1, 0], Since: 1693, Rpm: 16.0f}`; its motor removed: no contraption, the segment's cell air, a connector and a shaft at its cell (`12`). Segment (30,151,22) first, then the motor and bearing: at T+1 its cell air with a connector and a shaft, the bearing at 16 rpm with no contraption (`12`). As `LinearActuatorBlockEntity.tick` (`:69-100`) and `MechanicalBearingBlockEntity.tick` (`:228-252`), each answering `assembleNextTick` in its own ticker before a segment registered after it, and `BeltBlockEntity.initBelt` (`:443-444`) destroying a lone segment at its first tick, as #646 found for one set down. |
+| 3. Regression: each anchor still assembles, moves and places back stone + planks + a chest of items | **Pass on the DEBUG builds, except the gantry's save (second difference).** Pistons: pole (0,149,30), piston (1,149,30), stone (2), planks (3), chest (4) (`13`); the motor at T″, T″+12 `moving` with the three cells air; the motor removed at T″+12, T″+14 `retracted` and the three blocks back at 2–4 with the items. Sticky piston (1,149,32) with the same structure (`14`): `extended` at T″+35, head (2), stone (3), planks (4), chest (5) with the items; its motor's setting reversed on its value box (`hz_motor`): `piston_turn … rpm=16`, `set_state [2, 149, 32] -> air 114`, `[3, 149, 32] -> air 114` (the head and the stone), then `[1, 149, 32] -> "…state=extended" 19`, `[0, 149, 32] -> pole 67`, `[2, 149, 32] -> stone 67`, `[1, 149, 32] -> "…state=retracted" 19`: the stone back at 2, the planks and the chest, unglued, where they were, with the items (`15`), as `PistonContraption.addToInitialFrontier`'s `if (offset == 1 && retracting) return true` (`:165`). Mechanical bearing (10,149,40) `facing=up` on a motor, the structure glued above: taken at T+2 (`Blocks: [0, 1, 0, 1, 1, 0, 2, 1, 0]`, `Since: 2390`); an empty-hand click at (10.5, 149.9, 40.0), the top edge of its north face, at 2409 (19 ticks, 91.2°), one stepped tick: stone (10,150,40), planks (10,150,39), chest (10,150,38) `facing=west`, the items kept, the writes 67 (`17`; `16` is the turning chest close up). Windmill bearing (20,149,50) `facing=up` on `create:gearbox[axis=x]`, a sail frame, 8 `create:white_sail[facing=up]`, the stone on the frame glued to it and the planks and chest glued to it (`18`): an empty-hand click at (20.5, 149.8, 50.0) and one stepped tick: `Gen: 1.0f`, 12 blocks in `Contraption`, `sails: [9, 1, 0, 0]`, the gearbox at 1 rpm in a network of `Size: 2`; 100 ticks 30° (`19`), 160 ticks 48.0° (`20`); a second click at (20.28, 149.62, 50.0) and one stepped tick: all 12 back where they were built, the chest `facing=north` with the items (`21`), as `MechanicalBearingBlockEntity.disassemble`'s `angle = 0; … if (isWindmill()) applyRotation();` before `movedContraption.disassemble()` (`:208-225`). Clockwork bearing (40,149,50) `facing=up` on a motor, the hour hand a stone with planks glued beside it and the minute hand the chest on the axis: taken at T+2 (`Blocks: [0, 1, 0, 1, 1, 0] Speed: 2.4f`, `Blocks2: [0, 2, 0] Speed2: 4.8f`); at 2612 `Angle: 90.0f, Angle2: 30.0f, Speed: 0.0f, Speed2: 0.0f` (09:00), at 2624 `Angle2: 24.0f` following the time (`22`); the motor removed, two stepped ticks: stone, planks and the chest `facing=north` back in a line with the items (`23`), as `ClockworkBearingBlockEntity.disassemble`'s `hourAngle = 0; minuteAngle = 0; applyRotations();` (`:274-292`). Gantry: `create:gantry_shaft[facing=east]` (31–36,149,60), a carriage `facing=up` on 32 with the stone glued to it, the planks and the chest (`24`); a motor `[facing=east]` at (30,149,60): three stepped ticks and the carriage and the three blocks are gone (writes 114); 20 more and the carriage at (31,150,60), the shaft's start, with stone, planks and chest at x 31–33 and the items, the writes 67 (`25`); a motor `[facing=west]` at (37,149,60) instead: `start=[31, 150, 60]`, `shaft=Some((East, Start, false))`, `Move(0.03125)` a tick to `Stop` at (36,150,60) with the blocks at x 36–38 (`33`), as `GantryCarriageBlockEntity.tick` (`:63-72`) and `tryAssemble`. Rope pulley (40,154,60) `[axis=x]`, two ropes, a magnet, the stone glued to it, the planks and the chest (`26`): a motor above it does nothing, its shafts are on its `axis` faces (`PulleyBlock extends HorizontalAxisKineticBlock`); a motor `[facing=west]` at (41,154,60): three stepped ticks and `Speeds: [-16.0f, 0.0f]`, the ropes and the magnet gone with writes 66, the structure with 114, `Contraption {Blocks: [0, 0, 0, 1, 0, 0, 2, 0, 0], Rope: 1b, Min: 0.0f, Max: 217.0f, Dir: [0, -1, 0], PerTick: -0.03125f}`; it rose: `offset=1.03125` at 2769, `Stop(0)` at 2801, stone (40,153,60), planks (41), chest (42) with the items, no rope or magnet (`28`); a motor `[facing=east]` at (39,154,60) instead: `Speeds: [16.0f]`, it descended to `Stop(4)`: magnet (40,150,60), rope (40,151–153,60) with writes 66, stone (40,149,60) on the platform, planks, chest with the items (`34`), as `PulleyBlockEntity.assemble`'s `getSpeed() > 0 ? Direction.DOWN : Direction.UP` (`:138`) and `disassemble`'s rope and magnet under `if (offset > 0)`. |
+| 3 (continued). Save/reload | **Pass, except the gantry (second difference).** (a) Frozen with the piston (1,149,30) `moving`, carrying head, pole, stone, planks and chest (`29`), the clockwork assembled (`Angle: 30.0f, Angle2: -72.0f`) and the windmill assembled (12 blocks, `Since: 3834`); after quit and relaunch the piston `extended` with head (2), stone (3), planks (4), chest (5) and the items (`30`), the clockwork still assembled (`Angle2: -100.8f, Speed2: -1.2f`), the windmill still assembled (12 blocks, `Angle: 22.8f, Since: 3909`); the clockwork's motor removed and the windmill clicked, two stepped ticks: both set down with the items. (b) Frozen with the bearing assembled (3 blocks, `Since: 3976`), the pulley on its way down and the gantry carriage on its way east (`31`); after the relaunch (`gv-debug-664-run6`): the loaded pistons answered their load flags at their turns without changing (`piston_turn [1, 149, 0] … running=None … state=extended`), the pulley re-flagged at 4382 and went on (`offset 0.59375` → `Stop(4)`, `34`), the bearing still assembled (`Angle: 105.6001f, Since: 4373`) and set down a quarter on from where it was taken by its motor's removal, stone (10,150,40), planks (9,150,40), chest (8,150,40) `facing=south` with the items (`35`); the gantry's carriage, stone, planks and chest were gone (`32`). The pulley's rise in the row above went over a reload too: saved moving, `offset=1.03125` at 2769 on the load, `Stop(0)` at 2801 (`gv-debug-664-run5`). |
+
+Differences from Create:
+
+1. **The branch's build panics at a piston's first turn after its assembly, and Create's level tick stops for the
+   session.** What a player sees: the piston's head slides out on the screen while the world's cells stay `moving`
+   and the head is never placed (`03`, `04`); the host's red notice "Mod callback disabled — create panicked in
+   level_tick_post" (`03`); a creative motor placed afterwards never gets a speed (`Speed: 0.0f, NeedsSpeedUpdate: 1b`
+   870 ticks later); a lone belt segment never breaks; the same on loading a world saved with a piston mid-move.
+   DEBUG (`gv-debug-664-run1`, stepped): the motor at 1348, at 1349 `solve at game time 1349: events=2,
+   piston_checks=[[1, 149, 0]]`; at 1350 `assembly_turn [1, 149, 0] MechanicalPiston … answered=Some(true)`,
+   `piston_turn … rpm=-16 running=None`, `set_state [0, 149, 0] -> "minecraft:air" flags BlockUpdateFlags(114)`,
+   `set_state [1, 149, 0] -> "…state=moving" flags BlockUpdateFlags(82)`; at 1351 `tick_pistons [1, 149, 0] …
+   flagged=false … piston=Some((false, 0.0, 1)) rpm=-16`, then `solve at game time 1351: events=1,
+   piston_checks=[[1, 149, 0]]`: the piston's own `moving` write, now made after its base tick, detaches and re-attaches
+   its kinetic part (`Kinetics::set`, `engine/src/kinetics.rs:846-851`, "Detached, it has no speed until its next tick
+   attaches it again"), and the solve reports a Speed event for it; at 1352 `tick_pistons … flagged=true …
+   piston=Some((false, 0.03125, 1))`, `assembly_turn … 1352`, `piston_turn [1, 149, 0] at 1352: …
+   running=Some((false, 0.03125, 1))`, and no solve line after it. `piston_turn` reaches
+   `super::keeps_loaded_limit(dim, pos)` inside its own `with_world` closure
+   (`glue/contraptions/bearings.rs:1135-1144`), a second `with_world` on the same `RefCell`:
+   the host's log has `[Server thread/ERROR]: [mod_vocab::runtime] mod create panicked in hook level_tick_post and has
+   been disabled for this hook for the rest of the session: RefCell already borrowed`. The backtrace (`run2`, a world
+   loaded with that piston mid-move: `piston_turn … at 8219 … running=Some((false, 0.0, 1))`): `0:
+   create::glue::contraptions::keeps_loaded_limit`, `2: create::glue::world::with_world::<…,
+   create::glue::contraptions::bearings::piston_turn::{closure#1}>`, `3: …bearings::piston_turn`, `4:
+   …contraptions::assembly_turn`, `5: …logistics::belt::tick_transport`, `6: …Logistics::level_tick`,
+   `7: <create::Create as Hooks>::level_tick_post`. `pulley_turn` has the same closure (`lifts.rs:649-657`), and so has
+   `main`'s `tick_pistons` (`bearings.rs:1080-1089`), where by its code only a speed change of a moving piston or
+   pulley reaches it (`main`'s build was not run). The same Speed event also costs the piston the next tick's movement
+   (full at T′+35, 33 ticks after its assembly, where Create's takes 32). In Create `customBlockRemoval`'s write
+   carries `UPDATE_KNOWN_SHAPE` (`66 | 16`), the flag that keeps a write from updating neighbour shapes; it is
+   `KineticBlock.updateIndirectNeighbourShapes` that clears a kinetic block's information (`kbe.warnOfMovement();
+   kbe.clearKineticInformation(); kbe.updateSpeed = true;`), and `KineticBlockEntity.tick` that then runs
+   `attachKinetics()` (`:98-100`) and so `onSpeedChanged`. With Create's flags the piston's own write doesn't raise
+   its `assembleNextTick`, and `LinearActuatorBlockEntity.tick` goes straight on with `offset + getMovementSpeed()`.
+   The PR's tests don't reach the panic: the test
+   `assembly_order_tests::grass_in_front_of_an_extending_piston_stays_until_the_head_lands`
+   loops `Contraptions::level_tick` and `Logistics::level_tick` without `CreateWorld::tick`, so no solve follows the
+   assembly turn.
+2. **A gantry saved while its carriage moves loses the carriage and its structure.** After the reload the shaft stood
+   empty (`32`): no carriage, stone, planks or chest in the world, no drop, and no gantry turn in the engine's list
+   (`gv-debug-664-run7`: no gantry line at all, where the same build logs one a tick for a moving gantry). Cause: a
+   moving gantry is written as a column entry at `pos = g.start` (`gantries_to_nbt`, `bearings.rs:1805`), the carriage's
+   own cell, which is air while the carriage is carried; `entity_data::save` drops an entry whose cell holds no Create
+   block (`glue/entity_data.rs:235-236`, `with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten()?`). So nothing is
+   written: with a gantry moving, `ctl save` left chunk (1, 3)'s `sunrise:attachments` with `create_glue` alone. The
+   same code is on `main` (the PR doesn't touch these files). In Create the carriage and its blocks belong to the
+   `GantryContraptionEntity`, saved with it (`AbstractContraptionEntity.addAdditionalSaveData`, `:612`).
+
+Found on the way:
+- A second `/fill` of the platform (the client had not drawn the first one) broke the plants above it with their drops
+  and overwrote the blocks at y 148, two motors among them: a `fill` re-sets every block and sends neighbour updates,
+  and this engine breaks a plant on one, as #645 found for `/setblock`. The plants' and the bearings' rows were built
+  again elsewhere and the motors re-placed; fill before placing anything on a platform.
+- `GV_DEBUG` has to be set before `env.sh` is sourced: it fixes `CREATE_DEBUG_LOG` there. With the default name the
+  existing `gv-debug.log` is not opened again and nothing is logged (the first reload of `anchor664w` has no log for
+  that reason).
+- The host's panic line is in `logs/latest.log` of the game home (shown by `sunrise-ctl logs` until the next launch),
+  not in `play.log`.
+- One launch of a DEBUG build left the world about 30 s after it loaded, with nothing in either log, as the #644 run
+  saw once; the next launch ran on.
+- Under `tick freeze` the client draws a moving piston's head out on its own clock while the server's cells stay
+  `moving` (`03`, `04`).
+- A windmill bearing at y 149 under its north sail is clicked from 4.5 blocks away: `look-at 20.5 149.8 50.0`, and
+  `20.28 149.62 50.0` once the sails are turned.
+- A bearing whose motor stayed after it was clicked down doesn't take its structure again on the same `/setblock`
+  (no speed change): Create's `assembleNextTick` comes from `onSpeedChanged` or a click; click it.
+- A rope pulley is driven from its `axis` faces; `getSpeed() < 0` raises it and at offset 0 its set-down places no
+  rope or magnet.
+- `hz_motor`'s standpoints (feet a block below the motor, 3 blocks off) don't reach a motor at platform level beside
+  the shaft line or one 5 blocks up; a hand paste of `Speed {Value: 16, Row: 0}` or `Row: 1` at the centre of the north
+  face of the gantry's and the pulley's motors (facing east and west) left them at `Gen: -16.0f` with the shaft and
+  the pulley unchanged, where the piston's motor (facing down) took `hz_motor`'s paste; not traced. A motor turned the
+  other way round the shaft line (`convertToDirection`) reversed both.
+- A motor's block data doesn't show a pasted change by itself: the sticky piston's motor read `Speed: 16.0f` after
+  the paste that reversed its piston (`piston_turn … rpm=16`).
+
+Not run: Java Create; survival; the branch's own build past a piston's first turn after its assembly (so rows 2 and 3
+and the stop short of row 1 are the DEBUG builds' with the borrow undone); a pulley's or gantry's speed change mid-move
+on the branch's build (the same nested closure); an elevator, a cart assembler (#663) and the pistons' other movement
+modes; a clockwork's hand arrangements; `main`'s build.
+
 ## Bearing speed-change timing (#652) in game on Dev `ba1f24e` (branch `fix/bearing-speed-changed-now`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
