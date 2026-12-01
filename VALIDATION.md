@@ -41,10 +41,14 @@ One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headle
 |---|---|---|
 | Mechanical press over a depot holding 4 iron ingots, creative motor beside it | The press turns the ingots into iron sheets in the depot | Pass: 4 `iron_ingot` became 4 `create:iron_sheet`, read back by empty-hand clicks on the depot |
 | Items put into a basin (a thrown/summoned item entity over it) | The basin takes them | Pass: the basin data lists the andesite and the iron nugget |
-| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. The same setup on a build of `origin/main` (without this branch) also does not mix (`Running: 0`, mixer turning at speed 16), so it is not a regression of the slot writes; an older gap |
-| A block item right-clicked on the basin | Inserted into the basin | Expected: Create's `BasinBlock.useItemOn` passes for a non-fluid item, so a block item is placed beside the basin; items go in by throwing them |
+| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. The same setup on a build of `origin/main` (without this branch) also does not mix (`Running: 0`, mixer turning at speed 16), so it is not a regression of the slot writes; an older gap, filed as #689 |
+| A block item right-clicked on the basin | Placed beside the basin (PASS: `BasinBlock.useItemOn` returns PASS for a non-fluid item) | Expected: Create's `BasinBlock.useItemOn` passes for a non-fluid item, so a block item is placed beside the basin; items go in by throwing them |
+| Mechanical crafters, a 2×2 chain of four, one oak plank put into each by hand, a redstone-block pulse beside one, driven through a cogwheel (the crafter is a cog, no shaft) | The ingredients go and one crafting table comes out | Pass: the four planks were gone and one `crafting_table` dropped. A first, mis-pointed chain made two 2-plank chains and gave 2×4 sticks: nothing lost or doubled either way |
+| Encased fan at speed 16 blowing through a lava block onto a depot holding 4 raw iron | Smelted to ingots on the depot | Pass: after about 6 s the depot held 4 `iron_ingot` (count kept, no stray item) |
+| Spout filling a bottle on a depot from a tank | One filled bottle, the tank down by the amount | **Not run**: a spout takes fluid only from pipes or a pump; a tank beside or above does not feed it, and the mechanical pump did not take rotation from a motor or shaft at its ends or sides in this build (speed 0), so no fluid reached the spout. Not tried on `origin/main`; may be a gap in the pump |
+| Deployer whose output cannot be placed or stored (overflow) | The overflow is kept in the deployer | **Not run**: a deployer with 16 honey bottles in hand, powered, in use mode on air, did nothing in 15 s, so I found no cheap way to make an overflow; the unit tests cover the list |
 
-Not run: the schematicannon fed from a belt, the unit tests cover it.
+Not run: the schematicannon fed from a belt (needs a schematic file); the unit tests cover the belt walk.
 
 ## Minecart contraptions (#678) in game on Dev `ba1f24e` (branch `cs-integrator-carts-baseline`)
 
