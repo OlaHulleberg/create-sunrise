@@ -33,6 +33,21 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Carts and portable storage (#680) in game on Dev `ba1f24e` (branch `cs-integrator-trains-storage`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Rails along x, a regular cart assembler powered by a redstone block (`getActionForCart`: a powered regular
+assembler assembles), an unpowered `powered_rail` further along as the brake.
+
+| Case | Create | Port |
+|---|---|---|
+| A plain minecart pushed over the assembler carrying an `item_vault` (64 cobblestone) with a `portable_storage_interface` glued to it | The cart is assembled and carries the vault with its items | `create_debug carts list` read `3 blocks ... stored 64`, and the cart stopped on the brake rail |
+| Stationary `portable_storage_interface` facing the cart's, with a chute (and, in a second try, a vanilla hopper) under it over a chest, in four placements round the stopped cart | The stationary interface connects to the contraption's and the chute pulls the stored items | **Not observed**: no item reached the chest in any placement over several seconds. I could not tell whether this is the port or my placement (the assembled structure turns with the cart), so it is not claimed as either |
+| The cart pushed back over the assembler with the redstone block removed (disassembly) | The contraption is put back | The cart stopped short of the assembler on the rails I had changed; not completed |
+
+Not run: the vault saved and reloaded while the chute pulls; the chest-only cart and the fluid interface with a tank cart; the duplicate check on disassembly. These stay with the unit tests.
+
 ## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
