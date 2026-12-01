@@ -48,6 +48,17 @@ tag file of #359. A creative world, rails laid along x, carts given a push with 
 
 Not run: an assembler with a swapped rail type in game (see the second row); the other rail types' behaviour; disassembly on an unpowered assembler; Java Create; the survival give-back of the swapped rail.
 
+## Belt connector and wrench on waterlogged ends (#677, #673) in game on Dev `ba1f24e` (branch `cs-integrator-fuzz-belts`)
+
+Same run, build and screenshots as the belt-baseline section (this branch is stacked on it).
+
+| Case | Create | Port |
+|---|---|---|
+| A three-segment belt (shafts at x=10 and 12, `axis=z`) with water source blocks at x=13 and 14; the belt connector right-clicked on the end belt's outer edge | `BeltSlicer.useConnector` ("Attach at end"): the cell beyond the end takes the new end segment with `ProperWaterloggedBlock.withWater`, so it is waterlogged (`BeltSlicer.java:267-330`) | x=12 became a middle segment and x=13 a `part=end` belt with `waterlogged=true` |
+| The same belt, a wrench right-clicked on the new waterlogged end's outer edge | `BeltSlicer.useWrench` shortens the belt; the freed end cell keeps its water | x=13 read `minecraft:water[level=0]` and the belt ended at x=12 as `part=end,waterlogged=false` (shot `belt_shorten`; the cell at x=14 turned to ice on its own in this snowy biome) |
+
+Not run: shortening a belt whose end segment is dry (the unit tests cover it); a belt over a water source from the fuzz harness (needs the private Java server).
+
 ## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
