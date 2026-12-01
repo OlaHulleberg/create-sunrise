@@ -33,6 +33,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::actors::Carried;
+use create_engine::bearing::Assembly;
 use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
@@ -109,8 +110,18 @@ fn below(p: [i32; 3], n: i32) -> [i32; 3] {
     saturating_sub(p, [0, n, 0])
 }
 
+/// `KineticBlockEntity.getSpeed` of the kinetic block at `pos`: 0 while its network is
+/// overstressed.
 fn speed(dim: usize, pos: [i32; 3]) -> f32 {
     with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0)
+}
+
+/// `KineticBlockEntity.getTheoreticalSpeed` of the kinetic block at `pos`: its `speed` field,
+/// which overstress leaves ([`speed`] is `getSpeed`).
+fn theoretical(dim: usize, pos: [i32; 3]) -> f32 {
+    with_world(|w| w.theoretical(dim, pos))
+        .flatten()
+        .unwrap_or(0.0)
 }
 
 /// Blocks a structure took go back: each where it was, or dropped where something else took
@@ -396,9 +407,10 @@ fn tick_clocks(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `ClockworkBearingBlockEntity.tick` with `assembleNextTick` set, at the clock's turn: a
-/// still clock assembles its hands (`assemble`); a running one stopped puts them back
-/// (`disassemble`), one turning on goes on at its new speed.
+/// `ClockworkBearingBlockEntity.tick` with `assembleNextTick` set, at the clock's turn, decided
+/// by its `speed` field (`getTheoreticalSpeed`): a still clock assembles its hands (`assemble`);
+/// a running one at field 0 puts them back (`disassemble`); any other keeps its hands, turning
+/// them at `getSpeed` (0 under overstress).
 pub(super) fn clock_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some((Block::ClockworkBearing, info)) = create_info(lv.block(pos)) else {
@@ -409,10 +421,9 @@ pub(super) fn clock_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     };
     let rpm = speed(dim, pos);
     let running = with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
-    if running {
-        if rpm == 0.0 {
-            disassemble_clock(lv, pos);
-        } else {
+    match create_engine::clock::assemble_next_tick(running, theoretical(dim, pos)) {
+        Assembly::Disassemble => disassemble_clock(lv, pos),
+        Assembly::Keep => {
             with_world(|w| {
                 if let Some(c) = w.dims[dim].lifts.clocks.get_mut(&pos) {
                     c.rpm = rpm;
@@ -420,8 +431,7 @@ pub(super) fn clock_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             });
             show_clock(lv, pos);
         }
-    } else {
-        assemble_clock(lv, pos, facing, rpm);
+        Assembly::Assemble => assemble_clock(lv, pos, facing, rpm),
     }
     show_changes(lv);
 }

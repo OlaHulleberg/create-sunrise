@@ -3136,17 +3136,9 @@ impl CreateWorld {
             {
                 d.piston_checks.push(pos);
             }
-            // A new block's first report (still) is no speed change for a clock that isn't
-            // running: Create's `onSpeedChanged` doesn't come, so it doesn't assemble.
-            if let Event::Speed { pos, speed, .. } = *e
+            if let Event::Speed { pos, .. } = *e
                 && let Some(b) = d.states.get(&pos).and_then(|&s| self.table.get(s))
-                && matches!(
-                    b.0,
-                    Block::ClockworkBearing | Block::RopePulley | Block::ElevatorPulley
-                )
-                && !(b.0 == Block::ClockworkBearing
-                    && speed == 0.0
-                    && !d.lifts.clocks.contains_key(&pos))
+                && matches!(b.0, Block::RopePulley | Block::ElevatorPulley)
             {
                 d.lifts.speed_changed(pos, b.0);
             }
@@ -6472,8 +6464,19 @@ impl CreateWorld {
         crate::place::Neighbours(&read).valid_cog_position(pos, large, axis)
     }
 
+    /// `KineticBlockEntity.getSpeed` of the kinetic block at `pos`: 0 while its network is
+    /// overstressed.
     pub fn speed(&self, dim: usize, pos: [i32; 3]) -> Option<f32> {
         self.dims[dim].kinetics.speed(pos)
+    }
+
+    /// `KineticBlockEntity.getTheoreticalSpeed` of the kinetic block at `pos`: its `speed` field,
+    /// which overstress leaves ([`Self::speed`] is `getSpeed`).
+    pub fn theoretical(&self, dim: usize, pos: [i32; 3]) -> Option<f32> {
+        self.dims[dim]
+            .kinetics
+            .theoretical(pos)
+            .map(|(speed, _)| speed)
     }
 
     /// Backtanks saved with a column (`BacktankBlockEntity.read`): those already placed take
@@ -6667,6 +6670,12 @@ impl CreateWorld {
             {
                 Some(Block::MechanicalBearing) => d.bearing_checks.push(pos),
                 Some(Block::WindmillBearing) => {}
+                // `ClockworkBearingBlockEntity.onSpeedChanged`, whose `tick` then decides by
+                // the `speed` field: a change of `getSpeed` alone, as overstress makes, counts.
+                Some(Block::ClockworkBearing) => {
+                    d.lifts.speed_changed(pos, Block::ClockworkBearing);
+                    continue;
+                }
                 _ => continue,
             }
             bearings.push((pos, previous, speed));
@@ -12555,6 +12564,275 @@ mod tests {
         let turn = w.dims[0].windmills[&windmill].turn;
         assert_eq!((turn.angle, turn.since, turn.rpm), (10.0, 100, 2.0));
         assert!(w.dims[0].bearing_checks.is_empty());
+    }
+
+    const COG_MOTOR: [i32; 3] = [0, 7, 0];
+    const COG_Y: [i32; 3] = [0, 8, 0];
+    const COG_BEARING: [i32; 3] = [0, 9, 0];
+    /// Beside the cogwheel, where a small cogwheel meshes with another.
+    const COG_HEAVY: [i32; 3] = [0, 8, 1];
+
+    /// A motor facing up under a small cogwheel on y, that under the bearing facing up (`third`,
+    /// the third state): the motor turns the network at 16 rpm, and a mechanical bearing's flag
+    /// from its placement is spent. The engine ids of the motor and of the cog, which a second
+    /// one may stand beside.
+    fn cogged_bearing(third: &str) -> (CreateWorld, u32, u32) {
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            ("create:cogwheel", vec![("axis", "y")]),
+            (third, vec![("facing", "up")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        for (i, pos) in [COG_MOTOR, COG_Y, COG_BEARING].into_iter().enumerate() {
+            w.block_changed(0, pos, 0, 10 + i as u32);
+            w.tick(0, &mut Vec::new());
+        }
+        w.dims[0].bearing_checks.clear();
+        (w, 10, 11)
+    }
+
+    /// A second cog beside the first (`handleAdded`) with twice the impact the motor has
+    /// capacity, as a line of machines would have: the network costs more than it provides.
+    fn heavy_cog(w: &mut CreateWorld, cog: u32) {
+        w.block_changed(0, COG_HEAVY, 0, cog);
+        w.dims[0].kinetics.set(
+            COG_HEAVY,
+            crate::kinetics::Part {
+                impact: 2.0 * Block::CreativeMotor.capacity(),
+                ..crate::kinetics::Part::cog(crate::kinetics::Axis::Y, false)
+            },
+        );
+        w.tick(0, &mut Vec::new());
+    }
+
+    /// `getSpeed` and the `speed` field (`getTheoreticalSpeed`) of the bearing.
+    fn speeds(w: &CreateWorld, pos: [i32; 3]) -> (Option<f32>, Option<f32>) {
+        (w.speed(0, pos), w.theoretical(0, pos))
+    }
+
+    /// #661: `MechanicalBearingBlockEntity.tick` decides by the `speed` field, which overstress
+    /// leaves; the structure turns at `getSpeed`, which overstress zeroes.
+    #[test]
+    fn an_overstressed_bearing_keeps_its_structure_and_stands_still() {
+        use crate::bearing::{Assembly, RotationMode, assemble_next_tick};
+        let (mut w, motor, cog) = cogged_bearing("create:mechanical_bearing");
+        let structure = |turn| Windmill {
+            blocks: vec![([0, 1, 0], 1)],
+            sails: 0,
+            clockwise: true,
+            kind: BearingKind::Mechanical,
+            turn,
+            stalled: false,
+            extras: Default::default(),
+        };
+        let turn = |angle, since, rpm| crate::bearing::Turn {
+            angle,
+            since,
+            rpm,
+            limit: None,
+        };
+        w.bearing_assembled(0, COG_BEARING, structure(turn(0.0, 0, 16.0)));
+        for now in 1..=9 {
+            w.bearings_ticked(0, now);
+            assert!(w.dims[0].bearing_checks.is_empty());
+        }
+        // Overstressed: `getSpeed` is 0 and the field 16. `onSpeedChanged(16)` rounds the angle
+        // and leaves the turn at 0 rpm.
+        heavy_cog(&mut w, cog);
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![COG_BEARING]
+        );
+        let still = turn(43.0, 9, 0.0);
+        assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, still);
+        for now in 10..=19 {
+            w.bearings_ticked(0, now);
+            assert!(w.dims[0].bearing_checks.is_empty());
+        }
+        assert_eq!(
+            assemble_next_tick(true, 16.0, RotationMode::RotatePlace, 43.0),
+            Assembly::Keep
+        );
+        assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, turn(43.0, 19, 0.0));
+        // The stress gone: `onSpeedChanged(0)` sets the flag and turns it on from where it stands.
+        w.block_changed(0, COG_HEAVY, cog, 0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(speeds(&w, COG_BEARING), (Some(16.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![COG_BEARING]
+        );
+        assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, turn(43.0, 19, 16.0));
+        w.bearings_ticked(0, 20);
+        assert!(w.dims[0].bearing_checks.is_empty());
+        let angle = w.dims[0].windmills[&COG_BEARING].turn.angle;
+        assert!((angle - 47.8).abs() < 1e-3, "{angle}");
+        // Overstressed again, then its motor gone: `removeSource` zeroes the field too, and the
+        // next tick puts the structure back.
+        heavy_cog(&mut w, cog);
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![COG_BEARING]
+        );
+        w.block_changed(0, COG_MOTOR, motor, 0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(0.0)));
+        // `KineticNetwork.remove`'s `updateFromNetwork` and `removeSource` each call
+        // `onSpeedChanged`.
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![COG_BEARING, COG_BEARING]
+        );
+        let stopped = turn(48.0, 20, 0.0);
+        assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, stopped);
+        assert_eq!(
+            assemble_next_tick(true, 0.0, RotationMode::RotatePlace, stopped.angle),
+            Assembly::Disassemble
+        );
+    }
+
+    /// A powered bearing standing apart (as one loaded with its speed is) takes the structure in
+    /// front of it when its network turns overstressed: that `onSpeedChanged` sets its flag, and
+    /// the `speed` field isn't 0.
+    #[test]
+    fn a_bearing_standing_apart_assembles_when_its_network_turns_overstressed() {
+        use crate::bearing::{Assembly, RotationMode, assemble_next_tick};
+        let (mut w, _motor, cog) = cogged_bearing("create:mechanical_bearing");
+        assert!(w.dims[0].bearing_checks.is_empty());
+        heavy_cog(&mut w, cog);
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].bearing_checks),
+            vec![COG_BEARING]
+        );
+        assert_eq!(
+            assemble_next_tick(false, 16.0, RotationMode::RotatePlace, 0.0),
+            Assembly::Assemble
+        );
+    }
+
+    /// `WindmillBearingBlockEntity.onSpeedChanged` keeps the flag under overstress too: the
+    /// sails stay up, stand still (`getAngularSpeed` reads `getSpeed`) and their angle is rounded.
+    #[test]
+    fn an_overstressed_windmill_stays_assembled_and_stands_still() {
+        let (mut w, _motor, cog) = cogged_bearing("create:windmill_bearing");
+        w.windmill_assembled(
+            0,
+            COG_BEARING,
+            12,
+            Windmill {
+                blocks: vec![([0, 1, 0], 1)],
+                sails: 16,
+                clockwise: true,
+                kind: BearingKind::Windmill,
+                turn: crate::bearing::Turn {
+                    angle: 10.4,
+                    since: 0,
+                    rpm: 2.0,
+                    limit: None,
+                },
+                stalled: false,
+                extras: Default::default(),
+            },
+        );
+        w.tick(0, &mut Vec::new());
+        heavy_cog(&mut w, cog);
+        let turn = w.dims[0].windmills[&COG_BEARING].turn;
+        assert_eq!((turn.angle, turn.since, turn.rpm), (10.0, 0, 0.0));
+        assert!(w.dims[0].bearing_checks.is_empty());
+        w.block_changed(0, COG_HEAVY, cog, 0);
+        w.tick(0, &mut Vec::new());
+        let turn = w.dims[0].windmills[&COG_BEARING].turn;
+        assert_eq!((turn.angle, turn.rpm), (10.0, 2.0));
+        assert!(w.dims[0].bearing_checks.is_empty());
+    }
+
+    /// A running clock is told of each change of its speed, overstress and its end included:
+    /// `onSpeedChanged` sets its flag whatever `getSpeed` does, and `tick` decides by the field.
+    #[test]
+    fn an_overstressed_clock_is_told_of_its_speed_and_keeps_its_hands() {
+        use crate::bearing::Assembly;
+        use crate::clock::assemble_next_tick;
+        let (mut w, motor, cog) = cogged_bearing("create:clockwork_bearing");
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING],
+            "the flag from its placement"
+        );
+        w.dims[0].lifts.clocks.insert(
+            COG_BEARING,
+            crate::lifts::RunningClock {
+                clock: Default::default(),
+                facing: crate::kinetics::Dir::Up,
+                rpm: 16.0,
+                hour: vec![([0, 1, 0], 1)],
+                minute: None,
+            },
+        );
+        heavy_cog(&mut w, cog);
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING]
+        );
+        assert_eq!(assemble_next_tick(true, 16.0), Assembly::Keep);
+        w.block_changed(0, COG_HEAVY, cog, 0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(speeds(&w, COG_BEARING), (Some(16.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING]
+        );
+        // Its motor gone while overstressed: shown 0 before and after, the field 0 now, and
+        // `KineticNetwork.remove` with `removeSource` each call `onSpeedChanged`.
+        heavy_cog(&mut w, cog);
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING]
+        );
+        w.block_changed(0, COG_MOTOR, motor, 0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(0.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING, COG_BEARING]
+        );
+        assert_eq!(assemble_next_tick(true, 0.0), Assembly::Disassemble);
+    }
+
+    /// A clock standing apart takes the hands in front of it whenever its speed changes, at
+    /// any speed: its network turning overstressed, or its motor leaving while it is, each
+    /// `onSpeedChanged` is a flag, and `assemble` asks for no speed.
+    #[test]
+    fn a_clock_standing_apart_takes_its_hands_when_its_network_turns_overstressed() {
+        use crate::bearing::Assembly;
+        use crate::clock::assemble_next_tick;
+        let (mut w, motor, cog) = cogged_bearing("create:clockwork_bearing");
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING],
+            "the flag from its placement"
+        );
+        heavy_cog(&mut w, cog);
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(16.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING]
+        );
+        assert_eq!(assemble_next_tick(false, 16.0), Assembly::Assemble);
+        w.block_changed(0, COG_MOTOR, motor, 0);
+        w.tick(0, &mut Vec::new());
+        assert_eq!(speeds(&w, COG_BEARING), (Some(0.0), Some(0.0)));
+        assert_eq!(
+            std::mem::take(&mut w.dims[0].lifts.clock_checks),
+            vec![COG_BEARING, COG_BEARING]
+        );
+        assert_eq!(assemble_next_tick(false, 0.0), Assembly::Assemble);
     }
 
     #[test]
