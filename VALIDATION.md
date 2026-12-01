@@ -33,6 +33,19 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of `cs/fuzz-belts` (this branch plus
+#677) and the uncommitted tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/belt-baseline/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Five waterlogged belt segments (start, three middle, end, `facing=east`) set under `tick freeze`; the middle one at x=12 broken with a left click | Breaking a belt breaks the chain: the pulleys (start, end) are replaced by a shaft and the other segments by air; with water in them, `ProperWaterloggedBlock` leaves the shafts waterlogged and the cells water | x=10 and x=14 became `create:shaft[axis=z,waterlogged=true...]`, x=11..13 `minecraft:water[level=0]` (shots `belt_water_before`/`after`; break particles are not asserted) |
+| An andesite casing, a wrench, a brass casing, a wrench used on a middle segment | `BeltBlock.useItemOn` casing and `onWrenched` (`BeltBlock.java:313-352`): the casing property turns on with a casing item and off with the wrench | `casing=true`, `casing=false`, `casing=true`, `casing=false` in that order |
+
+Not run: Java Create; survival; the break particles on each segment.
+
 ## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
