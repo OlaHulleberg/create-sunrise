@@ -3,7 +3,7 @@
 //! (`World::take_belt`), its segments' states are changed, and its items go to the belts its
 //! segments form again at their own ticks (`World::reform_belt`).
 
-use super::super::server::{ServerLevel, update_all};
+use super::super::server::{ServerLevel, is_water_source, update_all};
 use super::super::states;
 use super::super::world::with_world;
 use super::belt::{belt_color, belt_segment, eject_item, segment_at};
@@ -22,7 +22,8 @@ fn flag(lv: &ServerLevel<'_>, pos: [i32; 3], key: &str) -> bool {
         .is_some_and(|s| s.property(&lv.host.block_states(), key).ok().flatten() == Some("true"))
 }
 
-/// Sets the belt segment at `pos` to `seg`, cased or not, keeping its water.
+/// The belt segment `seg` for the cell at `pos`, cased or not, with the water of the fluid there
+/// (`ProperWaterloggedBlock.withWater`).
 fn segment_state(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -30,7 +31,9 @@ fn segment_state(
     casing: bool,
 ) -> Option<crate::platform::BlockState> {
     let b = |v: bool| if v { "true" } else { "false" };
-    let water = flag(lv, pos, "waterlogged");
+    let water = lv
+        .block_state(pos)
+        .is_some_and(|s| is_water_source(&*lv.host, s));
     let facing = super::super::kinetics::dir_name(seg.facing);
     let props = [
         ("facing", facing),
@@ -57,14 +60,17 @@ fn set_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3], seg: Segment, casing: bo
     }
 }
 
-/// Empties the cell at `pos` (a belt segment the slicer takes away).
+/// Empties the cell at `pos` (a belt segment the slicer takes away): air, or water where the
+/// cell holds water (`ProperWaterloggedBlock.withWater(world, AIR, pos)`, `BeltSlicer.java:97`).
 fn set_air(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let state = {
-        let facts = lv.host.block_states();
-        lv.host
-            .block_key("minecraft:air")
-            .and_then(|air| crate::platform::BlockState::of(&facts, air, &[]).ok())
-    };
+    let water = lv
+        .block_state(pos)
+        .is_some_and(|s| is_water_source(&*lv.host, s));
+    let state = lv.host.block_state_id(if water {
+        "minecraft:water"
+    } else {
+        "minecraft:air"
+    });
     if let Some(state) = state {
         lv.set_state(pos, state, update_all());
     }

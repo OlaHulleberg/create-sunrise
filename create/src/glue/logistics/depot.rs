@@ -12,6 +12,11 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::PlayerRef;
 use create_engine::{Block, depot};
 
+/// Whether the depot at `pos` holds no stack.
+pub fn depot_is_empty(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    (0..depot::SLOTS as u32).all(|i| items::slot(lv, pos, i).is_none())
+}
+
 /// The stacks of the depot at `pos`, by slot: (slot, item named with its components
 /// (`items::key_of`, so clients draw a potion's colour and a package's box), count).
 pub fn depot_items(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<(u8, String, u8)> {
