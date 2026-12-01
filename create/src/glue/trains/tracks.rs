@@ -641,16 +641,18 @@ fn count_offhand_kind(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef) 
     slots + items::held(&*lv.host, player, Hand::Off).map_or(0, |s| s.count() as i32)
 }
 
-/// Takes `need` of the off hand's item from `player`: the inventory's stacks of it, then the
-/// off hand (`tryConnect`'s pavement pass). The stacks it took from, as they were, or None
-/// (with nothing taken) when they could not be paid.
+/// Takes `need` of the off hand's item from `player`: the inventory's stacks of it (the
+/// selected slot last), then the off hand (`tryConnect`'s pavement pass, the same slot order
+/// as its tracks'). The stacks it took from, as they were, or None (with nothing taken) when
+/// they could not be paid.
 fn pay_offhand_kind(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     need: i32,
 ) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
     let item = items::held(&*lv.host, player, crate::platform::Hand::Off)?.item();
-    pay_item(lv, player, item, need, None)
+    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
+    pay_item(lv, player, item, need, last)
 }
 
 /// Where a stack paid from is: an inventory slot or the off hand.
