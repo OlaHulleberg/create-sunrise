@@ -46,9 +46,6 @@ pub const CONNECTED: &str = "Connected";
 pub const LIGHT: &str = "Light";
 
 thread_local! {
-    /// The track each player picked first with the track item (`TRACK_CONNECTING_FROM`, kept
-    /// in Create on the item; here per player until used or cleared), with its level.
-    static TRACK_FROM: RefCell<HashMap<u128, (usize, End)>> = RefCell::new(HashMap::new());
     /// Track and signal block entities that came into a level, by level: their data is set
     /// from the railway at the level's next tick.
     static LOADED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
@@ -59,7 +56,6 @@ thread_local! {
 
 /// The world closed.
 pub fn forget() {
-    TRACK_FROM.with_borrow_mut(HashMap::clear);
     LOADED.with_borrow_mut(Vec::clear);
     PLACING.with_borrow_mut(HashMap::clear);
 }
@@ -210,25 +206,47 @@ fn say(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, key: &str) 
     );
 }
 
-/// The pick a click with `stack` continues: the end stored for the player, if the stack carries
-/// the marker of that very track (`TRACK_CONNECTING_FROM` is kept on the stack in Create) and
-/// the pick is in this level `dim`. A stack without it starts a fresh pick.
-fn continued_pick(
-    marker: Option<[i32; 3]>,
-    stored: Option<(usize, End)>,
-    dim: usize,
-) -> Option<End> {
-    let (stored_dim, end) = stored?;
-    (stored_dim == dim && marker == Some(end.pos)).then_some(end)
-}
-
-/// The track the stack's marker says it picked.
-fn selection_marker(stack: &crate::platform::ItemStack) -> Option<[i32; 3]> {
-    let c = items::custom(stack);
-    let Some(Tag::IntArray(p)) = c.get(&SELECTION.into()) else {
+/// The pick `stack` carries (`TRACK_CONNECTING_FROM`, `ConnectingFrom`'s `pos`, `axis`,
+/// `normal` and `end`), kept on the stack as in Create, so it outlasts a save.
+fn selection(stack: &crate::platform::ItemStack) -> Option<End> {
+    let custom = items::custom(stack);
+    let Some(Tag::Compound(c)) = custom.get(&SELECTION.into()) else {
         return None;
     };
-    <[i32; 3]>::try_from(p.as_slice()).ok()
+    end_of(c)
+}
+
+/// `ConnectingFrom.CODEC`'s fields of a pick.
+fn end_of(c: &Compound) -> Option<End> {
+    let vec3 = |key: &str| match c.get(&key.into()) {
+        Some(Tag::List(l)) => match l.as_slice() {
+            [Tag::Double(x), Tag::Double(y), Tag::Double(z)] => {
+                Some([*x, *y, *z].map(|b| crate::glue::finite_f64(f64::from_bits(b))))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
+        return None;
+    };
+    Some(End {
+        pos: <[i32; 3]>::try_from(p.as_slice()).ok()?,
+        axis: vec3("axis")?,
+        normal: vec3("normal")?,
+        end: vec3("end")?,
+    })
+}
+
+/// A pick as `ConnectingFrom.CODEC` writes it.
+fn end_to_nbt(end: &End) -> Compound {
+    let vec3 = |v: [f64; 3]| Tag::List(v.iter().map(|d| Tag::Double(d.to_bits())).collect());
+    let mut c = Compound::new();
+    c.insert("pos".into(), Tag::IntArray(end.pos.to_vec()));
+    c.insert("axis".into(), vec3(end.axis));
+    c.insert("normal".into(), vec3(end.normal));
+    c.insert("end".into(), vec3(end.end));
+    c
 }
 
 /// The track item's click, with `stack` in the main hand; whether it was the track's.
@@ -239,7 +257,6 @@ fn use_track(
     face: [i32; 3],
     stack: &crate::platform::ItemStack,
 ) -> bool {
-    let uuid = player.uuid();
     let entity = player.entity();
     let Some(look) = entity.view_vector(&*lv.host) else {
         return false;
@@ -247,13 +264,7 @@ fn use_track(
     let Some(here) = lv.block_state(pos) else {
         return false;
     };
-    let dim = lv.dim;
-    let picked = continued_pick(
-        selection_marker(stack),
-        TRACK_FROM.with_borrow(|m| m.get(&uuid).copied()),
-        dim,
-    );
-    let Some(from) = picked else {
+    let Some(from) = selection(stack) else {
         let Some(shape) = shape_of(&*lv.host, here) else {
             return false;
         };
@@ -261,13 +272,10 @@ fn use_track(
             say(lv, player, "track.junction_start");
             return true;
         }
-        let end = End::select(pos, shape, look);
-        TRACK_FROM.with_borrow_mut(|m| m.insert(uuid, (dim, end)));
-        mark_selection(lv, player, Some(pos));
+        mark_selection(lv, player, Some(End::select(pos, shape, look)));
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
-        TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
         mark_selection(lv, player, None);
         say(lv, player, "track.selection_cleared");
         return true;
@@ -297,7 +305,6 @@ fn use_track(
         say(lv, player, &format!("track.{}", m.key()));
     }
     if laid.is_ok() {
-        TRACK_FROM.with_borrow_mut(|m| m.remove(&uuid));
         mark_selection(lv, player, None);
     }
     true
@@ -783,21 +790,17 @@ impl crate::platform::Component for Glint {
     }
 }
 
-/// Marks the track `player` clicked with in their main hand as picking the track at `from`
+/// Marks the track `player` clicked with in their main hand as picking `from`
 /// (`TRACK_CONNECTING_FROM`, which makes it shine), or not. The stack is read again: a join
 /// has paid from it since the click.
-fn mark_selection(
-    lv: &mut ServerLevel<'_>,
-    player: crate::platform::PlayerRef,
-    from: Option<[i32; 3]>,
-) {
+fn mark_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, from: Option<End>) {
     use crate::platform::Hand;
     let Some(mut stack) = items::held(&*lv.host, player, Hand::Main) else {
         return;
     };
     items::set_custom(
         &mut stack,
-        &[(SELECTION, from.map(|p| Tag::IntArray(p.to_vec())))],
+        &[(SELECTION, from.map(|e| Tag::Compound(end_to_nbt(&e))))],
     );
     if from.is_some() {
         let _ = stack.set(&Glint, true);
@@ -1582,7 +1585,7 @@ fn decompose(m: &Mat4) -> ([f32; 3], [f32; 3], f32, f32) {
 mod tests {
     use super::{
         CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, connected_of,
-        connected_to_nbt, continued_pick, curve_cell, curve_cost, data_target, decompose,
+        connected_to_nbt, curve_cell, curve_cost, data_target, decompose, end_of, end_to_nbt,
         expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, within_signal_reach,
     };
 
@@ -1671,17 +1674,13 @@ mod tests {
     }
 
     #[test]
-    fn a_click_continues_only_the_pick_its_own_stack_is_marked_with() {
-        let at = [1, 64, 2];
-        let end = End::select(at, TrackShape::Xo, [1.0, 0.0, 0.0]);
-        let stored = Some((0, end));
-        assert_eq!(continued_pick(Some(at), stored, 0), Some(end));
-        // An unmarked stack, or one marked for another track, starts afresh.
-        assert_eq!(continued_pick(None, stored, 0), None);
-        assert_eq!(continued_pick(Some([1, 64, 3]), stored, 0), None);
-        // A pick in another level, or none stored.
-        assert_eq!(continued_pick(Some(at), stored, 1), None);
-        assert_eq!(continued_pick(Some(at), None, 0), None);
+    fn a_pick_kept_on_the_stack_reads_back_as_it_was_written() {
+        let end = End::select([1, 64, -2], TrackShape::Xo, [1.0, 0.0, 0.3]);
+        assert_eq!(end_of(&end_to_nbt(&end)), Some(end));
+        // A marker without the whole pick (the earlier block position alone) is no pick.
+        let mut old = Compound::new();
+        old.insert("pos".into(), Tag::IntArray(vec![1, 64, -2]));
+        assert_eq!(end_of(&old), None);
     }
 
     #[test]
