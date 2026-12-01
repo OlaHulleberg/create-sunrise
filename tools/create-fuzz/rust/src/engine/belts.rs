@@ -308,7 +308,13 @@ impl Run {
             if seg.part == belt::Part::Start {
                 self.w.destroy_belt(0, &mut taken);
             }
-            self.set(p, AIR);
+            // `ProperWaterloggedBlock.withWater(world, AIR, pos)`: water where the cell holds it.
+            let emptied = if self.water_source(p) {
+                self.id("minecraft:water[level=0]")
+            } else {
+                AIR
+            };
+            self.set(p, emptied);
             let next_controller = taken.chain.iter().copied().find(|q| *q != p).unwrap();
             if seg.part == belt::Part::End {
                 // `BeltSlicer.java:106-113`: items past the new end are ejected; the controller
@@ -589,6 +595,32 @@ mod tests {
             assert!(
                 state.contains(&format!("waterlogged={water}")),
                 "{pos}: {state}"
+            );
+        }
+    }
+
+    #[test]
+    fn shortening_a_belt_from_a_waterlogged_end_leaves_water_there() {
+        for (shaft_water, left) in [(true, "minecraft:water"), (false, "minecraft:air")] {
+            let sc: crate::scenario::Scenario = serde_json::from_value(serde_json::json!({
+                "ticks": 40, "checkpoints": [35], "blocks": [
+                    {"pos": [0, 8, 0], "state": "create:shaft[axis=x,waterlogged=false]"},
+                    {"pos": [0, 8, 2], "state": format!("create:shaft[axis=x,waterlogged={shaft_water}]")}
+                ], "events": [
+                    {"tick": 10, "pos": [0, 8, 0], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 1.0, 0.5], "yaw": 0.0, "pitch": 0.0, "sneaking": false}},
+                    {"tick": 20, "pos": [0, 8, 2], "action": {"kind": "use", "item": "create:belt_connector", "face": "up", "hit": [0.5, 1.0, 0.5], "yaw": 0.0, "pitch": 0.0, "sneaking": false}},
+                    {"tick": 30, "pos": [0, 8, 2], "action": {"kind": "use", "item": "create:wrench", "face": "up", "hit": [0.5, 0.5, 1.0], "yaw": 0.0, "pitch": 0.0, "sneaking": false}}
+                ]
+            }))
+            .unwrap();
+            let blocks = crate::engine::run(&sc).checkpoints[&35].blocks.clone();
+            let end = blocks
+                .get("0,8,2")
+                .map_or("minecraft:air", |b| b.state.as_str());
+            assert!(end.starts_with(left), "waterlogged={shaft_water}: {end}");
+            assert!(
+                blocks["0,8,1"].state.starts_with("create:belt["),
+                "the shortened belt keeps its segment"
             );
         }
     }
