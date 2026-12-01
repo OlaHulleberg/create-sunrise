@@ -362,17 +362,14 @@ fn lay_track(
     };
     // `tryConnect` outside creative: the player pays a track for each one laid where the block
     // is replaceable, and half a track per sleeper segment of the curve, from their stacks of
-    // the held track (the selected slot after the others, then the off hand), or nothing is
-    // laid.
+    // the held track (the selected slot after the others, then the off hand), then the
+    // pavement the same way, or nothing is laid; the tracks are checked first.
     if player.is_creative(&*lv.host) != Some(true) {
         let straight = runs
             .iter()
             .flatten()
             .filter(|(_, replaceable)| *replaceable);
         let need = straight.count() as i32 + info.turn_tracks();
-        if pavement > 0 && count_offhand_kind(lv, player) < pavement {
-            return Err(Some(Failure::NotEnoughPavement));
-        }
         let Some(tracks) = pay_tracks(lv, player, item, need) else {
             return Err(Some(Failure::NotEnoughTracks));
         };
@@ -623,22 +620,6 @@ fn pave(
         }
     }
     (out, needed)
-}
-
-/// How many of the off hand's item `player` has (in `ITEMS_SLOTS` and the off hand).
-fn count_offhand_kind(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef) -> i32 {
-    use crate::platform::Hand;
-    let Some(item) = items::held(&*lv.host, player, Hand::Off).map(|s| s.item()) else {
-        return 0;
-    };
-    let slots: i32 = player
-        .inventory_slots(&*lv.host)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(i, s)| *i < ITEMS_SLOTS && s.item() == item)
-        .map(|(_, s)| s.count() as i32)
-        .sum();
-    slots + items::held(&*lv.host, player, Hand::Off).map_or(0, |s| s.count() as i32)
 }
 
 /// Takes `need` of the off hand's item from `player`: the inventory's stacks of it (the
