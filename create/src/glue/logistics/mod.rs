@@ -549,12 +549,7 @@ fn chutes_from_nbt(data: &Compound) -> Vec<([i32; 3], f32)> {
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|c| {
-                (
-                    [c[0], c[1], c[2]],
-                    crate::glue::finite_f32(f32::from_bits(c[3] as u32)),
-                )
-            })
+            .map(|c| ([c[0], c[1], c[2]], crate::glue::f32_from_int_bits(c[3])))
             .collect(),
         _ => Vec::new(),
     }
@@ -1155,7 +1150,7 @@ fn save_entities(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut super::entity_
             .entry(p)
             .or_default()
             .push(Tag::Compound(Compound::from([
-                ("Side".into(), Tag::Int(side as i32)),
+                ("Side".into(), Tag::Int(side.index())),
                 (FILTER.into(), stack),
             ])));
     }
@@ -1231,7 +1226,7 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
                             let Some(Tag::Int(side)) = c.get(&"Side".into()) else {
                                 return None;
                             };
-                            let side = *Dir::ALL.get(usize::try_from(*side).ok()?)?;
+                            let side = Dir::from_index(*side)?;
                             let f = filters::filter_from_nbt(&*lv.host, c.get(&FILTER.into())?)?;
                             Some((side, f))
                         })
@@ -1303,7 +1298,7 @@ pub(super) fn tunnel_filters_to_nbt(
     let mut c = Compound::new();
     let pos = filters
         .iter()
-        .flat_map(|((p, d), _)| [p[0], p[1], p[2], *d as i32])
+        .flat_map(|((p, d), _)| [p[0], p[1], p[2], d.index()])
         .collect();
     let items = filters
         .iter()
@@ -1332,7 +1327,7 @@ pub(super) fn tunnel_filters_from_nbt(
         .iter()
         .zip(items)
         .filter_map(|(p, i)| {
-            let side = *Dir::ALL.get(usize::try_from(p[3]).ok()?)?;
+            let side = Dir::from_index(p[3])?;
             Some((
                 ([p[0], p[1], p[2]], side),
                 filters::filter_from_nbt(host, i)?,
@@ -1448,7 +1443,7 @@ fn belt_to_tag(inv: &create_engine::belt::Inventory) -> Compound {
         Tag::IntArray(
             inv.items
                 .iter()
-                .flat_map(|i| [i.inserted_at, i.inserted_from.map_or(6, |d| d as i32)])
+                .flat_map(|i| [i.inserted_at, i.inserted_from.map_or(6, Dir::index)])
                 .collect(),
         ),
     );
@@ -1517,8 +1512,8 @@ fn belt_from_tag(b: &Compound) -> Option<create_engine::belt::Inventory> {
                 n[2],
                 false,
                 [
-                    crate::glue::finite_f32(f32::from_bits(n[0] as u32)),
-                    crate::glue::finite_f32(f32::from_bits(n[1] as u32)),
+                    crate::glue::f32_from_int_bits(n[0]),
+                    crate::glue::f32_from_int_bits(n[1]),
                 ],
             );
             item.locked = n[4] != 0;
@@ -1529,10 +1524,7 @@ fn belt_from_tag(b: &Compound) -> Option<create_engine::belt::Inventory> {
         for (item, pair) in items.iter_mut().zip(context.as_chunks::<2>().0) {
             let Some(item) = item else { continue };
             item.inserted_at = pair[0];
-            item.inserted_from = usize::try_from(pair[1])
-                .ok()
-                .and_then(|n| Dir::ALL.get(n))
-                .copied();
+            item.inserted_from = Dir::from_index(pair[1]);
         }
     }
     if let Some(Tag::List(assembly)) = b.get(&"assembly".into()) {
@@ -1595,7 +1587,7 @@ fn brass_entry_to_tag(b: &create_engine::tunnel::SavedBrass) -> Compound {
         ),
     ]);
     if let Some(d) = b.entered_from {
-        c.insert("StackEnteredFrom".into(), Tag::Int(d as i32));
+        c.insert("StackEnteredFrom".into(), Tag::Int(d.index()));
     }
     for (key, list) in [
         ("FilteredTargets", &b.targets.filtered),
@@ -1604,7 +1596,7 @@ fn brass_entry_to_tag(b: &create_engine::tunnel::SavedBrass) -> Compound {
         if !list.is_empty() {
             let v = list
                 .iter()
-                .flat_map(|(p, d)| [p[0], p[1], p[2], *d as i32])
+                .flat_map(|(p, d)| [p[0], p[1], p[2], d.index()])
                 .collect();
             c.insert(key.into(), Tag::IntArray(v));
         }
@@ -1657,10 +1649,7 @@ fn brass_entry_from_tag(c: &Compound) -> create_engine::tunnel::SavedBrass {
     };
     let n = int("Count", 0).clamp(0, 64) as u8;
     let entered_from = match c.get(&"StackEnteredFrom".into()) {
-        Some(Tag::Int(v)) => usize::try_from(*v)
-            .ok()
-            .and_then(|i| Dir::ALL.get(i))
-            .copied(),
+        Some(Tag::Int(v)) => Dir::from_index(*v),
         _ => None,
     };
     let mode_idx = int("SelectionMode", 0).clamp(0, 6) as usize;
@@ -1669,10 +1658,7 @@ fn brass_entry_from_tag(c: &Compound) -> create_engine::tunnel::SavedBrass {
             .as_chunks::<4>()
             .0
             .iter()
-            .filter_map(|t| {
-                let d = Dir::ALL.get(usize::try_from(t[3]).ok()?)?;
-                Some(([t[0], t[1], t[2]], *d))
-            })
+            .filter_map(|t| Some(([t[0], t[1], t[2]], Dir::from_index(t[3])?)))
             .collect(),
         _ => Vec::new(),
     };
@@ -1713,7 +1699,7 @@ fn brass_from_packed(c: &Compound) -> Vec<([i32; 3], create_engine::tunnel::Save
                 [v[0], v[1], v[2]],
                 create_engine::tunnel::SavedBrass {
                     stack: (!item.is_empty() && n > 0).then_some((item, n)),
-                    entered_from: Dir::ALL.get(v[4].clamp(0, 6) as usize).copied(),
+                    entered_from: Dir::from_index(v[4].clamp(0, 6)),
                     mode: create_engine::tunnel::Mode::ALL[v[3].clamp(0, 6) as usize],
                     ..Default::default()
                 },
@@ -1751,7 +1737,7 @@ mod belt_save_tests {
             ),
             (
                 "insertion".into(),
-                Tag::IntArray(vec![3, Dir::Up as i32, 7, Dir::East as i32]),
+                Tag::IntArray(vec![3, Dir::Up.index(), 7, Dir::East.index()]),
             ),
             (
                 "assembly".into(),

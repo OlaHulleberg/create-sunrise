@@ -95,6 +95,16 @@ impl Dir {
     pub fn bit(self) -> u8 {
         1 << self as u8
     }
+    /// The place in [`Dir::ALL`], vanilla's data order, as saves and wire messages hold it.
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+    /// The direction at `i` in [`Dir::ALL`]; none for any other number.
+    pub fn from_index(i: i32) -> Option<Dir> {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| Dir::ALL.get(i).copied())
+    }
     pub fn from_offset(o: [i32; 3]) -> Option<Dir> {
         Dir::ALL.into_iter().find(|d| d.offset() == o)
     }
@@ -1776,6 +1786,17 @@ fn controls(controller: &Part, cog: &Part) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direction_index_round_trips_and_other_numbers_are_none() {
+        for (i, d) in Dir::ALL.into_iter().enumerate() {
+            assert_eq!(d.index(), i as i32);
+            assert_eq!(Dir::from_index(d.index()), Some(d));
+        }
+        for i in [-1, 6, i32::MIN, i32::MAX] {
+            assert_eq!(Dir::from_index(i), None);
+        }
+    }
 
     #[test]
     fn live_base_turn_attaches_deferred_kinetic_entities() {

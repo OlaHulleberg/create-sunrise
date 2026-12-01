@@ -510,7 +510,7 @@ pub fn encode_seen(fans: &[Seen]) -> Vec<u8> {
         for v in f.pos {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        out.push(Dir::ALL.iter().position(|d| *d == f.facing).unwrap_or(0) as u8);
+        out.push(f.facing.index() as u8);
         out.extend_from_slice(&f.speed.to_le_bytes());
         out.extend_from_slice(&f.current.max.to_le_bytes());
         out.push(u8::from(f.current.pushing));
@@ -544,7 +544,7 @@ pub fn decode_seen(data: &[u8]) -> Option<Vec<Seen>> {
     let mut fans = Vec::new();
     for _ in 0..count {
         let pos = [int(take(4)?), int(take(4)?), int(take(4)?)];
-        let facing = *Dir::ALL.get(usize::from(take(1)?[0]))?;
+        let facing = Dir::from_index(i32::from(take(1)?[0]))?;
         let speed = float(take(4)?);
         let max = float(take(4)?);
         let pushing = take(1)?[0] != 0;

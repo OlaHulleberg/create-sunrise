@@ -176,7 +176,7 @@ pub fn cycle(m: &Material) -> Option<(&'static str, &'static str)> {
     if let Some((f, six)) = m.facing {
         // `cycle` runs through the values in their order; HORIZONTAL_FACING turns clockwise.
         let next = if six {
-            Dir::ALL[(Dir::ALL.iter().position(|d| *d == f).unwrap_or(0) + 1) % 6]
+            Dir::ALL[(f.index() as usize + 1) % 6]
         } else {
             match f {
                 Dir::North => Dir::East,

@@ -235,7 +235,7 @@ pub(crate) fn pressed_on_depot(
 /// (on its side `side`) awards the first wheel around it (in `Direction` order).
 pub(crate) fn crushing(lv: &mut ServerLevel<'_>, wheel: [i32; 3], side: Dir) {
     let other = side.offset().map(|v| v * 2);
-    let first = if (side.opposite() as usize) < side as usize {
+    let first = if side.opposite().index() < side.index() {
         wheel
     } else {
         [0, 1, 2].map(|i| wheel[i] + other[i])
