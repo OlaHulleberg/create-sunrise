@@ -56,7 +56,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
 // ---------------------------------------------------------------------------------------------
 // Chassis
 
-/// `ChassisBlockEntity.collectChassisGroup`: the chassis joined to `pos`, of its kind and axis
+/// `ChassisBlockEntity.collectChassisGroup` (ChassisBlockEntity.java:101-166): the chassis joined to `pos`, of its kind and axis
 /// (a radial chassis' group: the radial chassis on its axis either side). For the value box's
 /// range (`ChassisScrollValueBehaviour`, `World::set_chassis_range`).
 pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {

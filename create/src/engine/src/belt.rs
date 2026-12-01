@@ -203,7 +203,7 @@ impl Segment {
         }
     }
 
-    /// `BeltBlock.transform`: the segment after `turns` quarter turns about `axis`
+    /// `BeltBlock.transform` (BeltBlock.java:633-725; `rotate` :616): the segment after `turns` quarter turns about `axis`
     /// (`StructureTransform.rotation.ordinal()`, [`crate::contraption::clockwise_turns`]).
     /// About the vertical it is `BeltBlock.rotate`, about a level axis `transformInner`.
     pub fn turned(self, axis: Axis, turns: u8) -> Segment {
