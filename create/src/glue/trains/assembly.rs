@@ -756,6 +756,17 @@ impl BlockPart for TrackClick {
         };
         click_track(host, event.click)
     }
+
+    /// `TrackBlock.canSurvive`: a track never stands on another track.
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = states::level_view(level);
+        let below = level.block_state([event.pos.x, event.pos.y.checked_sub(1)?, event.pos.z])?;
+        (below.block() == event.state.block()).then_some(false)
+    }
 }
 
 /// `StationBlockEntity.trackClicked` for each station in assembly mode whose assembly area
