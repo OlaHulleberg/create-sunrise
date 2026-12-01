@@ -135,8 +135,7 @@ impl ItemPart for TrackItem {
                     .id(&*host)
                     .map(str::to_owned)?;
                 let mut lv = ServerLevel::new(host, &dimension)?;
-                mark_selection(&mut lv, player, event.hand, None);
-                say(&mut lv, player, "track.selection_cleared", None);
+                clear_selection(&mut lv, player, event.hand);
                 Some(InteractionResult::SuccessServer)
             }
         }
@@ -312,8 +311,7 @@ fn use_track(
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
-        mark_selection(lv, player, Hand::Main, None);
-        say(lv, player, "track.selection_cleared", None);
+        clear_selection(lv, player, Hand::Main);
         return true;
     }
     // The second end: the track clicked, else a new one where the click places it.
@@ -850,6 +848,24 @@ fn mark_selection(
         stack.remove(&Glint);
     }
     items::set_held(lv.host, player, hand, Some(stack));
+}
+
+/// `TrackBlockItem.clearSelection`: the pick goes, the action bar says so and the clear sound
+/// plays at the player's block (Create plays it on the clearing client, the port on the server).
+fn clear_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, hand: Hand) {
+    mark_selection(lv, player, hand, None);
+    say(lv, player, "track.selection_cleared", None);
+    if let Some(at) = player.entity().position(&*lv.host) {
+        lv.level.play_sound(
+            &mut *lv.host,
+            "minecraft:entity.item_frame.remove_item",
+            at.map(|v| v.floor() + 0.5),
+            crate::platform::SoundSource::Blocks,
+            0.75,
+            1.0,
+            None,
+        );
+    }
 }
 
 /// Takes `need` of the track `item` from `player` (`tryConnect`'s two passes: counted first,
