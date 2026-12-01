@@ -60,14 +60,17 @@ fn set_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3], seg: Segment, casing: bo
     }
 }
 
-/// Empties the cell at `pos` (a belt segment the slicer takes away).
+/// Empties the cell at `pos` (a belt segment the slicer takes away): air, or water where the
+/// cell holds water (`ProperWaterloggedBlock.withWater(world, AIR, pos)`, `BeltSlicer.java:97`).
 fn set_air(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let state = {
-        let facts = lv.host.block_states();
-        lv.host
-            .block_key("minecraft:air")
-            .and_then(|air| crate::platform::BlockState::of(&facts, air, &[]).ok())
-    };
+    let water = lv
+        .block_state(pos)
+        .is_some_and(|s| is_water_source(&*lv.host, s));
+    let state = lv.host.block_state_id(if water {
+        "minecraft:water"
+    } else {
+        "minecraft:air"
+    });
     if let Some(state) = state {
         lv.set_state(pos, state, update_all());
     }
