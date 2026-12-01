@@ -1,7 +1,10 @@
 //! Create's clockwork bearing (`ClockworkBearingBlockEntity`, `ClockworkContraption`): an hour
 //! hand in front of the bearing and a minute hand in front of that, each turning toward the
-//! angle the day time gives it, at most its speed a tick.
+//! angle the day time gives it, at most its speed a tick. Its tick decides by the `speed` field
+//! (`getTheoreticalSpeed`), which overstress leaves, and turns by `getSpeed`, which overstress
+//! zeroes.
 
+use crate::bearing::Assembly;
 use crate::contraption::{Found, Gathered, Refused, gather_from};
 use crate::kinetics::Dir;
 
@@ -63,7 +66,7 @@ pub struct Clock {
     pub hands: Hands,
 }
 
-/// What a tick reads: the bearing's speed, the level's day time, whether its dimension is
+/// What a tick reads: the bearing's `getSpeed`, the level's day time, whether its dimension is
 /// natural and whether the bearing faces a positive direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
@@ -71,6 +74,22 @@ pub struct Sky {
     pub day_time: i64,
     pub natural: bool,
     pub positive: bool,
+}
+
+/// `ClockworkBearingBlockEntity.tick` with `assembleNextTick` set: a running clock whose `speed`
+/// field (`theoretical`, `getTheoreticalSpeed`) is 0 comes apart; one not running takes the hands
+/// in front of it, whatever that field is (`assemble`). The field is not `getSpeed`
+/// ([`angular_speed`]), which overstress zeroes: an overstressed clock keeps its hands, still.
+pub fn assemble_next_tick(running: bool, theoretical: f32) -> Assembly {
+    if running {
+        if theoretical == 0.0 {
+            Assembly::Disassemble
+        } else {
+            Assembly::Keep
+        }
+    } else {
+        Assembly::Assemble
+    }
 }
 
 /// `getAngularSpeed` (server): `-|speed × 3 / 10|` degrees a tick.
@@ -244,6 +263,21 @@ mod tests {
             mf.tick(&s);
         }
         assert!(same(mf.hour, 180.0) && same(mf.minute, 210.0), "{mf:?}");
+    }
+
+    /// #661: the decision reads the `speed` field; the hands read `getSpeed`.
+    #[test]
+    fn a_tick_with_assemble_next_tick_decides_by_the_speed_field() {
+        use Assembly::{Assemble, Disassemble, Keep};
+        // Its network overstressed: `getSpeed` is 0 and the hands stand still, but the field is
+        // not 0, so the clock keeps its hands.
+        assert_eq!(assemble_next_tick(true, 16.0), Keep);
+        assert_eq!(angular_speed(0.0), 0.0);
+        // Its motor gone while overstressed: the field is 0 too.
+        assert_eq!(assemble_next_tick(true, 0.0), Disassemble);
+        // Apart, it takes the hands in front of it at any speed, 0 too.
+        assert_eq!(assemble_next_tick(false, 0.0), Assemble);
+        assert_eq!(assemble_next_tick(false, 16.0), Assemble);
     }
 
     #[test]

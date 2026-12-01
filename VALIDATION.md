@@ -33,6 +33,110 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Overstressed bearings (#661) in game on Dev `ba1f24e` (branch `fix/bearing-overstress`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `88b7bfc2` plus the one uncommitted tag
+file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
+`native-ba1f24e-19af5779b90a`, the instance's selected build. No DEBUG build was made: the branch's DEBUG log
+(`gv-debug-666-run{1,2,3}-debug.log` beside the screenshots) holds one line a launch, and the one reading that differed
+(difference 1) never came back. Three launches of one new creative world `bear666` on a smooth stone platform at y 148
+(x −8..60, z −10..70): run 1 from the build, runs 2 and 3 its relaunches for the reloads. The host's log
+(`logs/latest.log` of the game home, kept as `gv-666-run{1,2,3}-host.log`) has no `panicked`, `disabled`, `Mod callback`
+or `ERROR` line in any of the three. One kinetic network. Its source: a windmill bearing (10,150,10) `facing=up` on
+`create:gearbox[axis=x]` (10,149,10), a sail frame (10,151,10) and 8 `create:white_sail[facing=up]` around it
+(`Gen: 1.0f`, `Network: {Capacity: 512.0f}`: `CStress.setCapacity(512.0)`, `AllBlocks.java:1184`, times the 1 rpm of
+`getGeneratedSpeed`'s `Mth.clamp(sails, 1, 16)`, `WindmillBearingBlockEntity.java:65-74`). Its stress: four
+large-to-small cogwheel pairs on axis z from the gearbox's south face (`create:large_cogwheel[axis=z]` (10,149,11),
+`create:cogwheel[axis=z]` (11,150,11), a shaft (11,150,12), large (11,150,13), small (12,151,13), shaft (12,151,14),
+large (12,151,15), small (13,152,15), shaft (13,152,16), large (13,152,17), small (14,153,17), shaft (14,153,18): −1,
+2, 2, −4, −4, 8, 8, −16 rpm, `RotationPropagator.getRotationSpeedModifier`'s `-2f` and `-.5f`, `:99-105`) and
+`create:mechanical_press[facing=south]` in a row at (14,153,19–21) at −16 rpm, 128 SU each (`CStress.setImpact(8.0)`,
+`AllBlocks.java:717`): `Stress: 400.0f`, `Over: 0b`, `Size: 40`. A fourth press at (14,153,22) makes `Stress: 528.0f`
+over `Capacity: 512.0f`, `Over: 1b`, `Size: 41`; removing it clears the stress. On the gearbox's north face, through
+`create:shaft[axis=z]` and a `create:gearbox[axis=x]` under each: a mechanical bearing A (10,150,6) `facing=up`, a
+clockwork bearing (10,150,1) `facing=up`, a mechanical bearing B (10,150,-4) `facing=up` and a mechanical bearing C
+(10,150,-9) `facing=up`, at ±1 rpm, 4 SU each (`CStress.setImpact(4.0)`, `:1194`, `:1204`). A and B carry a stone, oak
+planks and a chest `facing=north` of 3 diamonds and 2 iron ingots, glued (`/create_debug glue`); C a stone; the clock's
+hour hand a stone (10,151,1) with planks (11,151,1) glued to it, its minute hand the chest (10,152,1). After the first
+set-down A's and B's structures stood at 180° (stone (10,151,z), planks (9,151,z), chest (8,151,z) `facing=south`),
+where the readings below take them up. B's movement mode was set on its board (`00e`, `00h`): `ScrollOption: 1`, "Only
+Place near Initial Angle" (`ROTATE_PLACE_RETURNED`). Under `tick freeze`, `tick step N` (it returns at once and runs its
+N ticks over the next N ticks), the bearing clicks made while the game runs (`tick unfreeze`, `ctl mouse right click`,
+`tick freeze`). The clock of a reading is `/time query gametime`, the same as the port's `Since`. `/data get block`
+shows `Theory` (the `speed` field, `getTheoreticalSpeed`), `Speeds` (`getSpeed`), `Over`, `Network` and `Contraption`
+(`Angle` at `Since`, `Rpm`), the last written when the turn changes, so an angle is read at the next speed change.
+Pixel counts are over whole 1280×720 shots with `renderClouds` and `bobView` off (set back after the run): two shots of
+a still rig 1 s apart then differ in 0 pixels. The camera stood on the platform; the chat was hidden. Compared with
+Create 6.0.11 (`b62e837`) by its code: Java Create was not run. Screenshots `b666-NN-…` are in `/mnt/lanes/game-val/game/`.
+
+| Check | Result |
+|---|---|
+| 1. A running bearing, then overstress the network | **Pass, as Create.** The windmill clicked on at 12460 with four presses: the network overstressed from its first solve, and every bearing took its structure standing still (row 5). The fourth press removed at 12714: A `Over: 0b`, `Speeds: [-1.0f, 0.0f]`, `Rpm: -1.0f`, turning (`08`). The fourth press placed at T: at 12818 `Over: 1b`, `Speeds: [0.0f, 0.0f]`, `Theory: -1.0f`, `Contraption {Blocks: [0, 1, 0, -1, 1, 0, -2, 1, 0], Angle: -31.0f, Since: 12818, Rpm: 0.0f}`, its three cells air, no item entity (`09`); 101, 201 and 301 ticks later still `Angle: -31.0f, Since: 12818` (`10`, `11`, `12`); 0 of 921,600 pixels differ between two shots 100 stepped ticks apart (`12`, `13`). Looked at, the bearing shows "Overstressed — It appears that this contraption is overstressed. Add more sources or slow down the components with a high stress impact." (`32`, on C; the goggles icon on A in `33`), Create's goggles tooltip for an overstressed block (`KineticBlockEntity.addToTooltip`, `:417-430`, `gui.stressometer.overstressed`, `gui.contraptions.network_overstressed`). As `updateFromNetwork`'s `onSpeedChanged(prevSpeed)` when `overStressed` changes (`KineticBlockEntity.java:163-168`), which rounds the angle and stops the turn (`angle = Math.round(angle); applyRotation(); movedContraption.getContraption().stop(level)`, `MechanicalBearingBlockEntity.java:128-134`), and `tick`'s `if (speed == 0 && (canDisassemble || …))` (`:237-248`): false, since overstress leaves the `speed` field (`speed = compound.getFloat("Speed")`, `KineticBlockEntity.java:254`; only `getSpeed()` returns 0, `:289-293`), so the structure is kept and turned at `getAngularSpeed()`, 0 while `getSpeed() == 0` (`:142-151`). The windmill, the source, the same: `Contraption {Angle: 31.0f, Since: 12818, Rpm: 0.0f}` to 13119, on from 31.0 at 13120 and 62.0 at 13224, as `WindmillBearingBlockEntity.onSpeedChanged` keeps the flag (`:39-44`). |
+| 2. Clear the stress | **Pass, as Create.** The fourth press removed at T: at 13120 `Over: 0b`, `Speeds: [-1.0f, 0.0f]`, `Contraption {Angle: -31.0f, Since: 13120, Rpm: -1.0f}` (`14`); 100 ticks later 61,441 of the 336,000 pixels of the rig's 840×400 region differ (`15`), and the next overstress, at 13224, found `Angle: -62.0f`: −31 − 0.3 × 104. As `onSpeedChanged` at the change and `tick`'s `angle + getAngularSpeed()` (`:259-266`). |
+| 3. Overstress again, then remove the source | **Pass, as Create.** Overstressed at 15015 with A at −322.0°; the windmill bearing `/setblock`ed to air at 15017: A `Speeds: [0.0f, 0.0f]`, `Theory: 0.0f`, no contraption, stone (10,151,6), planks (9,151,6), chest (8,151,6) `facing=south` with its 3 diamonds and 2 iron ingots (`24`, `26`): 0°, the quarter nearest −322°; C's stone back at (10,151,-9); the sails back where they were built, unrotated (`28`), the bearing's cell air. As `remove()`'s `disassemble()` (`:69-74`) and `KineticBlockEntity.remove` (`:199-206`): `KineticNetwork.remove`'s `be.updateFromNetwork(0, 0, 0)` (`KineticNetwork.java:84`) and `detachKinetics()`, which leave the members at `speed = 0` through `removeSource` (`:326-335`, whose `onSpeedChanged` sets the flag), then `tick`'s `speed == 0 && canDisassemble` with `ROTATE_PLACE` and `disassemble()` (`:237-248`), `makeStructureTransform` (`ControlledContraptionEntity.java:216-222`) with `StructureTransform`'s `Math.round(yRotation / 90) * 90` (`:70-85`). |
+| 4. "Only Place near Initial Angle" (`ROTATE_PLACE_RETURNED`), stopped by overstress away from its start, then its source removed | **Pass, as Create.** B stopped by the overstress at 15015 at `Contraption {Angle: -322.0f, Rpm: 0.0f}`, `ScrollOption: 1`; the source removed at 15017: still assembled, `Contraption {Angle: -322.0f, Since: 15017, Rpm: 0.0f}`, 3 blocks, its cells air, `Speeds: [0.0f, 0.0f]` (`25`); 100 stepped ticks later the same, 0 of the 36,000 pixels of its structure's 200×180 region differ (`29`, `30`; the 4,919 pixels that differ elsewhere in the frame are the bearing's break particles, which stand in the air under `tick freeze`). As `tick`'s `canDisassemble = movementMode.get() == RotationMode.ROTATE_PLACE \|\| (isNearInitialAngle() && movementMode.get() == RotationMode.ROTATE_PLACE_RETURNED)` (`:238-239`) with `isNearInitialAngle`'s `Math.abs(angle) < 22.5 \|\| Math.abs(angle) > 360 - 22.5` (`:272-274`): false at 322°, so `disassemble()` is not called. The same at the run's first click-off (12428, some 700 running ticks in): B kept its structure at −212.0° while A and C put theirs back, until a click. |
+| 5. A bearing placed with a stone in front on a network that is stopped, then overstressed (this is how the run began) | **Pass, as Create.** C (10,150,-9) with the stone (10,151,-9), A, B and the clock's hands standing in the world, the fourth press placed, nothing turning (`03`, `04`); the windmill clicked on at 12460: `Stress: 528.0f`, `Over: 1b` from the first solve, and C took the stone: `Contraption {Blocks: [0, 1, 0], Angle: 0.0f, Since: 12460, Rpm: 0.0f}`, `Theory: 1.0f`, `Speeds: [0.0f, 0.0f]` (`05`, `06`); A, B and the hands were taken the same way (`05`, `07`); 200 stepped ticks on, every `Angle: 0.0f`. Also the other way round: the source back with three presses (the network running), C clicked down, its stone removed, C clicked (nothing to take), the stone placed: C stood apart with the stone in front (`31`, the HUD "Update Bearing — Right-click the bearing with an empty hand to attach the structure you just built in front of it.", `create.hint.empty_bearing.title`); the fourth press placed at T: `Over: 1b` and C `Contraption {Angle: 0.0f, Since: 15158, Rpm: 0.0f}`, the stone's cell air, "Overstressed" on the HUD (`32`), still 100 ticks later. As `onSpeedChanged`'s `assembleNextTick = true` (`:123-126`), called by `updateFromNetwork` when `overStressed` changes (`KineticBlockEntity.java:163-168`) and by `RotationPropagator` as the speed reaches the block (`:258`, `:282`, `:295`), and `tick`'s `if (speed == 0 && !isWindmill()) return; assemble();` (`:249-253`): the field is 1.0 under overstress, so the stone is taken and stands still. |
+| 6. A clockwork bearing with hands | **Pass, as Create**, except for two readings of the minute hand's angle (difference 1). Overstressed from the start: the hands taken at 12460, `Contraption {Blocks: [0, 1, 0, 1, 1, 0], Blocks2: [0, 2, 0], Angle: 0.0f, Angle2: 0.0f, Speed: 0.0f, Speed2: 0.0f}` (`07`). The stress cleared at 12714: `Speed2: -0.3f`, the hour hand still at its 12:00 target (`getHourTarget`'s `-360 / 12f * (hours % 12)`, `:182-192`); `Angle2: -30.89997f` at 12818, 0.3° a tick (`getAngularSpeed`'s `-Math.abs(getSpeed() * 3 / 10f)`, `:206-211`). Overstressed 100 stepped ticks: still, 42 of 921,600 pixels differ between two shots, all in the hotbar and the held hand (`22`, `23`). Cleared at 13880 and overstressed again at 13932: `Angle: -23.099966f, Angle2: -46.199932f, Speed: 0.0f, Speed2: 0.0f`, exactly 0.15° and 0.3° a tick for 51 ticks from (−15.449985, −30.89997). Cleared at 13954: `Speed2: -0.3f`, the hands turning (`21`); at 14056 `Angle: -30.0f` (the 13:00 target reached; `Speed: 0.0f` at the next clear) and `Angle2: -76.500015f`, 101 ticks. The source removed at 15017: no contraption, stone (10,151,1), planks (11,151,1), chest (10,152,1) `facing=north` back in a line (`27`). As `onSpeedChanged`'s `assembleNextTick = true` (`ClockworkBearingBlockEntity.java:349-353`), `tick`'s `if (speed == 0 && …) { … disassemble(); }` and its `return` (`:80-95`), false for the field under overstress; `getMinuteArmSpeed`'s `Math.max(speed, shortestAngleDiff)` and `Math.min(-speed, shortestAngleDiff)` (`:170-176`); `disassemble`'s `hourAngle = 0; minuteAngle = 0; applyRotations();` (`:274-292`). |
+| 7. Save/reload while a bearing is overstressed and assembled | **Pass.** Overstressed at 13224 with A at −62.0° (`16`, `17`); quit and relaunch (loaded at 13276): A `Contraption {Blocks: [0, 1, 0, -1, 1, 0, -2, 1, 0], Angle: -62.0f, Since: 13276, Rpm: 0.0f}`, `Over: 1b`, `Speeds: [0.0f, 0.0f]`, `Theory: -1.0f`, its cells air, the storage holding the chest's 3 diamonds and 2 iron ingots; B the same at −62.0° with `ScrollOption: 1`, C at 62.0°, the hands and the sails still taken; after 197 running ticks and 100 stepped ones the same, 0 of 921,600 pixels differ between two shots 100 stepped ticks apart (`19a`, `19c`; `18`, taken right after the relaunch, differs all over from them, see below). The fourth press removed at 13674: `Over: 0b`, `Speeds: [-1.0f, 0.0f]`, `Contraption {Angle: -62.0f, Since: 13674, Rpm: -1.0f}` (`20`), on from where it stood: −93.0° at the next overstress (13778). A second relaunch (loaded at 14677) the same: every bearing, the hands and the sails at their angles, overstressed and still. As `write`/`read`'s `Running` and `Angle` (`MechanicalBearingBlockEntity.java:76-108`) and `KineticBlockEntity.read`'s `overStressed = capacity < stress && StressImpact.isEnabled()` (`:261-270`). |
+
+Differences from Create:
+
+1. **The clock's minute hand read two angles that 0.3° a tick cannot reach; twice in runs 1 and 2, not again in run 3,
+   not traced.** Cleared at 13120 with `Angle2: -30.89997f` (written at 12818) and overstressed again at 13224:
+   `Angle: 0.0f, Angle2: 7.1525574f`, a travel of 38.05°, where `getMinuteArmSpeed` allows at most 0.3° × 103 = 31.2°
+   (`speed = Math.max(speed, shortestAngleDiff)` … `speed = Math.min(-speed, shortestAngleDiff)`, `:170-176`, with
+   `getAngularSpeed`'s `-Math.abs(getSpeed() * 3 / 10f)`, `:206-211`). The reading survived the relaunch
+   (`Since: 13276`). Cleared again at 13674 from (0.0, 7.1525574) and overstressed at 13778:
+   `Angle: -15.449985f, Angle2: -30.89997f`: the hour hand exactly 0.15° × 103, the minute hand 38.05° again, back on
+   the value it had at 12818. So the minute hand's angle was 6.85° off its 0.3° grid, once each way, while the hour
+   hand moved exactly its ticks. In the ten other cleared periods of the run (1 to 103 ticks, two after a relaunch)
+   each hand's angle was what `toward` gives for its ticks (`-23.099966f, -46.199932f` after 51;
+   `-30.0f, -76.500015f` after 101; `-60.0f, -157.80057f` after 101; `-30.0f, -137.40063f` after 103), and before
+   and after every overstressed period that was read at both ends both angles were the same; the overstressed period
+   from 12818 to 13120 was not read at its end, so whether the 6.85° was added there or in the cleared period after it
+   is not known. By my reading nothing in the branch writes a running clock's angles but `Clock::tick`
+   (`engine/src/clock.rs:134-138`, `toward` bounded by that speed; `glue/contraptions/lifts.rs:397`; `:445`, `:502`,
+   `:2155` and `engine/src/lifts.rs:176` set a clock's hands, assemble or load it), so how the angle left the grid is
+   not known. It does not touch the overstress decision, and it did not come back in run 3, so no DEBUG build was
+   made; the branch's DEBUG log has no line for a clock.
+
+Found on the way:
+- The staircase's first large cogwheel has to lie against the gearbox's side with its axis along that face's normal:
+  `create:large_cogwheel[axis=x]` on the south face of a `gearbox[axis=x]` joined nothing (the windmill's first click
+  turned the line alone, `Size: 25`, `Stress: 16.0f`, `00`, `01`, `02`), `[axis=z]` did, as `GearboxBlock.hasShaftTowards`
+  is `face.getAxis() != state.getValue(AXIS)` (`:60-62`) and a cogwheel's shaft runs along its own axis. `04` shows the
+  staircase as run.
+- `ctl look-at block X Y Z FACE` aims at the face's centre; `ctl turn 0 -10` after it puts the crosshair at the top edge
+  (y 150.94 on a bearing at y 150) for the assemble click, which is answered while the game runs only. `look-at x y z`
+  (a point) missed the block at 2.5 blocks. `tp` into a cell that holds a block is refused without a word: the player
+  stays where it was.
+- A bearing's board: `ctl mouse right down` at the centre of a face opens "Movement Mode" (`00e`); 26 px of
+  `mouse-move` (1.8° of yaw) took the cursor from the first icon to the second (`00h`); `mouse right up` sets
+  `ScrollOption: 1`.
+- A windmill clicked off after some 700 running ticks leaves a `ROTATE_PLACE_RETURNED` bearing that has turned past
+  22.5° assembled and stopped (−212.0°) while the `ROTATE_PLACE` ones put their structures back at the nearest quarter;
+  click it to get it down.
+- `tick step N` returns at once and its N ticks run over the next N ticks, so a reading N/20 s later can still be a tick
+  old. `ctl state`'s `ticks` counts client ticks; `/time query gametime` is the server's clock and equals the port's
+  `Since`. `time query daytime` and `gamerule doDaylightCycle` do not exist here; `time set` does.
+- With clouds and view bobbing on, two shots of a still rig 1 s apart differ in 3,440 of 336,000 pixels (clouds,
+  outlines); with `options-set renderClouds false` and `bobView false`, in 0 of 921,600. Both set back to `true`.
+- Right after a relaunch the first screenshot differs from later ones in 758,883 of 921,600 pixels though the scene is
+  the same; the second already matches the third exactly (`18` against `19a`, `19c`).
+- The HUD overlay of a looked-at bearing: "Overstressed — It appears that this contraption is overstressed…" (Create's
+  goggles tooltip for an overstressed block, `KineticBlockEntity.addToTooltip`, `:417-430`) and "Update Bearing —
+  Right-click the bearing with an empty hand to attach the structure you just built in front of it." for one standing
+  apart with a structure in front (`00i`, `31`). Under `tick freeze` its text fades on the client's clock: `33`–`35`
+  keep the goggles icon alone.
+- A block removed with `/setblock … air` leaves its break particles standing in the air under `tick freeze` (`24`–`30`);
+  a network that turns on again shows white particles along its shafts (`14`, `20`).
+
+Not run: Java Create; survival; goggles worn (the overlay of a looked-at block was read instead); a windmill driven by
+another source and overstressed as a structure (`WindmillBearingBlockEntity.onSpeedChanged`'s kept flag, `:39-44`; here
+it was the source); the hands' other arrangements; a `ROTATE_NEVER_PLACE` bearing overstressed (by `:238-239` it keeps its structure like `ROTATE_PLACE_RETURNED`); a
+sequenced gearshift's turn angle; `main`'s build.
+
 ## Anchor assembly order and piston flags (#649, #653) in game on Dev `ba1f24e` (branch `fix/piston-assembly-order`)
 
 Re-check on 2026-12-01, after `a26c8ff0` and `9f3256fa` fixed the panic the section below found, of the Linux build of

@@ -315,8 +315,18 @@ fn facing_of(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> Option<Dir> {
         .and_then(|(_, i)| i.facing)
 }
 
+/// `KineticBlockEntity.getSpeed` of the kinetic block at `pos`: 0 while its network is
+/// overstressed.
 fn speed(dim: usize, pos: [i32; 3]) -> f32 {
     with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0)
+}
+
+/// `KineticBlockEntity.getTheoreticalSpeed` of the kinetic block at `pos`: its `speed` field,
+/// which overstress leaves ([`speed`] is `getSpeed`).
+fn theoretical(dim: usize, pos: [i32; 3]) -> f32 {
+    with_world(|w| w.theoretical(dim, pos))
+        .flatten()
+        .unwrap_or(0.0)
 }
 
 /// The key of a bearing's or piston's last assembly's failure in its block entity's data
@@ -646,11 +656,13 @@ pub(super) fn tick_bearings(lv: &mut ServerLevel<'_>) {
     with_world(|w| w.bearings_ticked(dim, now));
 }
 
-/// `MechanicalBearingBlockEntity.tick` with `assembleNextTick` set, at the bearing's turn: a
-/// mechanical bearing not running turns what is in front of it (`assemble`); a running one
-/// stopped puts its structure back where its movement mode says so (`disassemble`,
-/// `ROTATE_PLACE`); otherwise it runs on, at the speed `onSpeedChanged` gave its turn as the
-/// speed changed (the engine's, `flush_kinetic_callbacks`). A windmill neither assembles nor
+/// `MechanicalBearingBlockEntity.tick` with `assembleNextTick` set, at the bearing's turn,
+/// decided by its `speed` field (`getTheoreticalSpeed`): a mechanical bearing not running turns
+/// what is in front of it (`assemble`); a running one at field 0 puts its structure back where
+/// its movement mode says so (`disassemble`, `ROTATE_PLACE`); otherwise it runs on, at the speed
+/// `onSpeedChanged` gave its turn as the speed changed (the engine's, `flush_kinetic_callbacks`),
+/// which is `getSpeed`. Overstress zeroes that one and not the field: an overstressed bearing
+/// keeps its structure, standing still. A windmill neither assembles nor
 /// comes apart from a speed change (its `onSpeedChanged` keeps its assembly). A bearing placed,
 /// replaced or cleared since the last solve has no speed yet: its flag waits for the tick after
 /// that solve.
@@ -670,7 +682,7 @@ pub(super) fn bearing_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let running = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn)).flatten();
     let angle = running.map_or(0.0, |t| t.angle_at(now));
     let mode = bearing::RotationMode::from_index(super::option_at(dim, pos) as u8);
-    match bearing::assemble_next_tick(running.is_some(), rpm, mode, angle) {
+    match bearing::assemble_next_tick(running.is_some(), theoretical(dim, pos), mode, angle) {
         bearing::Assembly::Disassemble => {
             let quarter = contraption::quarter(angle);
             if let Some(w) = disassemble_bearing(lv, pos) {
@@ -2202,7 +2214,7 @@ mod stop_tests {
     use crate::glue::contraptions::num;
     use crate::glue::server::ServerLevel;
     use crate::glue::trains::test_server::{
-        AIR, BEARING_UP, MOTOR_UP, SLIME, STONE, TestServer, isolated_assembly,
+        AIR, BEARING_UP, COG_Y, MOTOR_UP, SLIME, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::Compound;
@@ -2248,6 +2260,184 @@ mod stop_tests {
     /// The structure's angle and rpm.
     fn turn() -> Turn {
         with_world(|w| w.dims[0].windmills[&BEARING].turn).unwrap()
+    }
+
+    /// A motor one lower, with a small cogwheel between it and the bearing, so that a second
+    /// cog can join the network beside it.
+    const MOTOR_LOW: [i32; 3] = [10, 63, 20];
+    const COG: [i32; 3] = [10, 64, 20];
+    /// Beside the cog, where a small cogwheel meshes with another.
+    const HEAVY: [i32; 3] = [10, 64, 21];
+
+    /// The motor under a cogwheel under the bearing, a stone above it, the bearing in movement
+    /// mode `mode`: the motor turns the network at 16 rpm, and the bearing's flag from its
+    /// placement is set. The engine ids of the motor, the cog and air.
+    fn cogged(s: &mut TestServer, mode: u8) -> (u32, u32, u32) {
+        for (pos, name) in [
+            (MOTOR_LOW, MOTOR_UP),
+            (COG, COG_Y),
+            (BEARING, BEARING_UP),
+            (BLOCK, STONE),
+        ] {
+            s.place(pos, name);
+        }
+        let [motor, cog, bearing, stone] =
+            [MOTOR_UP, COG_Y, BEARING_UP, STONE].map(|n| num(s.state(n)));
+        let air = num(s.state(AIR));
+        with_world(|w| {
+            for (pos, id) in [MOTOR_LOW, COG, BEARING, BLOCK]
+                .into_iter()
+                .zip([motor, cog, bearing, stone])
+            {
+                w.apply_block_change(0, pos, 0, id, false);
+            }
+            w.dims[0].scroll_options.insert(BEARING, mode);
+            w.tick(0, &mut Vec::new());
+        });
+        (motor, cog, air)
+    }
+
+    /// A second cog beside the first, with twice the impact the motor has capacity (as a line
+    /// of machines would): the solve overstresses the network, and the level tells the bearing
+    /// of its speed change (`flush_kinetic_callbacks`).
+    fn overstress(s: &mut TestServer, cog: u32) {
+        s.place(HEAVY, COG_Y);
+        with_world(|w| {
+            w.apply_block_change(0, HEAVY, 0, cog, false);
+            w.dims[0].kinetics.set(
+                HEAVY,
+                create_engine::kinetics::Part {
+                    impact: 2.0 * create_engine::Block::CreativeMotor.capacity(),
+                    ..create_engine::kinetics::Part::cog(create_engine::kinetics::Axis::Y, false)
+                },
+            );
+            w.tick(0, &mut Vec::new());
+            w.flush_kinetic_callbacks(0);
+        });
+        assert_eq!(
+            (super::speed(0, BEARING), super::theoretical(0, BEARING)),
+            (0.0, 16.0),
+            "overstressed: `getSpeed` 0, the `speed` field 16"
+        );
+    }
+
+    /// The overstressing cog gone: the next solve clears the stress, told the same way.
+    fn relieve(s: &mut TestServer, cog: u32, air: u32) {
+        s.place(HEAVY, AIR);
+        with_world(|w| {
+            w.apply_block_change(0, HEAVY, cog, air, false);
+            w.tick(0, &mut Vec::new());
+            w.flush_kinetic_callbacks(0);
+        });
+        assert_eq!(
+            (super::speed(0, BEARING), super::theoretical(0, BEARING)),
+            (16.0, 16.0)
+        );
+    }
+
+    /// The low motor broken between two ticks, then the bearings' tick of the next one.
+    fn motor_gone(s: &mut TestServer, motor: u32, air: u32) {
+        s.place(MOTOR_LOW, AIR);
+        with_world(|w| w.apply_block_change(0, MOTOR_LOW, motor, air, false));
+        with_world(|w| w.flush_kinetic_callbacks(0));
+        tick_bearings(&mut s.level());
+    }
+
+    /// #661: `MechanicalBearingBlockEntity.tick` decides by the `speed` field, which overstress
+    /// leaves; the structure turns at `getSpeed`, which it zeroes.
+    #[test]
+    fn an_overstressed_bearing_keeps_its_structure_still_until_the_stress_clears() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::an_overstressed_bearing_keeps_its_structure_still_until_the_stress_clears",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (motor, cog, air) = cogged(&mut s, 0);
+                    tick_bearings(&mut s.level());
+                    assert!(s.level().is_air(BLOCK), "assembled");
+                    with_world(|w| {
+                        w.dims[0].windmills.get_mut(&BEARING).unwrap().turn.angle = 43.199_997;
+                    });
+                    // Overstressed: `onSpeedChanged(16)` rounds the angle and stops the turn;
+                    // `tick` finds the field at 16 and keeps the structure.
+                    overstress(&mut s, cog);
+                    tick_bearings(&mut s.level());
+                    assert!(s.level().is_air(BLOCK), "the stone stays with the bearing");
+                    assert_eq!((turn().angle, turn().rpm), (43.0, 0.0));
+                    tick_bearings(&mut s.level());
+                    assert_eq!((turn().angle, turn().rpm), (43.0, 0.0), "standing still");
+                    // The stress gone: `onSpeedChanged(0)` turns it on from where it stands.
+                    relieve(&mut s, cog, air);
+                    tick_bearings(&mut s.level());
+                    assert!(s.level().is_air(BLOCK));
+                    assert_eq!((turn().angle, turn().rpm), (43.0, 16.0));
+                    // Its motor gone while overstressed: `removeSource` zeroes the field, and
+                    // `tick` puts the structure back where it stands.
+                    overstress(&mut s, cog);
+                    motor_gone(&mut s, motor, air);
+                    let stone = s.state(STONE);
+                    assert_eq!(
+                        s.level().block_state(BLOCK),
+                        Some(stone),
+                        "the stone is back"
+                    );
+                    assert!(
+                        with_world(|w| w.dims[0].windmills.contains_key(&BEARING)) == Some(false),
+                        "nothing runs"
+                    );
+                });
+            },
+        );
+    }
+
+    /// Overstressed, a `ROTATE_PLACE_RETURNED` bearing away from its start keeps its structure
+    /// as it does stopped; with its motor gone the field is 0, and the mode decides as ever.
+    #[test]
+    fn an_overstressed_returned_bearing_away_from_its_start_keeps_its_structure() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::an_overstressed_returned_bearing_away_from_its_start_keeps_its_structure",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (motor, cog, air) = cogged(&mut s, 1);
+                    tick_bearings(&mut s.level());
+                    with_world(|w| {
+                        w.dims[0].windmills.get_mut(&BEARING).unwrap().turn.angle = 90.0;
+                    });
+                    overstress(&mut s, cog);
+                    tick_bearings(&mut s.level());
+                    assert!(s.level().is_air(BLOCK), "the stone stays with the bearing");
+                    assert_eq!((turn().angle, turn().rpm), (90.0, 0.0));
+                    motor_gone(&mut s, motor, air);
+                    // `canDisassemble` is false at 90°: it keeps its structure, stopped.
+                    assert!(s.level().is_air(BLOCK));
+                    assert_eq!((turn().angle, turn().rpm), (90.0, 0.0));
+                });
+            },
+        );
+    }
+
+    /// A powered bearing standing apart (as one loaded with its speed is) takes the structure in
+    /// front of it when its network turns overstressed: that `onSpeedChanged` sets its flag, and
+    /// the `speed` field isn't 0.
+    #[test]
+    fn a_bearing_standing_apart_takes_its_structure_when_its_network_turns_overstressed() {
+        isolated_assembly(
+            "glue::contraptions::bearings::stop_tests::a_bearing_standing_apart_takes_its_structure_when_its_network_turns_overstressed",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let (_motor, cog, _air) = cogged(&mut s, 0);
+                    with_world(|w| w.dims[0].bearing_checks.clear());
+                    let stone = s.state(STONE);
+                    assert_eq!(s.level().block_state(BLOCK), Some(stone));
+                    overstress(&mut s, cog);
+                    tick_bearings(&mut s.level());
+                    assert!(s.level().is_air(BLOCK), "assembled by the overstress");
+                    assert_eq!((turn().angle, turn().rpm), (0.0, 0.0));
+                });
+            },
+        );
     }
 
     #[test]

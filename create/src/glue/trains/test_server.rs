@@ -50,6 +50,8 @@ pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
 /// A motor under a mechanical bearing, both facing up at the block above them.
 pub(in crate::glue) const MOTOR_UP: &str = "create:creative_motor[facing=up]";
 pub(in crate::glue) const BEARING_UP: &str = "create:mechanical_bearing[facing=up]";
+/// A small cogwheel on y: between the motor and the bearing, with room for a second one beside.
+pub(in crate::glue) const COG_Y: &str = "create:cogwheel[axis=y]";
 /// A gantry along +x: the shaft line's states by place in it, and a carriage on its middle one.
 pub(in crate::glue) const GANTRY_START: &str =
     "create:gantry_shaft[facing=east,part=start,powered=false]";
@@ -76,7 +78,7 @@ pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
 pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
 pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
 pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
-const CART_STATES: [(&str, u16); 32] = [
+const CART_STATES: [(&str, u16); 33] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -109,6 +111,7 @@ const CART_STATES: [(&str, u16); 32] = [
     (ROPE_PULLEY_X, 0),
     (ROPE, 0),
     (MAGNET, 0),
+    (COG_Y, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own

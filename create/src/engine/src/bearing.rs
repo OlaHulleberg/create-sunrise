@@ -1,7 +1,9 @@
 //! The bearing block entities (`MechanicalBearingBlockEntity`, and `WindmillBearingBlockEntity`
 //! on top of it): the angle their structure has turned to and how it advances (`tick`), what a
 //! speed change does (`onSpeedChanged`), the speed it turns at (`getAngularSpeed`), and what a
-//! tick with `assembleNextTick` set decides.
+//! tick with `assembleNextTick` set decides. A tick decides by the `speed` field
+//! (`getTheoreticalSpeed`), which overstress leaves, and turns by `getSpeed`, which overstress
+//! zeroes.
 
 /// `IControlContraption.RotationMode`: the movement mode on a mechanical bearing's value box, by
 /// the option's index.
@@ -39,29 +41,38 @@ pub fn can_disassemble(mode: RotationMode, angle: f32) -> bool {
         || (is_near_initial_angle(angle) && mode == RotationMode::RotatePlaceReturned)
 }
 
-/// What `MechanicalBearingBlockEntity.tick` does first, with `assembleNextTick` set.
+/// What a bearing's `tick` does first, with `assembleNextTick` set
+/// (`MechanicalBearingBlockEntity.tick`, `ClockworkBearingBlockEntity.tick`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Assembly {
-    /// `disassemble`: a running bearing at speed 0 puts its structure back (`canDisassemble`).
+    /// `disassemble`: a running bearing whose `speed` field is 0 puts its structure back
+    /// (`canDisassemble`).
     Disassemble,
     /// `assemble`: a bearing not running takes what is in front of it.
     Assemble,
-    /// Neither: a running one turns on where it is, one not running at speed 0 stays apart.
+    /// Neither: a running one turns on where it is, one not running at `speed` 0 stays apart.
     Keep,
 }
 
 /// `MechanicalBearingBlockEntity.tick` with `assembleNextTick` set, for a mechanical bearing
-/// (`isWindmill()` false): a running one (`running`) at `speed` 0 comes apart where its
-/// movement mode `mode` says so at `angle`; one not running assembles what is in front of it
-/// unless it stands still.
-pub fn assemble_next_tick(running: bool, speed: f32, mode: RotationMode, angle: f32) -> Assembly {
+/// (`isWindmill()` false): a running one (`running`) whose `speed` field (`theoretical`,
+/// `getTheoreticalSpeed`) is 0 comes apart where its movement mode `mode` says so at `angle`;
+/// one not running assembles what is in front of it unless that field is 0. The field is not
+/// `getSpeed` ([`angular_speed`]), which overstress zeroes: an overstressed bearing keeps its
+/// structure, standing still.
+pub fn assemble_next_tick(
+    running: bool,
+    theoretical: f32,
+    mode: RotationMode,
+    angle: f32,
+) -> Assembly {
     if running {
-        if speed == 0.0 && can_disassemble(mode, angle) {
+        if theoretical == 0.0 && can_disassemble(mode, angle) {
             Assembly::Disassemble
         } else {
             Assembly::Keep
         }
-    } else if speed == 0.0 {
+    } else if theoretical == 0.0 {
         Assembly::Keep
     } else {
         Assembly::Assemble
@@ -362,12 +373,14 @@ mod tests {
         }
         // `ROTATE_NEVER_PLACE` keeps it together.
         assert_eq!(assemble_next_tick(true, 0.0, RotateNeverPlace, 0.0), Keep);
-        // Turning, a running bearing stays assembled whatever its mode.
+        // Turning, a running bearing stays assembled whatever its mode; overstressed too, where
+        // `getSpeed` is 0 and the `speed` field is not.
         for mode in [RotatePlace, RotatePlaceReturned, RotateNeverPlace] {
             assert_eq!(assemble_next_tick(true, 16.0, mode, 90.0), Keep);
             assert_eq!(assemble_next_tick(true, -16.0, mode, 0.0), Keep);
         }
-        // Not running: it assembles when it turns, and stays apart at speed 0.
+        // Not running: it assembles when its network turns it, overstressed or not, and stays
+        // apart at `speed` 0.
         assert_eq!(assemble_next_tick(false, 16.0, RotatePlace, 0.0), Assemble);
         assert_eq!(
             assemble_next_tick(false, -16.0, RotateNeverPlace, 0.0),
