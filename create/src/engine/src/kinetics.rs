@@ -184,6 +184,9 @@ pub struct Part {
     /// A belt segment's controller (its chain's start): segments of one belt turn together
     /// (`BeltBlockEntity.propagateRotationTo`).
     pub belt: Option<[i32; 3]>,
+    /// Shafts that are a belt segment's pulley, which `BeltBlock.hasShaftTowards` finds through
+    /// the level's block entity (`hasPulley`): a removed segment has none.
+    pub pulley: bool,
     /// A sloped belt segment reaches its neighbours on the slope, across an edge
     /// (`BeltBlockEntity.canPropagateDiagonally`).
     pub diagonal: bool,
@@ -291,6 +294,7 @@ impl Part {
             capacity: 0.0,
             impact: 0.0,
             belt: None,
+            pulley: false,
             diagonal: false,
             chain: None,
             couple: None,
@@ -550,6 +554,9 @@ pub struct Kinetics {
     base_pass: u64,
     /// The entities whose base tick the host interrupted after `initialize`.
     begun: Vec<u32>,
+    /// The entity whose subclass tick runs before its `super.tick()` ([`Kinetics::hold_turn`]):
+    /// its slot stays its own until [`Kinetics::finish_held_turn`], removed or not.
+    held: Option<u32>,
 }
 
 /// Create's BlockPos.asLong, used by GeneratingKineticBlockEntity.createNetworkId.
@@ -1061,8 +1068,39 @@ impl Kinetics {
             }
         }
         self.nodes[id as usize].live = false;
-        self.free.push(id);
+        if self.nodes[id as usize].part.pulley {
+            self.nodes[id as usize].part.shafts = 0;
+        }
+        if self.held != Some(id) {
+            self.free.push(id);
+        }
         self.removed.push(pos);
+    }
+
+    /// A subclass tick begins at `pos` before its `super.tick()` (`BeltBlockEntity.tick`'s
+    /// `initBelt`): the level ticks the entity it holds, whatever that work does to the block.
+    pub fn hold_turn(&mut self, pos: [i32; 3]) {
+        self.held = self.at.get(&pos).copied();
+    }
+
+    /// The rest of `KineticBlockEntity.tick` for the entity [`Kinetics::hold_turn`] held, when
+    /// the work before `super.tick()` removed it: Java goes on ticking the removed entity. Its
+    /// attach can still join it to a network, and a first tick's `initialize` reads it back
+    /// into its network (`addSilently`) as a member the next recalculation prunes. An entity
+    /// still in the level takes its turn as usual.
+    pub fn finish_held_turn(&mut self) {
+        let Some(id) = self.held.take() else {
+            return;
+        };
+        if self.nodes[id as usize].live {
+            return;
+        }
+        let mut events = Vec::new();
+        if self.begin_tick(id, &mut events) {
+            self.finish_base(id, self.now, &mut events);
+        }
+        self.pending_events.extend(events);
+        self.free.push(id);
     }
 
     /// The positions whose parts left since the last call (for the game to hide them).
@@ -1482,11 +1520,14 @@ impl Kinetics {
     }
 
     fn begin_base(&mut self, id: u32, events: &mut Vec<Event>) -> bool {
-        if !self.nodes[id as usize].live
-            || self.nodes[id as usize]
-                .state
-                .lifecycle
-                .ran(self.base_pass + 1)
+        self.nodes[id as usize].live && self.begin_tick(id, events)
+    }
+
+    fn begin_tick(&mut self, id: u32, events: &mut Vec<Event>) -> bool {
+        if self.nodes[id as usize]
+            .state
+            .lifecycle
+            .ran(self.base_pass + 1)
         {
             return false;
         }
