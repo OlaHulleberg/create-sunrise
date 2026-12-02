@@ -84,15 +84,6 @@ pub(super) fn block_at(host: &dyn ClientHost, pos: [i32; 3]) -> u32 {
         .map_or(0, states::id_or_none)
 }
 
-/// The Create block at `pos` this client shows.
-pub(super) fn block_of(host: &dyn ClientHost, pos: [i32; 3]) -> Option<B> {
-    let state = block_at(host, pos);
-    if state == 0 {
-        return None;
-    }
-    super::super::client_table(host, |t| t.get(state).map(|(b, _)| b)).flatten()
-}
-
 /// A setting the server sent: the value box and an open board or held press show it.
 pub(super) fn values_from_server(data: &[u8]) {
     let w: Vec<i32> = data
@@ -252,7 +243,7 @@ fn hits_value_box(host: &dyn ClientHost, pos: [i32; 3], face: [i32; 3], point: [
 /// (`startInteractionWith`, and the server asked for the setting the board starts on).
 pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
     let click = event.click;
-    let Some(block) = block_of(&*host, click.pos) else {
+    let Some(block) = crate::glue::redstone::client_block_of(&*host, click.pos) else {
         return Flow::Continue;
     };
     let Some(player) = host.player(click.player) else {

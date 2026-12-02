@@ -823,9 +823,8 @@ fn toolbox_totals(
     let toolbox = host
         .level(host.dimension())
         .and_then(|l| l.block_state(host, pos))
-        .map(states::id_or_none)
-        .and_then(|id| super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten())
-        .is_some_and(dye::is_toolbox);
+        .and_then(|state| super::client_state(host, state))
+        .is_some_and(|(block, _)| dye::is_toolbox(block));
     if !toolbox {
         return;
     }

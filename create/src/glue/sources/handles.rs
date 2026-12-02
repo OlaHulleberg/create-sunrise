@@ -304,12 +304,7 @@ impl BlockEntityPart for Handles {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some(id) = states::id(event.state) else {
-            return;
-        };
-        let Some((block, info)) =
-            super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-        else {
+        let Some((block, info)) = super::super::client_state(host, event.state) else {
             return;
         };
         let Some(facing) = info.facing else {

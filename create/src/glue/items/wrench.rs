@@ -42,15 +42,12 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
     }
     let state = host
         .level(host.dimension())?
-        .block_state(&*host, event.pos)
-        .and_then(states::id)?;
-    let block = super::super::client_table(&*host, |t| t.get(state).map(|(b, _)| b)).flatten();
-    let Some(block) = block.filter(|b| create_engine::wrench::wrenchable(b.name())) else {
-        let level = host.level(host.dimension())?;
-        let state = level.block_state(&*host, event.pos)?;
+        .block_state(&*host, event.pos)?;
+    let (block, _) = super::super::client_state(&*host, state)?;
+    if !create_engine::wrench::wrenchable(block.name()) {
         return (sneaking(&*host, player) && pickup(&*host, state))
             .then_some(InteractionResult::Success);
-    };
+    }
     Some(if block == Block::Nozzle && !sneaking(&*host, player) {
         InteractionResult::Fail
     } else {

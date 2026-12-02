@@ -14,9 +14,9 @@ use crate::kinetics::{Axis, Dir};
 use crate::parts::StateInfo;
 
 /// A box in block units.
-type Box = [f64; 6];
+type Aabb = [f64; 6];
 
-const fn px(x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> Box {
+const fn px(x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> Aabb {
     [
         x0 / 16.0,
         y0 / 16.0,
@@ -29,7 +29,7 @@ const fn px(x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) -> Box {
 
 /// `VecHelper.rotate(vec, deg, Axis.Y)` about the block's centre, by quarter turns
 /// clockwise seen from above (one turn takes +z, south, to +x, east). Ranges stay sorted.
-fn turned_y(b: Box, quarter: u8) -> Box {
+fn turned_y(b: Aabb, quarter: u8) -> Aabb {
     match quarter % 4 {
         0 => b,
         // (x, z) → (z, −x).
@@ -43,7 +43,7 @@ fn turned_y(b: Box, quarter: u8) -> Box {
 
 /// `VecHelper.rotate(vec, ±90, Axis.X)` about the block's centre, as `DefaultRotationValues`
 /// turns a shape from up to south (+z) or north. Ranges stay sorted.
-fn turned_x(b: Box, up_to_south: bool) -> Box {
+fn turned_x(b: Aabb, up_to_south: bool) -> Aabb {
     if up_to_south {
         // (y, z) → (−z, y).
         [b[0], 1.0 - b[5], b[1], b[3], 1.0 - b[2], b[4]]
@@ -53,7 +53,7 @@ fn turned_x(b: Box, up_to_south: bool) -> Box {
     }
 }
 
-fn min_max(b: &mut Box) {
+fn min_max(b: &mut Aabb) {
     for a in 0..3 {
         if b[a] > b[a + 3] {
             (b[a], b[a + 3]) = (b[a + 3], b[a]);
@@ -63,7 +63,7 @@ fn min_max(b: &mut Box) {
 
 /// The collider boxes of a Create block state, or None when this does not know them (the
 /// caller falls back to what its own world knows about the block).
-pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Box>> {
+pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Aabb>> {
     match block {
         // `DepotBlock.getShape` and `EjectorBlock.getShape`: `AllShapes.CASING_13PX` up.
         Block::Depot | Block::WeightedEjector => Some(vec![px(0.0, 0.0, 0.0, 16.0, 13.0, 16.0)]),
@@ -86,7 +86,7 @@ pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Box>> {
             // On the y axis: the plate across x/z, the pole up the middle.
             let plate = px(x0, 6.0, x0, x1, 10.0, x1);
             let pole = px(5.0, 0.0, 5.0, 11.0, 16.0, 11.0);
-            let turn = |mut b: Box| {
+            let turn = |mut b: Aabb| {
                 b = match axis {
                     Axis::Y => b,
                     // Up to south (DefaultRotationValues), then south to east for the x axis.
@@ -118,7 +118,7 @@ pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Box>> {
                 px(5.0, 0.0, 5.0, 11.0, 6.0, 11.0),
                 px(1.0, 3.0, 1.0, 15.0, 8.0, 15.0),
             ];
-            let b: Vec<Box> = b
+            let b: Vec<Aabb> = b
                 .into_iter()
                 .map(|mut b| {
                     b = match facing {
@@ -152,7 +152,7 @@ fn quarter_to(d: Dir) -> u8 {
 /// `BeltShapes.getShape`: the boxes of `getBeltShape` and of `getCasingShape` (`cased`: the
 /// state's `casing`), whose union is the belt segment's outline. `BeltBlock.getCollisionShape`
 /// answers it to what the belt carries.
-pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Box> {
+pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Aabb> {
     // The building parts, as `makeFlatFull` and friends define them (south-facing).
     let flat_full = || px(1.0, 3.0, 0.0, 15.0, 13.0, 16.0);
     let flat_end = || {
@@ -179,10 +179,10 @@ pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Box> {
                 };
                 px(1.0, y, 15.0 - i as f64, 15.0, y + 11.0, 16.0 - i as f64)
             })
-            .collect::<Vec<Box>>()
+            .collect::<Vec<Aabb>>()
     };
     // `compose(south, north)`: each part clipped to its half of the block (the masks span it).
-    let composed = |south: Vec<Box>, north: Vec<Box>| -> Vec<Box> {
+    let composed = |south: Vec<Aabb>, north: Vec<Aabb>| -> Vec<Aabb> {
         south
             .into_iter()
             .map(|mut b| {
@@ -199,7 +199,7 @@ pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Box> {
     use crate::belt::{Part, Slope};
     let (slope_v, part_v) = (seg.slope, seg.part);
     let full = part_v == Part::Middle || part_v == Part::Pulley;
-    let boxes: Vec<Box> = match (slope_v, full) {
+    let boxes: Vec<Aabb> = match (slope_v, full) {
         (Slope::Horizontal, true) => vec![flat_full()],
         (Slope::Horizontal, false) => {
             // START keeps the north (pulley) end, END the south one.
@@ -265,7 +265,7 @@ pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Box> {
 }
 
 /// `BeltShapes.getCasingShape` of a cased belt segment.
-fn casing(seg: &crate::belt::Segment) -> Vec<Box> {
+fn casing(seg: &crate::belt::Segment) -> Vec<Aabb> {
     use crate::belt::{Part, Slope};
     // `AllShapes.CASING_11PX` up, and `PARTIAL_CASING` (`forHorizontal`, south) turned to `side`.
     let whole = || vec![px(0.0, 0.0, 0.0, 16.0, 11.0, 16.0)];

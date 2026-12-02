@@ -442,9 +442,7 @@ fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
             let text = t.to_string_lossy();
             let state = host.block_state_id(&text)?;
             let (_, props) = states::split(&text);
-            let create = states::id(state).and_then(|id| {
-                super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-            });
+            let create = super::super::client_state(host, state);
             let entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(e.clone()),
                 _ => None,
@@ -1829,13 +1827,8 @@ impl BlockEntityPart for StructurePart {
         let top = match event.block {
             "create:mechanical_bearing"
             | "create:windmill_bearing"
-            | "create:clockwork_bearing" => states::id(event.state).and_then(|id| {
-                super::super::client_table(host, |table| {
-                    let (block, info) = table.get(id)?;
-                    Some((block, client::bearing_top(block, info.facing?)?))
-                })
-                .flatten()
-            }),
+            | "create:clockwork_bearing" => super::super::client_state(host, event.state)
+                .and_then(|(block, info)| Some((block, client::bearing_top(block, info.facing?)?))),
             _ => None,
         };
         let entity = event.entity;

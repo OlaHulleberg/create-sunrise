@@ -308,8 +308,8 @@ fn draw_spout_items(
     let out_to_basin = host
         .level(host.dimension())
         .and_then(|l| l.block_state(host, next))
-        .and_then(states::id)
-        .and_then(|id| crate::glue::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten())
+        .and_then(|state| crate::glue::client_state(host, state))
+        .map(|(block, _)| block)
         == Some(Block::Basin);
     let time = draw.game_time() as f32 + draw.partial();
     let span = super::spoutput::OUTPUT_ANIMATION_TIME as f32;
@@ -448,12 +448,7 @@ impl BlockEntityPart for MachineDraw {
 
 impl MachineDraw {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some(id) = states::id(event.state) else {
-            return;
-        };
-        let Some((block, info)) =
-            crate::glue::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-        else {
+        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
         match block {
@@ -637,8 +632,7 @@ fn draw_deployer(
 /// A crafter's facing and pointing as the client sees the block at `pos`; None for any other.
 fn crafter_seen(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Dir, &'static str)> {
     let state = host.level(host.dimension())?.block_state(host, pos)?;
-    let id = states::id(state)?;
-    let (block, info) = crate::glue::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i)))??;
+    let (block, info) = crate::glue::client_state(host, state)?;
     if block != Block::MechanicalCrafter {
         return None;
     }
@@ -943,9 +937,7 @@ pub fn filter_slot_click(
     else {
         return false;
     };
-    let Some((_, info)) = states::id(state).and_then(|id| {
-        crate::glue::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-    }) else {
+    let Some((_, info)) = crate::glue::client_state(host, state) else {
         return false;
     };
     let flipped = host

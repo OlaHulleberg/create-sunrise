@@ -6,7 +6,7 @@
 
 use super::pose;
 use super::ticks::CUCKOO_CHANNEL;
-use crate::glue::{client_table, kinetics, models, states};
+use crate::glue::{client_state, kinetics, models, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult,
     ItemDisplayContext, ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
@@ -122,13 +122,6 @@ fn cuckoo_from_server(data: &[u8]) {
     });
 }
 
-/// The engine's block and facing at `pos` in the client's level, for Create's blocks.
-fn client_block(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Block, Option<Dir>)> {
-    let level = host.local_player()?.level(host)?;
-    let id = states::id(level.block_state(host, pos)?)?;
-    client_table(host, |t| t.get(id).map(|(b, i)| (b, i.facing))).flatten()
-}
-
 /// `tick` on the client while an animation runs: its sounds at the clock (`playLocalSound`) and
 /// the surprise's smoke after 30; it ends past 100. Nothing runs without one.
 /// `AnalogLeverBlock.addParticles`: red dust off the lever's handle side, `alpha` its scale.
@@ -195,7 +188,11 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     }
     let mut running = CLIENT.with_borrow_mut(|c| std::mem::take(&mut c.cuckoos));
     running.retain_mut(|(pos, kind, value)| {
-        let clock = client_block(&*host, *pos)
+        let clock = host
+            .local_player()
+            .and_then(|p| p.level(&*host))
+            .and_then(|level| level.block_state(&*host, *pos))
+            .and_then(|state| client_state(&*host, state))
             .is_some_and(|(b, _)| matches!(b, Block::CuckooClock | Block::MysteriousCuckooClock));
         if !clock {
             // The clock is gone (the surprise broke it).
@@ -303,10 +300,7 @@ impl BlockEntityPart for RedstoneEntity {
             return;
         };
         let host = event.subject.host();
-        let Some(id) = states::id(state) else {
-            return;
-        };
-        let block = client_table(&*host, |t| t.get(id).map(|(b, _)| b)).flatten();
+        let block = client_state(&*host, state).map(|(block, _)| block);
         match block {
             Some(Block::CuckooClock | Block::MysteriousCuckooClock) => {
                 tick_clock(host, pos, speed != 0.0);
@@ -330,14 +324,10 @@ impl BlockEntityPart for RedstoneEntity {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some(id) = states::id(event.state) else {
+        let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
-        let Some((block, facing)) =
-            client_table(host, |t| t.get(id).map(|(b, i)| (b, i.facing))).flatten()
-        else {
-            return;
-        };
+        let facing = info.facing;
         let pos = event.pos;
         match block {
             Block::RedstoneLink => draw_link(host, event.draw, pos),
