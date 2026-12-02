@@ -8,6 +8,9 @@
 //! wheels turn as the carriage moves their way, saw blades run, deployers stroke as they pass
 //! block centres.
 //!
+//! What their block entities draw that a display cannot is one `create:train_contents` entity
+//! beside the displays (`contents_draw`).
+//!
 //! A carriage has its displays while the chunk under it is loaded (`Carriage.manageEntities`
 //! spawns its entity the same way); they go when it leaves, when the train goes, and with the
 //! world. They are never saved as Create's: one that comes back with its chunk is discarded and
@@ -516,6 +519,8 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
     // point (the partials' quarter) with the offset of its model's origin from the point.
     let mut parts: Vec<Shape> = Vec::new();
     let mut extras: Vec<([f64; 3], super::contents::Extra)> = Vec::new();
+    let mut rendered: Vec<Compound> = Vec::new();
+    let up = if kind == CART { 0.0 } else { 1.5 };
     let mut actors: Vec<(Block, StateInfo, [f64; 3], usize)> = Vec::new();
     let mut radius = 0.0;
     let mut bogey_size = None;
@@ -567,11 +572,11 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
             let Some(entity) = entities.get(o) else {
                 continue;
             };
-            let up = if kind == CART { 0.0 } else { 1.5 };
             let centre = [f64::from(o[0]), f64::from(o[1]) + up, f64::from(o[2])];
             for e in super::contents::extras(lv, *s, entity) {
                 extras.push((centre, e));
             }
+            rendered.extend(super::contents::rendered(lv, *s, *o, entity));
         }
         for (o, s) in blocks {
             // A cart's anchor is its assembler, not drawn (Create puts its rail back there).
@@ -589,7 +594,6 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
             }
             // `Frame::to_world`: block `o` spans `o` to `o + 1`, the bogey's block a block
             // over the pivot, its centre over it; a cart's anchor block is centred on its pivot.
-            let up = if kind == CART { 0.0 } else { 1.5 };
             let centre = [f64::from(o[0]), f64::from(o[1]) + up, f64::from(o[2])];
             parts.push((name, props, centre, [-0.5; 3], None));
             // An actor's moving parts, at rest until it moves.
@@ -694,6 +698,26 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
         ) {
             displays.push((entity.id(), part));
         }
+    }
+    // What their renderers draw that a display cannot (`renderBlockEntities`).
+    if let Some(id) = super::contents_draw::spawn(
+        lv,
+        n.at,
+        [n.yaw, n.pitch],
+        n.turn as f32,
+        up as f32,
+        rendered,
+    ) {
+        displays.push((
+            id,
+            Part {
+                at: [0.0; 3],
+                translation: [0.0; 3],
+                left: [0.0, 0.0, 0.0, 1.0],
+                bogey: None,
+                actor: None,
+            },
+        ));
     }
     Shown {
         displays,

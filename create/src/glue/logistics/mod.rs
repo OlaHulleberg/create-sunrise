@@ -493,6 +493,10 @@ impl Subsystem for Logistics {
         client::reset_logistics();
     }
 
+    fn models_baked(&self, host: &mut dyn ClientHost) {
+        client::models_baked(&*host);
+    }
+
     /// `BeltBlock.RenderProperties.getExtraPositions`: the belt's whole chain.
     fn crack_parts(
         &self,

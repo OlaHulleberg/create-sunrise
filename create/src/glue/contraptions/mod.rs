@@ -107,7 +107,7 @@ pub mod draw;
 mod lifts;
 pub mod seats;
 mod superglue;
-mod vanilla_draw;
+pub(crate) mod vanilla_draw;
 
 use super::server::ServerLevel;
 use super::states;

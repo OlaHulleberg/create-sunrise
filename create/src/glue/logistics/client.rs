@@ -78,7 +78,8 @@ struct Client {
     speeds: HashMap<[i32; 3], f32>,
     /// Client ticks so far (`AnimationTickHolder.ticks`): belts scroll their texture by them.
     ticks: u64,
-    /// The belt partials' models, resolved when first drawn (and again once stale).
+    /// The standalone models drawn with the terrain's sprites, resolved when models are baked
+    /// (`Logistics::models_baked`): a riding block's renderer has no host to resolve them with.
     models: HashMap<&'static str, crate::platform::ModelRef>,
     /// Belt segments drawn dyed, by position: what a click with water predicts.
     dyed: std::collections::HashSet<[i32; 3]>,
@@ -649,7 +650,6 @@ fn flapping(pos: [i32; 3]) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn draw_flaps(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
     file: &'static str,
     pos: [i32; 3],
     key: u8,
@@ -680,12 +680,7 @@ fn draw_flaps(
     for segment in 0..4 {
         draw.push();
         draw.rotate_about([1.0, 0.0, 0.0], super::flaps::flap_angle(f, segment), pivot);
-        terrain(
-            draw,
-            host,
-            file,
-            crate::platform::TerrainModelOptions::default(),
-        );
+        terrain(draw, file, crate::platform::TerrainModelOptions::default());
         draw.pop();
         draw.translate([-3.05 / 16.0, 0.0, 0.0]);
     }
@@ -705,16 +700,7 @@ fn draw_block_flaps(
         Block::AndesiteFunnel | Block::BrassFunnel => {
             if let Some(f) = info.facing.filter(|f| f.axis() != Axis::Y) {
                 let file = FLAP_MODELS[0];
-                draw_flaps(
-                    draw,
-                    host,
-                    file,
-                    pos,
-                    FUNNEL,
-                    f,
-                    1.0 / 16.0,
-                    [0.0, 10.0, 9.5],
-                );
+                draw_flaps(draw, file, pos, FUNNEL, f, 1.0 / 16.0, [0.0, 10.0, 9.5]);
             }
         }
         Block::AndesiteBeltFunnel | Block::BrassBeltFunnel => {
@@ -727,7 +713,7 @@ fn draw_block_flaps(
                     BeltShape::Retracted => 0.0,
                 };
                 let file = FLAP_MODELS[1];
-                draw_flaps(draw, host, file, pos, FUNNEL, f, z, [0.0, 10.0, 9.5]);
+                draw_flaps(draw, file, pos, FUNNEL, f, z, [0.0, 10.0, 9.5]);
             }
         }
         Block::AndesiteTunnel | Block::BrassTunnel => {
@@ -753,16 +739,7 @@ fn draw_block_flaps(
                     });
                 if !hidden {
                     let file = FLAP_MODELS[2];
-                    draw_flaps(
-                        draw,
-                        host,
-                        file,
-                        pos,
-                        side as u8,
-                        side,
-                        0.0,
-                        [0.0, 10.0, 1.0],
-                    );
+                    draw_flaps(draw, file, pos, side as u8, side, 0.0, [0.0, 10.0, 1.0]);
                 }
             }
         }
@@ -1258,11 +1235,7 @@ impl LogisticsEntity {
             .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(pos[k])) as f32));
         match block {
             Block::Belt => {
-                let color = match event.entity.nbt().get(&BELT_COLOR.into()) {
-                    Some(Tag::String(c)) => Some(c.to_string_lossy().to_string()),
-                    _ => None,
-                }
-                .filter(|c| !c.is_empty());
+                let color = belt_color(event.entity.nbt());
                 CLIENT.with_borrow_mut(|c| {
                     if color.is_some() {
                         c.dyed.insert(pos);
@@ -1270,7 +1243,7 @@ impl LogisticsEntity {
                         c.dyed.remove(&pos);
                     }
                 });
-                draw_segment(draw, host, block, &info, pos, speeds, color.as_deref());
+                draw_segment(draw, block, &info, pos, speeds, color.as_deref());
                 let cased = event
                     .state
                     .property(
@@ -1281,7 +1254,7 @@ impl LogisticsEntity {
                     .flatten()
                     == Some("true");
                 if cased && let Some(seg) = info.belt {
-                    draw_casing(draw, host, &seg, event.entity.nbt());
+                    draw_casing(draw, &seg, event.entity.nbt());
                 }
                 draw_belt_items(draw, host, pos, partial_tick, eye);
             }
@@ -1298,12 +1271,42 @@ impl LogisticsEntity {
     }
 }
 
+/// A belt segment's dye (`BeltBlockEntity.color`), from its block entity data.
+fn belt_color(nbt: &Compound) -> Option<String> {
+    match nbt.get(&BELT_COLOR.into()) {
+        Some(Tag::String(c)) => Some(c.to_string_lossy().to_string()),
+        _ => None,
+    }
+    .filter(|c| !c.is_empty())
+}
+
+/// A belt segment riding a moving structure, still: `BeltRenderer`'s halves and pulley in its
+/// dye, and the casing of a `cased` one (`BeltModel`), from its block entity data `nbt`.
+pub(crate) fn draw_riding_belt(
+    draw: &mut dyn BlockEntityDrawContext,
+    info: &create_engine::parts::StateInfo,
+    cased: bool,
+    pos: [i32; 3],
+    nbt: &Compound,
+) {
+    draw_segment(
+        draw,
+        Block::Belt,
+        info,
+        pos,
+        [0.0; 2],
+        belt_color(nbt).as_deref(),
+    );
+    if cased && let Some(seg) = info.belt {
+        draw_casing(draw, &seg, nbt);
+    }
+}
+
 /// `BeltRenderer`: the segment's halves, their texture scrolling as the belt turns (and drawn
 /// in its dye's colour), and the pulley turning on the belt's axis, posed partials `kinetics`
 /// leaves to logistics.
 fn draw_segment(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
     block: Block,
     info: &create_engine::parts::StateInfo,
     pos: [i32; 3],
@@ -1319,7 +1322,7 @@ fn draw_segment(
                 };
                 draw.push();
                 pose(draw, belt::segment_pose(&seg));
-                if !scrolled(draw, host, &seg, name, speeds[0], color, tick, bottom) {
+                if !scrolled(draw, &seg, name, speeds[0], color, tick, bottom) {
                     partial(draw, name);
                 }
                 draw.pop();
@@ -1342,7 +1345,6 @@ fn draw_segment(
 #[allow(clippy::too_many_arguments)]
 fn scrolled(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
     seg: &belt::Segment,
     name: &str,
     speed: f32,
@@ -1360,18 +1362,13 @@ fn scrolled(
     // The belt sprites are 16 by 16, the scrolling ones 16 by 32.
     let shift = crate::platform::TerrainUvShift::new(source, &target, [1.0, 0.5], [0.0, offset]);
     let options = crate::platform::TerrainModelOptions::default().with_uv_shift(shift);
-    terrain(draw, host, file, options)
+    terrain(draw, file, options)
 }
 
 /// A cased segment's casing, its block model drawn by its block entity (`BeltModel`): the brass
 /// casing's model, its texture swapped for the andesite casing's on an andesite one, and the
 /// cover over a horizontal one a block stands on.
-fn draw_casing(
-    draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
-    seg: &belt::Segment,
-    nbt: &Compound,
-) {
+fn draw_casing(draw: &mut dyn BlockEntityDrawContext, seg: &belt::Segment, nbt: &Compound) {
     let andesite = matches!(
         nbt.get(&super::BELT_CASING.into()),
         Some(Tag::String(k)) if k.to_string_lossy() == "andesite"
@@ -1393,7 +1390,7 @@ fn draw_casing(
     // A block state variant's turns: x first, then y, both clockwise.
     draw.rotate_about([0.0, 1.0, 0.0], -(y as f32), [0.5; 3]);
     draw.rotate_about([1.0, 0.0, 0.0], -(x as f32), [0.5; 3]);
-    terrain(draw, host, file, options);
+    terrain(draw, file, options);
     draw.pop();
     if covered && seg.slope == belt::Slope::Horizontal {
         let along_x = seg.facing.axis() == Axis::X;
@@ -1403,48 +1400,37 @@ fn draw_casing(
             (false, true) => belt::COVER_MODELS[2],
             (false, false) => belt::COVER_MODELS[3],
         };
-        terrain(
-            draw,
-            host,
-            cover,
-            crate::platform::TerrainModelOptions::default(),
-        );
+        terrain(draw, cover, crate::platform::TerrainModelOptions::default());
     }
 }
 
-/// Draws the standalone model `file` (resolved again once stale): false when it is not there.
+/// Draws the standalone model `file`: false when it is not there.
 fn terrain(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
     file: &'static str,
     options: crate::platform::TerrainModelOptions<'_>,
 ) -> bool {
-    for fresh in [false, true] {
-        let Some(model) = belt_model(host, file, fresh) else {
-            return false;
-        };
-        match draw.terrain_model(model, options) {
-            Ok(()) => return true,
-            Err(_) if !fresh => continue,
-            Err(_) => return false,
-        }
-    }
-    false
+    let Some(model) = CLIENT.with_borrow(|c| c.models.get(file).copied()) else {
+        return false;
+    };
+    draw.terrain_model(model, options).is_ok()
 }
 
-/// The standalone model `file` (`standalone_models`), resolved once, or again when `fresh`.
-fn belt_model(
-    host: &dyn ClientHost,
-    file: &'static str,
-    fresh: bool,
-) -> Option<crate::platform::ModelRef> {
-    if !fresh && let Some(m) = CLIENT.with_borrow(|c| c.models.get(file).copied()) {
-        return Some(m);
-    }
-    let id = crate::platform::Identifier::parse(file).ok()?;
-    let m = host.render_assets().model(&id).ok()?;
-    CLIENT.with_borrow_mut(|c| c.models.insert(file, m));
-    Some(m)
+/// The standalone models `terrain` draws (`standalone_models`), resolved when models are baked.
+pub(super) fn models_baked(host: &dyn ClientHost) {
+    let models = belt::PARTIAL_MODELS
+        .iter()
+        .chain(belt::CASING_MODELS.iter())
+        .chain(belt::COVER_MODELS.iter())
+        .chain(FLAP_MODELS.iter())
+        .chain(ARM_BODY.iter())
+        .copied()
+        .filter_map(|file| {
+            let id = crate::platform::Identifier::parse(file).ok()?;
+            Some((file, host.render_assets().model(&id).ok()?))
+        })
+        .collect();
+    CLIENT.with_borrow_mut(|c| c.models = models);
 }
 
 /// Draws a belt's items as `BeltRenderer.renderItem` does: each at its point on the belt
@@ -1789,7 +1775,7 @@ fn draw_arm_shown(
             Some((file, c)) => {
                 let options =
                     crate::platform::TerrainModelOptions::default().with_color(0xFF00_0000 | c);
-                if !terrain(draw, host, file, options) {
+                if !terrain(draw, file, options) {
                     partial(draw, name);
                 }
             }
@@ -2030,21 +2016,6 @@ pub(crate) fn draw_carried(
                 return;
             };
             let nbt = event.entity.nbt();
-            let color = match nbt.get(&BELT_COLOR.into()) {
-                Some(Tag::String(c)) => Some(c.to_string_lossy().to_string()),
-                _ => None,
-            }
-            .filter(|c| !c.is_empty());
-            let draw = &mut *event.draw;
-            draw_segment(
-                draw,
-                host,
-                block,
-                &info,
-                event.pos,
-                [0.0; 2],
-                color.as_deref(),
-            );
             let cased = event
                 .state
                 .property(
@@ -2054,10 +2025,8 @@ pub(crate) fn draw_carried(
                 .ok()
                 .flatten()
                 == Some("true");
-            if cased && let Some(seg) = info.belt {
-                draw_casing(draw, host, &seg, nbt);
-            }
-            draw_riding_items(draw, host, &ClientItemLayout(host), block, nbt);
+            draw_riding_belt(&mut *event.draw, &info, cased, event.pos, nbt);
+            draw_riding_items(&mut *event.draw, host, &ClientItemLayout(host), block, nbt);
         }
         // An arm as it stood when the structure took it (its block entity doesn't tick
         // riding: no turning, no dance).
@@ -2183,38 +2152,6 @@ fn depot_items(
         stacks,
     };
     draw_depot_stacks(draw, host, layout, &contents, held, 1.0, None);
-}
-
-/// A riding belt segment's halves and pulley as `BeltRenderer` poses them, standing still and in
-/// their own colours (the dyed sprites are swapped by the terrain draw, which a block display
-/// does not have): the partials as blocks, for the trains' riding displays.
-pub(crate) fn draw_riding_segment(
-    draw: &mut dyn BlockEntityDrawContext,
-    block: Block,
-    info: &create_engine::parts::StateInfo,
-    pos: [i32; 3],
-) {
-    for d in parts::draws(block, info, pos, [0.0; 2]) {
-        match d.model {
-            Model::Belt(seg, bottom) => {
-                let Some(name) = belt::partial(&seg, bottom) else {
-                    continue;
-                };
-                draw.push();
-                pose(draw, belt::segment_pose(&seg));
-                partial(draw, name);
-                draw.pop();
-            }
-            Model::BeltPulley(seg) => {
-                draw.push();
-                draw.rotate_about(axis_vector(d.axis), d.phase, CENTRE);
-                pose(draw, belt::pulley_pose(&seg));
-                partial(draw, "part_belt_pulley");
-                draw.pop();
-            }
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]
