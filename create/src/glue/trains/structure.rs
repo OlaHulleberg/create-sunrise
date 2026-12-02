@@ -42,13 +42,13 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
     let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();
     // A storage block's items ride with it (`MountedStorageManager`, `cargo`).
-    let foreign_entity = lv
-        .host
-        .block_entity(lv.level, p)
-        .is_some_and(|e| e.kind(&*lv.host) != kinetics::kind())
-        && !(storage && crate::glue::contraptions::actors::is_storage(lv, p))
-        // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
-        && !(storage && super::doors::is_sliding_door(&name));
+    let foreign_entity = lv.host.block_entity(lv.level, p).is_some_and(|e| {
+        e.kind(&*lv.host) != kinetics::kind()
+            && !(storage
+                && (crate::glue::contraptions::actors::is_storage_name(&name)
+                    // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
+                    || super::doors::is_sliding_door(&name)))
+    });
     let movable = !foreign_entity && create_engine::movement_checks::allowed(&name, &props, &facts);
     let dim = lv.dim;
     let range = with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
@@ -82,8 +82,9 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         }
         _ => None,
     };
+    let id = super::car_id(state);
     Some(Found {
-        state: super::car_id(state),
+        state: id,
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
@@ -103,41 +104,22 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
             facts.tags.brittle
         }),
         belt: (name == "create:belt")
-            .then(|| {
-                let id = super::car_id(state);
-                crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt)
-            })
+            .then(|| crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt))
             .flatten(),
     })
 }
 
-/// A block state turned `quarter`° about `axis` (`StructureTransform`): its `facing` or `axis`
-/// turned with it (`rotateFacing`: `getClockWise(axis)`, `rotation.ordinal()` times); a state
-/// that has no such turned form stays as it was.
+/// A block state turned `quarter`° about `axis`: `contraptions::turned_state`
+/// (`StructureTransform.apply`), on this side's state numbers.
 pub fn turned_state(host: &dyn Host, state: BlockState, quarter: i32, axis: Axis) -> BlockState {
-    let turns = create_engine::contraption::clockwise_turns(quarter);
-    if turns == 0 {
-        return state;
-    }
-    let turn_dir = |d: Dir| (0..turns).fold(d, |d, _| create_engine::wrench::clockwise(d, axis));
-    if let Some(d) = super::property(host, state, "facing").and_then(|f| dir_named(&f)) {
-        let name = super::super::kinetics::dir_name(turn_dir(d));
-        return super::with_props(host, state, &[("facing", name)]).unwrap_or(state);
-    }
-    if let Some(a) = super::property(host, state, "axis") {
-        let d = match a.as_str() {
-            "x" => Dir::East,
-            "y" => Dir::Up,
-            _ => Dir::South,
-        };
-        let name = match turn_dir(d).axis() {
-            Axis::X => "x",
-            Axis::Y => "y",
-            Axis::Z => "z",
-        };
-        return super::with_props(host, state, &[("axis", name)]).unwrap_or(state);
-    }
-    state
+    use crate::glue::contraptions;
+    contraptions::unnum(contraptions::turned_state(
+        host,
+        contraptions::num(state),
+        quarter,
+        axis,
+    ))
+    .unwrap_or(state)
 }
 
 #[cfg(test)]
@@ -197,6 +179,27 @@ mod tests {
         reaction: crate::platform::PushReaction,
     ) -> bool {
         both_searches(name, speed, reaction) == (Some(true), Some(true))
+    }
+
+    /// `BeltBlock.rotate` (BeltBlock.java:616-631): a vertical belt turned a quarter clockwise (-90°) about Y
+    /// goes from facing south (+Z) to west (-Z), so its start and end swap.
+    #[test]
+    fn a_vertical_belt_on_a_cart_swaps_its_ends_when_its_direction_flips() {
+        use crate::glue::trains::test_server::{
+            BELT_VERTICAL, BELT_VERTICAL_TURNED, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::trains::structure::tests::a_vertical_belt_on_a_cart_swaps_its_ends_when_its_direction_flips",
+            || {
+                let (s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    assert_eq!(
+                        turned_state(&s, s.state(BELT_VERTICAL), -90, Axis::Y),
+                        s.state(BELT_VERTICAL_TURNED)
+                    );
+                });
+            },
+        );
     }
 
     #[test]

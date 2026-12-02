@@ -73,7 +73,9 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             changes.push((i + 1, stacks::from_slot(&*lv.host, s)));
         }
     }
-    lv.set_slots(pos, &changes);
+    if !lv.set_slots(pos, &changes) {
+        return;
+    }
     crate::glue::advancements::award_placer(lv, pos, "millstone");
 }
 

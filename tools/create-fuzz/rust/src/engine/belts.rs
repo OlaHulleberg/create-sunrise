@@ -3,6 +3,7 @@ use super::*;
 use create_engine::{
     Block, belt, belt_connector as bc,
     kinetics::{Axis, Dir},
+    tank::Fluid,
 };
 
 impl bc::Ground for Run {
@@ -19,7 +20,7 @@ impl bc::Ground for Run {
         self.w.speed(0, p).unwrap_or(0.)
     }
     fn replaceable(&self, p: Pos) -> bool {
-        self.at(p) == AIR
+        Run::replaceable(self, p)
     }
 }
 impl Run {
@@ -62,6 +63,7 @@ impl Run {
                         "andesite"
                     }),
                 );
+                self.update_cover(p);
                 return true;
             }
             if item == "create:wrench" && face != Dir::Up && self.belt_cased(p) {
@@ -90,16 +92,13 @@ impl Run {
                 let axis = bc::Ground::shaft(self, start).unwrap();
                 let layout = bc::layout(start, p, axis, |p| bc::Ground::shaft(self, p));
                 for (p, seg) in layout {
+                    // `BeltConnectorItem.createBelts` (BeltConnectorItem.java:138-142): `ProperWaterloggedBlock.withWater` keeps the cell's water source.
+                    let water = self.water_source(p);
                     if self.at(p) != AIR {
                         self.set(p, AIR);
                     }
-                    let s = format!(
-                        "create:belt[facing={},slope={},part={},casing=false,waterlogged=false]",
-                        format!("{:?}", seg.facing).to_lowercase(),
-                        bc::slope_name(seg.slope),
-                        bc::part_name(seg.part)
-                    );
-                    self.switch(p, self.id(&s));
+                    let id = self.segment_state(seg, false, water);
+                    self.switch(p, id);
                 }
                 self.connector = None;
                 self.connector_ready = self.now + 5;
@@ -115,14 +114,10 @@ impl Run {
 impl Run {
     /// The segment at `p` is cased (its `casing` property).
     pub(super) fn belt_cased(&self, p: Pos) -> bool {
-        self.segment(p).is_some()
-            && parse_state(&self.name(self.at(p)))
-                .1
-                .iter()
-                .any(|(k, v)| k == "casing" && v == "true")
+        let id = self.at(p);
+        self.w.table.belt_segment(id).is_some() && self.name(id).contains("casing=true")
     }
-    /// `set_casing`: the segment at `p` takes casing `kind` (None: its casing comes off), then
-    /// its cover is looked at (`updateCoverProperty`).
+    /// `set_casing`: the segment at `p` takes casing `kind` (None: its casing comes off).
     pub(super) fn set_belt_casing(&mut self, p: Pos, kind: Option<&str>) {
         match kind {
             Some(k) => {
@@ -138,7 +133,6 @@ impl Run {
             if kind.is_some() { "true" } else { "false" },
         );
         self.switch(p, self.id(&s));
-        self.update_cover(p);
     }
     /// `update_cover` (`BeltBlock.updateCoverProperty`): a cased horizontal segment is covered
     /// while a block whose collision box is at least half a block wide each way and starts at
@@ -151,35 +145,33 @@ impl Run {
             return;
         }
         let above = [p[0], p[1] + 1, p[2]];
-        let (name, _) = parse_state(&self.name(self.at(above)));
-        let excluded = match self.w.table.get(self.at(above)) {
-            Some((b, i)) => {
-                matches!(b, Block::AndesiteTunnel | Block::BrassTunnel)
-                    || matches!(
-                        b,
-                        Block::AndesiteFunnel
-                            | Block::BrassFunnel
-                            | Block::AndesiteBeltFunnel
-                            | Block::BrassBeltFunnel
-                    ) && i.facing != Some(Dir::Up)
-            }
-            None => false,
+        let above_id = self.at(above);
+        let (block, facing) = match self.w.table.get(above_id) {
+            Some((b, i)) => (Some(b), i.facing),
+            None => (None, None),
         };
+        let excluded = matches!(block, Some(Block::AndesiteTunnel | Block::BrassTunnel))
+            || matches!(
+                block,
+                Some(
+                    Block::AndesiteFunnel
+                        | Block::BrassFunnel
+                        | Block::AndesiteBeltFunnel
+                        | Block::BrassBeltFunnel
+                )
+            ) && facing != Some(Dir::Up);
         // The covering blocks the grammar places: full cubes and depots cover; air, shafts and
         // fluids do not.
-        let covers = match name.as_str() {
-            "minecraft:stone"
-            | "minecraft:redstone_block"
-            | "create:andesite_casing"
-            | "create:brass_casing"
-            | "create:depot" => true,
-            _ => self
-                .w
-                .table
-                .get(self.at(above))
-                .is_some_and(|(b, _)| matches!(b, Block::AndesiteFunnel | Block::BrassFunnel)),
-        };
-        let covered = !excluded && covers;
+        let covered = !excluded
+            && (matches!(block, Some(Block::AndesiteFunnel | Block::BrassFunnel))
+                || matches!(
+                    self.name(above_id).as_str(),
+                    "minecraft:stone"
+                        | "minecraft:redstone_block"
+                        | "create:andesite_casing"
+                        | "create:brass_casing"
+                        | "create:depot"
+                ));
         if covered {
             self.belt_covered.insert(p);
         } else {
@@ -233,21 +225,25 @@ impl Run {
     fn segment(&self, p: Pos) -> Option<belt::Segment> {
         self.w.table.belt_segment(self.at(p))
     }
-    fn segment_state(&self, seg: belt::Segment, cased: bool) -> u32 {
+    fn segment_state(&self, seg: belt::Segment, cased: bool, water: bool) -> u32 {
         let s = format!(
-            "create:belt[facing={},slope={},part={},casing={cased},waterlogged=false]",
+            "create:belt[facing={},slope={},part={},casing={cased},waterlogged={water}]",
             format!("{:?}", seg.facing).to_lowercase(),
             seg.slope.name(),
             seg.part.name()
         );
         self.id(&s)
     }
+    /// `ProperWaterloggedBlock.withWater`: the cell at `p` holds a water source.
+    fn water_source(&self, p: Pos) -> bool {
+        matches!(self.world_fluid(p), Some((Fluid::Water, 0)))
+    }
     fn set_segment(&mut self, p: Pos, seg: belt::Segment, cased: bool) {
-        let id = self.segment_state(seg, cased);
+        let id = self.segment_state(seg, cased, self.water_source(p));
         self.switch(p, id);
     }
     fn set_segment_direct(&mut self, p: Pos, seg: belt::Segment, cased: bool) {
-        let id = self.segment_state(seg, cased);
+        let id = self.segment_state(seg, cased, self.water_source(p));
         self.set(p, id);
     }
     /// `BeltSlicer.useWrench`/`useConnector` as the glue's `logistics/slicer.rs` does them:
@@ -271,7 +267,7 @@ impl Run {
                 return false;
             }
             if length != 2 {
-                self.slice_wrench(p, seg, length, hit);
+                self.slice_wrench(p, c, seg, length, hit);
             }
             return true;
         }
@@ -281,12 +277,12 @@ impl Run {
         if !seg.hovering_end(hit) {
             return false;
         }
-        self.slice_connector(p, seg, length)
+        self.slice_connector(p, c, seg, length)
     }
     /// `use_wrench` past its pass-through checks: shorten from the hovered end, or split.
-    fn slice_wrench(&mut self, p: Pos, seg: belt::Segment, length: i32, hit: [f64; 3]) {
+    fn slice_wrench(&mut self, p: Pos, c: Pos, seg: belt::Segment, length: i32, hit: [f64; 3]) {
         let v = seg.vector();
-        let index = self.w.dims[0].belts[&self.w.dims[0].belt_of[&p]]
+        let index = self.w.dims[0].belts[&c]
             .chain
             .iter()
             .position(|q| *q == p)
@@ -294,11 +290,7 @@ impl Run {
         if seg.hovering_end(hit) {
             // `BeltSlicer.java:86-93`: `detachKinetics`, `invalidateItemHandler` and
             // `beltLength = 0` on every segment (`take_belt`), as the glue's `use_wrench`.
-            let rpm = self.w.dims[0]
-                .belt_of
-                .get(&p)
-                .and_then(|c| self.w.speed(0, *c))
-                .unwrap_or(0.0);
+            let rpm = self.w.speed(0, c).unwrap_or(0.0);
             let (_, mut taken) = self.w.take_belt(0, p).unwrap();
             let next = add(
                 p,
@@ -316,8 +308,14 @@ impl Run {
             if seg.part == belt::Part::Start {
                 self.w.destroy_belt(0, &mut taken);
             }
-            self.set(p, AIR);
-            let chain: Vec<_> = taken.chain.iter().copied().filter(|q| *q != p).collect();
+            // `ProperWaterloggedBlock.withWater(world, AIR, pos)`: water where the cell holds it.
+            let emptied = if self.water_source(p) {
+                self.id("minecraft:water[level=0]")
+            } else {
+                AIR
+            };
+            self.set(p, emptied);
+            let next_controller = taken.chain.iter().copied().find(|q| *q != p).unwrap();
             if seg.part == belt::Part::End {
                 // `BeltSlicer.java:106-113`: items past the new end are ejected; the controller
                 // keeps its inventory.
@@ -328,15 +326,16 @@ impl Run {
                 taken.items.items = kept;
                 for i in gone {
                     // `BeltInventory.eject` reads the zeroed `beltLength` (glue `eject_item`).
-                    let (at, motion) = belt::eject(chain[0], &taken.segment, 0, rpm, i.position);
+                    let (at, motion) =
+                        belt::eject(next_controller, &taken.segment, 0, rpm, i.position);
                     self.spawn_item(at, motion, &i.item, i.count);
                 }
-                self.w.reform_belt(0, chain[0], taken.items);
+                self.w.reform_belt(0, next_controller, taken.items);
             } else {
                 // `BeltSlicer.java:116-132`: the next segment is the controller now, with a
                 // fresh `BeltInventory` (`beltMovementPositive` false).
                 self.w
-                    .reform_belt(0, chain[0], belt::Inventory::fresh(Vec::new()));
+                    .reform_belt(0, next_controller, belt::Inventory::fresh(Vec::new()));
             }
             return;
         }
@@ -399,8 +398,13 @@ impl Run {
     }
     /// `use_connector` at a hovered end: join the belt there, or lengthen this one. False when
     /// the glue passes the click on to the connector item (a block there that is no belt).
-    fn slice_connector(&mut self, p: Pos, seg: belt::Segment, length: i32) -> bool {
-        let clicked_controller = self.w.dims[0].belt_of[&p];
+    fn slice_connector(
+        &mut self,
+        p: Pos,
+        clicked_controller: Pos,
+        seg: belt::Segment,
+        length: i32,
+    ) -> bool {
         let v = seg.vector();
         let color = self.belt_color.get(&p).cloned();
         let next = add(
@@ -411,7 +415,7 @@ impl Run {
                 v
             },
         );
-        if self.at(next) != AIR {
+        if !self.replaceable(next) {
             let Some(other) = self.segment(next) else {
                 return false;
             };
@@ -429,9 +433,8 @@ impl Run {
             // `detachKinetics`, `beltLength = 0`, then the flip. The clicked belt's segments
             // keep their length (`:308` reads the merged chain before the zeroing loop).
             let mut their_chain = self.w.belt_chain(0, next).unwrap();
-            let their_controller = self.w.dims[0].belt_of[&next];
             let flip = seg.facing != other.facing;
-            if flip && let Some(items) = self.w.belt_items_mut(0, their_controller) {
+            if flip && let Some(items) = self.w.belt_items_mut(0, oc) {
                 for i in items {
                     i.position = other_length as f32 - i.position;
                 }
@@ -464,7 +467,7 @@ impl Run {
                 // length into it (`mergedController.inventory = null`).
                 let their_items = self
                     .w
-                    .replace_belt_inventory(0, their_controller)
+                    .replace_belt_inventory(0, oc)
                     .into_iter()
                     .map(|mut i| {
                         i.position += length as f32;
@@ -478,7 +481,7 @@ impl Run {
                 for i in &mut mine {
                     i.position += other_length as f32;
                 }
-                self.w.belt_add_items(0, their_controller, mine);
+                self.w.belt_add_items(0, oc, mine);
             }
             return true;
         }
@@ -521,15 +524,70 @@ impl belt::BreakWorld for Run {
         Run::segment(self, pos)
     }
     fn replace(&mut self, b: create_engine::world::BeltBreak) {
-        let s = b.shaft.map(|axis| {
-            format!(
-                "create:shaft[axis={},waterlogged=false]",
+        // `ProperWaterloggedBlock.withWater`: a waterlogged segment leaves water.
+        let water = self
+            .w
+            .table
+            .get(self.at(b.pos))
+            .is_some_and(|(_, i)| i.waterlogged);
+        let id = match (b.shaft, water) {
+            (Some(axis), _) => self.id(&format!(
+                "create:shaft[axis={},waterlogged={water}]",
                 format!("{axis:?}").to_lowercase()
-            )
-        });
-        self.set(b.pos, s.map_or(AIR, |s| self.id(&s)));
+            )),
+            (None, true) => self.id("minecraft:water[level=0]"),
+            (None, false) => AIR,
+        };
+        self.set(b.pos, id);
         self.belt_casing.remove(&b.pos);
         self.belt_covered.remove(&b.pos);
         self.belt_color.remove(&b.pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::world::BeltBreak;
+
+    #[test]
+    fn a_waterlogged_belt_break_leaves_a_waterlogged_shaft_or_water() {
+        let cases = [
+            (
+                0,
+                "pulley",
+                "true",
+                Some(Axis::Z),
+                "create:shaft[axis=z,waterlogged=true]",
+            ),
+            (
+                3,
+                "pulley",
+                "false",
+                Some(Axis::Z),
+                "create:shaft[axis=z,waterlogged=false]",
+            ),
+            (6, "middle", "true", None, "minecraft:water[level=0]"),
+            (9, "middle", "false", None, "minecraft:air"),
+        ];
+        let belt = |part: &str, water: &str| {
+            format!(
+                "create:belt[casing=false,facing=east,part={part},slope=horizontal,waterlogged={water}]"
+            )
+        };
+        // A scenario's own blocks are what registers a state in the run's table.
+        let blocks: Vec<_> = cases
+            .iter()
+            .map(|(x, part, water, ..)| serde_json::json!({"pos": [*x, 8, 0], "state": belt(part, water)}))
+            .collect();
+        let sc: crate::scenario::Scenario =
+            serde_json::from_value(serde_json::json!({"ticks": 1, "blocks": blocks})).unwrap();
+        let mut r = Run::new(&sc);
+        for (x, part, water, shaft, left) in cases {
+            let pos = [x, 8, 0];
+            r.set_state(pos, &belt(part, water));
+            belt::BreakWorld::replace(&mut r, BeltBreak { pos, shaft });
+            assert_eq!(r.name(r.at(pos)), left);
+        }
     }
 }

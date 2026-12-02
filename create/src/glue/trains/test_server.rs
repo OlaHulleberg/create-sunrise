@@ -40,12 +40,18 @@ pub(in crate::glue) const BELT_END_EAST: &str =
     "create:belt[facing=east,part=end,slope=horizontal]";
 pub(in crate::glue) const BELT_MIDDLE: &str =
     "create:belt[facing=south,part=middle,slope=horizontal]";
+pub(in crate::glue) const BELT_VERTICAL: &str =
+    "create:belt[facing=south,part=start,slope=vertical]";
+pub(in crate::glue) const BELT_VERTICAL_TURNED: &str =
+    "create:belt[facing=west,part=end,slope=vertical]";
 pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false]";
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
+pub(super) const COAL: &str = "minecraft:coal";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
+pub(in crate::glue) const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=down]";
 pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
 /// A motor under a mechanical bearing, both facing up at the block above them.
 pub(in crate::glue) const MOTOR_UP: &str = "create:creative_motor[facing=up]";
@@ -78,7 +84,10 @@ pub(in crate::glue) const GRASS: &str = "minecraft:short_grass";
 pub(in crate::glue) const ROPE_PULLEY_X: &str = "create:rope_pulley[axis=x]";
 pub(in crate::glue) const ROPE: &str = "create:rope[waterlogged=false]";
 pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false]";
-const CART_STATES: [(&str, u16); 33] = [
+/// A linear chassis along x.
+pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
+    "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
+const CART_STATES: [(&str, u16); 37] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -90,6 +99,7 @@ const CART_STATES: [(&str, u16); 33] = [
     (CONTROLS, 0),
     (ROLLER, 0),
     (FLUID_TANK, 0),
+    (DEPLOYER, 0),
     (MOTOR, 0),
     (GANTRY_START, 0),
     (GANTRY_MIDDLE, 1),
@@ -99,6 +109,8 @@ const CART_STATES: [(&str, u16); 33] = [
     (BELT_MIDDLE_EAST, 3),
     (BELT_END_EAST, 4),
     (BELT_MIDDLE, 5),
+    (BELT_VERTICAL, 6),
+    (BELT_VERTICAL_TURNED, 7),
     (SHAFT_X, 0),
     (MOTOR_UP, 1),
     (BEARING_UP, 0),
@@ -112,6 +124,7 @@ const CART_STATES: [(&str, u16); 33] = [
     (ROPE, 0),
     (MAGNET, 0),
     (COG_Y, 0),
+    (LINEAR_CHASSIS_X, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -293,7 +306,7 @@ impl TestServer {
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
-        let items = [DIAMOND, AIR, "create:shaft", "create:belt_connector"]
+        let items = [DIAMOND, COAL, AIR, "create:shaft", "create:belt_connector"]
             .map(|id| Identifier::parse(id).unwrap());
         server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
@@ -450,6 +463,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_riding,
         level_block_updates,
         level_blocks,
+        level_effects,
         level_entities,
         level_spawning,
         player_progress
@@ -524,6 +538,13 @@ impl PlayerProgressBackendMut for TestServer {
     ) -> Result<(), TriggerCriterionError> {
         self.criteria.push((player.uuid(), trigger.to_string()));
         Ok(())
+    }
+}
+
+/// A fake level has no clients to show a break to.
+impl LevelEffectsBackendMut for TestServer {
+    fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
+        true
     }
 }
 
@@ -1038,6 +1059,18 @@ impl LevelEntitiesBackend for TestServer {
 }
 
 impl LevelEntitiesBackendMut for TestServer {
+    fn level_spawn_item(
+        &mut self,
+        level: LevelRef,
+        x: f64,
+        y: f64,
+        z: f64,
+        stack: ItemStack,
+        pickup_delay: i32,
+    ) -> Result<Option<EntityRef>, StackWriteError> {
+        self.level_spawn_item_with_motion(level, x, y, z, stack, [0.0; 3], pickup_delay)
+    }
+
     fn level_spawn_item_with_motion(
         &mut self,
         _: LevelRef,
