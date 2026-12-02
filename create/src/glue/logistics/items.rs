@@ -274,28 +274,10 @@ pub fn slots(lv: &ServerLevel<'_>, pos: [i32; 3], n: u32) -> Option<Vec<Option<I
     )
 }
 
-/// Sets slots of the block entity at `pos`, in one transaction. False without one.
-pub fn set_slots(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    set: impl IntoIterator<Item = (u32, Option<ItemStack>)>,
-) -> bool {
-    let Some(e) = entity(lv, pos) else {
-        return false;
-    };
-    lv.host
-        .transaction(|host, tx| {
-            for (i, s) in set {
-                e.set_item_slot(host, tx, i, s).map_err(|_| ())?;
-            }
-            Ok::<(), ()>(())
-        })
-        .is_ok()
-}
-
-/// Sets one slot.
+/// Sets one slot of the block entity at `pos` (`ServerLevel::set_slots`): whether it committed.
+#[must_use]
 pub fn set_slot(lv: &mut ServerLevel<'_>, pos: [i32; 3], i: u32, stack: Option<ItemStack>) -> bool {
-    set_slots(lv, pos, [(i, stack)])
+    lv.set_slots(pos, &[(i as usize, stack)])
 }
 
 /// `count` of `stack` (its components kept).

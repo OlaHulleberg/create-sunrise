@@ -1074,8 +1074,8 @@ pub(crate) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 // The toolbox as an item
 
 /// The toolbox's contents and compartment kinds as its item keeps them, the toolbox emptied (so
-/// its removal spills nothing).
-fn take_contents(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Compound {
+/// its removal spills nothing); None when the toolbox refused to be emptied.
+fn take_contents(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
     let f = filters(lv, pos);
     let id = uuid(lv, pos);
     let slots = stored(lv, pos);
@@ -1089,12 +1089,14 @@ fn take_contents(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Compound {
         }
         clear.push((i, None));
     }
-    lv.set_slots(pos, &clear);
+    if !lv.set_slots(pos, &clear) {
+        return None;
+    }
     let mut c = Compound::new();
     c.insert("Items".into(), Tag::List(items));
     c.insert("Compartments".into(), write_kinds(&f));
     c.insert(UUID_KEY.into(), uuid_tag(id));
-    c
+    Some(c)
 }
 
 /// The toolbox item with `contents` (`TOOLBOX_INVENTORY`, none kept for an empty toolbox) and
@@ -1154,7 +1156,13 @@ pub(super) fn placed(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack)
                 }
             }
         }
-        lv.set_slots(pos, &changes);
+        if !lv.set_slots(pos, &changes) {
+            for (_, s) in changes {
+                if let Some(s) = s {
+                    lv.spawn_stack(pos.map(|v| f64::from(v) + 0.5), s, [0.0; 3]);
+                }
+            }
+        }
         let filters = read_kinds(c.get(&"Compartments".into()));
         payload.insert("Compartments".into(), write_kinds(&filters));
     }
@@ -1199,7 +1207,9 @@ pub(crate) fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> Flow {
     let Some(item) = super::stacks::stack(&*lv.host, &format!("create:{}", block.name()), 1) else {
         return Flow::Continue;
     };
-    let contents = take_contents(&mut lv, pos);
+    let Some(contents) = take_contents(&mut lv, pos) else {
+        return Flow::Cancel;
+    };
     let mut item = item;
     with_contents(&mut item, &contents);
     lv.destroy_block(pos, false);

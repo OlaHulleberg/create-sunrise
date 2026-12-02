@@ -569,8 +569,9 @@ impl Loaded {
 
 /// `launchBlockOrBelt`: what is shot at `target` (`rel` from the anchor) for `entry`: a belt's
 /// end that doesn't lay the belt goes as a shaft; the one that does lays the whole belt
-/// (`beltLength` segments, found along the schematic's belt), to the other end, each segment's
-/// casing as the walk meets it.
+/// (`beltLength` segments, found along the schematic's belt, at most a belt's
+/// `kinetics.maxBeltLength`), to the other end, each segment's casing as the walk meets it.
+/// The schematic keeps no `beltLength`, so records that never reach an end stop there.
 pub fn launch(
     printer: &Printer,
     entries: &[Entry],
@@ -586,7 +587,9 @@ pub fn launch(
             let mut piece = b;
             let mut length = 1;
             let mut casings = vec![printer.casings.get(&at).copied().unwrap_or(0)];
-            while let Some(next) = piece.next(at, forward) {
+            while length < crate::belt_connector::MAX_LENGTH
+                && let Some(next) = piece.next(at, forward)
+            {
                 let Some(e) = printer.at(next).and_then(|i| entries[i as usize].belt) else {
                     break;
                 };
@@ -1504,6 +1507,51 @@ mod tests {
             belt: None,
             safe_nbt: false,
         }
+    }
+
+    fn belt_entry(state: u32, facing: [i32; 3], part: BeltPart) -> Entry {
+        Entry {
+            belt: Some(BeltPiece {
+                facing,
+                slope: BeltSlope::Horizontal,
+                part,
+                shaft: 9,
+            }),
+            ..entry(state, false)
+        }
+    }
+
+    #[test]
+    fn a_belt_of_three_is_laid_from_its_end_across_all_its_segments() {
+        let s = structure(
+            [3, 1, 1],
+            &[([0, 0, 0], 0), ([1, 0, 0], 1), ([2, 0, 0], 2)],
+            3,
+        );
+        let p = Printer::load(&s, [0; 3], Rotation::None, Mirror::None);
+        let east = [1, 0, 0];
+        let entries = [
+            belt_entry(0, east, BeltPart::Start),
+            belt_entry(1, east, BeltPart::Middle),
+            belt_entry(2, east, BeltPart::End),
+        ];
+        let launched = launch(&p, &entries, [2, 0, 0], [12, 64, 5], &entries[2]);
+        assert_eq!(launched, (2, Some([10, 64, 5]), vec![0, 0, 0]));
+    }
+
+    #[test]
+    fn records_that_never_reach_a_belts_end_stop_at_the_longest_belt() {
+        // A middle facing west beside an end facing east send the walk back and forth.
+        let s = structure([2, 1, 1], &[([0, 0, 0], 0), ([1, 0, 0], 1)], 2);
+        let p = Printer::load(&s, [0; 3], Rotation::None, Mirror::None);
+        let entries = [
+            belt_entry(0, [-1, 0, 0], BeltPart::Middle),
+            belt_entry(1, [1, 0, 0], BeltPart::End),
+        ];
+        let (state, to, casings) = launch(&p, &entries, [1, 0, 0], [12, 64, 5], &entries[1]);
+        assert_eq!(state, 1);
+        assert_eq!(casings.len(), 20);
+        assert_eq!(to, Some([12 - 19, 64, 5]));
     }
 
     #[test]
