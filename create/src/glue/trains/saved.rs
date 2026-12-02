@@ -432,52 +432,34 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
     }
 }
 
-/// The riders saved with each train, in the order of `trains_from_nbt`.
-pub fn riders_from_nbt(data: &Compound) -> Vec<Vec<(u16, [i32; 3], u128)>> {
-    let Some(Tag::List(list)) = data.get(&"trains".into()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter(|t| matches!(t, Tag::Compound(c) if c.contains_key(&"carriages".into())))
-        .map(|t| {
-            let Tag::Compound(c) = t else {
-                return Vec::new();
-            };
-            ints(c, "riders").map_or_else(Vec::new, |v| {
-                v.as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|r| {
-                        let u = (u128::from(r[4] as u32) << 96)
-                            | (u128::from(r[5] as u32) << 64)
-                            | (u128::from(r[6] as u32) << 32)
-                            | u128::from(r[7] as u32);
-                        (r[0] as u16, [r[1], r[2], r[3]], u)
-                    })
-                    .collect()
+/// A train's riders as saved: carriage, local seat and the rider's uuid.
+pub type Riders = Vec<(u16, [i32; 3], u128)>;
+
+fn riders_of(c: &Compound) -> Riders {
+    ints(c, "riders").map_or_else(Vec::new, |v| {
+        v.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|r| {
+                let u = (u128::from(r[4] as u32) << 96)
+                    | (u128::from(r[5] as u32) << 64)
+                    | (u128::from(r[6] as u32) << 32)
+                    | u128::from(r[7] as u32);
+                (r[0] as u16, [r[1], r[2], r[3]], u)
             })
-        })
-        .collect()
+            .collect()
+    })
 }
 
-/// The cargo saved with each train, in the order of `trains_from_nbt`.
-pub fn cargo_from_nbt(data: &Compound) -> Vec<Option<Tag>> {
-    let Some(Tag::List(list)) = data.get(&"trains".into()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|t| match t {
-            Tag::Compound(c) if c.contains_key(&"carriages".into()) => {
-                Some(c.get(&"cargo".into()).cloned())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Trains saved (`trains_to_nbt`); saves from before carriages (one block list, no `carriages`)
-/// are dropped. A column's older save names no levels: its trains are in `dim`, the column's.
-pub fn trains_from_nbt(host: &dyn Host, dim: usize, data: &Compound) -> Vec<TrainOnTrack> {
+/// Trains saved (`trains_to_nbt`), each with its riders and its cargo as saved with it; saves
+/// from before carriages (one block list, no `carriages`) and trains that do not read are dropped
+/// whole, so what a train keeps is always its own. A column's older save names no levels: its
+/// trains are in `dim`, the column's.
+pub fn trains_from_nbt(
+    host: &dyn Host,
+    dim: usize,
+    data: &Compound,
+) -> Vec<(TrainOnTrack, Riders, Option<Tag>)> {
     let Some(Tag::List(list)) = data.get(&"trains".into()) else {
         return Vec::new();
     };
@@ -630,7 +612,7 @@ pub fn trains_from_nbt(host: &dyn Host, dim: usize, data: &Compound) -> Vec<Trai
                 signal: None,
                 ticks_waiting: 0,
             });
-            Some(TrainOnTrack {
+            let train = TrainOnTrack {
                 id: 0,
                 train: Train {
                     points: Vec::new(),
@@ -682,7 +664,8 @@ pub fn trains_from_nbt(host: &dyn Host, dim: usize, data: &Compound) -> Vec<Trai
                 },
                 players: 0,
                 probes: Default::default(),
-            })
+            };
+            Some((train, riders_of(c), c.get(&"cargo".into()).cloned()))
         })
         .collect()
 }
@@ -1130,7 +1113,7 @@ mod tests {
                     };
                     let mut data = saved(&train([0, 0], Some(station)), &*lv.host);
                     let read = trains_from_nbt(&*lv.host, 2, &data);
-                    assert_eq!(read[0].train.at_station, Some(station));
+                    assert_eq!(read[0].0.train.at_station, Some(station));
                     // A column's save from before levels were named is the column's level
                     // throughout.
                     let Some(Tag::List(list)) = data.get_mut(&"trains".into()) else {
@@ -1145,7 +1128,7 @@ mod tests {
                     );
                     let read = trains_from_nbt(&*lv.host, 2, &data);
                     assert_eq!(read.len(), 1);
-                    let t = &read[0];
+                    let t = &read[0].0;
                     assert!(
                         t.train
                             .placed
@@ -1159,6 +1142,42 @@ mod tests {
                             pos: [3, 64, 1]
                         })
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_that_does_not_read_takes_no_riders_or_cargo_from_the_next() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_train_that_does_not_read_takes_no_riders_or_cargo_from_the_next",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let all = [train([0, 0], None), train([0, 0], None)];
+                    let list =
+                        trains_to_nbt(&*lv.host, &all, &|_| vec![(0, [1, 2, 3], 7)], &|_| {
+                            Some(Tag::Int(42))
+                        });
+                    let Tag::List(mut list) = list else {
+                        panic!("not a list");
+                    };
+                    // The first does not read (no points).
+                    let Tag::Compound(first) = &mut list[0] else {
+                        panic!("not a train");
+                    };
+                    assert!(first.remove(&"points".into()).is_some());
+                    let Tag::Compound(second) = &mut list[1] else {
+                        panic!("not a train");
+                    };
+                    second.insert("riders".into(), Tag::IntArray(vec![0, 4, 5, 6, 0, 0, 0, 9]));
+                    second.insert("cargo".into(), Tag::Int(99));
+                    let data = Compound::from([("trains".into(), Tag::List(list))]);
+                    let read = trains_from_nbt(&*lv.host, 0, &data);
+                    assert_eq!(read.len(), 1);
+                    assert_eq!(read[0].1, vec![(0, [4, 5, 6], 9)]);
+                    assert_eq!(read[0].2, Some(Tag::Int(99)));
                 });
             },
         );
@@ -1190,9 +1209,9 @@ mod tests {
                     let read = trains_from_nbt(&*lv.host, 0, &data);
                     assert_eq!(read.len(), 1);
                     let dims: Vec<usize> =
-                        read[0].train.placed.iter().map(|p| p.from.dim).collect();
+                        read[0].0.train.placed.iter().map(|p| p.from.dim).collect();
                     assert_eq!(dims, [0, 1]);
-                    assert_eq!(read[0].train.at_station, Some(station));
+                    assert_eq!(read[0].0.train.at_station, Some(station));
                 });
             },
         );

@@ -102,27 +102,21 @@ impl Subsystem for Trains {
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
         let dim = lv.dim;
         let trains = saved::trains_from_nbt(&*lv.host, dim, data);
-        let riders = saved::riders_from_nbt(data);
-        let cargo = saved::cargo_from_nbt(data);
         let names = saved::stations_of(data.get(&"station_names".into()));
         let curves = saved::curves_of(data.get(&"track_curves".into()));
         if trains.is_empty() && names.is_empty() && curves.is_empty() {
             return;
         }
-        let ids = with_world(|w| {
-            let homes: Vec<usize> = trains.iter().map(|t| t.level(&w.railway.net)).collect();
-            let ids = w.load_trains(trains);
-            for ((id, home), r) in ids.iter().zip(homes).zip(riders) {
-                riding::riders_loaded(home, *id, r);
-            }
+        let held = with_world(|w| {
+            let held = railway_data::put_trains(w, trains);
             w.railway.load_stations(dim, names);
             for c in curves {
                 w.dims[dim].track_curves.add(c);
             }
-            ids
+            held
         })
         .unwrap_or_default();
-        for (id, c) in ids.into_iter().zip(cargo) {
+        for (id, c) in held {
             super::cargo::from_nbt(lv, id, c.as_ref());
         }
         railway_data::mark_unsaved_now();

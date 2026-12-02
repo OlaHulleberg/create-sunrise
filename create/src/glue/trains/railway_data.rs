@@ -15,8 +15,9 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::{cargo, riding, saved};
 use crate::platform::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar,
+    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar, Tag,
 };
+use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
 use std::sync::RwLock;
 
@@ -90,23 +91,39 @@ pub fn open(lv: &mut ServerLevel<'_>) {
         }
     };
     LOADED.set(true);
-    let trains = saved::trains_from_nbt(&*lv.host, 0, &data);
-    let riders = saved::riders_from_nbt(&data);
-    let cargo_saved = saved::cargo_from_nbt(&data);
+    let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let levels = saved::structure_levels(&data);
     let ids = with_world(|w| {
         saved::structure_from_nbt(w, &levels, &data);
-        let homes: Vec<usize> = trains.iter().map(|t| t.level(&w.railway.net)).collect();
-        let ids = w.load_trains(trains);
-        for ((id, home), r) in ids.iter().zip(homes).zip(riders) {
-            riding::riders_loaded(home, *id, r);
-        }
-        ids
+        put_trains(w, saved_trains)
     })
     .unwrap_or_default();
-    for (id, c) in ids.into_iter().zip(cargo_saved) {
+    for (id, c) in ids {
         cargo::from_nbt(lv, id, c.as_ref());
     }
+}
+
+/// Puts saved trains into the world and sits their riders; the cargo each saved with it is
+/// returned with the train's new id, for `cargo::from_nbt` once the world is not borrowed.
+pub fn put_trains(
+    w: &mut create_engine::world::CreateWorld,
+    saved: Vec<(TrainOnTrack, saved::Riders, Option<Tag>)>,
+) -> Vec<(u32, Option<Tag>)> {
+    let mut homes = Vec::with_capacity(saved.len());
+    let mut held = Vec::with_capacity(saved.len());
+    let mut trains = Vec::with_capacity(saved.len());
+    for (train, riders, cargo) in saved {
+        homes.push(train.level(&w.railway.net));
+        held.push((riders, cargo));
+        trains.push(train);
+    }
+    let ids = w.load_trains(trains);
+    let mut cargo = Vec::with_capacity(ids.len());
+    for ((id, home), (riders, held)) in ids.into_iter().zip(homes).zip(held) {
+        riding::riders_loaded(home, id, riders);
+        cargo.push((id, held));
+    }
+    cargo
 }
 
 /// `SavedData.save`: writes the railway when it changed, at once or at the next interval.
