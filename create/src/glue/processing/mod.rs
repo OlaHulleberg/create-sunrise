@@ -849,9 +849,7 @@ fn predict_crafter(
         return None;
     }
     let idle = phase == 0;
-    let taken = if !idle && !wrenched {
-        true
-    } else if idle && !is_hand && !wrenched {
+    let taken = if !wrenched && (!idle || !is_hand) {
         true
     } else if slot.is_none() {
         covered && !wrenched
