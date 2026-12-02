@@ -1,5 +1,4 @@
-//! What Create keeps for each column of a level that belongs to no block entity (trains,
-//! superglue...): one chunk attachment holding a compound, with a key per subsystem. Block entity
+//! What Create keeps for each column of a level that belongs to no block entity (superglue...): one chunk attachment holding a compound, with a key per subsystem. Block entity
 //! fields are the entities' own (`entity_data`).
 //!
 //! The game saves a chunk's attachments with it, and saves the chunk before it unloads. There
@@ -130,6 +129,8 @@ pub const LEGACY_KEYS: &[&str] = &[
     "chassis",
     "create_lifts",
     "create_contacts",
+    "trains",
+    "station_names",
 ];
 
 /// Whether column data `data` holds what an older version kept there for block entities.

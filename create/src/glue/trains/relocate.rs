@@ -360,21 +360,18 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         let r = &mut w.railway;
         let net = &r.net;
         let t = r.trains.iter_mut().find(|t| t.id == pick.train)?;
-        let was = t.column;
         if t.train.speed != 0.0 || !t.train.relocate(net, Place { dim, pos }, look) {
             return Some(None);
         }
         t.runtime.interrupted();
-        t.column = t.column_on(net);
         t.fresh = true;
-        Some(Some((was, t.column)))
+        Some(Some(()))
     })
     .flatten();
     match moved {
-        Some(Some((was, now))) => {
+        Some(Some(())) => {
             PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
-            super::super::persist::mark_unsaved(was.0, [was.1, was.2]);
-            super::super::persist::mark_unsaved(now.0, [now.1, now.2]);
+            super::railway_data::mark_unsaved_now();
             say(
                 lv.host,
                 player,

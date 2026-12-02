@@ -611,7 +611,6 @@ mod tests {
             schedule: None,
             runtime: create_engine::schedule::Runtime::new(),
             idle: 0,
-            column: (0, 0, 0),
             sent_tick: 0,
             sent_edge: usize::MAX,
             fresh: true,

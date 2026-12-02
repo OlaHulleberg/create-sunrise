@@ -95,6 +95,16 @@ impl Curves {
     /// already holds the same curve to the same block is left as it is
     /// (`BezierConnection.equalsSansMaterial`).
     pub fn add(&mut self, s: Saved) {
+        self.insert(s, true);
+    }
+
+    /// A curve saved with the railway, put back: its fake track is already in the world and
+    /// no block is told of it.
+    pub fn restore(&mut self, s: Saved) {
+        self.insert(s, false);
+    }
+
+    fn insert(&mut self, s: Saved, placing: bool) {
         let curve = s.curve();
         let back = Curve::new(
             [s.starts[1], s.starts[0]],
@@ -112,7 +122,7 @@ impl Curves {
                 continue;
             }
             list.retain(|c| c.to != there);
-            if primary {
+            if primary && placing {
                 self.fake
                     .extend(fake_track_along(&curve).into_iter().map(|p| (p, true)));
             }
@@ -122,7 +132,9 @@ impl Curves {
                 primary,
                 girder: s.girder,
             });
-            self.changed.push(here);
+            if placing {
+                self.changed.push(here);
+            }
             self.revision += 1;
         }
     }
@@ -225,6 +237,13 @@ impl Curves {
                 })
             })
             .collect();
+        out.sort_by_key(|s| (s.from, s.to));
+        out
+    }
+
+    /// Every primary curve, to save with the railway.
+    pub fn primaries(&self) -> Vec<Saved> {
+        let mut out: Vec<Saved> = self.at.keys().flat_map(|p| self.drawn_from(*p)).collect();
         out.sort_by_key(|s| (s.from, s.to));
         out
     }

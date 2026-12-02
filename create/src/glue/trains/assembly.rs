@@ -352,7 +352,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
     }
-    super::super::persist::mark_unsaved(t.column.0, [t.column.1, t.column.2]);
+    super::railway_data::mark_unsaved_now();
     super::super::persist::mark_pos_unsaved(dim, pos);
     super::controls::disassembled(lv, t.id);
     super::actors::disassembled(lv, t.id);
@@ -588,7 +588,6 @@ fn commit_assembly(
         f64::from(target[2]) + 0.5 + dir[2] * 0.5,
     ];
     let heading = [-direction[0], -direction[2]];
-    let origin_block = bogeys.first().map_or(target, |f| f.1);
     let Some(mut train) =
         with_world(|w| Train::assembled(&w.railway.net, dim, origin, dir, laid, &sizes)).flatten()
     else {
@@ -656,11 +655,11 @@ fn commit_assembly(
     }
     let place = Place { dim, pos };
     train.at_station = Some(place);
-    let Some(col) = with_world(|w| {
+    if with_world(|w| {
         let r = &mut w.railway;
         // `lastDisassembledTrainName`.
         let name = r.prev_train_names.remove(&place).unwrap_or_default();
-        let mut t = TrainOnTrack {
+        r.trains.push(TrainOnTrack {
             id,
             train,
             cars: cars.clone(),
@@ -668,7 +667,6 @@ fn commit_assembly(
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (dim, origin_block[0] >> 4, origin_block[2] >> 4),
             sent_tick: 0,
             sent_edge: usize::MAX,
             fresh: true,
@@ -676,15 +674,13 @@ fn commit_assembly(
             icon: 0,
             players: 0,
             probes: Default::default(),
-        };
-        t.column = t.column_on(&r.net);
-        let column = t.column;
-        r.trains.push(t);
-        column
-    }) else {
+        });
+    })
+    .is_none()
+    {
         return false;
-    };
-    super::super::persist::mark_unsaved(col.0, [col.1, col.2]);
+    }
+    super::railway_data::mark_unsaved_now();
     clear_failure(dim, pos);
     crate::glue::advancements::train_assembled(lv, pos, &cars);
     // A train assembled here: its comparators read `trainPresent` again.
