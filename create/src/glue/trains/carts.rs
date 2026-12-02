@@ -3208,8 +3208,8 @@ mod tests {
 
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
-        BARREL, BELT, COAL, CONTROLLER_RAIL, MINECART, ROLLER, STONE, TestServer,
-        isolated_assembly,
+        BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, MINECART, ROLLER, STONE,
+        TestServer, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4222,15 +4222,10 @@ mod tests {
             || {
                 let (mut s, world) = TestServer::with_carts(&[], register_attachments);
                 let rail = s.state(CONTROLLER_RAIL);
+                let turned = s.state(CONTROLLER_RAIL_TURNED);
                 s.place(ASSEMBLER_POS, CONTROLLER_RAIL);
                 with_test_world(world, || {
-                    let read = |lv: &ServerLevel<'_>, key: &str| {
-                        let state = lv.block_state(ASSEMBLER_POS).unwrap();
-                        super::super::property(&*lv.host, state, key).unwrap()
-                    };
                     let mut lv = s.level();
-                    assert_eq!(read(&lv, "shape"), "north_south");
-                    assert_eq!(read(&lv, "backwards"), "false");
                     // `isStableWith` needs a rigid block below: none of the turns is, so the
                     // rail stays as it is.
                     wrench_controller_rail(&mut lv, ASSEMBLER_POS);
@@ -4243,8 +4238,7 @@ mod tests {
                     // `rotate(CLOCKWISE_90)`: east-west, pointing west along x, so `backwards`
                     // is cycled.
                     wrench_controller_rail(&mut lv, ASSEMBLER_POS);
-                    assert_eq!(read(&lv, "shape"), "east_west");
-                    assert_eq!(read(&lv, "backwards"), "true");
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(turned),);
                 });
             },
         );
