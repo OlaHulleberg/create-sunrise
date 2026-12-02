@@ -4,6 +4,7 @@
 //! below gives) is mixed in a cycle of the mixer's head, its results going to the nine outputs.
 
 use crate::fan::Heat;
+use crate::gauge::MEDIUM_SPEED;
 use crate::processing::{Output, Rng, Slot, insert_stacked};
 use crate::tank::Fluid;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -551,7 +552,7 @@ impl Mixer {
     pub fn tick(&mut self, speed: f32, time: i32) -> MixStep {
         // `isSpeedRequirementFulfilled` (`MechanicalMixerBlock`'s medium speed): too slow, the
         // head goes back up as when still.
-        let fulfilled = speed.abs() >= MIXER_MIN_SPEED;
+        let fulfilled = speed.abs() >= MEDIUM_SPEED;
         if self.running_ticks >= 40 {
             self.running = false;
             self.running_ticks = 0;
@@ -589,10 +590,6 @@ impl Mixer {
         step
     }
 }
-
-/// `MechanicalMixerBlock.getMinimumRequiredSpeedLevel`: `MEDIUM`, Create's `mediumSpeed`
-/// (30 rpm by default).
-pub const MIXER_MIN_SPEED: f32 = 30.0;
 
 /// The mixer's `runningTicks` a client works out `elapsed` ticks after it was told `told`, as
 /// the client's own `tick` runs it on: down to the bottom (20), where it waits for the server,
@@ -983,6 +980,29 @@ mod tests {
             assert!(ticks < 40, "the cycle never ended");
         }
         assert!(!m.running);
+    }
+
+    /// `isSpeedRequirementFulfilled`: the mixer needs `MEDIUM`, `gauge::MEDIUM_SPEED`, so 16 rpm
+    /// sends a started head back up without mixing and 32 rpm mixes (512 / 32 = 16, log2 4:
+    /// 4 × 15 + 1 = 61 ticks at the bottom).
+    #[test]
+    fn a_mixer_below_medium_speed_never_mixes() {
+        let mut slow = Mixer::default();
+        slow.start(0);
+        assert_eq!(slow.tick(16.0, 0), MixStep::None);
+        assert_eq!(slow.tick(16.0, 0), MixStep::Done);
+        assert!(!slow.running);
+
+        let mut medium = Mixer::default();
+        medium.start(0);
+        let mut applied_at = None;
+        for t in 0..200 {
+            if medium.tick(32.0, 0) == MixStep::Apply {
+                applied_at = Some(t);
+                break;
+            }
+        }
+        assert_eq!(applied_at, Some(20 + 1 + 61));
     }
 
     #[test]

@@ -33,6 +33,23 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Mixer speed and live operator reads (branch `cs-integrator-mixer`) in game on Dev `ba1f24e`
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). The branch keeps the mixer's one medium-speed constant (`gauge::MEDIUM_SPEED`) and has a live operator's data re-read set only the fields Create's `read` sets. It fixes no player-visible bug seen in game: main behaves the same in cases 1 and 2.
+
+| Case | Create | Port |
+|---|---|---|
+| 1. Basin with 1 andesite and 1 iron nugget, a mixer two cells above, a cog beside the mixer on a vertical axis driven by a creative motor at 16 rpm | `MechanicalMixerBlock.getMinimumRequiredSpeedLevel` is medium (30 rpm): the mixer never starts | `Speed -16`, `Running 0b`, the basin unchanged after 200 ticks |
+| 2. The same at 32 rpm | The head goes down, mixes `andesite_alloy` and comes back | `Running` went 1, then 0; the basin holds `create:andesite_alloy` (two after the second batch) |
+| 3. A mechanical press (`facing=north`, a motor at its south end) over a depot with an iron ingot | `iron_sheet` | The depot holds `create:iron_sheet` (`Ticks 242`) |
+| 4. The same press over a basin with an egg, sugar and cinder flour | The compacting recipe `blaze_cake_base` | The basin holds `create:blaze_cake_base` |
+| 5. A deployer (`facing=down`) driven by a motor beside it, a cobblestone clicked into its hand | It deploys the held block | `HeldItem` cobblestone; after 200 ticks a cobblestone block stands in the cell below |
+| 6. A blaze burner fed coal by right-click | Takes the fuel | `BurnerState {Fuel: 1, Remaining: 1553}`, `blaze=kindled` |
+
+Notes: a mixer is driven from a cog beside it (its rotation axis is Y, `MechanicalMixerBlock.java:44-45`), and a pump the same way, not from a shaft at its end (`KineticBlock.hasShaftTowards` is false). `tick step N` returns before the ticks have run, so each wait polled the game time.
+
+Not run: an ejector launching at an obstacle (an item right-clicked onto the weighted ejector did not appear in its data, so no launch could be set up), a brass tunnel splitting items, a mechanical arm moving items. These stay with the engine tests of the changed reads (`world.rs`). The ejector read now clears `tracked` because Create compares it by identity (`EjectorBlockEntity.java:314`); no in-game check of that.
+
 ## Tracks (#687) in game on Dev `ba1f24e` (branch `cs-integrator-tracks`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with `create:track` items, on a smooth stone floor.
