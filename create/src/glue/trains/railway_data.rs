@@ -4,10 +4,12 @@
 //! their columns are, and are saved in the overworld's attachment. Only a carriage's entities and
 //! a block's reads need a loaded column.
 //!
-//! Create writes the data when the level saves (`SavedData.setDirty`). The mod has no hook just
-//! before the game saves, so it writes at the end of the tick that changed what a player can
-//! see (a train arriving or starting, an assembly, a rename) and every `SAVE_TICKS` while trains
-//! run.
+//! Create encodes the data when the level saves (`RailwaySavedData.java:103`; `markTracksDirty`,
+//! `GlobalRailwayManager.java:110-113`). The mod has no moment before a level's data is saved
+//! (`level_save` fires after it; see "A moment before a level's data is saved" in `API_GAPS.md`),
+//! so it writes at the end of the tick that changed what a player can see (a train arriving or
+//! starting, an assembly, a rename) and every `SAVE_TICKS` while trains only move, which bounds
+//! what a crash loses.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -18,7 +20,8 @@ use crate::platform::{
 use std::cell::Cell;
 use std::sync::RwLock;
 
-/// Ticks between writes while only motion changed.
+/// Ticks between writes while only motion changed (the gap in `API_GAPS.md`, "A moment before a
+/// level's data is saved").
 const SAVE_TICKS: i64 = 100;
 
 /// The overworld's railway. Saved under `create:railway`; the key is issued when the mod
