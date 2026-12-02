@@ -562,6 +562,7 @@ pub fn is_kinetic(block: Block) -> bool {
         bottom_shaft: true,
         powered: false,
         belt: None,
+        cased: false,
         powering: false,
         powered_side: false,
         heat: None,
