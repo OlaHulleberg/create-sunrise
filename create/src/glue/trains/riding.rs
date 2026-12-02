@@ -5,7 +5,7 @@
 //! `create.carriage_seat` that the server moves to the seat every tick, gliding between. Getting
 //! off puts the rider where Create does (`ContraptionDismountLocation`); a stand-in with no
 //! rider, or whose train went, goes. Stand-ins are not saved as Create's: one that comes back
-//! with its chunk or a player's file is discarded (`visuals::sweep`), its rider let off.
+//! with its chunk or a player's file is discarded (`sweep`), its rider let off.
 //!
 //! A rider, player or mob, whose seat a portal's cutoff takes out of the level they ride in, or
 //! whose carriage has left it, is let off and taken to where the carriage is in the other level
@@ -25,6 +25,33 @@ use std::cell::RefCell;
 
 /// The tag on the stand-ins.
 pub const TAG: &str = "create.carriage_seat";
+
+/// The tag the block, item and text displays of an older version carried, which drew carriages and
+/// carts before their renderers did.
+const DISPLAYS: &str = "create.carriage";
+
+/// Ticks between sweeps for displays and seat stand-ins that came back with their chunks.
+const SWEEP_TICKS: i64 = 40;
+
+thread_local! {
+    /// This opening of the world's number (`session_tag`), 0 before the first stand-in.
+    static SESSION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The tag every stand-in made since the world opened carries.
+fn session_tag() -> String {
+    let n = SESSION.get();
+    let n = if n == 0 {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.subsec_nanos() | 1);
+        SESSION.set(t);
+        t
+    } else {
+        n
+    };
+    format!("create.s{n:x}")
+}
 
 /// What a seat's rider is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +84,7 @@ thread_local! {
 
 pub fn forget() {
     SEATS.with_borrow_mut(Vec::clear);
+    SESSION.set(0);
 }
 
 fn remove(seat: &Seat) {
@@ -266,7 +294,7 @@ fn stand_nbt() -> Compound {
         "Tags".into(),
         Tag::List(vec![
             Tag::String(TAG.into()),
-            Tag::String(super::visuals::session_tag().as_str().into()),
+            Tag::String(session_tag().as_str().into()),
         ]),
     );
     nbt
@@ -381,9 +409,23 @@ pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
     }
 }
 
-/// The level's tick, after the trains moved: stand-ins that came back go, each seat in use
+/// The level's tick, after the trains moved: stand-ins and displays that came back go, each seat in
+/// use
 /// moves to its seat, and goes when it has no rider or its train is gone.
 pub fn tick(lv: &mut ServerLevel<'_>) {
+    // Stand-ins and displays of ours from before this world opened (saved with their chunk and
+    // back with it) are discarded: those made since carry this opening's tag. The game tells mods
+    // of no entity joining from a save and lists none among a level's entities, so a kill by
+    // selector finds them.
+    if lv.game_time() % SWEEP_TICKS == 0 {
+        let now = session_tag();
+        lv.run_command(&format!(
+            "kill @e[type=minecraft:item_display,tag={TAG},tag=!{now}]"
+        ));
+        for kind in ["block_display", "item_display", "text_display"] {
+            lv.run_command(&format!("kill @e[type=minecraft:{kind},tag={DISPLAYS}]"));
+        }
+    }
     seat_pending(lv);
     seat_crossing(lv);
     let dim = lv.dim;

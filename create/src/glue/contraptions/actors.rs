@@ -3034,17 +3034,14 @@ pub fn on_vehicle<R>(ids: &[u32], f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// The display and marker entities the port draws moving structures and seats with
-/// (`AbstractContraptionEntity`, which `damageEntities` passes).
+/// The entities that stand for moving structures and seats (`AbstractContraptionEntity`, which
+/// `damageEntities` passes): the port's own stand-ins and the item displays its seats sit on.
 fn drawing_entity(kind: &str) -> bool {
+    use super::colliders::{CARRIAGE, GANTRY, STATIONARY};
     matches!(
         kind,
-        "minecraft:block_display"
-            | "minecraft:item_display"
-            | "minecraft:text_display"
-            | "minecraft:interaction"
-            | "minecraft:marker"
-    )
+        "minecraft:item_display" | STATIONARY | GANTRY | CARRIAGE
+    ) || kind == crate::glue::trains::CONTRAPTION
 }
 
 /// `BlockBreakingMovementBehaviour.damageEntities` at block `pos`: every entity in it but items

@@ -7,7 +7,7 @@ use super::super::states;
 use super::{HOSE, shown_tank};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
+    ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
@@ -622,27 +622,6 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
         draw.pop();
     }
     settled
-}
-
-/// The fluid a tank, spout or item drain shows riding a train or cart (`FluidTankRenderer`,
-/// `SpoutRenderer`, `ItemDrainRenderer` in `renderBlockEntities`), from the data it had when the
-/// structure took it: no host needed, so an entity's renderer draws it. A tank without a window
-/// (a boiler) shows no gauge riding.
-pub(crate) fn draw_riding(
-    draw: &mut dyn crate::platform::BlockEntityDrawContext,
-    block: Block,
-    nbt: &Compound,
-) {
-    match block {
-        Block::FluidTank | Block::CreativeFluidTank => {
-            if let Some(m) = super::tank_in(nbt).filter(|m| m.window) {
-                draw_tank_fluid(draw, &m);
-            }
-        }
-        Block::ItemDrain => super::drawn::draw_fluid(draw, nbt),
-        Block::Spout => super::spouted::draw(draw, nbt),
-        _ => {}
-    }
 }
 
 /// What a fluid tank, spout, item drain or smart pipe shows while it rides a moving structure

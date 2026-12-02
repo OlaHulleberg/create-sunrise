@@ -193,7 +193,7 @@ fn fluid_top(total: u32) -> f32 {
 
 /// `BasinRenderer.renderFluids`: the fluids side by side across the basin, as high as they fill
 /// it, from its block entity data `nbt`. The height they reach.
-pub(crate) fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) -> f32 {
+fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) -> f32 {
     let fluids = basin_fluids(nbt);
     let total: u32 = fluids.iter().map(|f| f.1).sum();
     let y_max = fluid_top(total);
@@ -1145,45 +1145,6 @@ pub(super) fn draw_carried(
 ) {
     if matches!(block, Block::Basin | Block::MechanicalCrafter) {
         MachineDraw.submit(host, event);
-    }
-}
-
-/// The items a riding basin or crafter's renderer draws, from its block entity data `nbt` as the
-/// structure took it (its fluids are left out: they are no item): a basin's ring of items at the
-/// height its fluids give them, at rest; a crafter's grid as it stood in its phase, or the item in
-/// its slot. Needs no
-/// client: the trains' riding displays are posed by it.
-pub(crate) fn draw_riding_items(
-    draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn crate::platform::Host,
-    block: Block,
-    facing: Option<Dir>,
-    pointing: Option<&str>,
-    nbt: &Compound,
-) {
-    match block {
-        Block::Basin => {
-            let total: u32 = basin_fluids(nbt).iter().map(|f| f.1).sum();
-            draw_basin_items(host, draw, [0; 3], nbt, fluid_top(total), 0.0);
-        }
-        Block::MechanicalCrafter => {
-            let (Some(facing), Some(pointing)) = (facing, pointing) else {
-                return;
-            };
-            let Some(Tag::Compound(c)) = nbt.get(&super::crafter::CRAFTER_KEY.into()) else {
-                return;
-            };
-            let phase = match c.get(&"P".into()) {
-                Some(Tag::Int(p)) => *p,
-                _ => 0,
-            };
-            let item = match c.get(&"I".into()) {
-                Some(Tag::String(s)) => s.to_string().ok(),
-                _ => None,
-            };
-            crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
-        }
-        _ => {}
     }
 }
 

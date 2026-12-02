@@ -359,111 +359,48 @@ impl Mounted {
 /// Where a cart's structure stands (`OrientedContraptionEntity`): its anchor's centre half a
 /// block over the cart at `cart`, turned `Y(angle - base) Z(pitch) Y(base)`.
 pub fn pose(cart: [f64; 3], initial: Dir, turn: &Orientation) -> crate::collider::Pose {
+    posed_at(
+        [cart[0], cart[1] + 0.5, cart[2]],
+        f64::from(y_rot(initial)),
+        f64::from(turn.yaw),
+        f64::from(turn.pitch),
+    )
+}
+
+/// The structure of a contraption whose anchor's centre is `centre`, its initial orientation turned
+/// `base` degrees and its `yaw` and `pitch` as an `OrientedContraptionEntity` has them: drawn
+/// `Y(angle - base) Z(pitch) Y(base)` about the centre (`applyLocalTransforms`), which is
+/// `Y(angle - base - 90) X(pitch) Y(base + 90)`.
+pub fn posed_at(centre: [f64; 3], base: f64, yaw: f64, pitch: f64) -> crate::collider::Pose {
     use crate::kinetics::Axis;
-    let base = f64::from(y_rot(initial));
-    let angle = base - f64::from(turn.yaw);
+    let angle = base - yaw;
     let yaw = -(angle - base - 90.0);
     crate::collider::Pose {
-        centre: [cart[0], cart[1] + 0.5, cart[2]],
-        turns: [
-            (Axis::Y, base + 90.0),
-            (Axis::X, f64::from(turn.pitch)),
-            (Axis::Y, -yaw),
-        ],
+        centre,
+        turns: [(Axis::Y, base + 90.0), (Axis::X, pitch), (Axis::Y, -yaw)],
     }
+}
+
+/// `OrientedContraptionEntity.applyLocalTransforms`: the turns a client draws the structure with
+/// `partial` of the way from its last tick to this one, outermost first, each an axis and degrees:
+/// `rotateY(getViewYRot)`, `rotateZ(getViewXRot)`, `rotateY(initialYaw)`. `yaw` and `pitch` are
+/// the last tick's and this tick's.
+pub fn view_turns(
+    yaw: [f32; 2],
+    pitch: [f32; 2],
+    initial_yaw: f32,
+    partial: f32,
+) -> [([f32; 3], f32); 3] {
+    use crate::arm::angle_lerp;
+    [
+        ([0.0, 1.0, 0.0], -angle_lerp(partial, yaw[0], yaw[1])),
+        ([0.0, 0.0, 1.0], angle_lerp(partial, pitch[0], pitch[1])),
+        ([0.0, 1.0, 0.0], initial_yaw),
+    ]
 }
 
 /// `AllDataComponents.MINECRAFT_CONTRAPTION_DATA`, kept in `minecraft:custom_data`.
 pub const DATA_KEY: &str = "create:minecart_contraption_data";
-
-/// The mod message channel: contraptions on carts, server to client.
-pub const CHANNEL: &str = "create:cart";
-
-/// A cart's contraption as clients draw it: the pivot (the anchor block's centre, half a block
-/// above the cart), its velocity (blocks a second) and turn (degrees, and degrees a second)
-/// until the next update, its pitch and the turn of its initial orientation (`base`: it is drawn
-/// `Y(angle - base) · Z(pitch) · Y(base)` about the pivot, `applyLocalTransforms`), and its blocks
-/// when the client must learn them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pose {
-    pub id: u32,
-    pub at: [f64; 3],
-    pub velocity: [f32; 3],
-    pub angle: f32,
-    pub rate: f32,
-    pub pitch: f32,
-    pub base: f32,
-    pub blocks: Option<Vec<([i32; 3], u32)>>,
-}
-
-/// Blocks a message carries at most (it stays under 30,000 bytes).
-const MAX_SENT_BLOCKS: usize = 1800;
-
-impl Pose {
-    /// id, whether blocks follow, pivot, velocity, angle, rate, pitch, base, then the block
-    /// count and each block. A message of the id alone clears the cart's contraption.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(61);
-        out.extend_from_slice(&self.id.to_le_bytes());
-        out.push(u8::from(self.blocks.is_some()));
-        for v in self.at {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        for v in self
-            .velocity
-            .into_iter()
-            .chain([self.angle, self.rate, self.pitch, self.base])
-        {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        if let Some(blocks) = &self.blocks {
-            let n = blocks.len().min(MAX_SENT_BLOCKS);
-            out.extend_from_slice(&(n as u32).to_le_bytes());
-            for (o, s) in &blocks[..n] {
-                for v in o {
-                    out.extend_from_slice(&v.to_le_bytes());
-                }
-                out.extend_from_slice(&s.to_le_bytes());
-            }
-        }
-        out
-    }
-
-    /// The pose in a message, or the id of a cart to clear.
-    pub fn decode(d: &[u8]) -> Result<Pose, Option<u32>> {
-        let word = |k: usize| -> Option<[u8; 4]> { d.get(k..k + 4)?.try_into().ok() };
-        let id = word(0).map(u32::from_le_bytes).ok_or(None)?;
-        if d.len() < 57 {
-            return Err(Some(id));
-        }
-        let float = |k: usize| f64::from_le_bytes(d[k..k + 8].try_into().unwrap_or([0; 8]));
-        let single = |k: usize| f32::from_le_bytes(d[k..k + 4].try_into().unwrap_or([0; 4]));
-        let blocks = (d[4] != 0).then(|| {
-            let n = word(57).map_or(0, u32::from_le_bytes) as usize;
-            d.get(61..)
-                .unwrap_or(&[])
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .take(n.min(MAX_SENT_BLOCKS))
-                .map(|r| {
-                    let i = |j: usize| i32::from_le_bytes([r[j], r[j + 1], r[j + 2], r[j + 3]]);
-                    ([i(0), i(4), i(8)], i(12) as u32)
-                })
-                .collect()
-        });
-        Ok(Pose {
-            id,
-            at: [float(5), float(13), float(21)],
-            velocity: [single(29), single(33), single(37)],
-            angle: single(41),
-            rate: single(45),
-            pitch: single(49),
-            base: single(53),
-            blocks,
-        })
-    }
-}
 
 /// What clients last heard of a contraption's motion, and when (game ticks).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -600,21 +537,39 @@ mod tests {
     }
 
     #[test]
-    fn poses_round_trip_and_glide_until_they_drift() {
-        let p = Pose {
-            id: 7,
-            at: [1.5, 64.5625, -3.25],
-            velocity: [8.0, 0.0, 0.0],
-            angle: -180.0,
-            rate: 240.0,
-            pitch: -45.0,
-            base: 90.0,
-            blocks: Some(vec![([0, 1, 0], 42)]),
-        };
-        assert_eq!(Pose::decode(&p.encode()), Ok(p.clone()));
-        let still = Pose { blocks: None, ..p };
-        assert_eq!(Pose::decode(&still.encode()), Ok(still));
-        assert_eq!(Pose::decode(&7u32.to_le_bytes()), Err(Some(7)));
+    fn the_view_turns_put_a_block_where_the_collider_pose_does() {
+        // `Y(-yaw) Z(pitch) Y(initial)` is applied last turn first: a block one east of the anchor, on
+        // a cart that faced south when assembled (initial 0) and now turns by 90, is one south.
+        let turns = view_turns([90.0; 2], [0.0; 2], 0.0, 0.5);
+        let seen = turns
+            .iter()
+            .rev()
+            .fold([1.0_f64, 0.0, 0.0], |v, (axis, deg)| {
+                let axis = if axis[1] == 1.0 {
+                    crate::kinetics::Axis::Y
+                } else {
+                    crate::kinetics::Axis::Z
+                };
+                crate::actors::turn_vec(v, axis, f64::from(*deg))
+            });
+        let [x, y, z] = seen;
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9 && (z - 1.0).abs() < 1e-9);
+        let pose = posed_at([0.0; 3], 0.0, 90.0, 0.0);
+        let [x, y, z] = pose.to_world([1.5, 0.5, 0.5]);
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9 && (z - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_view_turns_go_halfway_between_ticks_by_the_shortest_way() {
+        // 350 to 10 degrees is 20 degrees, not 340: halfway is 0.
+        let turns = view_turns([350.0, 10.0], [4.0, 8.0], 180.0, 0.5);
+        assert_eq!(turns[0].1, -360.0);
+        assert_eq!(turns[1].1, 6.0);
+        assert_eq!(turns[2].1, 180.0);
+    }
+
+    #[test]
+    fn a_glide_drifts_after_its_velocity_and_turn_run_out_of_the_pose_heard() {
         let s = Sent {
             at: [0.0; 3],
             velocity: [8.0, 0.0, 0.0],

@@ -1284,7 +1284,7 @@ fn belt_color(nbt: &Compound) -> Option<String> {
 
 /// A belt segment riding a moving structure, still: `BeltRenderer`'s halves and pulley in its
 /// dye, and the casing of a `cased` one (`BeltModel`), from its block entity data `nbt`.
-pub(crate) fn draw_riding_belt(
+fn draw_riding_belt(
     draw: &mut dyn BlockEntityDrawContext,
     info: &create_engine::parts::StateInfo,
     cased: bool,
@@ -2054,8 +2054,8 @@ pub(crate) fn draw_carried(
 /// The items a riding logistics block's renderer draws, from its block entity data `nbt` as the
 /// structure took it: a depot's or ejector's stacks (`DepotRenderer`), a chute's stack
 /// (`ChuteRenderer`) and the items of the belt a segment keeps them for (`BeltRenderer`), laid out
-/// from where its controller is. Needs no client: the trains' riding displays are posed by it.
-pub(crate) fn draw_riding_items(
+/// from where its controller is.
+fn draw_riding_items(
     draw: &mut dyn BlockEntityDrawContext,
     host: &dyn Host,
     layout: &dyn ItemLayout,

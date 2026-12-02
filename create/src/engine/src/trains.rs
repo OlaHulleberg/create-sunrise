@@ -2306,14 +2306,18 @@ pub struct CarPose {
 }
 
 /// A train's motion in one level as clients there get it: each carriage's pose in that level (none
-/// where it is not in it), each bogey's size and pose, the way it faced when assembled, and each
-/// carriage's blocks (only when clients must learn them).
+/// where it is not in it), each bogey's size and pose there (none where its carriage is not in the
+/// level or its cutoff hides the bogey, `CarriageContraptionVisual.animate`), the way it faced
+/// when assembled, which bogeys each carriage stands on (its first bogey's index in `bogeys`, and
+/// whether a second one follows it) and each carriage's blocks (only when clients must learn
+/// them).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub id: u32,
     pub heading: [i32; 2],
     pub cars: Vec<Option<CarPose>>,
-    pub bogeys: Vec<(BogeySize, Pose)>,
+    pub bogeys: Vec<Option<(BogeySize, Pose)>>,
+    pub shapes: Vec<(u8, bool)>,
     pub blocks: Option<Vec<CarBlocks>>,
 }
 
@@ -2346,8 +2350,9 @@ fn get_pose(d: &[u8], k: usize) -> Option<Pose> {
 impl Motion {
     /// The message: id, heading, carriage and bogey counts, whether blocks follow; each
     /// carriage's presence byte, then (when present) its pose and the range that shows; each
-    /// bogey's size and pose; then each carriage's block count and blocks. A message of the id
-    /// alone clears the train.
+    /// bogey's byte (0 shown nowhere here, 1 small, 2 large), then (when shown) its pose; then
+    /// each carriage's first bogey and whether it has a second; then each carriage's block count
+    /// and blocks. A message of the id alone clears the train.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(8 + 57 * self.cars.len() + 49 * self.bogeys.len());
         out.extend_from_slice(&self.id.to_le_bytes());
@@ -2368,9 +2373,18 @@ impl Motion {
                 out.extend_from_slice(&c.range.max.to_le_bytes());
             }
         }
-        for (size, p) in self.bogeys.iter().take(255) {
-            out.push(u8::from(*size == BogeySize::Large));
-            put_pose(&mut out, p);
+        for bogey in self.bogeys.iter().take(255) {
+            match bogey {
+                Some((size, p)) => {
+                    out.push(1 + u8::from(*size == BogeySize::Large));
+                    put_pose(&mut out, p);
+                }
+                None => out.push(0),
+            }
+        }
+        for (first, two) in self.shapes.iter().take(255) {
+            out.push(*first);
+            out.push(u8::from(*two));
         }
         if let Some(cars) = &self.blocks {
             let mut left = MAX_SENT_BLOCKS;
@@ -2424,13 +2438,23 @@ impl Motion {
         }
         let mut bogeys = Vec::with_capacity(n_bogeys);
         for _ in 0..n_bogeys {
-            let size = if *d.get(k).ok_or(Some(id))? != 0 {
-                BogeySize::Large
-            } else {
-                BogeySize::Small
+            let size = match *d.get(k).ok_or(Some(id))? {
+                0 => {
+                    bogeys.push(None);
+                    k += 1;
+                    continue;
+                }
+                1 => BogeySize::Small,
+                _ => BogeySize::Large,
             };
-            bogeys.push((size, get_pose(d, k + 1).ok_or(Some(id))?));
+            bogeys.push(Some((size, get_pose(d, k + 1).ok_or(Some(id))?)));
             k += 49;
+        }
+        let mut shapes = Vec::with_capacity(n_cars);
+        for _ in 0..n_cars {
+            let r = d.get(k..k + 2).ok_or(Some(id))?;
+            shapes.push((r[0], r[1] != 0));
+            k += 2;
         }
         let blocks = if with_blocks {
             let mut all = Vec::with_capacity(n_cars);
@@ -2455,6 +2479,7 @@ impl Motion {
             heading,
             cars,
             bogeys,
+            shapes,
             blocks,
         })
     }
@@ -2504,19 +2529,40 @@ impl TrainOnTrack {
                 })
             })
             .collect();
-        let bogeys = (0..self.train.bogeys.len())
-            .map(|b| {
-                (
-                    self.train.bogeys[b],
-                    pose(self.train.bogey_pose(g, b), ahead.bogey_pose(g, b)),
-                )
-            })
-            .collect();
+        let mut bogeys = vec![None; self.train.bogeys.len()];
+        for (c, shape) in self.train.carriages.iter().enumerate() {
+            let range = self.train.level_range(c, dim);
+            let last = self.train.last_bogey(c);
+            for (b, slot) in bogeys
+                .iter_mut()
+                .enumerate()
+                .take(last + 1)
+                .skip(shape.first)
+            {
+                let leading = b == shape.first;
+                if range.hides(bogey_coord(self.heading, shape.bogey_spacing, leading)) {
+                    continue;
+                }
+                let Some(now) = self.train.level_bogey_pose(g, c, b, dim, self.heading) else {
+                    continue;
+                };
+                let then = ahead
+                    .level_bogey_pose(g, c, b, dim, self.heading)
+                    .unwrap_or(now);
+                *slot = Some((self.train.bogeys[b], pose(now, then)));
+            }
+        }
         Motion {
             id: self.id,
             heading: self.heading,
             cars,
             bogeys,
+            shapes: self
+                .train
+                .carriages
+                .iter()
+                .map(|s| (s.first.min(255) as u8, s.two))
+                .collect(),
             blocks: full.then(|| self.cars.clone()),
         }
     }
@@ -3996,6 +4042,37 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_carries_which_bogeys_each_carriage_stands_on() {
+        let pose = Pose {
+            at: [1.0, 2.0, 3.0],
+            velocity: [0.5, 0.0, -0.5],
+            yaw: 90.0,
+            yaw_rate: 3.0,
+            pitch: -5.0,
+        };
+        let car = Some(CarPose {
+            pose,
+            range: LocalRange::WHOLE,
+        });
+        let motion = Motion {
+            id: 9,
+            heading: [0, -1],
+            cars: vec![car, None, car],
+            bogeys: vec![
+                Some((BogeySize::Small, pose)),
+                None,
+                Some((BogeySize::Large, pose)),
+            ],
+            shapes: vec![(0, true), (2, false), (2, true)],
+            blocks: None,
+        };
+        assert_eq!(Motion::decode(&motion.encode()), Ok(motion.clone()));
+        let mut bytes = motion.encode();
+        bytes.truncate(bytes.len() - 1);
+        assert_eq!(Motion::decode(&bytes), Err(Some(9)));
+    }
+
+    #[test]
     fn clients_get_the_pose_and_its_turn_on_a_curve() {
         let mut r = l_shape();
         r.add_station(at([11, 64, 40]));
@@ -4007,6 +4084,16 @@ mod tests {
         assert_eq!((c.yaw, c.yaw_rate, c.pitch), (0.0, 0.0, 0.0));
         assert!((c.at[0] + 29.5).abs() < 1e-6 && c.at[2] == 0.5);
         assert_eq!(m.bogeys.len(), 1);
+        assert_eq!(m.shapes, [(0, false)]);
+        let (size, bogey) = m.bogeys[0].expect("a whole carriage shows its bogey");
+        assert_eq!(size, BogeySize::Small);
+        // A bogey in its own level is where its wheels put it.
+        let anchor = r.trains[i].train.bogey_pose(&r.net.graph, 0).0;
+        assert!(
+            distance(bogey.at, anchor) < 1e-6,
+            "{:?} {anchor:?}",
+            bogey.at
+        );
         assert_eq!(Motion::decode(&m.encode()), Ok(m.clone()));
         let moving = Motion { blocks: None, ..m };
         assert_eq!(Motion::decode(&moving.encode()), Ok(moving));
@@ -4862,6 +4949,20 @@ mod tests {
         assert!(near(m1.cars[0].unwrap().pose.at, [101.25, 64.0, 0.5]));
         assert!(near(m0.cars[0].unwrap().pose.at, [42.25, 64.0, 0.5]));
         assert_eq!(m2.cars, [None]);
+        assert_eq!(m1.shapes, [(0, true)]);
+        // Each level's bogeys: the cutoff of level 0 (range max -1) hides the leading bogey
+        // (coordinate 0) and the trailing one (+3); level 1 (range min -2) shows both, the
+        // leading at its own anchor, the trailing carried with the carriage 3 blocks behind the
+        // pivot (`CarriageContraptionEntityRenderer.translateBogey`); level 2 has neither.
+        assert_eq!(m0.bogeys, [None, None]);
+        assert_eq!(m2.bogeys, [None, None]);
+        let shown = |m: &Motion, b: usize| m.bogeys[b].expect("shown");
+        assert_eq!(shown(&m1, 0).0, BogeySize::Small);
+        assert!(near(shown(&m1, 0).1.at, [101.25, 64.0, 0.5]));
+        assert!(near(shown(&m1, 1).1.at, [98.25, 64.0, 0.5]));
+        let mut fixed = m1.clone();
+        fixed.bogeys[1] = None;
+        assert_eq!(Motion::decode(&fixed.encode()), Ok(fixed));
         for m in [m0, m1, m2] {
             assert_eq!(Motion::decode(&m.encode()), Ok(m));
         }
