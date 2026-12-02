@@ -763,7 +763,7 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
         d.controls.extend(controls);
         d.rollers.extend(rollers);
         for (p, f) in observers {
-            d.railway
+            w.railway
                 .set_observer_filtered(create_engine::network::Place { dim, pos: p }, true);
             d.observer_filters.insert(p, f);
         }

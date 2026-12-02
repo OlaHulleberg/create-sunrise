@@ -80,7 +80,7 @@ pub fn reset() {
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let list: Vec<Coupling> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
         for t in r.trains.iter().filter(|t| t.train.bound) {

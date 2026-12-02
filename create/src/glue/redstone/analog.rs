@@ -118,11 +118,11 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
             Block::BlazeBurner => Typed::Level(info.heat.map_or(0, cmp::blaze_burner)),
             Block::LitBlazeBurner => Typed::Level(cmp::lit_blaze_burner(info.soul)),
             Block::TrackSignal => Typed::Level(cmp::full(
-                d.railway.lights.get(&Place { dim, pos })
+                w.railway.lights.get(&Place { dim, pos })
                     == Some(&create_engine::trains::SignalState::Red),
             )),
             Block::TrackStation => Typed::Level(cmp::full(
-                d.railway
+                w.railway
                     .trains
                     .iter()
                     .any(|t| t.train.at_station == Some(Place { dim, pos })),

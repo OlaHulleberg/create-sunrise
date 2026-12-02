@@ -34,7 +34,7 @@ fn say(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
 /// is an auto-schedule.
 pub fn set_schedule(dim: usize, train: u32, schedule: Schedule, auto: bool) -> bool {
     with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
         t.runtime = Runtime::for_schedule(&schedule, auto);
         t.train.nav = None;
@@ -50,7 +50,7 @@ pub fn set_schedule(dim: usize, train: u32, schedule: Schedule, auto: bool) -> b
 /// with its progress; None for an auto-schedule, which is not given back.
 pub fn take_schedule(dim: usize, train: u32) -> Option<Option<Schedule>> {
     with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
         let mut s = t.schedule.take()?;
         s.saved_progress = t.runtime.current;
@@ -74,7 +74,7 @@ fn conductor_seat(
     host: &dyn ServerHost,
 ) -> bool {
     let found = with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
         let blocks = t.cars.get(car)?.clone();
         Some((blocks, t.heading))
     })
@@ -127,8 +127,7 @@ pub fn interact(
         .cloned();
     let conductor = conductor_seat(dim, seat.train, usize::from(seat.car), seat.local, &*host);
     let has_schedule = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == seat.train)
@@ -173,12 +172,7 @@ pub fn interact(
     let (_, paused, completed) = has_schedule;
     if paused && !completed {
         with_world(|w| {
-            if let Some(t) = w.dims[dim]
-                .railway
-                .trains
-                .iter_mut()
-                .find(|t| t.id == seat.train)
-            {
+            if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == seat.train) {
                 t.runtime.paused = false;
             }
         });
@@ -192,8 +186,7 @@ pub fn interact(
         return Some(InteractionResult::SuccessServer);
     }
     let auto = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == seat.train)
@@ -250,7 +243,7 @@ pub fn forget() {
 pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     let _ = now;
     let applied = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let place = Place { dim, pos };
         let s = r.auto_schedules.get(&place)?.clone();
         if s.entries.is_empty() {
@@ -278,8 +271,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now: std::collections::HashSet<[i32; 3]> = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .filter(|t| t.train.bound)
@@ -336,8 +328,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         }
     }
     // The schedules of stations taken away drop where they stood.
-    let dropped = with_world(|w| std::mem::take(&mut w.dims[dim].railway.dropped_schedules))
-        .unwrap_or_default();
+    let dropped =
+        with_world(|w| std::mem::take(&mut w.railway.dropped_schedules)).unwrap_or_default();
     for (place, s) in dropped {
         drop_schedule(lv, place.pos, &s);
     }

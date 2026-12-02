@@ -39,7 +39,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut hashes = Vec::new();
     let poses: Vec<(u32, usize, Frame)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
         for t in r.trains.iter().filter(|t| t.train.bound) {
@@ -62,7 +62,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let carrier = colliders::Carrier::Own(colliders::CARRIAGE);
         let blocks = || {
             with_world(|w| {
-                let t = w.dims[dim].railway.trains.iter().find(|t| t.id == *train)?;
+                let t = w.railway.trains.iter().find(|t| t.id == *train)?;
                 t.cars.get(*car).cloned()
             })
             .flatten()
@@ -89,7 +89,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             Some(c) => c,
             None => {
                 let blocks = with_world(|w| {
-                    let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+                    let t = w.railway.trains.iter().find(|t| t.id == train)?;
                     t.cars.get(car).cloned()
                 })
                 .flatten()
@@ -116,7 +116,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         CARRIED.with_borrow_mut(|m| m.insert(key, carried));
     }
     with_world(|w| {
-        for t in &mut w.dims[dim].railway.trains {
+        for t in &mut w.railway.trains {
             if let Some(&s) = stalled.get(&t.id) {
                 t.train.stalled = s;
             }
@@ -179,7 +179,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let mut now_touching = Vec::new();
     if speed > 0.35 {
         let blocks = with_world(|w| {
-            let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
             t.cars.get(car).cloned()
         })
         .flatten()

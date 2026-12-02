@@ -203,13 +203,12 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         sweep(lv);
     }
     let empty = SHOWN.with_borrow(|s| !s.keys().any(|k| k.0 == dim && k.2 != CART));
-    let any =
-        with_world(|w| w.dims[dim].railway.trains.iter().any(|t| t.train.bound)).unwrap_or(false);
+    let any = with_world(|w| w.railway.trains.iter().any(|t| t.train.bound)).unwrap_or(false);
     if empty && !any {
         return;
     }
     let now: Vec<Now> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
         for t in r.trains.iter().filter(|t| t.train.bound) {
@@ -521,7 +520,7 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
     let mut bogey_size = None;
     if kind == BOGEY {
         let Some(size) = with_world(|w| {
-            let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
             t.train.bogeys.get(i).copied()
         })
         .flatten() else {
@@ -551,7 +550,7 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
         let blocks = match &n.blocks {
             Some(b) => b.clone(),
             None => with_world(|w| {
-                let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+                let t = w.railway.trains.iter().find(|t| t.id == train)?;
                 t.cars.get(i).cloned()
             })
             .flatten()
@@ -730,8 +729,7 @@ fn lever_targets(n: &Now) -> Vec<([f64; 3], [f32; 3])> {
         return Vec::new();
     };
     let backwards = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == train)

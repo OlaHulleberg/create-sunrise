@@ -74,8 +74,8 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
             .collect()
     });
     for (at, uuid) in waiting {
-        let exists = with_world(|w| w.dims[dim].railway.trains.iter().any(|t| t.id == at.train))
-            .unwrap_or(false);
+        let exists =
+            with_world(|w| w.railway.trains.iter().any(|t| t.id == at.train)).unwrap_or(false);
         let Some(f) = frame(dim, at) else {
             if !exists {
                 PENDING.with_borrow_mut(|p| p.retain(|p| !(p.0 == dim && p.1 == at)));
@@ -127,7 +127,7 @@ pub fn is_seat(host: &dyn ServerHost, state: crate::platform::BlockState) -> boo
 /// The carriage's frame now.
 fn frame(dim: usize, at: Target) -> Option<Frame> {
     with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let t = r
             .trains
             .iter()

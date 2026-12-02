@@ -102,7 +102,7 @@ impl Subsystem for Trains {
             for (id, r) in ids.iter().zip(riders) {
                 riding::riders_loaded(dim, *id, r);
             }
-            w.dims[dim].railway.load_stations(dim, names);
+            w.railway.load_stations(dim, names);
             for c in curves {
                 w.dims[dim].track_curves.add(c);
             }
@@ -119,7 +119,7 @@ impl Subsystem for Trains {
         let Some((trains, names)) = with_world(|w| {
             (
                 w.column_trains(dim, chunk[0], chunk[1]),
-                w.dims[dim].railway.column_stations(dim, chunk[0], chunk[1]),
+                w.railway.column_stations(dim, chunk[0], chunk[1]),
             )
         }) else {
             return;
@@ -414,8 +414,7 @@ impl Subsystem for Trains {
         };
         let dim = lv.dim;
         let ids: Vec<u32> =
-            with_world(|w| w.dims[dim].railway.trains.iter().map(|t| t.id).collect())
-                .unwrap_or_default();
+            with_world(|w| w.railway.trains.iter().map(|t| t.id).collect()).unwrap_or_default();
         let mut lv = lv;
         send_trains_to(&mut lv, &[player], &ids, true);
     }
@@ -435,7 +434,7 @@ fn send_trains_to(lv: &mut ServerLevel<'_>, players: &[PlayerRef], ids: &[u32], 
     let tick = lv.game_time().max(0) as u64;
     let dim = lv.dim;
     let motions = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let mut out = Vec::new();
         for t in r.trains.iter_mut().filter(|t| ids.contains(&t.id)) {
             if !t.train.bound {
@@ -508,7 +507,7 @@ pub fn send_train_clear(lv: &mut ServerLevel<'_>, id: u32) {
 pub fn railway_ready(dim: usize) {
     with_world(|w| {
         let d = &mut w.dims[dim];
-        d.railway.ensure(std::iter::once((dim, &d.track_curves)));
+        w.railway.ensure(std::iter::once((dim, &d.track_curves)));
     });
 }
 
@@ -521,7 +520,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     if with_world(|w| {
         let d = &w.dims[dim];
-        d.railway.idle(std::iter::once((dim, &d.track_curves)))
+        w.railway.idle(std::iter::once((dim, &d.track_curves)))
     }) != Some(false)
     {
         return;
@@ -531,8 +530,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     // redstone signal, each train's seated players.
     let day_time = lv.level.day_time(&*lv.host).unwrap_or(0);
     let standing: Vec<Place> = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .filter(|t| t.schedule.is_some())
@@ -547,7 +545,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let seated = riding::passengers(dim);
     let probes = probe_schedules(lv);
     with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         r.day_time = day_time;
         r.powered = powered;
         for t in &mut r.trains {
@@ -564,27 +562,27 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut crashes = Vec::new();
     let (due, fresh, lights) = with_world(|w| {
         let d = &mut w.dims[dim];
-        d.railway.ensure(std::iter::once((dim, &d.track_curves)));
+        w.railway.ensure(std::iter::once((dim, &d.track_curves)));
         // The stations a train stands at, before and after: a station's comparators read
         // `trainPresent`, a signal's whether it is red.
         let at = |r: &create_engine::trains::Railway| -> Vec<Place> {
             r.trains.iter().filter_map(|t| t.train.at_station).collect()
         };
-        let before = at(&d.railway);
-        d.railway.tick(&mut events);
-        let after = at(&d.railway);
+        let before = at(&w.railway);
+        w.railway.tick(&mut events);
+        let after = at(&w.railway);
         for p in before.iter().filter(|p| !after.contains(p)) {
             d.analog_checks.push(p.pos);
         }
         for p in after.iter().filter(|p| !before.contains(p)) {
             d.analog_checks.push(p.pos);
         }
-        crashes = std::mem::take(&mut d.railway.crashes);
-        let lights = std::mem::take(&mut d.railway.lights_changed);
+        crashes = std::mem::take(&mut w.railway.crashes);
+        let lights = std::mem::take(&mut w.railway.lights_changed);
         d.analog_checks
             .extend(lights.iter().filter(|l| l.1.is_some()).map(|l| l.0.pos));
-        observed.append(&mut d.railway.observer_changes);
-        let r = &d.railway;
+        observed.append(&mut w.railway.observer_changes);
+        let r = &w.railway;
         let due: Vec<u32> = events
             .iter()
             .filter(|e| {
@@ -688,8 +686,7 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
         Option<create_engine::schedule::Instruction>,
     );
     let wanted: Vec<Wanted> = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .filter_map(|t| {
@@ -884,7 +881,7 @@ fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Int
     let dim = lv.dim;
     let old = with_world(|w| {
         let d = &mut w.dims[dim];
-        d.railway.set_observer_filtered(pos, filter.is_some());
+        w.railway.set_observer_filtered(pos, filter.is_some());
         match filter {
             Some(f) => d.observer_filters.insert(pos, f),
             None => d.observer_filters.remove(&pos),

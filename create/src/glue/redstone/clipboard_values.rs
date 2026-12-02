@@ -289,7 +289,7 @@ fn set_filter(
         Slot::Observer => {
             with_world(|w| {
                 let d = &mut w.dims[dim];
-                d.railway
+                w.railway
                     .set_observer_filtered(create_engine::network::Place { dim, pos }, f.is_some());
                 match f {
                     Some(f) => d.observer_filters.insert(pos, f),

@@ -36,7 +36,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
     let by_destination = with_world(|w| {
         let mut map: HashMap<String, Vec<Arrival>> = HashMap::new();
         for d in &w.dims {
-            let r = &d.railway;
+            let r = &w.railway;
             for t in &r.trains {
                 // `train.runtime.paused || getSchedule() == null`, `derailed || graph == null`.
                 let Some(schedule) = &t.schedule else {
@@ -102,7 +102,7 @@ pub(super) fn populate(config: &mut Config, station: Option<&str>) {
 /// The name of the station at `pos`, if it is one.
 pub(super) fn station_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
     let place = create_engine::network::Place { dim: lv.dim, pos };
-    with_world(|w| w.dims[lv.dim].railway.stations.get(&place).cloned()).flatten()
+    with_world(|w| w.railway.stations.get(&place).cloned()).flatten()
 }
 
 /// The stations whose standing train asked for its display links to refresh
@@ -110,7 +110,7 @@ pub(super) fn station_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String
 pub(super) fn stations_to_tell(dim: usize) -> Vec<[i32; 3]> {
     with_world(|w| {
         let mut out = Vec::new();
-        for t in &mut w.dims[dim].railway.trains {
+        for t in &mut w.railway.trains {
             if let Some(at) = t.train.at_station
                 && at.dim == dim
                 && t.runtime.display_update

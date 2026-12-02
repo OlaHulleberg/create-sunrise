@@ -415,7 +415,7 @@ fn inverted(host: &dyn Host, state: BlockState, heading: [i32; 2]) -> bool {
 /// A carriage's pose (`Carriage`'s entity): its frame, from the train on the graph.
 fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
     with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let t = r.trains.iter().find(|t| t.id == train && t.train.bound)?;
         let c = usize::from(car);
         (c < t.train.carriages.len()).then(|| {
@@ -430,11 +430,7 @@ fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
 /// (`getBoundingBox`'s widest sides, for the click's reach).
 fn carriage_block(dim: usize, at: Target) -> Option<(u32, f64)> {
     with_world(|w| {
-        let t = w.dims[dim]
-            .railway
-            .trains
-            .iter()
-            .find(|t| t.id == at.train)?;
+        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
         let car = t.cars.get(usize::from(at.car))?;
         let state = car.iter().find(|(o, _)| *o == at.local)?.1;
         let size = |k: usize| {
@@ -486,7 +482,7 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
         ToServer::Throttle { target, steps } => {
             with_world(|w| {
-                let r = &mut w.dims[dim].railway;
+                let r = &mut w.railway;
                 if let Some(t) = r.trains.iter_mut().find(|t| t.id == target.train) {
                     t.train.throttle = th::throttle(steps);
                 }
@@ -577,7 +573,7 @@ fn use_controls(
         return;
     }
     let Some(heading) = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let heading = r.trains.iter().find(|t| t.id == at.train)?.heading;
         r.start_controlling(at.train).then_some(heading)
     })
@@ -675,7 +671,7 @@ pub fn after_trains(lv: &mut ServerLevel<'_>) {
     });
     for (player, train) in due {
         let Some((speed, throttle)) = with_world(|w| {
-            let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
             let top = create_engine::trains::TOP_SPEED * create_engine::trains::MANUAL_SPEED;
             let speed = (t.train.speed.abs() / top) as f32;
             Some((speed, th::steps(t.train.throttle as f32)))
@@ -737,7 +733,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
             Some(k) => k,
             None => {
                 let heading = with_world(|w| {
-                    let r = &w.dims[dim].railway;
+                    let r = &w.railway;
                     r.trains
                         .iter()
                         .find(|t| t.id == at.train)
@@ -754,12 +750,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         let result = if spectator || !in_reach || held & (1 << tc::SNEAK) != 0 {
             None
         } else {
-            with_world(|w| {
-                w.dims[dim]
-                    .railway
-                    .control(at.train, held, inverted, &mut driving)
-            })
-            .flatten()
+            with_world(|w| w.railway.control(at.train, held, inverted, &mut driving)).flatten()
         };
         CONTROLLING.with_borrow_mut(|c| {
             if let Some(c) = c.iter_mut().find(|c| c.dim == dim && c.at == at) {
@@ -784,7 +775,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
             .iter()
             .any(|(_, c)| c.controls.train == train)
         {
-            with_world(|w| w.dims[dim].railway.release(train));
+            with_world(|w| w.railway.release(train));
         }
     }
     if !inputs.is_empty() {

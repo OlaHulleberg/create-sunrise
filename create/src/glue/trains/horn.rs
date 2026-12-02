@@ -79,7 +79,7 @@ pub fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         return;
     };
     let whistle = with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
         Some(t.cars.clone())
     })
     .flatten();

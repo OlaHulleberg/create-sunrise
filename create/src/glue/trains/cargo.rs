@@ -216,8 +216,8 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
 /// storage, the other block entities' data and the extras each carriage kept.
 pub fn prune(lv: &ServerLevel<'_>) {
     let dim = lv.dim;
-    let alive: Vec<u32> = with_world(|w| w.dims[dim].railway.trains.iter().map(|t| t.id).collect())
-        .unwrap_or_default();
+    let alive: Vec<u32> =
+        with_world(|w| w.railway.trains.iter().map(|t| t.id).collect()).unwrap_or_default();
     actors::retain_storage(dim, |k| train_of(k).is_none_or(|t| alive.contains(&t)));
     EXTRAS.with_borrow_mut(|m| {
         m.retain(|(d, k), _| *d != dim || train_of(*k).is_none_or(|t| alive.contains(&t)));
@@ -227,12 +227,7 @@ pub fn prune(lv: &ServerLevel<'_>) {
 /// Cargo moved in or out of train `train` (through an interface): its idle time starts again.
 pub fn moved(dim: usize, train: u32) {
     with_world(|w| {
-        if let Some(t) = w.dims[dim]
-            .railway
-            .trains
-            .iter_mut()
-            .find(|t| t.id == train)
-        {
+        if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == train) {
             t.idle = 0;
         }
     });
@@ -250,7 +245,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
     // Each slow carriage's interfaces: carriage key, world position of the block's centre, and
     // facing.
     let found: Vec<([i32; 3], [f64; 3], Dir)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let mut out = Vec::new();
         for t in r.trains.iter().filter(|t| t.train.bound) {
             if t.train.speed.abs() > 0.25 {
@@ -614,7 +609,7 @@ mod tests {
             "glue::trains::cargo::tests::prune_forgets_held_data_of_trains_the_level_lost",
             || {
                 let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
-                world.dims[0].railway.trains.push(train_on_track(1));
+                world.railway.trains.push(train_on_track(1));
                 let piston = [4, 70, 9];
                 with_test_world(world, || {
                     let lv = s.level();

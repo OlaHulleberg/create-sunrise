@@ -156,7 +156,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         railway_ready(dim);
         let shown = aimed.and_then(|(block, way)| {
             with_world(|w| {
-                let r = &w.dims[dim].railway;
+                let r = &w.railway;
                 let t = r.trains.iter().find(|t| t.id == pick.train)?;
                 t.train
                     .relocation(&r.net, Place { dim, pos: block }, [way[0], 0.0, way[1]])
@@ -277,8 +277,7 @@ pub fn wrenched(
     origin: [f64; 3],
 ) {
     let found = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == train)
@@ -362,7 +361,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     let dim = lv.dim;
     railway_ready(dim);
     let moved = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let net = &r.net;
         let t = r.trains.iter_mut().find(|t| t.id == pick.train)?;
         let was = t.column;

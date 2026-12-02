@@ -279,7 +279,7 @@ pub fn forget() {
 fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     let dim = lv.dim;
     let place = Place { dim, pos };
-    let name = with_world(|w| w.dims[dim].railway.stations.get(&place).cloned()).flatten()?;
+    let name = with_world(|w| w.railway.stations.get(&place).cloned()).flatten()?;
     let assembling = assembly::assembling(dim, pos);
     let bogeys = if assembling {
         assembly::assembly_track(lv, pos).map_or(0, |(_, b)| b.len() as i32)
@@ -288,7 +288,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     };
     let can_disassemble = assembly::can_disassemble(dim, pos);
     let train = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         // `getImminentTrain`: the train standing here, else the nearest bound here.
         let t = r
             .trains
@@ -419,13 +419,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         return;
     };
     let dim = lv.dim;
-    if with_world(|w| {
-        w.dims[dim]
-            .railway
-            .stations
-            .contains_key(&Place { dim, pos })
-    }) != Some(true)
-    {
+    if with_world(|w| w.railway.stations.contains_key(&Place { dim, pos })) != Some(true) {
         return;
     }
     match edit {
@@ -448,7 +442,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         Edit::Train { id, name, icon, .. } => {
             let name: String = name.chars().take(TRAIN_NAME_MAX).collect();
             let column = with_world(|w| {
-                let t = w.dims[dim].railway.trains.iter_mut().find(|t| t.id == id)?;
+                let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
                 if !name.trim().is_empty() {
                     t.name = name;
                 }
@@ -492,7 +486,7 @@ fn send_update(host: &mut dyn ServerHost, player: PlayerRef, view: &[u8]) {
 fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
     let dim = lv.dim;
     let changed = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         match r.stations.get_mut(&Place { dim, pos }) {
             Some(n) if *n != name => {
                 *n = name;
@@ -1473,15 +1467,9 @@ pub fn debug_command(
                 let Some(train) = assembly::present_train(dim, pos) else {
                     return format!("no train at {pos:?}");
                 };
-                let here = with_world(|w| {
-                    w.dims[dim]
-                        .railway
-                        .stations
-                        .get(&Place { dim, pos })
-                        .cloned()
-                })
-                .flatten()
-                .unwrap_or_default();
+                let here = with_world(|w| w.railway.stations.get(&Place { dim, pos }).cloned())
+                    .flatten()
+                    .unwrap_or_default();
                 let schedule = create_engine::schedule::Schedule {
                     entries: vec![
                         create_engine::schedule::Entry::station(&rest.join(" "), Vec::new()),

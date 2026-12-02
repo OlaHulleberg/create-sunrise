@@ -888,9 +888,8 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                     .and_then(|e| e.data(&*lv.host))
                     .and_then(|d| data_target(pos, &d));
                 let place = Place { dim, pos };
-                with_world(|w| w.dims[dim].railway.set_signal_target(place, target));
-                let state =
-                    with_world(|w| w.dims[dim].railway.lights.get(&place).copied()).flatten();
+                with_world(|w| w.railway.set_signal_target(place, target));
+                let state = with_world(|w| w.railway.lights.get(&place).copied()).flatten();
                 if let Some(entity) = entity {
                     set_light(lv.host, entity, state.unwrap_or_default());
                 }
@@ -1097,8 +1096,7 @@ fn use_signal(
             return deny(lv, "invalid");
         };
         let dim = lv.dim;
-        let overlap =
-            with_world(|w| w.dims[dim].railway.net.signal_overlap(Place { dim, pos })).flatten();
+        let overlap = with_world(|w| w.railway.net.signal_overlap(Place { dim, pos })).flatten();
         match overlap {
             None => return deny(lv, "invalid"),
             Some(true) => return deny(lv, "occupied"),
@@ -1199,8 +1197,7 @@ impl ItemPart for SignalItem {
             return;
         }
         with_world(|w| {
-            w.dims[dim]
-                .railway
+            w.railway
                 .set_signal_target(Place { dim, pos }, Some(target))
         });
         for hand in [crate::platform::Hand::Main, crate::platform::Hand::Off] {

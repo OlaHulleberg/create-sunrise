@@ -80,7 +80,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         [f64; 3],
     );
     let trains: Vec<(u32, Option<Place>, Vec<CarDoors>)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         r.trains
             .iter()
             .filter(|t| t.train.bound)
@@ -193,7 +193,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         };
         let next = super::car_id(next);
         let column = with_world(|w| {
-            let t = w.dims[dim].railway.trains.iter_mut().find(|t| t.id == id)?;
+            let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
             if let Some(b) = t.cars.get_mut(c)?.iter_mut().find(|(p, _)| *p == o) {
                 b.1 = next;
             }

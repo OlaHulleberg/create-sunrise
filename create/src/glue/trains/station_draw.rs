@@ -154,7 +154,7 @@ type Pointing = ([i32; 3], [i32; 2], u8);
 pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let marks: Vec<([i32; 3], Option<Pointing>)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let signals = r.signals.keys().map(|p| {
             let m = r
                 .net
@@ -245,7 +245,7 @@ pub fn client_reset() {
 pub fn refresh(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let stations: Vec<Station> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         r.stations
             .keys()
             .map(|p| {

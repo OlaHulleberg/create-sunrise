@@ -103,7 +103,7 @@ pub(crate) fn waiting_status(lv: &super::server::ServerLevel<'_>, pos: [i32; 3])
     let id = assembly::present_train(dim, pos)?;
     let day_time = lv.level.day_time(&*lv.host).unwrap_or(0);
     super::world::with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == id)?;
+        let t = w.railway.trains.iter().find(|t| t.id == id)?;
         super::display::with_language(&*lv.host, |lang| {
             create_engine::display::train_status(
                 t.schedule.as_ref(),
@@ -125,7 +125,7 @@ pub(crate) fn observed_train_name(
 ) -> Option<String> {
     let dim = lv.dim;
     super::world::with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let id = r
             .observers
             .get(&create_engine::network::Place { dim, pos })?

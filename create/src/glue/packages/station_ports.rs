@@ -396,8 +396,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     }
     if PORTS.with_borrow(|m| m.keys().any(|k| k.0 == dim)) {
         let standing: Vec<(u32, usize, [i32; 3])> = with_world(|w| {
-            w.dims[dim]
-                .railway
+            w.railway
                 .trains
                 .iter()
                 .filter_map(|t| Some((t.id, t.cars.len(), t.train.at_station?.pos)))
@@ -472,7 +471,7 @@ pub(crate) fn package_stations(
             .collect()
     });
     let stations: Vec<Place> =
-        with_world(|w| w.dims[dim].railway.stations.keys().copied().collect()).unwrap_or_default();
+        with_world(|w| w.railway.stations.keys().copied().collect()).unwrap_or_default();
     let mut out: Vec<Place> = Vec::new();
     for (station, port) in ports {
         let station = Place { dim, pos: station };
