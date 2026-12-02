@@ -2640,6 +2640,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
                 turn: on.m.turn,
                 motion: nc.velocity,
                 blocks: &on.m.blocks,
+                storage: held_key(on.cart),
                 held: on.held.as_ref(),
             },
         );

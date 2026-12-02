@@ -437,6 +437,33 @@ impl Sent {
     }
 }
 
+/// Ticks a structure's mounted storage waits after sending (`MountedStorageManager.tick`).
+pub const STORAGE_SYNC_COOLDOWN: u8 = 8;
+
+/// `MountedStorageManager.syncCooldown`: how long until a structure's changed storages are sent
+/// again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StorageSync {
+    cooldown: u8,
+}
+
+impl StorageSync {
+    /// `MountedStorageManager.tick`: while the cooldown runs it only counts down; once it is out,
+    /// `take_dirty` (whether a synced storage changed, marking them clean) decides whether to
+    /// send now, which starts the cooldown again.
+    pub fn tick(&mut self, take_dirty: impl FnOnce() -> bool) -> bool {
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return false;
+        }
+        if !take_dirty() {
+            return false;
+        }
+        self.cooldown = STORAGE_SYNC_COOLDOWN;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +616,18 @@ mod tests {
         assert_eq!(m.angle(), 0.0);
         let placed = Mounted::placed_at(vec![], Mode::Rotate, Dir::West, 270.0);
         assert_eq!(placed.angle(), -180.0);
+    }
+
+    #[test]
+    fn changed_storages_are_sent_once_the_cooldown_is_out_and_not_before() {
+        let mut sync = StorageSync::default();
+        // Nothing changed: nothing is sent, and no cooldown starts.
+        assert!(!sync.tick(|| false));
+        assert!(sync.tick(|| true));
+        // `syncCooldown = 8`: the next eight ticks only count down, and leave a change dirty.
+        for _ in 0..8 {
+            assert!(!sync.tick(|| panic!("storages are not read during the cooldown")));
+        }
+        assert!(sync.tick(|| true));
     }
 }

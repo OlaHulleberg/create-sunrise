@@ -74,6 +74,9 @@ thread_local! {
     /// What the other block entities of moving contraptions held, by dimension and
     /// contraption, as `STORAGE`: each block's offset and its data.
     static HELD: RefCell<HashMap<Home, Carrying>> = RefCell::new(HashMap::new());
+    /// The contraptions whose carried tanks changed since their clients were last sent them
+    /// (`SyncedMountedStorage.isDirty`).
+    static DIRTY: RefCell<HashSet<Home>> = RefCell::new(HashSet::new());
 }
 
 /// What a carried block's block entity held besides mounted storage
@@ -173,6 +176,7 @@ pub(super) fn forget() {
     NEXT_BREAKER.set(0);
     ROLLERS_PLACED.with_borrow_mut(Vec::clear);
     HELD.with_borrow_mut(HashMap::clear);
+    DIRTY.with_borrow_mut(HashSet::clear);
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -1213,6 +1217,10 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
                     return (*o, c);
                 }
                 let mut c = d.own.clone().unwrap_or_default();
+                // The tank as it is now, not as it was taken (`FluidTankMountedStorage.afterSync`).
+                if let Some(tank) = &d.tank {
+                    c.extend(crate::glue::fluids::tank_data(Some(tank)));
+                }
                 let items: Vec<Tag> = d
                     .slots
                     .iter()
@@ -2099,6 +2107,19 @@ pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {
     // A train's carriage has no level of its own: it is kept or forgotten by `keep` alone.
     STORAGE.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
     HELD.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
+    DIRTY.with_borrow_mut(|m| m.retain(|(d, k)| d.is_some_and(|d| d != dim) || keep(*k)));
+}
+
+/// `SyncedMountedStorage.isDirty` and `markClean` of contraption `key`'s carried tanks: whether
+/// one changed since this last said so.
+pub(crate) fn take_dirty(dim: usize, key: [i32; 3]) -> bool {
+    DIRTY.with_borrow_mut(|m| !m.is_empty() && m.remove(&home(dim, key)))
+}
+
+/// Contraption `key` no longer has changes to send (its clients were given its blocks whole, or
+/// it is gone).
+pub(crate) fn forget_dirty(dim: usize, key: [i32; 3]) {
+    DIRTY.with_borrow_mut(|m| m.remove(&home(dim, key)));
 }
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
@@ -3654,6 +3675,7 @@ pub fn pfi_drain(
         }
     });
     if left < amount {
+        DIRTY.with_borrow_mut(|m| m.insert(home(lv.dim, key)));
         psi_transferred(lv.dim, pos);
     }
     amount - left
@@ -3701,6 +3723,7 @@ pub fn pfi_fill_action(
     })
     .unwrap_or(0);
     if execute && took > 0 {
+        DIRTY.with_borrow_mut(|m| m.insert(home(lv.dim, key)));
         psi_transferred(lv.dim, pos);
     }
     Some(took)
@@ -5630,6 +5653,75 @@ mod tests {
                         .collect()
                 });
                 assert_eq!(amounts, [i32::MAX as u32; 3]);
+            },
+        );
+    }
+
+    /// A tank carried by contraption `key`, empty, at its origin.
+    fn carried_empty_tank() -> Tag {
+        Tag::List(vec![Tag::Compound(Compound::from([
+            ("pos".into(), Tag::IntArray(vec![0, 0, 0])),
+            ("items".into(), Tag::List(Vec::new())),
+            (
+                "held".into(),
+                Tag::Compound(Compound::from([
+                    ("block".into(), Tag::String("fluid_tank".into())),
+                    ("tank".into(), Tag::IntArray(vec![1, 1, 0, 255, 0])),
+                ])),
+            ),
+        ]))])
+    }
+
+    #[test]
+    fn a_pump_changing_a_carried_tank_marks_it_changed_and_shows_its_fluid() {
+        use crate::glue::trains::test_server::{
+            PORTABLE_FLUID_INTERFACE, TestServer, isolated_assembly,
+        };
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::Fluid;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_pump_changing_a_carried_tank_marks_it_changed_and_shows_its_fluid",
+            || {
+                let (interface, key) = ([9, 64, 9], [i32::MIN, 7, 0]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(interface, PORTABLE_FLUID_INTERFACE);
+                with_test_world(world, || {
+                    let lv = s.level();
+                    storage_from_nbt(&lv, key, Some(&carried_empty_tank()));
+                    let mut connected = create_engine::psi::Stationary::default();
+                    connected.start_transferring_to(key, 1.0);
+                    connected.on_content_transferred();
+                    with_world(|w| w.dims[0].psis.insert(interface, connected));
+                    // What the tank's clients are shown: fluid, amount, width, height, window.
+                    let shown = || match shown_entities(&lv, key)[&[0, 0, 0]].get(&"Tank".into()) {
+                        Some(Tag::IntArray(v)) => v.clone(),
+                        other => panic!("no tank shown: {other:?}"),
+                    };
+                    let water = Fluid::ALL.iter().position(|f| *f == Fluid::Water).unwrap() as i32;
+
+                    // Nothing happened: nothing to send.
+                    assert!(!take_dirty(0, key));
+                    // A simulated fill changes nothing.
+                    assert_eq!(
+                        pfi_fill_action(&lv, interface, Fluid::Water, 100, false),
+                        Some(100)
+                    );
+                    assert!(!take_dirty(0, key));
+
+                    assert_eq!(pfi_fill(&lv, interface, Fluid::Water, 500), Some(500));
+                    assert_eq!(shown(), [water, 500, 1, 1, 0]);
+                    assert!(take_dirty(0, key));
+                    assert!(!take_dirty(0, key));
+
+                    // Lava does not mix with the water: nothing went in, nothing changed.
+                    assert_eq!(pfi_fill(&lv, interface, Fluid::Lava, 100), Some(0));
+                    assert!(!take_dirty(0, key));
+
+                    assert_eq!(pfi_drain(&lv, interface, 200, Fluid::Water), 200);
+                    assert_eq!(shown(), [water, 300, 1, 1, 0]);
+                    assert!(take_dirty(0, key));
+                });
             },
         );
     }

@@ -15,7 +15,7 @@
 | Attack the near and the far pig from the same spot | mob takes damage | both health 10 to 9: the rider's box takes no swing. The 1.0 size was not run for comparison |
 | Train with controls east and west, seat: sit, click the west controls, hold W 4 s, on `main` `b495a777` and on the branch | W drives the train | seated and "Now controlling: Unnamed Train" (`main_ctl_1.png`), stand-in stays at 193.52 on `main` and on the branch: not the branch; whether `ctl key w` reaches Create's controls is not settled |
 
-Not run: levers and wheels (controls engage, "Now controlling", but W held 5 s did not move the train under `sunrise-ctl`; not compared with main), inverted controls, portal, minecart and its drill, doors, culling at the screen edge, light in a tunnel, synced size of the large carriage.
+Not run: levers and wheels (controls engage, "Now controlling", but W held 5 s did not move the train under `sunrise-ctl`; main behaves the same under the control tool), inverted controls, portal, minecart and its drill, doors, culling at the screen edge, light in a tunnel, synced size of the large carriage.
 
 ## The railway as world data (#711) in game on Dev `ba1f24e` (branch `cs-integrator-railway-world-data`)
 
