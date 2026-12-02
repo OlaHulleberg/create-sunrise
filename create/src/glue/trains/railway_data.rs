@@ -13,7 +13,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::{cargo, riding, saved};
 use crate::platform::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar, Tag,
+    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar,
 };
 use std::cell::Cell;
 use std::sync::RwLock;
@@ -90,8 +90,9 @@ pub fn open(lv: &mut ServerLevel<'_>) {
     let trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let riders = saved::riders_from_nbt(&data);
     let cargo_saved = saved::cargo_from_nbt(&data);
+    let levels = saved::structure_levels(&data);
     let ids = with_world(|w| {
-        saved::structure_from_nbt(w, &data);
+        saved::structure_from_nbt(w, &levels, &data);
         let homes: Vec<usize> = trains.iter().map(|t| t.level(&w.railway.net)).collect();
         let ids = w.load_trains(trains);
         for ((id, home), r) in ids.iter().zip(homes).zip(riders) {

@@ -583,6 +583,11 @@ impl crate::platform::BackendMut for TestServer {}
 
 /// The fake level has no entity but the players': an entity by id is the SDK fake's.
 impl EntitiesHost for TestServer {
+    /// The one fake level is the overworld.
+    fn level(&self, dimension: &str) -> Option<LevelRef> {
+        (dimension == "minecraft:overworld").then(|| self.fake.level.level())
+    }
+
     fn entity(&self, id: u32) -> Option<EntityRef> {
         self.fake.entity(id)
     }
@@ -1252,6 +1257,10 @@ impl MinecartsBackend for TestServer {
 /// The fake level never ticks: the contraption blocks' carried state is stamped at tick 0.
 impl LevelTimeBackend for TestServer {
     fn level_game_time(&self, _: LevelRef) -> Option<i64> {
+        Some(0)
+    }
+
+    fn level_day_time(&self, _: LevelRef) -> Option<i64> {
         Some(0)
     }
 }

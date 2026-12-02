@@ -946,14 +946,15 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
     data
 }
 
-fn ints(data: &Compound, key: &str) -> Vec<i32> {
+fn int_rows(data: &Compound, key: &str) -> Vec<i32> {
     crate::glue::packages::ints(data.get(&key.into()))
 }
 
-/// What [`structure_to_nbt`] saved, put into the railway; a level the server does not have, and
-/// what is in it, is left out.
-pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
-    let levels: Vec<Option<usize>> = match data.get(&"Dimensions".into()) {
+/// The engine's levels for the names [`structure_to_nbt`] saved, in the order it saved them; a
+/// level the server does not have is `None`. Asked before the world is borrowed: naming a level
+/// may add it to the world.
+pub fn structure_levels(data: &Compound) -> Vec<Option<usize>> {
+    match data.get(&"Dimensions".into()) {
         Some(Tag::List(names)) => names
             .iter()
             .map(|t| match t {
@@ -962,10 +963,12 @@ pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
             })
             .collect(),
         _ => Vec::new(),
-    };
-    for dim in levels.iter().flatten() {
-        w.ensure_dimension(*dim);
     }
+}
+
+/// What [`structure_to_nbt`] saved, put into the railway; a level the server does not have, and
+/// what is in it, is left out.
+pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &Compound) {
     let level = |i: i32| usize::try_from(i).ok().and_then(|i| *levels.get(i)?);
     let place = |row: &[i32]| {
         Some(Place {
@@ -973,7 +976,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
             pos: [row[1], row[2], row[3]],
         })
     };
-    for row in ints(data, "Tracks").chunks_exact(5) {
+    for row in int_rows(data, "Tracks").chunks_exact(5) {
         let shape = usize::try_from(row[4])
             .ok()
             .and_then(|i| TrackShape::ALL.get(i));
@@ -981,12 +984,12 @@ pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
             w.railway.set_track(at, *shape);
         }
     }
-    for row in ints(data, "Portals").chunks_exact(8) {
+    for row in int_rows(data, "Portals").chunks_exact(8) {
         if let (Some(a), Some(b)) = (place(&row[..4]), place(&row[4..])) {
             w.railway.set_portal(a, Some(b));
         }
     }
-    for row in ints(data, "Signals").chunks_exact(6) {
+    for row in int_rows(data, "Signals").chunks_exact(6) {
         if let Some(at) = place(&row[..4]) {
             let kind = if row[4] != 0 {
                 SignalType::Cross
@@ -996,7 +999,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
             w.railway.add_signal(at, kind, row[5] != 0);
         }
     }
-    for row in ints(data, "SignalTargets").chunks_exact(8) {
+    for row in int_rows(data, "SignalTargets").chunks_exact(8) {
         if let Some(at) = place(&row[..4]) {
             let target = Target {
                 track: [row[4], row[5], row[6]],
@@ -1005,7 +1008,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, data: &Compound) {
             w.railway.set_signal_target(at, Some(target));
         }
     }
-    for row in ints(data, "Observers").chunks_exact(6) {
+    for row in int_rows(data, "Observers").chunks_exact(6) {
         if let Some(at) = place(&row[..4]) {
             w.railway.add_observer(at, row[5] != 0);
             w.railway.set_observer_filtered(at, row[4] != 0);
