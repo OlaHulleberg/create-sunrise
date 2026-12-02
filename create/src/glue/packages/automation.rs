@@ -83,7 +83,8 @@ pub(super) fn reset() {
 }
 
 /// The packagers' slots (two) and the ports' (18), reached by no face through the game's own
-/// handler (`provide` answers for them first).
+/// handler (`provide` answers for them first). A port's are its menu's (`PackagePortMenu`): the
+/// game counts the players with it open.
 pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     for &b in Block::ALL
         .iter()
@@ -97,7 +98,7 @@ pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
                 faces: std::array::from_fn(|_| Vec::new()),
                 inputs: Vec::new(),
                 outputs: Vec::new(),
-                menu: None,
+                menu: super::is_port(b).then(|| super::port_screen::MENU.into()),
             },
         );
     }

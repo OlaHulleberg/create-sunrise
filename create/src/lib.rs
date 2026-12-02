@@ -13,11 +13,12 @@ use crate::platform::{
     ClientTickPostEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
     EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
     InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
-    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, MouseScrollingEvent, NeighborChangedEvent,
-    PlayerContainerCloseEvent, PlayerContainerOpenEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
-    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent,
+    MouseScrollingEvent, NeighborChangedEvent, PlayerContainerOpenEvent, PlayerLoggedInEvent,
+    PlayerLoggedOutEvent, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
     ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
 };
@@ -672,13 +673,13 @@ impl Hooks for Create {
         }
     }
 
-    fn player_container_close(
+    fn mod_container_viewers(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut PlayerContainerCloseEvent<'_>,
+        event: &mut ModContainerViewersEvent<'_>,
     ) {
         for s in SUBSYSTEMS {
-            s.player_container_close(host, event);
+            s.mod_container_viewers(host, event);
         }
     }
 
