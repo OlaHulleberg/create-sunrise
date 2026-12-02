@@ -1499,6 +1499,10 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
             if joined && !told.contains(&c) {
                 told.push(c);
             }
+            // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`; a player's own client owns it.
+            if joined && kind != "minecraft:player" {
+                let _ = e.set_on_ground(&mut *lv.host, true);
+            }
         }
         // Players are carried by their own clients (`carry_local_player`), which move them.
         if kind == "minecraft:player" {
@@ -1559,18 +1563,21 @@ fn rides(lv: &ServerLevel<'_>, e: crate::platform::EntityRef, id: u32, kind: &st
     if !can_be_transported(lv, id) {
         return false;
     }
+    let diving = lv
+        .host
+        .living(e)
+        .and_then(|l| l.equipment(&*lv.host, crate::platform::EquipmentSlot::Feet))
+        .is_some_and(|s| crate::glue::equipment::wears_diving_boots(&*lv.host, &s));
+    if diving {
+        return false;
+    }
     if kind != "minecraft:player" {
         return true;
     }
     let Some(p) = player_of(lv, e) else {
         return false;
     };
-    let diving = lv
-        .host
-        .living(e)
-        .and_then(|l| l.equipment(&*lv.host, crate::platform::EquipmentSlot::Feet))
-        .is_some_and(|s| crate::glue::equipment::wears_diving_boots(&*lv.host, &s));
-    !diving && !p.abilities(&*lv.host).is_some_and(|a| a.flying)
+    !p.abilities(&*lv.host).is_some_and(|a| a.flying)
 }
 
 /// Tells `players` the passengers of each of `controllers` (`create:belt_passengers`).

@@ -3,7 +3,7 @@
 //! keeps the shape cut at 19 px that `tools/create-data` declares (`BeltShapes.getCollisionShape`).
 
 use super::super::states;
-use super::super::world::try_with_world;
+use super::super::world::{is_open, try_with_world};
 use super::client;
 use crate::platform::{
     BlockPart, BlockState, CollisionShapeEvent, Host, HostBlockStates as _, LoopContext, VoxelShape,
@@ -50,9 +50,14 @@ impl BlockPart for BeltCollision {
     fn collision_shape(&self, _context: &dyn LoopContext, event: &mut CollisionShapeEvent<'_>) {
         let entity = event.query.entity();
         let pos = [event.pos.x, event.pos.y, event.pos.z];
-        let whole = try_with_world(|w| w.belt_collides_whole(pos, entity))
-            .unwrap_or_else(|| client::belt_collides_whole(pos, entity));
-        if !whole {
+        // The server asks the open world (none while one of the glue's own writes is under way:
+        // the declared cut shape stands); a client has no world, only what it was told.
+        let whole = if is_open() {
+            try_with_world(|w| w.belt_collides_whole(pos, entity))
+        } else {
+            Some(client::belt_collides_whole(pos, entity))
+        };
+        if whole != Some(true) {
             return;
         }
         let Some(boxes) = OUTLINES.get().and_then(|o| o.get(&event.state)) else {

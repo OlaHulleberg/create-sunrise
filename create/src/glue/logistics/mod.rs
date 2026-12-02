@@ -25,8 +25,8 @@
 //! - Belts outline as Create's `BeltShapes` and collide as `BeltBlock.getCollisionShape`: the
 //!   shape cut at 19 px is declared by `tools/create-data`, and `belt_collision` gives the whole
 //!   outline to no entity and to the passengers of the belt's controller, which clients are told
-//!   of (`create:belt_passengers`). A belt's casing is drawn by its block entity (its block is never a terrain model, `ENTITYBLOCK_ANIMATED` in every
-//!   state), as `BeltModel` would draw it.
+//!   of (`create:belt_passengers`). A belt's casing is drawn by its block entity (its block is
+//!   never a terrain model, `ENTITYBLOCK_ANIMATED` in every state), as `BeltModel` would draw it.
 //! - On flat belts, the local player gets a SELF move after travel. The existing velocity
 //!   pushes on slopes and for other entities stay until the mod API can express their contact
 //!   and movement (see `API_GAPS.md`).
