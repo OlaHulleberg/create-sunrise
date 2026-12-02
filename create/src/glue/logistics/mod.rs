@@ -38,9 +38,9 @@
 //!   fans' real pull), and a portable storage interface gives up to the amount, never exactly.
 //! - A brass tunnel's mode value box and the comparators beside a vault's other blocks are the
 //!   interaction and redstone subsystems'.
-//! - Belts offer no `ITEMS` handler (their items are the engine's, and a handler can't learn its
-//!   transaction aborted: API_GAPS.md), so tunnels pass none of their belt's on: a brass
-//!   tunnel's handler (`handlers::TunnelItems`) only takes a stack to hand out.
+//! - A belt segment's `ITEMS` handler (`handlers::BeltItems`, which a brass tunnel passes on) acts on the
+//!   engine's items at once, so a host transaction that aborts or only simulates cannot take its
+//!   writes back (API_GAPS.md).
 //!
 //! The kinetic block entity type is declared by `Kinetics`; `Entities`, after it, adds the
 //! handlers and the renderer to it. Belts' segments and pulleys are posed partials that
