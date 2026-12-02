@@ -39,12 +39,14 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut hashes = Vec::new();
     let poses: Vec<(u32, usize, Frame)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.present_in(dim) {
             for c in 0..t.train.carriages.len().min(t.cars.len()) {
-                let (pivot, front) = t.train.carriage_pose(g, c);
+                let Some((pivot, front)) = t.train.level_pose(g, c, dim, t.heading) else {
+                    continue;
+                };
                 out.push((t.id, c, Frame::new(pivot, front, t.heading)));
                 hashes.push(colliders::blocks_hash(&t.cars[c]));
             }
@@ -62,7 +64,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let carrier = colliders::Carrier::Own(colliders::CARRIAGE);
         let blocks = || {
             with_world(|w| {
-                let t = w.dims[dim].railway.trains.iter().find(|t| t.id == *train)?;
+                let t = w.railway.trains.iter().find(|t| t.id == *train)?;
                 t.cars.get(*car).cloned()
             })
             .flatten()
@@ -89,12 +91,12 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             Some(c) => c,
             None => {
                 let blocks = with_world(|w| {
-                    let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+                    let t = w.railway.trains.iter().find(|t| t.id == train)?;
                     t.cars.get(car).cloned()
                 })
                 .flatten()
                 .unwrap_or_default();
-                carriage_actors(&*lv.host, dim, train, car, &blocks)
+                carriage_actors(&*lv.host, train, car, &blocks)
             }
         };
         if carried.actors.is_empty() {
@@ -116,7 +118,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         CARRIED.with_borrow_mut(|m| m.insert(key, carried));
     }
     with_world(|w| {
-        for t in &mut w.dims[dim].railway.trains {
+        for t in &mut w.railway.trains {
             if let Some(&s) = stalled.get(&t.id) {
                 t.train.stalled = s;
             }
@@ -129,29 +131,23 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
 /// interfaces never stall it (`onCarriage`): `cargo` runs them.
 fn carriage_actors(
     host: &dyn crate::platform::Host,
-    dim: usize,
     train: u32,
     car: usize,
     blocks: &[([i32; 3], u32)],
 ) -> Carried {
     let found = actors::structure_actors(host, blocks, super::car_state);
-    let mut carried = super::cargo::with_extras(dim, super::cargo::key(train, car), found);
+    let mut carried = super::cargo::with_extras(super::cargo::key(train, car), found);
     carried
         .actors
         .retain(|a| !matches!(a.kind, create_engine::actors::Kind::Interface { .. }));
     carried
 }
 
-/// Train `train` comes apart: its actors stop (`Contraption.stop`: their cracks go, deployers
-/// let go of what they broke).
+/// Train `train` comes apart: its actors stop, in every level it was ticked in
+/// (`Contraption.stop`: their cracks go, deployers let go of what they broke).
 pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
-    let dim = lv.dim;
     let list: Vec<((usize, u32, usize), Carried)> = CARRIED.with_borrow_mut(|m| {
-        let keys: Vec<_> = m
-            .keys()
-            .filter(|k| k.0 == dim && k.1 == train)
-            .copied()
-            .collect();
+        let keys: Vec<_> = m.keys().filter(|k| k.1 == train).copied().collect();
         keys.into_iter()
             .filter_map(|k| m.remove(&k).map(|c| (k, c)))
             .collect()
@@ -179,7 +175,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let mut now_touching = Vec::new();
     if speed > 0.35 {
         let blocks = with_world(|w| {
-            let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+            let t = w.railway.trains.iter().find(|t| t.id == train)?;
             t.cars.get(car).cloned()
         })
         .flatten()
@@ -207,7 +203,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
         } else {
             lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default()
         };
-        let drivers = super::controls::drivers(dim, train);
+        let drivers = super::controls::drivers(train);
         for e in found {
             let host: &dyn crate::platform::Host = &*lv.host;
             if lv.host.item_entity(e).is_some() || lv.host.living(e).is_none() {
@@ -325,7 +321,7 @@ mod tests {
                 with_test_world(world, || {
                     let mut lv = s.level();
                     let enabled = |lv: &ServerLevel<'_>| {
-                        let carried = carriage_actors(&*lv.host, 0, train, car, &blocks);
+                        let carried = carriage_actors(&*lv.host, train, car, &blocks);
                         assert_eq!(carried.actors.len(), 1);
                         carried.actors[0].disabled
                     };

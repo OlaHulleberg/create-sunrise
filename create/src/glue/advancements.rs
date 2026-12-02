@@ -807,7 +807,7 @@ pub(crate) fn train_assembled(
 fn red_signals(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let entered: Vec<u32> = super::world::with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let mut out = Vec::new();
         LEAD_SECTIONS.with_borrow_mut(|leads| {
             leads.retain(|(d, id), _| *d != dim || r.trains.iter().any(|t| t.id == *id));
@@ -815,8 +815,7 @@ fn red_signals(lv: &mut ServerLevel<'_>) {
                 return;
             }
             for t in r
-                .trains
-                .iter()
+                .homed_in(dim)
                 .filter(|t| t.train.bound && !t.train.points.is_empty())
             {
                 let lead = t.train.leading(&r.net.graph, t.train.speed >= 0.0);
@@ -835,7 +834,7 @@ fn red_signals(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for id in entered {
-        for uuid in super::trains::drivers(dim, id) {
+        for uuid in super::trains::drivers(id) {
             if let Some(player) = lv.host.player(uuid) {
                 award(lv.host, player, "red_signal");
             }

@@ -35,40 +35,38 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
     }
     let by_destination = with_world(|w| {
         let mut map: HashMap<String, Vec<Arrival>> = HashMap::new();
-        for d in &w.dims {
-            let r = &d.railway;
-            for t in &r.trains {
-                // `train.runtime.paused || getSchedule() == null`, `derailed || graph == null`.
-                let Some(schedule) = &t.schedule else {
-                    continue;
-                };
-                if t.runtime.paused || !t.train.bound {
-                    continue;
-                }
-                let at = Whereabouts {
-                    station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
-                    destination: t.train.nav.as_ref().and_then(|n| {
-                        Some((
-                            r.stations.get(&n.station)?.clone(),
-                            n.distance,
-                            n.started_at,
-                        ))
-                    }),
-                    speed: (t.train.throttle * TOP_SPEED).min((TOP_SPEED + TURN_TOP_SPEED) / 2.0),
-                };
-                let name = if t.name.is_empty() {
-                    "Unnamed Train".to_owned()
-                } else {
-                    t.name.clone()
-                };
-                for p in t.runtime.predict(schedule, &at) {
-                    map.entry(p.destination.clone()).or_default().push(Arrival {
-                        ticks: p.ticks,
-                        train: name.clone(),
-                        title: p.title,
-                        destination: p.destination,
-                    });
-                }
+        let r = &w.railway;
+        for t in &r.trains {
+            // `train.runtime.paused || getSchedule() == null`, `derailed || graph == null`.
+            let Some(schedule) = &t.schedule else {
+                continue;
+            };
+            if t.runtime.paused || !t.train.bound {
+                continue;
+            }
+            let at = Whereabouts {
+                station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
+                destination: t.train.nav.as_ref().and_then(|n| {
+                    Some((
+                        r.stations.get(&n.station)?.clone(),
+                        n.distance,
+                        n.started_at,
+                    ))
+                }),
+                speed: (t.train.throttle * TOP_SPEED).min((TOP_SPEED + TURN_TOP_SPEED) / 2.0),
+            };
+            let name = if t.name.is_empty() {
+                "Unnamed Train".to_owned()
+            } else {
+                t.name.clone()
+            };
+            for p in t.runtime.predict(schedule, &at) {
+                map.entry(p.destination.clone()).or_default().push(Arrival {
+                    ticks: p.ticks,
+                    train: name.clone(),
+                    title: p.title,
+                    destination: p.destination,
+                });
             }
         }
         map
@@ -101,8 +99,8 @@ pub(super) fn populate(config: &mut Config, station: Option<&str>) {
 
 /// The name of the station at `pos`, if it is one.
 pub(super) fn station_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
-    let dim = lv.dim;
-    with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned()).flatten()
+    let place = create_engine::network::Place { dim: lv.dim, pos };
+    with_world(|w| w.railway.stations.get(&place).cloned()).flatten()
 }
 
 /// The stations whose standing train asked for its display links to refresh
@@ -110,13 +108,14 @@ pub(super) fn station_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String
 pub(super) fn stations_to_tell(dim: usize) -> Vec<[i32; 3]> {
     with_world(|w| {
         let mut out = Vec::new();
-        for t in &mut w.dims[dim].railway.trains {
+        for t in &mut w.railway.trains {
             if let Some(at) = t.train.at_station
+                && at.dim == dim
                 && t.runtime.display_update
                 && t.schedule.is_some()
             {
                 t.runtime.display_update = false;
-                out.push(at);
+                out.push(at.pos);
             }
         }
         out

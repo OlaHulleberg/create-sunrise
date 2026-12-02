@@ -129,14 +129,21 @@ pub fn level_id(dim: usize) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) fn with_test_world<R>(world: CreateWorld, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<CreateWorld>);
+    struct Restore(Option<CreateWorld>, Vec<String>);
 
     impl Drop for Restore {
         fn drop(&mut self) {
             WORLD.replace(self.0.take());
+            LEVELS.replace(std::mem::take(&mut self.1));
         }
     }
 
-    let _restore = Restore(WORLD.replace(Some(world)));
+    let vanilla = [
+        "minecraft:overworld",
+        "minecraft:the_nether",
+        "minecraft:the_end",
+    ];
+    let levels = LEVELS.replace(vanilla.map(String::from).to_vec());
+    let _restore = Restore(WORLD.replace(Some(world)), levels);
     f()
 }

@@ -154,17 +154,20 @@ type Pointing = ([i32; 3], [i32; 2], u8);
 pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let marks: Vec<([i32; 3], Option<Pointing>)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
-        let signals = r.signals.keys().map(|p| {
+        let r = &w.railway;
+        let signals = r.signals.keys().filter(|p| p.dim == dim).map(|p| {
             let m = r
                 .net
                 .signal_marker(*p)
-                .map(|(t, d, dual)| (t, d, u8::from(dual)));
-            (*p, m)
+                .map(|(t, d, dual)| (t.pos, d, u8::from(dual)));
+            (p.pos, m)
         });
-        let observers = r.observers.keys().map(|p| {
-            let m = r.net.observer_marker(&r.tracks, *p).map(|(t, d)| (t, d, 2));
-            (*p, m)
+        let observers = r.observers.keys().filter(|p| p.dim == dim).map(|p| {
+            let m = r
+                .net
+                .observer_marker(&r.tracks, *p)
+                .map(|(t, d)| (t.pos, d, 2));
+            (p.pos, m)
         });
         signals.chain(observers).collect()
     })
@@ -242,14 +245,15 @@ pub fn client_reset() {
 pub fn refresh(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let stations: Vec<Station> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         r.stations
             .keys()
+            .filter(|p| p.dim == dim)
             .map(|p| {
-                let target =
-                    create_engine::network::target_track(&r.tracks, *p).map(|t| (t, r.tracks[&t]));
+                let target = create_engine::network::target_track(&r.tracks, *p)
+                    .map(|t| (t.pos, r.tracks[&t]));
                 let present = r.trains.iter().any(|t| t.train.at_station == Some(*p));
-                (*p, target, present, r.assembling.get(p).copied())
+                (p.pos, target, present, r.assembling.get(p).copied())
             })
             .collect()
     })

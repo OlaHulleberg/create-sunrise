@@ -1,0 +1,597 @@
+//! Portal tracks: a straight track placed beside a nether portal is joined to a portal track
+//! beside the portal's twin in the other level (`TrackBlock.connectToPortal`,
+//! `AllPortalTracks.fromPortal`), and the two stand or fall together (`TrackBlockEntity.remove`).
+//!
+//! Java lays both ends in one call. Here a level is written only while it ticks, so the level of
+//! the first track finds the exit, mails the other level to lay its end, and lays its own when
+//! the answer comes back. Both levels tick in the same server tick; each `level_tick` runs
+//! [`tick`] for its own level and reads only its own blocks. The rules are the engine's
+//! (`create_engine::portal`).
+
+use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
+use super::super::world::{level_index, with_world};
+use super::tracks::shape_of;
+use super::{property, with_props};
+use crate::platform::text::TextStyle;
+use crate::platform::{BlockState, HostBlockStates, Text};
+use create_engine::Block;
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::network::Place;
+use create_engine::portal::{self, Attempt, Finish, Outcome};
+use create_engine::track::TrackShape;
+use std::cell::RefCell;
+
+/// `PortalTrackProvider.isSupportedPortal`: Create's default, the Nether's portal.
+const PORTAL: &str = "minecraft:nether_portal";
+
+/// `SuperGlueEntity`'s size, the entity `fromPortal` asks the portal about.
+const PROBE: [f64; 2] = [0.6, 1.8];
+
+/// `Level.getNearestPlayer(.., 10, ..)` in `connectToPortal`.
+const MESSAGE_RANGE: f64 = 10.0;
+
+/// One track's try at `connectToPortal`, kept while the other level answers.
+struct Job {
+    dim: usize,
+    pos: [i32; 3],
+    /// `state` as the method read it: the far end copies it.
+    state: BlockState,
+    /// What the block must still be when an answer comes: a track was written over it since.
+    held: BlockState,
+    /// The sides not yet tried.
+    sides: &'static [Dir],
+    attempt: Attempt,
+}
+
+enum Mail {
+    /// Level `to` is asked to lay the end beside its portal at `portal`, for the track whose
+    /// portal is on `side`.
+    Ask {
+        to: usize,
+        job: Job,
+        side: Dir,
+        portal: [i32; 3],
+    },
+    /// What came of it, for the level of the job. `far` is the track laid, or the block in the way.
+    Answer {
+        job: Job,
+        side: Dir,
+        outcome: Outcome,
+        far: Place,
+    },
+}
+
+impl Mail {
+    fn to(&self) -> usize {
+        match self {
+            Mail::Ask { to, .. } => *to,
+            Mail::Answer { job, .. } => job.dim,
+        }
+    }
+}
+
+thread_local! {
+    static MAIL: RefCell<Vec<Mail>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The world closed.
+pub fn forget() {
+    MAIL.with_borrow_mut(Vec::clear);
+}
+
+/// What the items of `all` that `wanted` says are for this level, taken out of it.
+fn take_for<T>(all: &mut Vec<T>, wanted: impl Fn(&T) -> bool) -> Vec<T> {
+    if !all.iter().any(&wanted) {
+        return Vec::new();
+    }
+    let (mine, rest) = std::mem::take(all).into_iter().partition(|t| wanted(t));
+    *all = rest;
+    mine
+}
+
+/// A level's tick: tracks whose partner went, answers and asks from the other level, and the
+/// straight tracks placed since (`TrackBlock.tick`).
+pub fn tick(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let quiet =
+        with_world(|w| w.railway.partners_gone.is_empty() && w.dims[dim].portal_checks.is_empty())
+            .unwrap_or(true);
+    if quiet && MAIL.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let gone = with_world(|w| take_for(&mut w.railway.partners_gone, |p| p.dim == dim));
+    for place in gone.unwrap_or_default() {
+        partner_gone(lv, place.pos);
+    }
+    for mail in MAIL.with_borrow_mut(|m| take_for(m, |m| m.to() == dim)) {
+        match mail {
+            Mail::Ask {
+                job, side, portal, ..
+            } => {
+                let (outcome, at) = lay(lv, &job, side, portal);
+                let far = Place { dim, pos: at };
+                MAIL.with_borrow_mut(|m| {
+                    m.push(Mail::Answer {
+                        job,
+                        side,
+                        outcome,
+                        far,
+                    })
+                });
+            }
+            Mail::Answer {
+                job,
+                side,
+                outcome,
+                far,
+            } => answered(lv, job, side, outcome, far),
+        }
+    }
+    let placed = with_world(|w| std::mem::take(&mut w.dims[dim].portal_checks));
+    for pos in placed.unwrap_or_default() {
+        connect(lv, pos);
+    }
+}
+
+/// `TrackBlockEntity.remove`: the track the removed one was bound to, if it is a track, is
+/// destroyed without drops.
+fn partner_gone(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let _ = lv
+        .level
+        .load_chunk(&mut *lv.host, [pos[0] >> 4, pos[2] >> 4]);
+    let state = lv.block(pos);
+    if with_world(|w| w.table.get(state).is_some_and(|(b, _)| b == Block::Track)) == Some(true) {
+        lv.destroy_block(pos, false);
+    }
+}
+
+/// `TrackBlock.connectToPortal`: a straight track looks for a portal on each side it runs to.
+fn connect(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let Some(state) = lv.block_state(pos) else {
+        return;
+    };
+    let Some(shape) = shape_of(&*lv.host, state) else {
+        return;
+    };
+    let sides = portal::sides(shape);
+    if sides.is_empty() {
+        return;
+    }
+    let job = Job {
+        dim: lv.dim,
+        pos,
+        state,
+        held: state,
+        sides,
+        attempt: Attempt::default(),
+    };
+    next_side(lv, job);
+}
+
+/// Tries the sides of the job's track one after another, a side that asks the other level
+/// suspending it until the answer.
+fn next_side(lv: &mut ServerLevel<'_>, mut job: Job) {
+    while let Some((&side, rest)) = job.sides.split_first() {
+        job.sides = rest;
+        let o = side.offset();
+        let at = [job.pos[0] + o[0], job.pos[1] + o[1], job.pos[2] + o[2]];
+        if lv.block_name(at).as_deref() != Some(PORTAL) {
+            continue;
+        }
+        match exit_portal(lv, at) {
+            Some((to, portal)) => {
+                MAIL.with_borrow_mut(|m| {
+                    m.push(Mail::Ask {
+                        to,
+                        job,
+                        side,
+                        portal,
+                    })
+                });
+                return;
+            }
+            None => job.attempt.tried(Outcome::Missing),
+        }
+    }
+    finish(lv, job);
+}
+
+/// `AllPortalTracks.fromPortal`: the level the portal at `at` leads to and where it arrives
+/// there, the exit portal built when there is none (`getPortalDestination`).
+fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3])> {
+    let target = portal::destination(lv.dimension);
+    let to = level_index(target)?;
+    let level = lv.host.level(target)?;
+    for chunk in portal::exit_chunks(lv.dimension, at) {
+        level.load_chunk(&mut *lv.host, chunk).ok()?;
+    }
+    let exit = lv
+        .level
+        .find_or_create_portal_exit(&mut *lv.host, at, PROBE)
+        .ok()?;
+    Some((to, portal::containing(exit.pos)))
+}
+
+/// The far level's half: the track beside the portal at `portal`, bound to the first track.
+/// The position is the track laid, or what stood in the way.
+fn lay(lv: &mut ServerLevel<'_>, job: &Job, side: Dir, portal: [i32; 3]) -> (Outcome, [i32; 3]) {
+    let dim = lv.dim;
+    let _ = lv
+        .level
+        .load_chunk(&mut *lv.host, [portal[0] >> 4, portal[2] >> 4]);
+    if lv.block_name(portal).as_deref() != Some(PORTAL) {
+        return (Outcome::Missing, portal);
+    }
+    let axis = lv
+        .block_state(portal)
+        .and_then(|s| property(&*lv.host, s, "axis"));
+    let axis = match axis.as_deref() {
+        Some("x") => Axis::X,
+        Some("z") => Axis::Z,
+        _ => return (Outcome::Missing, portal),
+    };
+    let exit = portal::exit_track(side, portal, axis);
+    let _ = lv
+        .level
+        .load_chunk(&mut *lv.host, [exit.pos[0] >> 4, exit.pos[2] >> 4]);
+    let existing = lv
+        .block_state(exit.pos)
+        .filter(|s| lv.host.block_states().replaceable(*s) == Some(true));
+    let Some(existing) = existing else {
+        return (Outcome::Blocked(exit.pos), exit.pos);
+    };
+    let shape = TrackShape::as_portal(exit.facing).name();
+    let Some(state) = with_props(&*lv.host, job.state, &[("shape", shape), ("turn", "true")])
+    else {
+        crate::create_log!("[create] a track state has no portal shape {shape}");
+        return (Outcome::Missing, portal);
+    };
+    let water = is_water_source(&*lv.host, existing);
+    let state = with_waterlogged(&*lv.host, state, water);
+    lv.set_state(exit.pos, state, update_all());
+    with_world(|w| {
+        let first = Place {
+            dim: job.dim,
+            pos: job.pos,
+        };
+        w.railway
+            .set_portal(Place { dim, pos: exit.pos }, Some(first));
+        w.mark_unsaved(dim, exit.pos);
+    });
+    (Outcome::Linked, exit.pos)
+}
+
+/// The far level answered: lay this end when it laid its own, then the next side.
+fn answered(lv: &mut ServerLevel<'_>, mut job: Job, side: Dir, outcome: Outcome, far: Place) {
+    if lv.block_state(job.pos) != Some(job.held) {
+        // Broken or changed meanwhile: the far end has nothing to be bound to.
+        if outcome == Outcome::Linked {
+            with_world(|w| w.railway.partners_gone.push(far));
+        }
+        return;
+    }
+    job.attempt.tried(outcome);
+    if outcome == Outcome::Linked {
+        let shape = TrackShape::as_portal(side).name();
+        if let Some(state) = with_props(&*lv.host, job.state, &[("shape", shape), ("turn", "true")])
+        {
+            lv.set_state(job.pos, state, update_all());
+            job.held = state;
+            let dim = lv.dim;
+            with_world(|w| {
+                w.railway.set_portal(Place { dim, pos: job.pos }, Some(far));
+                w.mark_unsaved(dim, job.pos);
+            });
+        }
+    }
+    next_side(lv, job);
+}
+
+/// Every side was tried: a track that found a portal and no way through is destroyed with its
+/// drops, and the nearest player is told why.
+fn finish(lv: &mut ServerLevel<'_>, job: Job) {
+    let Finish::Destroy(failure) = job.attempt.finish() else {
+        return;
+    };
+    lv.destroy_block(job.pos, true);
+    let Some(failure) = failure else {
+        return;
+    };
+    let players: Vec<_> = lv
+        .players()
+        .into_iter()
+        .filter_map(|p| Some((p, p.entity().position(&*lv.host)?)))
+        .collect();
+    let at = job.pos.map(f64::from);
+    let positions: Vec<_> = players.iter().map(|(_, at)| *at).collect();
+    let Some(i) = portal::nearest(&positions, at, MESSAGE_RANGE) else {
+        return;
+    };
+    let coloured = |text: Text, color: &str| {
+        let mut style = TextStyle::default();
+        style.color = Some(color.to_owned());
+        text.with_style(style)
+    };
+    let args = failure
+        .at
+        .map(|p| Vec::from(p.map(|c| Text::literal(c.to_string()))))
+        .unwrap_or_default();
+    let reason = Text::translate(
+        format!("create.portal_track.{}", failure.reason.key()),
+        args,
+    );
+    let line = coloured(
+        Text::literal("<!> ").append(Text::translate("create.portal_track.failed", Vec::new())),
+        "gold",
+    )
+    .append(coloured(
+        Text::literal(" - ").append(coloured(reason, "#FFD3B4")),
+        "gray",
+    ));
+    super::action_bar(lv.host, players[i].0, line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::{
+        AIR, PORTAL_X, PORTAL_Z, STONE, TRACK_TE_TURN, TRACK_TN_TURN, TRACK_TW_TURN, TRACK_XO,
+        TestServer, isolated_assembly,
+    };
+    use super::*;
+    use crate::glue::entity_data::Entities;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::world::with_test_world;
+    use crate::platform::{Compound, Tag};
+    use create_engine::Block;
+
+    const NETHER: &str = "minecraft:the_nether";
+    /// The track in the Nether (level 1), its portal beside it, and the exit portal in the
+    /// Overworld (level 0) with the track that goes beside it: the one fake level holds both,
+    /// so their positions differ.
+    const FIRST: [i32; 3] = [10, 64, 10];
+    const EXIT_PORTAL: [i32; 3] = [100, 64, 100];
+    const FAR: [i32; 3] = [101, 64, 100];
+
+    fn at(dim: usize, pos: [i32; 3]) -> Place {
+        Place { dim, pos }
+    }
+
+    /// The first track's job as `connectToPortal` suspends it with its only side tried.
+    fn job(s: &TestServer) -> Job {
+        let state = s.state(TRACK_XO);
+        Job {
+            dim: 1,
+            pos: FIRST,
+            state,
+            held: state,
+            sides: &[],
+            attempt: Attempt::default(),
+        }
+    }
+
+    fn ask(job: Job) {
+        MAIL.with_borrow_mut(|m| {
+            m.push(Mail::Ask {
+                to: 0,
+                job,
+                side: Dir::East,
+                portal: EXIT_PORTAL,
+            })
+        });
+    }
+
+    /// Both levels tick, the Overworld's first: it answers the ask, the Nether's reads it.
+    fn tick_both(s: &mut TestServer) {
+        tick(&mut s.level());
+        tick(&mut s.level_as(1, NETHER));
+    }
+
+    /// A world with the first track placed in the Nether and the exit portal in the Overworld.
+    fn fixture(exit_portal: &str, far: &str) -> (TestServer, create_engine::world::CreateWorld) {
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        s.place(FIRST, TRACK_XO);
+        s.place(EXIT_PORTAL, exit_portal);
+        s.place(FAR, far);
+        (s, world)
+    }
+
+    fn linked(s: &mut TestServer) {
+        ask(job(s));
+        tick_both(s);
+    }
+
+    #[test]
+    fn a_portal_track_is_laid_beside_the_far_portal_and_bound_to_the_first() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_portal_track_is_laid_beside_the_far_portal_and_bound_to_the_first",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, AIR);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    linked(&mut s);
+                    // The far portal is across the way in, so the track sits straight beside it,
+                    // its portal on the west.
+                    assert_eq!(s.blocks[&FAR], s.state(TRACK_TW_TURN));
+                    assert_eq!(s.blocks[&FIRST], s.state(TRACK_TE_TURN));
+                    let ends = with_world(|w| {
+                        (
+                            w.railway.portals.get(&at(1, FIRST)).copied(),
+                            w.railway.portals.get(&at(0, FAR)).copied(),
+                        )
+                    });
+                    assert_eq!(ends, Some((Some(at(0, FAR)), Some(at(1, FIRST)))));
+                    assert!(s.destroyed.is_empty());
+                    assert!(MAIL.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_portal_in_the_way_in_turns_the_far_track_a_quarter() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_portal_in_the_way_in_turns_the_far_track_a_quarter",
+            || {
+                let (mut s, world) = fixture(PORTAL_X, AIR);
+                let turned = [100, 64, 101];
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    linked(&mut s);
+                    // The way in runs along the exit portal, so the track sits to its south with
+                    // its portal on the north.
+                    assert_eq!(s.blocks[&turned], s.state(TRACK_TN_TURN));
+                    assert_eq!(s.blocks[&FIRST], s.state(TRACK_TE_TURN));
+                    assert_eq!(s.blocks[&FAR], s.state(AIR));
+                    assert_eq!(
+                        with_world(|w| w.railway.portals.get(&at(0, turned)).copied()),
+                        Some(Some(at(1, FIRST)))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_far_block_that_cannot_be_replaced_destroys_the_first_track_with_its_drops() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_far_block_that_cannot_be_replaced_destroys_the_first_track_with_its_drops",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, STONE);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    linked(&mut s);
+                    assert_eq!(s.destroyed, [(FIRST, true)]);
+                    assert_eq!(s.blocks[&FAR], s.state(STONE));
+                    assert_eq!(with_world(|w| w.railway.portals.is_empty()), Some(true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn no_portal_at_the_exit_destroys_the_first_track_with_its_drops() {
+        isolated_assembly(
+            "glue::trains::portal::tests::no_portal_at_the_exit_destroys_the_first_track_with_its_drops",
+            || {
+                let (mut s, world) = fixture(AIR, AIR);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    linked(&mut s);
+                    assert_eq!(s.destroyed, [(FIRST, true)]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_first_track_changed_before_the_answer_takes_the_far_one_with_it() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_first_track_changed_before_the_answer_takes_the_far_one_with_it",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, AIR);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    ask(job(&s));
+                    tick(&mut s.level());
+                    s.place(FIRST, AIR);
+                    tick(&mut s.level_as(1, NETHER));
+                    assert_eq!(s.blocks[&FIRST], s.state(AIR));
+                    assert_eq!(
+                        with_world(|w| w.railway.portals.contains_key(&at(1, FIRST))),
+                        Some(false)
+                    );
+                    // The far track leaves on the Overworld's next tick, with no drops.
+                    tick(&mut s.level());
+                    assert_eq!(s.destroyed, [(FAR, false)]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn removing_one_end_destroys_the_other_without_drops() {
+        isolated_assembly(
+            "glue::trains::portal::tests::removing_one_end_destroys_the_other_without_drops",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, AIR);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    linked(&mut s);
+                    assert!(s.level_as(1, NETHER).destroy_block(FIRST, true));
+                    tick(&mut s.level());
+                    assert_eq!(s.destroyed, [(FIRST, true), (FAR, false)]);
+                    assert_eq!(with_world(|w| w.railway.portals.is_empty()), Some(true));
+                    // The far end's own removal names the first, which is air now: nothing more.
+                    tick(&mut s.level_as(1, NETHER));
+                    assert_eq!(s.destroyed.len(), 2);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_placed_track_with_no_portal_beside_it_is_left_alone() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_placed_track_with_no_portal_beside_it_is_left_alone",
+            || {
+                let (mut s, world) = fixture(AIR, AIR);
+                with_test_world(world, || {
+                    with_world(|w| {
+                        w.ensure_dimension(1);
+                        w.dims[1].portal_checks.push(FIRST);
+                    });
+                    tick(&mut s.level_as(1, NETHER));
+                    assert!(s.writes.is_empty() && s.destroyed.is_empty());
+                    assert_eq!(
+                        with_world(|w| w.dims[1].portal_checks.is_empty()),
+                        Some(true)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_portal_track_is_saved_with_its_binding_and_read_back() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_portal_track_is_saved_with_its_binding_and_read_back",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, AIR);
+                with_test_world(world, || {
+                    with_world(|w| {
+                        w.ensure_dimension(1);
+                        w.railway.set_portal(at(1, FIRST), Some(at(0, FAR)));
+                    });
+                    let mut saved = Entities::new();
+                    super::super::Trains.save_entities(&s.level_as(1, NETHER), [0, 0], &mut saved);
+                    let tag = &saved[&FIRST];
+                    assert_eq!(
+                        tag.get(&"BoundLocation".into()),
+                        Some(&Tag::IntArray(FAR.to_vec()))
+                    );
+                    assert_eq!(
+                        tag.get(&"BoundDimension".into()),
+                        Some(&Tag::String("minecraft:overworld".into()))
+                    );
+                    // Nothing is saved for a column it is not in.
+                    let mut other = Entities::new();
+                    super::super::Trains.save_entities(&s.level_as(1, NETHER), [5, 5], &mut other);
+                    assert!(other.is_empty());
+
+                    with_world(|w| w.railway.set_portal(at(1, FIRST), None));
+                    let tag: Compound = tag.clone();
+                    super::super::Trains.load_entity(
+                        &mut s.level_as(1, NETHER),
+                        FIRST,
+                        Block::Track,
+                        &tag,
+                    );
+                    assert_eq!(
+                        with_world(|w| w.railway.portals.get(&at(1, FIRST)).copied()),
+                        Some(Some(at(0, FAR)))
+                    );
+                });
+            },
+        );
+    }
+}

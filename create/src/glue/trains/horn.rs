@@ -7,7 +7,7 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
-use super::super::world::{level_index, with_world};
+use super::super::world::with_world;
 use crate::platform::{ClientHost, PlayerRef, ServerHost, SoundPlay, SoundRef, SoundSource};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -75,11 +75,8 @@ pub fn from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return;
     };
-    let Some(dim) = level_index(&dimension) else {
-        return;
-    };
     let whistle = with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
         Some(t.cars.clone())
     })
     .flatten();

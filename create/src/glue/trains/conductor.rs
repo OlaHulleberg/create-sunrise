@@ -13,6 +13,7 @@ use crate::platform::{
     EntityInteractEvent, EntityRef, Hand, InteractionResult, PlayerRef, ServerHost, SoundSource,
     Text,
 };
+use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
@@ -31,9 +32,9 @@ fn say(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
 
 /// `ScheduleRuntime.setSchedule`: the train runs `schedule` from its saved progress; a station's
 /// is an auto-schedule.
-pub fn set_schedule(dim: usize, train: u32, schedule: Schedule, auto: bool) -> bool {
+pub fn set_schedule(train: u32, schedule: Schedule, auto: bool) -> bool {
     with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
         t.runtime = Runtime::for_schedule(&schedule, auto);
         t.train.nav = None;
@@ -41,15 +42,15 @@ pub fn set_schedule(dim: usize, train: u32, schedule: Schedule, auto: bool) -> b
         Some(t.column)
     })
     .flatten()
-    .map(|c| super::super::persist::mark_unsaved(dim, [c.0, c.1]))
+    .map(|c| super::super::persist::mark_unsaved(c.0, [c.1, c.2]))
     .is_some()
 }
 
 /// `ScheduleRuntime.returnSchedule`: the train's schedule taken off it (`discardSchedule`),
 /// with its progress; None for an auto-schedule, which is not given back.
-pub fn take_schedule(dim: usize, train: u32) -> Option<Option<Schedule>> {
+pub fn take_schedule(train: u32) -> Option<Option<Schedule>> {
     with_world(|w| {
-        let r = &mut w.dims[dim].railway;
+        let r = &mut w.railway;
         let t = r.trains.iter_mut().find(|t| t.id == train)?;
         let mut s = t.schedule.take()?;
         s.saved_progress = t.runtime.current;
@@ -57,7 +58,7 @@ pub fn take_schedule(dim: usize, train: u32) -> Option<Option<Schedule>> {
         t.runtime = Runtime::new();
         t.runtime.paused = true;
         t.train.nav = None;
-        super::super::persist::mark_unsaved(dim, [t.column.0, t.column.1]);
+        super::super::persist::mark_unsaved(t.column.0, [t.column.1, t.column.2]);
         Some((!auto).then_some(s))
     })
     .flatten()
@@ -65,15 +66,9 @@ pub fn take_schedule(dim: usize, train: u32) -> Option<Option<Schedule>> {
 
 /// `CarriageContraption.inControl` for the carriage seat at `local` of carriage `car`: train
 /// controls next to it along the train, facing it.
-fn conductor_seat(
-    dim: usize,
-    train: u32,
-    car: usize,
-    local: [i32; 3],
-    host: &dyn ServerHost,
-) -> bool {
+fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost) -> bool {
     let found = with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == train)?;
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
         let blocks = t.cars.get(car)?.clone();
         Some((blocks, t.heading))
     })
@@ -114,20 +109,13 @@ pub fn interact(
     let player = host.players().acting_player()?;
     let target: EntityRef = host.entity(event.entity as u32)?;
     let seat = super::riding::seat_of(&*host, target)?;
-    let dimension = player
-        .level(&*host)?
-        .dimension()
-        .id(&*host)
-        .map(str::to_owned)?;
-    let dim = ServerLevel::new(host, &dimension)?.dim;
     let holding = event
         .stack
         .filter(|s| s.item().name(&*host) == "create:schedule")
         .cloned();
-    let conductor = conductor_seat(dim, seat.train, usize::from(seat.car), seat.local, &*host);
+    let conductor = conductor_seat(seat.train, usize::from(seat.car), seat.local, &*host);
     let has_schedule = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == seat.train)
@@ -154,7 +142,7 @@ pub fn interact(
         if !items::shrink_held(host, player, event.hand, 1) {
             return Some(InteractionResult::SuccessServer);
         }
-        set_schedule(dim, seat.train, schedule, false);
+        set_schedule(seat.train, schedule, false);
         crate::glue::advancements::award(host, player, "conductor");
         sound_at(host, player, "create:confirm", 1.0, 1.0);
         let mut style = crate::platform::text::TextStyle::default();
@@ -172,12 +160,7 @@ pub fn interact(
     let (_, paused, completed) = has_schedule;
     if paused && !completed {
         with_world(|w| {
-            if let Some(t) = w.dims[dim]
-                .railway
-                .trains
-                .iter_mut()
-                .find(|t| t.id == seat.train)
-            {
+            if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == seat.train) {
                 t.runtime.paused = false;
             }
         });
@@ -191,15 +174,14 @@ pub fn interact(
         return Some(InteractionResult::SuccessServer);
     }
     let auto = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .find(|t| t.id == seat.train)
             .is_some_and(|t| t.runtime.auto)
     })
     .unwrap_or(false);
-    give_back_schedule(host, player, dim, seat.train);
+    give_back_schedule(host, player, seat.train);
     say(
         host,
         player,
@@ -249,15 +231,16 @@ pub fn forget() {
 pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     let _ = now;
     let applied = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
-        let s = r.auto_schedules.get(&pos)?.clone();
+        let r = &mut w.railway;
+        let place = Place { dim, pos };
+        let s = r.auto_schedules.get(&place)?.clone();
         if s.entries.is_empty() {
             return None;
         }
         let t = r
             .trains
             .iter_mut()
-            .find(|t| t.train.bound && t.train.at_station == Some(pos))?;
+            .find(|t| t.train.bound && t.train.at_station == Some(place))?;
         t.runtime = Runtime::for_schedule(&s, true);
         t.train.nav = None;
         t.schedule = Some(s);
@@ -265,7 +248,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     })
     .flatten();
     if let Some(c) = applied {
-        super::super::persist::mark_unsaved(dim, [c.0, c.1]);
+        super::super::persist::mark_unsaved(c.0, [c.1, c.2]);
         crate::glue::advancements::award_later(dim, pos, "conductor");
     }
     applied.is_some()
@@ -276,12 +259,11 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now: std::collections::HashSet<[i32; 3]> = with_world(|w| {
-        w.dims[dim]
-            .railway
+        w.railway
             .trains
             .iter()
             .filter(|t| t.train.bound)
-            .filter_map(|t| t.train.at_station)
+            .filter_map(|t| t.train.at_station.filter(|p| p.dim == dim).map(|p| p.pos))
             .collect()
     })
     .unwrap_or_default();
@@ -334,10 +316,10 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         }
     }
     // The schedules of stations taken away drop where they stood.
-    let dropped = with_world(|w| std::mem::take(&mut w.dims[dim].railway.dropped_schedules))
-        .unwrap_or_default();
-    for (pos, s) in dropped {
-        drop_schedule(lv, pos, &s);
+    let dropped =
+        with_world(|w| std::mem::take(&mut w.railway.dropped_schedules)).unwrap_or_default();
+    for (place, s) in dropped {
+        drop_schedule(lv, place.pos, &s);
     }
 }
 
@@ -358,8 +340,8 @@ pub fn drop_schedule(lv: &mut ServerLevel<'_>, pos: [i32; 3], s: &Schedule) {
 
 /// The train's schedule into `player`'s inventory (`placeItemBackInInventory`), with
 /// `playItemPickup`'s sound; an auto-schedule is just dropped.
-pub fn give_back_schedule(host: &mut dyn ServerHost, player: PlayerRef, dim: usize, train: u32) {
-    let Some(taken) = take_schedule(dim, train) else {
+pub fn give_back_schedule(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
+    let Some(taken) = take_schedule(train) else {
         return;
     };
     match taken {

@@ -20,7 +20,8 @@
 //!   banner's model) is one `create:train_contents` entity beside them (`contents`,
 //!   `contents_draw`).
 //! - `riding`: carriage seats, a player sitting on an item display stand-in the server keeps on
-//!   the seat.
+//!   the seat, and taken across a portal with the seat's part of the carriage
+//!   (`Carriage.DimensionalCarriageEntity.dismountPlayer`).
 //! - [`TrainControls`] (`controls`, `client`): clicks on carriages, driving by the controls'
 //!   keys and the train HUD.
 //! - [`Carts`] (`carts`, `coupling_draw`): cart assemblers acting on the carts that pass them,
@@ -35,13 +36,15 @@
 //!   carriage carries, working where it is each tick and stalling their train.
 //! - `horn`: the driver's horn through the train's first steam whistle (`TrainHUD`, `HonkPacket`).
 //! - `doors`: carriages' sliding doors opening at stations by their door control.
+//! - `portal`: a straight track placed beside a nether portal is joined to a track beside the portal
+//!   in the other level (`TrackBlock.connectToPortal`), and removing one end removes the other
+//!   (`TrackBlockEntity.remove`).
+//! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
+//!   carriages connecting to the stationary ones at a station.
 //!
 //! Trains meeting on the track crash and derail (`Train.collideWithOtherTrains`, `crash`), standing
 //! where they met until the wrench puts them back; a train hurts the grounded mobs it meets
-//! (`handleDamageFromTrain`). Portal tracks are left out (`API_GAPS.md`: a portal's
-//! destination).
-//! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
-//!   carriages connecting to the stationary ones at a station.
+//! (`handleDamageFromTrain`).
 //!
 //! Every schedule instruction and condition is offered and run; carriages carry no fluid (a
 //! tank keeps only its block when moved), so a fluid threshold reads none. The package
@@ -72,6 +75,7 @@ mod coupling_draw;
 mod doors;
 pub(crate) mod gui;
 mod horn;
+mod portal;
 mod railway;
 mod relocate;
 mod riding;
@@ -107,7 +111,7 @@ pub(crate) fn waiting_status(lv: &super::server::ServerLevel<'_>, pos: [i32; 3])
     let id = assembly::present_train(dim, pos)?;
     let day_time = lv.level.day_time(&*lv.host).unwrap_or(0);
     super::world::with_world(|w| {
-        let t = w.dims[dim].railway.trains.iter().find(|t| t.id == id)?;
+        let t = w.railway.trains.iter().find(|t| t.id == id)?;
         super::display::with_language(&*lv.host, |lang| {
             create_engine::display::train_status(
                 t.schedule.as_ref(),
@@ -129,8 +133,11 @@ pub(crate) fn observed_train_name(
 ) -> Option<String> {
     let dim = lv.dim;
     super::world::with_world(|w| {
-        let r = &w.dims[dim].railway;
-        let id = r.observers.get(&pos)?.train?;
+        let r = &w.railway;
+        let id = r
+            .observers
+            .get(&create_engine::network::Place { dim, pos })?
+            .train?;
         let t = r.trains.iter().find(|t| t.id == id)?;
         // `Train.name`: an unnamed train is `train.unnamed`.
         Some(if t.name.is_empty() {
@@ -157,9 +164,9 @@ thread_local! {
 
 /// Items moved in or out of contraption storage `key` through an interface: when it is a
 /// carriage's, its train's cargo is not idle (`IdleCargoCondition`).
-pub fn cargo_moved(dim: usize, key: [i32; 3]) {
+pub fn cargo_moved(key: [i32; 3]) {
     if let Some(train) = cargo::train_of(key) {
-        cargo::moved(dim, train);
+        cargo::moved(train);
     }
 }
 

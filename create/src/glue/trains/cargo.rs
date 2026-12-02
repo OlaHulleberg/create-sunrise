@@ -22,24 +22,25 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 thread_local! {
-    /// Each carriage's glue and contraption controls, by level and mounted storage key.
-    static EXTRAS: RefCell<HashMap<(usize, [i32; 3]), Carried>> = RefCell::new(HashMap::new());
+    /// Each carriage's glue and contraption controls, by mounted storage key (a train is one,
+    /// whichever levels it is in).
+    static EXTRAS: RefCell<HashMap<[i32; 3], Carried>> = RefCell::new(HashMap::new());
 }
 
 pub fn forget() {
     EXTRAS.with_borrow_mut(HashMap::clear);
 }
 
-fn keep_extras(dim: usize, key: [i32; 3], c: Carried) {
+fn keep_extras(key: [i32; 3], c: Carried) {
     if !c.glue.is_empty() || !c.controls.is_empty() || !c.rollers.is_empty() {
-        EXTRAS.with_borrow_mut(|m| m.insert((dim, key), c));
+        EXTRAS.with_borrow_mut(|m| m.insert(key, c));
     }
 }
 
-/// `carried`, the actors of carriage `key` of level `dim` found again from its blocks, with what
+/// `carried`, the actors of carriage `key` found again from its blocks, with what
 /// the carriage carries besides them (`actors::with_extras`). Only reads the extras.
-pub(super) fn with_extras(dim: usize, key: [i32; 3], carried: Carried) -> Carried {
-    EXTRAS.with_borrow(|m| match m.get(&(dim, key)) {
+pub(super) fn with_extras(key: [i32; 3], carried: Carried) -> Carried {
+    EXTRAS.with_borrow(|m| match m.get(&key) {
         Some(extras) => actors::with_extras(carried, extras),
         None => carried,
     })
@@ -76,7 +77,7 @@ pub fn carry(
 ) -> actors::AssemblyRollback {
     let (taken_parts, failed_storage) = actors::carry_storage(lv, key(train, car), origin, blocks);
     let (extras, original_glue) = actors::carry_extras(lv, origin, blocks, |_| false);
-    keep_extras(lv.dim, key(train, car), extras);
+    keep_extras(key(train, car), extras);
     actors::AssemblyRollback {
         taken_parts,
         failed_storage,
@@ -112,13 +113,12 @@ pub fn drop_refused(
     if refused.is_empty() {
         return;
     }
-    let dim = lv.dim;
     let k = key(train, car);
     let settings = EXTRAS.with_borrow_mut(|m| {
-        let c = m.get_mut(&(dim, k))?;
+        let c = m.get_mut(&k)?;
         let settings = crate::glue::contraptions::drop_refused(origin, refused, blocks, Some(c));
         if c.glue.is_empty() && c.controls.is_empty() && c.rollers.is_empty() {
-            m.remove(&(dim, k));
+            m.remove(&k);
         }
         Some(settings)
     });
@@ -138,7 +138,7 @@ pub fn release(
     placed: impl Fn([i32; 3]) -> bool,
 ) {
     actors::release_storage(lv, key(train, car), &place, &placed);
-    if let Some(mut c) = EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car)))) {
+    if let Some(mut c) = EXTRAS.with_borrow_mut(|m| m.remove(&key(train, car))) {
         actors::release_extras(lv, &mut c, &place, &placed);
     }
 }
@@ -153,7 +153,7 @@ pub(super) fn abort(
     original: Vec<(usize, Glue)>,
 ) {
     actors::release_storage(lv, key(train, car), place, |_| false);
-    EXTRAS.with_borrow_mut(|m| m.remove(&(lv.dim, key(train, car))));
+    EXTRAS.with_borrow_mut(|m| m.remove(&key(train, car)));
     actors::put_glue(lv.dim, original);
 }
 
@@ -173,7 +173,7 @@ pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {
             let storage = actors::storage_to_nbt(lv, key(train, c));
             let mut extras = Compound::new();
             EXTRAS.with_borrow(|m| {
-                if let Some(e) = m.get(&(lv.dim, key(train, c))) {
+                if let Some(e) = m.get(&key(train, c)) {
                     actors::extras_to_nbt(&mut extras, e);
                 }
             });
@@ -207,7 +207,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
         let car = key(train, usize::try_from(*c).unwrap_or(0));
         actors::storage_from_nbt(lv, car, k.get(&"Storage".into()));
         if let Some(Tag::Compound(e)) = k.get(&"Extras".into()) {
-            keep_extras(lv.dim, car, actors::extras_from_nbt(e));
+            keep_extras(car, actors::extras_from_nbt(e));
         }
     }
 }
@@ -216,23 +216,18 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
 /// storage, the other block entities' data and the extras each carriage kept.
 pub fn prune(lv: &ServerLevel<'_>) {
     let dim = lv.dim;
-    let alive: Vec<u32> = with_world(|w| w.dims[dim].railway.trains.iter().map(|t| t.id).collect())
-        .unwrap_or_default();
+    let alive: Vec<u32> =
+        with_world(|w| w.railway.trains.iter().map(|t| t.id).collect()).unwrap_or_default();
     actors::retain_storage(dim, |k| train_of(k).is_none_or(|t| alive.contains(&t)));
     EXTRAS.with_borrow_mut(|m| {
-        m.retain(|(d, k), _| *d != dim || train_of(*k).is_none_or(|t| alive.contains(&t)));
+        m.retain(|k, _| train_of(*k).is_none_or(|t| alive.contains(&t)));
     });
 }
 
 /// Cargo moved in or out of train `train` (through an interface): its idle time starts again.
-pub fn moved(dim: usize, train: u32) {
+pub fn moved(train: u32) {
     with_world(|w| {
-        if let Some(t) = w.dims[dim]
-            .railway
-            .trains
-            .iter_mut()
-            .find(|t| t.id == train)
-        {
+        if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == train) {
             t.idle = 0;
         }
     });
@@ -250,9 +245,9 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
     // Each slow carriage's interfaces: carriage key, world position of the block's centre, and
     // facing.
     let found: Vec<([i32; 3], [f64; 3], Dir)> = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.present_in(dim) {
             if t.train.speed.abs() > 0.25 {
                 continue;
             }
@@ -270,7 +265,10 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                 if interfaces.is_empty() {
                     continue;
                 }
-                let (pivot, front) = t.train.carriage_pose(&r.net.graph, c);
+                let Some((pivot, front)) = t.train.level_pose(&r.net.graph, c, dim, t.heading)
+                else {
+                    continue;
+                };
                 let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
                 let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
                 for (o, facing) in interfaces {
@@ -396,11 +394,11 @@ mod tests {
 
     #[test]
     fn drop_refused_prunes_blocks_controls_and_recomputes_disabled() {
-        let (dim, train, car, origin) = (0, 7, 1, [10, 64, 20]);
+        let (train, car, origin) = (7, 1, [10, 64, 20]);
         let k = key(train, car);
-        keep_extras(dim, k, carried());
+        keep_extras(k, carried());
         assert_eq!(
-            EXTRAS.with_borrow(|m| m[&(dim, k)].disabled.clone()),
+            EXTRAS.with_borrow(|m| m[&k].disabled.clone()),
             vec![Some("b".to_owned())]
         );
         let mut blocks = vec![([0, 0, 0], 1), ([1, 0, 0], 2), ([2, 0, 0], 3)];
@@ -414,7 +412,7 @@ mod tests {
         );
         assert_eq!(blocks, vec![([0, 0, 0], 1), ([2, 0, 0], 3)]);
         EXTRAS.with_borrow(|m| {
-            let c = &m[&(dim, k)];
+            let c = &m[&k];
             assert_eq!(c.controls, vec![([0, 0, 0], controls("a", false))]);
             assert!(c.disabled.is_empty());
         });
@@ -427,14 +425,14 @@ mod tests {
             &mut blocks,
         );
         assert_eq!(blocks, vec![([2, 0, 0], 3)]);
-        assert!(EXTRAS.with_borrow(|m| !m.contains_key(&(dim, k))));
+        assert!(EXTRAS.with_borrow(|m| !m.contains_key(&k)));
         forget();
     }
 
     #[test]
     fn drop_refused_prunes_blocks_without_extras() {
-        let (dim, train, car, origin) = (0, 7, 1, [10, 64, 20]);
-        assert!(EXTRAS.with_borrow(|m| !m.contains_key(&(dim, key(train, car)))));
+        let (train, car, origin) = (7, 1, [10, 64, 20]);
+        assert!(EXTRAS.with_borrow(|m| !m.contains_key(&key(train, car))));
         let mut blocks = vec![([0, 0, 0], 1), ([1, 0, 0], 2)];
 
         drop_refused_in_level(train, car, origin, &HashSet::from([origin]), &mut blocks);
@@ -445,7 +443,7 @@ mod tests {
 
     #[test]
     fn drop_refused_keeps_glue_after_pruning_last_control() {
-        let (dim, train, car, origin) = (0, 7, 1, [10, 64, 20]);
+        let (train, car, origin) = (7, 1, [10, 64, 20]);
         let k = key(train, car);
         let glue = create_engine::glue::Glue::span([0, 0, 0], [1, 0, 0]);
         let control = controls("a", true);
@@ -456,14 +454,14 @@ mod tests {
         };
         create_engine::actors::start_moving(&mut carried, &[control]);
         assert_eq!(carried.disabled, vec![Some("a".to_owned())]);
-        keep_extras(dim, k, carried);
+        keep_extras(k, carried);
         let mut blocks = vec![([0, 0, 0], 1), ([1, 0, 0], 2)];
 
         drop_refused_in_level(train, car, origin, &HashSet::from([origin]), &mut blocks);
 
         assert_eq!(blocks, vec![([1, 0, 0], 2)]);
         EXTRAS.with_borrow(|m| {
-            let c = &m[&(dim, k)];
+            let c = &m[&k];
             assert_eq!(c.glue, vec![glue]);
             assert!(c.controls.is_empty());
             assert!(c.disabled.is_empty());
@@ -508,7 +506,7 @@ mod tests {
                     );
                     assert!(with_world(|w| w.dims[0].controls.is_empty()).unwrap());
                     assert_eq!(
-                        EXTRAS.with_borrow(|m| m[&(0, key(train, car))].disabled.len()),
+                        EXTRAS.with_borrow(|m| m[&key(train, car)].disabled.len()),
                         2
                     );
 
@@ -523,7 +521,7 @@ mod tests {
                     );
                     assert_eq!(blocks, vec![([0, 0, 0], id)]);
                     EXTRAS.with_borrow(|m| {
-                        let c = &m[&(0, key(train, car))];
+                        let c = &m[&key(train, car)];
                         assert_eq!(c.controls, vec![([0, 0, 0], cleared.clone())]);
                         assert_eq!(c.disabled, vec![Some("create:mechanical_saw".to_owned())]);
                     });
@@ -571,13 +569,14 @@ mod tests {
                 speed_before_stall: None,
                 derailed: false,
                 backwards: false,
+                presence: Vec::new(),
             },
             cars: Vec::new(),
             heading: [1, 0],
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (0, 0),
+            column: (0, 0, 0),
             sent_tick: 0,
             sent_edge: usize::MAX,
             fresh: true,
@@ -614,7 +613,7 @@ mod tests {
             "glue::trains::cargo::tests::prune_forgets_held_data_of_trains_the_level_lost",
             || {
                 let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
-                world.dims[0].railway.trains.push(train_on_track(1));
+                world.railway.trains.push(train_on_track(1));
                 let piston = [4, 70, 9];
                 with_test_world(world, || {
                     let lv = s.level();
@@ -622,14 +621,14 @@ mod tests {
                         actors::storage_from_nbt(&lv, k, Some(&held_tag()));
                         assert!(actors::has_test_held(0, k));
                     }
-                    keep_extras(0, key(2, 0), carried());
+                    keep_extras(key(2, 0), carried());
 
                     prune(&lv);
 
                     assert!(actors::has_test_held(0, key(1, 0)));
                     assert!(!actors::has_test_held(0, key(2, 0)));
                     assert!(actors::has_test_held(0, piston));
-                    assert!(EXTRAS.with_borrow(|m| !m.contains_key(&(0, key(2, 0)))));
+                    assert!(EXTRAS.with_borrow(|m| !m.contains_key(&key(2, 0))));
                 });
                 forget();
             },
