@@ -8,7 +8,8 @@
 //! `sync_cart`: the same rows a bearing's structure sends, `draw::blocks_tags`) when its blocks
 //! change, and again when a tank it carries changed, on `MountedStorageManager`'s cooldown. A
 //! client tick records what they draw (`client_tick`, `draw::draw_blocks` into a `Recorder`:
-//! `renderBlockEntities` reads the level, which `submit` cannot), and `submit` replays the
+//! `renderBlockEntities` reads the level, which `submit` cannot; a carried tank still easing to its
+//! level is recorded again each tick), and `submit` replays the
 //! recording under the pose the structure has. A carriage's comes from the client's train store
 //! (`client::carriage_now`) with the portal's cutoff (`isHiddenInPortal`: the blocks it hides are
 //! left out of the recording, a bogey over the seam is not drawn); a cart's is synced beside its
@@ -21,6 +22,7 @@ use super::super::contraptions::actors;
 use super::super::contraptions::colliders::{self, Owner};
 use super::super::contraptions::draw::{self, Drawn, Lighting, WorldPose};
 use super::super::contraptions::recorded::{Recorder, Recording};
+use super::super::fluids;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::client::{self, Standing};
@@ -481,6 +483,9 @@ struct Parsed {
     /// Whether anything in them moves: actors, controls, a blaze burner. Other block entities draw the
     /// same each tick, so their recording is made once.
     animated: bool,
+    /// Whether a tank or boiler in them was still easing to its level when they were recorded,
+    /// so that the next tick records them again.
+    easing: bool,
     /// The cutoff the blocks were taken for; none until recorded.
     range: Option<LocalRange>,
 }
@@ -532,6 +537,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                     shown,
                     blocks: Vec::new(),
                     animated: false,
+                    easing: false,
                     range: None,
                 },
             );
@@ -579,6 +585,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 });
                 p.range = Some(range);
             } else if !p.animated
+                && !p.easing
                 && shared()
                     .entries
                     .get(id)
@@ -599,6 +606,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 camera,
                 elevator: None,
             };
+            let moving = fluids::client::moving_draws();
             draw::draw_blocks(
                 host,
                 &mut recorder,
@@ -607,6 +615,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 Some(&frame),
                 Lighting::Host,
             );
+            p.easing = fluids::client::moving_draws() != moving;
             if let Some(e) = shared().entries.get_mut(id) {
                 e.recording = Some(recorder.finish());
             }

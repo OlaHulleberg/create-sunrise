@@ -5,6 +5,7 @@
 //! between frames like the kinetic parts) or moved along its line each frame from the offset
 //! and speed it was sent with. Elevators run their own ticks on the client, as Create's do.
 
+use super::super::fluids;
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::subsystem::Subsystem;
@@ -1291,9 +1292,12 @@ fn submit(
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
+                    let moving = fluids::client::moving_draws();
                     draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
-                    draw.keep();
+                    if fluids::client::moving_draws() == moving {
+                        draw.keep();
+                    }
                 }
             }
             Shape::Clock {
@@ -1304,6 +1308,7 @@ fn submit(
                 speeds,
                 since,
             } => {
+                let moving = fluids::client::moving_draws();
                 for (is_hour, blocks, angle, rate) in [
                     (true, hour, angles.0, speeds.0),
                     (false, minute, angles.1, speeds.1),
@@ -1317,7 +1322,9 @@ fn submit(
                     draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                 }
-                draw.keep();
+                if fluids::client::moving_draws() == moving {
+                    draw.keep();
+                }
             }
             Shape::Glide {
                 blocks,

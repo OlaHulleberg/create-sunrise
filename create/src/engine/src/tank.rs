@@ -1081,10 +1081,15 @@ impl Tanks {
     }
 }
 
+/// `FluidTankBlockEntity.getFillState`.
+pub fn fill_state(m: &Multi) -> f32 {
+    m.tank.amount as f32 / m.capacity() as f32
+}
+
 /// `FluidTankRenderer.renderSafe` for a controller: the fluid's box over the whole tank, from its
-/// floor (cap and puddle above the bottom) up to its level, inside the hull; None when it is too
-/// little to show or the tank has no windows (a boiler).
-pub fn fluid_box(m: &Multi) -> Option<([f32; 3], [f32; 3])> {
+/// floor (cap and puddle above the bottom) up to `level` (`fluidLevel.getValue(partialTicks)`),
+/// inside the hull; None when it is too little to show or the tank has no windows (a boiler).
+pub fn fluid_box(m: &Multi, level: f32) -> Option<([f32; 3], [f32; 3])> {
     m.tank.fluid?;
     if !m.window {
         return None;
@@ -1094,7 +1099,6 @@ pub fn fluid_box(m: &Multi) -> Option<([f32; 3], [f32; 3])> {
     let hull = 1.0 / 16.0 + 1.0 / 128.0;
     let puddle = 1.0 / 16.0;
     let total = height - 2.0 * cap - puddle;
-    let level = m.tank.amount as f32 / m.capacity() as f32;
     if level < 1.0 / (512.0 * total) {
         return None;
     }
@@ -1529,12 +1533,12 @@ mod tests {
             tank: water(CAPACITY / 2),
             ..Multi::default()
         };
-        let (min, max) = fluid_box(&half).unwrap();
+        let (min, max) = fluid_box(&half, fill_state(&half)).unwrap();
         assert_eq!(min[1], 0.3125);
         // Half of the 7/16 between the caps and the puddle.
         assert!((max[1] - (0.3125 + 0.4375 / 2.0)).abs() < 1e-6);
         assert!((min[0] - (1.0 / 16.0 + 1.0 / 128.0)).abs() < 1e-6);
-        assert_eq!(fluid_box(&Multi::default()), None);
+        assert_eq!(fluid_box(&Multi::default(), 0.0), None);
         // A 2x2x3 tank half full: 2 wide, half of the 2.4375 between its caps.
         let big = Multi {
             width: 2,
@@ -1542,7 +1546,7 @@ mod tests {
             window: true,
             tank: water(6 * CAPACITY),
         };
-        let (min, max) = fluid_box(&big).unwrap();
+        let (min, max) = fluid_box(&big, fill_state(&big)).unwrap();
         assert!((max[0] - (2.0 - 1.0 / 16.0 - 1.0 / 128.0)).abs() < 1e-6);
         assert!((max[1] - (0.3125 + 2.4375 / 2.0)).abs() < 1e-6);
         assert_eq!(min[1], 0.3125);
@@ -1550,7 +1554,15 @@ mod tests {
             window: false,
             ..big
         };
-        assert_eq!(fluid_box(&boiler), None, "no windows, no fluid drawn");
+        assert_eq!(
+            fluid_box(&boiler, fill_state(&boiler)),
+            None,
+            "no windows, no fluid drawn"
+        );
+        // An eased level draws the box where the level is, not where the fluid is: a third of
+        // the 2.4375 between the caps of a three-high tank holding a full one.
+        let (_, max) = fluid_box(&big, 1.0 / 3.0).unwrap();
+        assert!((max[1] - (0.3125 + 2.4375 / 3.0)).abs() < 1e-6);
     }
 
     #[test]
