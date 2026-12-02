@@ -8,7 +8,7 @@
 use super::super::net;
 use super::super::server::{ServerLevel, update_all};
 use super::super::subsystem::Subsystem;
-use super::super::world::{level_id, with_world};
+use super::super::world::{level_id, level_index, with_world};
 use super::super::{kinetics, persist, states};
 use super::{assembly, riding, saved, tracks, visuals};
 use crate::glue::names::Named as _;
@@ -17,7 +17,7 @@ use crate::platform::{
     IsSignalSourceEvent, LevelHost, PlayerRef, Registrar, RegistrationContext,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ServerHost, UseItemOnEvent, UseWithoutItemEvent,
+    ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
 use create_engine::network::Place;
@@ -32,6 +32,8 @@ pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
 pub const STATES_CHANNEL: &str = "create:train_states";
 
 const CONNECTIONS: &str = "Connections";
+const BOUND_LOCATION: &str = "BoundLocation";
+const BOUND_DIMENSION: &str = "BoundDimension";
 
 pub struct Trains;
 
@@ -62,6 +64,7 @@ impl Subsystem for Trains {
 
     fn world_closed(&self) {
         tracks::forget();
+        super::portal::forget();
         super::cargo::forget();
         assembly::forget();
         super::conductor::forget();
@@ -142,7 +145,8 @@ impl Subsystem for Trains {
         }
     }
 
-    /// `TrackBlockEntity.write`'s `Connections`: the curves whose primary end is the track.
+    /// `TrackBlockEntity.write`'s `Connections`: the curves whose primary end is the track, and
+    /// a portal track's `BoundLocation` and `BoundDimension`.
     fn save_entities(
         &self,
         lv: &ServerLevel<'_>,
@@ -161,13 +165,33 @@ impl Subsystem for Trains {
                 .or_default()
                 .insert(CONNECTIONS.into(), saved::curves_to_nbt(&list));
         }
+        let bound = with_world(|w| {
+            w.railway
+                .portals
+                .iter()
+                .filter(|(p, _)| {
+                    p.dim == dim && (p.pos[0] >> 4, p.pos[2] >> 4) == (chunk[0], chunk[1])
+                })
+                .map(|(p, b)| (p.pos, *b))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        for (pos, to) in bound {
+            // A level the server no longer names has nowhere to keep the binding.
+            let Some(id) = level_id(to.dim) else {
+                continue;
+            };
+            let entry = out.entry(pos).or_default();
+            entry.insert(BOUND_LOCATION.into(), Tag::IntArray(to.pos.to_vec()));
+            entry.insert(BOUND_DIMENSION.into(), Tag::String(id.as_str().into()));
+        }
     }
 
     /// `TrackBlockEntity.read`.
     fn load_entity(
         &self,
         lv: &mut ServerLevel<'_>,
-        _pos: [i32; 3],
+        pos: [i32; 3],
         block: create_engine::Block,
         tag: &Compound,
     ) {
@@ -176,16 +200,36 @@ impl Subsystem for Trains {
         }
         let curves = saved::curves_of(tag.get(&CONNECTIONS.into()));
         let dim = lv.dim;
+        let bound = match (
+            tag.get(&BOUND_LOCATION.into()),
+            tag.get(&BOUND_DIMENSION.into()),
+        ) {
+            (Some(Tag::IntArray(at)), Some(Tag::String(id))) => at
+                .as_chunks::<3>()
+                .0
+                .first()
+                .and_then(|at_pos| Some((*at_pos, level_index(&id.to_string_lossy())?))),
+            _ => None,
+        };
         with_world(|w| {
             for c in curves {
                 w.dims[dim].track_curves.add(c);
+            }
+            if let Some((to_pos, to)) = bound {
+                w.railway.set_portal(
+                    Place { dim, pos },
+                    Some(Place {
+                        dim: to,
+                        pos: to_pos,
+                    }),
+                );
             }
         });
     }
 
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         if block == create_engine::Block::Track {
-            &[CONNECTIONS]
+            &[CONNECTIONS, BOUND_LOCATION, BOUND_DIMENSION]
         } else {
             &[]
         }
@@ -217,6 +261,7 @@ impl Subsystem for Trains {
         riding::tick(lv);
         super::controls::after_trains(lv);
         tracks::sync(lv);
+        super::portal::tick(lv);
         super::conductor::tick(lv);
         super::station_screen::tick(lv);
         super::relocate::preview(lv);

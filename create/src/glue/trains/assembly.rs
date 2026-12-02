@@ -779,6 +779,28 @@ impl BlockPart for TrackClick {
         let below = level.block_state([event.pos.x, event.pos.y.checked_sub(1)?, event.pos.z])?;
         (below.block() == event.state.block()).then_some(false)
     }
+
+    /// `TrackBlock.updateShape`: a portal end turns to air when the portal on its side goes.
+    fn update_shape(
+        &self,
+        level: &mut dyn crate::platform::LevelTicksHost,
+        event: &mut crate::platform::UpdateShapeEvent,
+    ) -> Option<BlockState> {
+        let shape = states::id(event.state)
+            .and_then(|id| with_world(|w| w.table.get(id).and_then(|(_, info)| info.track)))
+            .flatten()
+            .filter(|shape| shape.is_portal())?;
+        let side = Dir::ALL[event.direction as usize];
+        let o = side.offset();
+        let portal = [event.pos.x + o[0], event.pos.y + o[1], event.pos.z + o[2]];
+        let there = level
+            .block_state(portal)
+            .and_then(|s| level.state_block(s))
+            .is_some_and(|name| name == "minecraft:nether_portal");
+        create_engine::portal::is_gone(shape, side, there)
+            .then(|| level.block_state_id("minecraft:air"))
+            .flatten()
+    }
 }
 
 /// `StationBlockEntity.trackClicked` for each station in assembly mode whose assembly area

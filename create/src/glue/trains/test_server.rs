@@ -102,7 +102,23 @@ pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false
 /// A linear chassis along x.
 pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
     "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
-const CART_STATES: [(&str, u16); 43] = [
+/// Create's track in each shape a portal track uses, without and with its block entity (`turn`).
+pub(super) const TRACK_XO: &str = "create:track[shape=xo,turn=false,waterlogged=false]";
+pub(super) const TRACK_XO_TURN: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
+pub(super) const TRACK_ZO: &str = "create:track[shape=zo,turn=false,waterlogged=false]";
+pub(super) const TRACK_ZO_TURN: &str = "create:track[shape=zo,turn=true,waterlogged=false]";
+pub(super) const TRACK_TE: &str = "create:track[shape=te,turn=false,waterlogged=false]";
+pub(super) const TRACK_TE_TURN: &str = "create:track[shape=te,turn=true,waterlogged=false]";
+pub(super) const TRACK_TN: &str = "create:track[shape=tn,turn=false,waterlogged=false]";
+pub(super) const TRACK_TN_TURN: &str = "create:track[shape=tn,turn=true,waterlogged=false]";
+pub(super) const TRACK_TS: &str = "create:track[shape=ts,turn=false,waterlogged=false]";
+pub(super) const TRACK_TS_TURN: &str = "create:track[shape=ts,turn=true,waterlogged=false]";
+pub(super) const TRACK_TW: &str = "create:track[shape=tw,turn=false,waterlogged=false]";
+pub(super) const TRACK_TW_TURN: &str = "create:track[shape=tw,turn=true,waterlogged=false]";
+/// A nether portal block in the plane of x, and in the plane of z.
+pub(super) const PORTAL_X: &str = "minecraft:nether_portal[axis=x]";
+pub(super) const PORTAL_Z: &str = "minecraft:nether_portal[axis=z]";
+const CART_STATES: [(&str, u16); 57] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -146,6 +162,20 @@ const CART_STATES: [(&str, u16); 43] = [
     (MAGNET, 0),
     (COG_Y, 0),
     (LINEAR_CHASSIS_X, 0),
+    (TRACK_XO, 0),
+    (TRACK_XO_TURN, 1),
+    (TRACK_ZO, 2),
+    (TRACK_ZO_TURN, 3),
+    (TRACK_TE, 4),
+    (TRACK_TE_TURN, 5),
+    (TRACK_TN, 6),
+    (TRACK_TN_TURN, 7),
+    (TRACK_TS, 8),
+    (TRACK_TS_TURN, 9),
+    (TRACK_TW, 10),
+    (TRACK_TW_TURN, 11),
+    (PORTAL_X, 0),
+    (PORTAL_Z, 1),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -159,7 +189,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE, SLIME, GRASS] {
+        for name in [AIR, BARREL, STONE, SLIME, GRASS, "minecraft:nether_portal"] {
             r.block_key(name);
         }
         let kind = r
@@ -228,6 +258,8 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The engine's index of the level the fake one stands for: where the mod is told of writes.
+    dim: usize,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -283,6 +315,7 @@ impl TestServer {
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             held_notices: None,
+            dim: 0,
         }
     }
 
@@ -406,7 +439,7 @@ impl TestServer {
             Some(held) => held.push((pos, old, new, flags)),
             None => {
                 use crate::glue::subsystem::Subsystem as _;
-                crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+                crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
             }
         }
     }
@@ -415,7 +448,7 @@ impl TestServer {
     pub(in crate::glue) fn release_notices(&mut self) {
         use crate::glue::subsystem::Subsystem as _;
         for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
-            crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+            crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
         }
     }
 
@@ -429,12 +462,20 @@ impl TestServer {
     }
 
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
+        self.level_as(0, "minecraft:overworld")
+    }
+
+    /// The fake level as level `dim` of the engine, named `dimension`: the writes the mod is
+    /// told of are that level's, for tests of a link between two levels the one fake stands in
+    /// for (their positions must not meet).
+    pub(super) fn level_as<'a>(&'a mut self, dim: usize, dimension: &'a str) -> ServerLevel<'a> {
+        self.dim = dim;
         let level = self.fake.level.level();
         ServerLevel {
             host: self,
             level,
-            dim: 0,
-            dimension: "minecraft:overworld",
+            dim,
+            dimension,
         }
     }
 }

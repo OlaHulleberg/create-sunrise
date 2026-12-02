@@ -17,11 +17,14 @@ pub fn sides(shape: TrackShape) -> &'static [Dir] {
     }
 }
 
+/// The Nether's level id.
+pub const NETHER: &str = "minecraft:the_nether";
+
 /// `AllPortalTracks.fromPortal` with the nether portal's pair: the Nether leads to the Overworld
 /// and any other level to the Nether. The Aether and BetterEnd portals Create also registers are
 /// not ported.
 pub fn destination(dimension: &str) -> &'static str {
-    if dimension == "minecraft:the_nether" {
+    if dimension == NETHER {
         "minecraft:overworld"
     } else {
         "minecraft:the_nether"
@@ -30,12 +33,15 @@ pub fn destination(dimension: &str) -> &'static str {
 
 /// The chunks `PortalForcer` reads around the portal's twin
 /// (`PoiManager.ensureLoadedAndValid`: the chunk of the scaled position and
-/// `radius / 16 + 1` around it), by chunk x then z. `from_nether`: the portal stands in the
-/// Nether, so its exit is 8 times out and found within 128 blocks; into the Nether it is an eighth
-/// in and found within 16. The world border's clamp and other levels' coordinate scales are not
-/// applied.
-pub fn exit_chunks(from_nether: bool, portal: [i32; 3]) -> impl Iterator<Item = [i32; 2]> {
-    let (scale, radius) = if from_nether { (8.0, 128) } else { (0.125, 16) };
+/// `radius / 16 + 1` around it), by chunk x then z. A portal in the Nether has its exit 8 times
+/// out, found within 128 blocks; into the Nether it is an eighth in and found within 16. The
+/// world border's clamp and other levels' coordinate scales are not applied.
+pub fn exit_chunks(from: &str, portal: [i32; 3]) -> impl Iterator<Item = [i32; 2]> {
+    let (scale, radius) = if from == NETHER {
+        (8.0, 128)
+    } else {
+        (0.125, 16)
+    };
     // `NetherPortalBlock.getPortalDestination`: the probe stands at the portal block's centre.
     let at = |c: i32| ((f64::from(c) + 0.5) * scale).floor() as i32 >> 4;
     let (cx, cz) = (at(portal[0]), at(portal[2]));
@@ -185,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_nether_leads_to_the_overworld_and_the_rest_to_the_nether() {
-        assert_eq!(destination("minecraft:the_nether"), "minecraft:overworld");
+        assert_eq!(destination(NETHER), "minecraft:overworld");
         assert_eq!(destination("minecraft:overworld"), "minecraft:the_nether");
         assert_eq!(destination("minecraft:the_end"), "minecraft:the_nether");
     }
@@ -203,13 +209,13 @@ mod tests {
     #[test]
     fn the_exit_chunks_surround_the_scaled_portal() {
         // From the Nether: 8 times out, radius 128 = 8 chunks, plus one.
-        let far: Vec<_> = exit_chunks(true, [20, 64, -9]).collect();
+        let far: Vec<_> = exit_chunks(NETHER, [20, 64, -9]).collect();
         // (20.5 * 8, -8.5 * 8) = (164, -68): chunk (10, -5).
         assert_eq!(far.len(), 19 * 19);
         assert!(far.contains(&[10, -5]) && far.contains(&[1, -14]) && far.contains(&[19, 4]));
         assert!(!far.contains(&[0, -5]));
         // Into the Nether: an eighth, radius 16 = 1 chunk, plus one.
-        let near: Vec<_> = exit_chunks(false, [100, 64, 100]).collect();
+        let near: Vec<_> = exit_chunks("minecraft:overworld", [100, 64, 100]).collect();
         // (100.5 / 8) = 12: chunk 0.
         assert_eq!(near.len(), 25);
         assert!(near.contains(&[-2, -2]) && near.contains(&[2, 2]) && !near.contains(&[3, 0]));

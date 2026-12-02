@@ -67,7 +67,7 @@ pub fn register(r: &mut dyn Registrar) {
 }
 
 /// The track shape of `state`, if it is Create's track.
-fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
+pub(super) fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
     if state.block() != states::key(Block::Track) {
         return None;
     }
@@ -859,7 +859,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         let none = with_world(|w| !w.dims[dim].track_curves.at.contains_key(&pos)).unwrap_or(true);
         if none
             && let Some(state) = lv.block_state(pos)
-            && shape_of(&*lv.host, state).is_some()
+            && shape_of(&*lv.host, state).is_some_and(|s| !s.is_portal())
             && super::property(&*lv.host, state, "turn").as_deref() == Some("true")
             && let Some(s) = super::with_props(&*lv.host, state, &[("turn", "false")])
         {

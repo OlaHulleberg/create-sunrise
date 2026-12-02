@@ -32,13 +32,15 @@
 //!   carriage carries, working where it is each tick and stalling their train.
 //! - `horn`: the driver's horn through the train's first steam whistle (`TrainHUD`, `HonkPacket`).
 //! - `doors`: carriages' sliding doors opening at stations by their door control.
+//! - `portal`: a straight track placed beside a nether portal is joined to a track beside the portal
+//!   in the other level (`TrackBlock.connectToPortal`), and removing one end removes the other
+//!   (`TrackBlockEntity.remove`).
+//! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
+//!   carriages connecting to the stationary ones at a station.
 //!
 //! Trains meeting on the track crash and derail (`Train.collideWithOtherTrains`, `crash`), standing
 //! where they met until the wrench puts them back; a train hurts the grounded mobs it meets
-//! (`handleDamageFromTrain`). Portal tracks are left out (`API_GAPS.md`: a portal's
-//! destination).
-//! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
-//!   carriages connecting to the stationary ones at a station.
+//! (`handleDamageFromTrain`).
 //!
 //! Every schedule instruction and condition is offered and run; carriages carry no fluid (a
 //! tank keeps only its block when moved), so a fluid threshold reads none. The package
@@ -68,6 +70,7 @@ mod coupling_draw;
 mod doors;
 pub(crate) mod gui;
 mod horn;
+mod portal;
 mod railway;
 mod relocate;
 mod riding;
