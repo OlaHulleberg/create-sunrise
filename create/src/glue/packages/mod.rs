@@ -2049,24 +2049,24 @@ fn chains_held(lv: &ServerLevel<'_>, player: PlayerRef) -> u32 {
         .sum()
 }
 
-/// `getChainsFromInventory(.., false)`: `cost` chains out of the inventory, held stack first, all
-/// or nothing. The stacks taken from, as they were (`items::refund` gives them back), or None.
+/// `getChainsFromInventory(.., false)`: `cost` chains out of the inventory in Create's order
+/// (`items::payable`), all or nothing. The stacks taken from, as they were (`items::refund` gives
+/// them back), or None.
 fn take_chains(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     mut cost: u32,
 ) -> Option<Vec<(super::items::Slot, ItemStack)>> {
     let mut plan = Vec::new();
-    for (i, s) in player.inventory_slots(&*lv.host).unwrap_or_default() {
-        if cost == 0 {
+    for (slot, s) in super::items::payable(&*lv.host, player, |s| {
+        s.item().name(&*lv.host) == "minecraft:iron_chain"
+    }) {
+        let n = s.count().min(cost);
+        if n == 0 {
             break;
         }
-        if s.item().name(&*lv.host) != "minecraft:iron_chain" {
-            continue;
-        }
-        let n = s.count().min(cost);
         cost -= n;
-        plan.push((super::items::Slot::Inventory(i), s, n));
+        plan.push((slot, s, n));
     }
     if cost != 0 {
         return None;
