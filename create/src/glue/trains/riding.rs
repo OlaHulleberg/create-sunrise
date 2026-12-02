@@ -200,7 +200,7 @@ fn dismount_rider(
     seat: Seat,
     stand: u32,
     rider: EntityRef,
-    to: Option<(usize, [f64; 3])>,
+    (dim, at): (usize, [f64; 3]),
 ) {
     let player = lv.host.player(seat.rider);
     SEATS.with_borrow_mut(|v| {
@@ -215,9 +215,6 @@ fn dismount_rider(
     if let Some(stand) = lv.host.entity(stand) {
         stand.discard(lv.host);
     }
-    let Some((dim, at)) = to else {
-        return;
-    };
     if let Some(id) = level_id(dim) {
         rider.teleport_to_level(lv.host, &id, at, rotation);
     }
@@ -413,16 +410,15 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .unwrap_or((false, None)),
             None => (false, None),
         };
-        match (stand, f, rider) {
-            (Some(e), Some(f), Some(_)) if !leaves => {
+        match (stand, f, rider, fate(leaves, f.is_some(), across)) {
+            (Some(e), Some(f), Some(_), Fate::Follow) => {
                 let to = f.seat(s.at.local);
                 if e.position(&*lv.host) != Some(to) {
                     e.teleport_to(lv.host, to, None);
                 }
             }
-            (Some(_), f, Some(rider)) if f.is_some() || across.is_some() => {
-                dismount_rider(lv, s, id, rider, across);
-            }
+            (Some(_), _, Some(rider), Fate::Cross(to)) => dismount_rider(lv, s, id, rider, to),
+            (_, _, Some(_), Fate::Wait) => {}
             _ => {
                 if let Some(e) = stand {
                     e.eject_passengers(lv.host);
@@ -431,6 +427,29 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 SEATS.with_borrow_mut(|v| v.retain(|v| v.state != (State::Seated { stand: id })));
             }
         }
+    }
+}
+
+/// What a seated rider's carriage does to them this tick.
+#[derive(Debug, PartialEq)]
+enum Fate {
+    /// The carriage is here: the seat follows it.
+    Follow,
+    /// The carriage has a place in the other level: they get off and are taken there
+    /// (`Carriage.DimensionalCarriageEntity.dismountPlayer` runs only then).
+    Cross((usize, [f64; 3])),
+    /// The carriage has left this level and has no place yet in the other: they stay seated.
+    Wait,
+    /// Nothing carries them.
+    Off,
+}
+
+fn fate(leaves: bool, in_level: bool, across: Option<(usize, [f64; 3])>) -> Fate {
+    match (leaves, in_level, across) {
+        (false, true, _) => Fate::Follow,
+        (true, _, Some(to)) | (false, false, Some(to)) => Fate::Cross(to),
+        (true, _, None) => Fate::Wait,
+        (false, false, None) => Fate::Off,
     }
 }
 
@@ -477,7 +496,7 @@ mod tests {
                 with_test_world(world, || {
                     SEATS.with_borrow_mut(|v| v.push(on_seat(7)));
                     let to = [41.0, 64.0, 0.5];
-                    dismount_rider(&mut s.level(), on_seat(7), 99, rider, Some((1, to)));
+                    dismount_rider(&mut s.level(), on_seat(7), 99, rider, (1, to));
                     assert_eq!(
                         s.level_teleports,
                         [(
@@ -508,7 +527,7 @@ mod tests {
                 with_test_world(world, || {
                     SEATS.with_borrow_mut(|v| v.push(on_seat(uuid)));
                     let to = [41.0, 64.0, 0.5];
-                    dismount_rider(&mut s.level(), on_seat(uuid), 99, mob, Some((1, to)));
+                    dismount_rider(&mut s.level(), on_seat(uuid), 99, mob, (1, to));
                     assert_eq!(
                         s.level_teleports,
                         [(
@@ -531,22 +550,19 @@ mod tests {
     }
 
     #[test]
-    fn a_rider_let_off_with_no_carriage_in_the_other_level_stays_where_they_are() {
-        isolated_assembly(
-            "glue::trains::riding::tests::a_rider_let_off_with_no_carriage_in_the_other_level_stays_where_they_are",
-            || {
-                let (mut s, world) = TestServer::with_carts(&[], |_| {});
-                s.join(7);
-                let rider = s.level().host.player(7).unwrap().entity();
-                with_test_world(world, || {
-                    SEATS.with_borrow_mut(|v| v.push(on_seat(7)));
-                    dismount_rider(&mut s.level(), on_seat(7), 99, rider, None);
-                    assert!(s.level_teleports.is_empty() && s.criteria.is_empty());
-                    assert_eq!(riders_of(3), [(0, [0, 0, 1], 7)]);
-                    forget();
-                });
-            },
-        );
+    fn a_rider_stays_seated_until_the_carriage_has_a_place_in_the_other_level() {
+        let to = (1, [41.0, 64.0, 0.5]);
+        // Gone from this level, the far presence not there yet: wait, whether or not the frame
+        // is still known.
+        assert_eq!(fate(true, true, None), Fate::Wait);
+        assert_eq!(fate(true, false, None), Fate::Wait);
+        // Then it is there: they cross.
+        assert_eq!(fate(true, true, Some(to)), Fate::Cross(to));
+        assert_eq!(fate(true, false, Some(to)), Fate::Cross(to));
+        // The carriage still here: the seat follows it.
+        assert_eq!(fate(false, true, Some(to)), Fate::Follow);
+        // Not here, not leaving, nowhere to go: nothing carries them.
+        assert_eq!(fate(false, false, None), Fate::Off);
     }
 
     #[test]
