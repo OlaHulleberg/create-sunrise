@@ -80,11 +80,7 @@ impl BlockEntityPart for BellDraw {
         if event.state.block() != states::key(Block::DeskBell) {
             return;
         }
-        let Some(id) = states::id(event.state) else {
-            return;
-        };
-        let Some(info) = super::super::client_table(host, |t| t.get(id).map(|(_, i)| *i)).flatten()
-        else {
+        let Some((_, info)) = super::super::client_state(host, event.state) else {
             return;
         };
         let draw = &mut *event.draw;

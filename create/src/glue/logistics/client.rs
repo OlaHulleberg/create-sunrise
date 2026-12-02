@@ -850,10 +850,8 @@ fn launch_local_player(host: &mut dyn ClientHost, s: &ejector::Shown) {
     let Some(facing) = host
         .level(host.dimension())
         .and_then(|l| l.block_state(&*host, s.pos))
-        .and_then(states::id)
-        .and_then(|id| {
-            super::super::client_table(&*host, |t| t.get(id).and_then(|(_, i)| i.facing)).flatten()
-        })
+        .and_then(|state| super::super::client_state(&*host, state))
+        .and_then(|(_, info)| info.facing)
     else {
         return;
     };

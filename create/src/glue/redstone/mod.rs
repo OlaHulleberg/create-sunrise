@@ -29,7 +29,7 @@
 
 mod analog;
 mod carried;
-mod client;
+pub(crate) mod client;
 pub(crate) mod clipboard_values;
 pub(crate) mod detectors;
 mod parts;
@@ -103,18 +103,12 @@ fn link_use_predicted(
     let Some(level) = host.level(host.dimension()) else {
         return false;
     };
-    let Some(id) = level
+    let Some(facing) = level
         .block_state(host, click.pos)
-        .and_then(super::states::id)
+        .and_then(|state| super::client_state(host, state))
+        .filter(|(b, _)| *b == Block::RedstoneLink)
+        .and_then(|(_, i)| i.facing)
     else {
-        return false;
-    };
-    let Some(facing) = super::client_table(host, |t| {
-        t.get(id)
-            .filter(|(b, _)| *b == Block::RedstoneLink)
-            .and_then(|(_, i)| i.facing)
-    })
-    .flatten() else {
         return false;
     };
     let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i]));
@@ -431,8 +425,7 @@ impl Subsystem for Redstone {
 /// The engine block at `pos` of this client's level, for Create's blocks.
 pub(crate) fn client_block_of(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Block> {
     let level = host.level(host.dimension())?;
-    let id = super::states::id(level.block_state(host, pos)?)?;
-    super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten()
+    super::client_state(host, level.block_state(host, pos)?).map(|(block, _)| block)
 }
 
 /// The block and state of engine id `state`, read so that a hook asked inside one of the glue's

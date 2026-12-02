@@ -189,11 +189,7 @@ impl BlockPart for RedstoneBlock {
             HostSide::Client(host) => return predict(host, event.state, event.click, true),
         };
         let held = event.click.stack.map(|s| s.item().name(&*host));
-        if held.is_none() {
-            // `useWithoutItem` takes an empty hand.
-            return Some(InteractionResult::TryWithEmptyHand);
-        }
-        use_block(host, event.state, event.click, held.as_deref())
+        use_block(host, event.state, event.click, held.as_deref(), true)
     }
 
     fn use_without_item(
@@ -205,7 +201,7 @@ impl BlockPart for RedstoneBlock {
             HostSide::Server(host) => host,
             HostSide::Client(host) => return predict(host, event.state, event.click, false),
         };
-        use_block(host, event.state, event.click, None)
+        use_block(host, event.state, event.click, None, false)
     }
 
     /// `ControllerRailBlock.onMinecartPass`: a cart on a controller rail going its way (or still)
@@ -401,10 +397,12 @@ fn toggles(may_build: bool, back: bool, wrench: bool) -> bool {
 /// The client's answer to a click on one of the redstone blocks, where Create's use does not
 /// wait for the server: `item_hook` for `useItemOn`, else `useWithoutItem`. A diode's
 /// (`BrassDiodeBlock.toggle`) and a latch's (`ToggleLatchBlock.useItemOn`,
-/// `PoweredLatchBlock.activated`) is `SUCCESS` when it flips, a threshold switch's
-/// (`ThresholdSwitchBlock.useItemOn`) whatever the hand holds but a wrench, an analog lever's
-/// (`AnalogLeverBlock.useWithoutItem`) always, a link's `toggleMode` while sneaking. A smart
-/// observer's filter slot and a link's frequency slots are `RightClickBlock` events.
+/// `PoweredLatchBlock.activated`) is `SUCCESS` when it flips and
+/// `PASS_TO_DEFAULT_BLOCK_INTERACTION` otherwise, with no `useWithoutItem` of their own; a
+/// threshold switch's (`ThresholdSwitchBlock.useItemOn`) whatever the hand holds but a wrench,
+/// an analog lever's (`AnalogLeverBlock.useWithoutItem`) always, with its dust, a link's
+/// `toggleMode` while sneaking. A smart observer's filter slot and a link's frequency slots are
+/// `RightClickBlock` events.
 fn predict(
     host: &mut dyn crate::platform::ClientHost,
     state: BlockState,
@@ -417,13 +415,19 @@ fn predict(
     let wrench = click.stack.map(|s| s.item().name(&*host)).as_deref() == Some("create:wrench");
     match block {
         Block::AnalogLever if item_hook => Some(InteractionResult::TryWithEmptyHand),
-        Block::AnalogLever => Some(InteractionResult::Success),
+        Block::AnalogLever => super::client::lever_clicked(host, click.pos, &info),
         Block::StockpileSwitch if item_hook => Some(if wrench {
             InteractionResult::TryWithEmptyHand
         } else {
             InteractionResult::Success
         }),
         Block::RedstoneLink if !item_hook && back => Some(InteractionResult::Success),
+        b if !item_hook
+            && (create_engine::world::diode_kind(b).is_some()
+                || create_engine::world::latch_kind(b).is_some()) =>
+        {
+            Some(InteractionResult::Pass)
+        }
         b if item_hook && create_engine::world::diode_kind(b).is_some() => {
             let may_build = player.may_build(&*host).unwrap_or(false);
             Some(if toggles(may_build, back, wrench) {
@@ -447,14 +451,26 @@ fn predict(
     }
 }
 
-/// A click on one of the redstone blocks, with `held` the item id in the clicking hand.
+/// A click on one of the redstone blocks, with `held` the item id in the clicking hand and
+/// `item_hook` whether it is `useItemOn` that asks.
 fn use_block(
     host: &mut dyn ServerHost,
     state: BlockState,
     click: &BlockClick<'_>,
     held: Option<&str>,
+    item_hook: bool,
 ) -> Option<InteractionResult> {
     let (block, info) = states::id(state).and_then(info)?;
+    let toggler = create_engine::world::diode_kind(block).is_some()
+        || create_engine::world::latch_kind(block).is_some();
+    if toggler && !item_hook {
+        // Brass diodes and latches have no `useWithoutItem`: the plain block's passes.
+        return Some(InteractionResult::Pass);
+    }
+    if item_hook && held.is_none() && !toggler {
+        // `useWithoutItem` takes an empty hand.
+        return Some(InteractionResult::TryWithEmptyHand);
+    }
     let player = host.player(click.player)?;
     let back = player.is_secondary_use_active(&*host).unwrap_or(false);
     let may_build = player.may_build(&*host).unwrap_or(false);
@@ -483,9 +499,10 @@ fn use_block(
         }
         b if create_engine::world::diode_kind(b).is_some() => {
             // BrassDiodeBlock.useItemOn -> `toggle`: not while sneaking, nor with a wrench, nor
-            // for a player who may not build. A click on its value box is the box's.
+            // for a player who may not build, which pass to the default interaction. A click on
+            // its value box is the box's.
             if !toggles(may_build, back, wrench) {
-                return None;
+                return Some(InteractionResult::TryWithEmptyHand);
             }
             let (_, s) = diode_of(block, &info)?;
             toggle_diode(&mut lv, pos, s.inverted);
@@ -494,12 +511,15 @@ fn use_block(
         b if create_engine::world::latch_kind(b).is_some() => {
             // ToggleLatchBlock.useItemOn: not for a player who may not build, nor while
             // sneaking, nor with a wrench. A powered latch held by its inputs passes the click
-            // on (`PoweredLatchBlock.activated`), so the held item is used.
+            // on (`PoweredLatchBlock.activated`), so the held item is used. Both pass to the
+            // default interaction.
             if !toggles(may_build, back, wrench) {
-                return None;
+                return Some(InteractionResult::TryWithEmptyHand);
             }
             let (kind, l) = latch_of(block, &info)?;
-            let n = create_engine::latch::activated(kind, &l)?;
+            let Some(n) = create_engine::latch::activated(kind, &l) else {
+                return Some(InteractionResult::TryWithEmptyHand);
+            };
             // `activated`: a lever click, 0.6 turning on, 0.5 turning off.
             let pitch = if l.powering { 0.5 } else { 0.6 };
             lv.play_block_sound("minecraft:block.lever.click", pos, 0.3, pitch);

@@ -5,7 +5,7 @@
 
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
-use crate::glue::{client_table, kinetics, models, states};
+use crate::glue::{client_state, kinetics, models, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
     ClientHost, Registrar, SoundPlay, Tag, Text,
@@ -297,14 +297,10 @@ impl BlockEntityPart for DisplayEntity {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some(id) = states::id(event.state) else {
+        let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
-        let Some((block, facing)) =
-            client_table(host, |t| t.get(id).map(|(b, i)| (b, i.facing))).flatten()
-        else {
-            return;
-        };
+        let facing = info.facing;
         let pos = event.pos;
         if display::is_nixie(block) {
             let Some(facing) = facing else {
@@ -381,10 +377,7 @@ fn signal_behind(
     let o = getfacing.opposite().offset();
     let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
     let level = host.level(host.dimension())?;
-    let id = states::id(level.block_state(host, at)?)?;
-    client_table(host, |t| t.get(id).map(|(b, _)| b))
-        .flatten()
-        .filter(|b| *b == Block::TrackSignal)?;
+    client_state(host, level.block_state(host, at)?).filter(|(b, _)| *b == Block::TrackSignal)?;
     let data = host.block_entity(level, at)?.data(host)?;
     Some(crate::glue::trains::signal_state_of(&data))
 }
@@ -536,8 +529,8 @@ pub(super) fn render_signal_glows(
         s.retain(|pos, l| {
             let block = level
                 .block_state(host, *pos)
-                .and_then(states::id)
-                .and_then(|id| client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten());
+                .and_then(|state| client_state(host, state))
+                .map(|(block, _)| block);
             if !block.is_some_and(|b| create_engine::dye::NIXIE_TUBES.contains(&b)) {
                 return false;
             }
@@ -716,11 +709,7 @@ pub(super) fn draw_carried(
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
-    let Some(id) = states::id(event.state) else {
-        return;
-    };
-    let Some(facing) = client_table(host, |t| t.get(id).and_then(|(_, i)| i.facing)).flatten()
-    else {
+    let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
         return;
     };
     draw_nixie_text(
@@ -745,11 +734,7 @@ fn draw_carried_board(
     let Some(b) = super::carried::board_of(c) else {
         return;
     };
-    let Some(id) = states::id(event.state) else {
-        return;
-    };
-    let Some(facing) = client_table(host, |t| t.get(id).and_then(|(_, i)| i.facing)).flatten()
-    else {
+    let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
         return;
     };
     let options = options(host);

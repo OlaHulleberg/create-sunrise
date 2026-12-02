@@ -167,15 +167,9 @@ impl BlockPart for TemplateBlock {
         let back = sneaking(&*lv.host, player);
         let item = click.stack.map(|s| s.item().name(&*lv.host));
         if dye::is_valve_handle(block) {
-            use_valve_handle(
-                &mut lv,
-                player,
-                click.pos,
-                block,
-                state,
-                item.as_deref(),
-                back,
-            )
+            // `ValveHandleBlock.useItemOn`: its turn is `onBlockActivated`
+            // (`interaction::item_use_overrides`).
+            Some(InteractionResult::TryWithEmptyHand)
         } else if dye::is_toolbox(block) {
             use_toolbox(&mut lv, click.pos, block, state, item.as_deref(), back)
         } else {
@@ -198,7 +192,13 @@ impl BlockPart for TemplateBlock {
         let mut lv = ServerLevel::new(host, &dimension)?;
         let (block, info, state) = block_at(&lv, click.pos)?;
         let back = sneaking(&*lv.host, player);
-        if dye::is_sliding_door(block) {
+        if dye::is_valve_handle(block) {
+            Some(InteractionResult::Pass)
+        } else if dye::is_toolbox(block) {
+            // `ToolboxBlock.useItemOn` passed a sneaking click on; the block has no
+            // `useWithoutItem`, so it passes too.
+            back.then_some(InteractionResult::Pass)
+        } else if dye::is_sliding_door(block) {
             use_door(&mut lv, click.pos, block, &info)
         } else if dye::is_postbox(block) {
             use_postbox(&mut lv, player, click.pos, block, click.hand, back)
@@ -211,8 +211,9 @@ impl BlockPart for TemplateBlock {
 }
 
 /// The client's answer to `useItemOn` on these blocks, as Create's returns it on a client: a
-/// valve handle has none (its turn is `onBlockActivated`, `board::right_click`'s), a toolbox
-/// (`ToolboxBlock.useItemOn`) takes every click but a sneaking one (a recolour or its menu).
+/// valve handle passes to the default interaction (its turn is `onBlockActivated`,
+/// `interaction::item_use_overrides`), a toolbox (`ToolboxBlock.useItemOn`) takes every click but a
+/// sneaking one, which passes to the default (a recolour or its menu).
 fn predict_item_on(
     host: &mut dyn crate::platform::ClientHost,
     event: &UseItemOnEvent<'_>,
@@ -235,7 +236,7 @@ fn predict_item_on(
 /// The client's answer to `useWithoutItem`: a sliding door's (`SlidingDoorBlock`) and a train
 /// trapdoor's (`TrainTrapdoorBlock`) are `sidedSuccess`, a postbox's is its port's
 /// (`PackagePortBlockEntity.use`: not while sneaking, `SUCCESS` on the client when it has its
-/// block entity); a valve handle and a toolbox have none.
+/// block entity); a valve handle and a toolbox have none, so they pass.
 fn predict_without_item(
     host: &mut dyn crate::platform::ClientHost,
     event: &UseWithoutItemEvent<'_>,
@@ -321,7 +322,7 @@ pub(crate) fn use_valve_handle(
     Some(InteractionResult::Success)
 }
 
-/// `ToolboxBlock.useItemOn`: sneaking passes (empty-handed, nothing opens); a dye of another
+/// `ToolboxBlock.useItemOn`: sneaking passes to the default interaction; a dye of another
 /// colour recolours it, its items kept (`onRemove` keeps the block entity for another
 /// toolbox); else its menu opens (the template's use).
 fn use_toolbox(
@@ -333,7 +334,7 @@ fn use_toolbox(
     back: bool,
 ) -> Option<InteractionResult> {
     if back {
-        return item.is_none().then_some(InteractionResult::Success);
+        return Some(InteractionResult::TryWithEmptyHand);
     }
     let to = item
         .and_then(DyeColor::of_item)
@@ -822,9 +823,8 @@ fn toolbox_totals(
     let toolbox = host
         .level(host.dimension())
         .and_then(|l| l.block_state(host, pos))
-        .map(states::id_or_none)
-        .and_then(|id| super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten())
-        .is_some_and(dye::is_toolbox);
+        .and_then(|state| super::client_state(host, state))
+        .is_some_and(|(block, _)| dye::is_toolbox(block));
     if !toolbox {
         return;
     }

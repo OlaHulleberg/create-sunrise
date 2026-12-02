@@ -378,10 +378,8 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         c.conveyors.retain(|p, _| {
             level
                 .and_then(|l| l.block_state(host, *p))
-                .and_then(super::states::id)
-                .and_then(|id| {
-                    super::super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten()
-                })
+                .and_then(|state| super::super::client_state(host, state))
+                .map(|(block, _)| block)
                 == Some(create_engine::Block::ChainConveyor)
         });
         c.hovered = None;

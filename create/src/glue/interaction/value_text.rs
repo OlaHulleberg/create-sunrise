@@ -58,8 +58,7 @@ fn looked(host: &dyn ClientHost) -> Option<([i32; 3], Dir)> {
 }
 
 fn shown_block(host: &dyn ClientHost, pos: [i32; 3]) -> Option<B> {
-    let id = block_at(host, pos);
-    let block = super::super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten()?;
+    let block = super::super::redstone::client_block_of(host, pos)?;
     text_of(block, 0, "").map(|_| block)
 }
 
@@ -74,9 +73,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     }
     // An option box's icon is drawn from its setting too (`hud::value_box_outline`).
     let icons = |p: [i32; 3]| {
-        let id = block_at(host, p);
-        super::super::client_table(host, |t| t.get(id).map(|(b, _)| b))
-            .flatten()
+        super::super::redstone::client_block_of(host, p)
             .is_some_and(|b| !super::values::option_icons(b).is_empty())
     };
     let Some(pos) = target.filter(|p| shown_block(host, *p).is_some() || icons(*p)) else {
@@ -120,10 +117,11 @@ pub(crate) fn draw(host: &dyn ClientHost, pos: [i32; 3], draw: &mut dyn BlockEnt
     let Some(block) = shown_block(host, at) else {
         return;
     };
-    let facing = super::super::client_table(host, |t| {
-        t.get(block_at(host, pos)).and_then(|(_, i)| i.facing)
-    })
-    .flatten();
+    let facing = host
+        .level(host.dimension())
+        .and_then(|l| l.block_state(host, pos))
+        .and_then(|state| super::super::client_state(host, state))
+        .and_then(|(_, info)| info.facing);
     let diode = matches!(block, B::PulseRepeater | B::PulseExtender | B::PulseTimer);
     let Some(value) = super::board::seen(pos) else {
         return;

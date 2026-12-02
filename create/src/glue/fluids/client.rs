@@ -119,14 +119,6 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
     }
 }
 
-fn client_block(
-    host: &dyn ClientHost,
-    state: crate::platform::BlockState,
-) -> Option<(Block, StateInfo)> {
-    let id = states::id(state)?;
-    super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-}
-
 struct FluidEntity;
 
 #[crate::platform::sunrise_part]
@@ -143,7 +135,7 @@ impl BlockEntityPart for FluidEntity {
         else {
             return;
         };
-        let block = client_block(&*event.subject.host(), state);
+        let block = crate::glue::client_state(&*event.subject.host(), state);
         let info = match block {
             Some((Block::SteamEngine, info)) => {
                 let Some(speed) = event
@@ -218,7 +210,7 @@ impl BlockEntityPart for FluidEntity {
         host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
-        let Some((block, _)) = client_block(host, event.state) else {
+        let Some((block, _)) = crate::glue::client_state(host, event.state) else {
             return;
         };
         match block {
@@ -248,7 +240,7 @@ impl BlockEntityPart for FluidEntity {
 
 impl FluidEntity {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some((block, info)) = client_block(host, event.state) else {
+        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
         match block {
