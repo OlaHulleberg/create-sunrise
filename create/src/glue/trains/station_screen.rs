@@ -17,6 +17,7 @@ use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost,
 };
+use create_engine::network::Place;
 use std::cell::RefCell;
 
 /// Server to client: the station's view; client to server: what was done on the screen.
@@ -277,7 +278,8 @@ pub fn forget() {
 /// The station's view now.
 fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     let dim = lv.dim;
-    let name = with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned()).flatten()?;
+    let place = Place { dim, pos };
+    let name = with_world(|w| w.railway.stations.get(&place).cloned()).flatten()?;
     let assembling = assembly::assembling(dim, pos);
     let bogeys = if assembling {
         assembly::assembly_track(lv, pos).map_or(0, |(_, b)| b.len() as i32)
@@ -286,16 +288,16 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     };
     let can_disassemble = assembly::can_disassemble(dim, pos);
     let train = with_world(|w| {
-        let r = &w.dims[dim].railway;
+        let r = &w.railway;
         // `getImminentTrain`: the train standing here, else the nearest bound here.
         let t = r
             .trains
             .iter()
-            .find(|t| t.train.bound && t.train.at_station == Some(pos))
+            .find(|t| t.train.bound && t.train.at_station == Some(place))
             .or_else(|| {
                 r.trains
                     .iter()
-                    .filter(|t| t.train.nav.as_ref().is_some_and(|n| n.station == pos))
+                    .filter(|t| t.train.nav.as_ref().is_some_and(|n| n.station == place))
                     .min_by(|a, b| {
                         let d = |t: &&create_engine::trains::TrainOnTrack| {
                             t.train.nav.as_ref().map_or(f64::MAX, |n| n.distance)
@@ -303,7 +305,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
                         d(a).total_cmp(&d(b))
                     })
             })?;
-        let present = t.train.at_station == Some(pos);
+        let present = t.train.at_station == Some(place);
         Some(TrainView {
             id: t.id,
             name: t.name.clone(),
@@ -331,7 +333,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
 
 /// `StationBlock.displayScreen`: the station's screen opens on `player`'s client.
 pub fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
-    super::railway::railway_ready(lv.dim);
+    super::railway::railway_ready();
     let Some(v) = view(lv, pos) else {
         return;
     };
@@ -417,7 +419,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         return;
     };
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].railway.stations.contains_key(&pos)) != Some(true) {
+    if with_world(|w| w.railway.stations.contains_key(&Place { dim, pos })) != Some(true) {
         return;
     }
     match edit {
@@ -440,7 +442,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         Edit::Train { id, name, icon, .. } => {
             let name: String = name.chars().take(TRAIN_NAME_MAX).collect();
             let column = with_world(|w| {
-                let t = w.dims[dim].railway.trains.iter_mut().find(|t| t.id == id)?;
+                let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
                 if !name.trim().is_empty() {
                     t.name = name;
                 }
@@ -449,12 +451,12 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
             })
             .flatten();
             if let Some(c) = column {
-                super::super::persist::mark_unsaved(dim, [c.0, c.1]);
+                super::super::persist::mark_unsaved(c.0, [c.1, c.2]);
             }
         }
         Edit::DropSchedule { .. } => {
             if let Some(train) = assembly::present_train(dim, pos) {
-                super::conductor::give_back_schedule(lv.host, player, dim, train);
+                super::conductor::give_back_schedule(lv.host, player, train);
             }
         }
         Edit::Doors { mode, .. } => super::doors::set_mode(&mut lv, pos, mode),
@@ -484,8 +486,8 @@ fn send_update(host: &mut dyn ServerHost, player: PlayerRef, view: &[u8]) {
 fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
     let dim = lv.dim;
     let changed = with_world(|w| {
-        let r = &mut w.dims[dim].railway;
-        match r.stations.get_mut(&pos) {
+        let r = &mut w.railway;
+        match r.stations.get_mut(&Place { dim, pos }) {
             Some(n) if *n != name => {
                 *n = name;
                 true
@@ -1455,7 +1457,7 @@ pub fn debug_command(
                     cyclic: true,
                     saved_progress: 0,
                 };
-                let ok = super::conductor::set_schedule(dim, train, schedule, false);
+                let ok = super::conductor::set_schedule(train, schedule, false);
                 format!(
                     "train {train} delivers and fetches \"{}\": {ok}",
                     rest.join(" ")
@@ -1465,7 +1467,7 @@ pub fn debug_command(
                 let Some(train) = assembly::present_train(dim, pos) else {
                     return format!("no train at {pos:?}");
                 };
-                let here = with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned())
+                let here = with_world(|w| w.railway.stations.get(&Place { dim, pos }).cloned())
                     .flatten()
                     .unwrap_or_default();
                 let schedule = create_engine::schedule::Schedule {
@@ -1476,7 +1478,7 @@ pub fn debug_command(
                     cyclic: false,
                     saved_progress: 0,
                 };
-                let ok = super::conductor::set_schedule(dim, train, schedule, false);
+                let ok = super::conductor::set_schedule(train, schedule, false);
                 format!(
                     "train {train} to {} and back to {here}: {ok}",
                     rest.join(" ")

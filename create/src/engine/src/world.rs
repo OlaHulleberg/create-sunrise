@@ -342,6 +342,9 @@ pub struct Dimension {
     /// Burners whose block changed: their heat is checked against their fuel's in the next tick
     /// (`BlazeBurnerBlockEntity.tick`'s `updateBlockState`, which a burner set by a command meets).
     pub burner_checks: Vec<[i32; 3]>,
+    /// Straight tracks that were placed: they look for a portal beside them in the next tick
+    /// (`TrackBlock.onPlace` schedules `tick`, whose `connectToPortal` does).
+    pub portal_checks: Vec<[i32; 3]>,
     burner_saved: HashMap<[i32; 3], crate::burner::Burner>,
     /// Redstone links and their networks; the saved frequencies and input of links not placed
     /// yet; links whose input to read again (placed, a neighbour changed, toggled); receivers
@@ -459,8 +462,6 @@ pub struct Dimension {
     /// Analog levers (`lever.rs`), smart observers and threshold switches (`observe.rs`).
     pub levers: crate::lever::Levers,
     pub detectors: crate::observe::Detectors,
-    /// Track, stations and signals, the graph built from them, and the trains on it.
-    pub railway: crate::trains::Railway,
     /// Chutes holding a stack: where it is (1 top, 0 bottom); the only ones that tick.
     /// Set through `set_chute_position`, which marks the column to be saved.
     pub chutes: HashMap<[i32; 3], f32>,
@@ -1359,6 +1360,9 @@ pub struct CreateWorld {
     /// One per level, by the glue's level index (`dimension_index` for the vanilla three, then
     /// mod dimensions in the order they open).
     pub dims: Vec<Dimension>,
+    /// Track, stations and signals of every level, the graph built from them, and the trains on
+    /// it (`GlobalRailwayManager`).
+    pub railway: crate::trains::Railway,
 }
 
 /// `minecraft:overworld` 0, `minecraft:the_nether` 1, `minecraft:the_end` 2.
@@ -1376,7 +1380,24 @@ impl CreateWorld {
         CreateWorld {
             table,
             dims: (0..3).map(|_| Dimension::default()).collect(),
+            railway: Default::default(),
         }
+    }
+
+    /// The railway's graph, built again first if track or any level's curves changed.
+    pub fn ensure_railway(&mut self) -> bool {
+        let Self { dims, railway, .. } = self;
+        railway.ensure(dims.iter().enumerate().map(|(i, d)| (i, &d.track_curves)))
+    }
+
+    /// `Railway::idle` over every level's curves.
+    pub fn railway_idle(&self) -> bool {
+        self.railway.idle(
+            self.dims
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (i, &d.track_curves)),
+        )
     }
 
     /// Level entity registration survives state changes and same-entity recolouring.
@@ -1507,6 +1528,7 @@ impl CreateWorld {
             d.brass.insert(pos, b);
             d.brass_initialize.push(pos);
         }
+        let place = crate::network::Place { dim, pos };
         match block {
             Block::TrackSignal => {
                 let kind = if info.cross_signal {
@@ -1515,16 +1537,16 @@ impl CreateWorld {
                     crate::network::SignalType::Entry
                 };
                 // `SignalBlock.getStateForPlacement`: its power is read when it is placed.
-                if !d.railway.signals.contains_key(&pos) {
+                if !self.railway.signals.contains_key(&place) {
                     d.redstone.push(pos);
                 }
-                d.railway.add_signal(pos, kind, info.powered);
+                self.railway.add_signal(place, kind, info.powered);
             }
-            Block::TrackStation => d.railway.add_station(pos),
+            Block::TrackStation => self.railway.add_station(place),
             Block::TrackObserver => {
-                d.railway.add_observer(pos, info.powered);
+                self.railway.add_observer(place, info.powered);
                 let filtered = d.observer_filters.contains_key(&pos);
-                d.railway.set_observer_filtered(pos, filtered);
+                self.railway.set_observer_filtered(place, filtered);
             }
             // `initialize`: an interface or contraption controls read their power when they join
             // (their own states change only as they are placed).
@@ -1541,9 +1563,9 @@ impl CreateWorld {
             }
             // `onPlace` → `updateState`: its power.
             Block::ControllerRail => d.rail_checks.push(pos),
-            Block::Track => d
+            Block::Track => self
                 .railway
-                .set_track(pos, info.track.unwrap_or(crate::track::TrackShape::Zo)),
+                .set_track(place, info.track.unwrap_or(crate::track::TrackShape::Zo)),
             _ => {}
         }
         if block == Block::GantryShaft {
@@ -2085,6 +2107,18 @@ impl CreateWorld {
             // above it, so the operator over that looks at once.
             self.dims[dim].notify_basin_contents([pos[0], pos[1] + 1, pos[2]]);
         }
+        if let Some((Block::Track, n)) = self.table.get(new)
+            && matches!(
+                n.track,
+                Some(crate::track::TrackShape::Xo | crate::track::TrackShape::Zo)
+            )
+            && !self
+                .table
+                .get(old)
+                .is_some_and(|(b, o)| b == Block::Track && o == n)
+        {
+            self.dims[dim].portal_checks.push(pos);
+        }
         // Another block: what comparators were told of the old one no longer holds.
         if !self.dims[dim].analog_levels.is_empty() {
             self.dims[dim].analog_levels.remove(&pos);
@@ -2255,7 +2289,7 @@ impl CreateWorld {
         if let Some(b) = rail(old)
             && rail(new) != Some(b)
         {
-            self.dims[dim].railway.remove(pos);
+            self.railway.remove(crate::network::Place { dim, pos });
         }
         // `BeltTunnelBlock.neighborChanged`: only a change of the block below asks `canSurvive`.
         if old != new {
@@ -2738,7 +2772,7 @@ impl CreateWorld {
         d.kinetics.column_unloaded(cx, cz);
         d.unloaded_columns.insert((cx, cz));
         // Its track leaves the graph; trains standing in it leave with it (saved with it).
-        d.railway.column_unloaded(cx, cz);
+        self.railway.column_unloaded(dim, cx, cz);
         d.lifts.column_unloaded(cx, cz);
         d.displays.column_unloaded(cx, cz);
         d.levers.column_unloaded(cx, cz);
@@ -5685,9 +5719,9 @@ impl CreateWorld {
     /// The trains in a column now (where their pivot bogey stands), to save with it: where
     /// their points are by the graph's nodes.
     pub fn column_trains(&mut self, dim: usize, cx: i32, cz: i32) -> Vec<TrainOnTrack> {
-        let r = &mut self.dims[dim].railway;
+        let r = &mut self.railway;
         let mut out = Vec::new();
-        for t in r.trains.iter_mut().filter(|t| t.column == (cx, cz)) {
+        for t in r.trains.iter_mut().filter(|t| t.column == (dim, cx, cz)) {
             t.train.remember(&r.net);
             out.push(t.clone());
         }
@@ -5695,8 +5729,8 @@ impl CreateWorld {
     }
 
     /// Trains saved with a column that joined: each gets a fresh id.
-    pub fn load_trains(&mut self, dim: usize, saved: Vec<TrainOnTrack>) -> Vec<u32> {
-        self.dims[dim].railway.load_trains(saved)
+    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
+        self.railway.load_trains(saved)
     }
 
     /// FluidTankBlockEntity.read state staged until each column member is found.
@@ -7771,6 +7805,32 @@ mod tests {
         assert!(w.dims[0].block_entities.registration_order(a) > original);
         w.block_changed(0, [6, 0, 0], 16, 13);
         assert_eq!(w.dims[0].block_entities.registration_order([6, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_straight_track_placed_looks_for_a_portal_beside_it() {
+        let names = [
+            ("create:track", vec![("shape", "xo")]),
+            ("create:track", vec![("shape", "zo")]),
+            ("create:track", vec![("shape", "te")]),
+            ("create:track", vec![("shape", "pd")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        for (state, due) in [(10, true), (11, true), (12, false), (13, false)] {
+            let pos = [state as i32, 0, 0];
+            w.block_changed(0, pos, 0, state);
+            assert_eq!(w.dims[0].portal_checks.contains(&pos), due, "{state}");
+        }
+        // Set to what it already is, it is not placed again.
+        w.dims[0].portal_checks.clear();
+        w.block_changed(0, [10, 0, 0], 10, 10);
+        assert!(w.dims[0].portal_checks.is_empty());
+        // A portal end laid over it by the glue is not looked at.
+        w.block_changed(0, [10, 0, 0], 10, 12);
+        assert!(w.dims[0].portal_checks.is_empty());
     }
 
     #[test]
@@ -10147,21 +10207,34 @@ mod tests {
         ));
         w.block_changed(0, [0, 0, 0], 0, 10);
         assert_eq!(w.take_redstone(0), [[0, 0, 0]], "placed: its power is read");
-        let s = w.dims[0].railway.signals[&[0, 0, 0]];
+        let s = w.railway.signals[&crate::network::Place {
+            dim: 0,
+            pos: [0, 0, 0],
+        }];
         assert_eq!((s.kind, s.powered), (SignalType::Entry, false));
         w.block_changed(0, [0, 0, 0], 10, 11);
         assert!(w.take_redstone(0).is_empty());
-        assert!(w.dims[0].railway.signals[&[0, 0, 0]].powered);
+        assert!(
+            w.railway.signals[&crate::network::Place {
+                dim: 0,
+                pos: [0, 0, 0]
+            }]
+                .powered
+        );
         w.neighbor_changed(0, [0, 0, 0], 11);
         assert_eq!(w.take_redstone(0), [[0, 0, 0]], "a neighbour changed");
         assert_eq!(w.powered(11), Some(true));
         w.block_changed(0, [0, 0, 0], 11, 12);
         assert_eq!(
-            w.dims[0].railway.signals[&[0, 0, 0]].kind,
+            w.railway.signals[&crate::network::Place {
+                dim: 0,
+                pos: [0, 0, 0]
+            }]
+                .kind,
             SignalType::Cross
         );
         w.block_changed(0, [0, 0, 0], 12, 0);
-        assert!(w.dims[0].railway.signals.is_empty());
+        assert!(w.railway.signals.is_empty());
     }
 
     #[test]

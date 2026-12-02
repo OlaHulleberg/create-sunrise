@@ -4,6 +4,14 @@ What the port still needs from Sunrise's mod API: when this list is empty, the p
 mixins and can be published to the mod registry. Keep it current: add an item when something is left out for want of
 API, and remove it once the API has it and the port uses it.
 
+## Levels
+
+- **A portal exit lookup, and a write to another level, in a level's tick**: `find_or_create_portal_exit` answers
+  `InTransaction` inside a level tick, and a level other than the ticking one is written only while it ticks (a write
+  from the server tick's end answers `Unavailable`). `AllPortalTracks.fromPortal` finds the exit and lays the far track in
+  one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is
+  forced meanwhile, as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
+
 ## Entities and movement
 
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
@@ -40,6 +48,10 @@ API, and remove it once the API has it and the port uses it.
   stack keeps one stack once a machine took from it, and the rest lies beside it as further items, where Create keeps
   it as the one entity. Create uses: calls vanilla `ItemEntity.setItem`
   ([`BasinBlock.java:149`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlock.java#L149), `updateEntityAfterFallOn`). Not filed.
+- **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
+  takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
+  block can be sent through it. Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
+  `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). Not filed.
 
 ## Contraptions
 

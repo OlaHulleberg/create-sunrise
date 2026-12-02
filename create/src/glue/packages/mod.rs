@@ -198,7 +198,7 @@ pub(crate) fn package_stations(
     lv: &ServerLevel<'_>,
     fetch: Option<&str>,
     aboard: &[ItemStack],
-) -> Vec<[i32; 3]> {
+) -> Vec<create_engine::network::Place> {
     station_ports::package_stations(lv, fetch, aboard)
 }
 

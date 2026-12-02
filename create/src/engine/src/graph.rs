@@ -20,12 +20,22 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// A node's level and where it is in it (`TrackNodeLocation`), as a portal listener gets it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeAt {
+    pub dim: usize,
+    pub at: Vec3,
+}
+
 /// An edge from one node to another: straight between them, or along `turn`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub from: usize,
     pub to: usize,
     pub turn: Option<Curve>,
+    /// Its nodes are in different levels (`TrackEdge.interDimensional`): a portal link, no
+    /// length, which any edge goes on to and from.
+    pub interdimensional: bool,
 }
 
 /// The nodes (their positions) and the edges leaving each (both ways of a piece of track are
@@ -33,16 +43,27 @@ pub struct Edge {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Vec3>,
+    /// The level of each node (`TrackNodeLocation.dimension`).
+    pub dims: Vec<usize>,
     pub edges: Vec<Edge>,
     /// The edges leaving each node (`getConnectionsFrom`).
     pub out: Vec<Vec<usize>>,
 }
 
 impl Graph {
-    pub fn node(&mut self, at: Vec3) -> usize {
+    pub fn node(&mut self, dim: usize, at: Vec3) -> usize {
         self.nodes.push(at);
+        self.dims.push(dim);
         self.out.push(Vec::new());
         self.nodes.len() - 1
+    }
+
+    /// Node `n` as a location.
+    pub fn spot(&self, n: usize) -> NodeAt {
+        NodeAt {
+            dim: self.dims[n],
+            at: self.nodes[n],
+        }
     }
 
     /// The same piece of track the other way.
@@ -61,23 +82,29 @@ impl Graph {
                 [c.normals[1], c.normals[0]],
             )
         });
+        let interdimensional = self.dims[a] != self.dims[b];
         self.out[a].push(self.edges.len());
         self.edges.push(Edge {
             from: a,
             to: b,
             turn,
+            interdimensional,
         });
         self.out[b].push(self.edges.len());
         self.edges.push(Edge {
             from: b,
             to: a,
             turn: back,
+            interdimensional,
         });
     }
 
-    /// `getLength`.
+    /// `getLength`: none across levels.
     pub fn length(&self, e: usize) -> f64 {
         let edge = &self.edges[e];
+        if edge.interdimensional {
+            return 0.0;
+        }
         match &edge.turn {
             Some(c) => c.length,
             None => {
@@ -130,8 +157,12 @@ impl Graph {
         normalize(sub(self.position(e, b), self.position(e, a)))
     }
 
-    /// `canTravelTo`: the next edge goes on within about 29° (`dot > 7/8`).
+    /// `canTravelTo`: the next edge goes on within about 29° (`dot > 7/8`), or either is a portal
+    /// link.
     pub fn can_travel_to(&self, e: usize, next: usize) -> bool {
+        if self.edges[e].interdimensional || self.edges[next].interdimensional {
+            return true;
+        }
         dot(self.direction(e, false), self.direction(next, true)) > 7.0 / 8.0
     }
 
@@ -160,14 +191,27 @@ pub struct Point {
 }
 
 impl Point {
+    /// `ignorePortals`.
+    pub fn ignore_portals(_: [NodeAt; 2]) -> bool {
+        false
+    }
+
+    /// The level of the node it leaves (`node1.getLocation().dimension`).
+    pub fn dim(&self, g: &Graph) -> usize {
+        g.dims[g.edges[self.edge].from]
+    }
+
     /// `TravellingPoint.travel`, forward: moves `distance` along, on to the next edge at an end
     /// (`select` chooses among several, given the edge it leaves and the candidates), stopping
-    /// at a dead end. The distance it really travelled.
+    /// at a dead end. Where it goes on along an edge with no length (a portal link), `portal`
+    /// is asked with the nodes it passes between, and a true stops it before (`IPortalListener`).
+    /// The distance it really travelled.
     pub fn travel(
         &mut self,
         g: &Graph,
         distance: f64,
         mut select: impl FnMut(usize, &[usize]) -> usize,
+        mut portal: impl FnMut([NodeAt; 2]) -> bool,
     ) -> f64 {
         self.blocked = false;
         let length = g.length(self.edge);
@@ -195,6 +239,14 @@ impl Point {
             } else {
                 targets[select(self.edge, &targets).min(targets.len() - 1)]
             };
+            if g.length(next) == 0.0
+                && portal([g.spot(g.edges[self.edge].to), g.spot(g.edges[next].to)])
+            {
+                travelled -= self.position - length;
+                self.position = length;
+                self.blocked = true;
+                break;
+            }
             self.edge = next;
             self.position -= length;
             length = g.length(next);
@@ -219,14 +271,28 @@ impl Point {
         g: &Graph,
         distance: f64,
         select: impl FnMut(usize, &[usize]) -> usize,
+        mut portal: impl FnMut([NodeAt; 2]) -> bool,
     ) -> f64 {
         if distance >= 0.0 {
-            return self.travel(g, distance, select);
+            return self.travel(g, distance, select, portal);
         }
         let mut back = self.flipped(g);
-        let travelled = back.travel(g, -distance, select);
+        // Backward, the listener gets the node it comes to first.
+        let travelled = back.travel(g, -distance, select, |[a, b]| portal([b, a]));
         *self = back.flipped(g);
         -travelled
+    }
+
+    /// `TravellingPoint.getPosition`: a block up along the track's normal.
+    pub fn lifted(&self, g: &Graph) -> Vec3 {
+        let length = g.length(self.edge);
+        let t = if length == 0.0 {
+            0.0
+        } else {
+            self.position / length
+        };
+        let (at, n) = (self.at(g), g.normal(self.edge, t));
+        [at[0] + n[0], at[1] + n[1], at[2] + n[2]]
     }
 
     /// Where it is in the world.
@@ -253,11 +319,11 @@ mod tests {
     /// east from the same node.
     fn junction() -> (Graph, usize) {
         let mut g = Graph::default();
-        let a = g.node([0.0, 0.0, 0.0]);
-        let b = g.node([10.0, 0.0, 0.0]);
-        let c = g.node([18.0, 0.0, 8.0]);
-        let d = g.node([18.0, 0.0, 20.0]);
-        let e = g.node([30.0, 0.0, 0.0]);
+        let a = g.node(0, [0.0, 0.0, 0.0]);
+        let b = g.node(0, [10.0, 0.0, 0.0]);
+        let c = g.node(0, [18.0, 0.0, 8.0]);
+        let d = g.node(0, [18.0, 0.0, 20.0]);
+        let e = g.node(0, [30.0, 0.0, 0.0]);
         g.connect(a, b, None);
         let turn = Curve::new(
             [[10.0, 0.0, 0.0], [18.0, 0.0, 8.0]],
@@ -285,7 +351,12 @@ mod tests {
         };
         let mut moved = 0.0;
         for _ in 0..40 {
-            moved += p.travel(&g, 0.8, |_, c| c.iter().position(|&e| e == turn).unwrap());
+            moved += p.travel(
+                &g,
+                0.8,
+                |_, c| c.iter().position(|&e| e == turn).unwrap(),
+                Point::ignore_portals,
+            );
         }
         assert!((moved - 32.0).abs() < 1e-6, "{moved}");
         let at = p.at(&g);
@@ -301,7 +372,7 @@ mod tests {
             |_: usize, c: &[usize]| c.iter().position(|&e| g.edges[e].turn.is_none()).unwrap();
         let mut travelled = 0.0;
         for _ in 0..40 {
-            travelled += q.travel(&g, 1.0, straight);
+            travelled += q.travel(&g, 1.0, straight, Point::ignore_portals);
         }
         assert!(q.blocked);
         assert!((travelled - 30.0).abs() < 1e-6, "{travelled}");
@@ -312,11 +383,116 @@ mod tests {
     fn a_sharp_corner_is_not_track() {
         // Two straight edges meeting at a right angle: no smooth way on.
         let mut g = Graph::default();
-        let a = g.node([0.0, 0.0, 0.0]);
-        let b = g.node([5.0, 0.0, 0.0]);
-        let c = g.node([5.0, 0.0, 5.0]);
+        let a = g.node(0, [0.0, 0.0, 0.0]);
+        let b = g.node(0, [5.0, 0.0, 0.0]);
+        let c = g.node(0, [5.0, 0.0, 5.0]);
         g.connect(a, b, None);
         g.connect(b, c, None);
         assert!(g.onward(0).is_empty());
+    }
+
+    /// A run east in level 0 to x = 10, a portal link to level 1 where it starts at x = 100, and
+    /// on east to x = 120.
+    fn portal() -> Graph {
+        let mut g = Graph::default();
+        let a = g.node(0, [0.0, 64.0, 0.5]);
+        let b = g.node(0, [10.0, 64.0, 0.5]);
+        let c = g.node(1, [100.0, 64.0, 0.5]);
+        let d = g.node(1, [120.0, 64.0, 0.5]);
+        g.connect(a, b, None);
+        g.connect(b, c, None);
+        g.connect(c, d, None);
+        g
+    }
+
+    #[test]
+    fn a_portal_link_has_no_length_and_any_edge_goes_on_over_it() {
+        let g = portal();
+        assert!(!g.edges[0].interdimensional && g.edges[2].interdimensional);
+        assert_eq!(g.length(2), 0.0);
+        assert_eq!(g.length(4), 20.0);
+        assert_eq!(g.onward(0), [2]);
+        assert_eq!(g.onward(2), [4]);
+        assert_eq!(g.onward(5), [3]);
+        // The east run is 10 blocks long; the point comes out on the other side with what is left.
+        let mut p = Point {
+            edge: 0,
+            position: 8.0,
+            blocked: false,
+        };
+        assert_eq!(p.travel(&g, 5.0, |_, c| c[0], Point::ignore_portals), 5.0);
+        assert_eq!(p.edge, 4);
+        assert_eq!(p.dim(&g), 1);
+        assert!((p.position - 3.0).abs() < 1e-9);
+        let at = p.at(&g);
+        assert!(
+            (at[0] - 103.0).abs() < 1e-6 && at[1] == 64.0 && at[2] == 0.5,
+            "{at:?}"
+        );
+        // And back: the same way over the link.
+        assert_eq!(
+            p.travel_signed(&g, -5.0, |_, c| c[0], Point::ignore_portals),
+            -5.0
+        );
+        assert_eq!((p.edge, p.dim(&g)), (0, 0));
+        assert!((p.position - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_listener_that_refuses_a_portal_holds_the_point_before_it() {
+        let g = portal();
+        let mut seen = Vec::new();
+        let mut p = Point {
+            edge: 0,
+            position: 8.0,
+            blocked: false,
+        };
+        let moved = p.travel(
+            &g,
+            5.0,
+            |_, c| c[0],
+            |nodes| {
+                seen.push(nodes);
+                true
+            },
+        );
+        assert!(p.blocked);
+        assert_eq!((p.edge, p.position), (0, 10.0));
+        assert_eq!(moved, 2.0);
+        assert_eq!(
+            seen,
+            [[
+                NodeAt {
+                    dim: 0,
+                    at: [10.0, 64.0, 0.5]
+                },
+                NodeAt {
+                    dim: 1,
+                    at: [100.0, 64.0, 0.5]
+                }
+            ]]
+        );
+        // Backward over it, the listener is told of the node the point comes to first.
+        let mut q = Point {
+            edge: 4,
+            position: 1.0,
+            blocked: false,
+        };
+        let mut back = Vec::new();
+        let moved = q.travel_signed(
+            &g,
+            -3.0,
+            |_, c| c[0],
+            |nodes| {
+                back.push(nodes);
+                true
+            },
+        );
+        assert!(q.blocked);
+        assert_eq!((q.edge, q.position), (4, 0.0));
+        // `travel` steps by t (`position / length`, then `incrementT`, as Create does), so the
+        // distance carries float noise: 19/20 + 3/20 is not exactly 22/20.
+        assert!((moved + 1.0).abs() < 1.0e-9, "{moved}");
+        assert_eq!(back, [[seen[0][0], seen[0][1]]]);
     }
 }

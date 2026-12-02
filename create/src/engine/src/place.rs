@@ -444,7 +444,7 @@ impl DoubleFace {
 }
 
 /// `Direction.getClockWise` of a horizontal direction.
-fn clockwise(d: Dir) -> Dir {
+pub fn clockwise(d: Dir) -> Dir {
     match d {
         Dir::North => Dir::East,
         Dir::East => Dir::South,

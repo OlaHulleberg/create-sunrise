@@ -102,7 +102,23 @@ pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false
 /// A linear chassis along x.
 pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
     "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
-const CART_STATES: [(&str, u16); 43] = [
+/// Create's track in each shape a portal track uses, without and with its block entity (`turn`).
+pub(super) const TRACK_XO: &str = "create:track[shape=xo,turn=false,waterlogged=false]";
+pub(super) const TRACK_XO_TURN: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
+pub(super) const TRACK_ZO: &str = "create:track[shape=zo,turn=false,waterlogged=false]";
+pub(super) const TRACK_ZO_TURN: &str = "create:track[shape=zo,turn=true,waterlogged=false]";
+pub(super) const TRACK_TE: &str = "create:track[shape=te,turn=false,waterlogged=false]";
+pub(super) const TRACK_TE_TURN: &str = "create:track[shape=te,turn=true,waterlogged=false]";
+pub(super) const TRACK_TN: &str = "create:track[shape=tn,turn=false,waterlogged=false]";
+pub(super) const TRACK_TN_TURN: &str = "create:track[shape=tn,turn=true,waterlogged=false]";
+pub(super) const TRACK_TS: &str = "create:track[shape=ts,turn=false,waterlogged=false]";
+pub(super) const TRACK_TS_TURN: &str = "create:track[shape=ts,turn=true,waterlogged=false]";
+pub(super) const TRACK_TW: &str = "create:track[shape=tw,turn=false,waterlogged=false]";
+pub(super) const TRACK_TW_TURN: &str = "create:track[shape=tw,turn=true,waterlogged=false]";
+/// A nether portal block in the plane of x, and in the plane of z.
+pub(super) const PORTAL_X: &str = "minecraft:nether_portal[axis=x]";
+pub(super) const PORTAL_Z: &str = "minecraft:nether_portal[axis=z]";
+const CART_STATES: [(&str, u16); 57] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -146,6 +162,20 @@ const CART_STATES: [(&str, u16); 43] = [
     (MAGNET, 0),
     (COG_Y, 0),
     (LINEAR_CHASSIS_X, 0),
+    (TRACK_XO, 0),
+    (TRACK_XO_TURN, 1),
+    (TRACK_ZO, 2),
+    (TRACK_ZO_TURN, 3),
+    (TRACK_TE, 4),
+    (TRACK_TE_TURN, 5),
+    (TRACK_TN, 6),
+    (TRACK_TN_TURN, 7),
+    (TRACK_TS, 8),
+    (TRACK_TS_TURN, 9),
+    (TRACK_TW, 10),
+    (TRACK_TW_TURN, 11),
+    (PORTAL_X, 0),
+    (PORTAL_Z, 1),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -159,7 +189,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE, SLIME, GRASS] {
+        for name in [AIR, BARREL, STONE, SLIME, GRASS, "minecraft:nether_portal"] {
             r.block_key(name);
         }
         let kind = r
@@ -184,6 +214,9 @@ pub(super) struct FakeCart {
     pub(super) pos: [f64; 3],
 }
 
+/// A recorded level teleport: who, to which level, where, and with what rotation.
+type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
+
 pub(in crate::glue) struct TestServer {
     pub(super) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
@@ -192,6 +225,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
+    /// Writes here answer `Unavailable`, as a level that is not ticking does.
+    pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
     /// state, as a neighbour update would, while still reporting its own success.
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
@@ -221,6 +256,10 @@ pub(in crate::glue) struct TestServer {
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     pub(super) teleports: Vec<EntityRef>,
+    /// The entities sent to another level: which, the level's id, where and the look they were given.
+    pub(super) level_teleports: Vec<Teleport>,
+    /// The yaw and pitch of the entities a test gave one.
+    pub(super) rotations: Vec<(EntityRef, [f32; 2])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
@@ -228,6 +267,8 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The engine's index of the level the fake one stands for: where the mod is told of writes.
+    dim: usize,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -264,6 +305,7 @@ impl TestServer {
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
+            unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
             writes: Vec::new(),
@@ -280,9 +322,12 @@ impl TestServer {
             mounted: None,
             removed: Vec::new(),
             teleports: Vec::new(),
+            level_teleports: Vec::new(),
+            rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             held_notices: None,
+            dim: 0,
         }
     }
 
@@ -406,7 +451,7 @@ impl TestServer {
             Some(held) => held.push((pos, old, new, flags)),
             None => {
                 use crate::glue::subsystem::Subsystem as _;
-                crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+                crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
             }
         }
     }
@@ -415,7 +460,7 @@ impl TestServer {
     pub(in crate::glue) fn release_notices(&mut self) {
         use crate::glue::subsystem::Subsystem as _;
         for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
-            crate::glue::kinetics::Kinetics.block_changed(0, pos, old, new, flags);
+            crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
         }
     }
 
@@ -429,12 +474,20 @@ impl TestServer {
     }
 
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
+        self.level_as(0, "minecraft:overworld")
+    }
+
+    /// The fake level as level `dim` of the engine, named `dimension`: the writes the mod is
+    /// told of are that level's, for tests of a link between two levels the one fake stands in
+    /// for (their positions must not meet).
+    pub(super) fn level_as<'a>(&'a mut self, dim: usize, dimension: &'a str) -> ServerLevel<'a> {
+        self.dim = dim;
         let level = self.fake.level.level();
         ServerLevel {
             host: self,
             level,
-            dim: 0,
-            dimension: "minecraft:overworld",
+            dim,
+            dimension,
         }
     }
 }
@@ -442,6 +495,7 @@ impl TestServer {
 crate::platform::__mod_api_impl_host_areas!(
     TestServer,
     except(
+        entities,
         block_entities,
         block_states,
         items,
@@ -476,7 +530,9 @@ crate::platform::__mod_api_impl_backend_areas!(
 crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
+        level_dimension,
         block_entities,
+        level_chunks,
         level_datapacks,
         entity_identity,
         entity_lifetime,
@@ -524,6 +580,13 @@ impl ServerHost for TestServer {
 
 impl crate::platform::Backend for TestServer {}
 impl crate::platform::BackendMut for TestServer {}
+
+/// The fake level has no entity but the players': an entity by id is the SDK fake's.
+impl EntitiesHost for TestServer {
+    fn entity(&self, id: u32) -> Option<EntityRef> {
+        self.fake.entity(id)
+    }
+}
 
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
@@ -900,6 +963,39 @@ impl LevelChunksBackend for TestServer {
     }
 }
 
+/// The fake level's portal lookup answers a fixed exit: the Overworld's exit portal of the
+/// portal track tests.
+impl LevelDimensionBackendMut for TestServer {
+    fn level_find_or_create_portal_exit(
+        &mut self,
+        level: LevelRef,
+        _: [i32; 3],
+        _: [f64; 2],
+    ) -> Result<crate::platform::PortalExit, crate::platform::PortalError> {
+        let exit = crate::platform::PortalExit::new(
+            level,
+            [100.5, 64.0, 100.5],
+            crate::platform::PortalRotation::new(
+                crate::platform::PortalAngle::Set(0.0),
+                crate::platform::PortalAngle::Set(0.0),
+            ),
+            None,
+        );
+        Ok(exit)
+    }
+}
+
+impl LevelChunksBackendMut for TestServer {
+    fn level_load_chunk(
+        &mut self,
+        _: LevelRef,
+        chunk: [i32; 2],
+    ) -> Result<(), crate::platform::ChunkLoadError> {
+        self.unloaded.remove(&chunk);
+        Ok(())
+    }
+}
+
 impl LevelBlocksBackend for TestServer {
     fn level_block_state(&self, _: LevelRef, pos: [i32; 3]) -> Option<BlockState> {
         self.blocks.get(&pos).copied().or(self.fill)
@@ -975,6 +1071,9 @@ impl LevelBlocksBackendMut for TestServer {
         state: BlockState,
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
+        if self.unavailable.contains(&pos) {
+            return Err(LevelWriteError::Unavailable);
+        }
         self.writes.push((pos, state, flags));
         self.glue_at_write
             .push(with_world(|w| w.dims[0].glue.clone()));
@@ -1190,6 +1289,13 @@ impl EntityPositionBackend for TestServer {
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.pos)
     }
+
+    fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
+        self.rotations
+            .iter()
+            .find(|(e, _)| *e == entity)
+            .map(|(_, r)| *r)
+    }
 }
 
 impl EntityPositionBackendMut for TestServer {
@@ -1205,6 +1311,18 @@ impl EntityPositionBackendMut for TestServer {
             .find(|cart| cart.entity == entity)
             .unwrap()
             .pos = pos;
+        true
+    }
+
+    fn entity_teleport_to_level(
+        &mut self,
+        entity: EntityRef,
+        dimension: &str,
+        pos: [f64; 3],
+        rotation: Option<[f32; 2]>,
+    ) -> bool {
+        self.level_teleports
+            .push((entity, dimension.to_owned(), pos, rotation));
         true
     }
 }

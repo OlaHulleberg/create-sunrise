@@ -2,6 +2,7 @@
 //! (`trains`, `station_names`, `track_curves` of the column's compound).
 
 use crate::platform::{Compound, Host, Tag};
+use create_engine::network::{NodeKey, Place};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Runtime, Schedule, Stack, State, TimeUnit,
 };
@@ -39,8 +40,8 @@ pub fn trains_to_nbt(
                             .iter()
                             .flat_map(|p| {
                                 let mut v = Vec::with_capacity(10);
-                                v.extend(p.from);
-                                v.extend(p.to);
+                                v.extend(p.from.key);
+                                v.extend(p.to.key);
                                 v.push(f(p.position));
                                 v.extend(p.at.map(f));
                                 v
@@ -73,12 +74,51 @@ pub fn trains_to_nbt(
                     speed: t.train.speed,
                     double_ended: t.train.double_ended,
                     heading: t.heading,
-                    at_station: t.train.at_station,
-                    nav: t.train.nav.as_ref().map(|n| n.station),
+                    at_station: t.train.at_station.map(|p| p.pos),
+                    nav: t.train.nav.as_ref().map(|n| n.station.pos),
                     behind: t.train.nav.as_ref().is_some_and(|n| n.behind),
                     throttle: t.train.throttle,
                 };
                 c.insert("motion".into(), Tag::IntArray(motion.encode()));
+                // Levels are named by id (their index changes between runs), and only when
+                // something is outside the column's level: saves of one-level trains read as
+                // they always did. After each point's two nodes come the station it stands at
+                // and the one it navigates to (-1: none).
+                let home = t.column.0;
+                let tail = [
+                    t.train.at_station.map(|p| p.dim),
+                    t.train.nav.as_ref().map(|n| n.station.dim),
+                ];
+                let away = t
+                    .train
+                    .placed
+                    .iter()
+                    .any(|p| p.from.dim != home || p.to.dim != home)
+                    || tail.iter().flatten().any(|d| *d != home);
+                if away {
+                    let mut palette: Vec<usize> = Vec::new();
+                    let mut index = |d: usize| {
+                        palette.iter().position(|p| *p == d).unwrap_or_else(|| {
+                            palette.push(d);
+                            palette.len() - 1
+                        }) as i32
+                    };
+                    let mut dims: Vec<i32> = Vec::new();
+                    for p in &t.train.placed {
+                        dims.push(index(p.from.dim));
+                        dims.push(index(p.to.dim));
+                    }
+                    dims.extend(tail.map(|d| d.map_or(-1, &mut index)));
+                    let ids: Vec<Tag> = palette
+                        .iter()
+                        .filter_map(|d| crate::glue::world::level_id(*d))
+                        .map(|id| Tag::String(id.as_str().into()))
+                        .collect();
+                    if ids.len() == palette.len() {
+                        c.insert("dimensions".into(), Tag::List(ids));
+                        c.insert("dims".into(), Tag::IntArray(dims));
+                    }
+                }
                 // `Derailed`.
                 if t.train.derailed {
                     c.insert("derailed".into(), Tag::Byte(1));
@@ -456,7 +496,7 @@ pub fn cargo_from_nbt(data: &Compound) -> Vec<Option<Tag>> {
 
 /// Trains saved with a column (`trains_to_nbt`); saves from before carriages (one block list,
 /// no `carriages`) are dropped.
-pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
+pub fn trains_from_nbt(host: &dyn Host, dim: usize, data: &Compound) -> Vec<TrainOnTrack> {
     let Some(Tag::List(list)) = data.get(&"trains".into()) else {
         return Vec::new();
     };
@@ -478,17 +518,49 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
             if p.len() < 20 || p.len() != b.len() * 20 {
                 return None;
             }
+            // Where each node and station is: the column's level unless the save names others
+            // (`dimensions`, `dims`; see `trains_to_nbt`).
+            let palette: Vec<usize> = match c.get(&"dimensions".into()) {
+                Some(Tag::List(l)) => l
+                    .iter()
+                    .map(|t| match t {
+                        Tag::String(id) => crate::glue::world::level_index(&id.to_string_lossy()),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+                _ => Vec::new(),
+            };
+            let named = ints(c, "dims").filter(|_| !palette.is_empty());
+            let level = |i: usize| match named {
+                Some(d) => match d.get(i) {
+                    Some(&k) if k < 0 => Some(None),
+                    Some(&k) => palette.get(k as usize).map(|d| Some(*d)),
+                    None => None,
+                },
+                None => Some(Some(dim)),
+            };
             let placed: Vec<Placed> = p
                 .as_chunks::<10>()
                 .0
                 .iter()
-                .map(|v| Placed {
-                    from: [v[0], v[1], v[2]],
-                    to: [v[3], v[4], v[5]],
-                    position: f(v[6]),
-                    at: [f(v[7]), f(v[8]), f(v[9])],
+                .enumerate()
+                .map(|(i, v)| {
+                    Some(Placed {
+                        from: NodeKey {
+                            dim: level(2 * i)??,
+                            key: [v[0], v[1], v[2]],
+                        },
+                        to: NodeKey {
+                            dim: level(2 * i + 1)??,
+                            key: [v[3], v[4], v[5]],
+                        },
+                        position: f(v[6]),
+                        at: [f(v[7]), f(v[8]), f(v[9])],
+                    })
                 })
-                .collect();
+                .collect::<Option<_>>()?;
+            let tail = placed.len() * 2;
+            let station_dim = |slot: usize| level(tail + slot).flatten().unwrap_or(dim);
             let carriages: Vec<CarriageShape> = k
                 .as_chunks::<3>()
                 .0
@@ -566,7 +638,10 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
             }
             // A train in transit without a schedule keeps its destination.
             let nav = m.nav.filter(|_| schedule.is_none()).map(|station| Nav {
-                station,
+                station: Place {
+                    dim: station_dim(1),
+                    pos: station,
+                },
                 distance: f64::MAX,
                 started_at: 0.0,
                 path: Vec::new(),
@@ -593,7 +668,10 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
                     double_ended: m.double_ended,
                     speed: m.speed,
                     nav,
-                    at_station: m.at_station,
+                    at_station: m.at_station.map(|pos| Place {
+                        dim: station_dim(0),
+                        pos,
+                    }),
                     manual: None,
                     throttle: m.throttle,
                     reserved: Vec::new(),
@@ -603,13 +681,14 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
                     speed_before_stall: None,
                     derailed: matches!(c.get(&"derailed".into()), Some(Tag::Byte(1))),
                     backwards: false,
+                    presence: Vec::new(),
                 },
                 cars,
                 heading: m.heading,
                 schedule,
                 runtime,
                 idle: 0,
-                column: (0, 0),
+                column: (dim, 0, 0),
                 sent_tick: 0,
                 sent_edge: usize::MAX,
                 fresh: true,
@@ -733,9 +812,167 @@ pub fn curves_from_nbt(data: &Compound) -> Vec<Saved> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_server::{TestServer, isolated_assembly};
     use super::{curves_of, curves_to_nbt, schedule_from_nbt, schedule_to_nbt};
+    use super::{trains_from_nbt, trains_to_nbt};
+    use crate::glue::world::with_test_world;
+    use crate::platform::{Compound, Tag};
+    use create_engine::network::{NodeKey, Place};
+    use create_engine::schedule::Runtime;
     use create_engine::schedule::{Condition, Entry, Instruction, Schedule, TimeUnit};
     use create_engine::track_curves::Saved;
+    use create_engine::trains::{BogeySize, CarriageShape, Placed, Train, TrainOnTrack};
+
+    /// A one-bogey train whose two placed points are in levels `at[0]` and `at[1]`, standing in
+    /// the column of level `column`.
+    fn train(column: usize, at: [usize; 2], station: Option<Place>) -> TrainOnTrack {
+        let placed = at
+            .map(|dim| Placed {
+                from: NodeKey {
+                    dim,
+                    key: [0, 64, 0],
+                },
+                to: NodeKey {
+                    dim,
+                    key: [8, 64, 0],
+                },
+                position: 1.5,
+                at: [1.5, 64.0, 0.5],
+            })
+            .to_vec();
+        TrainOnTrack {
+            id: 1,
+            train: Train {
+                points: Vec::new(),
+                bogeys: vec![BogeySize::Small],
+                carriages: vec![CarriageShape {
+                    first: 0,
+                    two: false,
+                    bogey_spacing: 0,
+                }],
+                spacing: Vec::new(),
+                double_ended: false,
+                speed: 0.0,
+                nav: None,
+                at_station: station,
+                manual: None,
+                throttle: 1.0,
+                reserved: Vec::new(),
+                placed,
+                bound: false,
+                stalled: false,
+                speed_before_stall: None,
+                derailed: false,
+                backwards: false,
+                presence: Vec::new(),
+            },
+            cars: vec![Vec::new()],
+            heading: [1, 0],
+            schedule: None,
+            runtime: Runtime::new(),
+            idle: 0,
+            column: (column, 0, 0),
+            sent_tick: 0,
+            sent_edge: usize::MAX,
+            fresh: true,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        }
+    }
+
+    fn saved(train: &TrainOnTrack, host: &dyn crate::platform::Host) -> Compound {
+        let list = trains_to_nbt(host, std::slice::from_ref(train), &|_| Vec::new(), &|_| {
+            None
+        });
+        Compound::from([("trains".into(), list)])
+    }
+
+    #[test]
+    fn trains_of_one_level_save_as_they_always_did_and_read_in_their_columns_level() {
+        isolated_assembly(
+            "glue::trains::saved::tests::trains_of_one_level_save_as_they_always_did_and_read_in_their_columns_level",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let data = saved(
+                        &train(
+                            0,
+                            [0, 0],
+                            Some(Place {
+                                dim: 0,
+                                pos: [3, 64, 1],
+                            }),
+                        ),
+                        &*lv.host,
+                    );
+                    let Some(Tag::List(list)) = data.get(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &list[0] else {
+                        panic!("not a train");
+                    };
+                    assert!(
+                        !c.contains_key(&"dimensions".into()) && !c.contains_key(&"dims".into())
+                    );
+                    // A save from before levels were named is the column's level throughout.
+                    let read = trains_from_nbt(&*lv.host, 2, &data);
+                    assert_eq!(read.len(), 1);
+                    let t = &read[0];
+                    assert!(
+                        t.train
+                            .placed
+                            .iter()
+                            .all(|p| p.from.dim == 2 && p.to.dim == 2)
+                    );
+                    assert_eq!(
+                        t.train.at_station,
+                        Some(Place {
+                            dim: 2,
+                            pos: [3, 64, 1]
+                        })
+                    );
+                    assert_eq!(t.column.0, 2);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn points_and_stations_in_other_levels_are_named_and_read_back() {
+        isolated_assembly(
+            "glue::trains::saved::tests::points_and_stations_in_other_levels_are_named_and_read_back",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let station = Place {
+                        dim: 1,
+                        pos: [3, 64, 1],
+                    };
+                    let data = saved(&train(0, [0, 1], Some(station)), &*lv.host);
+                    let Some(Tag::List(list)) = data.get(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &list[0] else {
+                        panic!("not a train");
+                    };
+                    let Some(Tag::List(names)) = c.get(&"dimensions".into()) else {
+                        panic!("no dimensions");
+                    };
+                    assert_eq!(names.len(), 2);
+                    let read = trains_from_nbt(&*lv.host, 0, &data);
+                    assert_eq!(read.len(), 1);
+                    let dims: Vec<usize> =
+                        read[0].train.placed.iter().map(|p| p.from.dim).collect();
+                    assert_eq!(dims, [0, 1]);
+                    assert_eq!(read[0].train.at_station, Some(station));
+                });
+            },
+        );
+    }
 
     #[test]
     fn schedules_keep_their_entries_and_conditions() {

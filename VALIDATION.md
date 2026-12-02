@@ -1,3 +1,17 @@
+## Portal tracks (#294) in game on Dev `ba1f24e` (branch `cs-integrator-portal-tracks`)
+
+| Case | Create | Port |
+|---|---|---|
+| Far end laid in a world where the far level was never loaded; forced chunk released after | link at once | Link at once; `forceload query` empty afterwards |
+| Train A to B across the portal (no rider) | the train crosses | Train present at B in the Nether |
+| Bound pair and train after quit and reload | kept | Both ends `turn=true`, train 1 present at B |
+| Exit blocked | a chat line says why, the track is removed | `Cannot place portal track:` / `Target location blocked`, track destroyed |
+| Seated player crossing (yaw 90 before) | `dismountPlayer` puts them off on the far side, they sit again, `train_portal` is awarded | Rode to the portal, crossed, was seated again on the same seat at the far end, yaw stayed 90, `train_portal` awarded (`advancements={create:train_portal=true}` passed) |
+| Mob on the second seat (pig, leashed to the player, seated before assembly) | crosses with the seat and sits again | Crossed A→B and B→A, each time `sit_entity` returned true on the far side |
+| Train after the crossing | arrives whole at B | Arrived at B only when the overworld chunks near the portal were loaded (see below) |
+
+Train stops short with its rear still in the overworld when no one is near the overworld end (the train is ticked by the chunk column it is in, which was unloaded); after `forceload add` there it reached B. Not changed here. Not run: quit with a link pending then reload, the train drawn on both sides mid-crossing (a train is not an entity, the control tool showed nothing).
+
 ## Curved track keeps its block entity (#706) in game on Dev `ba1f24e` (branch `cs-integrator-track-has-be`)
 
 | Case | Create | Port |

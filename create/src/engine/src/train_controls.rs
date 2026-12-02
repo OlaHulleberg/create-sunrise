@@ -59,6 +59,17 @@ impl Frame {
         }
     }
 
+    /// The frame of a carriage whose anchor (a block over the track along its tilt, as
+    /// `TravellingPoint.getPosition`) is `anchor`: its pivot is under that by what the frame lifts.
+    pub fn at_anchor(anchor: Vec3, front: Vec3, heading: [i32; 2]) -> Frame {
+        let flat = Frame::new([0.0; 3], front, heading);
+        let up = flat.to_world([0.5, 0.0, 0.5]);
+        Frame {
+            pivot: std::array::from_fn(|i| anchor[i] - up[i]),
+            ..flat
+        }
+    }
+
     /// Turned about up by the yaw (as `contraption::rotate` turns quarters).
     fn turn(&self, v: Vec3, sign: f64) -> Vec3 {
         let (s, c) = (sign * self.yaw).to_radians().sin_cos();
@@ -681,6 +692,18 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1.0e-9)
+    }
+
+    #[test]
+    fn a_frame_at_an_anchor_stands_under_it_along_its_tilt() {
+        // Level: the pivot a block under the anchor.
+        let level = Frame::at_anchor([10.0, 65.0, 5.0], [1.0, 0.0, 0.0], [1, 0]);
+        assert!(close(level.pivot, [10.0, 64.0, 5.0]) && (level.yaw, level.pitch) == (0.0, 0.0));
+        // Climbing east at 45 degrees, its up leans back (-x) by sin and up by cos.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let up = Frame::at_anchor([10.0, 65.0, 5.0], [h, h, 0.0], [1, 0]);
+        assert!((up.pitch - 45.0).abs() < 1.0e-9);
+        assert!(close(up.pivot, [10.0 + h, 65.0 - h, 5.0]));
     }
 
     #[test]
