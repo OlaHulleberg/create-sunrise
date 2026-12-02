@@ -2615,11 +2615,7 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
     };
     // `IceBlock.playerDestroy`: over a block that blocks motion or a liquid, water, where the
     // ice left nothing else.
-    if ice
-        && lv
-            .block_name(at)
-            .is_some_and(|n| crate::glue::is_air(&n))
-    {
+    if ice && lv.block_name(at).is_some_and(|n| crate::glue::is_air(&n)) {
         let under = [at[0], at[1] - 1, at[2]];
         if let Some(below) = lv.block_state(under) {
             let liquid = below
