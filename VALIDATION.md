@@ -33,6 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.
+
+| Case | Create | Port |
+|---|---|---|
+| An iron ingot right-clicked on the top of a depot | `SharedDepotBlockMethods.onUse`: the item moves onto the depot, the hand empties | The depot's `Items` holds the ingot and the inventory is empty |
+| A lava bucket right-clicked on a blaze burner with a smouldering blaze | `BlazeBurnerBlock.tryInsert`: fuel taken, an empty bucket back in the hand | `blaze=kindled`, `BurnerState {Fuel: 1, Remaining: 19968}`, inventory one `minecraft:bucket` |
+| An iron ingot right-clicked on a weighted ejector | `EjectorBlock.useItemOn` `:149-152` uses the shared depot `onUse`, which accepts only while `state == CHARGED` (`EjectorBlockEntity.java:125`) | The ejector took nothing and the ingot stayed in hand, with a motor beside it at 16 rpm and 200 ticks of wind-up. The same on `origin/main` (`92bb5c72`), so it is not a change of this branch |
+
+Not run: toolbox equip and dispose with a full inventory, package port take and put, sandpaper, basin and millstone clicks with a full inventory (an empty hand with a full inventory cannot be set up in survival: the item goes back to the empty selected slot), backtank pickup, crafter insert, lectern controller, belt slicer cost, chain conveyor, the shop. A weighted ejector launching an item at an obstacle could not be set up, since it never took an item by hand on either build.
+
 ## Tracks (#687) in game on Dev `ba1f24e` (branch `cs-integrator-tracks`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with `create:track` items, on a smooth stone floor.
