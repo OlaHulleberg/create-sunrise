@@ -1,0 +1,40 @@
+//! Create's trains on the track graph (`Train`, `Carriage`, `CarriageBogey`, `Navigation`,
+//! `TravellingPoint`, `ScheduleRuntime`'s driving, `StationBlockEntity.assemble`): a train is
+//! carriages on one or two bogeys each, every bogey two wheel points on the graph; carriages keep
+//! their spacing by Create's coupling stress, bogeys their wheel spacing by theirs. It finds its
+//! way to a station with Create's search (`findPathTo`, its penalties for stations, trains, red
+//! and redstone-red signals, never the wrong way past a one-sided signal), drives there with
+//! Create's speed control (top speed, acceleration, braking distance, the slow approach, slowing
+//! for curves, waiting before an entry signal whose section is held or a cross signal whose chain
+//! is, reserving the sections it is about to enter) and stops with its front just past the
+//! station. A schedule sends it from station to station; a player's controls drive it by hand.
+
+mod assembly;
+mod carriage;
+mod collision;
+mod controls;
+mod dimensional;
+mod geometry;
+mod motion;
+mod navigation;
+mod observers;
+mod railway;
+mod relocate;
+mod saved;
+mod signals;
+mod train;
+#[cfg(test)]
+mod test_support;
+
+pub use assembly::*;
+pub use carriage::*;
+pub use collision::*;
+pub use controls::*;
+pub use dimensional::*;
+pub use motion::*;
+pub use navigation::*;
+pub use observers::*;
+pub use railway::*;
+pub use saved::*;
+pub use signals::*;
+pub use train::*;

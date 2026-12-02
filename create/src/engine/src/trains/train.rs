@@ -1,0 +1,669 @@
+//! The train and its tick (`Train`, `Train.tick`, `Train.getNavigationPenalty`): its wheel points on the
+//! graph, its speed, what it was assembled facing and its schedule.
+
+/// `trainTopSpeed` (28 m/s), `trainTurningTopSpeed` (14 m/s) and `trainAcceleration` (3 m/s²)
+/// in blocks a tick.
+pub const TOP_SPEED: f64 = 28.0 / 20.0;
+
+pub const TURN_TOP_SPEED: f64 = 14.0 / 20.0;
+
+pub const ACCELERATION: f64 = 3.0 / 400.0;
+
+/// A point as saved and found again when the graph is built anew: its edge by its nodes, how
+/// far along, and where it was in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub from: NodeKey,
+    pub to: NodeKey,
+    pub position: f64,
+    pub at: Vec3,
+}
+
+/// A train's motion: its wheel points (two per bogey, the front bogey's first, all facing its
+/// front), its bogeys and carriages and the spacing between carriages (`carriageSpacing`), its
+/// speed (blocks a tick, positive toward its front), where it is going and the station it
+/// stands at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Train {
+    pub points: Vec<Point>,
+    pub bogeys: Vec<BogeySize>,
+    pub carriages: Vec<CarriageShape>,
+    pub spacing: Vec<i32>,
+    /// Controls face both ways (`doubleEnded`): it may drive backwards to a station.
+    pub double_ended: bool,
+    pub speed: f64,
+    pub nav: Option<Nav>,
+    pub at_station: Option<Place>,
+    pub manual: Option<Manual>,
+    /// The share of its top speed a driver may take (`throttle`, set by the HUD's wheel in
+    /// 1/18 steps; 1 at first).
+    pub throttle: f64,
+    /// Sections it holds ahead of a cross signal (`reservedSignalBlocks`).
+    pub reserved: Vec<usize>,
+    /// The points by their nodes, to find them on a graph built anew; `bound` while `points`
+    /// are on the current graph.
+    pub placed: Vec<Placed>,
+    pub bound: bool,
+    /// A carriage's actor holds it (`Carriage.stalled`, set by its contraption's actors each
+    /// tick), and the speed it had when it stalled (`speedBeforeStall`).
+    pub stalled: bool,
+    pub speed_before_stall: Option<f64>,
+    /// Crashed into another train (`derailed` with its `graph` gone): it stands where it is
+    /// until a wrench puts it back on the track (`TrainRelocator`).
+    pub derailed: bool,
+    /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
+    pub backwards: bool,
+    /// Where each carriage is in each level it is in (`Carriage.entities`), parallel to
+    /// `carriages`. Worked out again from the points, not saved.
+    pub presence: Vec<Vec<Dimensional>>,
+}
+
+/// What a tick did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    Still,
+    Moving,
+    Arrived,
+    /// Came to the end of the track (`status.endOfTrack`).
+    Blocked,
+}
+
+impl Train {
+    /// A train of single-bogey carriages on the track blocks `under` (front first), facing
+    /// `front` (a unit along the track), driven both ways: each bogey's wheels a wheel spacing
+    /// apart about its block's centre. None when a wheel would be off the track.
+    pub fn on_bogeys(net: &Network, under: &[Place], front: Vec3) -> Option<Train> {
+        let g = &net.graph;
+        let mut points = Vec::with_capacity(under.len() * 2);
+        let mut spacing = Vec::new();
+        for (i, b) in under.iter().enumerate() {
+            let loc = net.blocks.get(b)?;
+            let centre = Point {
+                edge: loc.edge,
+                position: loc.position,
+                blocked: false,
+            };
+            let at = centre.at(g);
+            let p = net.locate(b.dim, at, front)?;
+            let mut lead = p;
+            let mut trail = p;
+            lead.travel_signed(g, WHEEL_SPACING / 2.0, |_, _| 0, Point::ignore_portals);
+            trail.travel_signed(g, -WHEEL_SPACING / 2.0, |_, _| 0, Point::ignore_portals);
+            if lead.blocked || trail.blocked {
+                return None;
+            }
+            points.push(lead);
+            points.push(trail);
+            if i > 0 {
+                let a = under[i - 1];
+                spacing.push((a.pos[0] - b.pos[0]).abs() + (a.pos[2] - b.pos[2]).abs());
+            }
+        }
+        let mut t = Train {
+            points,
+            bogeys: vec![BogeySize::Small; under.len()],
+            carriages: (0..under.len())
+                .map(|first| CarriageShape {
+                    first,
+                    two: false,
+                    bogey_spacing: 0,
+                })
+                .collect(),
+            spacing,
+            double_ended: true,
+            speed: 0.0,
+            nav: None,
+            at_station: None,
+            manual: None,
+            throttle: 1.0,
+            reserved: Vec::new(),
+            placed: Vec::new(),
+            bound: true,
+            stalled: false,
+            speed_before_stall: None,
+            derailed: false,
+            backwards: false,
+            presence: Vec::new(),
+        };
+        t.remember(net);
+        t.manage(&net.graph);
+        Some(t)
+    }
+
+    /// Keeps where the points are by their nodes (before the graph is built anew, and to save).
+    pub fn remember(&mut self, net: &Network) {
+        if !self.bound {
+            return;
+        }
+        let g = &net.graph;
+        self.placed = self
+            .points
+            .iter()
+            .map(|p| {
+                let e = &g.edges[p.edge];
+                Placed {
+                    from: net.keys[e.from],
+                    to: net.keys[e.to],
+                    position: p.position,
+                    at: p.at(g),
+                }
+            })
+            .collect();
+    }
+
+    /// Finds the points on `net` again: on the edge between the same nodes, else at the same
+    /// place in the world. Its path is found again by the caller.
+    pub fn bind(&mut self, net: &Network) -> bool {
+        let g = &net.graph;
+        let mut points = Vec::with_capacity(self.placed.len());
+        for p in &self.placed {
+            let same = net.nodes.get(&p.from).and_then(|&a| {
+                let b = *net.nodes.get(&p.to)?;
+                g.out[a]
+                    .iter()
+                    .copied()
+                    .find(|&e| g.edges[e].to == b && p.position <= g.length(e) + 1.0e-6)
+            });
+            let point = match same {
+                Some(edge) => Some(Point {
+                    edge,
+                    position: p.position,
+                    blocked: false,
+                }),
+                None => net.locate(
+                    p.from.dim,
+                    p.at,
+                    sub(key_position(p.to.key), key_position(p.from.key)),
+                ),
+            };
+            match point {
+                Some(q) => points.push(q),
+                None => {
+                    self.bound = false;
+                    return false;
+                }
+            }
+        }
+        self.points = points;
+        self.bound = !self.points.is_empty() && self.points.len() == self.bogeys.len() * 2;
+        if self.bound {
+            self.manage(g);
+        }
+        self.bound
+    }
+
+    /// The leading point the way it moves (`forward`: toward its front), facing that way.
+    pub fn leading(&self, g: &Graph, forward: bool) -> Point {
+        if forward {
+            self.points[0]
+        } else {
+            self.points[self.points.len() - 1].flipped(g)
+        }
+    }
+
+    /// `Train.crash`: it stops navigating; not derailed yet, it bounces back at up to half a
+    /// block a tick and leaves the track.
+    pub fn crash(&mut self) {
+        self.nav = None;
+        self.manual = None;
+        self.reserved.clear();
+        if self.derailed {
+            return;
+        }
+        self.speed = -self.speed.clamp(-0.5, 0.5);
+        self.derailed = true;
+    }
+
+    /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to
+    /// the grid (its yaw a multiple of 90 degrees) for a train that faced `heading` when
+    /// assembled.
+    pub fn can_disassemble(&self, g: &Graph, heading: [i32; 2]) -> bool {
+        (0..self.carriages.len()).all(|c| {
+            let (_, front) = self.carriage_pose(g, c);
+            let (yaw, pitch) = yaw_pitch(front, heading);
+            !self.present_in_multiple_dimensions(c)
+                && pitch.abs() < 1.0e-3
+                && ((yaw.rem_euclid(90.0) + 1.0e-3) % 90.0) < 2.0e-3
+        })
+    }
+
+    /// Moves the train `distance` along (`Train.tick`'s carriage loop): each carriage (from the
+    /// back when running backwards) moves the distance the first moved, plus the coupling
+    /// stress to the carriages beside it (spacing less how far apart their facing anchors
+    /// are), halved toward the front and an eighth toward the back (three quarters and none when
+    /// `approaching` a station). The distance moved and whether the track ended.
+    pub fn travel(
+        &mut self,
+        g: &Graph,
+        distance: f64,
+        control: &mut Control,
+        approaching: bool,
+    ) -> (f64, bool) {
+        let n = self.carriages.len();
+        if self.points.is_empty() || n == 0 || distance == 0.0 {
+            return (0.0, false);
+        }
+        let stress: Vec<f64> = (1..n)
+            .map(|i| {
+                let target = f64::from(self.spacing.get(i - 1).copied().unwrap_or(0));
+                // `Train.tick`: the anchors of the facing ends in the level both are in, none
+                // (no stress) where they are in two.
+                let dim = self.points[self.ends(i).0].dim(g);
+                let actual = (dim == self.points[self.ends(i - 1).1].dim(g))
+                    .then(|| {
+                        let anchor = |c: usize| self.presence.get(c)?.iter().find(|d| d.dim == dim);
+                        let lead = anchor(i)?.leading_anchor(self.carriages[i].two)?;
+                        let trail = anchor(i - 1)?.trailing_anchor(self.carriages[i - 1].two)?;
+                        Some(self::distance(lead, trail))
+                    })
+                    .flatten();
+                target - actual.unwrap_or(target)
+            })
+            .collect();
+        let (leading_mod, trailing_mod) = if approaching {
+            (0.75, 0.0)
+        } else {
+            (0.5, 0.125)
+        };
+        let from_back = distance < 0.0;
+        let mut distance = distance;
+        let mut blocked = false;
+        let mut first_moved = 0.0;
+        for index in 0..n {
+            let i = if from_back { n - 1 - index } else { index };
+            let leading_stress = if i == 0 {
+                0.0
+            } else {
+                stress[i - 1] * -(if from_back { trailing_mod } else { leading_mod })
+            };
+            let trailing_stress = if i == n - 1 {
+                0.0
+            } else {
+                stress[i] * if from_back { leading_mod } else { trailing_mod }
+            };
+            let ahead = (i > 0).then(|| self.ends(i - 1).1);
+            let behind = (i + 1 < n).then(|| self.ends(i + 1).0);
+            let (moved, stopped) = self.carriage_travel(
+                g,
+                i,
+                distance + leading_stress + trailing_stress,
+                ahead,
+                behind,
+                control,
+            );
+            blocked |= stopped;
+            if index == 0 {
+                distance = moved;
+                first_moved = moved;
+            }
+        }
+        (first_moved, blocked)
+    }
+
+    /// `frontSignalListener`: a signal the front passed reserves the section beyond for it.
+    fn passed(net: &Network, occ: &mut Occupancy, before: Point, after: Point) {
+        let mut on = |edge: usize, from: f64, to: f64| {
+            for &(pos, mark) in &net.marks[edge] {
+                if let Mark::Signal(b) = mark
+                    && pos > from
+                    && pos <= to
+                {
+                    occ.reserve(net.beyond(b, side_of(edge)), b);
+                }
+            }
+        };
+        if before.edge == after.edge {
+            on(after.edge, before.position, after.position);
+        } else {
+            on(before.edge, before.position, f64::MAX);
+            on(after.edge, f64::MIN, after.position);
+        }
+    }
+
+    /// `Train.tick` with `Navigation.tick`: by hand while its controls are held, else the speed
+    /// toward the destination, else coasting to a stop; then the move. Arrived when its leading
+    /// point passes the station.
+    pub fn tick(&mut self, net: &Network, occ: &mut Occupancy, me: u32) -> Run {
+        for d in self.presence.iter_mut().flatten() {
+            d.range_changed = false;
+        }
+        if !self.bound || self.derailed {
+            return Run::Still;
+        }
+        // `Train.tick`: a stalled carriage holds the train where it is, its speed kept for when
+        // the actor lets go (no faster than a block a tick).
+        if self.stalled {
+            self.speed_before_stall.get_or_insert(self.speed);
+            self.speed = 0.0;
+            return Run::Still;
+        }
+        if let Some(s) = self.speed_before_stall.take() {
+            self.speed = s.clamp(-1.0, 1.0);
+        }
+        let g = &net.graph;
+        let steer = self.manual.map_or(0, |m| m.steer);
+        if let Some(m) = self.manual.filter(|m| m.throttle != 0.0) {
+            // The controls cancel its navigation.
+            self.nav = None;
+            self.reserved.clear();
+            self.drive(g, m);
+            let before = self.leading(g, self.speed >= 0.0);
+            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            Self::passed(net, occ, before, self.leading(g, self.speed >= 0.0));
+            if blocked {
+                self.speed = 0.0;
+                return Run::Blocked;
+            }
+            return if self.speed == 0.0 {
+                Run::Still
+            } else {
+                Run::Moving
+            };
+        }
+        let Some(mut nav) = self.nav.take() else {
+            // `tickPassiveSlowdown`.
+            self.reserved.clear();
+            if self.speed == 0.0 {
+                return Run::Still;
+            }
+            self.speed = if self.speed > 0.0 {
+                (self.speed - ACCELERATION).max(0.0)
+            } else {
+                (self.speed + ACCELERATION).min(0.0)
+            };
+            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            if blocked {
+                self.speed = 0.0;
+                return Run::Blocked;
+            }
+            return Run::Moving;
+        };
+        let dir = if nav.behind { -1.0 } else { 1.0 };
+        let braking = self.speed * self.speed / (2.0 * ACCELERATION);
+        let look_ahead = if self.at_station.is_some() { 4.5 } else { 0.0 };
+        let seen = self.scout(net, occ, me, &nav);
+        nav.signal = seen.signal;
+        // Stops half a block short of a signal it waits at.
+        let stop = seen.signal.map(|d| d - 0.5);
+        if let Some(s) = stop
+            && s <= 0.0
+        {
+            nav.ticks_waiting += 1;
+            self.speed = 0.0;
+            self.nav = Some(nav);
+            return Run::Still;
+        }
+        if seen.signal.is_none() {
+            nav.ticks_waiting = 0;
+        }
+        // Always overshoots a little, so the point crosses the target.
+        let target = stop.unwrap_or(nav.distance) + 0.25;
+        if target > 1.0 / 32.0 && self.at_station.is_some() {
+            // Doesn't leave until the signal ahead is green.
+            if seen.signal.is_some_and(|d| d < look_ahead) {
+                nav.ticks_waiting += 1;
+                self.nav = Some(nav);
+                return Run::Still;
+            }
+            self.at_station = None;
+        }
+        if target - self.speed.abs() < 1.0 / 32.0 {
+            self.speed = target.max(1.0 / 32.0) * dir;
+        } else {
+            let max_approach = TOP_SPEED * (target / 10.0);
+            if target < 10.0 && self.speed * dir > max_approach {
+                self.speed += (max_approach - self.speed.abs()) * 0.5 * dir;
+            } else {
+                let turn_top = TOP_SPEED.min(TURN_TOP_SPEED);
+                let mut target_speed = if target > braking {
+                    TOP_SPEED * dir
+                } else {
+                    0.0
+                };
+                if let Some(curve) = seen.curve {
+                    let slowing = braking - turn_top * turn_top / (2.0 * ACCELERATION);
+                    let turn = if curve > slowing { TOP_SPEED } else { turn_top } * dir;
+                    if turn.abs() < target_speed.abs() {
+                        target_speed = turn;
+                    }
+                }
+                // `approachTargetSpeed`.
+                if (target_speed - self.speed).abs() >= 1.0e-5 {
+                    self.speed = if self.speed < target_speed {
+                        (self.speed + ACCELERATION).min(target_speed)
+                    } else {
+                        (self.speed - ACCELERATION).max(target_speed)
+                    };
+                }
+            }
+        }
+        let approaching = nav.distance < 5.0;
+        let before = self.leading(g, !nav.behind);
+        let (moved, blocked) = self.travel(
+            g,
+            self.speed,
+            &mut Control::Path(&mut nav.path),
+            approaching,
+        );
+        Self::passed(net, occ, before, self.leading(g, !nav.behind));
+        nav.distance -= moved * dir;
+        if nav.distance <= 0.0 {
+            self.speed = 0.0;
+            self.at_station = Some(nav.station);
+            self.reserved.clear();
+            return Run::Arrived;
+        }
+        if blocked {
+            self.speed = 0.0;
+            self.reserved.clear();
+            return Run::Blocked;
+        }
+        self.nav = Some(nav);
+        Run::Moving
+    }
+}
+
+/// A carriage's blocks: offsets from its leading bogey's block, and states.
+pub type CarBlocks = Vec<([i32; 3], u32)>;
+
+/// An assembled train: its motion, each carriage's blocks (offset from its leading bogey's
+/// block, state), the way its front faced when assembled (a unit along x or z) and its schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrainOnTrack {
+    pub id: u32,
+    pub train: Train,
+    pub cars: Vec<CarBlocks>,
+    pub heading: [i32; 2],
+    pub schedule: Option<Schedule>,
+    pub runtime: Runtime,
+    /// Ticks since it last arrived (no cargo moves: `IdleCargoCondition` counts them all).
+    pub idle: i32,
+    /// For the glue: when clients were last told of it, the leading edge then, and whether
+    /// they must get its blocks.
+    pub sent_tick: u64,
+    pub sent_edge: usize,
+    pub fresh: bool,
+    /// Its name (`Train.name`; empty: `train.unnamed`) and icon (`TrainIconType`: 0
+    /// traditional, 1 electric, 2 modern).
+    pub name: String,
+    pub icon: u8,
+    /// Players seated on it (`countPlayerPassengers`), as the glue last counted them.
+    pub players: i32,
+    /// What the glue measured for its schedule before this tick (taken by the tick).
+    pub probes: Probes,
+}
+
+impl TrainOnTrack {
+    /// `Train.getNavigationPenalty`.
+    pub fn navigation_penalty(&self) -> i32 {
+        if self.schedule.is_none() || self.runtime.paused {
+            return IDLE_TRAIN;
+        }
+        if let Some(nav) = &self.train.nav {
+            if nav.signal.is_some() && nav.ticks_waiting > 0 {
+                return WAITING_TRAIN + (nav.ticks_waiting / 20).min(1000);
+            }
+            if nav.distance < 50.0 {
+                return ARRIVING_TRAIN;
+            }
+        }
+        ANY_TRAIN
+    }
+
+    /// Where its first carriage is (its leading bogey's anchor).
+    pub fn position(&self, net: &Network) -> Vec3 {
+        if self.train.bound {
+            self.train.carriage_pose(&net.graph, 0).0
+        } else {
+            let p = &self.train.placed;
+            match (p.first(), p.get(1)) {
+                (Some(a), Some(b)) => mid(a.at, b.at),
+                (Some(a), None) => a.at,
+                _ => [0.0; 3],
+            }
+        }
+    }
+
+    /// The level of its first wheel.
+    pub fn level(&self, net: &Network) -> usize {
+        let dim = if self.train.bound {
+            self.train
+                .points
+                .first()
+                .map(|p| net.keys[net.graph.edges[p.edge].from].dim)
+        } else {
+            self.train.placed.first().map(|p| p.from.dim)
+        };
+        dim.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::SignalType;
+    use crate::schedule::{Condition, Entry, TimeUnit};
+    use crate::track_curves::{Curves, Saved};
+
+    #[test]
+    fn a_train_runs_the_curve_to_a_station_and_stops_there() {
+        let mut r = l_shape();
+        // Stations beside x = -30 on the x straight and z = 40 on the z straight.
+        r.add_station(at([-30, 64, 1]));
+        r.add_station(at([11, 64, 40]));
+        let curves = l_curves();
+        assert!(r.ensure(std::iter::once((0, &curves))));
+        assert_eq!(r.net.stations.len(), 2);
+        let i = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
+        let south = r.station_index(at([11, 64, 40])).unwrap();
+        assert!(r.navigate(i, &[south]));
+        let nav = r.trains[i].train.nav.clone().unwrap();
+        assert!(!nav.behind);
+        // Its front wheel is a block east of x = -29.5; the station's track centre is at
+        // z = 40.5: 31.5 + 11.78 + 32.5 along the track.
+        assert!((nav.distance - 75.75).abs() < 0.1, "{}", nav.distance);
+        let mut events = Vec::new();
+        let mut ticks = 0;
+        let mut top = 0.0f64;
+        let mut in_turn = 0.0f64;
+        loop {
+            r.tick(&mut events);
+            ticks += 1;
+            let t = &r.trains[i].train;
+            top = top.max(t.speed);
+            if r.net.graph.edges[t.points[0].edge].turn.is_some() {
+                in_turn = in_turn.max(t.speed);
+            }
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+            assert!(ticks < 2000, "never arrived");
+        }
+        let t = &r.trains[i].train;
+        assert_eq!(t.at_station, Some(at([11, 64, 40])));
+        assert_eq!(t.speed, 0.0);
+        let front = t.points[0].at(&r.net.graph);
+        assert!(
+            (front[0] - 10.5).abs() < 1e-6 && (front[2] - 40.5).abs() < 0.5,
+            "stops within half a block: {front:?}"
+        );
+        // Facing south now: the pose turned a quarter.
+        let (_, heading) = t.carriage_pose(&r.net.graph, 0);
+        assert!(heading[2] > 0.99, "{heading:?}");
+        assert!(top <= TOP_SPEED + 1e-9);
+        assert!(
+            in_turn <= TURN_TOP_SPEED + ACCELERATION + 1e-9,
+            "slowed for the turn: {in_turn}"
+        );
+        // And back the other way: it backs out (its front still faces south).
+        let west = r.station_index(at([-30, 64, 1])).unwrap();
+        assert!(r.navigate(i, &[west]));
+        assert!(r.trains[i].train.nav.as_ref().unwrap().behind);
+        loop {
+            r.tick(&mut events);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+            ticks += 1;
+            assert!(ticks < 4000, "never came back");
+        }
+        let back = r.trains[i].train.points[1].at(&r.net.graph);
+        assert!((back[0] + 29.5).abs() < 0.5, "{back:?}");
+    }
+
+    #[test]
+    fn a_long_straight_run_reaches_top_speed() {
+        let mut r = Railway::default();
+        let mut t = HashMap::new();
+        line(&mut t, [0, 64, 0], [1, 0, 0], 500, TrackShape::Xo);
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        r.add_station(at([410, 64, 1]));
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let i = assemble(&mut r, &[[9, 64, 0]], [1.0, 0.0, 0.0]);
+        assert!(r.navigate(i, &[0]));
+        let (mut events, mut ticks, mut top) = (Vec::new(), 0, 0.0f64);
+        loop {
+            r.tick(&mut events);
+            ticks += 1;
+            top = top.max(r.trains[i].train.speed);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+            assert!(ticks < 2000, "never arrived");
+        }
+        assert!((top - TOP_SPEED).abs() < 1e-9, "reaches 28 m/s: {top}");
+        // 187 ticks (131 blocks) to reach top speed, as long to brake, the rest at 1.4 a tick.
+        assert!((440..520).contains(&ticks), "{ticks}");
+        let front = r.trains[i].train.points[0].at(&r.net.graph);
+        assert!((front[0] - 410.5).abs() < 0.5, "{front:?}");
+    }
+
+    #[test]
+    fn a_train_runs_over_a_portal_link_into_the_other_level_at_its_speed() {
+        let mut r = portal_railway();
+        let i = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[i].train.speed = 0.6;
+        let mut events = Vec::new();
+        let mut blocked = false;
+        for _ in 0..25 {
+            r.tick(&mut events);
+            blocked |= events.iter().any(|e| e.run == Run::Blocked);
+        }
+        assert!(!blocked && !r.trains[i].train.derailed);
+        // Coasting loses `ACCELERATION` a tick: 25 ticks run 25 · 0.6 − 0.0075 · (1 + … + 25)
+        // = 12.5625 blocks, the link with no length in between. The front wheel started at 31.5
+        // and the portal is at 41; the back wheel two blocks behind it.
+        let t = &r.trains[i].train;
+        assert!((t.speed - 0.4125).abs() < 1e-9, "{}", t.speed);
+        let g = &r.net.graph;
+        let (front, back) = (t.points[0].at(g), t.points[1].at(g));
+        assert_eq!(t.points[0].dim(g), 1);
+        assert_eq!(t.points[1].dim(g), 1);
+        assert!((front[0] - 103.0625).abs() < 1e-4, "{front:?}");
+        assert!((back[0] - 101.0625).abs() < 1e-4, "{back:?}");
+        assert_eq!((front[1], front[2]), (64.0, 0.5));
+        assert_eq!(r.trains[i].level(&r.net), 1);
+    }
+}
