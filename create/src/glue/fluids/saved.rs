@@ -145,7 +145,7 @@ pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
         count: int(h, "Count").clamp(1, MAX_HELD_COUNT) as u8,
         position,
         prev: position,
-        from: create_engine::kinetics::Dir::ALL[int(h, "From").clamp(0, 5) as usize],
+        from: create_engine::kinetics::Dir::from_index(int(h, "From").clamp(0, 5))?,
     })
 }
 
@@ -266,7 +266,7 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                         ("Item".into(), Tag::String(h.item.as_str().into())),
                         ("Count".into(), Tag::Int(i32::from(h.count))),
                         ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
-                        ("From".into(), Tag::Int(h.from as i32)),
+                        ("From".into(), Tag::Int(h.from.index())),
                     ])),
                 );
             }
@@ -415,6 +415,23 @@ mod tests {
         assert_eq!(count(99), 99);
         assert_eq!(count(100), 99);
         assert_eq!(count(i32::MAX), 99);
+    }
+
+    #[test]
+    fn drain_held_from_out_of_range_reads_as_the_nearest_face() {
+        use create_engine::kinetics::Dir;
+        let from = |n: i32| {
+            let mut c = drain_with(Tag::Float(0), 0);
+            let Some(Tag::Compound(h)) = c.get_mut(&"HeldItem".into()) else {
+                unreachable!()
+            };
+            h.insert("From".into(), Tag::Int(n));
+            drain_of(&c).held.unwrap().from
+        };
+        assert_eq!(from(i32::MIN), Dir::Down);
+        assert_eq!(from(-1), Dir::Down);
+        assert_eq!(from(3), Dir::South);
+        assert_eq!(from(6), Dir::East);
     }
 
     #[test]

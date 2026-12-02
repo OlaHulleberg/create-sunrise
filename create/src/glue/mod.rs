@@ -46,7 +46,7 @@ pub mod world;
 mod temp_dir;
 
 use crate::platform::text::TextContent;
-use crate::platform::{ClientHost, Host, ItemStack, ServerHost, Text};
+use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Text};
 use create_engine::world::StateTable;
 use server::ServerLevel;
 use std::cell::RefCell;
@@ -90,9 +90,59 @@ pub(crate) fn finite_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+/// A saved float kept as its bits in an int: the NaN or infinity a damaged save holds reads
+/// as 0.
+pub(crate) fn f32_from_int_bits(bits: i32) -> f32 {
+    finite_f32(f32::from_bits(bits as u32))
+}
+
+/// `items` as whole records of `N`; none where a partial record trails, since every record
+/// after it would be misaligned.
+pub(crate) fn records<const N: usize, T>(items: &[T]) -> Option<&[[T; N]]> {
+    let (chunks, rest) = items.as_chunks::<N>();
+    rest.is_empty().then_some(chunks)
+}
+
+/// `ints` as records of `N` ints, each with the entry of `items` beside it; none when the last
+/// record is partial or the counts differ (a damaged save reads as nothing, never as a part).
+pub(crate) fn paired<'a, const N: usize>(
+    ints: &'a [i32],
+    items: &'a [Tag],
+) -> Option<impl Iterator<Item = (&'a [i32; N], &'a Tag)>> {
+    let chunks = records::<N, _>(ints)?;
+    (chunks.len() == items.len()).then(|| chunks.iter().zip(items))
+}
+
+/// `tag` under `key` of `data`, or no `key` at all for none: a compound written before keeps no
+/// entry that has nothing to say now.
+pub(crate) fn put_or_remove(data: &mut Compound, key: &str, tag: Option<Tag>) {
+    match tag {
+        Some(t) => {
+            data.insert(key.into(), t);
+        }
+        None => {
+            data.remove(&key.into());
+        }
+    }
+}
+
 /// A saved double: the NaN or infinity a damaged save holds reads as 0.
 pub(crate) fn finite_f64(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
+}
+
+/// A saved double kept as two ints, high half first: the NaN or infinity a damaged save holds
+/// reads as 0.
+pub(crate) fn f64_from_halves(hi: i32, lo: i32) -> f64 {
+    finite_f64(f64::from_bits(
+        (u64::from(hi as u32) << 32) | u64::from(lo as u32),
+    ))
+}
+
+/// A double as the two ints [`f64_from_halves`] reads, high half first.
+pub(crate) fn f64_to_halves(v: f64) -> (i32, i32) {
+    let bits = v.to_bits();
+    ((bits >> 32) as u32 as i32, bits as u32 as i32)
 }
 
 /// A saved fraction (a progress, a lid, a position along a belt): within 0 to 1, and 0 for what
@@ -510,6 +560,78 @@ mod float_tests {
         }
         assert_eq!(finite_f32(-90.5), -90.5);
         assert_eq!(finite_f64(12.25), 12.25);
+    }
+
+    #[test]
+    fn a_double_kept_as_two_ints_round_trips() {
+        for v in [0.0, 12.25, -3.5e10, f64::MIN_POSITIVE, f64::MAX, -64.0] {
+            let (hi, lo) = f64_to_halves(v);
+            assert_eq!(f64_from_halves(hi, lo), v);
+        }
+        let (hi, lo) = f64_to_halves(-2.0);
+        assert!(hi < 0);
+        assert_eq!(f64_from_halves(hi, lo), -2.0);
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (hi, lo) = f64_to_halves(v);
+            assert_eq!(f64_from_halves(hi, lo), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_float_kept_as_int_bits_reads_finite() {
+        for v in [0.0f32, 1.5, -90.5, f32::MAX] {
+            assert_eq!(f32_from_int_bits(v.to_bits() as i32), v);
+        }
+        assert_eq!(f32_from_int_bits((-1.0f32).to_bits() as i32), -1.0);
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(f32_from_int_bits(v.to_bits() as i32), 0.0);
+        }
+    }
+
+    #[test]
+    fn records_split_whole_records_and_refuse_a_ragged_tail() {
+        assert_eq!(
+            records::<3, _>(&[1, 2, 3, 4, 5, 6]),
+            Some(&[[1, 2, 3], [4, 5, 6]][..])
+        );
+        assert_eq!(records::<4, i32>(&[]), Some(&[][..]));
+        assert_eq!(records::<3, _>(&[1, 2, 3, 4]), None);
+        assert_eq!(records::<2, _>(&[7]), None);
+    }
+
+    #[test]
+    fn records_split_bytes_too() {
+        assert_eq!(records::<2, u8>(&[1, 2, 3, 4]), Some(&[[1, 2], [3, 4]][..]));
+        assert_eq!(records::<2, u8>(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn put_or_remove_inserts_a_tag_and_drops_the_key_for_none() {
+        let mut data = Compound::from([("keep".into(), Tag::Int(1))]);
+        put_or_remove(&mut data, "a", Some(Tag::Int(5)));
+        assert_eq!(data.get(&"a".into()), Some(&Tag::Int(5)));
+        put_or_remove(&mut data, "a", Some(Tag::Int(6)));
+        assert_eq!(data.get(&"a".into()), Some(&Tag::Int(6)));
+        put_or_remove(&mut data, "a", None);
+        assert_eq!(data.get(&"a".into()), None);
+        put_or_remove(&mut data, "never", None);
+        assert_eq!(data.get(&"never".into()), None);
+        assert_eq!(data.get(&"keep".into()), Some(&Tag::Int(1)));
+    }
+
+    #[test]
+    fn paired_zips_records_with_their_entries_only_when_the_counts_agree() {
+        let items = [Tag::Int(10), Tag::Int(20)];
+        let rows: Vec<_> = paired::<2>(&[1, 2, 3, 4], &items).unwrap().collect();
+        assert_eq!(
+            rows,
+            vec![(&[1, 2], &Tag::Int(10)), (&[3, 4], &Tag::Int(20))]
+        );
+        assert!(paired::<2>(&[1, 2, 3, 4, 5], &items).is_none());
+        assert!(paired::<2>(&[1, 2, 3, 4], &items[..1]).is_none());
+        assert!(paired::<2>(&[1, 2], &items).is_none());
+        assert_eq!(paired::<3>(&[], &[]).unwrap().count(), 0);
+        assert!(paired::<3>(&[], &items).is_none());
     }
 
     #[test]

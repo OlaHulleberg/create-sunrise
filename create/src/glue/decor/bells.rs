@@ -114,7 +114,7 @@ fn bell_state(
 fn ring_of(nbt: &Compound) -> Option<(i64, Dir)> {
     match nbt.get(&RINGING.into()) {
         Some(Tag::List(l)) => match l.as_slice() {
-            [Tag::Long(t), Tag::Byte(d)] => Some((*t, *Dir::ALL.get(*d as usize)?)),
+            [Tag::Long(t), Tag::Byte(d)] => Some((*t, Dir::from_index(i32::from(*d))?)),
             _ => None,
         },
         _ => None,

@@ -61,7 +61,7 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
         for (p, b) in d.brackets.iter().filter(|(p, _)| inside(p)) {
             let c = Compound::from([
                 ("Wooden".into(), Tag::Byte(i8::from(b.wooden))),
-                ("Facing".into(), Tag::Int(b.facing as i32)),
+                ("Facing".into(), Tag::Int(b.facing.index())),
                 ("AlongFirst".into(), Tag::Byte(i8::from(b.along_first))),
                 ("Kind".into(), Tag::Int(bracket_kind(b.kind))),
             ]);

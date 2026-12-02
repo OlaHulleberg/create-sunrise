@@ -237,31 +237,6 @@ fn face_from_byte(b: u8) -> Option<Face> {
     }
 }
 
-/// The wire byte of a facing, in vanilla's data order: down 0, up 1, north 2, south 3, west 4,
-/// east 5.
-fn facing_byte(facing: Dir) -> u8 {
-    match facing {
-        Dir::Down => 0,
-        Dir::Up => 1,
-        Dir::North => 2,
-        Dir::South => 3,
-        Dir::West => 4,
-        Dir::East => 5,
-    }
-}
-
-fn facing_from_byte(b: u8) -> Option<Dir> {
-    match b {
-        0 => Some(Dir::Down),
-        1 => Some(Dir::Up),
-        2 => Some(Dir::North),
-        3 => Some(Dir::South),
-        4 => Some(Dir::West),
-        5 => Some(Dir::East),
-        _ => None,
-    }
-}
-
 /// `[x, y, z]` then the state (255: gone), face and facing, per lever.
 pub fn encode(levers: &[Shown]) -> Vec<u8> {
     let mut out = Vec::with_capacity(levers.len() * 15);
@@ -271,7 +246,7 @@ pub fn encode(levers: &[Shown]) -> Vec<u8> {
         }
         out.push(state.unwrap_or(GONE));
         out.push(face_byte(*face));
-        out.push(facing_byte(*facing));
+        out.push(facing.index() as u8);
     }
     out
 }
@@ -296,7 +271,7 @@ pub fn decode(data: &[u8]) -> Option<Vec<Shown>> {
                 [at(0), at(4), at(8)],
                 state,
                 face_from_byte(c[13])?,
-                facing_from_byte(c[14])?,
+                Dir::from_index(i32::from(c[14]))?,
             ))
         })
         .collect()

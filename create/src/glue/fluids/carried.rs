@@ -64,7 +64,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                                 ("Item".into(), Tag::String(h.item.as_str().into())),
                                 ("Count".into(), Tag::Int(i32::from(h.count))),
                                 ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
-                                ("From".into(), Tag::Int(h.from as i32)),
+                                ("From".into(), Tag::Int(h.from.index())),
                                 ("ProcessingTicks".into(), Tag::Int(dr.processing)),
                             ])),
                         );
