@@ -1,6 +1,7 @@
 //! Facts read as text from Create's MIT Java registration chains (`REGISTRATE.block("name", ...)`
 //! up to `.register()`): the block's class, its base properties and its sound. Nothing is run; a
-//! chain built in a loop (palettes, colours) has no literal name and gets no facts.
+//! chain built in a loop (palettes, colours) has no literal name and gets no facts, except the
+//! windows and glass of `WindowGen`, whose helpers are read at their calls (`window_gen_blocks`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -131,14 +132,87 @@ pub fn read_all(java_root: &Path) -> BTreeMap<String, JavaFacts> {
     let mut out = BTreeMap::new();
     for text in &texts {
         for (head, name, body) in split_chains(text, ".block(\"") {
-            let mut facts = facts(body);
-            if facts.push_reaction.is_none() {
-                facts.push_reaction = entry_class(head)
-                    .or_else(|| facts.class.clone())
-                    .and_then(|class| classes.push_reaction(&class))
-                    .and_then(declared);
-            }
+            let facts = with_push_reaction(facts(body), entry_class(head), &classes);
             out.entry(name.to_owned()).or_insert(facts);
+        }
+    }
+    for (name, facts) in window_gen_blocks(&texts, &classes) {
+        out.entry(name).or_insert(facts);
+    }
+    out
+}
+
+/// `facts` with the piston reaction of the block's class (the `BlockEntry<Class>` that holds it,
+/// else the chain's own) where the chain sets none.
+fn with_push_reaction(mut facts: JavaFacts, entry: Option<String>, classes: &Classes) -> JavaFacts {
+    if facts.push_reaction.is_none() {
+        facts.push_reaction = entry
+            .or_else(|| facts.class.clone())
+            .and_then(|class| classes.push_reaction(&class))
+            .and_then(declared);
+    }
+    facts
+}
+
+/// The `WindowGen` helpers `AllPaletteBlocks` registers its glass through, as (call, the helper
+/// whose `REGISTRATE.block(name, ..)` chain it runs, what its name gets appended): a wooden
+/// window's name is its `WoodType` constant lowercased (`woodType.name()`), the others' the
+/// literal first argument; `glassPane` appends `_pane` to its name.
+const WINDOW_GEN_CALLS: [(&str, &str, &str); 8] = [
+    ("framedGlass(\"", "framedGlass", ""),
+    ("customWindowBlock(\"", "windowBlock", ""),
+    ("randomisedWindowBlock(\"", "windowBlock", ""),
+    ("woodenWindowBlock(WoodType.", "windowBlock", "_window"),
+    ("framedGlassPane(\"", "glassPane", "_pane"),
+    ("customWindowPane(\"", "glassPane", "_pane"),
+    ("standardGlassPane(\"", "glassPane", "_pane"),
+    ("woodenWindowPane(WoodType.", "glassPane", "_window_pane"),
+];
+
+/// The windows, framed glass and glass panes: their chains are `WindowGen`'s, built from a name
+/// the caller gives, so no `.block("literal"` names them. Each takes the facts of its helper's
+/// chain and, as its class, the `BlockEntry<Class>` its `AllPaletteBlocks` declaration states
+/// (`WindowGen.glassPane`'s factory is a parameter).
+fn window_gen_blocks(texts: &[String], classes: &Classes) -> Vec<(String, JavaFacts)> {
+    let Some(window_gen) = texts.iter().find(|t| t.contains("public class WindowGen")) else {
+        return Vec::new();
+    };
+    // Each helper method of the file (they close on a line of one tab) by name, from its chain's
+    // `REGISTRATE.block(name` on.
+    const CHAIN: &str = "REGISTRATE.block(name";
+    let chains: BTreeMap<&str, &str> = window_gen
+        .split("\n\t}\n")
+        .filter_map(|method| {
+            let chain = method.find(CHAIN)?;
+            let helper = method[..method.find('(')?].rsplit(' ').next()?;
+            Some((helper, &method[chain + CHAIN.len()..]))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for text in texts {
+        for (call, helper, suffix) in WINDOW_GEN_CALLS {
+            let Some(chain) = chains.get(helper) else {
+                continue;
+            };
+            for (at, _) in text.match_indices(call) {
+                let args = &text[at + call.len()..];
+                let stem = if call.ends_with('.') {
+                    ident_start(args).to_ascii_lowercase()
+                } else {
+                    args[..args.find('"').unwrap_or(0)].to_owned()
+                };
+                let Some(class) = entry_class(&text[..at]) else {
+                    continue;
+                };
+                let block = JavaFacts {
+                    class: Some(class.clone()),
+                    ..facts(chain)
+                };
+                out.push((
+                    format!("{stem}{suffix}"),
+                    with_push_reaction(block, Some(class), classes),
+                ));
+            }
         }
     }
     out
@@ -453,6 +527,96 @@ mod tests {
         assert_eq!(c[2].1.class.as_deref(), Some("EncasedShaftBlock"));
     }
 
+    /// The windows and framed glass are registered by `WindowGen`'s helpers from a name their
+    /// caller gives: each is found by that name, with its declared class.
+    #[test]
+    fn reads_the_classes_of_windows_and_framed_glass() {
+        let window_gen = r#"
+public class WindowGen {
+	private static final CreateRegistrate REGISTRATE = Create.registrate();
+
+	public static BlockEntry<WindowBlock> woodenWindowBlock(WoodType woodType, Block planksBlock,
+															Supplier<Supplier<RenderType>> renderType, boolean translucent) {
+		String woodName = woodType.name();
+		return windowBlock(woodName + "_window", () -> planksBlock, null, renderType, translucent).register();
+	}
+
+	public static BlockBuilder<WindowBlock, CreateRegistrate> windowBlock(String name,
+																						  Supplier<? extends ItemLike> ingredient) {
+		return REGISTRATE.block(name, p -> new WindowBlock(p, translucent))
+			.initialProperties(() -> Blocks.GLASS)
+			.simpleItem();
+	}
+
+	public static BlockEntry<ConnectedGlassBlock> framedGlass(String name,
+																  Supplier<ConnectedTextureBehaviour> behaviour) {
+		return REGISTRATE.block(name, ConnectedGlassBlock::new)
+			.initialProperties(() -> Blocks.GLASS)
+			.register();
+	}
+
+	private static <G extends GlassPaneBlock> BlockBuilder<G, CreateRegistrate> glassPane(String name,
+																						  NonNullFunction<Properties, G> factory) {
+		name += "_pane";
+		ItemBuilder<BlockItem, BlockBuilder<G, CreateRegistrate>> itemBuilder = REGISTRATE.block(name, factory)
+			.initialProperties(() -> Blocks.GLASS_PANE)
+			.item();
+		return itemBuilder.build();
+	}
+}
+"#;
+        let palette = r#"
+public class AllPaletteBlocks {
+	public static final BlockEntry<ConnectedGlassBlock> FRAMED_GLASS =
+		framedGlass("framed_glass", () -> new SimpleCTBehaviour(AllSpriteShifts.FRAMED_GLASS)),
+		VERTICAL_FRAMED_GLASS = framedGlass("vertical_framed_glass", () -> null);
+
+	public static final BlockEntry<ConnectedGlassPaneBlock> FRAMED_GLASS_PANE =
+		framedGlassPane("framed_glass", FRAMED_GLASS, () -> AllSpriteShifts.FRAMED_GLASS);
+
+	public static final BlockEntry<WindowBlock> OAK_WINDOW = woodenWindowBlock(WoodType.OAK, Blocks.OAK_PLANKS),
+		DARK_OAK_WINDOW = woodenWindowBlock(WoodType.DARK_OAK, Blocks.DARK_OAK_PLANKS),
+		WEATHERED_IRON_WINDOW = WindowGen
+			.randomisedWindowBlock("weathered_iron_window", AllBlocks.WEATHERED_IRON_BLOCK)
+			.register();
+
+	public static final BlockEntry<ConnectedGlassPaneBlock> OAK_WINDOW_PANE =
+		woodenWindowPane(WoodType.OAK, OAK_WINDOW),
+		ORNATE_IRON_WINDOW_PANE = customWindowPane("ornate_iron_window", ORNATE_IRON_WINDOW).register();
+
+	public static final BlockEntry<GlassPaneBlock> TILED_GLASS_PANE =
+		WindowGen.standardGlassPane("tiled_glass", TILED_GLASS);
+}
+"#;
+        let texts = vec![palette.to_owned(), window_gen.to_owned()];
+        let all = window_gen_blocks(&texts, &Classes::read(&texts));
+        let class = |name: &str| {
+            all.iter()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} not read"))
+                .1
+                .class
+                .as_deref()
+        };
+        assert_eq!(class("oak_window"), Some("WindowBlock"));
+        assert_eq!(class("dark_oak_window"), Some("WindowBlock"));
+        assert_eq!(class("weathered_iron_window"), Some("WindowBlock"));
+        assert_eq!(class("framed_glass"), Some("ConnectedGlassBlock"));
+        assert_eq!(class("vertical_framed_glass"), Some("ConnectedGlassBlock"));
+        assert_eq!(class("framed_glass_pane"), Some("ConnectedGlassPaneBlock"));
+        assert_eq!(class("oak_window_pane"), Some("ConnectedGlassPaneBlock"));
+        assert_eq!(
+            class("ornate_iron_window_pane"),
+            Some("ConnectedGlassPaneBlock")
+        );
+        assert_eq!(class("tiled_glass_pane"), Some("GlassPaneBlock"));
+        assert_eq!(all.len(), 9);
+        // The helper's own chain gives the rest: a window's base properties are glass's.
+        let base = |name: &str| all.iter().find(|(n, _)| n == name).unwrap().1.base.clone();
+        assert_eq!(base("oak_window").as_deref(), Some("glass"));
+        assert_eq!(base("oak_window_pane").as_deref(), Some("glass_pane"));
+    }
+
     #[test]
     fn reads_the_piston_push_reaction_of_a_chain_and_its_class() {
         let blocks = r#"
@@ -518,13 +682,7 @@ mod tests {
             let mut out = BTreeMap::new();
             for text in &texts {
                 for (head, name, body) in split_chains(text, ".block(\"") {
-                    let mut facts = facts(body);
-                    if facts.push_reaction.is_none() {
-                        facts.push_reaction = entry_class(head)
-                            .or_else(|| facts.class.clone())
-                            .and_then(|class| classes.push_reaction(&class))
-                            .and_then(declared);
-                    }
+                    let facts = with_push_reaction(facts(body), entry_class(head), &classes);
                     out.insert(name.to_owned(), facts.push_reaction);
                 }
             }
