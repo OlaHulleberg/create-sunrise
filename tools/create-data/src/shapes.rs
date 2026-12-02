@@ -1,6 +1,9 @@
 //! Create's voxel shapes (`AllShapes.java`), as the content mod's `shapes` lists: boxes in block
 //! units, rotated from the orientation Create writes them in, as its `VoxelShaper` does.
 
+use create_engine::belt::{Part, Segment, Slope};
+use create_engine::kinetics::Dir;
+use create_engine::shapes::belt_shape;
 use serde_json::{Value, json};
 
 /// A box in Create's pixels: `[x0, y0, z0, x1, y1, z1]`.
@@ -154,36 +157,102 @@ pub fn by_horizontal(boxes: &[Px]) -> Value {
     json!({ "property": "facing", "values": values })
 }
 
+/// The intersection of two boxes (in one unit), if they overlap in a volume.
+fn and(a: Px, b: Px) -> Option<Px> {
+    let r = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].max(b[2]),
+        a[3].min(b[3]),
+        a[4].min(b[4]),
+        a[5].min(b[5]),
+    ];
+    (r[0] < r[3] && r[1] < r[4] && r[2] < r[5]).then_some(r)
+}
+
+/// The same union in fewer boxes: boxes inside another dropped, and pairs that make one box
+/// together joined.
+fn simplify(mut boxes: Vec<Px>) -> Vec<Px> {
+    let inside = |a: &Px, b: &Px| (0..3).all(|i| a[i] >= b[i] && a[i + 3] <= b[i + 3]);
+    loop {
+        let mut changed = false;
+        'outer: for i in 0..boxes.len() {
+            for j in 0..boxes.len() {
+                if i == j {
+                    continue;
+                }
+                let (a, b) = (boxes[i], boxes[j]);
+                if inside(&a, &b) {
+                    boxes.remove(i);
+                    changed = true;
+                    break 'outer;
+                }
+                // Equal on two axes and touching or overlapping on the third.
+                for axis in 0..3 {
+                    let same = (0..3)
+                        .filter(|k| *k != axis)
+                        .all(|k| a[k] == b[k] && a[k + 3] == b[k + 3]);
+                    if same && a[axis] <= b[axis + 3] && b[axis] <= a[axis + 3] {
+                        let mut m = a;
+                        m[axis] = a[axis].min(b[axis]);
+                        m[axis + 3] = a[axis + 3].max(b[axis + 3]);
+                        boxes[i] = m;
+                        boxes.remove(j);
+                        changed = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return boxes;
+        }
+    }
+}
+
 /// Create's `BeltShapes`: a belt's outline (`getShape`: the belt's part and its casing) and its
 /// collision (`getCollisionShape`: the outline cut at 19 px, `AllShapes.BELT_COLLISION_MASK`), as
-/// `shapes` tables over `facing`, `slope`, `part` and `casing`. Built as Create builds them: parts
-/// for a belt facing south, composed of a south and a north half, turned by `VoxelShaper`'s
-/// rotations (`rotatedCopy`, `VecHelper.rotate`).
+/// `shapes` tables over `facing`, `slope`, `part` and `casing`. The boxes are the engine's
+/// `belt_shape`, the one port of `BeltShapes`, in block units and joined into fewer boxes.
 pub fn belt_shapes() -> (Value, Value) {
     let mut outline = serde_json::Map::new();
     let mut collision = serde_json::Map::new();
-    for facing in ["north", "south", "west", "east"] {
-        for slope in ["horizontal", "upward", "downward", "vertical", "sideways"] {
-            for part in ["start", "middle", "end", "pulley"] {
+    let facings = [
+        ("north", Dir::North),
+        ("south", Dir::South),
+        ("west", Dir::West),
+        ("east", Dir::East),
+    ];
+    let slopes = [
+        Slope::Horizontal,
+        Slope::Upward,
+        Slope::Downward,
+        Slope::Vertical,
+        Slope::Sideways,
+    ];
+    let parts = [Part::Start, Part::Middle, Part::End, Part::Pulley];
+    for (facing_name, facing) in facings {
+        for slope in slopes {
+            for part in parts {
                 for casing in [false, true] {
-                    let mut boxes = belt::shape(facing, slope, part);
-                    boxes.extend(belt::casing(facing, slope, part, casing));
-                    let boxes = belt::simplify(boxes);
-                    let cut = belt::simplify(
+                    let boxes = simplify(belt_shape(
+                        &Segment {
+                            facing,
+                            slope,
+                            part,
+                        },
+                        casing,
+                    ));
+                    let cut = simplify(
                         boxes
                             .iter()
-                            .filter_map(|b| belt::and(*b, [0., 0., 0., 16., 19., 16.]))
+                            .filter_map(|b| and(*b, [0., 0., 0., 1., 19. / 16., 1.]))
                             .collect(),
                     );
-                    assert!(
-                        boxes.len() <= 16,
-                        "belt {facing},{slope},{part},{casing}: {} boxes",
-                        boxes.len()
-                    );
-                    let key = format!("{facing},{slope},{part},{casing}");
-                    let list = |b: &[Px]| json!(b.iter().map(|b| units(*b)).collect::<Vec<_>>());
-                    outline.insert(key.clone(), list(&boxes));
-                    collision.insert(key, list(&cut));
+                    let key = format!("{facing_name},{},{},{casing}", slope.name(), part.name());
+                    assert!(boxes.len() <= 16, "belt {key}: {} boxes", boxes.len());
+                    outline.insert(key.clone(), json!(boxes));
+                    collision.insert(key, json!(cut));
                 }
             }
         }
@@ -191,225 +260,6 @@ pub fn belt_shapes() -> (Value, Value) {
     let table =
         |values| json!({ "properties": ["facing", "slope", "part", "casing"], "values": values });
     (table(outline), table(collision))
-}
-
-mod belt {
-    use super::Px;
-
-    const SOUTH_MASK: Px = [0., -5., 8., 16., 21., 16.];
-    const NORTH_MASK: Px = [0., -5., 0., 16., 21., 8.];
-    const FLAT_FULL: Px = [1., 3., 0., 15., 13., 16.];
-    const FLAT_END: [Px; 2] = [[1., 4., 0., 15., 12., 16.], [1., 3., 1., 15., 13., 15.]];
-    const SIDE_FULL: Px = [3., 1., 0., 13., 15., 16.];
-    const SIDE_END: [Px; 2] = [[4., 1., 0., 12., 15., 16.], [3., 1., 1., 13., 15., 15.]];
-    const CASING_11PX: Px = [0., 0., 0., 16., 11., 16.];
-    const PARTIAL_CASING: Px = [0., 0., 5., 16., 11., 16.];
-
-    /// The intersection of two boxes, if they overlap in a volume.
-    pub fn and(a: Px, b: Px) -> Option<Px> {
-        let r = [
-            a[0].max(b[0]),
-            a[1].max(b[1]),
-            a[2].max(b[2]),
-            a[3].min(b[3]),
-            a[4].min(b[4]),
-            a[5].min(b[5]),
-        ];
-        (r[0] < r[3] && r[1] < r[4] && r[2] < r[5]).then_some(r)
-    }
-
-    /// `makeSlopePart`: sixteen slices one pixel apart along z, each a pixel up (descending: up
-    /// toward the north) or down.
-    fn slope_boxes(ascending: bool) -> Vec<Px> {
-        (0..16)
-            .map(|i| {
-                let y = if ascending { 10 - i } else { i - 5 } as f64;
-                let z = -(i as f64);
-                [1., y, 15. + z, 15., 11. + y, 16. + z]
-            })
-            .collect()
-    }
-
-    /// `compose`: the south half of one part and the north half of another.
-    fn compose(south: &[Px], north: &[Px]) -> Vec<Px> {
-        let mut out: Vec<Px> = south.iter().filter_map(|b| and(*b, SOUTH_MASK)).collect();
-        out.extend(north.iter().filter_map(|b| and(*b, NORTH_MASK)));
-        out
-    }
-
-    /// `VecHelper.rotate` of a point about the block's centre by X, then Y, then Z degrees, as
-    /// `VoxelShaper.rotatedCopy` turns a box's corners (in floats, as `Mth.sin` gives).
-    fn rotate(p: [f64; 3], rot: [f64; 3]) -> [f64; 3] {
-        let [mut x, mut y, mut z] = [p[0] - 8., p[1] - 8., p[2] - 8.];
-        for (axis, deg) in rot.iter().enumerate() {
-            if *deg == 0. {
-                continue;
-            }
-            let a = (*deg as f32 / 180.0 * std::f32::consts::PI) as f64;
-            let (s, c) = (a.sin(), a.cos());
-            (x, y, z) = match axis {
-                0 => (x, y * c - z * s, z * c + y * s),
-                1 => (x * c + z * s, y, z * c - x * s),
-                _ => (x * c - y * s, y * c + x * s, z),
-            };
-        }
-        [x + 8., y + 8., z + 8.].map(|v| (v * 1.0e4).round() / 1.0e4)
-    }
-
-    fn rotated(boxes: &[Px], rot: [f64; 3]) -> Vec<Px> {
-        if rot == [0.; 3] {
-            return boxes.to_vec();
-        }
-        boxes
-            .iter()
-            .map(|b| {
-                let (a, c) = (
-                    rotate([b[0], b[1], b[2]], rot),
-                    rotate([b[3], b[4], b[5]], rot),
-                );
-                [
-                    a[0].min(c[0]),
-                    a[1].min(c[1]),
-                    a[2].min(c[2]),
-                    a[0].max(c[0]),
-                    a[1].max(c[1]),
-                    a[2].max(c[2]),
-                ]
-            })
-            .collect()
-    }
-
-    /// `Direction.get2DDataValue` times 90 (`horizontalAngleFromDirection`) and `toYRot`.
-    fn angle(facing: &str) -> f64 {
-        match facing {
-            "west" => 90.,
-            "north" => 180.,
-            "east" => 270.,
-            _ => 0.,
-        }
-    }
-
-    /// `VoxelShaper.forHorizontal(shape, SOUTH).get(facing)`.
-    fn horizontal(boxes: &[Px], facing: &str) -> Vec<Px> {
-        rotated(boxes, [0., -angle(facing), 0.])
-    }
-
-    /// `forHorizontalAxis(shape, Z).get(axis)`: the shape for south, or for east.
-    fn horizontal_axis(boxes: &[Px], facing: &str) -> Vec<Px> {
-        let along_x = matches!(facing, "east" | "west");
-        horizontal(boxes, if along_x { "east" } else { "south" })
-    }
-
-    /// `VerticalBeltShaper.make(shape).get(facing)`: the south shape stood up (X by -90), then
-    /// turned to `facing` (X by 180 for a negative direction, Y by `-toYRot`).
-    fn vertical(boxes: &[Px], facing: &str) -> Vec<Px> {
-        let up = rotated(boxes, [-90., 0., 0.]);
-        let negative = matches!(facing, "north" | "west");
-        rotated(&up, [if negative { 180. } else { 0. }, -angle(facing), 0.])
-    }
-
-    /// `getBeltShape`.
-    pub fn shape(facing: &str, slope: &str, part: &str) -> Vec<Px> {
-        let full = matches!(part, "middle" | "pulley");
-        let start = part == "start";
-        let ending = |end: &[Px], other: &[Px]| -> Vec<Px> {
-            if start {
-                compose(other, end)
-            } else {
-                compose(end, other)
-            }
-        };
-        match slope {
-            "vertical" if full => {
-                let positive = if matches!(facing, "east" | "west") {
-                    "east"
-                } else {
-                    "south"
-                };
-                vertical(&[FLAT_FULL], positive)
-            }
-            "vertical" => vertical(&ending(&FLAT_END, &[FLAT_FULL]), facing),
-            "horizontal" if full => horizontal_axis(&[FLAT_FULL], facing),
-            "horizontal" => horizontal(&ending(&FLAT_END, &[FLAT_FULL]), facing),
-            "sideways" if full => horizontal_axis(&[SIDE_FULL], facing),
-            "sideways" => horizontal(&ending(&SIDE_END, &[SIDE_FULL]), facing),
-            _ => {
-                let part = slope_part(slope);
-                if full {
-                    horizontal(&part, facing)
-                } else {
-                    horizontal(&ending(&FLAT_END, &part), facing)
-                }
-            }
-        }
-    }
-
-    fn slope_part(slope: &str) -> Vec<Px> {
-        slope_boxes(slope == "upward")
-    }
-
-    /// `getCasingShape`.
-    pub fn casing(facing: &str, slope: &str, part: &str, casing: bool) -> Vec<Px> {
-        if !casing || matches!(slope, "vertical" | "sideways") {
-            return Vec::new();
-        }
-        let opposite = match facing {
-            "north" => "south",
-            "south" => "north",
-            "west" => "east",
-            _ => "west",
-        };
-        let upward = slope == "upward";
-        let partial = |f: &str| horizontal(&[PARTIAL_CASING], f);
-        match (slope, part) {
-            ("horizontal", _) => vec![CASING_11PX],
-            (_, "middle" | "pulley") => partial(if upward { facing } else { opposite }),
-            (_, "start") if upward => vec![CASING_11PX],
-            (_, "start") => partial(opposite),
-            (_, _) if !upward => vec![CASING_11PX],
-            _ => partial(facing),
-        }
-    }
-
-    /// The same union in fewer boxes: boxes inside another dropped, and pairs that make one
-    /// box together joined.
-    pub fn simplify(mut boxes: Vec<Px>) -> Vec<Px> {
-        let inside = |a: &Px, b: &Px| (0..3).all(|i| a[i] >= b[i] && a[i + 3] <= b[i + 3]);
-        loop {
-            let mut changed = false;
-            'outer: for i in 0..boxes.len() {
-                for j in 0..boxes.len() {
-                    if i == j {
-                        continue;
-                    }
-                    let (a, b) = (boxes[i], boxes[j]);
-                    if inside(&a, &b) {
-                        boxes.remove(i);
-                        changed = true;
-                        break 'outer;
-                    }
-                    // Equal on two axes and touching or overlapping on the third.
-                    for axis in 0..3 {
-                        let same = (0..3)
-                            .filter(|k| *k != axis)
-                            .all(|k| a[k] == b[k] && a[k + 3] == b[k + 3]);
-                        if same && a[axis] <= b[axis + 3] && b[axis] <= a[axis + 3] {
-                            let mut m = a;
-                            m[axis] = a[axis].min(b[axis]);
-                            m[axis + 3] = a[axis + 3].max(b[axis + 3]);
-                            boxes[i] = m;
-                            boxes.remove(j);
-                            changed = true;
-                            break 'outer;
-                        }
-                    }
-                }
-            }
-            if !changed {
-                return boxes;
-            }
-        }
-    }
 }
 
 #[cfg(test)]

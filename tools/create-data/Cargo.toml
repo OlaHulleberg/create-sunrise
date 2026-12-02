@@ -7,6 +7,10 @@ publish = false
 description = "Compiles Create's MIT data into the mod's tables, and names the assets of Create's jar the mod uses"
 
 [dependencies]
+# The port's engine, from this repository: its `belt_shape` is the one port of Create's BeltShapes.
+# Regenerate the engine's `generated.rs` before engine code names a new `Block` variant, or this
+# crate stops building.
+create-engine = { path = "../../create/src/engine" }
 serde_json = { version = "1", features = ["preserve_order"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Fetches the pinned Create jar from Modrinth's CDN when `registry` is given none.
