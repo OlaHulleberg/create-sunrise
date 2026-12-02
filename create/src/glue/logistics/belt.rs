@@ -1007,6 +1007,29 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             let last = belt::position_for_offset(c, &seg, length, last);
             super::flaps::tunnel(lv, last, belt::movement_facing(rpm, seg.facing), false);
         }
+        let ids: Vec<u32> = with_world(|w| {
+            w.dims[dim]
+                .belts
+                .get(&c)
+                .map(|b| b.passengers.ids().collect())
+        })
+        .flatten()
+        .unwrap_or_default();
+        let gone: Vec<u32> = ids
+            .into_iter()
+            .filter(|&id| !can_be_transported(lv, id))
+            .collect();
+        let left = with_world(|w| {
+            w.dims[dim].belts.get_mut(&c).is_some_and(|b| {
+                b.passengers
+                    .tick(rpm != 0.0, horizontal, |id| !gone.contains(&id))
+            })
+        })
+        .unwrap_or(false);
+        if left {
+            let players = lv.players();
+            send_passengers(lv, &players, &[c]);
+        }
     }
     let changed = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].belt_changes);
@@ -1393,7 +1416,7 @@ thread_local! {
 }
 
 /// `BeltBlock.entityInside` for an entity that is not an item (items land on the belt): noted
-/// to be carried.
+/// to join the controller's passengers and be carried.
 pub fn passenger_inside(dim: usize, pos: [i32; 3], entity: u32) {
     PASSENGERS.with_borrow_mut(|p| p.push((Some(dim), pos, entity, false)));
 }
@@ -1436,17 +1459,17 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
     mine.sort_by_key(|e| (e.1, e.2));
     mine.dedup_by_key(|e| e.1);
     let slowness = lv.host.effect_key("minecraft:slowness");
+    let mut told = Vec::new();
     for (pos, id, stepped) in mine {
         let Some(e) = lv.host.entity(id) else {
             continue;
         };
-        // Items land on the belt; players are carried by their own clients
-        // (`carry_local_player`), which move them.
         let kind = e
             .kind(&*lv.host)
             .map(|k| k.name(&*lv.host))
             .unwrap_or_default();
-        if kind == "minecraft:item" || kind == "minecraft:player" {
+        // Items land on the belt.
+        if kind == "minecraft:item" {
             continue;
         }
         let (Some(feet), Some(v)) = (e.position(&*lv.host), e.velocity(&*lv.host)) else {
@@ -1465,6 +1488,22 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         else {
             continue;
         };
+        if rides(lv, e, id, &kind) {
+            let joined = with_world(|w| {
+                w.dims[dim]
+                    .belts
+                    .get_mut(&c)
+                    .is_some_and(|b| b.passengers.inside(id))
+            })
+            .unwrap_or(false);
+            if joined && !told.contains(&c) {
+                told.push(c);
+            }
+        }
+        // Players are carried by their own clients (`carry_local_player`), which move them.
+        if kind == "minecraft:player" {
+            continue;
+        }
         let rpm = with_world(|w| w.speed(dim, c)).flatten().unwrap_or(0.0);
         let living = lv.host.living(e);
         let Some(m) = belt::passenger_motion(&seg, pos, feet, rpm, false) else {
@@ -1488,6 +1527,65 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
             v[1]
         };
         e.set_velocity(&mut *lv.host, [m[0], vy, m[2]]);
+    }
+    if !told.is_empty() {
+        let players = lv.players();
+        send_passengers(lv, &players, &told);
+    }
+}
+
+/// The player `e` is, among this level's.
+fn player_of(lv: &ServerLevel<'_>, e: crate::platform::EntityRef) -> Option<PlayerRef> {
+    lv.players().into_iter().find(|p| p.entity() == e)
+}
+
+/// `BeltMovementHandler.canBeTransported`: alive, and not a player sneaking out of cardboard.
+fn can_be_transported(lv: &ServerLevel<'_>, id: u32) -> bool {
+    let Some(e) = lv.host.entity(id) else {
+        return false;
+    };
+    if !crate::glue::items::potato::alive(&*lv.host, e) {
+        return false;
+    }
+    player_of(lv, e).is_none_or(|p| {
+        !crate::glue::items::sneaking(&*lv.host, p)
+            || crate::glue::advancements::hiding_in_cardboard(&*lv.host, p)
+    })
+}
+
+/// `BeltBlock.entityInside` (`BeltBlock.java:178-184`): whether `e` can ride the belt it is in
+/// (a flying player, one in diving boots or one sneaking out of cardboard does not).
+fn rides(lv: &ServerLevel<'_>, e: crate::platform::EntityRef, id: u32, kind: &str) -> bool {
+    if !can_be_transported(lv, id) {
+        return false;
+    }
+    if kind != "minecraft:player" {
+        return true;
+    }
+    let Some(p) = player_of(lv, e) else {
+        return false;
+    };
+    let diving = lv
+        .host
+        .living(e)
+        .and_then(|l| l.equipment(&*lv.host, crate::platform::EquipmentSlot::Feet))
+        .is_some_and(|s| crate::glue::equipment::wears_diving_boots(&*lv.host, &s));
+    !diving && !p.abilities(&*lv.host).is_some_and(|a| a.flying)
+}
+
+/// Tells `players` the passengers of each of `controllers` (`create:belt_passengers`).
+pub fn send_passengers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], controllers: &[[i32; 3]]) {
+    let dim = lv.dim;
+    for &c in controllers {
+        let passengers = with_world(|w| w.dims[dim].belts.get(&c).map(|b| b.passengers.clone()))
+            .flatten()
+            .unwrap_or_default();
+        net::send_to_players(
+            &mut *lv.host,
+            players,
+            belt::PASSENGERS_CHANNEL,
+            &belt::encode_passengers(c, &passengers),
+        );
     }
 }
 

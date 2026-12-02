@@ -1711,6 +1711,120 @@ pub struct Contents {
     pub items: Inventory,
 }
 
+impl Contents {
+    /// The positions of the belt's segments, from its controller.
+    pub fn chain(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        let length = i32::from(self.length);
+        (0..length).map(move |i| position_for_offset(self.controller, &self.segment, length, i))
+    }
+}
+
+/// `BeltBlockEntity.passengers`: the entities a belt's controller carries, by id, each with its
+/// `TransportedEntityInfo.ticksSinceLastCollision`. Null (here `None`) until the controller first
+/// ticks while turning.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Passengers(Option<std::collections::BTreeMap<u32, u32>>);
+
+impl Passengers {
+    /// The passengers a client was told of.
+    pub fn carrying(ids: impl IntoIterator<Item = u32>) -> Passengers {
+        Passengers(Some(ids.into_iter().map(|id| (id, 0)).collect()))
+    }
+
+    /// `passengers != null && passengers.containsKey(entity)`.
+    pub fn contains(&self, entity: u32) -> bool {
+        self.0.as_ref().is_some_and(|m| m.contains_key(&entity))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.as_ref().is_none_or(|m| m.is_empty())
+    }
+
+    /// The ids, in order.
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().flat_map(|m| m.keys().copied())
+    }
+
+    /// The end of `BeltBlock.entityInside` (`BeltBlock.java:228-236`): an entity inside a segment
+    /// of the belt joins its passengers, or starts counting again (`refresh`; Create also notes
+    /// the segment there, which the port's carry finds again). Nothing while the belt has no
+    /// passengers map. True when it joined, where Create calls `setOnGround(true)`.
+    pub fn inside(&mut self, entity: u32) -> bool {
+        let Some(carried) = &mut self.0 else {
+            return false;
+        };
+        carried.insert(entity, 0).is_none()
+    }
+
+    /// The passengers' part of `BeltBlockEntity.tick` (`BeltBlockEntity.java:130-151`), once the
+    /// controller has run its inventory: nothing while the belt stands still, else the map exists
+    /// and every passenger that cannot be transported or has been out of contact for more than
+    /// 3 ticks (1 on a horizontal belt) leaves; the others count a tick. True when one left.
+    pub fn tick(
+        &mut self,
+        turning: bool,
+        horizontal: bool,
+        mut can_be_transported: impl FnMut(u32) -> bool,
+    ) -> bool {
+        if !turning {
+            return false;
+        }
+        let carried = self.0.get_or_insert_with(Default::default);
+        let limit = if horizontal { 1 } else { 3 };
+        let before = carried.len();
+        carried.retain(|&id, ticks| {
+            if !can_be_transported(id) || *ticks > limit {
+                return false;
+            }
+            *ticks += 1;
+            true
+        });
+        carried.len() != before
+    }
+}
+
+/// `BeltBlock.getCollisionShape` (`BeltBlock.java:384-406`): whether a belt answers a collision
+/// query with its whole outline (`BeltShapes.getShape`) and not the shape cut at 19 px
+/// (`BeltShapes.getCollisionShape`). It does for a query with no entity, a segment with no
+/// controller (`controller`: None) and an entity its controller carries.
+pub fn collides_whole(entity: Option<u32>, controller: Option<&Passengers>) -> bool {
+    match (entity, controller) {
+        (Some(entity), Some(passengers)) => passengers.contains(entity),
+        _ => true,
+    }
+}
+
+/// The mod-message channel that brings a belt's passengers to clients.
+pub const PASSENGERS_CHANNEL: &str = "create:belt_passengers";
+
+/// A belt's passengers as clients are told: its controller, then each id.
+pub fn encode_passengers(controller: [i32; 3], passengers: &Passengers) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in controller {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for id in passengers.ids() {
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_passengers(d: &[u8]) -> Option<([i32; 3], Passengers)> {
+    let (head, ids) = d.split_at_checked(12)?;
+    let (ids, rest) = ids.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let controller =
+        [0, 4, 8].map(|i| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]));
+    in_world_bounds(controller).then(|| {
+        (
+            controller,
+            Passengers::carrying(ids.iter().map(|id| u32::from_le_bytes(*id))),
+        )
+    })
+}
+
 fn slope_of(i: u8) -> Slope {
     [
         Slope::Horizontal,
@@ -2945,5 +3059,91 @@ mod item_box_tests {
         assert!(!super::item_touches([1.2, 0.5, 0.5], b.0, b.1));
         assert!(super::item_touches([0.5, -0.2, 0.5], b.0, b.1));
         assert!(!super::item_touches([0.5, 1.0, 0.5], b.0, b.1));
+    }
+}
+
+#[cfg(test)]
+mod passenger_tests {
+    use super::*;
+
+    fn turning(ids: &[u32]) -> Passengers {
+        let mut passengers = Passengers::default();
+        passengers.tick(true, true, |_| true);
+        for &id in ids {
+            passengers.inside(id);
+        }
+        passengers
+    }
+
+    #[test]
+    fn a_belt_is_whole_only_to_a_query_with_no_entity_no_controller_or_a_passenger() {
+        let carried = turning(&[7]);
+        assert!(collides_whole(Some(7), Some(&carried)));
+        assert!(!collides_whole(Some(8), Some(&carried)));
+        assert!(collides_whole(None, Some(&carried)));
+        assert!(collides_whole(Some(8), None));
+        // A controller that never ran has no map, so it carries nobody.
+        assert!(!collides_whole(Some(7), Some(&Passengers::default())));
+    }
+
+    #[test]
+    fn nobody_joins_before_the_belt_has_turned() {
+        let mut passengers = Passengers::default();
+        assert!(!passengers.inside(7));
+        assert!(!passengers.tick(false, true, |_| true));
+        assert!(!passengers.inside(7));
+        assert!(!passengers.tick(true, true, |_| true));
+        assert!(passengers.inside(7));
+        assert!(!passengers.inside(7));
+    }
+
+    #[test]
+    fn a_passenger_out_of_contact_is_kept_two_ticks_on_a_flat_belt_and_four_on_a_slope() {
+        for (horizontal, stays) in [(true, 2), (false, 4)] {
+            let mut passengers = turning(&[7]);
+            for tick in 0..stays {
+                assert!(!passengers.tick(true, horizontal, |_| true), "tick {tick}");
+                assert!(passengers.contains(7));
+            }
+            assert!(passengers.tick(true, horizontal, |_| true));
+            assert!(!passengers.contains(7));
+        }
+    }
+
+    #[test]
+    fn contact_starts_a_passenger_counting_again() {
+        let mut passengers = turning(&[7]);
+        passengers.tick(true, true, |_| true);
+        passengers.tick(true, true, |_| true);
+        assert!(!passengers.inside(7));
+        assert!(!passengers.tick(true, true, |_| true));
+        assert!(passengers.contains(7));
+    }
+
+    #[test]
+    fn a_passenger_that_cannot_be_transported_leaves_at_once() {
+        let mut passengers = turning(&[7, 8]);
+        assert!(passengers.tick(true, true, |id| id != 8));
+        assert!(passengers.contains(7) && !passengers.contains(8));
+        assert_eq!(passengers.ids().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn a_belts_passengers_are_told_to_clients_as_its_controller_and_ids() {
+        let passengers = turning(&[9, 3]);
+        let bytes = encode_passengers([1, -2, 3], &passengers);
+        assert_eq!(
+            bytes,
+            [
+                1, 0, 0, 0, 254, 255, 255, 255, 3, 0, 0, 0, 3, 0, 0, 0, 9, 0, 0, 0
+            ]
+        );
+        let (controller, told) = decode_passengers(&bytes).unwrap();
+        assert_eq!(controller, [1, -2, 3]);
+        assert_eq!(told.ids().collect::<Vec<_>>(), [3, 9]);
+        assert!(decode_passengers(&bytes[..13]).is_none());
+        assert!(decode_passengers(&bytes[..11]).is_none());
+        let (_, none) = decode_passengers(&bytes[..12]).unwrap();
+        assert!(none.is_empty());
     }
 }
