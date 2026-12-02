@@ -1,8 +1,8 @@
 //! Hand cranks turned by hand: their block's own use (`HandCrankBlock.useItemOn`), on the server,
 //! invoked both by the game's use of the block and by `ItemUseOverrides` for a click the game
-//! would give to the held item (`item_use_overrides`). The client predicts the same answer for
-//! a crank and for a valve handle (whose use, a turn or a recolour, is `blocks`') in
-//! `right_click_block` (`board::right_click`), so the click ends there too.
+//! would give to the held item (`item_use_overrides`). The client answers the crank's use the
+//! same way; a click the game would give to the held item (and a valve handle's, whose use is
+//! `blocks`') ends in `right_click_block` (`board::right_click`) instead.
 
 use super::super::items;
 use super::super::server::ServerLevel;
@@ -30,11 +30,20 @@ impl BlockPart for Crank {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        // The turn is the server's; the client's prediction is `board::right_click`.
-        let HostSide::Server(host) = host else {
-            return None;
-        };
         let click = event.click;
+        let host = match host {
+            HostSide::Server(host) => host,
+            // `HandCrankBlock.useItemOn`: `SUCCESS` for anyone but a spectator; the turn shows
+            // at once on this client (`HandCrankBlockEntity.turn`).
+            HostSide::Client(host) => {
+                let player = host.player(click.player)?;
+                if !item_use_overrides::answers(&*host, player, Block::HandCrank) {
+                    return None;
+                }
+                crate::glue::sources::handles::cranked(click.pos);
+                return Some(InteractionResult::Success);
+            }
+        };
         let player = host.player(click.player)?;
         let held = click.stack.map(|s| s.item().name(&*host));
         let mut lv = ServerLevel::new(host, click.dimension.key().id())?;

@@ -160,8 +160,9 @@ impl BlockPart for CopycatBlock {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict(host, event),
         };
         let click = event.click;
         let stack = click.stack?;
@@ -187,7 +188,9 @@ impl BlockPart for CopycatBlock {
         }
         let clicked = Dir::from_offset(click.hit.face);
         let pass = Some(InteractionResult::TryWithEmptyHand);
-        let Some((mut material, special)) = body::accepted(&lv, pos, shape, stack, clicked) else {
+        let Some((mut material, special)) =
+            body::accepted(&*lv.host, lv.level, pos, shape, stack, clicked)
+        else {
             return pass;
         };
         // `CopycatPanelBlock.prepareMaterial`: a trapdoor lies or stands as the panel does.
@@ -203,12 +206,8 @@ impl BlockPart for CopycatBlock {
         }
         let dim = lv.dim;
         let current = with(dim, |d| d.copycats.get(&pos).and_then(|c| c.material));
-        let same = current.is_some_and(|c| c.block() == material.block());
-        let turned = current.and_then(|c| {
-            let (k, v) = body::cycle_of(&*lv.host, c)?;
-            with_prop(&*lv.host, c, k, v)
-        });
-        match cc::use_with(true, same, current.is_some(), turned.is_some()) {
+        let (answer, turned) = material_use(&*lv.host, current, material);
+        match answer {
             Use::Pass => pass,
             Use::Cycle => {
                 if let Some(t) = turned {
@@ -388,6 +387,69 @@ fn material_at(host: &mut dyn ServerHost, dimension: &str, pos: [i32; 3]) -> Opt
 
 const AIR: &str = "minecraft:air";
 
+/// `CopycatBlock.useItemOn` once a block `material` is accepted, on a copycat showing `current`
+/// (None: the base): what the click does, and the material `cycleMaterial` turns to.
+fn material_use(
+    host: &dyn crate::platform::Host,
+    current: Option<BlockState>,
+    material: BlockState,
+) -> (Use, Option<BlockState>) {
+    let same = current.is_some_and(|c| c.block() == material.block());
+    let turned = current.and_then(|c| {
+        let (k, v) = body::cycle_of(host, c)?;
+        with_prop(host, c, k, v)
+    });
+    (
+        cc::use_with(true, same, current.is_some(), turned.is_some()),
+        turned,
+    )
+}
+
+/// The client's answer to `CopycatBlock.useItemOn`, from the material its block entity shows:
+/// a panel's own item goes beside it (`CopycatPanelBlock.useItemOn`: `SUCCESS` for a player who
+/// may build, not sneaking); a block it takes turns or becomes the material (`SUCCESS` before the
+/// server consumes it), else the click passes. A step's own item (the placement helper,
+/// Catnip's `PlacementOffset.placeInWorld`) is left to the template.
+fn predict(host: &mut dyn ClientHost, event: &UseItemOnEvent<'_>) -> Option<InteractionResult> {
+    let click = event.click;
+    let pass = Some(InteractionResult::TryWithEmptyHand);
+    let Some(stack) = click.stack else {
+        return pass;
+    };
+    let player = host.player(click.player)?;
+    let shape = shape_of(&*host, event.state)?;
+    let item = stack.item().name(&*host);
+    if let Shape::Panel(_) = shape
+        && item == "create:copycat_panel"
+        && player.entity().is_shift_key_down(&*host) != Some(true)
+        && player.may_build(&*host) == Some(true)
+    {
+        return Some(InteractionResult::Success);
+    }
+    if matches!(shape, Shape::Step { .. }) && item == "create:copycat_step" {
+        return None;
+    }
+    let level = host.level(host.dimension())?;
+    let clicked = Dir::from_offset(click.hit.face);
+    let Some((material, _)) = body::accepted(&*host, level, click.pos, shape, stack, clicked)
+    else {
+        return pass;
+    };
+    let Some(nbt) = host
+        .block_entity(level, click.pos)
+        .and_then(|e| e.data(&*host))
+    else {
+        return pass;
+    };
+    let current = host
+        .block_state_id(&shown_material(&nbt))
+        .filter(|c| c.block().name(&*host) != cc::BASE);
+    match material_use(&*host, current, material).0 {
+        Use::Pass => pass,
+        Use::Cycle | Use::Apply => Some(InteractionResult::Success),
+    }
+}
+
 /// The material a copycat's block entity shows (`CopycatBlockEntity.getMaterial`), the copycat
 /// base when it holds none.
 fn shown_material(nbt: &Compound) -> String {
@@ -453,7 +515,9 @@ impl ItemPart for CopycatItem {
         };
         let pos = event.pos;
         let nearest = create_engine::place::ordered_by_nearest(rotation[0], rotation[1])[0];
-        let Some((material, _)) = body::accepted(&lv, pos, shape, &offhand, Some(nearest)) else {
+        let Some((material, _)) =
+            body::accepted(&*lv.host, lv.level, pos, shape, &offhand, Some(nearest))
+        else {
             return;
         };
         let dim = lv.dim;

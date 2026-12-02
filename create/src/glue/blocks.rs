@@ -160,8 +160,9 @@ impl BlockPart for TemplateBlock {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_item_on(host, event),
         };
         let click = event.click;
         let player = host.player(click.player)?;
@@ -192,8 +193,9 @@ impl BlockPart for TemplateBlock {
         host: HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_without_item(host, event),
         };
         let click = event.click;
         let player = host.player(click.player)?;
@@ -211,6 +213,60 @@ impl BlockPart for TemplateBlock {
             None
         }
     }
+}
+
+/// The Create block a client's `state` is.
+fn client_block(host: &dyn Host, state: BlockState) -> Option<Block> {
+    super::client_table(host, |t| t.get(states::id(state)?).map(|(b, _)| b)).flatten()
+}
+
+/// The client's answer to `useItemOn` on these blocks, as Create's returns it on a client: a
+/// valve handle has none (its turn is `onBlockActivated`, `board::right_click`'s), a toolbox
+/// (`ToolboxBlock.useItemOn`) takes every click but a sneaking one (a recolour or its menu).
+fn predict_item_on(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let block = client_block(&*host, event.state)?;
+    if dye::is_valve_handle(block) {
+        return Some(InteractionResult::TryWithEmptyHand);
+    }
+    if !dye::is_toolbox(block) {
+        return None;
+    }
+    let player = host.player(event.click.player)?;
+    Some(if sneaking(&*host, player) {
+        InteractionResult::TryWithEmptyHand
+    } else {
+        InteractionResult::Success
+    })
+}
+
+/// The client's answer to `useWithoutItem`: a sliding door's (`SlidingDoorBlock`) and a train
+/// trapdoor's (`TrainTrapdoorBlock`) are `sidedSuccess`, a postbox's is its port's
+/// (`PackagePortBlockEntity.use`: not while sneaking, `SUCCESS` on the client when it has its
+/// block entity); a valve handle and a toolbox have none.
+fn predict_without_item(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseWithoutItemEvent<'_>,
+) -> Option<InteractionResult> {
+    let block = client_block(&*host, event.state)?;
+    if dye::is_sliding_door(block)
+        || matches!(block, Block::TrainTrapdoor | Block::FramedGlassTrapdoor)
+    {
+        return Some(InteractionResult::Success);
+    }
+    if dye::is_postbox(block) {
+        let player = host.player(event.click.player)?;
+        let level = host.level(host.dimension())?;
+        let used = !sneaking(&*host, player) && host.block_entity(level, event.click.pos).is_some();
+        return Some(if used {
+            InteractionResult::Success
+        } else {
+            InteractionResult::Pass
+        });
+    }
+    (dye::is_valve_handle(block) || dye::is_toolbox(block)).then_some(InteractionResult::Pass)
 }
 
 /// `ValveHandleBlock.onBlockActivated` → `clicked`: not for a player who may not build, nor a

@@ -13,8 +13,8 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use crate::platform::{
-    BlockClick, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult, Registrar,
-    ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
+    BlockClick, BlockEntityPart, BlockPart, ClientHost, Compound, HostSide, InteractionResult,
+    Registrar, ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -149,23 +149,39 @@ fn ring(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
     true
 }
 
-/// `AbstractBellBlock.onHit` from a click: on a side the bell hangs to be struck from, below its
-/// top (`canRingFrom`).
-fn clicked(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
+/// `AbstractBellBlock.canRingFrom` for a click: the side it struck, when the bell hangs to be
+/// struck from it, below its top.
+fn ringable_side(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+    click: &BlockClick<'_>,
+) -> Option<Dir> {
     let side = Dir::from_offset(click.hit.face)?;
-    let dimension = click.dimension.key().id().to_owned();
-    let mut lv = ServerLevel::new(host, &dimension)?;
-    let (facing, attachment) = bell_state(&*lv.host, lv.block_state(click.pos))?;
+    let (facing, attachment) = bell_state(host, Some(state))?;
     let height = click.hit.point[1] - f64::from(click.pos[1]);
-    let can = side.axis() != create_engine::kinetics::Axis::Y
+    can_ring_from(facing, &attachment, side, height).then_some(side)
+}
+
+/// `AbstractBellBlock.canRingFrom`: a side face, not above `0.8124` of the block, on the
+/// axis of a floor or ceiling bell's facing and off the axis of a wall bell's.
+fn can_ring_from(facing: Dir, attachment: &str, side: Dir, height: f64) -> bool {
+    side.axis() != create_engine::kinetics::Axis::Y
         && height <= 0.8124
-        && match attachment.as_str() {
+        && match attachment {
             "floor" | "ceiling" => facing.axis() == side.axis(),
             _ => facing.axis() != side.axis(),
-        };
-    if !can {
-        return None;
-    }
+        }
+}
+
+/// `AbstractBellBlock.onHit` from a click, on the server.
+fn clicked(
+    host: &mut dyn ServerHost,
+    state: crate::platform::BlockState,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let side = ringable_side(&*host, state, click)?;
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
     // `HauntedBellBlock.ring`: the player who rang a haunted bell.
     if ring(&mut lv, click.pos, side)
         && lv.block_name(click.pos).as_deref() == Some("create:haunted_bell")
@@ -174,6 +190,21 @@ fn clicked(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Interact
         super::super::advancements::award(lv.host, player, "haunted_bell");
     }
     Some(InteractionResult::Success)
+}
+
+/// A click on a bell, from either side.
+fn use_bell(
+    host: HostSide<'_>,
+    state: crate::platform::BlockState,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    match host {
+        HostSide::Server(host) => clicked(host, state, click),
+        // `AbstractBellBlock.ring` answers `true` on a client before it looks at the entity.
+        HostSide::Client(host) => {
+            ringable_side(&*host, state, click).map(|_| InteractionResult::Success)
+        }
+    }
 }
 
 struct BellBlock;
@@ -185,10 +216,7 @@ impl BlockPart for BellBlock {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        clicked(host, event.click)
+        use_bell(host, event.state, event.click)
     }
 
     fn use_without_item(
@@ -196,10 +224,7 @@ impl BlockPart for BellBlock {
         host: crate::platform::HostSide,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        clicked(host, event.click)
+        use_bell(host, event.state, event.click)
     }
 }
 
@@ -260,5 +285,32 @@ impl BlockEntityPart for BellDraw {
         draw.rotate_about([0.0, 1.0, 0.0], y, [0.5; 3]);
         crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
         draw.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_floor_bell_is_struck_along_its_facing() {
+        assert!(can_ring_from(Dir::North, "floor", Dir::South, 0.5));
+        assert!(can_ring_from(Dir::North, "ceiling", Dir::North, 0.5));
+        assert!(!can_ring_from(Dir::North, "floor", Dir::East, 0.5));
+    }
+
+    #[test]
+    fn a_wall_bell_is_struck_across_its_facing() {
+        assert!(can_ring_from(Dir::North, "single_wall", Dir::East, 0.5));
+        assert!(can_ring_from(Dir::East, "double_wall", Dir::North, 0.5));
+        assert!(!can_ring_from(Dir::North, "single_wall", Dir::South, 0.5));
+    }
+
+    #[test]
+    fn the_top_and_the_cap_are_not_struck() {
+        assert!(can_ring_from(Dir::North, "floor", Dir::North, 0.8124));
+        assert!(!can_ring_from(Dir::North, "floor", Dir::North, 0.8125));
+        assert!(!can_ring_from(Dir::North, "floor", Dir::Up, 0.5));
+        assert!(!can_ring_from(Dir::North, "single_wall", Dir::Down, 0.5));
     }
 }
