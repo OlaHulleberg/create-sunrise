@@ -120,6 +120,14 @@ API, and remove it once the API has it and the port uses it.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step. Create uses: overrides `onMinecartPass`, reading
   `AbstractMinecart.getMaxSpeedWithRail` ([`ControllerRailBlock.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/rail/ControllerRailBlock.java#L144)). sunrise-org/sunrise#5075
+- **Map decorations and a map's saved data** (nothing in the SDK reads or writes a filled map's saved data, adds a
+  decoration to it, or runs when a map re-checks its banners): a station clicked with a filled map adds or removes
+  no marker, and no station is drawn on any map. Create toggles a marker and answers `SUCCESS`; the port answers
+  `Fail` because it has no map markers. Create uses: Create mixin `MapItemSavedDataMixin` on `MapItemSavedData` (`create:stations` saved
+  with the map, `addStationMarker`, `toggleStation`, `checkBanners`) and its `MapDecoration` type
+  ([`StationBlock.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationBlock.java#L112),
+  [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
+  [`StationMarker.java:96`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
 - **Throwing a stack from a block entity's removal** (`BlockRemovalEffects` can only spawn a still stack): a broken
   deployer's stacks drop from where its fake player stands but are not thrown about, with the default pickup delay.
   Create uses: calls vanilla `Player.drop(stack, true, false)` on its fake player ([`DeployerBlockEntity.java:466`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerBlockEntity.java#L466)). Not filed.

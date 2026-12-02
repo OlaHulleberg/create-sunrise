@@ -44,9 +44,9 @@ fn predict_station(
     .map(crate::glue::click_result)
 }
 
-/// `StationBlock.useItemOn`: sneaking, or with a wrench or a filled map in hand, the click is
-/// not the station's; else its screen opens. A filled map would toggle the station on it
-/// (`StationMapData.toggleStation`), which has no port.
+/// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
+/// a filled map answers `Fail` here because the port has no map markers to toggle (Create toggles
+/// one and answers `SUCCESS`: API_GAPS.md); else its screen opens.
 fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     let held = click.stack.map(|s| s.item().name(&*host));
@@ -56,7 +56,7 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
     )?;
     if let Some(id) = held {
         if id == "minecraft:filled_map" {
-            return None;
+            return Some(InteractionResult::Fail);
         }
         // `PackagePortTargetSelectionHandler.onUse`: a postbox chooses the station (its client
         // drew the choice), nothing opens.

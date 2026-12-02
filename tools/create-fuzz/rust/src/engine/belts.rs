@@ -330,12 +330,17 @@ impl Run {
                         belt::eject(next_controller, &taken.segment, 0, rpm, i.position);
                     self.spawn_item(at, motion, &i.item, i.count);
                 }
-                self.w.reform_belt(0, next_controller, taken.items);
+                self.w
+                    .reform_belt(0, next_controller, taken.items, taken.passengers);
             } else {
                 // `BeltSlicer.java:116-132`: the next segment is the controller now, with a
                 // fresh `BeltInventory` (`beltMovementPositive` false).
-                self.w
-                    .reform_belt(0, next_controller, belt::Inventory::fresh(Vec::new()));
+                self.w.reform_belt(
+                    0,
+                    next_controller,
+                    belt::Inventory::fresh(Vec::new()),
+                    Default::default(),
+                );
             }
             return;
         }
@@ -393,8 +398,10 @@ impl Run {
         });
         let mut fresh = belt::Inventory::fresh(Vec::new());
         fresh.add_all(moved);
-        self.w.reform_belt(0, controller, taken.items);
-        self.w.reform_belt(0, new_controller, fresh);
+        self.w
+            .reform_belt(0, controller, taken.items, taken.passengers);
+        self.w
+            .reform_belt(0, new_controller, fresh, Default::default());
     }
     /// `use_connector` at a hovered end: join the belt there, or lengthen this one. False when
     /// the glue passes the click on to the connector item (a block there that is no belt).
@@ -508,9 +515,10 @@ impl Run {
                         i
                     }),
             );
-            self.w.reform_belt(0, next, fresh);
+            self.w.reform_belt(0, next, fresh, Default::default());
         } else {
-            self.w.reform_belt(0, taken.chain[0], taken.items);
+            self.w
+                .reform_belt(0, taken.chain[0], taken.items, taken.passengers);
         }
         true
     }

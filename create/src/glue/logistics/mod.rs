@@ -316,9 +316,9 @@ impl Subsystem for Logistics {
         funnel::tick_funnel_shapes(lv);
         tunnel::tick_tunnels(lv);
         belt::tick_covers(lv);
+        belt::join_passengers(lv);
         belt::tick_transport(lv);
         depot::send_changed_depots(lv);
-        belt::transport_passengers(lv);
         funnel::collect_inside(lv);
         flaps::send(lv);
     }
@@ -929,7 +929,8 @@ impl BlockPart for LogisticsBlock {
         None
     }
 
-    /// `BeltBlock.entityInside`: what stands on a belt is carried at the end of the tick.
+    /// `BeltBlock.entityInside`: what stands on a belt joins its controller's passengers before
+    /// the belts turn.
     fn entity_inside(
         &self,
         _level: &mut dyn crate::platform::LevelRandomHost,

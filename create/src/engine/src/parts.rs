@@ -15,6 +15,8 @@ pub struct StateInfo {
     pub bottom_shaft: bool,
     /// A belt segment's `facing`, `slope` and `part`.
     pub belt: Option<crate::belt::Segment>,
+    /// A belt segment's `casing`.
+    pub cased: bool,
     /// A latch's `powering` and `powered_side`.
     pub powering: bool,
     pub powered_side: bool,
@@ -104,6 +106,7 @@ impl StateInfo {
                     }
                 }
                 "powered" => s.powered = v == "true",
+                "casing" => s.cased = v == "true",
                 "large" => s.large = v == "true",
                 "waterlogged" => s.waterlogged = v == "true",
                 "calling" => s.calling = v == "true",
@@ -559,6 +562,7 @@ pub fn is_kinetic(block: Block) -> bool {
         bottom_shaft: true,
         powered: false,
         belt: None,
+        cased: false,
         powering: false,
         powered_side: false,
         heat: None,

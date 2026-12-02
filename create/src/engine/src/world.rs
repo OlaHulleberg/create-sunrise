@@ -954,6 +954,8 @@ pub struct Belt {
 struct StagedBelt {
     items: crate::belt::Inventory,
     length: Option<i32>,
+    /// The controller's block entity keeps its passengers while the slicer has its chain apart.
+    passengers: crate::belt::Passengers,
 }
 
 /// Work at a level block entity's turn, rather than a subsystem phase.
@@ -1063,7 +1065,7 @@ impl BlockEntityTicks {
         let Some(b) = world.dims[dim].belts.get_mut(&c) else {
             return false;
         };
-        if !b.items.is_empty() {
+        if !b.items.is_empty() || (rpm != 0.0 && !b.passengers.is_empty()) {
             return true;
         }
         let speed = crate::belt::direction_aware_speed(rpm, b.segment.facing);
@@ -3003,6 +3005,7 @@ impl CreateWorld {
                             StagedBelt {
                                 items: b.items,
                                 length: Some(b.chain.len() as i32),
+                                ..Default::default()
                             },
                         );
                     }
@@ -4287,14 +4290,20 @@ impl CreateWorld {
         }
         let segment = segment_at(current)?;
         let d = &mut self.dims[dim];
-        let items = match d.belts.get_mut(&current) {
-            Some(old) => std::mem::take(&mut old.items),
+        let (items, passengers) = match d.belts.get_mut(&current) {
+            Some(old) => (
+                std::mem::take(&mut old.items),
+                std::mem::take(&mut old.passengers),
+            ),
             None => match d.belt_saved.remove(&current) {
-                Some(staged) => staged.items,
-                None => d.belt_hidden.remove(&current).unwrap_or_default(),
+                Some(staged) => (staged.items, staged.passengers),
+                None => (
+                    d.belt_hidden.remove(&current).unwrap_or_default(),
+                    Default::default(),
+                ),
             },
         };
-        self.form_belt(dim, current, &chain, segment, items);
+        self.form_belt(dim, current, &chain, segment, items, passengers);
         None
     }
 
@@ -4309,6 +4318,7 @@ impl CreateWorld {
         chain: &[[i32; 3]],
         segment: crate::belt::Segment,
         mut items: crate::belt::Inventory,
+        passengers: crate::belt::Passengers,
     ) {
         let d = &mut self.dims[dim];
         let mut replaced = Vec::new();
@@ -4351,12 +4361,6 @@ impl CreateWorld {
                 d.belt_drops.push((controller, segment, length, item, 0.0));
             }
         }
-        // The controller's block entity keeps its passengers while its chain changes.
-        let passengers = d
-            .belts
-            .get_mut(&controller)
-            .map(|old| std::mem::take(&mut old.passengers))
-            .unwrap_or_default();
         d.belts.insert(
             controller,
             Belt {
@@ -4413,17 +4417,17 @@ impl CreateWorld {
     /// segment `pos`, in whichever level has one there: whether it answers with the whole
     /// outline ([`crate::belt::collides_whole`]).
     pub fn belt_collides_whole(&self, pos: [i32; 3], entity: Option<u32>) -> bool {
-        let mut controlled = None;
+        let mut controlled = false;
         for d in &self.dims {
             let Some(belt) = d.belt_of.get(&pos).and_then(|c| d.belts.get(c)) else {
                 continue;
             };
-            if crate::belt::collides_whole(entity, Some(&belt.passengers)) {
+            if crate::belt::collides_whole(entity, Some(&|id| belt.passengers.contains(id))) {
                 return true;
             }
-            controlled = Some(&belt.passengers);
+            controlled = true;
         }
-        crate::belt::collides_whole(entity, controlled)
+        !controlled
     }
 
     /// One segment of `BeltSlicer`'s first loop over a chain (`BeltSlicer.java:86`, `:209`,
@@ -4500,8 +4504,14 @@ impl CreateWorld {
             belt.items = items;
             self.belt_mutated(dim, controller);
         } else {
-            d.belt_saved
-                .insert(controller, StagedBelt { items, length });
+            d.belt_saved.insert(
+                controller,
+                StagedBelt {
+                    items,
+                    length,
+                    ..Default::default()
+                },
+            );
             if mark_staged_dirty {
                 d.belt_saved_changes.insert(controller);
             }
@@ -4587,12 +4597,19 @@ impl CreateWorld {
     /// The belt whose controller will be `controller` takes `items` once its chain forms. An
     /// empty inventory is kept: its direction flag is part of what `BeltBlockEntity.write` saves
     /// (`BeltSlicer` lengthening a belt at its END keeps the controller's `BeltInventory`).
-    pub fn reform_belt(&mut self, dim: usize, controller: [i32; 3], items: crate::belt::Inventory) {
+    pub fn reform_belt(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        items: crate::belt::Inventory,
+        passengers: crate::belt::Passengers,
+    ) {
         self.dims[dim].belt_saved.insert(
             controller,
             StagedBelt {
                 items,
                 length: None,
+                passengers,
             },
         );
     }
@@ -5018,7 +5035,7 @@ impl CreateWorld {
                 c,
                 StagedBelt {
                     items,
-                    length: None,
+                    ..Default::default()
                 },
             )
         }));
@@ -7615,11 +7632,23 @@ mod tests {
         assert!(init_walk(&mut w).is_empty());
         // Create's passengers map is null until the controller first ticks while turning, and
         // nothing joins it before.
-        assert!(!w.dims[0].belts.get_mut(&a).unwrap().passengers.inside(7));
+        let on = crate::belt::Segment {
+            facing: crate::kinetics::Dir::South,
+            slope: crate::belt::Slope::Horizontal,
+            part: crate::belt::Part::Middle,
+        };
+        assert!(
+            !w.dims[0]
+                .belts
+                .get_mut(&a)
+                .unwrap()
+                .passengers
+                .inside(7, b, on, b)
+        );
         assert!(!w.belt_collides_whole(b, Some(7)));
         let passengers = &mut w.dims[0].belts.get_mut(&a).unwrap().passengers;
         passengers.tick(true, true, |_| true);
-        assert!(passengers.inside(7));
+        assert!(passengers.inside(7, b, on, b));
         // It is the controller's passengers that count, at any of its segments.
         assert!(w.belt_collides_whole(a, Some(7)) && w.belt_collides_whole(b, Some(7)));
         assert!(!w.belt_collides_whole(b, Some(8)));
@@ -8266,7 +8295,7 @@ mod tests {
         w.switching_block_state(0, start, BELT_MIDDLE);
         w.block_changed(0, start, BELT_START, BELT_MIDDLE);
         w.block_changed(0, next, 0, BELT_START);
-        w.reform_belt(0, next, taken.items);
+        w.reform_belt(0, next, taken.items, Default::default());
         transport_walk(&mut w);
         w.tick(0, &mut Vec::new());
         let size = |w: &CreateWorld, p| {
@@ -8293,11 +8322,12 @@ mod tests {
         w.switching_block_state(0, start_of_second, BELT_START);
         w.block_changed(0, start_of_second, BELT_MIDDLE, BELT_START);
         assert!(!w.dims[0].belt_of.contains_key(&start_of_second));
-        w.reform_belt(0, controller, taken.items);
+        w.reform_belt(0, controller, taken.items, taken.passengers);
         w.reform_belt(
             0,
             start_of_second,
             crate::belt::Inventory::fresh(Vec::new()),
+            Default::default(),
         );
         transport_walk(&mut w);
         assert_eq!(w.speed(0, [0, 8, 0]), Some(32.0));
@@ -8305,6 +8335,39 @@ mod tests {
         let saved = w.dims[0].kinetics.saved_state(start_of_second).unwrap();
         assert_eq!((saved.source, saved.network), (None, None));
         assert_eq!(w.belt_chain(0, start_of_second).unwrap().len(), 4);
+    }
+
+    /// `BeltSlicer.useWrench` leaves `controllerBE.passengers` on the block entity that stays the
+    /// controller of the first half; the new controller of the other half has a null map.
+    #[test]
+    fn slicer_split_keeps_the_old_controllers_passengers_and_gives_the_new_one_none() {
+        let mut w = long_belt_world(8, 32.0);
+        let (c, middle, start_of_second) = ([0, 8, 0], [0, 8, 3], [0, 8, 4]);
+        let on = crate::belt::Segment {
+            facing: crate::kinetics::Dir::South,
+            slope: crate::belt::Slope::Horizontal,
+            part: crate::belt::Part::Middle,
+        };
+        let passengers = &mut w.dims[0].belts.get_mut(&c).unwrap().passengers;
+        passengers.tick(true, true, |_| true);
+        assert!(passengers.inside(7, middle, on, middle));
+        let (controller, taken) = w.take_belt(0, middle).unwrap();
+        w.switching_block_state(0, middle, BELT_END);
+        w.block_changed(0, middle, BELT_MIDDLE, BELT_END);
+        w.switching_block_state(0, start_of_second, BELT_START);
+        w.block_changed(0, start_of_second, BELT_MIDDLE, BELT_START);
+        w.reform_belt(0, controller, taken.items, taken.passengers);
+        w.reform_belt(
+            0,
+            start_of_second,
+            crate::belt::Inventory::fresh(Vec::new()),
+            Default::default(),
+        );
+        transport_walk(&mut w);
+        assert!(w.dims[0].belts[&c].passengers.contains(7));
+        assert!(!w.dims[0].belts[&start_of_second].passengers.contains(7));
+        assert!(w.belt_collides_whole(middle, Some(7)));
+        assert!(!w.belt_collides_whole(start_of_second, Some(7)));
     }
 
     /// Java #132: a controller the slicer makes anew gets a fresh `BeltInventory`
@@ -8321,7 +8384,7 @@ mod tests {
             w.belt_chain(0, [0, 8, 1]).is_none(),
             "the belt is taken apart"
         );
-        w.reform_belt(0, c, std::mem::take(&mut taken.items));
+        w.reform_belt(0, c, std::mem::take(&mut taken.items), Default::default());
         transport_walk(&mut w);
         let saved = w.column_belts(0, 0, 0);
         assert!(saved.iter().find(|(p, _)| *p == c).unwrap().1.positive);
@@ -9278,6 +9341,21 @@ mod tests {
         assert_eq!(
             b.items.items[0].inserted_from,
             Some(crate::kinetics::Dir::Up)
+        );
+    }
+
+    #[test]
+    fn an_empty_turning_belt_turns_once_something_rides_it() {
+        let mut w = item_belt_world(32.0);
+        assert_eq!(w.block_entity_ticks(0, 0).next(&mut w), None);
+        let c = [0, 8, 0];
+        let seg = w.dims[0].belts[&c].segment;
+        let passengers = &mut w.dims[0].belts.get_mut(&c).unwrap().passengers;
+        passengers.open(true);
+        assert!(passengers.inside(7, c, seg, c));
+        assert_eq!(
+            w.block_entity_ticks(0, 0).next(&mut w),
+            Some(EntityTurn::Belt(c))
         );
     }
 

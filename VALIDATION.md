@@ -86,6 +86,19 @@ Sneaking and off-hand clicks (empty hands, a package in hand, on both blocks): t
 Also run: a stone block by click and by shift-click is refused (carried stays, port unchanged); a package shift-clicked from the inventory lands in the first free slot.
 
 Not run: the open and close sounds (headless); two viewers at once (one client only); a disconnect with it open; a funnel or a train moving packages while the menu is open; the frogport head; the clipboard click; editing the address (the typed text did not reach the screen's field through `sunrise-ctl`).
+## Belt passengers (#294) in game on Dev `ba1f24e` (branch `cs-integrator-belt-passengers`)
+
+One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`): three 8-long east-facing flat belts at 16 rpm from creative motors, built while `tick freeze`d; pigs and a `NoAI` cow summoned on them. The first build of this branch carried no mob at all: the port turns an empty belt only when it holds items, and the passengers map is made by that turn, so an entity on an empty belt never joined. Create ticks every belt every tick. Now a passenger on a turning belt opens the map and keeps the belt turning (`Passengers::open`, `controller_turn`).
+
+| Case | Create | Port |
+|---|---|---|
+| Pig on an empty belt | Carried at the belt's speed | Moved west 0.83 per second from x 5.77 to 0 (same as main) |
+| The same pig with a cow standing in front of it | `transportEntity` zeroes its motion while the cow blocks | Stopped at x 4.6 behind the cow and stayed for 6 s |
+| The cow removed | It carries on | Moved again, 4.57 to 2.47 in 3 s |
+| A pig on the belt | `addEffect(MOVEMENT_SLOWDOWN, 10, 1)` | Slowness, amplifier 1, duration 10, no particles or icon |
+
+Not run: a belt wrench-split with a mob on the first half, a connector lengthening it with a mob riding, a slope, a mob carried off the end (the 2 and 4 tick coast), a player blocked by a mob, and the cased belt.
+
 ## Belt collision by rider (#294) in game on Dev `ba1f24e` (branch `cs-integrator-belt-collision`)
 
 One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`, control socket), Create 6.0.10's jar by its pinned sha512, main merged. Three 6-long east-facing belts at 16 rpm from a creative motor: flat (z 15), rising slope (z 25) and flat cased (z 35); positions read with `sunrise-ctl state` and `entities` every few ticks. Screenshot: `shots/belt-collision/belts.png` in the work folder.
@@ -103,6 +116,17 @@ One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-
 Not run: a second client (rubber-banding was looked for only on the local player, in one client), vertical belts and their endings, a belt that stops under a mob, belt slicing under a rider, full cardboard armour, a flying player, the collision height compared for rider and non-rider at a slope's upper end.
 
 Integrator fixes beyond the review's four: `transport_passengers` skips an entity that does not ride (`rides` false) before joining or carrying it.
+
+## Station clicked with a filled map (#294) in game on Dev `ba1f24e` (branch `cs-integrator-station-map`)
+
+On the client-predict branch (the client answers the main hand), `sunrise-ctl interact` on a `create:track_station`, survival or creative:
+
+| Case | Create | Port |
+|---|---|---|
+| A filled map in the main hand, off hand empty or a stone | Toggles a station marker and ends the click | Nothing opens and the off hand is not tried (Create's marker has no port: API_GAPS.md) |
+| Empty main hand, a filled map in the off hand; both hands empty | Opens the station screen | Opened (`mod` screen) in both |
+
+Not run: a map's marker (no port), sneaking with a map.
 
 ## Client prediction (#294) in game on Dev `ba1f24e` (branch `cs-integrator-client-predict`)
 

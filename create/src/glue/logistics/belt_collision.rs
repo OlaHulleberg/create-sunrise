@@ -8,7 +8,8 @@ use super::client;
 use crate::platform::{
     BlockPart, BlockState, CollisionShapeEvent, Host, HostBlockStates as _, LoopContext, VoxelShape,
 };
-use create_engine::{Block, belt, shapes};
+use create_engine::parts::StateInfo;
+use create_engine::{Block, shapes};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -20,8 +21,7 @@ thread_local! {
     static SHAPES: RefCell<HashMap<BlockState, VoxelShape>> = RefCell::new(HashMap::new());
 }
 
-/// Reads every belt state's outline once the game's blocks are known (`casing` is not part of
-/// the engine's belt segment).
+/// Reads every belt state's outline once the game's blocks are known.
 pub(super) fn ready(host: &dyn Host) {
     if OUTLINES.get().is_some() {
         return;
@@ -34,9 +34,8 @@ pub(super) fn ready(host: &dyn Host) {
         .filter_map(|state| {
             let text = host.block_state_string(state)?;
             let (_, props) = states::split(&text);
-            let segment = belt::Segment::read(props.iter().copied())?;
-            let cased = props.contains(&("casing", "true"));
-            Some((state, shapes::belt_shape(&segment, cased)))
+            let info = StateInfo::read(props.iter().copied());
+            Some((state, shapes::belt_shape(&info.belt?, info.cased)))
         })
         .collect();
     let _ = OUTLINES.set(outlines);
