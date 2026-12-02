@@ -75,7 +75,7 @@ API, and remove it once the API has it and the port uses it.
   sunrise-org/sunrise#5081, sunrise-org/sunrise#1106
 - **A model's baked quads, shaded like a block's own, in section geometry**: `add_section_geometry` takes raw quads (corners,
   UVs, one colour, one light) with a block atlas sprite and runs on the meshing workers with no `Host`; there is no way
-  there to ask for a model's quads by id, nor for directional shading or the block's light. So a table cloth's corners
+  there to ask for a model's quads by id, nor for a block's directional face shading. So a table cloth's corners
   can't be culled by their neighbours as the chunk is built: the server works out the culled sides when a cloth is
   placed or a neighbour changes (`Cull` in the cloth's block entity data, its update tag) and the block entity draws the
   corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`). Drawing them from the section would mean baking Create's
@@ -128,7 +128,7 @@ API, and remove it once the API has it and the port uses it.
   `TunnelItems` has the same gap when it delegates to the belt below (some inserts and all extracts).
   An aborted or simulated host transaction cannot roll back those writes. Missing: a callback when the outermost
   transaction commits or a nested one aborts (`TransactionContext` only has `depth()`; `transaction_lifecycle` is a
-  pull-only observation, and `contents_changed` is not told of writes to a mod's own block entity slots), so staged
+  pull-only observation), so staged
   inserts and extracts in journaled slots cannot be applied to the engine's belt after the commit, and the engine's
   other belt readers (funnels, arms, processing) would not see them meanwhile. Create uses: `ItemHandlerBeltSegment`
   `insertItem` / `extractItem` ([`ItemHandlerBeltSegment.java:34`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/ItemHandlerBeltSegment.java#L34)),
