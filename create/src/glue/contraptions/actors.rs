@@ -19,13 +19,14 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
-    BlockHit, BlockPart, BlockShapeKind, Command, CommandArgumentValue, CommandSource, Compound,
-    Flow, Hand, Host, HostBlockStates, HostTransaction, Identifier, InteractionResult, ItemKey,
-    ItemStack, PlayerAction, PlayerActionSetup, Registrar, ServerHost, SetPlacedByEvent,
+    BlockHit, BlockPart, BlockShapeKind, ClientHost, Command, CommandArgumentValue, CommandSource,
+    Compound, Flow, Hand, Host, HostBlockStates, HostTransaction, Identifier, InteractionResult,
+    ItemKey, ItemStack, PlayerAction, PlayerActionSetup, Registrar, ServerHost, SetPlacedByEvent,
     SoundSource, Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::{self, Actor, Carried, Effect, Kind};
+use create_engine::block_use;
 use create_engine::glue::{self, Glue};
 use create_engine::kinetics::Dir;
 use create_engine::pos::{checked_add, saturating_sub};
@@ -4106,19 +4107,51 @@ impl BlockPart for MountedPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_mounted(host, event),
         };
         let c = super::clicker(&*host, event.click);
-        // The main hand's empty click was the block's (`useWithoutItem` succeeds on the client
-        // too): the off hand is not tried after it.
-        if c.after_empty_main {
-            return Some(InteractionResult::Success);
-        }
         let pos = event.click.pos;
         let point = event.click.hit.point;
         super::in_click_level(host, event.click, |lv| use_mounted(lv, pos, point, &c))?
     }
+}
+
+/// A click on the controls or a roller on the client: the answer the server's
+/// `use_mounted` gives. A roller item held against the roller is left to the server
+/// (`RollerBlock` hands it to Catnip's placement helper).
+fn predict_mounted(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let (block, info) = crate::glue::client_state(&*host, event.state)?;
+    let player = host.player(click.player)?;
+    let held = click.stack.map(|s| s.item().name(&*host));
+    let roller = block == Block::MechanicalRoller;
+    let on_slot = on_mounted_slot(roller, info.facing?, click.pos, click.hit.point);
+    block_use::mounted(
+        held.as_deref() == Some("create:wrench"),
+        roller,
+        on_slot,
+        crate::glue::items::sneaking(&*host, player),
+        click.stack.is_none(),
+    )
+    .map(crate::glue::click_result)
+}
+
+/// Whether `point` is on the filter slot of the roller or the controls at `pos` facing `facing`.
+fn on_mounted_slot(roller: bool, facing: Dir, pos: [i32; 3], point: [f64; 3]) -> bool {
+    let slot = if roller {
+        actors::roller_slot(facing, true)
+    } else {
+        actors::controls_slot(facing)
+    };
+    let d2: f64 = (0..3)
+        .map(|i| (point[i] - f64::from(pos[i]) - slot.0[i]).powi(2))
+        .sum();
+    d2.sqrt() < slot.1
 }
 
 fn use_mounted(
@@ -4130,18 +4163,15 @@ fn use_mounted(
     let dim = lv.dim;
     let (block, info) = create_info(lv.block(pos))?;
     let facing = info.facing?;
-    if c.held.as_deref() == Some("create:wrench") {
-        return None;
-    }
     let roller = block == Block::MechanicalRoller;
-    let slot = if roller {
-        actors::roller_slot(facing, true)
-    } else {
-        actors::controls_slot(facing)
-    };
-    let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
-    let d2: f64 = (0..3).map(|i| (local[i] - slot.0[i]).powi(2)).sum();
-    let on_slot = d2.sqrt() < slot.1;
+    let on_slot = on_mounted_slot(roller, facing, pos, point);
+    block_use::mounted(
+        c.held.as_deref() == Some("create:wrench"),
+        roller,
+        on_slot,
+        c.sneaking,
+        c.held.is_none(),
+    )?;
     if !c.sneaking && on_slot {
         // `FilteringBehaviour.onShortInteract`: the predicate, then a ghost copy of the item.
         if !set_mounted_filter(lv, pos, roller, c.held.clone()) {
@@ -4157,10 +4187,6 @@ fn use_mounted(
             None,
         );
         return Some(InteractionResult::Success);
-    }
-    // Sneaking with something held skips the block's use (`ServerPlayerGameMode.useItemOn`).
-    if roller || (c.sneaking && c.held.is_some()) {
-        return None;
     }
     // ContraptionControlsBlock.useWithoutItem.
     let (on, filter) = with_world(|w| {

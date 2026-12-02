@@ -30,6 +30,7 @@ use crate::platform::{
     ServerHost, SoundPlay, SoundSource, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
 use create_engine::Block;
+use create_engine::block_use;
 use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
 use std::cell::{Cell, RefCell};
 
@@ -891,8 +892,16 @@ impl BlockPart for LecternPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                let me = host.player(event.click.player)?;
+                return block_use::lectern(
+                    sneaking(&*host, Some(me)),
+                    in_lectern_reach(&*host, me, event.click.pos)?,
+                )
+                .map(crate::glue::click_result);
+            }
         };
         let me = host.player(event.click.player)?;
         let back = sneaking(&*host, Some(me));
@@ -935,11 +944,7 @@ fn use_lectern(
         replace_with_lectern(lv, pos);
         return Some(InteractionResult::Success);
     }
-    let feet = me.entity().position(&*lv.host)?;
-    let eyes = [feet[0], feet[1] + 1.62, feet[2]];
-    if !ct::in_lectern_range(eyes, pos, interaction_range(&*lv.host, me)) {
-        return None;
-    }
+    block_use::lectern(back, in_lectern_reach(&*lv.host, me, pos)?)?;
     let uuid = me.uuid();
     let started = with_world(|w| {
         let busy = w.dims.iter().any(|d| {
@@ -956,6 +961,13 @@ fn use_lectern(
         send_client(lv.host, me, ToClient::LecternOn(pos));
     }
     Some(InteractionResult::Success)
+}
+
+/// `LecternControllerBlockEntity.playerInRange` for `me` and the lectern at `pos`.
+fn in_lectern_reach(host: &dyn Host, me: PlayerRef, pos: [i32; 3]) -> Option<bool> {
+    let feet = me.entity().position(host)?;
+    let eyes = [feet[0], feet[1] + 1.62, feet[2]];
+    Some(ct::in_lectern_range(eyes, pos, interaction_range(host, me)))
 }
 
 /// `Attributes.BLOCK_INTERACTION_RANGE` of `player` (4.5, 5 in creative).

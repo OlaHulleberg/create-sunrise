@@ -22,6 +22,7 @@ use crate::platform::{
     UseItemOnEvent,
 };
 use create_engine::Block;
+use create_engine::block_use;
 use create_engine::sequencer::{self as seq, Instruction, Kind, Speed};
 use std::cell::RefCell;
 
@@ -177,28 +178,31 @@ impl crate::platform::BlockPart for Gearshift {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
-        };
         let click = event.click;
-        let player = host.player(click.player)?;
-        if let Some(stack) = click.stack {
-            let item = stack.item().name(&*host);
-            if item == "create:wrench" {
-                return None;
-            }
-            let face = create_engine::kinetics::Dir::from_offset(click.hit.face)?;
-            let kinetic_block = item
-                .strip_prefix("create:")
+        let face = create_engine::kinetics::Dir::from_offset(click.hit.face)?;
+        // `BlockItem.getBlock() instanceof KineticBlock`: here the blocks the port keeps state for.
+        let kinetic = |item: &Option<String>| {
+            item.as_deref()
+                .and_then(|i| i.strip_prefix("create:"))
                 .and_then(|n| Block::ALL.iter().find(|b| b.name() == n))
-                .is_some_and(|b| create_engine::world::keeps_state(*b));
-            let dim = level_index(click.dimension.key().id())?;
-            if kinetic_block
-                && with_world(|w| w.has_shaft_towards(dim, click.pos, face)) == Some(true)
-            {
-                return None;
+                .is_some_and(|b| create_engine::world::keeps_state(*b))
+        };
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => {
+                let held = click.stack.map(|s| s.item().name(&*host));
+                let own = crate::glue::client_state(&*host, event.state);
+                let shaft =
+                    create_engine::place::Neighbours(&|_| own).has_shaft_towards(click.pos, face);
+                return block_use::sequencer(held.as_deref(), kinetic(&held), shaft)
+                    .map(crate::glue::click_result);
             }
-        }
+        };
+        let held = click.stack.map(|s| s.item().name(&*host));
+        let player = host.player(click.player)?;
+        let dim = level_index(click.dimension.key().id())?;
+        let shaft = with_world(|w| w.has_shaft_towards(dim, click.pos, face)) == Some(true);
+        block_use::sequencer(held.as_deref(), kinetic(&held), shaft)?;
         let dim = level_index(click.dimension.key().id())?;
         let list = with_world(|w| w.sequencer_instructions(dim, click.pos)).flatten()?;
         let mut message = click.pos.to_vec();

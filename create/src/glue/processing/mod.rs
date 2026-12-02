@@ -813,6 +813,54 @@ impl BlockPart for BurnerPlacement {
     }
 }
 
+/// `MechanicalCrafterBlock.useItemOn` on the client: its answer from what the crafter's update
+/// tag shows (`crafter::CRAFTER_KEY`: phase, cover and slot item), the same clicks the server's
+/// `use_crafter` takes. The slot's item is compared by id, as the tag carries no components.
+fn predict_crafter(
+    host: &mut dyn ClientHost,
+    event: &crate::platform::UseItemOnEvent<'_>,
+) -> Option<crate::platform::InteractionResult> {
+    let click = event.click;
+    let (Block::MechanicalCrafter, info) = crate::glue::client_state(&*host, event.state)? else {
+        return None;
+    };
+    let level = host.level(host.dimension())?;
+    let data = host.block_entity(level, click.pos)?.data(&*host)?;
+    let (phase, covered, slot) = match data.get(&crafter::CRAFTER_KEY.into()) {
+        Some(crate::platform::Tag::Compound(c)) => (
+            match c.get(&"P".into()) {
+                Some(crate::platform::Tag::Int(p)) => *p,
+                _ => 0,
+            },
+            matches!(c.get(&"C".into()), Some(crate::platform::Tag::Byte(1))),
+            match c.get(&"I".into()) {
+                Some(crate::platform::Tag::String(s)) => s.to_string().ok(),
+                _ => None,
+            },
+        ),
+        _ => (0, false, None),
+    };
+    let held = click.stack.map(|s| stacks::id(&*host, s));
+    let wrenched = held.as_deref() == Some("create:wrench");
+    let is_hand = held.is_none() && click.hand == crate::platform::Hand::Main;
+    if held.as_deref() == Some("create:mechanical_arm")
+        || Some(Dir::from_offset(click.hit.face)?) != info.facing
+    {
+        return None;
+    }
+    let idle = phase == 0;
+    let taken = if !idle && !wrenched {
+        true
+    } else if idle && !is_hand && !wrenched {
+        true
+    } else if slot.is_none() {
+        covered && !wrenched
+    } else {
+        is_hand || held == slot
+    };
+    taken.then_some(crate::platform::InteractionResult::Success)
+}
+
 /// `MechanicalCrafterBlock.useItemOn`: runs after `ItemPart::on_item_use_first` so a cogwheel
 /// clicked off-centre on an idle crafter's front face places beside it before the crafter takes
 /// the held item.
@@ -825,8 +873,9 @@ impl BlockPart for CrafterUse {
         host: HostSide<'_>,
         event: &mut crate::platform::UseItemOnEvent<'_>,
     ) -> Option<crate::platform::InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_crafter(host, event),
         };
         let click = event.click;
         let dimension = click.dimension.key().id().to_owned();

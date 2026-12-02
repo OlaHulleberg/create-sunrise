@@ -1528,8 +1528,11 @@ impl BlockPart for StockBlock {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                return predict_stock(host, event.state, event.click, true);
+            }
         };
         if states::id(event.state).and_then(block_of) == Some(Block::FactoryGauge) {
             return gauge::use_item_on(host, event.click);
@@ -1561,8 +1564,11 @@ impl BlockPart for StockBlock {
         host: crate::platform::HostSide<'_>,
         event: &mut crate::platform::UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                return predict_stock(host, event.state, event.click, false);
+            }
         };
         own_use(host, event.state, event.click)
     }
@@ -1588,6 +1594,42 @@ impl BlockPart for StockBlock {
         if let Some(lit) = requester_succeeded(dim, pos) {
             event.output = if lit { 15 } else { 0 };
         }
+    }
+}
+
+/// The same clicks on the client, from what Create's client answers: `FactoryPanelBlock`,
+/// `StockTickerBlock` and `RedstoneRequesterBlock` take them (`SUCCESS`), a link has no use of
+/// its own. A linking item goes on to its own use unless sneaking (`with_item`: the click had
+/// an item to be used; an empty hand's second turn has none).
+fn predict_stock(
+    host: &mut dyn crate::platform::ClientHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+    with_item: bool,
+) -> Option<InteractionResult> {
+    let (block, _) = crate::glue::client_state(&*host, state)?;
+    let player = host.player(click.player)?;
+    let sneaking = super::items::sneaking(&*host, player);
+    if block == Block::FactoryGauge {
+        return Some(InteractionResult::Success);
+    }
+    let linking = with_item
+        && click.stack.is_some_and(|s| {
+            matches!(
+                s.item().name(&*host).as_str(),
+                "create:stock_link"
+                    | "create:stock_ticker"
+                    | "create:factory_gauge"
+                    | "create:redstone_requester"
+            )
+        });
+    if linking {
+        return (!sneaking).then_some(InteractionResult::Success);
+    }
+    match block {
+        Block::RedstoneRequester => (!sneaking).then_some(InteractionResult::Success),
+        Block::StockTicker => Some(InteractionResult::Success),
+        _ => None,
     }
 }
 

@@ -804,6 +804,34 @@ fn observer_powered(state: u32) -> Option<bool> {
     .flatten()
 }
 
+/// Whether `click` lands on a track observer's filter slot and is the slot's
+/// (`ValueSettingsInputHandler.onBlockActivated`).
+fn on_filter_slot(host: &dyn Host, player: PlayerRef, click: &BlockClick<'_>) -> bool {
+    if click.hit.face != [0, 1, 0]
+        || !crate::glue::interaction::values::may_use_value_box(host, player)
+    {
+        return false;
+    }
+    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i]));
+    if !create_engine::board::hits_box([0.5, 15.5 / 16.0, 0.5], local) {
+        return false;
+    }
+    // `canShortInteract`: a wrench or a mechanical arm is used on the block instead.
+    let held = click.stack.map(|s| s.item().name(host));
+    !held
+        .as_deref()
+        .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"))
+}
+
+/// The filter slot's click on the client: `ValueSettingsInputHandler` cancels it with SUCCESS.
+fn predict_observer(
+    host: &mut dyn crate::platform::ClientHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = host.player(click.player)?;
+    on_filter_slot(&*host, player, click).then_some(InteractionResult::Success)
+}
+
 /// A track observer's part: the click on its filter slot.
 struct Observer;
 
@@ -814,10 +842,10 @@ impl BlockPart for Observer {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        use_observer(host, event.click)
+        match host {
+            crate::platform::HostSide::Server(host) => use_observer(host, event.click),
+            crate::platform::HostSide::Client(host) => predict_observer(host, event.click),
+        }
     }
 
     fn use_without_item(
@@ -825,10 +853,10 @@ impl BlockPart for Observer {
         host: crate::platform::HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        use_observer(host, event.click)
+        match host {
+            crate::platform::HostSide::Server(host) => use_observer(host, event.click),
+            crate::platform::HostSide::Client(host) => predict_observer(host, event.click),
+        }
     }
 
     /// `TrackObserverBlock.isSignalSource`: always.
@@ -855,26 +883,11 @@ impl BlockPart for Observer {
 /// observer sees none.
 fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     use crate::glue::items::filters;
-    if click.hit.face != [0, 1, 0] {
-        return None;
-    }
     let player = host.player(click.player)?;
-    if !crate::glue::interaction::values::may_use_value_box(&*host, player) {
+    if !on_filter_slot(&*host, player, click) {
         return None;
     }
     let pos = click.pos;
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
-    if !create_engine::board::hits_box([0.5, 15.5 / 16.0, 0.5], local) {
-        return None;
-    }
-    // `canShortInteract`: a wrench or a mechanical arm is used on the block instead.
-    let held = click.stack.map(|s| s.item().name(&*host));
-    if held
-        .as_deref()
-        .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"))
-    {
-        return None;
-    }
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
     let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
