@@ -900,7 +900,8 @@ fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Int
     let dim = lv.dim;
     let old = with_world(|w| {
         let d = &mut w.dims[dim];
-        w.railway.set_observer_filtered(pos, filter.is_some());
+        w.railway
+            .set_observer_filtered(Place { dim, pos }, filter.is_some());
         match filter {
             Some(f) => d.observer_filters.insert(pos, f),
             None => d.observer_filters.remove(&pos),
