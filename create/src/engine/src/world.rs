@@ -83,11 +83,11 @@ impl StateTable {
             t.block.push(block);
             // AllBlockEntityTypes supplies block eligibility; these newBlockEntity
             // overrides additionally decide whether this particular state creates one:
-            // TrackBlock requires HAS_BE; SlidingDoorBlock excludes the upper half.
+            // TrackBlock requires HAS_BE (the property "turn"); SlidingDoorBlock excludes the upper half.
             let mut track_entity = false;
             let mut upper = false;
             let mut info = StateInfo::read(props.inspect(|&(key, value)| {
-                if key == "has_be" {
+                if key == "turn" {
                     track_entity = value == "true";
                 }
                 if key == "half" {
@@ -7753,6 +7753,21 @@ mod tests {
     }
 
     #[test]
+    fn a_track_state_has_a_block_entity_only_with_turn() {
+        let table = StateTable::new(
+            10,
+            [
+                ("create:track", vec![("turn", "false")]),
+                ("create:track", vec![("turn", "true")]),
+            ]
+            .iter()
+            .map(|(name, props)| (*name, props.iter().copied())),
+        );
+        assert!(!table.has_block_entity(10));
+        assert!(table.has_block_entity(11));
+    }
+
+    #[test]
     fn registrations_include_only_create_block_entities() {
         let names = [
             ("create:depot", vec![]),
@@ -7762,8 +7777,8 @@ mod tests {
             ("create:redstone_contact", vec![]),
             ("create:steam_whistle_extension", vec![]),
             ("create:clipboard", vec![]),
-            ("create:track", vec![("has_be", "false")]),
-            ("create:track", vec![("has_be", "true")]),
+            ("create:track", vec![("turn", "false")]),
+            ("create:track", vec![("turn", "true")]),
             ("create:train_door", vec![("half", "upper")]),
             ("create:train_door", vec![("half", "lower")]),
         ];
