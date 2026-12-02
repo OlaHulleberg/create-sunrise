@@ -1,7 +1,9 @@
 //! `BeltSlicer`: a wrench shortens a belt from an end or splits it in two, a belt connector
 //! lengthens it at an end or joins it to another belt there. The belt is taken apart first
 //! (`World::take_belt`), its segments' states are changed, and its items go to the belts its
-//! segments form again at their own ticks (`World::reform_belt`).
+//! segments form again at their own ticks (`World::reform_belt`). The controller that stays keeps
+//! its passengers, as its block entity keeps `BeltBlockEntity.passengers`; a controller made anew
+//! has none.
 
 use super::super::server::{ServerLevel, is_water_source, update_all};
 use super::super::states;
@@ -219,13 +221,20 @@ pub fn use_wrench(
                 // `BeltInventory.eject` reads the zeroed `beltLength` at this point.
                 eject_item(lv, controller, &taken.segment, 0, rpm, &i);
             }
-            with_world(|w| w.reform_belt(dim, controller, taken.items));
+            with_world(|w| w.reform_belt(dim, controller, taken.items, taken.passengers));
         } else {
             // `BeltSlicer.java:116-132`: `controllerBE.inventory = null; segmentBE.inventory =
             // null; segmentBE.setController(next)`. The next segment is the controller now and
             // gets a fresh `BeltInventory` (`beltMovementPositive` false); the emptied one has
-            // no item left to move.
-            with_world(|w| w.reform_belt(dim, controller, Inventory::fresh(Vec::new())));
+            // no item left to move, and its block entity has no passengers map.
+            with_world(|w| {
+                w.reform_belt(
+                    dim,
+                    controller,
+                    Inventory::fresh(Vec::new()),
+                    Default::default(),
+                )
+            });
         }
         return Some(true);
     }
@@ -298,8 +307,8 @@ pub fn use_wrench(
     let mut fresh = Inventory::fresh(Vec::new());
     fresh.add_all(moved);
     with_world(|w| {
-        w.reform_belt(dim, controller, kept);
-        w.reform_belt(dim, new_controller, fresh);
+        w.reform_belt(dim, controller, kept, taken.passengers);
+        w.reform_belt(dim, new_controller, fresh, Default::default());
     });
     Some(true)
 }
@@ -472,11 +481,11 @@ pub fn use_connector(
                     i
                 }),
         );
-        with_world(|w| w.reform_belt(dim, next, fresh));
+        with_world(|w| w.reform_belt(dim, next, fresh, Default::default()));
     } else {
         // The controller stays, and so does its inventory and direction flag.
         let controller = taken.chain[0];
-        with_world(|w| w.reform_belt(dim, controller, taken.items));
+        with_world(|w| w.reform_belt(dim, controller, taken.items, taken.passengers));
     }
     Some(true)
 }

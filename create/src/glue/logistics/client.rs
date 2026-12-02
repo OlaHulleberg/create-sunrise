@@ -71,7 +71,7 @@ struct Client {
     /// The controller of each belt segment, and what each controller carries
     /// (`BeltBlockEntity.passengers`), for collision.
     segments: HashMap<[i32; 3], [i32; 3]>,
-    riders: HashMap<[i32; 3], belt::Passengers>,
+    riders: HashMap<[i32; 3], Vec<u32>>,
     arms: HashMap<[i32; 3], ClientArm>,
     ejectors: HashMap<[i32; 3], ClientEjector>,
     /// The speeds the kinetic block entities last drew with, for the ticks.
@@ -947,8 +947,12 @@ pub(super) fn belt_collides_whole(pos: [i32; 3], entity: Option<u32>) -> bool {
         let Some(controller) = c.segments.get(&pos) else {
             return belt::collides_whole(entity, None);
         };
-        let none = belt::Passengers::default();
-        belt::collides_whole(entity, Some(c.riders.get(controller).unwrap_or(&none)))
+        let carries = |id| {
+            c.riders
+                .get(controller)
+                .is_some_and(|riders| riders.contains(&id))
+        };
+        belt::collides_whole(entity, Some(&carries))
     })
 }
 
