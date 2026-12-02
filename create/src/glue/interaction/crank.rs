@@ -1,8 +1,6 @@
 //! Hand cranks turned by hand: their block's own use (`HandCrankBlock.useItemOn`), on the server,
 //! invoked both by the game's use of the block and by `ItemUseOverrides` for a click the game
-//! would give to the held item (`item_use_overrides`). The client answers the crank's use the
-//! same way; a click the game would give to the held item (and a valve handle's, whose use is
-//! `blocks`') ends in `right_click_block` (`board::right_click`) instead.
+//! would give to the held item (`item_use_overrides`), on the server and on the client alike.
 
 use super::super::items;
 use super::super::server::ServerLevel;
@@ -11,7 +9,7 @@ use super::super::world::with_world;
 use super::item_use_overrides;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockPart, HostSide, InteractionResult, PlayerRef, Registrar, UseItemOnEvent,
+    BlockPart, ClientHost, HostSide, InteractionResult, PlayerRef, Registrar, UseItemOnEvent,
 };
 use create_engine::Block;
 
@@ -33,15 +31,9 @@ impl BlockPart for Crank {
         let click = event.click;
         let host = match host {
             HostSide::Server(host) => host,
-            // `HandCrankBlock.useItemOn`: `SUCCESS` for anyone but a spectator; the turn shows
-            // at once on this client (`HandCrankBlockEntity.turn`).
             HostSide::Client(host) => {
                 let player = host.player(click.player)?;
-                if !item_use_overrides::answers(&*host, player, Block::HandCrank) {
-                    return None;
-                }
-                crate::glue::sources::handles::cranked(click.pos);
-                return Some(InteractionResult::Success);
+                return use_client(host, player, click.pos);
             }
         };
         let player = host.player(click.player)?;
@@ -49,6 +41,20 @@ impl BlockPart for Crank {
         let mut lv = ServerLevel::new(host, click.dimension.key().id())?;
         use_crank(&mut lv, player, click.pos, held.as_deref())
     }
+}
+
+/// `HandCrankBlock.useItemOn` on a client: `SUCCESS` for anyone but a spectator; the turn shows
+/// at once (`HandCrankBlockEntity.turn`).
+pub(super) fn use_client(
+    host: &mut dyn ClientHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+) -> Option<InteractionResult> {
+    if !item_use_overrides::answers(&*host, player, Block::HandCrank) {
+        return None;
+    }
+    crate::glue::sources::handles::cranked(pos);
+    Some(InteractionResult::Success)
 }
 
 /// `HandCrankBlock.useItemOn`: the crank turns for 10 ticks, backwards while sneaking, and

@@ -6,7 +6,6 @@ use super::super::items::{self, Item};
 use super::super::kinetics;
 use super::super::net;
 use super::super::states;
-use super::item_use_overrides;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::names::Named as _;
 use crate::glue::stock::gauge_client as gauge;
@@ -250,8 +249,7 @@ fn hits_value_box(host: &dyn ClientHost, pos: [i32; 3], face: [i32; 3], point: [
 }
 
 /// A right click on a block, on the client: `ValueSettingsInputHandler.onBlockActivated`
-/// (`startInteractionWith`, and the server asked for the setting the board starts on), and the
-/// answer a hand crank's or valve handle's use gives here as on the server.
+/// (`startInteractionWith`, and the server asked for the setting the board starts on).
 pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
     let click = event.click;
     let Some(block) = block_of(&*host, click.pos) else {
@@ -295,18 +293,6 @@ pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlock
                 })
             });
             net::send_to_server(host, VALUE_SETTINGS, &values::encode(&click.pos));
-        }
-        *event.cancellation_result = InteractionResult::Success;
-        return Flow::Cancel;
-    }
-    // `ItemUseOverrides`: the crank's, the valve handles' and the lever's own use takes the
-    // click over the held item, sneaking included; the wrench keeps its own use.
-    let held = click.stack.map(|s| s.item().name(&*host));
-    if create_engine::item_use_overrides::invokes_use(block, held.as_deref())
-        && item_use_overrides::answers(&*host, player, block)
-    {
-        if block == B::HandCrank {
-            super::super::sources::handles::cranked(click.pos);
         }
         *event.cancellation_result = InteractionResult::Success;
         return Flow::Cancel;
