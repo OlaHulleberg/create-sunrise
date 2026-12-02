@@ -117,6 +117,17 @@ Not run: a second client (rubber-banding was looked for only on the local player
 
 Integrator fixes beyond the review's four: `transport_passengers` skips an entity that does not ride (`rides` false) before joining or carrying it.
 
+## Station clicked with a filled map (#294) in game on Dev `ba1f24e` (branch `cs-integrator-station-map`)
+
+On the client-predict branch (the client answers the main hand), `sunrise-ctl interact` on a `create:track_station`, survival or creative:
+
+| Case | Create | Port |
+|---|---|---|
+| A filled map in the main hand, off hand empty or a stone | Toggles a station marker and ends the click | Nothing opens and the off hand is not tried (Create's marker has no port: API_GAPS.md) |
+| Empty main hand, a filled map in the off hand; both hands empty | Opens the station screen | Opened (`mod` screen) in both |
+
+Not run: a map's marker (no port), sneaking with a map.
+
 ## Client prediction (#294) in game on Dev `ba1f24e` (branch `cs-integrator-client-predict`)
 
 One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`), `sunrise-ctl interact` on blocks set by `/setblock`, in survival, each click once. This is a spot check of the review lists, not all of them. The last five rows ran on the station-map build, which is this branch plus one line.
