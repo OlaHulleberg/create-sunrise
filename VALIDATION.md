@@ -1,3 +1,12 @@
+## Curved track keeps its block entity (#706) in game on Dev `ba1f24e` (branch `cs-integrator-track-has-be`)
+
+| Case | Create | Port |
+|---|---|---|
+| Two straight tracks joined into an S curve (24 by 8), then quit and load the world | the curve is still there | Curve (`fake_track` blocks, 17 of them) and both end tracks present after loading |
+| A train from A to B over the curve after the reload | runs | Assembled, `go B` over the curve, train at B |
+
+Not run: a curve joined before the fix on an old save; the first attempt at 16 by 8 was refused with "Turn too sharp", as Create's limit says.
+
 ## Package tooltip (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-postbox-tidy`)
 
 | Case | Create | Port |
