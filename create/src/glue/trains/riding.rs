@@ -325,6 +325,7 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
             state: State::Seated { stand: id },
         })
     });
+    super::railway_data::mark_unsaved_now();
     true
 }
 
@@ -352,6 +353,7 @@ pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32) {
         stand.teleport_to(host, f.dismount(s.at.local), None);
         crate::glue::advancements::let_off(host, s.rider, f.dismount(s.at.local));
     }
+    super::railway_data::mark_unsaved_now();
 }
 
 /// The riders on train `train`'s seats, in whichever level, are let off (a train taken apart),

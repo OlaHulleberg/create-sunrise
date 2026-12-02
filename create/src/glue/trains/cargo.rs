@@ -231,6 +231,7 @@ pub fn moved(train: u32) {
             t.idle = 0;
         }
     });
+    super::railway_data::mark_unsaved();
 }
 
 /// `Direction.getNearest` of a unit-ish vector along an axis.
