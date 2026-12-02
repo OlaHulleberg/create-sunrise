@@ -1160,15 +1160,12 @@ fn wrench_assembler(
         let Some(stack) = item_stack(&*lv.host, "create:cart_assembler", 1) else {
             return;
         };
-        // The assembler is given only for a rail the level accepted, and taken back when the
-        // give is refused.
-        if !lv.set_state(pos, rail, update_all()) {
-            return;
-        }
+        // Create gives the drops first; a refused give leaves the assembler (and its mode) as it is.
         if !creative && let Err(e) = player.give_stack(lv.host, stack) {
             crate::create_log!("[create] giving the wrenched cart assembler: {e:?}");
-            lv.set_state(pos, state, update_all());
+            return;
         }
+        lv.set_state(pos, rail, update_all());
         return;
     }
     let (ew, backwards) = cart::wrenched(east_west, info.backwards);
