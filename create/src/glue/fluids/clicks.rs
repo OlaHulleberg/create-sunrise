@@ -2,8 +2,9 @@
 //! filled from fluid tanks (creative players; anyone on a creative tank) and item drains
 //! (`FluidHelper.tryEmptyItemIntoBE`, `tryFillItemFromBE`), copper casing on a pipe
 //! (`EncasableBlock.tryEncase`), a smart pipe's filter, and a whistle growing its stack
-//! (`WhistleBlock.useItemOn`). The client predicts the same answer, so a bucket the block took
-//! is not also used on the world (`right_click_block`).
+//! (`WhistleBlock.useItemOn`). The client answers the same click where Create's `useItemOn`
+//! returns `SUCCESS` before it changes anything (`predict`), so a bucket the block took is not
+//! also used on the world.
 
 use super::super::items;
 use super::super::processing::recipes;
@@ -15,9 +16,8 @@ use super::{flag, info_at, state_with};
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockPart, ClientHost, Flow, Hand, HostSide, InteractionResult,
-    ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, RightClickBlockEvent, SoundSource,
-    UseItemOnEvent,
+    BlockClick, BlockPart, ClientHost, Flow, Hand, HostSide, InteractionResult,
+    ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::drain::Emptying;
@@ -46,8 +46,9 @@ impl BlockPart for Clicks {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict(host, event.click),
         };
         let click = event.click;
         let player = host.player(click.player)?;
@@ -426,35 +427,20 @@ pub(crate) fn set_smart_pipe_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], ite
     });
 }
 
-/// The client's side of the clicks above (`right_click_block`): where the block's `useItemOn`
-/// answers SUCCESS on the client too, the click ends there, so the held item (a bucket) is not
-/// also used on the world.
-pub(super) fn predict(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
-    let click = event.click;
-    let Some(player) = host.player(click.player) else {
-        return Flow::Continue;
-    };
+/// The client's side of the clicks above: where the block's `useItemOn` answers `SUCCESS` on the
+/// client too, so the held item (a bucket) is not also used on the world.
+fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
+    let player = host.player(click.player)?;
     let state = host
         .level(host.dimension())
         .and_then(|l| l.block_state(&*host, click.pos))
         .map_or(0, states::id_or_none);
     if state == 0 {
-        return Flow::Continue;
+        return None;
     }
-    let Some(block) = super::super::client_table(&*host, |t| t.get(state).map(|(b, _)| b))
+    let block = super::super::client_table(&*host, |t| t.get(state).map(|(b, _)| b))
         .flatten()
-        .filter(|b| CLICKED.contains(b))
-    else {
-        return Flow::Continue;
-    };
-    // The block's own use is skipped while sneaking with something in either hand.
-    let bypassed = items::sneaking(&*host, player)
-        && Hand::BOTH
-            .iter()
-            .any(|&h| items::held(&*host, player, h).is_some());
-    if bypassed {
-        return Flow::Continue;
-    }
+        .filter(|b| CLICKED.contains(b))?;
     let id = click
         .stack
         .filter(|s| s.count() > 0)
@@ -479,11 +465,7 @@ pub(super) fn predict(host: &mut dyn ClientHost, event: &mut RightClickBlockEven
         }
         _ => false,
     };
-    if !answers {
-        return Flow::Continue;
-    }
-    *event.cancellation_result = InteractionResult::Success;
-    Flow::Cancel
+    answers.then_some(InteractionResult::Success)
 }
 
 /// Whether an item can hold a fluid as the client sees it (`canItemBeEmptied` or

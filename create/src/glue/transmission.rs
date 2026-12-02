@@ -155,6 +155,40 @@ impl crate::platform::ItemPart for CogItem {
 
 struct Clicked;
 
+/// The client's answer to `ShaftBlock.useItemOn` and `CogWheelBlock.useItemOn`: a sneaking player
+/// or one who may not build passes; a casing is `SUCCESS` before the server encases
+/// (`EncasableBlock.tryEncase`); a girder on a shaft not turning up is too. A cog passes
+/// otherwise; a shaft's other items may go to its placement helper (Catnip's
+/// `PlacementOffset.placeInWorld`), which a client can't tell, so they are left to the template.
+fn predict(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let (block, info) = crate::glue::client_table(&*host, |t| {
+        t.get(states::id(event.state)?).map(|(b, i)| (b, *i))
+    })
+    .flatten()?;
+    if !matches!(block, Block::Shaft | Block::Cogwheel | Block::LargeCogwheel) {
+        return None;
+    }
+    let player = host.player(event.click.player)?;
+    if sneaking(&*host, player) || player.may_build(&*host) != Some(true) {
+        return Some(InteractionResult::TryWithEmptyHand);
+    }
+    let item = event.click.stack.map(|s| s.item().name(&*host));
+    let item = item.as_deref();
+    if matches!(item, Some("create:andesite_casing" | "create:brass_casing")) {
+        return Some(InteractionResult::Success);
+    }
+    match block {
+        Block::Shaft if item == Some("create:metal_girder") && info.axis != Some(Axis::Y) => {
+            Some(InteractionResult::Success)
+        }
+        Block::Shaft if item.is_some() => None,
+        _ => Some(InteractionResult::TryWithEmptyHand),
+    }
+}
+
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for Clicked {
     fn use_item_on(
@@ -162,8 +196,9 @@ impl crate::platform::BlockPart for Clicked {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict(host, event),
         };
         let click = event.click;
         let stack = click.stack?;

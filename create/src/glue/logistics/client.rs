@@ -426,7 +426,7 @@ fn package(id: &str) -> bool {
 }
 
 /// The facts of the Create state `state` on this client.
-fn table_info(
+pub(super) fn table_info(
     host: &dyn Host,
     state: crate::platform::BlockState,
 ) -> Option<(Block, create_engine::parts::StateInfo)> {

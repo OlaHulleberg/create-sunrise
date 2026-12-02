@@ -67,8 +67,8 @@ use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockState, BlockUpdateFlags, Compound, Flow, HostBlockStates, HostSide, Registrar,
-    RegistrationContext, RightClickBlockEvent, StateConstraint, Tag,
+    BlockState, BlockUpdateFlags, Compound, HostBlockStates, Registrar, RegistrationContext,
+    StateConstraint, Tag,
 };
 use create_engine::Block;
 use create_engine::parts::StateInfo;
@@ -387,14 +387,6 @@ impl Subsystem for Fluids {
     /// A powered shaft's engines draw its new speed.
     fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
         engine::shaft_speed_changed(lv, pos, speed);
-    }
-
-    /// The client's prediction of a click its block takes (`clicks`).
-    fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
-        match host {
-            HostSide::Client(host) => clicks::predict(host, event),
-            HostSide::Server(_) => Flow::Continue,
-        }
     }
 
     /// Tanks' and boilers', spouts' and drains' goggle lines (`goggles`).

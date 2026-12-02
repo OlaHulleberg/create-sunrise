@@ -7,16 +7,15 @@
 //! wheel models are partials (`part_water_wheel_<wood>`, `part_large_water_wheel_<wood>` and
 //! `_extension_<wood>`: Create's models with the wood's planks and log textures).
 
-use super::super::items;
 use super::super::kinetics::{self, axis_vector};
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockEntityPart, BlockPart, BlockState, CanSurviveEvent, ClientHost, Compound, Flow,
-    FluidPassageEvent, Hand, HostBlockStates, HostSide, InteractionResult, LevelHost, Registrar,
-    RightClickBlockEvent, Tag, UseItemOnEvent,
+    BlockClick, BlockEntityPart, BlockPart, BlockState, CanSurviveEvent, ClientHost, Compound,
+    FluidPassageEvent, HostBlockStates, HostSide, InteractionResult, LevelHost, Registrar, Tag,
+    UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::client::{Draw, Model};
@@ -55,78 +54,6 @@ pub(super) fn draws_itself(block: Block, part: &Draw) -> bool {
         (block, part.model),
         (Block::WaterWheel, Model::WaterWheel(_)) | (Block::LargeWaterWheel, Model::Own)
     )
-}
-
-/// Planks used on a wheel are the block's on the client too (`useItemOn` answers SUCCESS
-/// there), so they are not placed against it.
-pub(super) fn predict(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
-    let click = event.click;
-    let Some(level) = host.level(host.dimension()) else {
-        return Flow::Continue;
-    };
-    let state = level
-        .block_state(&*host, click.pos)
-        .map_or(0, states::id_or_none);
-    if state == 0 {
-        return Flow::Continue;
-    }
-    let Some((block, facing)) =
-        super::super::client_table(&*host, |t| t.get(state).map(|(b, i)| (b, i.facing))).flatten()
-    else {
-        return Flow::Continue;
-    };
-    let master = match block {
-        Block::WaterWheel | Block::LargeWaterWheel => click.pos,
-        // The frame's wheel is where its facing points, or one further for a corner.
-        Block::WaterWheelStructure => {
-            let Some(master) = facing.and_then(|f| {
-                let one = add(click.pos, f.offset());
-                let at = |p: [i32; 3]| {
-                    let s = level.block_state(&*host, p).map_or(0, states::id_or_none);
-                    super::super::client_table(&*host, |t| t.get(s).map(|(b, i)| (b, i.facing)))
-                        .flatten()
-                };
-                match at(one)? {
-                    (Block::LargeWaterWheel, _) => Some(one),
-                    (Block::WaterWheelStructure, Some(g)) => {
-                        let two = add(one, g.offset());
-                        matches!(at(two), Some((Block::LargeWaterWheel, _))).then_some(two)
-                    }
-                    _ => None,
-                }
-            }) else {
-                return Flow::Continue;
-            };
-            master
-        }
-        _ => return Flow::Continue,
-    };
-    let Some(player) = host.player(click.player) else {
-        return Flow::Continue;
-    };
-    // The block's own use is skipped while sneaking with something in either hand.
-    let bypassed = items::sneaking(&*host, player)
-        && Hand::BOTH
-            .iter()
-            .any(|&h| items::held(&*host, player, h).is_some());
-    if bypassed {
-        return Flow::Continue;
-    }
-    let Some(wood) = click
-        .stack
-        .and_then(|s| wood_of_planks(&s.item().name(&*host)))
-    else {
-        return Flow::Continue;
-    };
-    let now = host
-        .block_entity(level, master)
-        .and_then(|e| e.data(&*host))
-        .map_or(DEFAULT_WOOD, |d| wood_of(&d));
-    if now == wood {
-        return Flow::Continue;
-    }
-    *event.cancellation_result = InteractionResult::Success;
-    Flow::Cancel
 }
 
 /// The wood a wheel's block entity data names (spruce when it names none, or one no wheel
@@ -187,8 +114,9 @@ impl BlockPart for Wheel {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict(host, event.click),
         };
         let click = event.click;
         let dimension = click.dimension.key().id().to_owned();
@@ -205,12 +133,8 @@ impl BlockPart for Wheel {
                 None => return Some(InteractionResult::Fail),
             },
         };
-        let wood = item.as_deref().and_then(wood_of_planks)?;
         let entity = lv.host.block_entity(lv.level, master)?;
-        let now = entity.data(&*lv.host).map_or(DEFAULT_WOOD, |d| wood_of(&d));
-        if now == wood {
-            return None;
-        }
+        let wood = new_wood(item.as_deref(), entity.data(&*lv.host).as_ref())?;
         let name = format!("minecraft:{wood}_planks");
         let material = Compound::from([("Name".into(), Tag::String(name.as_str().into()))]);
         let data = Compound::from([(MATERIAL.into(), Tag::Compound(material))]);
@@ -219,6 +143,45 @@ impl BlockPart for Wheel {
         break_effect(&mut lv, master, &name);
         Some(InteractionResult::Success)
     }
+}
+
+/// The client's answer to the same click: `applyMaterialIfValid` answers `SUCCESS` before it
+/// changes anything on a client, and a frame cell that holds no wheel fails
+/// (`WaterWheelStructuralBlock.useItemOn`).
+fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
+    let level = host.level(host.dimension())?;
+    let at = |p: [i32; 3]| crate::glue::cracks::block_at(&*host, level, p);
+    let (block, info) = at(click.pos)?;
+    let master = match block {
+        Block::WaterWheel | Block::LargeWaterWheel => click.pos,
+        Block::WaterWheelStructure => {
+            let facing = info.facing?;
+            if !frame_holds(click.pos, facing, false, &at) {
+                return Some(InteractionResult::Fail);
+            }
+            let Some((master, _, _)) = create_engine::waterwheel::master(click.pos, facing, &at)
+            else {
+                return Some(InteractionResult::Fail);
+            };
+            master
+        }
+        _ => return None,
+    };
+    let item = click.stack.map(|s| s.item().name(&*host));
+    let data = host.block_entity(level, master)?.data(&*host);
+    Some(if new_wood(item.as_deref(), data.as_ref()).is_some() {
+        InteractionResult::Success
+    } else {
+        InteractionResult::TryWithEmptyHand
+    })
+}
+
+/// `WaterWheelBlockEntity.applyMaterialIfValid`: the wood the planks `item` would make a wheel
+/// of, given the block entity `data` of the wheel; None when it passes (not planks a wheel takes,
+/// or its own wood).
+fn new_wood(item: Option<&str>, data: Option<&Compound>) -> Option<&'static str> {
+    let wood = wood_of_planks(item?)?;
+    (wood != data.map_or(DEFAULT_WOOD, wood_of)).then_some(wood)
 }
 
 /// The planks' destroy-block level event at the wheel.
@@ -496,5 +459,27 @@ mod tests {
             assert!(!closed(d, &cells));
             assert!(!closed(d, &[]));
         }
+    }
+
+    #[test]
+    fn only_planks_of_another_wood_change_a_wheel() {
+        let oak = Compound::from([(
+            MATERIAL.into(),
+            Tag::Compound(Compound::from([(
+                "Name".into(),
+                Tag::String("minecraft:oak_planks".into()),
+            )])),
+        )]);
+        // A new wheel is spruce, so spruce planks change nothing and oak ones do.
+        assert_eq!(new_wood(Some("minecraft:oak_planks"), None), Some("oak"));
+        assert_eq!(new_wood(Some("minecraft:spruce_planks"), None), None);
+        assert_eq!(new_wood(Some("minecraft:oak_planks"), Some(&oak)), None);
+        assert_eq!(
+            new_wood(Some("minecraft:spruce_planks"), Some(&oak)),
+            Some("spruce")
+        );
+        // Not planks a wheel takes, or no item.
+        assert_eq!(new_wood(Some("minecraft:oak_log"), None), None);
+        assert_eq!(new_wood(None, None), None);
     }
 }

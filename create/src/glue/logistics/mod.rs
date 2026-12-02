@@ -754,6 +754,70 @@ fn use_block(
     used.then_some(InteractionResult::Success)
 }
 
+/// The client's answer to a click on a depot, ejector or chute, where Create's use does not wait
+/// for the server (`item_hook` for `useItemOn`, else `useWithoutItem`, which they have none of):
+/// - a depot's or ejector's top is `SUCCESS`, its sides pass (`SharedDepotBlockMethods.onUse`; an
+///   ejector's wrench passes too, `EjectorBlock.useItemOn`);
+/// - an industrial iron block on a chute not yet encased or at an intersection encases it
+///   (`ChuteBlock.useItemOn`); else an empty hand is `SUCCESS` and a held item passes
+///   (`AbstractChuteBlock.useItemOn`), a smart chute's too.
+///
+/// A belt's, an arm's, a funnel's and a brass tunnel's depend on their block entity's contents,
+/// which a client does not have, and are left to the template.
+fn predict_use(
+    host: &mut dyn ClientHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+    item_hook: bool,
+) -> Option<InteractionResult> {
+    let (block, _) = client::table_info(&*host, state)?;
+    if !matches!(
+        block,
+        Block::Depot | Block::WeightedEjector | Block::Chute | Block::SmartChute
+    ) {
+        return None;
+    }
+    if !item_hook {
+        return Some(InteractionResult::Pass);
+    }
+    let held = click.stack.map(|s| items::id_of(&*host, s));
+    let held = held.as_deref();
+    Some(match block {
+        Block::Depot | Block::WeightedEjector => {
+            let wrench = block == Block::WeightedEjector && held == Some("create:wrench");
+            if click.hit.face == Dir::Up.offset() && !wrench {
+                InteractionResult::Success
+            } else {
+                InteractionResult::TryWithEmptyHand
+            }
+        }
+        _ => {
+            let shape = || {
+                let facts = crate::platform::HostBlockStates::block_states(&*host);
+                state
+                    .property(&facts, "shape")
+                    .ok()
+                    .flatten()
+                    .and_then(create_engine::chute::Shape::read)
+            };
+            let encases = block == Block::Chute
+                && held == Some("create:industrial_iron_block")
+                && !matches!(
+                    shape(),
+                    Some(
+                        create_engine::chute::Shape::Intersection
+                            | create_engine::chute::Shape::Encased
+                    )
+                );
+            if encases || held.is_none() {
+                InteractionResult::Success
+            } else {
+                InteractionResult::TryWithEmptyHand
+            }
+        }
+    })
+}
+
 #[crate::platform::sunrise_part]
 impl BlockPart for LogisticsBlock {
     /// Hot: an entity on the ground over a belt or ejector, each tick it moves.
@@ -772,8 +836,9 @@ impl BlockPart for LogisticsBlock {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_use(host, event.state, event.click, true),
         };
         use_block(host, event.state, event.click)
     }
@@ -783,8 +848,9 @@ impl BlockPart for LogisticsBlock {
         host: HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_use(host, event.state, event.click, false),
         };
         // Create's blocks open no menu: an unused click passes, so the held item is used (a
         // block placed against a depot's side), never the barrel template's menu.
