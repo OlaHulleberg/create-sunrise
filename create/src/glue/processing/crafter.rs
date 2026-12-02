@@ -360,18 +360,23 @@ pub fn use_crafter(
             if covered || slot.is_some() {
                 return false;
             }
+            if !lv.creative(player) && !lv.take_held(player, 1) {
+                return false;
+            }
             with_world(|w| {
                 w.dims[dim].crafter_covers.insert(pos);
                 w.mark_unsaved(dim, pos);
             });
-            if !lv.creative(player) {
-                lv.take_held(player, 1);
-            }
             return true;
         }
         let count = h.count();
-        let left = crafter_handler_insert(lv, pos, h, false).map_or(0, |l| l.count());
-        lv.take_held(player, count - left);
+        let left = crafter_handler_insert(lv, pos, h.clone(), true).map_or(0, |l| l.count());
+        if count != left {
+            if !lv.take_held(player, count - left) {
+                return false;
+            }
+            let _ = crafter_handler_insert(lv, pos, h, false);
+        }
         return true;
     }
     let Some(item) = slot else {

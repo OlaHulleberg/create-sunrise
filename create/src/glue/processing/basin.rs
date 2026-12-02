@@ -982,14 +982,27 @@ pub fn use_burner(
         }
         return false;
     }
-    let Some(remainder) = feed_burner(lv, pos, stack, true, false) else {
+    let Some(remainder) = feed_burner(lv, pos, stack, true, true) else {
         return false;
     };
-    if !lv.creative(player) && held != "create:creative_blaze_cake" {
-        lv.take_held(player, 1);
-        if let Some(r) = remainder {
-            lv.give(player, r);
+    let spent = !lv.creative(player) && held != "create:creative_blaze_cake";
+    let mut leftover = None;
+    if spent {
+        // `useItemOn`: the container takes the emptied hand, else goes to the inventory.
+        let rest = stack.clone().shrink(1);
+        let (in_hand, extra) = if rest.is_some() {
+            (rest, remainder)
+        } else {
+            (remainder, None)
+        };
+        if !crate::glue::items::set_held(&mut *lv.host, player, hand, in_hand) {
+            return false;
         }
+        leftover = extra;
+    }
+    let _ = feed_burner(lv, pos, stack, true, false);
+    if let Some(r) = leftover {
+        lv.give(player, r);
     }
     true
 }

@@ -1625,8 +1625,10 @@ pub fn use_deployer(
         return true;
     }
     let back = held_of(lv, &d);
+    if !lv.set_held(player, back) {
+        return true;
+    }
     set_held_stack(&*lv.host, &mut d, hand.as_ref());
-    lv.set_held(player, back);
     with_world(|w| w.set_deployer(dim, pos, d));
     true
 }

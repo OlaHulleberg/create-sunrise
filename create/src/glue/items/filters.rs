@@ -794,7 +794,7 @@ pub(super) fn command(host: &mut dyn ServerHost, event: &CommandCall<'_>) -> Str
             format!("filter: address \"{address}\"")
         }
     };
-    if !set_slot(host, player, at, stack) {
+    if !set_slot(host, player, at, Some(stack)) {
         return "filter: the slot did not take it".into();
     }
     line

@@ -608,16 +608,45 @@ pub(crate) enum Slot {
     Inventory(u32),
 }
 
-/// Puts `stack` back where `slot_stack` found it. False when the slot did not take it.
+/// Puts `stack` (None empties it) in `slot`. False when the slot did not take it.
+#[must_use]
 pub(crate) fn set_slot(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     slot: Slot,
-    stack: ItemStack,
+    stack: Option<ItemStack>,
 ) -> bool {
     match slot {
-        Slot::Hand(hand) => set_held(host, player, hand, Some(stack)),
-        Slot::Inventory(i) => player.set_inventory_slot(host, i, Some(stack)).is_ok(),
+        Slot::Hand(hand) => set_held(host, player, hand, stack),
+        Slot::Inventory(i) => player.set_inventory_slot(host, i, stack).is_ok(),
+    }
+}
+
+/// Takes from each slot of `plan` (the stack as it is there, how many of it), all or nothing: a
+/// slot the game refuses gets back what was taken, and None. Otherwise the stacks taken from, as
+/// they were (`refund` gives them back).
+pub(crate) fn debit(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    plan: Vec<(Slot, ItemStack, u32)>,
+) -> Option<Vec<(Slot, ItemStack)>> {
+    let mut taken = Vec::with_capacity(plan.len());
+    for (slot, original, take) in plan {
+        if !set_slot(host, player, slot, original.clone().shrink(take)) {
+            refund(host, player, taken);
+            return None;
+        }
+        taken.push((slot, original));
+    }
+    Some(taken)
+}
+
+/// Puts back the stacks a [`debit`] took from, the last taken first.
+pub(crate) fn refund(host: &mut dyn ServerHost, player: PlayerRef, taken: Vec<(Slot, ItemStack)>) {
+    for (slot, original) in taken.into_iter().rev() {
+        if !set_slot(host, player, slot, Some(original)) {
+            crate::create_log!("[create] a payment could not be given back");
+        }
     }
 }
 
