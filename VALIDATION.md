@@ -1,3 +1,13 @@
+## Carried tank data sent as it changes (#717) in game on Dev `ba1f24e` (branch `cs-integrator-carried-data-sync`)
+
+| Case | Create | Port |
+|---|---|---|
+| Minecart contraption (fluid tank and portable fluid interface) parked at a stationary interface fed by a pump from a source tank; shots of the tank's window while it fills | the carried tank's fluid rises on the drawn cart | source 5000 mB to 0 in about 20 s; the window goes from a thin line of water to nearly full (`shots/carried-data-sync/fill_00.png`, `fill_15.png`) |
+| The same full tank left alone, 20 s apart | nothing is re-sent | window unchanged in `full_idle_a.png` and `full_idle_b.png`; the `Rev` was not logged, so flicker was judged by eye only |
+| Pump reversed with the cart parked and re-driven into the interface | the carried tank drains | the source stayed at 0 and the window stayed full (`drain_00.png` to `drain_15.png`): not shown. Whether the pump pulling from the interface is a port gap was not traced |
+
+Not run: a train carriage with a tank (a fluid interface on a carriage never connects: `glue/trains/cargo.rs` `tick_interfaces` only matches the item interface, on `main` too); the cart engaging a stationary interface when it was already parked before the pump had fluid (it did not; it engages on arrival); the fill pass while driving through (it engaged on only some of the passes).
+
 ## One renderer for moving structures (#696) in game on Dev `ba1f24e` (branch `cs-integrator-one-renderer`)
 
 | Case | Create | Port |
