@@ -1688,9 +1688,6 @@ fn use_packager(
     }) {
         return Some(InteractionResult::TryWithEmptyHand);
     }
-    if click.hand != Hand::Main {
-        return Some(InteractionResult::Success);
-    }
     let (animating, held) = with(dim, |pk| {
         let p = pk.packager(pos);
         (p.animation_ticks > 0, p.held.is_some())
@@ -1707,7 +1704,7 @@ fn use_packager(
         if !package::is_package(&id) || !unwrap(&mut lv, dim, pos, &stack, true) {
             return Some(InteractionResult::Success);
         }
-        if !super::items::shrink_held(&mut *lv.host, player, Hand::Main, 1) {
+        if !super::items::shrink_held(&mut *lv.host, player, click.hand, 1) {
             return Some(InteractionResult::Success);
         }
         unwrap(&mut lv, dim, pos, &stack, false);
@@ -1777,6 +1774,49 @@ pub fn arm_extract(lv: &mut ServerLevel<'_>, pos: [i32; 3], simulate: bool) -> O
     Some(b.stack)
 }
 
+/// `PackagerBlock.useItemOn` and `FrogportBlock.useItemOn` / `useWithoutItem` on the client:
+/// what the server's clicks take, answered from the state and the hand.
+fn predict_package(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let (block, _) = crate::glue::client_state(&*host, event.state)?;
+    let held = event.click.stack.map(|s| s.item().name(&*host));
+    if block == Block::PackageFrogport {
+        return predict_frogport(host, event.click, held.as_deref());
+    }
+    if !is_packager(block) {
+        return None;
+    }
+    let (_, props) = crate::glue::contraptions::state_name_props(&*host, event.state)?;
+    let linked = props.iter().any(|(k, v)| k == "linked" && v == "true");
+    let passes = matches!(
+        held.as_deref(),
+        Some("create:wrench" | "create:factory_gauge" | "create:package_frogport")
+    ) || (held.as_deref() == Some("create:stock_link") && !linked);
+    Some(if passes {
+        InteractionResult::TryWithEmptyHand
+    } else {
+        InteractionResult::Success
+    })
+}
+
+/// `PackagePortBlockEntity.use` on the client: not sneaking, the click is the port's; the wrench
+/// and the frogport's own item (choosing a target) pass.
+fn predict_frogport(
+    host: &mut dyn crate::platform::ClientHost,
+    click: &crate::platform::BlockClick<'_>,
+    held: Option<&str>,
+) -> Option<InteractionResult> {
+    let player = host.player(click.player)?;
+    if matches!(held, Some("create:wrench" | "create:package_frogport"))
+        || super::items::sneaking(&*host, player)
+    {
+        return None;
+    }
+    Some(InteractionResult::Success)
+}
+
 /// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's screen.
 pub(crate) fn use_port(
     host: &mut dyn ServerHost,
@@ -1785,9 +1825,6 @@ pub(crate) fn use_port(
     let player = host.player(click.player)?;
     if player.entity().is_shift_key_down(&*host) == Some(true) {
         return None;
-    }
-    if click.hand != Hand::Main {
-        return Some(InteractionResult::Success);
     }
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
@@ -1901,8 +1938,9 @@ impl BlockPart for PackageBlock {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_package(host, event),
         };
         let b = block_of(states::id(event.state)?)?;
         if b == Block::PackageFrogport {
@@ -1927,8 +1965,15 @@ impl BlockPart for PackageBlock {
         host: crate::platform::HostSide<'_>,
         event: &mut crate::platform::UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                let (Block::PackageFrogport, _) = crate::glue::client_state(&*host, event.state)?
+                else {
+                    return None;
+                };
+                return predict_frogport(host, event.click, None);
+            }
         };
         if block_of(states::id(event.state)?)? != Block::PackageFrogport {
             return None;

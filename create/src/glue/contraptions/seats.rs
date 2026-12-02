@@ -28,6 +28,7 @@ use crate::platform::{
     SpawnBody, UseItemOnEvent,
 };
 use create_engine::Block;
+use create_engine::block_use;
 use create_engine::dye::{self, DyeColor};
 use create_engine::{seat, turntable};
 use std::cell::RefCell;
@@ -453,6 +454,45 @@ fn turn_local_player(host: &mut dyn ClientHost) {
     }
 }
 
+/// `SeatBlock.useItemOn` on the client: the seat entity in the block is read from the entities
+/// the client has.
+fn predict_seat(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let (block, _) = crate::glue::client_state(&*host, event.state)?;
+    if !dye::is_seat(block) {
+        return None;
+    }
+    let player = host.player(click.player)?;
+    let held = click.stack.map(|s| s.item().name(&*host));
+    let recolours = held
+        .as_deref()
+        .and_then(DyeColor::of_item)
+        .and_then(|colour| dye::recoloured(block, colour))
+        .is_some();
+    let [min, max] = [0.0, 1.0].map(|up| click.pos.map(|v| f64::from(v) + up));
+    let level = host.level(host.dimension())?;
+    let kind = |e: EntityRef| e.kind(&*host).map(|k| k.name(&*host));
+    let seat = level
+        .entities_in(&*host, min, max)?
+        .into_iter()
+        .find(|e| kind(*e).as_deref() == Some(ENTITY_TYPE));
+    let seated = match seat {
+        Some(seat) => crate::glue::passengers(seat, &*host)?
+            .first()
+            .is_some_and(|rider| kind(*rider).as_deref() == Some("minecraft:player")),
+        None => false,
+    };
+    block_use::seat(
+        crate::glue::items::sneaking(&*host, player),
+        recolours,
+        seated,
+    )
+    .map(crate::glue::click_result)
+}
+
 struct SeatPart;
 
 #[crate::platform::sunrise_part]
@@ -465,23 +505,24 @@ impl BlockPart for SeatPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_seat(host, event),
         };
         let c = clicker(&*host, event.click);
         let pos = event.click.pos;
         let player = event.click.player;
         in_click_level(host, event.click, |lv| {
             let block = lv.create_block(pos).filter(|b| dye::is_seat(*b))?;
-            if c.sneaking {
-                return None;
-            }
-            if let Some(to) = c
+            let recolour = c
                 .held
                 .as_deref()
                 .and_then(DyeColor::of_item)
-                .and_then(|colour| dye::recoloured(block, colour))
-            {
+                .and_then(|colour| dye::recoloured(block, colour));
+            let dim = lv.dim;
+            let seated = SEATS.with_borrow(|s| s.get(&(dim, pos)).is_some_and(|s| s.player));
+            block_use::seat(c.sneaking, recolour.is_some(), seated)?;
+            if let Some(to) = recolour {
                 let (_, props) = lv.name_props(pos)?;
                 let p: Vec<(&str, &str)> = props
                     .iter()
@@ -492,10 +533,6 @@ impl BlockPart for SeatPart {
                     lv.set_num(pos, id, update_all());
                 }
                 return Some(InteractionResult::Success);
-            }
-            let dim = lv.dim;
-            if SEATS.with_borrow(|s| s.get(&(dim, pos)).is_some_and(|s| s.player)) {
-                return None;
             }
             SITS.with_borrow_mut(|s| s.push((dim, pos, player)));
             Some(InteractionResult::Success)

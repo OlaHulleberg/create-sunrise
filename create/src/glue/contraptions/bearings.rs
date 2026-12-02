@@ -8,12 +8,15 @@ use super::{
     actors, add, axis_of, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
     put_back_blocks, state_of_text, state_text, state_with, take_blocks, turned_state,
 };
+use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockPart, BlockUpdateFlags, Compound, InteractionResult, Registrar, Tag, UseItemOnEvent,
+    BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult, Registrar,
+    Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::bearing::{self, Turn};
+use create_engine::block_use::{self, Answer};
 use create_engine::collider::Pose;
 use create_engine::contraption::{self, windmill_speed};
 use create_engine::kinetics::{Axis, Dir};
@@ -111,8 +114,9 @@ impl BlockPart for ChassisPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_chassis(host, event),
         };
         let c = clicker(&*host, event.click);
         let pos = event.click.pos;
@@ -121,17 +125,79 @@ impl BlockPart for ChassisPart {
     }
 }
 
+/// `AbstractChassisBlock.useItemOn` on the client: the click is taken where the server would
+/// change the chassis.
+fn predict_chassis(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let player = host.player(click.player)?;
+    let (name, props) = super::state_name_props(&*host, event.state)?;
+    let level = host.level(host.dimension())?;
+    let held = click.stack.map(|s| s.item().name(&*host));
+    glued_props(
+        player.may_build(&*host) == Some(true),
+        &name,
+        props,
+        click.hit.face,
+        (
+            held.as_deref(),
+            crate::glue::items::sneaking(&*host, player),
+        ),
+        |f| {
+            let state = level.block_state(&*host, add(click.pos, f))?;
+            super::state_name_props(&*host, state)
+        },
+    )
+    .map(|_| InteractionResult::Success)
+}
+
 fn use_chassis(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     face: [i32; 3],
     c: &super::Clicker,
 ) -> Option<InteractionResult> {
-    let (name, mut props) = lv.name_props(pos)?;
-    let slime = matches!(
-        c.held.as_deref(),
-        Some("minecraft:slime_ball" | "create:super_glue")
-    );
+    let (name, props) = lv.name_props(pos)?;
+    let may_build = c
+        .player
+        .is_some_and(|p| p.may_build(&*lv.host) == Some(true));
+    let props = glued_props(
+        may_build,
+        &name,
+        props,
+        face,
+        (c.held.as_deref(), c.sneaking),
+        |f| lv.name_props(add(pos, f)),
+    )?;
+    let p: Vec<(&str, &str)> = props
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let new = state_with(&*lv.host, &name, &p)?;
+    // A refused write is no glue change: the click falls through as unused.
+    if Some(new) != lv.state_num(pos) && !lv.set_num(pos, new, update_all()) {
+        return None;
+    }
+    Some(InteractionResult::Success)
+}
+
+/// `AbstractChassisBlock.useItemOn`: the properties of the chassis `name` after a click on its
+/// `face`, with `(held, sneaking)`, or None where the click passes. `beside` reads the block
+/// next to the chassis at an offset.
+fn glued_props(
+    may_build: bool,
+    name: &str,
+    mut props: Vec<(String, String)>,
+    face: [i32; 3],
+    (held, sneaking): (Option<&str>, bool),
+    beside: impl Fn([i32; 3]) -> Option<(String, Vec<(String, String)>)>,
+) -> Option<Vec<(String, String)>> {
+    if !may_build {
+        return None;
+    }
+    let slime = matches!(held, Some("minecraft:slime_ball" | "create:super_glue"));
     let axis = prop(&props, "axis").unwrap_or_default().to_owned();
     let radial = name == "create:radial_chassis";
     // getGlueableSide: a linear chassis' end on its axis, sticky_top toward the positive end;
@@ -150,11 +216,9 @@ fn use_chassis(
     };
     let side = side_of(face)?;
     // `glueAllowedOnSide`: a radial chassis may be glued on any side.
-    let allowed = |lv: &ServerLevel<'_>, f: [i32; 3]| {
+    let allowed = |f: [i32; 3]| {
         radial
-            || lv
-                .name_props(add(pos, f))
-                .is_none_or(|(n, p)| n != name || prop(&p, "axis") != Some(axis.as_str()))
+            || beside(f).is_none_or(|(n, p)| n != name || prop(&p, "axis") != Some(axis.as_str()))
     };
     let glued = flag(&props, side);
     let set = |props: &mut Vec<(String, String)>, k: &str, v: &str| match props
@@ -168,30 +232,49 @@ fn use_chassis(
         for d in Dir::ALL {
             let f = d.offset();
             if let Some(other) = side_of(f)
-                && allowed(lv, f)
+                && allowed(f)
             {
                 set(&mut props, other, "true");
             }
         }
-    } else if (slime || (c.sneaking && c.held.is_none())) && glued != slime && allowed(lv, face) {
+    } else if (slime || (sneaking && held.is_none())) && glued != slime && allowed(face) {
         set(&mut props, side, if slime { "true" } else { "false" });
     } else {
         return None;
     }
-    let p: Vec<(&str, &str)> = props
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let new = state_with(&*lv.host, &name, &p)?;
-    // A refused write is no glue change: the click falls through as unused.
-    if Some(new) != lv.state_num(pos) && !lv.set_num(pos, new, update_all()) {
-        return None;
-    }
-    Some(InteractionResult::Success)
+    Some(props)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Windmills and mechanical bearings
+
+/// `WindmillBearingBlock`, `MechanicalBearingBlock`, `ClockworkBearingBlock` and
+/// `ElevatorPulleyBlock.useItemOn` on the client.
+pub(super) fn predict_actuator(
+    host: &mut dyn ClientHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = host.player(click.player)?;
+    block_use::actuator(
+        player.may_build(&*host) == Some(true),
+        crate::glue::items::sneaking(&*host, player),
+        click.stack.is_none(),
+    )
+    .map(crate::glue::click_result)
+}
+
+/// What a click does on a bearing or pulley of the server: `answer` is the block's
+/// (`block_use::actuator`); the empty hand's work is left to the caller.
+pub(super) fn actuator_answer(
+    host: &dyn crate::platform::Host,
+    c: &super::Clicker,
+) -> Result<(), Option<InteractionResult>> {
+    let may_build = c.player.is_some_and(|p| p.may_build(host) == Some(true));
+    match block_use::actuator(may_build, c.sneaking, c.held.is_none()) {
+        Some(Answer::Success) => Ok(()),
+        other => Err(other.map(crate::glue::click_result)),
+    }
+}
 
 struct WindmillPart;
 
@@ -204,15 +287,15 @@ impl BlockPart for WindmillPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                return predict_actuator(host, event.click);
+            }
         };
         let c = clicker(&*host, event.click);
-        if c.sneaking {
-            return Some(InteractionResult::Fail);
-        }
-        if c.held.is_some() || c.after_empty_main {
-            return None;
+        if let Err(answer) = actuator_answer(&*host, &c) {
+            return answer;
         }
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {
@@ -246,15 +329,15 @@ impl BlockPart for MechanicalBearingPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                return predict_actuator(host, event.click);
+            }
         };
         let c = clicker(&*host, event.click);
-        if c.player.is_none_or(|p| p.may_build(&*host) != Some(true)) || c.sneaking {
-            return Some(InteractionResult::Fail);
-        }
-        if c.held.is_some() || c.after_empty_main {
-            return None;
+        if let Err(answer) = actuator_answer(&*host, &c) {
+            return answer;
         }
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {

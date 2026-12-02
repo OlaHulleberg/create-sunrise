@@ -11,6 +11,7 @@ pub mod belt_connector;
 pub mod bezier;
 pub mod block_entity;
 mod block_entity_order;
+pub mod block_use;
 pub mod board;
 pub mod burner;
 pub mod cart;

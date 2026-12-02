@@ -27,6 +27,7 @@ use super::{
     actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
     state_text, state_with, take_blocks,
 };
+use crate::glue::names::Named as _;
 use crate::platform::{
     BlockPart, BlockSignalEvent, BlockState, BlockUpdateFlags, Compound, InteractionResult,
     IsSignalSourceEvent, LevelHost, Registrar, StateForPlacementEvent, Tag, UseItemOnEvent,
@@ -34,6 +35,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::actors::Carried;
 use create_engine::bearing::Assembly;
+use create_engine::block_use;
 use create_engine::collider::Pose;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
@@ -1776,15 +1778,31 @@ impl BlockPart for LiftPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let block = self.0;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            // Only the rope pulley passes where the others fail (`PulleyBlock.useItemOn`).
+            crate::platform::HostSide::Client(host) if block == Block::RopePulley => {
+                let player = host.player(event.click.player)?;
+                return block_use::rope_pulley(
+                    player.may_build(&*host) == Some(true),
+                    crate::glue::items::sneaking(&*host, player),
+                    event.click.stack.is_none(),
+                )
+                .map(crate::glue::click_result);
+            }
+            crate::platform::HostSide::Client(host) => {
+                return super::bearings::predict_actuator(host, event.click);
+            }
         };
         let c = clicker(&*host, event.click);
-        if c.sneaking || c.held.is_some() || c.after_empty_main {
-            return None;
+        if block == Block::RopePulley {
+            let may_build = c.player.is_some_and(|p| p.may_build(&*host) == Some(true));
+            block_use::rope_pulley(may_build, c.sneaking, c.held.is_none())?;
+        } else if let Err(answer) = super::bearings::actuator_answer(&*host, &c) {
+            return answer;
         }
         let pos = event.click.pos;
-        let block = self.0;
         // A click answers only when the level was there to take it.
         in_click_level(host, event.click, |lv| {
             let dim = lv.dim;
@@ -1906,19 +1924,22 @@ impl BlockPart for ContactPart {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                let (Block::ElevatorContact, _) = crate::glue::client_state(&*host, event.state)?
+                else {
+                    return None;
+                };
+                let held = event.click.stack.map(|s| s.item().name(&*host));
+                return block_use::elevator_contact(held.as_deref()).map(crate::glue::click_result);
+            }
         };
         let (Block::ElevatorContact, _) = states::id(event.state).and_then(create_info)? else {
             return None;
         };
         let c = clicker(&*host, event.click);
-        if c.held.as_deref() == Some("create:wrench") {
-            return None;
-        }
-        if c.after_empty_main {
-            return Some(InteractionResult::Success);
-        }
+        block_use::elevator_contact(c.held.as_deref())?;
         let player = c.player?;
         let pos = event.click.pos;
         in_click_level(host, event.click, |lv| {

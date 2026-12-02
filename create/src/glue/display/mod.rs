@@ -63,6 +63,7 @@ use crate::platform::{
     Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
+use create_engine::block_use;
 use create_engine::display::{
     self, Board, BoardState, Config, Face, Lang, Link, NixieState, Reading, Shown, Source, Stats,
     Target,
@@ -1717,14 +1718,26 @@ impl BlockPart for NixieBlock {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        // Writes are the server's; the client leaves the click to the template's prediction.
-        let HostSide::Server(host) = host else {
-            return None;
-        };
-        let Some(stack) = event.click.stack.cloned() else {
+        let Some(stack) = event.click.stack else {
             return Some(InteractionResult::TryWithEmptyHand);
         };
-        use_nixie(host, event.click, Some(&stack))
+        match host {
+            HostSide::Server(host) => {
+                let stack = stack.clone();
+                use_nixie(host, event.click, Some(&stack))
+            }
+            HostSide::Client(host) => {
+                let player = host.player(event.click.player)?;
+                if super::items::sneaking(&*host, player) {
+                    return None;
+                }
+                let held = stack.item().name(&*host);
+                let named =
+                    filters::plain_name(filters::component(&*host, stack, "minecraft:custom_name"))
+                        .is_some();
+                block_use::nixie(&held, named).map(crate::glue::click_result)
+            }
+        }
     }
 
     fn use_without_item(
@@ -1789,11 +1802,9 @@ fn use_nixie(
     } else {
         None
     };
+    block_use::nixie(&item, name.is_some())?;
     let display = clipboard || name.is_some();
     let dye = create_engine::dye::DyeColor::of_item(&item);
-    if !display && dye.is_none() {
-        return None;
-    }
     // `ClipboardEntry.getLastViewedEntries`: the page last opened.
     let text = if clipboard {
         let content = clipboard::content(stack);
@@ -1860,11 +1871,23 @@ impl BlockPart for DisplayBlock {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let (block, _) = states::id(event.state).and_then(info)?;
-        match (block, host) {
-            (Block::DisplayLink, _) => Some(InteractionResult::TryWithEmptyHand),
-            (Block::DisplayBoard, HostSide::Server(host)) => use_board(host, event.click),
-            _ => None,
+        match host {
+            HostSide::Server(host) => {
+                let (block, _) = states::id(event.state).and_then(info)?;
+                match block {
+                    Block::DisplayLink => Some(InteractionResult::TryWithEmptyHand),
+                    Block::DisplayBoard => use_board(host, event.click),
+                    _ => None,
+                }
+            }
+            HostSide::Client(host) => {
+                let (block, _) = crate::glue::client_state(&*host, event.state)?;
+                match block {
+                    Block::DisplayLink => Some(InteractionResult::TryWithEmptyHand),
+                    Block::DisplayBoard => predict_board(host, event),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -1875,8 +1898,17 @@ impl BlockPart for DisplayBlock {
         host: HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => {
+                let (Block::DisplayLink, _) = crate::glue::client_state(&*host, event.state)?
+                else {
+                    return None;
+                };
+                let player = host.player(event.click.player)?;
+                return (!super::items::sneaking(&*host, player))
+                    .then_some(InteractionResult::Success);
+            }
         };
         let (block, _) = states::id(event.state).and_then(info)?;
         if block != Block::DisplayLink {
@@ -1932,6 +1964,47 @@ impl BlockPart for DisplayBlock {
 // ---------------------------------------------------------------------------------------------
 // The link's screen
 
+/// `FlapDisplayBlock.useItemOn` on the client: the click is the board's where the server would
+/// take it. A display board in hand is the placement helper's (Catnip), which stays with the
+/// server.
+fn predict_board(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let player = host.player(click.player)?;
+    let held = click.stack.map(|s| s.item().name(&*host));
+    if super::items::sneaking(&*host, player) || held.as_deref() == Some("create:display_board") {
+        return None;
+    }
+    let level = host.level(host.dimension())?;
+    let board_state = |state: BlockState| {
+        let (block, info) = crate::glue::client_state(&*host, state)?;
+        if block != Block::DisplayBoard {
+            return None;
+        }
+        let (_, props) = super::contraptions::state_name_props(&*host, state)?;
+        let set = |k: &str| props.iter().any(|(n, v)| n == k && v == "true");
+        Some(BoardState {
+            facing: info.facing?,
+            up: set("up"),
+            down: set("down"),
+            waterlogged: info.waterlogged,
+        })
+    };
+    let facing = board_state(event.state)?.facing;
+    let controller = display::controller_pos(click.pos, facing, |p| {
+        board_state(level.block_state(&*host, p)?)
+    })?;
+    host.block_entity(level, controller)?;
+    let running = super::kinetics::shown_speeds(&*host, level, controller)[0].abs()
+        >= create_engine::gauge::MEDIUM_SPEED;
+    let named = click.stack.is_some_and(|s| {
+        filters::plain_name(filters::component(&*host, s, "minecraft:custom_name")).is_some()
+    });
+    block_use::board(held.as_deref(), named, running).map(crate::glue::click_result)
+}
+
 /// What the screen opens with: the link's sources, settings, target and line.
 /// `FlapDisplayBlock.useItemOn` on the controller's line under the click (an eighth into the
 /// board): an empty hand takes back a line's own text, glow ink lights it, a named name tag or
@@ -1970,31 +2043,15 @@ fn use_board(
         .is_some_and(|s| s.abs() >= create_engine::gauge::MEDIUM_SPEED);
     let stack = click.stack;
     let item = stack.map(|s| s.item().name(&*lv.host));
-    // Create answers on the client too, so the off hand is never tried after a main hand the
-    // board took; this client can't know, and tries it.
-    if click.hand == crate::platform::Hand::Off {
-        let main = super::items::held(&*lv.host, player, crate::platform::Hand::Main);
-        let main_id = main.as_ref().map(|s| s.item().name(&*lv.host));
-        let took = match main_id.as_deref() {
-            None => running,
-            Some("minecraft:glow_ink_sac") => true,
-            Some("minecraft:name_tag" | "create:clipboard") => running,
-            Some(id) => create_engine::dye::DyeColor::of_item(id).is_some(),
-        };
-        if took {
-            return None;
-        }
-    }
+    let named = stack.is_some_and(|s| {
+        filters::plain_name(filters::component(&*lv.host, s, "minecraft:custom_name")).is_some()
+    });
+    block_use::board(item.as_deref(), named, running)?;
     let sound = |lv: &mut ServerLevel<'_>, s: &str| lv.play_block_sound(s, pos, 1.0, 1.0);
     let changed = match item.as_deref() {
-        None => {
-            if !running {
-                return None;
-            }
-            board_edit(dim, controller, |b| {
-                b.apply_text_manually(line, None);
-            })
-        }
+        None => board_edit(dim, controller, |b| {
+            b.apply_text_manually(line, None);
+        }),
         Some("minecraft:glow_ink_sac") => {
             sound(&mut lv, "minecraft:item.glow_ink_sac.use");
             board_edit(dim, controller, |b| b.set_glowing(line))
@@ -2012,12 +2069,6 @@ fn use_board(
             };
             let clipboard = id == "create:clipboard";
             let dye = create_engine::dye::DyeColor::of_item(id);
-            if !clipboard && name.is_none() && dye.is_none() {
-                return None;
-            }
-            if dye.is_none() && !running {
-                return None;
-            }
             if clipboard {
                 // `ClipboardEntry.getLastViewedEntries`: each line of each entry of the page
                 // last opened, from the clicked line down.
