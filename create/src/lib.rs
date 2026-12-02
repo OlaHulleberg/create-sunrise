@@ -14,11 +14,10 @@ use crate::platform::{
     EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
     InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
     LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent,
-    MouseScrollingEvent, NeighborChangedEvent, PlayerContainerOpenEvent, PlayerLoggedInEvent,
-    PlayerLoggedOutEvent, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    MouseScrollingEvent, NeighborChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
+    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
     ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
 };
@@ -660,16 +659,6 @@ impl Hooks for Create {
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         for s in SUBSYSTEMS {
             s.render_gui_post(host, event);
-        }
-    }
-
-    fn player_container_open(
-        &self,
-        host: &mut dyn ServerHost,
-        event: &mut PlayerContainerOpenEvent<'_>,
-    ) {
-        for s in SUBSYSTEMS {
-            s.player_container_open(host, event);
         }
     }
 

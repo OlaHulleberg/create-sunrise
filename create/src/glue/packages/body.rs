@@ -81,12 +81,18 @@ pub fn with_count(stack: &ItemStack, count: u32) -> Option<ItemStack> {
 
 /// `PackageItem.getAddress`: "" when none.
 pub fn address(stack: &ItemStack) -> String {
+    stored_address(stack).unwrap_or_default()
+}
+
+/// The `PACKAGE_ADDRESS` component (`stack.has`): none when the stack has no address, an empty
+/// one when it was given "".
+pub fn stored_address(stack: &ItemStack) -> Option<String> {
     match custom(stack)
         .as_ref()
         .and_then(|c| c.get(&ADDRESS_KEY.into()))
     {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => String::new(),
+        Some(Tag::String(s)) => Some(s.to_string_lossy()),
+        _ => None,
     }
 }
 
