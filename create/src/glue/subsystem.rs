@@ -16,7 +16,7 @@ use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
     EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelSaveEvent, MouseScrollingEvent, PlayerContainerCloseEvent,
+    LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent,
     PlayerContainerOpenEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
     RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent,
     ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
@@ -685,12 +685,12 @@ pub trait Subsystem: Sync {
     ) {
     }
 
-    /// `Hooks::player_container_close`: a player's menu closed (a mod's own menus too: read
-    /// the window with `event.menu.and_then(|menu| menu.container_id(host))`).
-    fn player_container_close(
+    /// `Hooks::mod_container_viewers`: the players with a mod container's menu open changed in
+    /// number (the container at `event.pos`, as `AnimatedContainerBehaviour`'s open count).
+    fn mod_container_viewers(
         &self,
         _host: &mut dyn ServerHost,
-        _event: &mut PlayerContainerCloseEvent<'_>,
+        _event: &mut ModContainerViewersEvent<'_>,
     ) {
     }
 

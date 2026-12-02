@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:waxed_copper_grate",
+  "template": "minecraft:barrel",
   "properties": {
     "hardness": 2.0,
     "explosion_resistance": 2.0,
@@ -52,24 +52,27 @@
           0.875
         ]
       ]
-    }
+    },
+    "default": [
+      [
+        0.125,
+        0.0,
+        0.0,
+        0.875,
+        0.875,
+        1.0
+      ]
+    ]
   },
   "state_properties": {
-    "facing": {
-      "type": "enum",
-      "values": [
-        "north",
-        "south",
-        "west",
-        "east"
-      ]
-    },
-    "open": {
+    "waterlogged": {
       "type": "boolean"
     }
   },
   "default_state": {
-    "facing": "north",
-    "open": "false"
+    "waterlogged": "false"
+  },
+  "components": {
+    "!minecraft:cooking_fuel": {}
   }
 }
