@@ -73,6 +73,15 @@ API, and remove it once the API has it and the port uses it.
   picks its sheet per position.
   Create uses: Create's own `ConnectedTextureBehaviour`, calling `BlockState.getAppearance` ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)).
   sunrise-org/sunrise#5081, sunrise-org/sunrise#1106
+- **A model's baked quads, shaded like a block's own, in section geometry**: `add_section_geometry` takes raw quads (corners,
+  UVs, one colour, one light) with a block atlas sprite and runs on the meshing workers with no `Host`; there is no way
+  there to ask for a model's quads by id, nor for directional shading or the block's light. So a table cloth's corners
+  can't be culled by their neighbours as the chunk is built: the server works out the culled sides when a cloth is
+  placed or a neighbour changes (`Cull` in the cloth's block entity data, its update tag) and the block entity draws the
+  corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`). Drawing them from the section would mean baking Create's
+  corner models by hand from their elements and repeating vanilla's face shading. Create uses: `TableClothModel`
+  adding the corner partials' quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
+  `Block.shouldRenderFace` in `gatherModelData` ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
 - **A crack drawn on a block the port draws**: `set_client_break_progress` has no radius cap, so a belt's whole
   chain, the large wheel a mined frame cell holds and the tracks a curve joins are given the crack of the part
   mined (`LevelRendererMixin`), and a track's is seen. A belt's or the wheel's is not: the game draws a crack
