@@ -22,11 +22,11 @@
 //! - An arm's points and an ejector's target are chosen with their items as in Create
 //!   (`arms::select_point`, `arms::select_ejector_target`), outlined on their chooser's client,
 //!   and dropped by left-clicking them (`arms::left_click`).
-//! - Belts outline and collide as Create's `BeltShapes` (declared by `tools/create-data`), but
-//!   every entity collides with the shape cut at 19 px, where Create gives its passengers the whole
-//!   outline (content shapes select by entity class, not by riding). A belt's casing is drawn by
-//!   its block entity (its block is never a terrain model, `ENTITYBLOCK_ANIMATED` in every
-//!   state), as `BeltModel` would draw it.
+//! - Belts outline as Create's `BeltShapes` and collide as `BeltBlock.getCollisionShape`: the
+//!   shape cut at 19 px is declared by `tools/create-data`, and `belt_collision` gives the whole
+//!   outline to no entity and to the passengers of the belt's controller, which clients are told
+//!   of (`create:belt_passengers`). A belt's casing is drawn by its block entity (its block is
+//!   never a terrain model, `ENTITYBLOCK_ANIMATED` in every state), as `BeltModel` would draw it.
 //! - On flat belts, the local player gets a SELF move after travel. The existing velocity
 //!   pushes on slopes and for other entities stay until the mod API can express their contact
 //!   and movement (see `API_GAPS.md`).
@@ -38,9 +38,9 @@
 //!   fans' real pull), and a portable storage interface gives up to the amount, never exactly.
 //! - A brass tunnel's mode value box and the comparators beside a vault's other blocks are the
 //!   interaction and redstone subsystems'.
-//! - Belts offer no `ITEMS` handler (their items are the engine's, and a handler can't learn its
-//!   transaction aborted: API_GAPS.md), so tunnels pass none of their belt's on: a brass
-//!   tunnel's handler (`handlers::TunnelItems`) only takes a stack to hand out.
+//! - A belt segment's `ITEMS` handler (`handlers::BeltItems`, which a brass tunnel passes on) acts on the
+//!   engine's items at once, so a host transaction that aborts or only simulates cannot take its
+//!   writes back (API_GAPS.md).
 //!
 //! The kinetic block entity type is declared by `Kinetics`; `Entities`, after it, adds the
 //! handlers and the renderer to it. Belts' segments and pulleys are posed partials that
@@ -49,6 +49,7 @@
 pub(crate) mod amount;
 pub mod arms;
 mod belt;
+mod belt_collision;
 pub(crate) mod carried;
 pub(crate) mod chute;
 pub(crate) mod client;
@@ -213,6 +214,11 @@ impl Subsystem for Logistics {
         for block in PARTS {
             r.block_part(states::key(block), LogisticsBlock);
         }
+        r.block_part(states::key(Block::Belt), belt_collision::BeltCollision);
+    }
+
+    fn world_opened(&self, host: &mut dyn ServerHost) {
+        belt_collision::ready(&*host);
     }
 
     /// What an older version kept in the column: `vaults`, `chute_filters`, `tunnel_filters`,
@@ -421,6 +427,16 @@ impl Subsystem for Logistics {
         let belts: Vec<[i32; 3]> =
             with_world(|w| w.dims[dim].belts.keys().copied().collect()).unwrap_or_default();
         belt::send_belts(&mut lv, &[player], &belts);
+        let carrying: Vec<[i32; 3]> = with_world(|w| {
+            w.dims[dim]
+                .belts
+                .iter()
+                .filter(|(_, b)| !b.passengers.is_empty())
+                .map(|(c, _)| *c)
+                .collect()
+        })
+        .unwrap_or_default();
+        belt::send_passengers(&mut lv, &[player], &carrying);
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
@@ -461,6 +477,7 @@ impl Subsystem for Logistics {
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
+        belt_collision::ready(&*host);
         client::tick_client_depots(host);
         client::tick_client_belts(host);
         client::tick_client_flaps();

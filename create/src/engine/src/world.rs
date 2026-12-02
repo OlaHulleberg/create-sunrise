@@ -946,6 +946,7 @@ pub struct Belt {
     pub chain: Vec<[i32; 3]>,
     pub segment: crate::belt::Segment,
     pub items: crate::belt::Inventory,
+    pub passengers: crate::belt::Passengers,
 }
 
 #[derive(Default)]
@@ -4316,12 +4317,19 @@ impl CreateWorld {
                 d.belt_drops.push((controller, segment, length, item, 0.0));
             }
         }
+        // The controller's block entity keeps its passengers while its chain changes.
+        let passengers = d
+            .belts
+            .get_mut(&controller)
+            .map(|old| std::mem::take(&mut old.passengers))
+            .unwrap_or_default();
         d.belts.insert(
             controller,
             Belt {
                 chain: chain.to_vec(),
                 segment,
                 items,
+                passengers,
             },
         );
         self.belt_mutated(dim, controller);
@@ -4365,6 +4373,23 @@ impl CreateWorld {
         let d = &self.dims[dim];
         let c = *d.belt_of.get(&pos)?;
         Some(d.belts.get(&c)?.chain.clone())
+    }
+
+    /// `BeltBlock.getCollisionShape` for a query by `entity` (None: no entity) at the belt
+    /// segment `pos`, in whichever level has one there: whether it answers with the whole
+    /// outline ([`crate::belt::collides_whole`]).
+    pub fn belt_collides_whole(&self, pos: [i32; 3], entity: Option<u32>) -> bool {
+        let mut controlled = None;
+        for d in &self.dims {
+            let Some(belt) = d.belt_of.get(&pos).and_then(|c| d.belts.get(c)) else {
+                continue;
+            };
+            if crate::belt::collides_whole(entity, Some(&belt.passengers)) {
+                return true;
+            }
+            controlled = Some(&belt.passengers);
+        }
+        crate::belt::collides_whole(entity, controlled)
     }
 
     /// One segment of `BeltSlicer`'s first loop over a chain (`BeltSlicer.java:86`, `:209`,
@@ -4704,6 +4729,7 @@ impl CreateWorld {
                 chain,
                 segment,
                 items,
+                passengers: crate::belt::Passengers::default(),
             },
         );
         d.belt_changes.push(controller);
@@ -7544,6 +7570,28 @@ mod tests {
         w.block_changed(0, b, 0, BELT_MIDDLE);
         assert!(init_walk(&mut w).is_empty());
         assert_eq!(w.dims[0].belts[&a].chain, [a, b]);
+    }
+
+    #[test]
+    fn a_belt_is_whole_to_what_its_controller_carries_and_cut_to_the_rest() {
+        let (a, b, elsewhere) = ([0, 8, 0], [0, 8, 1], [5, 8, 5]);
+        let mut w = belt_states_world();
+        w.block_changed(0, a, 0, BELT_START);
+        w.block_changed(0, b, 0, BELT_MIDDLE);
+        assert!(init_walk(&mut w).is_empty());
+        // Create's passengers map is null until the controller first ticks while turning, and
+        // nothing joins it before.
+        assert!(!w.dims[0].belts.get_mut(&a).unwrap().passengers.inside(7));
+        assert!(!w.belt_collides_whole(b, Some(7)));
+        let passengers = &mut w.dims[0].belts.get_mut(&a).unwrap().passengers;
+        passengers.tick(true, true, |_| true);
+        assert!(passengers.inside(7));
+        // It is the controller's passengers that count, at any of its segments.
+        assert!(w.belt_collides_whole(a, Some(7)) && w.belt_collides_whole(b, Some(7)));
+        assert!(!w.belt_collides_whole(b, Some(8)));
+        // No entity in the query, or no belt there.
+        assert!(w.belt_collides_whole(b, None));
+        assert!(w.belt_collides_whole(elsewhere, Some(8)));
     }
 
     #[test]
