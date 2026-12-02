@@ -16,12 +16,11 @@ use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
     EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent,
-    PlayerContainerOpenEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
-    RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ServerHost,
+    LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent, PlayerRef,
+    PlayerTickPostEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
+    RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost,
 };
 use std::cell::RefCell;
 
@@ -674,14 +673,6 @@ pub trait Subsystem: Sync {
         _pos: [i32; 3],
         _block: create_engine::Block,
         _lines: &mut Vec<Vec<(String, u32)>>,
-    ) {
-    }
-
-    /// `Hooks::player_container_open`: a player opened a menu.
-    fn player_container_open(
-        &self,
-        _host: &mut dyn ServerHost,
-        _event: &mut PlayerContainerOpenEvent<'_>,
     ) {
     }
 

@@ -1,3 +1,11 @@
+## Package tooltip (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-postbox-tidy`)
+
+| Case | Create | Port |
+|---|---|---|
+| Hover a package with an address and contents: inventory, creative tab, chest | address in gold, first three stacks, "and N more..." | Not seen: the control tool's screenshots draw no mouse cursor, so no hover tooltip could be captured. The package was given and shown in the creative screen and hotbar. |
+
+Checks (fmt, check, clippy, tests, mod build) are all 0. The tooltip's lines are covered only by the unit test of `package_lines`.
+
 ## Click predictions that wait for the server's answer (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-predict-answers`)
 
 | Case | Create | Port |
