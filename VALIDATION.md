@@ -51,6 +51,23 @@ Not run: a second client (rubber-banding was looked for only on the local player
 
 Integrator fixes beyond the review's four: `transport_passengers` skips an entity that does not ride (`rides` false) before joining or carrying it.
 
+## Client prediction (#294) in game on Dev `ba1f24e` (branch `cs-integrator-client-predict`)
+
+One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`), `sunrise-ctl interact` on blocks set by `/setblock`, in survival, each click once. This is a spot check of the review lists, not all of them.
+
+| Case | Create | Port |
+|---|---|---|
+| Sliding door, empty hands | One click toggles it once | Opened once (`open=true`, upper half in step) |
+| Train trapdoor, empty hands | Toggles once | `open` went false to true once |
+| Toolbox, empty hands; sneaking | Opens its menu once; sneaking opens nothing | `container` screen once; sneaking left `playing` |
+| Desk bell, empty hands | Rings once | `powered=true` after one click |
+| Depot, a stone in the main hand | Takes the stone once | One `HeldItem`, the stone gone from the inventory |
+| Station, empty hands; a stone in the off hand; sneaking | Opens its screen once; sneaking passes | Screen opened once in both; sneaking opened none |
+| Bucket of water on a fluid tank | Fills the tank, the bucket is not also used on the world | The water bucket became an empty bucket, no water placed |
+| Mechanical bearing, empty hands, with and without a stone in the off hand | Acts once | No screen and no second toggle seen; the block itself shows nothing to count |
+
+Not run: the off hand with the sliding door, trapdoor and seat (the control's visibility check refused the face with a stone below), whether a seat was sat on once, the empty hand on a track, observer, chassis, windmill, rope and elevator pulley, elevator contact, controls, nixie tube, display link, stock ticker, requester, packager and frogport, the wrench on any of them, a block on a track, the crafter, lectern controller and display board, the postbox with a clipboard, hand crank and valve handle, the brass diode and the other redstone blocks (the item ids did not exist under the names I tried), the chute (same), a copycat, planks on a water wheel's frame cell, a placard, clipboard, hatch and girder.
+
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.
