@@ -37,8 +37,9 @@ fn after_empty_main(host: &dyn ServerHost, player: PlayerRef, click: &BlockClick
 }
 
 /// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
-/// a filled map answers `FAIL`, as Create does for a map without `StationMapData` (the port has
-/// no map markers: API_GAPS.md); else its screen opens.
+/// a filled map answers `Fail` here because the port has no map markers to toggle (Create toggles
+/// one and answers `SUCCESS`: API_GAPS.md), and the other hand is not tried; else its screen
+/// opens.
 fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     if after_empty_main(&*host, player, click) {
@@ -46,6 +47,13 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
     }
     if crate::glue::items::sneaking(&*host, player) {
         return None;
+    }
+    // The engine takes `Fail` as `Pass`, which tries the off hand: it must refuse as well.
+    if click.hand == crate::platform::Hand::Off
+        && crate::glue::items::held(&*host, player, crate::platform::Hand::Main)
+            .is_some_and(|s| s.item().name(&*host) == "minecraft:filled_map")
+    {
+        return Some(InteractionResult::Fail);
     }
     if let Some(stack) = click.stack {
         let id = stack.item().name(&*host);

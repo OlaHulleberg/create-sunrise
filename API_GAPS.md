@@ -110,8 +110,8 @@ API, and remove it once the API has it and the port uses it.
   `AbstractMinecart.getMaxSpeedWithRail` ([`ControllerRailBlock.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/rail/ControllerRailBlock.java#L144)). sunrise-org/sunrise#5075
 - **Map decorations and a map's saved data** (nothing in the SDK reads or writes a filled map's saved data, adds a
   decoration to it, or runs when a map re-checks its banners): a station clicked with a filled map adds or removes
-  no marker, and no station is drawn on any map. The server answers `Fail` as Create does for a map without
-  station data. Create uses: Create mixin `MapItemSavedDataMixin` on `MapItemSavedData` (`create:stations` saved
+  no marker, and no station is drawn on any map. Create toggles a marker and answers `SUCCESS`; the port answers
+  `Fail` because it has no map markers. Create uses: Create mixin `MapItemSavedDataMixin` on `MapItemSavedData` (`create:stations` saved
   with the map, `addStationMarker`, `toggleStation`, `checkBanners`) and its `MapDecoration` type
   ([`StationBlock.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationBlock.java#L112),
   [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
