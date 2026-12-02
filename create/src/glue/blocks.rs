@@ -1,8 +1,8 @@
 //! Create's blocks that a vanilla template mostly runs: valve handles (a crank turned by an
 //! angle, recoloured by dye), sliding doors (the iron door's template with Create's double doors,
 //! `visible` and the sliding panel), toolboxes (recoloured by dye with their items kept, their
-//! menu's screen laid out as compartments), postboxes (`open` while their menu is) and the train
-//! and framed glass trapdoors. Rules live in `create_engine`.
+//! menu's screen laid out as compartments), postboxes (`open` while a player has their menu
+//! open) and the train and framed glass trapdoors. Rules live in `create_engine`.
 //!
 //! The toolboxes' block entity type, `create:toolbox`, is processing's, with the slots;
 //! their menu's screen and its recolouring are here. A postbox's packages are the packages
@@ -15,7 +15,7 @@ use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockPart, BlockState, Compound, Hand, Host, HostSide, HostTransaction, InteractionResult,
-    MenuPart, PlayerContainerCloseEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
+    MenuPart, ModContainerViewersEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
     SoundSource, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
@@ -57,24 +57,19 @@ impl Subsystem for Blocks {
         toolbox_totals(host, event);
     }
 
-    /// `PostboxBlockEntity.stopOpen`: the last menu closed on a postbox shuts it.
-    fn player_container_close(
+    /// `AnimatedContainerBehaviour.startOpen` and `stopOpen` through
+    /// `PostboxBlockEntity.onOpenChange`: a postbox opens with its first viewer and shuts with its
+    /// last.
+    fn mod_container_viewers(
         &self,
         host: &mut dyn ServerHost,
-        event: &mut PlayerContainerCloseEvent<'_>,
+        event: &mut ModContainerViewersEvent<'_>,
     ) {
-        let Some(window) = event.menu.and_then(|menu| menu.container_id(&*host)) else {
+        let Some(open) = create_engine::postbox::open_change(event.viewers, event.previous) else {
             return;
         };
-        let Some(Some((dim, at))) = with_world(|w| w.postboxes.closed(event.player.uuid(), window))
-        else {
-            return;
-        };
-        let Some(dimension) = super::world::level_id(dim) else {
-            return;
-        };
-        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
-            set_postbox_open(&mut lv, at, false);
+        if let Some(mut lv) = ServerLevel::new(host, event.dimension) {
+            set_postbox_open(&mut lv, event.pos, open);
         }
     }
 }
@@ -386,8 +381,7 @@ fn recolour_toolbox<W, T>(
 }
 
 /// `PostboxBlock.useWithoutItem` → `PackagePortBlockEntity.use`: the main hand's click, not
-/// sneaking, opens its screen (packages' `port_screen`); it shows open until the screen closes
-/// (`startOpen`, `stopOpen`).
+/// sneaking, opens its menu (packages' `port_screen`).
 fn use_postbox(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -403,14 +397,8 @@ fn use_postbox(
     if super::packages::port_clipboard(lv, player, pos) {
         return Some(InteractionResult::Success);
     }
-    super::packages::port_screen::open(lv, player, pos, false);
-    set_postbox_open(lv, pos, true);
+    super::packages::port_screen::open(lv, player, pos);
     Some(InteractionResult::Success)
-}
-
-/// The port screen of the postbox at `pos` closed: it shuts.
-pub(crate) fn postbox_closed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    set_postbox_open(lv, pos, false);
 }
 
 /// `PostboxBlockEntity.onOpenChange`: `open` set (`setBlockAndUpdate`) with a barrel's sound, if
