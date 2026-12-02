@@ -273,7 +273,7 @@ pub fn can_disassemble(dim: usize, pos: [i32; 3]) -> bool {
 /// assembled there. False when there is none, or it is not square to the grid.
 pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<PlayerRef>) -> bool {
     let dim = lv.dim;
-    railway_ready(dim);
+    railway_ready();
     if !can_disassemble(dim, pos) {
         return false;
     }
@@ -370,7 +370,7 @@ pub fn assembling(dim: usize, pos: [i32; 3]) -> bool {
 /// the player who placed the station on its track). Trains bound for it look for another way.
 pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<PlayerRef>) -> bool {
     let dim = lv.dim;
-    railway_ready(dim);
+    railway_ready();
     if assembling(dim, pos) {
         return false;
     }
@@ -467,7 +467,7 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
 /// Create's rules; a failure is kept for the screen (`exception`). True when a train was made.
 pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
-    railway_ready(dim);
+    railway_ready();
     let Some(direction) =
         with_world(|w| w.railway.assembling.get(&Place { dim, pos }).copied()).flatten()
     else {
@@ -799,7 +799,7 @@ fn track_clicked(
     pos: [i32; 3],
 ) -> bool {
     let dim = lv.dim;
-    railway_ready(dim);
+    railway_ready();
     let mut stations: Vec<([i32; 3], [i32; 3])> = with_world(|w| {
         w.railway
             .assembling
@@ -986,15 +986,16 @@ mod tests {
             states::FIRST,
             std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
         ));
-        let d = &mut world.dims[0];
         for x in 10..=26 {
-            w.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
+            world.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
         }
-        w.railway.add_station(at(TARGET.station));
-        w.railway
+        world.railway.add_station(at(TARGET.station));
+        world
+            .railway
             .prev_train_names
             .insert(at(TARGET.station), "Express".to_owned());
-        w.railway.ensure(std::iter::once((0, &d.track_curves)));
+        world.ensure_railway();
+        let d = &mut world.dims[0];
         let car0_glue = Glue::span([14, 65, 0], [15, 65, 0]);
         d.glue.push(car0_glue);
 

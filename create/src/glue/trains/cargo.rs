@@ -247,7 +247,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
     let found: Vec<([i32; 3], [f64; 3], Dir)> = with_world(|w| {
         let r = &w.railway;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.in_dim(dim).filter(|t| t.train.bound) {
             if t.train.speed.abs() > 0.25 {
                 continue;
             }

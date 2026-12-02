@@ -1243,9 +1243,13 @@ pub fn signal_state_of(data: &Compound) -> SignalState {
     }
 }
 
-/// Signal lights that changed in the railway's tick (None: the signal is gone).
+/// Signal lights that changed in the railway's tick (None: the signal is gone), those in this
+/// level.
 pub fn lights_changed(lv: &mut ServerLevel<'_>, lights: &[(Place, Option<SignalState>)]) {
     for &(place, state) in lights {
+        if place.dim != lv.dim {
+            continue;
+        }
         if let Some(state) = state
             && let Some(entity) = lv.host.block_entity(lv.level, place.pos)
         {

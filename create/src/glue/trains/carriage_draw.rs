@@ -83,7 +83,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.in_dim(dim).filter(|t| t.train.bound) {
             let cars = &t.train.carriages;
             for i in 0..cars.len().saturating_sub(1) {
                 let trailing = cars[i].first + usize::from(cars[i].two);

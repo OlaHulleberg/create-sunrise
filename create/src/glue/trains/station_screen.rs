@@ -333,7 +333,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
 
 /// `StationBlock.displayScreen`: the station's screen opens on `player`'s client.
 pub fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
-    super::railway::railway_ready(lv.dim);
+    super::railway::railway_ready();
     let Some(v) = view(lv, pos) else {
         return;
     };

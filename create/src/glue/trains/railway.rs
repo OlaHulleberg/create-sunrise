@@ -8,7 +8,7 @@
 use super::super::net;
 use super::super::server::{ServerLevel, update_all};
 use super::super::subsystem::Subsystem;
-use super::super::world::with_world;
+use super::super::world::{level_id, with_world};
 use super::super::{kinetics, persist, states};
 use super::{assembly, riding, saved, tracks, visuals};
 use crate::glue::names::Named as _;
@@ -414,7 +414,7 @@ impl Subsystem for Trains {
         };
         let dim = lv.dim;
         let ids: Vec<u32> =
-            with_world(|w| w.railway.trains.iter().map(|t| t.id).collect()).unwrap_or_default();
+            with_world(|w| w.railway.in_dim(dim).map(|t| t.id).collect()).unwrap_or_default();
         let mut lv = lv;
         send_trains_to(&mut lv, &[player], &ids, true);
     }
@@ -504,11 +504,8 @@ pub fn send_train_clear(lv: &mut ServerLevel<'_>, id: u32) {
 }
 
 /// The graph as the world has it now (built again only if track changed).
-pub fn railway_ready(dim: usize) {
-    with_world(|w| {
-        let d = &mut w.dims[dim];
-        w.railway.ensure(std::iter::once((dim, &d.track_curves)));
-    });
+pub fn railway_ready() {
+    with_world(|w| w.ensure_railway());
 }
 
 /// The trains and signals: nothing without trains unless track or a signal changed; the graph
@@ -517,12 +514,8 @@ pub fn railway_ready(dim: usize) {
 /// while its speed changes; trains found on the graph again (loaded) are sent whole; signal
 /// lights only when one turns red or back.
 fn tick_trains(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    if with_world(|w| {
-        let d = &w.dims[dim];
-        w.railway.idle(std::iter::once((dim, &d.track_curves)))
-    }) != Some(false)
-    {
+    // `GlobalRailwayManager.tick`: the one railway ticks once, from the overworld.
+    if lv.dimension != "minecraft:overworld" || with_world(|w| w.railway_idle()) != Some(false) {
         return;
     }
     let tick = lv.game_time().max(0) as u64;
@@ -538,12 +531,25 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
             .collect()
     })
     .unwrap_or_default();
-    let powered: std::collections::HashSet<Place> = standing
-        .into_iter()
-        .filter(|p| lv.has_neighbor_signal(p.pos))
-        .collect();
-    let seated = riding::passengers(dim);
-    let probes = probe_schedules(lv);
+    let mut powered = std::collections::HashSet::new();
+    for p in standing {
+        if let Some(id) = level_id(p.dim)
+            && let Some(at) = ServerLevel::new(&mut *lv.host, &id)
+            && at.has_neighbor_signal(p.pos)
+        {
+            powered.insert(p);
+        }
+    }
+    let seated = riding::passengers();
+    let levels = with_world(|w| w.dims.len()).unwrap_or(0);
+    let mut probes = Vec::new();
+    for dim in 0..levels {
+        if let Some(id) = level_id(dim)
+            && let Some(mut at) = ServerLevel::new(&mut *lv.host, &id)
+        {
+            probes.extend(probe_schedules(&mut at));
+        }
+    }
     with_world(|w| {
         let r = &mut w.railway;
         r.day_time = day_time;
@@ -561,8 +567,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
     let (due, fresh, lights) = with_world(|w| {
-        let d = &mut w.dims[dim];
-        w.railway.ensure(std::iter::once((dim, &d.track_curves)));
+        w.ensure_railway();
         // The stations a train stands at, before and after: a station's comparators read
         // `trainPresent`, a signal's whether it is red.
         let at = |r: &create_engine::trains::Railway| -> Vec<Place> {
@@ -572,32 +577,30 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
         w.railway.tick(&mut events);
         let after = at(&w.railway);
         for p in before.iter().filter(|p| !after.contains(p)) {
-            d.analog_checks.push(p.pos);
+            w.dims[p.dim].analog_checks.push(p.pos);
         }
         for p in after.iter().filter(|p| !before.contains(p)) {
-            d.analog_checks.push(p.pos);
+            w.dims[p.dim].analog_checks.push(p.pos);
         }
         crashes = std::mem::take(&mut w.railway.crashes);
         let lights = std::mem::take(&mut w.railway.lights_changed);
-        d.analog_checks
-            .extend(lights.iter().filter(|l| l.1.is_some()).map(|l| l.0.pos));
+        for (p, _) in lights.iter().filter(|l| l.1.is_some()) {
+            w.dims[p.dim].analog_checks.push(p.pos);
+        }
         observed.append(&mut w.railway.observer_changes);
         let r = &w.railway;
-        let due: Vec<u32> = events
+        let due: Vec<(usize, u32)> = events
             .iter()
-            .filter(|e| {
-                r.trains
-                    .iter()
-                    .find(|t| t.id == e.id)
-                    .is_some_and(|t| t.due(&r.net, tick, e))
+            .filter_map(|e| {
+                let t = r.trains.iter().find(|t| t.id == e.id)?;
+                t.due(&r.net, tick, e).then_some((t.column.0, e.id))
             })
-            .map(|e| e.id)
             .collect();
-        let fresh: Vec<u32> = r
+        let fresh: Vec<(usize, u32)> = r
             .trains
             .iter()
             .filter(|t| t.fresh && t.train.bound)
-            .map(|t| t.id)
+            .map(|t| (t.column.0, t.id))
             .collect();
         (due, fresh, lights)
     })
@@ -611,23 +614,40 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     }
     events.clear();
     EVENTS.set(events);
-    // `TrackObserverBlockEntity.tick`: the block's `powered` follows its observer
-    // (`setBlock(..., UPDATE_ALL)`).
-    for (pos, lit) in observed {
-        if observer_powered(lv.block(pos.pos)).is_some_and(|p| p != lit) {
-            let value = if lit { "true" } else { "false" };
-            lv.set_property(pos.pos, "powered", value, update_all());
+    if observed.is_empty()
+        && fresh.is_empty()
+        && due.is_empty()
+        && lights.is_empty()
+        && crashes.is_empty()
+    {
+        return;
+    }
+    // What changed is applied in the level it is in.
+    for dim in 0..levels {
+        let Some(id) = level_id(dim) else {
+            continue;
+        };
+        let Some(mut at) = ServerLevel::new(&mut *lv.host, &id) else {
+            continue;
+        };
+        // `TrackObserverBlockEntity.tick`: the block's `powered` follows its observer
+        // (`setBlock(..., UPDATE_ALL)`).
+        for &(place, lit) in observed.iter().filter(|o| o.0.dim == dim) {
+            if observer_powered(at.block(place.pos)).is_some_and(|p| p != lit) {
+                let value = if lit { "true" } else { "false" };
+                at.set_property(place.pos, "powered", value, update_all());
+            }
         }
-    }
-    if !fresh.is_empty() {
-        send_trains(lv, &fresh, true);
-    }
-    if !due.is_empty() {
-        send_trains(lv, &due, false);
-    }
-    tracks::lights_changed(lv, &lights);
-    for c in crashes {
-        crashed(lv, &c);
+        for (list, full) in [(&fresh, true), (&due, false)] {
+            let ids: Vec<u32> = list.iter().filter(|t| t.0 == dim).map(|t| t.1).collect();
+            if !ids.is_empty() {
+                send_trains(&mut at, &ids, full);
+            }
+        }
+        tracks::lights_changed(&mut at, &lights);
+        for c in crashes.iter().filter(|c| c.dim == dim) {
+            crashed(&mut at, c);
+        }
     }
 }
 
@@ -687,8 +707,7 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
     );
     let wanted: Vec<Wanted> = with_world(|w| {
         w.railway
-            .trains
-            .iter()
+            .in_dim(dim)
             .filter_map(|t| {
                 let s = t.schedule.as_ref()?;
                 let at = t.runtime.probes_wanted(s);

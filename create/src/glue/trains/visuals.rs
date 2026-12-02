@@ -203,7 +203,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         sweep(lv);
     }
     let empty = SHOWN.with_borrow(|s| !s.keys().any(|k| k.0 == dim && k.2 != CART));
-    let any = with_world(|w| w.railway.trains.iter().any(|t| t.train.bound)).unwrap_or(false);
+    let any = with_world(|w| w.railway.in_dim(dim).any(|t| t.train.bound)).unwrap_or(false);
     if empty && !any {
         return;
     }
@@ -211,7 +211,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.in_dim(dim).filter(|t| t.train.bound) {
             let a = side_turn(t.heading);
             for c in 0..t.train.carriages.len().min(t.cars.len()) {
                 let (pivot, front) = t.train.carriage_pose(g, c);

@@ -81,8 +81,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     );
     let trains: Vec<(u32, Option<Place>, Vec<CarDoors>)> = with_world(|w| {
         let r = &w.railway;
-        r.trains
-            .iter()
+        r.in_dim(dim)
             .filter(|t| t.train.bound)
             .filter_map(|t| {
                 let cars: Vec<CarDoors> = t

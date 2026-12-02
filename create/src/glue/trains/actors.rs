@@ -42,7 +42,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.trains.iter().filter(|t| t.train.bound) {
+        for t in r.in_dim(dim).filter(|t| t.train.bound) {
             for c in 0..t.train.carriages.len().min(t.cars.len()) {
                 let (pivot, front) = t.train.carriage_pose(g, c);
                 out.push((t.id, c, Frame::new(pivot, front, t.heading)));

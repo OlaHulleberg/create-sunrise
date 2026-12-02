@@ -35,40 +35,38 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
     }
     let by_destination = with_world(|w| {
         let mut map: HashMap<String, Vec<Arrival>> = HashMap::new();
-        for d in &w.dims {
-            let r = &w.railway;
-            for t in &r.trains {
-                // `train.runtime.paused || getSchedule() == null`, `derailed || graph == null`.
-                let Some(schedule) = &t.schedule else {
-                    continue;
-                };
-                if t.runtime.paused || !t.train.bound {
-                    continue;
-                }
-                let at = Whereabouts {
-                    station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
-                    destination: t.train.nav.as_ref().and_then(|n| {
-                        Some((
-                            r.stations.get(&n.station)?.clone(),
-                            n.distance,
-                            n.started_at,
-                        ))
-                    }),
-                    speed: (t.train.throttle * TOP_SPEED).min((TOP_SPEED + TURN_TOP_SPEED) / 2.0),
-                };
-                let name = if t.name.is_empty() {
-                    "Unnamed Train".to_owned()
-                } else {
-                    t.name.clone()
-                };
-                for p in t.runtime.predict(schedule, &at) {
-                    map.entry(p.destination.clone()).or_default().push(Arrival {
-                        ticks: p.ticks,
-                        train: name.clone(),
-                        title: p.title,
-                        destination: p.destination,
-                    });
-                }
+        let r = &w.railway;
+        for t in &r.trains {
+            // `train.runtime.paused || getSchedule() == null`, `derailed || graph == null`.
+            let Some(schedule) = &t.schedule else {
+                continue;
+            };
+            if t.runtime.paused || !t.train.bound {
+                continue;
+            }
+            let at = Whereabouts {
+                station: t.train.at_station.and_then(|p| r.stations.get(&p).cloned()),
+                destination: t.train.nav.as_ref().and_then(|n| {
+                    Some((
+                        r.stations.get(&n.station)?.clone(),
+                        n.distance,
+                        n.started_at,
+                    ))
+                }),
+                speed: (t.train.throttle * TOP_SPEED).min((TOP_SPEED + TURN_TOP_SPEED) / 2.0),
+            };
+            let name = if t.name.is_empty() {
+                "Unnamed Train".to_owned()
+            } else {
+                t.name.clone()
+            };
+            for p in t.runtime.predict(schedule, &at) {
+                map.entry(p.destination.clone()).or_default().push(Arrival {
+                    ticks: p.ticks,
+                    train: name.clone(),
+                    title: p.title,
+                    destination: p.destination,
+                });
             }
         }
         map

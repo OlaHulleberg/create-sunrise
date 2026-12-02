@@ -106,12 +106,11 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The players seated on each train of level `dim` (`countPlayerPassengers`).
-/// The players seated on each train of level `dim` (`countPlayerPassengers`).
-pub fn passengers(dim: usize) -> std::collections::HashMap<u32, i32> {
+/// The players seated on each train (`countPlayerPassengers`).
+pub fn passengers() -> std::collections::HashMap<u32, i32> {
     let mut out = std::collections::HashMap::new();
     SEATED.with_borrow(|s| {
-        for s in s.iter().filter(|s| s.dim == dim) {
+        for s in s {
             *out.entry(s.at.train).or_insert(0) += 1;
         }
     });

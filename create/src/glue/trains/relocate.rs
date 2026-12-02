@@ -153,7 +153,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         }
         SENT.with_borrow_mut(|s| s.insert(uuid, key));
         let dim = lv.dim;
-        railway_ready(dim);
+        railway_ready();
         let shown = aimed.and_then(|(block, way)| {
             with_world(|w| {
                 let r = &w.railway;
@@ -359,7 +359,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
             ]
         });
     let dim = lv.dim;
-    railway_ready(dim);
+    railway_ready();
     let moved = with_world(|w| {
         let r = &mut w.railway;
         let net = &r.net;

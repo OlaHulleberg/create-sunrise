@@ -815,8 +815,7 @@ fn red_signals(lv: &mut ServerLevel<'_>) {
                 return;
             }
             for t in r
-                .trains
-                .iter()
+                .in_dim(dim)
                 .filter(|t| t.train.bound && !t.train.points.is_empty())
             {
                 let lead = t.train.leading(&r.net.graph, t.train.speed >= 0.0);
