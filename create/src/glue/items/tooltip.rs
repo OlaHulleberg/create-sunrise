@@ -345,14 +345,16 @@ pub(super) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'
     let item = event.stack.item();
     // `getTooltipLines` runs `appendHoverText` before the event, so a package's lines come
     // first and the description goes in after the name.
-    if create_engine::package::is_package(&body::item_id(host, &event.stack)) {
-        let stacks = body::contents(host, &event.stack)
+    if create_engine::package::is_package(&item.name(host))
+        && let Some(stack) = event.stack.project()
+    {
+        let stacks = body::contents(host, &stack)
             .into_iter()
             .flatten()
             .filter(|s| !body::item_id(host, s).ends_with("_spawn_egg"))
             .map(|s| (host.hover_name(&s).unwrap_or_default(), s.count()))
             .collect();
-        for (text, color) in package_lines(body::stored_address(&event.stack).as_deref(), stacks) {
+        for (text, color) in package_lines(body::stored_address(&stack).as_deref(), stacks) {
             let _ = event.lines.push(text, color);
         }
     }
