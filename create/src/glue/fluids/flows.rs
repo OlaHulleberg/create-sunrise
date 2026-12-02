@@ -197,7 +197,7 @@ pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
 /// `TransparentStraightPipeRenderer`: the stream in a glass pipe, each flow from the side it
 /// comes in by to the middle, or from the middle out, as far as it got (`renderFluidStream`, 3/16
 /// of a block from the pipe's middle). Two whole halves along the axis are drawn as one.
-pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+pub(super) fn draw(event: &mut crate::glue::Submit<'_>) {
     let flows = shown(event.entity.nbt());
     if flows.is_empty() {
         return;
@@ -236,7 +236,7 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
             max[i] = a.max(b);
             done |= s.side.bit();
         }
-        super::client::fluid_box(host, &mut *event.draw, s.fluid, 250, min, max);
+        super::client::fluid_box(&mut *event.draw, s.fluid, 250, min, max);
     }
 }
 

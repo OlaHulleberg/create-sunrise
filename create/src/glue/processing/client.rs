@@ -181,29 +181,29 @@ fn ingredient_rotation(
     })
 }
 
-/// `BasinRenderer`: the fluids side by side across the basin, as high as they fill it, and the
-/// items in a ring on the bottom or bobbing on the fluid, a stack's every eight one more.
-fn draw_basin(
-    host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    pos: [i32; 3],
-    nbt: &Compound,
-) {
-    // `renderFluids`.
+/// How high a basin holding `total` units of fluid fills (`BasinRenderer.renderFluids`'
+/// `1 - (1 - level)^2` of its capacity), in blocks from its bottom, none for no fluid.
+fn fluid_top(total: u32) -> f32 {
+    if total < 1 {
+        return 0.0;
+    }
+    let level = (total as f32 / 2000.0).clamp(0.0, 1.0);
+    2.0 / 16.0 + 12.0 / 16.0 * (1.0 - (1.0 - level) * (1.0 - level))
+}
+
+/// `BasinRenderer.renderFluids`: the fluids side by side across the basin, as high as they fill
+/// it, from its block entity data `nbt`. The height they reach.
+pub(crate) fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) -> f32 {
     let fluids = basin_fluids(nbt);
     let total: u32 = fluids.iter().map(|f| f.1).sum();
-    let mut fluid_top = 0.0f32;
+    let y_max = fluid_top(total);
     if total >= 1 {
-        let level = (total as f32 / 2000.0).clamp(0.0, 1.0);
-        let level = 1.0 - (1.0 - level) * (1.0 - level);
         let (y_min, z_min, z_max) = (2.0 / 16.0, 2.0 / 16.0, 14.0 / 16.0);
-        let y_max = y_min + 12.0 / 16.0 * level;
         let mut x_min = 2.0 / 16.0;
         for (fluid, units) in &fluids {
             let partial = (*units as f32 / total as f32).clamp(0.0, 1.0);
             let x_max = x_min + partial * 12.0 / 16.0;
             crate::glue::fluids::client::fluid_box(
-                host,
                 draw,
                 *fluid,
                 *units,
@@ -212,8 +212,19 @@ fn draw_basin(
             );
             x_min = x_max;
         }
-        fluid_top = y_max;
     }
+    y_max
+}
+
+/// `BasinRenderer`: the fluids side by side across the basin, as high as they fill it, and the
+/// items in a ring on the bottom or bobbing on the fluid, a stack's every eight one more.
+fn draw_basin(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    pos: [i32; 3],
+    nbt: &Compound,
+) {
+    let fluid_top = draw_basin_fluids(draw, nbt);
     let rotation = ingredient_rotation(host, draw, pos);
     draw_basin_items(host, draw, pos, nbt, fluid_top, rotation);
 }
@@ -1161,13 +1172,7 @@ pub(crate) fn draw_riding_items(
     match block {
         Block::Basin => {
             let total: u32 = basin_fluids(nbt).iter().map(|f| f.1).sum();
-            let fluid_top = if total >= 1 {
-                let level = (total as f32 / 2000.0).clamp(0.0, 1.0);
-                2.0 / 16.0 + 12.0 / 16.0 * (1.0 - (1.0 - level) * (1.0 - level))
-            } else {
-                0.0
-            };
-            draw_basin_items(host, draw, [0; 3], nbt, fluid_top, 0.0);
+            draw_basin_items(host, draw, [0; 3], nbt, fluid_top(total), 0.0);
         }
         Block::MechanicalCrafter => {
             let (Some(facing), Some(pointing)) = (facing, pointing) else {
@@ -1187,5 +1192,20 @@ pub(crate) fn draw_riding_items(
             crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fluid_top;
+
+    /// A basin shows no fluid height without fluid, and fills quicker than it holds
+    /// (`1 - (1 - level)^2` of its 2000 units, from 2 px up, 12 px tall).
+    #[test]
+    fn a_basin_fills_as_renderfluids_gives() {
+        assert_eq!(fluid_top(0), 0.0);
+        assert_eq!(fluid_top(1000), 0.125 + 0.75 * 0.75);
+        assert_eq!(fluid_top(2000), 0.875);
+        assert_eq!(fluid_top(5000), 0.875);
     }
 }

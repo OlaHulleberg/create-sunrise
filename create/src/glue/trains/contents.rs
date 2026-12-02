@@ -1,19 +1,16 @@
 //! What the block entities on a carriage or a cart's contraption show while they ride
 //! (`ContraptionEntityRenderer` drawing the contraption's block entities): the blocks are block
-//! displays (`visuals`), so what a renderer draws over its block is item and text displays riding
-//! with them, posed as the renderer poses it in the block: a depot's or ejector's stacks
-//! (`DepotRenderer`), a chute's stack, a belt (its halves and pulleys, undyed, and its items:
-//! `BeltRenderer`), a basin's items
-//! (`BasinRenderer`), a crafter's grid (`MechanicalCrafterRenderer`), a nixie tube's characters
-//! (`NixieTubeRenderer`), a display board's lines (`FlapDisplayRenderer`), a sign's lines
-//! (`SignRenderer`) and a banner (its item, `BannerRenderer`'s model with its patterns). Each
-//! comes from the block entity's data as the structure took it
-//! (`contraptions::actors::shown_entities`). The items are found by the renderers' own code
+//! displays (`visuals`), so what a renderer draws over its block as items and text is item and
+//! text displays riding with them, posed as the renderer poses it in the block: a depot's or
+//! ejector's stacks (`DepotRenderer`), a chute's stack, a belt's items (`BeltRenderer`), a
+//! basin's items (`BasinRenderer`), a crafter's grid (`MechanicalCrafterRenderer`), a nixie
+//! tube's characters (`NixieTubeRenderer`), a display board's lines (`FlapDisplayRenderer`) and a
+//! sign's lines (`SignRenderer`). Each comes from the block entity's data as the structure took
+//! it (`contraptions::actors::shown_entities`). The items are found by the renderers' own code
 //! drawing into a [`Recorder`], which keeps each item and where it was drawn.
 //!
-//! What the API cannot do, left out (API_GAPS.md): fluids (tanks, basins, spouts, drains), a
-//! dyed belt's colour and a cased belt's casing (models with a sprite swapped), and a wall
-//! banner's own model (drawn as its item, the standing banner).
+//! What a display cannot show (fluids, a belt's dye and casing, a banner's model) is drawn by
+//! the contraption's own entity (`contents_draw`), from the rows `rendered` makes.
 //!
 //! `create_debug station <x> <y> <z> <name N | assemble | exit | disassemble | go N>`
 //! (`station_screen::debug_command`) does what a station's screen does, for tests.
@@ -61,11 +58,6 @@ pub fn extras(lv: &ServerLevel<'_>, car: u32, entity: &Compound) -> Vec<Extra> {
             | Block::SmartChute
             | Block::Belt => {
                 let mut r = Recorder::new(host);
-                if block == Block::Belt {
-                    crate::glue::logistics::client::draw_riding_segment(
-                        &mut r, block, &info, [0; 3],
-                    );
-                }
                 crate::glue::logistics::client::draw_riding_items(
                     &mut r,
                     host,
@@ -104,10 +96,25 @@ pub fn extras(lv: &ServerLevel<'_>, car: u32, entity: &Compound) -> Vec<Extra> {
     if name.ends_with("_sign") {
         return sign(name, &props, entity);
     }
-    if name.ends_with("_banner") {
-        return banner(name, &props, entity);
-    }
     Vec::new()
+}
+
+/// The row of the block numbered `car` at `at` (`car_id`) with block entity data `entity` for its
+/// contraption's contents entity (`contents_draw`), when its renderer draws something a display
+/// cannot: the fluid of a tank, basin, spout or item drain, a belt, a banner.
+pub fn rendered(
+    lv: &ServerLevel<'_>,
+    car: u32,
+    at: [i32; 3],
+    entity: &Compound,
+) -> Option<Compound> {
+    let text = super::car_state(car).and_then(|s| lv.host.block_state_string(s))?;
+    let (name, props) = states::split(&text);
+    let draws = match crate::glue::contraptions::create_info(car) {
+        Some((block, _)) => super::contents_draw::renders(block),
+        None => name.ends_with("_banner"),
+    };
+    draws.then(|| super::contents_draw::row(name, &props, at, entity))
 }
 
 /// A draw context that draws nothing and keeps each item and block drawn into it, as an item or
@@ -349,59 +356,6 @@ fn board(facing: Option<create_engine::kinetics::Dir>, entity: &Compound) -> Vec
         )
     })
     .collect()
-}
-
-/// `BannerRenderer`: the banner's item (the same model, with its patterns), stood as the block
-/// stands, turned by its rotation; a wall banner hung on its wall, without its pole.
-fn banner(name: &str, props: &[(&str, &str)], entity: &Compound) -> Vec<Extra> {
-    let wall = name.contains("_wall_banner");
-    let item = name.replace("_wall_banner", "_banner");
-    let angle = if wall {
-        match prop_of(props, "facing") {
-            Some("west") => 90.0f32,
-            Some("north") => 180.0,
-            Some("east") => 270.0,
-            _ => 0.0,
-        }
-    } else {
-        prop_of(props, "rotation")
-            .and_then(|r| r.parse::<f32>().ok())
-            .unwrap_or(0.0)
-            * 22.5
-    };
-    let mut stack = Compound::from([
-        ("id".into(), Tag::String(item.as_str().into())),
-        ("count".into(), Tag::Int(1)),
-    ]);
-    if let Some(p @ Tag::List(_)) = entity.get(&"patterns".into()) {
-        stack.insert(
-            "components".into(),
-            Tag::Compound(Compound::from([(
-                "minecraft:banner_patterns".into(),
-                p.clone(),
-            )])),
-        );
-    }
-    let t = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
-    // The item's model as authored is the standing banner from the block's corner; a wall
-    // banner's sits 5 px lower and 7 px back (`BannerRenderer`'s wall offset).
-    let wall_offset = if wall {
-        t(0.0, -0.3125, -0.4375)
-    } else {
-        Mat4::IDENTITY
-    };
-    let pose = t(0.5, 0.0, 0.5)
-        * Mat4::from_rotation_y((-angle).to_radians())
-        * wall_offset
-        * t(0.0, 0.5, 0.0);
-    vec![Extra {
-        kind: "minecraft:item_display",
-        nbt: Compound::from([
-            ("item".into(), Tag::Compound(stack)),
-            ("item_display".into(), Tag::String("none".into())),
-        ]),
-        pose,
-    }]
 }
 
 fn carried(entity: &Compound) -> Option<&Compound> {

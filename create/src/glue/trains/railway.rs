@@ -44,6 +44,7 @@ impl Subsystem for Trains {
         tracks::register(r);
         super::schedule_screen::register(r);
         super::conductor::register(r);
+        super::contents_draw::register(r);
         r.block_part(states::key(Block::TrackStation), assembly::Station);
         r.block_part(states::key(Block::Track), assembly::TrackClick);
         r.block_part(states::key(Block::TrackObserver), Observer);
@@ -53,6 +54,10 @@ impl Subsystem for Trains {
         if let Err(e) = r.block_entity_part(&kind, tracks::TrackEntity) {
             crate::create_log!("[create] the track block entity's part was refused: {e:?}");
         }
+    }
+
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
+        super::contents_draw::renderers(renderers);
     }
 
     fn world_closed(&self) {

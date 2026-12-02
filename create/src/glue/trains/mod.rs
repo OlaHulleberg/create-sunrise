@@ -16,6 +16,9 @@
 //! - `visuals`: trains and cart contraptions as players see them, each block a vanilla block
 //!   display the server moves with its carriage, bogey or cart (`CarriageContraptionVisual`,
 //!   `StandardBogeyVisual`, `OrientedContraptionEntity`'s drawing).
+//!   What their block entities draw that a display cannot (fluids, a belt's dye and casing, a
+//!   banner's model) is one `create:train_contents` entity beside them (`contents`,
+//!   `contents_draw`).
 //! - `riding`: carriage seats, a player sitting on an item display stand-in the server keeps on
 //!   the seat.
 //! - [`TrainControls`] (`controls`, `client`): clicks on carriages, driving by the controls'
@@ -63,6 +66,7 @@ mod carts;
 mod client;
 mod conductor;
 mod contents;
+mod contents_draw;
 pub(super) mod controls;
 mod coupling_draw;
 mod doors;

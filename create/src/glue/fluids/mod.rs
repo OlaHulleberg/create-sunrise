@@ -234,6 +234,10 @@ impl Subsystem for Fluids {
         client::draw_carried(host, block, event);
     }
 
+    fn models_baked(&self, host: &mut dyn crate::platform::ClientHost) {
+        client::models_baked(&*host);
+    }
+
     fn carry_out(
         &self,
         lv: &mut ServerLevel<'_>,
