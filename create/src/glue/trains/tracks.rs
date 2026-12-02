@@ -24,8 +24,8 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,
-    ClientHost, Compound, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseOnEvent,
+    ClientHost, Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
+    OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::network::Target;
@@ -78,16 +78,16 @@ fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
 /// `TrackBlockItem.useOn` with a track in hand, on the server: the first click on a track picks
 /// it (`select`; a junction can't start a curve); the next, on another track or where a new
 /// one goes (`getPlacementState`), joins the two as `TrackPlacement.tryConnect` decides and lays
-/// the track (`placeTracks`); sneaking with a pick clears it. Create's message for a failure
-/// shows on the action bar. Outside creative the tracks laid are paid for (`pay_tracks`). A
-/// click with the off hand is the item's ordinary placement (`useOn`'s
+/// the track (`placeTracks`); sneaking with a pick clears it, on a block or in the air (`use`).
+/// Create's message for a failure shows on the action bar. Outside creative the tracks laid are
+/// paid for (`pay_tracks`). A click with the off hand is the item's ordinary placement (`useOn`'s
 /// `if (pContext.getHand() == InteractionHand.OFF_HAND) return super.useOn(pContext)`).
 struct TrackItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for TrackItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
-        if event.hand == crate::platform::Hand::Off {
+        if event.hand == Hand::Off {
             return None;
         }
         let host = match host {
@@ -96,6 +96,13 @@ impl ItemPart for TrackItem {
             // block of its own for it (the stack shows a pick; a click on track makes one).
             HostSide::Client(host) => {
                 let picked = items::custom(event.stack).contains_key(&SELECTION.into());
+                if picked
+                    && let Some(player) = host.local_player()
+                    && items::sneaking(&*host, player)
+                {
+                    play_clear_sound(host, player);
+                    return Some(InteractionResult::Success);
+                }
                 let on_track = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, event.pos))
@@ -112,6 +119,37 @@ impl ItemPart for TrackItem {
         let mut lv = ServerLevel::new(host, &dimension)?;
         use_track(&mut lv, player, event.pos, event.face, event.stack)
             .then_some(InteractionResult::SuccessServer)
+    }
+
+    /// `TrackBlockItem.use`: sneaking with a pick clears it (`clearSelection`).
+    fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
+        if !items::custom(event.stack).contains_key(&SELECTION.into()) {
+            return None;
+        }
+        match host {
+            HostSide::Client(host) => {
+                let player = host.local_player()?;
+                if !items::sneaking(&*host, player) {
+                    return None;
+                }
+                play_clear_sound(host, player);
+                Some(InteractionResult::Success)
+            }
+            HostSide::Server(host) => {
+                let player = host.player(event.player)?;
+                if !items::sneaking(&*host, player) {
+                    return None;
+                }
+                let dimension = player
+                    .level(&*host)?
+                    .dimension()
+                    .id(&*host)
+                    .map(str::to_owned)?;
+                let mut lv = ServerLevel::new(host, &dimension)?;
+                clear_selection(&mut lv, player, event.hand);
+                Some(InteractionResult::SuccessServer)
+            }
+        }
     }
 
     /// `TrackBlock.getStateForPlacement` with a player: the straight or diagonal shape nearest
@@ -198,12 +236,20 @@ fn placement_look(view: [f64; 3], rotation: Option<[f32; 2]>) -> [f64; 3] {
     [-yaw.sin(), 0.0, yaw.cos()]
 }
 
-fn say(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, key: &str) {
-    super::action_bar(
-        lv.host,
-        player,
-        Text::translate(format!("create.{key}"), Vec::new()),
-    );
+/// A `create.` line on the action bar, coloured as Create's.
+fn say(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    key: &str,
+    color: Option<&str>,
+) {
+    let mut line = Text::translate(format!("create.{key}"), Vec::new());
+    if let Some(c) = color {
+        let mut style = crate::platform::text::TextStyle::default();
+        style.color = Some(c.to_owned());
+        line = line.with_style(style);
+    }
+    super::action_bar(lv.host, player, line);
 }
 
 /// The pick `stack` carries (`TRACK_CONNECTING_FROM`, `ConnectingFrom`'s `pos`, `axis`,
@@ -269,15 +315,14 @@ fn use_track(
             return false;
         };
         if shape.is_junction() {
-            say(lv, player, "track.junction_start");
+            say(lv, player, "track.junction_start", Some("red"));
             return true;
         }
-        mark_selection(lv, player, Some(End::select(pos, shape, look)));
+        mark_selection(lv, player, Hand::Main, Some(End::select(pos, shape, look)));
         return true;
     };
     if entity.is_shift_key_down(&*lv.host) == Some(true) {
-        mark_selection(lv, player, None);
-        say(lv, player, "track.selection_cleared");
+        clear_selection(lv, player, Hand::Main);
         return true;
     }
     // The second end: the track clicked, else a new one where the click places it.
@@ -302,10 +347,10 @@ fn use_track(
     };
     let laid = lay_track(lv, from, (pos2, state2), look, player, stack.item());
     if let Ok(Some(m)) | Err(Some(m)) = laid {
-        say(lv, player, &format!("track.{}", m.key()));
+        say(lv, player, &format!("track.{}", m.key()), None);
     }
     if laid.is_ok() {
-        mark_selection(lv, player, None);
+        mark_selection(lv, player, Hand::Main, None);
     }
     true
 }
@@ -353,30 +398,33 @@ fn lay_track(
         None => (Vec::new(), 0),
     };
     // Each straight run once, read before anything is written: the cells a track goes in (a
-    // replaceable block, or a track already), flagged when they are replaceable.
-    // Replaceable ones are paid for.
+    // replaceable block, a flower, or a track already), flagged when they are paid for (all
+    // but a track).
     let runs: [Vec<([i32; 3], bool)>; 2] = {
-        let facts = lv.host.block_states();
+        let host = &*lv.host;
+        let facts = host.block_states();
         std::array::from_fn(|i| {
             info.straight(i)
                 .filter_map(|p| {
                     let at = lv.block_state(p)?;
-                    let replaceable = facts.replaceable(at) == Some(true);
-                    (replaceable || shape_of(&*lv.host, at).is_some()).then_some((p, replaceable))
+                    let can_place = facts.replaceable(at) == Some(true)
+                        || crate::glue::block_in_tag(host.tags(), at.block(), "minecraft:flowers")
+                            == Some(true);
+                    (can_place || shape_of(host, at).is_some()).then_some((p, can_place))
                 })
                 .collect()
         })
     };
     // `tryConnect` outside creative: the player pays a track for each one laid where the block
-    // is replaceable, and half a track per sleeper segment of the curve, from their stacks of
-    // the held track (the selected slot after the others, then the off hand), then the
-    // pavement the same way, or nothing is laid; the tracks are checked first.
+    // is replaceable or a flower, and half a track per sleeper segment of the curve unless its
+    // ends are joined already, from their stacks of the held track (the selected slot after the
+    // others, then the off hand), then the pavement the same way, or nothing is laid; the
+    // tracks are checked first.
     if player.is_creative(&*lv.host) != Some(true) {
-        let straight = runs
-            .iter()
-            .flatten()
-            .filter(|(_, replaceable)| *replaceable);
-        let need = straight.count() as i32 + info.turn_tracks();
+        let straight = runs.iter().flatten().filter(|(_, paid)| *paid);
+        let [a, b] = info.targets;
+        let joined = with_world(|w| w.dims[lv.dim].track_curves.connected(a, b)) == Some(true);
+        let need = straight.count() as i32 + if joined { 0 } else { info.turn_tracks() };
         let Some(tracks) = pay_tracks(lv, player, item, need) else {
             return Err(Some(Failure::NotEnoughTracks));
         };
@@ -790,12 +838,15 @@ impl crate::platform::Component for Glint {
     }
 }
 
-/// Marks the track `player` clicked with in their main hand as picking `from`
-/// (`TRACK_CONNECTING_FROM`, which makes it shine), or not. The stack is read again: a join
-/// has paid from it since the click.
-fn mark_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, from: Option<End>) {
-    use crate::platform::Hand;
-    let Some(mut stack) = items::held(&*lv.host, player, Hand::Main) else {
+/// Marks the track `player` holds in `hand` as picking `from` (`TRACK_CONNECTING_FROM`, which
+/// makes it shine), or not. The stack is read again: a join has paid from it since the click.
+fn mark_selection(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    hand: Hand,
+    from: Option<End>,
+) {
+    let Some(mut stack) = items::held(&*lv.host, player, hand) else {
         return;
     };
     items::set_custom(
@@ -807,7 +858,31 @@ fn mark_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, 
     } else {
         stack.remove(&Glint);
     }
-    let _ = items::set_held(lv.host, player, Hand::Main, Some(stack));
+    let _ = items::set_held(lv.host, player, hand, Some(stack));
+}
+
+/// `TrackBlockItem.clearSelection`, server side: the pick goes and the action bar says so.
+fn clear_selection(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, hand: Hand) {
+    mark_selection(lv, player, hand, None);
+    say(lv, player, "track.selection_cleared", None);
+}
+
+/// `TrackBlockItem.clearSelection`, client side (`level.isClientSide`): only the clearing player
+/// hears the remove sound, at their block (`level.playSound(player, player.blockPosition(), ..)`).
+fn play_clear_sound(host: &mut dyn ClientHost, player: crate::platform::PlayerRef) {
+    let Some(at) = player.entity().position(&*host) else {
+        return;
+    };
+    host.play_local_sound(
+        &crate::platform::SoundPlay::at(
+            "minecraft:entity.item_frame.remove_item",
+            crate::platform::SoundSource::Blocks,
+            at.map(|v| v.floor() + 0.5),
+        )
+        .with_volume(0.75)
+        .with_pitch(1.0),
+        0,
+    );
 }
 
 /// Takes `need` of the track `item` from `player` (`tryConnect`'s two passes: counted first,
@@ -1022,13 +1097,7 @@ fn say_target(
     key: &str,
     color: Option<&str>,
 ) {
-    let mut line = Text::translate(format!("create.track_target.{key}"), Vec::new());
-    if let Some(c) = color {
-        let mut style = crate::platform::text::TextStyle::default();
-        style.color = Some(c.to_owned());
-        line = line.with_style(style);
-    }
-    super::action_bar(lv.host, player, line);
+    say(lv, player, &format!("track_target.{key}"), color);
 }
 
 fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, pitch: f32) {

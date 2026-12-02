@@ -33,6 +33,19 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Tracks (#687) in game on Dev `ba1f24e` (branch `cs-integrator-tracks`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with `create:track` items, on a smooth stone floor.
+
+| Case | Create | Port |
+|---|---|---|
+| A curve (A=(10,149,30), B=(13,149,42), both `shape=zo`) laid, then laid a second time between the same joined ends | The second connection costs no tracks (`TrackPlacement`, already connected) | First lay 64 → 52 (12 tracks); second lay 52 → 52, the S-curve unchanged |
+| A straight run of 11 cells, A=(20,149,30) to B=(20,149,40), with a poppy at z=34 and a dandelion at z=36 | The replaceable flowers are replaced by tracks and charged | 64 → 55 (9 intermediate tracks); both flowers became `create:track[shape=zo]` |
+| A track item (not selected) right-clicked on a junction track (`cr_pdx`) | The red message `track.junction_start` and nothing selected (`TrackBlockItem.useOn`) | Red "Cannot start connection from a Junction" on the action bar, no selection |
+| A selected track item (glint, `create:track_connecting_from` set), sneak-right-clicked in the air | `clearSelection`: "Selection Cleared", the selection removed | "Selection Cleared" shown, the item back to a plain track with no components |
+
+Not a defect: a first attempt at an S-curve 6 across and 6 along answered "Turn too sharp", as Create's limits do. Not run: curves over other replaceable blocks; the sound of the sneak-click.
+
 ## Direction indexing (#685) in game on Dev `ba1f24e` (branch `cs-integrator-dir-index`)
 
 ## Held-item and block writes (#679) in game on Dev `ba1f24e` (branch `cs-integrator-held-items`)
