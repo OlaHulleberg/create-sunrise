@@ -174,7 +174,7 @@ fn wrench_target(host: &dyn ClientHost) -> Option<[i32; 3]> {
     };
     let at = [pos.x, pos.y, pos.z];
     let state = host.level(host.dimension())?.block_state(host, at)?;
-    let (block, info) = table_info(host, state)?;
+    let (block, info) = crate::glue::client_state(host, state)?;
     if block != Block::WeightedEjector {
         return None;
     }
@@ -431,15 +431,6 @@ fn package(id: &str) -> bool {
     create_engine::package::is_package(create_engine::arm::item_id(id))
 }
 
-/// The facts of the Create state `state` on this client.
-fn table_info(
-    host: &dyn Host,
-    state: crate::platform::BlockState,
-) -> Option<(Block, create_engine::parts::StateInfo)> {
-    let id = states::id(state)?;
-    super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-}
-
 /// Whether the logistics block at `pos` is drawn again next frame instead of kept: an
 /// ejector or arm (they move their own parts), a depot whose held stack slides, a belt's
 /// controller carrying items. The server touches the block entity (`SHOWN`) when what a kept
@@ -493,7 +484,7 @@ pub fn predict_click(
     else {
         return crate::platform::Flow::Continue;
     };
-    let Some((block, info)) = table_info(&*host, state) else {
+    let Some((block, info)) = crate::glue::client_state(&*host, state) else {
         return crate::platform::Flow::Continue;
     };
     if filter_slot_hit(block, &info, click)
@@ -751,7 +742,7 @@ fn draw_block_flaps(
                 let next = [pos[0] + o[0], pos[1], pos[2] + o[2]];
                 let hidden = level
                     .and_then(|l| l.block_state(host, next))
-                    .and_then(|s| table_info(host, s))
+                    .and_then(|s| crate::glue::client_state(host, s))
                     .is_some_and(|(b, i)| match b {
                         Block::AndesiteTunnel | Block::BrassTunnel => true,
                         Block::AndesiteBeltFunnel | Block::BrassBeltFunnel => {
@@ -1010,7 +1001,7 @@ impl belt::Surroundings for ClientSide<'_> {
         let state = self
             .level?
             .block_state(self.host, [at[0], at[1] + 1, at[2]])?;
-        let (block, info) = table_info(self.host, state)?;
+        let (block, info) = crate::glue::client_state(self.host, state)?;
         if !matches!(block, Block::AndesiteBeltFunnel | Block::BrassBeltFunnel) {
             return None;
         }
@@ -1235,7 +1226,7 @@ impl BlockEntityPart for LogisticsEntity {
 
 impl LogisticsEntity {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some((block, info)) = table_info(host, event.state) else {
+        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
         new_flaps(event.pos, event.entity.nbt());
@@ -2035,7 +2026,7 @@ pub(crate) fn draw_carried(
         // `BeltRenderer` riding: the segment and its casing, still, and the belt's items from
         // the segment that keeps them, laid out from where its controller is.
         Block::Belt => {
-            let Some((_, info)) = table_info(host, event.state) else {
+            let Some((_, info)) = crate::glue::client_state(host, event.state) else {
                 return;
             };
             let nbt = event.entity.nbt();

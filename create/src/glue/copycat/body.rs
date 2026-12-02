@@ -2,10 +2,11 @@
 //! `CopycatBlock.getAcceptedBlockState` tests of it (its tags, shapes, block entity and class),
 //! what `cycleMaterial` reads of a material, and a block's place sound.
 
-use super::super::server::ServerLevel;
 use super::with_prop;
 use crate::glue::names::Named as _;
-use crate::platform::{BlockClass, BlockShapeKind, BlockState, Host, HostBlockStates, ItemStack};
+use crate::platform::{
+    BlockClass, BlockShapeKind, BlockState, Host, HostBlockStates, ItemStack, LevelRef,
+};
 use create_engine::Block;
 use create_engine::copycat::{self as cc, Candidate, Shape, Special};
 use create_engine::kinetics::{Axis, Dir};
@@ -19,11 +20,11 @@ fn item_block(host: &dyn Host, stack: &ItemStack) -> Option<BlockState> {
 /// `getAcceptedBlockState`'s tests and `CopycatSpecialCases` of `state`, as a copycat at `pos`
 /// reads them.
 pub(super) fn candidate(
-    lv: &ServerLevel<'_>,
+    host: &dyn Host,
+    level: LevelRef,
     state: BlockState,
     pos: [i32; 3],
 ) -> Option<Candidate> {
-    let host = &*lv.host;
     let block = state.block();
     let id = block.name(host);
     let tagged = |t: &str| crate::glue::block_in_tag(host.tags(), block, t) == Some(true);
@@ -42,7 +43,7 @@ pub(super) fn candidate(
         }
     }
     let full = !outline.is_empty() && lo == [0.0; 3] && hi == [1.0; 3];
-    let collides = crate::glue::block_shape(lv.level, host, state, pos, BlockShapeKind::Collision)
+    let collides = crate::glue::block_shape(level, host, state, pos, BlockShapeKind::Collision)
         .is_some_and(|s| !s.is_empty());
     let facts = host.block_states();
     let has = |k: &str| state.property(&facts, k).ok().flatten().is_some();
@@ -79,20 +80,21 @@ pub(super) fn candidate(
 /// `getAcceptedBlockState` for the item `stack` on a copycat of `shape` at `pos`: the item's
 /// block, turned to the clicked `face` when there is one; None when the copycat doesn't take it.
 pub(super) fn accepted(
-    lv: &ServerLevel<'_>,
+    host: &dyn Host,
+    level: LevelRef,
     pos: [i32; 3],
     shape: Shape,
     stack: &ItemStack,
     face: Option<Dir>,
 ) -> Option<(BlockState, Special)> {
-    let mut state = item_block(&*lv.host, stack)?;
-    let c = candidate(lv, state, pos)?;
+    let mut state = item_block(host, stack)?;
+    let c = candidate(host, level, state, pos)?;
     if !cc::accepts(shape, &c) {
         return None;
     }
     if let Some(face) = face {
         for (k, v) in cc::oriented(face) {
-            if let Some(next) = with_prop(&*lv.host, state, k, v) {
+            if let Some(next) = with_prop(host, state, k, v) {
                 state = next;
             }
         }

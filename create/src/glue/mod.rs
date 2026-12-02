@@ -392,6 +392,28 @@ pub fn client_table<R>(host: &dyn Host, f: impl FnOnce(&StateTable) -> R) -> Opt
     })
 }
 
+/// The Create block and facts of `state` on this client, as its table knows them.
+pub(crate) fn client_state(
+    host: &dyn Host,
+    state: crate::platform::BlockState,
+) -> Option<(create_engine::Block, create_engine::parts::StateInfo)> {
+    client_table(host, |t| {
+        t.get(states::id(state)?)
+            .map(|(block, info)| (block, *info))
+    })
+    .flatten()
+}
+
+/// A block's answer to a click (`create_engine::block_use`) as the hook's result.
+pub(crate) fn click_result(
+    answer: create_engine::block_use::Answer,
+) -> crate::platform::InteractionResult {
+    match answer {
+        create_engine::block_use::Answer::Success => crate::platform::InteractionResult::Success,
+        create_engine::block_use::Answer::Fail => crate::platform::InteractionResult::Fail,
+    }
+}
+
 /// The client left its world.
 pub fn client_reset(_host: &mut dyn ClientHost) {
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);

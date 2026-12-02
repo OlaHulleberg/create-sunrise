@@ -15,6 +15,7 @@ use crate::platform::{
     Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
+use create_engine::block_use;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::schedule::Runtime;
 use create_engine::track::TrackShape;
@@ -28,38 +29,31 @@ use std::collections::{HashMap, HashSet};
 /// The station block's part: its click.
 pub struct Station;
 
-/// The off hand's turn after an empty main hand: Create's station and track answer the main
-/// hand on the client too, so the off hand is never tried; here the client can't know.
-fn after_empty_main(host: &dyn ServerHost, player: PlayerRef, click: &BlockClick<'_>) -> bool {
-    click.hand == crate::platform::Hand::Off
-        && crate::glue::items::held(host, player, crate::platform::Hand::Main)
-            .is_none_or(|s| s.count() == 0)
+/// `StationBlock.useItemOn` on the client: its answer, which is the same for any click it takes.
+fn predict_station(
+    host: &mut dyn crate::platform::ClientHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = host.player(click.player)?;
+    let held = click.stack.map(|s| s.item().name(&*host));
+    block_use::station(
+        crate::glue::items::sneaking(&*host, player),
+        held.as_deref(),
+    )
+    .map(crate::glue::click_result)
 }
 
 /// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
 /// a filled map answers `Fail` here because the port has no map markers to toggle (Create toggles
-/// one and answers `SUCCESS`: API_GAPS.md), and the other hand is not tried; else its screen
-/// opens.
+/// one and answers `SUCCESS`: API_GAPS.md); else its screen opens.
 fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
-    if after_empty_main(&*host, player, click) {
-        return None;
-    }
-    if crate::glue::items::sneaking(&*host, player) {
-        return None;
-    }
-    // The engine takes `Fail` as `Pass`, which tries the off hand: it must refuse as well.
-    if click.hand == crate::platform::Hand::Off
-        && crate::glue::items::held(&*host, player, crate::platform::Hand::Main)
-            .is_some_and(|s| s.item().name(&*host) == "minecraft:filled_map")
-    {
-        return Some(InteractionResult::Fail);
-    }
-    if let Some(stack) = click.stack {
-        let id = stack.item().name(&*host);
-        if id == "create:wrench" {
-            return None;
-        }
+    let held = click.stack.map(|s| s.item().name(&*host));
+    block_use::station(
+        crate::glue::items::sneaking(&*host, player),
+        held.as_deref(),
+    )?;
+    if let Some(id) = held {
         if id == "minecraft:filled_map" {
             return Some(InteractionResult::Fail);
         }
@@ -93,10 +87,10 @@ impl BlockPart for Station {
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        click_station(host, event.click)
+        match host {
+            crate::platform::HostSide::Server(host) => click_station(host, event.click),
+            crate::platform::HostSide::Client(host) => predict_station(host, event.click),
+        }
     }
 
     fn use_without_item(
@@ -104,10 +98,10 @@ impl BlockPart for Station {
         host: crate::platform::HostSide<'_>,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        click_station(host, event.click)
+        match host {
+            crate::platform::HostSide::Server(host) => click_station(host, event.click),
+            crate::platform::HostSide::Client(host) => predict_station(host, event.click),
+        }
     }
 
     /// `SharedDepotBlockMethods.onLanded` with the station's `DepotBehaviour`, which takes only
@@ -731,9 +725,6 @@ pub struct TrackClick;
 
 fn click_track(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
-    if after_empty_main(&*host, player, click) {
-        return None;
-    }
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
     if super::relocate::picking(player)
@@ -747,15 +738,16 @@ fn click_track(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Inte
 
 #[crate::platform::sunrise_part]
 impl BlockPart for TrackClick {
+    /// `TrackBlock.useItemOn` answers SUCCESS on the client whatever the click.
     fn use_item_on(
         &self,
         host: crate::platform::HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
-        click_track(host, event.click)
+        match host {
+            crate::platform::HostSide::Server(host) => click_track(host, event.click),
+            crate::platform::HostSide::Client(_) => Some(InteractionResult::Success),
+        }
     }
 
     fn use_without_item(
