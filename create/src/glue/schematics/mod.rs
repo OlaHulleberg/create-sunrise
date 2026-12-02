@@ -1131,10 +1131,7 @@ fn full_cube(lv: &ServerLevel<'_>, state: BlockState, pos: [i32; 3]) -> bool {
 
 /// Whether `state` is air (`isAir`: air, cave air, void air).
 fn is_air(host: &dyn Host, state: BlockState) -> bool {
-    matches!(
-        state.block().name(host).as_str(),
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-    )
+    crate::glue::is_air(state.block().name(host).as_str())
 }
 
 /// A block state by name and properties, as `NbtUtils.readBlockState` reads one: its default

@@ -87,8 +87,12 @@ impl ItemPart for SandPaper {
                 let nbt = one.to_nbt(&*host)?;
                 let mut paper = event.stack.clone();
                 set_custom(&mut paper, &[(POLISHING, Some(Tag::Compound(nbt)))]);
-                set_held(host, player, event.hand, Some(paper));
-                set_held(host, player, hand, item.shrink(1));
+                if !set_held(host, player, hand, item.clone().shrink(1)) {
+                    return None;
+                }
+                if !set_held(host, player, event.hand, Some(paper)) {
+                    let _ = set_held(host, player, hand, Some(item));
+                }
                 None
             }
         }
@@ -241,7 +245,9 @@ fn pick_up(
     let nbt = one.to_nbt(&*lv.host)?;
     let mut paper = event.stack.clone();
     set_custom(&mut paper, &[(POLISHING, Some(Tag::Compound(nbt)))]);
-    set_held(&mut *lv.host, player, event.hand, Some(paper));
+    if !set_held(&mut *lv.host, player, event.hand, Some(paper)) {
+        return None;
+    }
     lv.set_dropped(&d, d.stack.clone().shrink(1), d.velocity);
     None
 }
@@ -272,9 +278,6 @@ fn give_back(host: &mut dyn ServerHost, player: PlayerRef, finished: bool) -> Op
     } else {
         Some(item)
     };
-    if let Some(g) = given {
-        super::give_back(host, player, g);
-    }
     let paper = if finished && !super::creative(&*host, player) {
         // `hurtAndBreak(1)`: eight uses.
         let damage = paper.damage() + 1;
@@ -287,7 +290,12 @@ fn give_back(host: &mut dyn ServerHost, player: PlayerRef, finished: bool) -> Op
     } else {
         Some(paper)
     };
-    set_held(host, player, hand, paper.clone());
+    if !set_held(host, player, hand, paper.clone()) {
+        return None;
+    }
+    if let Some(g) = given {
+        super::give_back(host, player, g);
+    }
     paper
 }
 
@@ -349,7 +357,22 @@ fn scrape(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     let mut lv = super::super::server::ServerLevel::new(host, &dimension)?;
     let state = lv.block_state(event.pos)?;
     let (next, wax) = copper_transition(&*lv.host, state)?;
-    lv.set_state(event.pos, next, super::super::server::update_all());
+    if !lv.set_state(event.pos, next, super::super::server::update_all()) {
+        return None;
+    }
+    if !super::creative(&*lv.host, player) {
+        let mut paper = event.stack.clone();
+        let damage = paper.damage() + 1;
+        let paper = if damage >= 8 {
+            None
+        } else {
+            paper.set_damage(damage);
+            Some(paper)
+        };
+        if !set_held(lv.host, player, event.hand, paper) {
+            return Some(InteractionResult::Fail);
+        }
+    }
     let pitch = {
         let r = lv
             .level
@@ -370,16 +393,5 @@ fn scrape(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     let _ = lv
         .level
         .level_event(&mut *lv.host, if wax { 3004 } else { 3005 }, event.pos, 0);
-    if !super::creative(&*lv.host, player) {
-        let mut paper = event.stack.clone();
-        let damage = paper.damage() + 1;
-        let paper = if damage >= 8 {
-            None
-        } else {
-            paper.set_damage(damage);
-            Some(paper)
-        };
-        set_held(lv.host, player, event.hand, paper);
-    }
     Some(InteractionResult::Success)
 }

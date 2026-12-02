@@ -144,16 +144,18 @@ fn server_use_on(
     let sneaking = items::sneaking(&*host, player);
     let selected = selection(event.stack);
     if sneaking && selected.is_some() {
-        items::action_bar(host, player, "create.display_link.clear");
         let cleared = with_selection(event.stack, None);
-        items::set_held(host, player, event.hand, Some(cleared));
+        if items::set_held(host, player, event.hand, Some(cleared)) {
+            items::action_bar(host, player, "create.display_link.clear");
+        }
         return Some(InteractionResult::SuccessServer);
     }
     let Some((target, target_dim)) = selected else {
         // `isValidTarget`: any block.
-        items::action_bar(host, player, "create.display_link.set");
         let set = with_selection(event.stack, Some((event.pos, &dimension)));
-        items::set_held(host, player, event.hand, Some(set));
+        if items::set_held(host, player, event.hand, Some(set)) {
+            items::action_bar(host, player, "create.display_link.set");
+        }
         return Some(InteractionResult::SuccessServer);
     };
     let placed = placed_pos(event);
@@ -215,7 +217,7 @@ pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
         if let Some(stack) = items::held(&*lv.host, player, p.hand)
             && selection(&stack).is_some()
         {
-            items::set_held(lv.host, player, p.hand, Some(with_selection(&stack, None)));
+            let _ = items::set_held(lv.host, player, p.hand, Some(with_selection(&stack, None)));
         }
         let text = coloured("create.display_link.success", "green");
         let _ = player.action_bar(lv.host, text);

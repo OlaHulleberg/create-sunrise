@@ -1734,7 +1734,7 @@ pub(super) fn program_requester(
         }
         super::items::set_custom(&mut stack, &[(AUTO_REQUEST, Some(data))]);
         let _ = stack.set(&Glint, true);
-        super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
+        let _ = super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
         return;
     }
     let net = OPENED.get().and_then(|pos| network_at(lv.dim, pos));
@@ -1747,7 +1747,7 @@ pub(super) fn program_requester(
     if net.is_some() {
         let _ = stack.set(&Glint, true);
     }
-    super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
+    let _ = super::items::set_held(lv.host, player, crate::platform::Hand::Main, Some(stack));
 }
 
 /// A requester placed from a programmed item: its level, position and order.
@@ -1834,7 +1834,9 @@ fn tune(
         )],
     );
     let _ = stack.set(&Glint, true);
-    super::items::set_held(host, player, hand, Some(stack));
+    if !super::items::set_held(host, player, hand, Some(stack)) {
+        return None;
+    }
     let _ = player.action_bar(
         host,
         crate::platform::Text::translate("create.logistically_linked.tuned", Vec::new()),
@@ -1964,11 +1966,15 @@ impl ItemPart for StockItem {
             let mut stack = event.stack.clone();
             super::items::set_custom(&mut stack, &[(FREQ, None)]);
             stack.remove(&Glint);
-            super::items::set_held(host, player, event.hand, Some(stack));
-            let _ = player.action_bar(
-                host,
-                crate::platform::Text::translate("create.logistically_linked.cleared", Vec::new()),
-            );
+            if super::items::set_held(host, player, event.hand, Some(stack)) {
+                let _ = player.action_bar(
+                    host,
+                    crate::platform::Text::translate(
+                        "create.logistically_linked.cleared",
+                        Vec::new(),
+                    ),
+                );
+            }
         }
         Some(InteractionResult::Success)
     }

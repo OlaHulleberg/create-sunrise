@@ -877,7 +877,9 @@ fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Int
     }
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
-    let filter = filters::take_filter(lv.host, player, click.hand);
+    let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
+        return Some(InteractionResult::Fail);
+    };
     let dim = lv.dim;
     let old = with_world(|w| {
         let d = &mut w.dims[dim];

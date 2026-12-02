@@ -552,7 +552,9 @@ pub(crate) fn use_cloth(
         let Some(last) = c.items.pop() else {
             return Some(InteractionResult::Success);
         };
-        items::set_held(lv.host, player, Hand::Main, Some(last));
+        if !items::set_held(lv.host, player, Hand::Main, Some(last)) {
+            return Some(InteractionResult::Success);
+        }
         sound(
             lv,
             "minecraft:entity.item_frame.remove_item",
@@ -573,6 +575,13 @@ pub(crate) fn use_cloth(
     if c.items.len() >= 4 {
         return Some(InteractionResult::Success);
     }
+    let one = body::with_count(&held, 1).unwrap_or_else(|| held.clone());
+    let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
+    let facing = create_engine::place::horizontal_direction(yaw).opposite();
+    // `heldItem.shrink(1)`, in creative too.
+    if !items::set_held(lv.host, player, Hand::Main, held.shrink(1)) {
+        return Some(InteractionResult::Success);
+    }
     sound(
         lv,
         "minecraft:entity.item_frame.add_item",
@@ -580,16 +589,11 @@ pub(crate) fn use_cloth(
         0.5,
         1.0,
     );
-    let one = body::with_count(&held, 1).unwrap_or_else(|| held.clone());
-    let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
-    let facing = create_engine::place::horizontal_direction(yaw).opposite();
     cloths(lv.dim, |m| {
         let c = m.entry(pos).or_default();
         c.items.push(one);
         c.facing = facing;
     });
-    // `heldItem.shrink(1)`, in creative too.
-    items::set_held(lv.host, player, Hand::Main, held.shrink(1));
     show(lv, pos);
     Some(InteractionResult::Success)
 }
@@ -804,9 +808,9 @@ fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Clot
         return;
     };
     let give = |lv: &mut ServerLevel<'_>, s: ItemStack| {
-        if items::held(&*lv.host, player, Hand::Main).is_none() {
-            items::set_held(lv.host, player, Hand::Main, Some(s));
-        } else {
+        if items::held(&*lv.host, player, Hand::Main).is_some()
+            || !items::set_held(lv.host, player, Hand::Main, Some(s.clone()))
+        {
             items::give_back(lv.host, player, s);
         }
     };
@@ -938,6 +942,10 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         .filter(|(i, _)| *i < 36)
         .collect();
     for simulate in [true, false] {
+        // The list leaves the hand before any payment does.
+        if !simulate && !items::set_held(lv.host, player, Hand::Main, None) {
+            return;
+        }
         let mut tally = payment.clone();
         let mut taken: Vec<ItemStack> = Vec::new();
         for (i, s) in &slots {
@@ -981,7 +989,6 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         None,
         &address,
     );
-    items::set_held(lv.host, player, Hand::Main, None);
     if !order.is_empty() {
         sound(lv, "create:stock_ticker_trade", centre(ticker), 1.0, 1.0);
     }
@@ -1035,7 +1042,9 @@ pub(super) fn discard_list(
     if hand != Hand::Main || !items::sneaking(&*host, player) {
         return false;
     }
-    items::set_held(host, player, hand, None);
+    if !items::set_held(host, player, hand, None) {
+        return true;
+    }
     status(
         host,
         player,

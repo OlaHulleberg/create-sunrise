@@ -449,7 +449,7 @@ impl Subsystem for Processing {
                         Some("down") => "right",
                         _ => "up",
                     };
-                    crate::glue::items::wrench::switch_property(lv, pos, "pointing", next);
+                    let _ = crate::glue::items::wrench::switch_property(lv, pos, "pointing", next);
                 }
             }
             _ => return false,
@@ -948,10 +948,9 @@ impl ServerLevel<'_> {
 
     /// Whether the block at `p` is air.
     pub fn is_air(&self, p: [i32; 3]) -> bool {
-        matches!(
-            self.block_name(p).as_deref(),
-            Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air") | None
-        )
+        self.block_name(p)
+            .as_deref()
+            .is_none_or(crate::glue::is_air)
     }
 
     /// Whether the block at `p` is in the block tag `tag`.

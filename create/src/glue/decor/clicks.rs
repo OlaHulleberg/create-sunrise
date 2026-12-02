@@ -3,6 +3,7 @@
 //! table cloth on a table cloth; and the left clicks that take a placard's item back or collect a
 //! clipboard. Also the desk bell's signal.
 
+use super::super::items::{held, set_held};
 use super::super::persist;
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
@@ -11,7 +12,6 @@ use super::{
     with_props,
 };
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockClick, BlockSignalEvent, Flow, Hand, HostBlockStates, HostTransaction, ITEMS,
@@ -119,14 +119,16 @@ impl crate::platform::BlockPart for DecorBlock {
                 let stack = click.stack?;
                 // The placement helper (`GirderPlacementHelper`).
                 if stack.item().name(&*lv.host) == "create:metal_girder" {
-                    return girders::helper(&mut lv, player, click, stack);
+                    return girders::helper(&mut lv, player, click);
                 }
                 if stack.item().name(&*lv.host) != "create:shaft" {
                     return None;
                 }
                 let clicked = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+                if !use_one(&mut *lv.host, player, click.hand) {
+                    return None;
+                }
                 girders::encase(&mut lv, click.pos, event.state, clicked);
-                use_one(&mut *lv.host, player, click.hand, stack);
                 Some(InteractionResult::Success)
             }
             _ => None,
@@ -216,12 +218,14 @@ fn use_placard(
             };
             let mut one = held.clone();
             let _ = one.set_count(1);
+            if !use_one(&mut *lv.host, player, click.hand) {
+                return InteractionResult::Fail;
+            }
             lv.block_sound("minecraft:entity.item_frame.add_item", pos, 1.0, 1.0);
             with(dim, |d| {
                 d.placards.insert(pos, one);
                 d.shown.push(pos);
             });
-            use_one(&mut *lv.host, player, click.hand, held);
             persist::mark_pos_unsaved(dim, pos);
             InteractionResult::Success
         }
@@ -349,7 +353,10 @@ fn use_hatch(
         }
         // `FilteringBehaviour.onShortInteract`: a filter item leaves the hand (outside
         // creative), the one the slot held comes back.
-        let filter = crate::glue::items::filters::take_filter(lv.host, player, click.hand);
+        let Some(filter) = crate::glue::items::filters::take_filter(lv.host, player, click.hand)
+        else {
+            return Some(InteractionResult::Fail);
+        };
         let old = with(dim, |d| {
             d.shown.push(pos);
             match filter {
@@ -426,23 +433,25 @@ fn use_hatch(
 /// the player's hand (or inventory) with its pages.
 fn collect_clipboard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some(stack) = with(dim, |d| d.clipboards.remove(&pos))
+    let Some(stack) = with(dim, |d| d.clipboards.get(&pos).cloned())
         .or_else(|| stack_of(&*lv.host, "create:clipboard", 1))
     else {
         return;
     };
-    persist::mark_pos_unsaved(dim, pos);
-    if let Some(air) = lv.host.block_state_id("minecraft:air") {
-        lv.put(pos, air);
+    let Some(air) = lv.host.block_state_id("minecraft:air") else {
+        return;
+    };
+    if !lv.put(pos, air) {
+        return;
     }
-    let host = &mut *lv.host;
-    let empty_hand = host
-        .living(player.entity())
-        .is_some_and(|l| l.hand_item(&*host, Hand::Main).is_none());
-    if empty_hand && let Some(living) = host.living(player.entity()) {
-        let _ = living.set_hand_item(host, Hand::Main, Some(stack));
-    } else {
-        let _ = player.give_stack(host, stack);
+    with(dim, |d| d.clipboards.remove(&pos));
+    persist::mark_pos_unsaved(dim, pos);
+    let empty_hand = held(&*lv.host, player, Hand::Main).is_none();
+    if empty_hand && set_held(&mut *lv.host, player, Hand::Main, Some(stack.clone())) {
+        return;
+    }
+    if let Err(e) = player.give_stack(&mut *lv.host, stack) {
+        crate::create_log!("[create] giving the collected clipboard: {e:?}");
     }
 }
 
@@ -480,7 +489,9 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
     persist::mark_pos_unsaved(dim, pos);
     lv.block_sound("minecraft:entity.item_frame.remove_item", pos, 1.0, 1.0);
     // `player.getInventory().placeItemBackInInventory(heldItem)`.
-    let _ = player.give_stack(&mut *lv.host, stack);
+    if let Err(e) = player.give_stack(&mut *lv.host, stack) {
+        crate::create_log!("[create] giving the placard's item back: {e:?}");
+    }
     Flow::Continue
 }
 
@@ -554,9 +565,10 @@ fn use_cloth(
     else {
         return Some(InteractionResult::Success);
     };
-    lv.put(at, state);
+    if !lv.put(at, state) || !use_one(&mut *lv.host, player, click.hand) {
+        return None;
+    }
     lv.block_sound("minecraft:block.wool.place", at, 1.0, 0.8);
-    use_one(&mut *lv.host, player, click.hand, stack);
     Some(InteractionResult::Success)
 }
 
@@ -665,10 +677,11 @@ impl crate::platform::BlockPart for Sail {
                 .item_block(item)
                 .and_then(|b| lv.host.block_state_default(b))
                 .and_then(|s| with_props(&*lv.host, s, &[("facing", facing_name)]));
-            if let (Some(at), Some(state)) = (free, state) {
-                lv.put(at, state);
+            if let (Some(at), Some(state)) = (free, state)
+                && lv.put(at, state)
+                && use_one(&mut *lv.host, player, click.hand)
+            {
                 lv.place_sound(at);
-                use_one(&mut *lv.host, player, click.hand, stack);
             }
             return Some(InteractionResult::Success);
         }

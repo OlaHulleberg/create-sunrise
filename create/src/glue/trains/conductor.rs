@@ -151,6 +151,9 @@ pub fn interact(
             say(host, player, "create.schedule.no_stops");
             return Some(InteractionResult::SuccessServer);
         }
+        if !items::shrink_held(host, player, event.hand, 1) {
+            return Some(InteractionResult::SuccessServer);
+        }
         set_schedule(dim, seat.train, schedule, false);
         crate::glue::advancements::award(host, player, "conductor");
         sound_at(host, player, "create:confirm", 1.0, 1.0);
@@ -161,7 +164,6 @@ pub fn interact(
             player,
             Text::translate("create.schedule.applied_to_train", Vec::new()).with_style(style),
         );
-        items::shrink_held(host, player, event.hand, 1);
         return Some(InteractionResult::SuccessServer);
     }
     if event.hand == Hand::Off || !has_schedule.0 || !conductor {

@@ -595,18 +595,24 @@ impl Passes for Detector<'_> {
 }
 
 /// `FilteringBehaviour.onShortInteract`'s hand: what the slot is set to (None: the hand is
-/// empty), a filter item taken from the hand outside creative.
+/// empty), a filter item taken from the hand outside creative. The outer None: the hand
+/// refused the filter item's removal, and the click does nothing.
 pub(crate) fn take_filter(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     hand: Hand,
-) -> Option<Filter> {
-    let stack = held(&*host, player, hand)?;
+) -> Option<Option<Filter>> {
+    let Some(stack) = held(&*host, player, hand) else {
+        return Some(None);
+    };
     let f = filter_of(&*host, &stack);
-    if f.is_filter_item() && !creative(&*host, player) {
-        set_held(host, player, hand, stack.shrink(1));
+    if f.is_filter_item()
+        && !creative(&*host, player)
+        && !set_held(host, player, hand, stack.shrink(1))
+    {
+        return None;
     }
-    Some(f)
+    Some(Some(f))
 }
 
 /// The filter the slot held before, given back when it was a filter item (in creative only
@@ -788,7 +794,9 @@ pub(super) fn command(host: &mut dyn ServerHost, event: &CommandCall<'_>) -> Str
             format!("filter: address \"{address}\"")
         }
     };
-    set_slot(host, player, at, stack);
+    if !set_slot(host, player, at, stack) {
+        return "filter: the slot did not take it".into();
+    }
     line
 }
 

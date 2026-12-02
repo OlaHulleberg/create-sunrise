@@ -106,7 +106,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         &mut stack,
         &[(ADDRESS, Some(Tag::String(address.as_str().into())))],
     );
-    super::super::items::set_held(host, player, Hand::Main, Some(stack));
+    let _ = super::super::items::set_held(host, player, Hand::Main, Some(stack));
 }
 
 // ---------------------------------------------------------------------------------------------
