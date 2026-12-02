@@ -237,8 +237,9 @@ fn basin_slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Slot>> {
     lv.read_slots(pos, 0, basin::SLOTS)
 }
 
-/// Writes the basin's slots back, those that changed.
-fn write_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], before: &[Slot], after: &[Slot]) {
+/// Writes the basin's slots back, those that changed: whether they are written.
+#[must_use]
+fn write_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], before: &[Slot], after: &[Slot]) -> bool {
     let host = &*lv.host;
     let changes: Vec<(usize, Option<ItemStack>)> = after
         .iter()
@@ -246,10 +247,14 @@ fn write_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], before: &[Slot], after: 
         .filter(|(i, s)| before.get(*i) != Some(*s))
         .map(|(i, s)| (i, stacks::from_slot(host, s)))
         .collect();
-    if !changes.is_empty() {
-        lv.set_slots(pos, &changes);
-        basin_changed(lv.dim, pos);
+    if changes.is_empty() {
+        return true;
     }
+    if !lv.set_slots(pos, &changes) {
+        return false;
+    }
+    basin_changed(lv.dim, pos);
+    true
 }
 
 /// Plays `sound` at the centre of `pos`.
@@ -284,7 +289,9 @@ pub fn basin_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<It
     if left == count {
         return;
     }
-    write_basin(lv, pos, &before, &inputs);
+    if !write_basin(lv, pos, &before, &inputs) {
+        return;
+    }
     *stack = stack.take().and_then(|s| s.shrink(u32::from(count - left)));
     let dim = lv.dim;
     with_world(|w| w.dims[dim].notify_basin_contents(pos));
@@ -813,6 +820,9 @@ fn write_applied(
     mut a: Applied,
 ) {
     let dim = lv.dim;
+    if !write_basin(lv, basin_pos, &a.before, &a.slots) {
+        return;
+    }
     if a.made.is_some() {
         super::spoutput::route_fluids(lv, basin_pos, &a.fluids_before, &mut a.tanks);
         crate::glue::advancements::award_placer(lv, machine, advancement);
@@ -826,7 +836,6 @@ fn write_applied(
     {
         super::spoutput::route(lv, basin_pos, made);
     }
-    write_basin(lv, basin_pos, &a.before, &a.slots);
     // `applyBasinRecipe` ends with `basin.notifyChangeOfContents()` once a recipe applied.
     if applied {
         with_world(|w| w.dims[dim].notify_basin_contents(basin_pos));

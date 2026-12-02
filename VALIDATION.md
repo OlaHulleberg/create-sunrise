@@ -33,6 +33,122 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Slot writes (#681) in game on Dev `ba1f24e` (branch `cs-integrator-slot-writes`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
+
+| Case | Create | Port |
+|---|---|---|
+| Mechanical press over a depot holding 4 iron ingots, creative motor beside it | The press turns the ingots into iron sheets in the depot | Pass: 4 `iron_ingot` became 4 `create:iron_sheet`, read back by empty-hand clicks on the depot |
+| Items put into a basin (a thrown/summoned item entity over it) | The basin takes them | Pass: the basin data lists the andesite and the iron nugget |
+| Mechanical mixer (cog-driven, speed 16) over that basin with andesite + iron nugget | `mixing/andesite_alloy` gives an andesite alloy | **Not observed**: after 40 s the mixer read `Running: 0`, the items stayed in the basin and no alloy came out, with the mixer both at 2 and at 1 cells above the basin. The same setup on a build of `origin/main` (without this branch) also does not mix (`Running: 0`, mixer turning at speed 16), so it is not a regression of the slot writes; an older gap, filed as #689 |
+| A block item right-clicked on the basin | Placed beside the basin (PASS: `BasinBlock.useItemOn` returns PASS for a non-fluid item) | Expected: Create's `BasinBlock.useItemOn` passes for a non-fluid item, so a block item is placed beside the basin; items go in by throwing them |
+| Mechanical crafters, a 2×2 chain of four, one oak plank put into each by hand, a redstone-block pulse beside one, driven through a cogwheel (the crafter is a cog, no shaft) | The ingredients go and one crafting table comes out | Pass: the four planks were gone and one `crafting_table` dropped. A first, mis-pointed chain made two 2-plank chains and gave 2×4 sticks: nothing lost or doubled either way |
+| Encased fan at speed 16 blowing through a lava block onto a depot holding 4 raw iron | Smelted to ingots on the depot | Pass: after about 6 s the depot held 4 `iron_ingot` (count kept, no stray item) |
+| Spout filling a bottle on a depot from a tank | One filled bottle, the tank down by the amount | **Not run**: a spout takes fluid only from pipes or a pump; a tank beside or above does not feed it, and the mechanical pump did not take rotation from a motor or shaft at its ends or sides in this build (speed 0), so no fluid reached the spout. Not tried on `origin/main`; may be a gap in the pump |
+| Deployer whose output cannot be placed or stored (overflow) | The overflow is kept in the deployer | **Not run**: a deployer with 16 honey bottles in hand, powered, in use mode on air, did nothing in 15 s, so I found no cheap way to make an overflow; the unit tests cover the list |
+
+Not run: the schematicannon fed from a belt (needs a schematic file); the unit tests cover the belt walk.
+
+## Minecart contraptions (#678) in game on Dev `ba1f24e` (branch `cs-integrator-carts-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. A creative world, rails laid along x, carts given a push with `Motion`.
+
+| Case | Create | Port |
+|---|---|---|
+| A cart assembler item used on a rail | `CartAssemblerBlockItem` puts the assembler in the rail's place with its shape | `create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]` |
+| A wrench, then a powered, an activator, a detector and a plain rail used on that assembler (in creative, and a powered rail in survival) | `onWrenched` turns its shape; `CartAssemblerBlock.useItemOn` sets `rail_type` to the held rail (`CartAssemblerBlock.java:169-190`) | **Nothing changed**, in either gamemode, with the click on the assembler (looking_at its position, face north) and no log line. The same wrench click turned a shaft. A build of current `main` (`origin/main`) behaves the same, so this is not new in this branch |
+| A furnace minecart pushed along the rails over an assembler powered by a redstone block (a regular assembler assembles when powered, `getActionForCart`), a barrel of 16 coal and a plank block glued above it | The cart passes, the contraption is assembled onto it, and the furnace cart burns coal from the contraption's storage | `create_debug carts list` read `3 blocks ... stored 15` after it passed (16 coal to 15), the structure left the rail position, the cart's `Fuel` read 2866 s and it ran to the end of the rails |
+| A chest minecart pushed over the same assembler with a `mechanical_drill[facing=east]` and a plank block glued above it, a row of stone in its way | The drill mines the stone and the drops go into the chest cart's own inventory (`addExtraInventories`) | One `minecraft:cobblestone` in the chest minecart's `Items` after it hit the first stone (the cart left the rails after that and did not mine more) |
+
+Not run: an assembler with a swapped rail type in game (see the second row); the other rail types' behaviour; disassembly on an unpowered assembler; Java Create; the survival give-back of the swapped rail.
+
+## Contraption actors (#412-#417, #421, #423-#426, #456, #475-#477, #481, #482, #484) in game on Dev `ba1f24e` (branch `cs-integrator-actors`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/actors/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Mechanical piston `facing=east` on a creative motor (three poles behind it), two `mechanical_drill[facing=east]` and a `contraption_controls` glued in front, obsidian in the drills' way; once the contraption stalled (`Actors.S: 1b`), the controls clicked with `/create_debug controls <piston> block` | `ContraptionControlsMovingInteraction.handlePlayerInteraction` toggles all actors of the contraption off with the status line `All Actors: Off` and the lower click sound (`ContraptionControlsBlock.java:35-43`); the drills stop breaking | The reply was `all actors off`, the action bar read `All Actors: Off`, `CtlOff` held both drills and the controls, `Off` the cells, and the stall flag fell to `S: 0b` (shots `crack_on`/`crack_off`; the drills carry on into the cell, as Create's piston does once nothing stalls it) |
+| Mechanical piston `facing=east` on a creative motor (three poles behind it) carrying a `deployer[facing=east]` that held a diamond pickaxe and was set to punching with the wrench's click on its front face; a stone block in its way, a `minecraft:diamond` item lying beside it. `/execute if entity @e[type=item,nbt={Item:{id:"minecraft:diamond"}}]` before and after (#423) | `DeployerMovementBehaviour` in `Mode.PUNCH` breaks the block it reaches and collects only that block's drops; an item lying nearby is not picked up (`DeployerMovementBehaviour.activate`) | Before: `Test passed. Count: 1`. After the contraption ran: the same count of 1, and the item list held exactly one `minecraft:cobblestone` plus the original diamond; the stone was gone |
+| The same piston with a `mechanical_roller[facing=east]` (a roller only works moving the way it faces: `RollerMovementBehaviour.isActive`), a barrel of 64 cobblestone glued on top, the roller's filter set to cobblestone by a right click on its filter slot, ground two blocks below it (#424) | The roller paves the cell it passes over with its filter block, taking one item from the contraption's storage per placed block, in `straight_fill` and in `tunnel_pave` | In both modes four cells at y=148 along the path became `minecraft:cobblestone` and the barrel went from 64 to 60 |
+| A stick as the roller's filter | `RollerBlockEntity.isValidMaterial` refuses an item whose paving state is air (`RollerBlockEntity.java:69-83`) | A right click with a stick on the filter slot left the roller with `no material` (cobblestone at the same spot set it): refused, as Create does. So the non-block filter case cannot be reached from the game |
+
+Left to the unit tests: the cracks clearing on both drills and the controls' click sound (a crack stage was not visible in the shots and the control socket has no audio). The controls were clicked with `/create_debug controls`, because a real click on the moving controls did not reach the contraption through the control socket.
+
+Not run: rollers across a chunk boundary after save/reload (a roller's mode is not readable without changing it); Java Create; survival.
+
+## Generated block tags (#359, #486, #492) in game on Dev `ba1f24e` (branch `cs-integrator-docs-data`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` of this branch, with no hand-added tag file.
+
+| Case | Create | Port |
+|---|---|---|
+| Build and start the mod from this branch | Create's block tags reference `#c:barrels`; a missing tag stops the game's tag load | The branch ships the generated `data/c/tags/block/barrels.json`; the game started, Create loaded, and there was no "unresolved block tags" stop. The jar's block tags reference only `#c:barrels` among `c:` tags, so none are missing |
+| `/setblock` a `create:gearbox` and read it back | The block exists and keeps its state | It set and read back as `create:gearbox` |
+
+Not run: the item and fluid `c:` tags beyond reading the jar's references; Java Create; survival.
+
+## Belt connector and wrench on waterlogged ends (#677, #673) in game on Dev `ba1f24e` (branch `cs-integrator-fuzz-belts`)
+
+Same run, build and screenshots as the belt-baseline section (this branch is stacked on it).
+
+| Case | Create | Port |
+|---|---|---|
+| A three-segment belt (shafts at x=10 and 12, `axis=z`) with water source blocks at x=13 and 14; the belt connector right-clicked on the end belt's outer edge | `BeltSlicer.useConnector` ("Attach at end"): the cell beyond the end takes the new end segment with `ProperWaterloggedBlock.withWater`, so it is waterlogged (`BeltSlicer.java:267-330`) | x=12 became a middle segment and x=13 a `part=end` belt with `waterlogged=true` |
+| The same belt, a wrench right-clicked on the new waterlogged end's outer edge | `BeltSlicer.useWrench` shortens the belt; the freed end cell keeps its water | x=13 read `minecraft:water[level=0]` and the belt ended at x=12 as `part=end,waterlogged=false` (shot `belt_shorten`; the cell at x=14 turned to ice on its own in this snowy biome) |
+
+Not run: shortening a belt whose end segment is dry (the unit tests cover it); a belt over a water source from the fuzz harness (needs the private Java server).
+
+## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of `cs/fuzz-belts` (this branch plus
+#677) and the uncommitted tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/belt-baseline/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Five waterlogged belt segments (start, three middle, end, `facing=east`) set under `tick freeze`; the middle one at x=12 broken with a left click | Breaking a belt breaks the chain: the pulleys (start, end) are replaced by a shaft and the other segments by air; with water in them, `ProperWaterloggedBlock` leaves the shafts waterlogged and the cells water | x=10 and x=14 became `create:shaft[axis=z,waterlogged=true...]`, x=11..13 `minecraft:water[level=0]` (shots `belt_water_before`/`after`; break particles are not asserted) |
+| An andesite casing, a wrench, a brass casing, a wrench used on a middle segment | `BeltBlock.useItemOn` casing and `onWrenched` (`BeltBlock.java:313-352`): the casing property turns on with a casing item and off with the wrench | `casing=true`, `casing=false`, `casing=true`, `casing=false` in that order |
+
+Not run: Java Create; survival; the break particles on each segment.
+
+## Gantry carriage (#667, #668) in game on Dev `ba1f24e` (branch `cs-integrator-gantry`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Creative world, `tick freeze` for exact setup.
+
+| Case | Create | Port |
+|---|---|---|
+| A carriage on a five-shaft gantry (x 10..14, stone glued on top), the shaft under it removed | `GantryCarriageBlock.neighborChanged`/`canSurvive`: without its shaft the carriage breaks and drops itself | The cell became air and one `create:gantry_carriage` item appeared; the stone stayed |
+| A moving carriage with a stone and planks glued above it on a 13-shaft gantry (motor at the east end of x 9..22 pulling west), run 4 s, `save`, quit, relaunch | The carriage is a contraption that moves along the shafts and is placed back where it stands on disassembly or load | While moving, the carriage cells read air (as in Create). After the reload (game time 2041 -> 3794) the carriage, stone and planks stood stacked at x=10 (the start end), y 151/152/153, nothing lost or duplicated |
+
+Not run: #669's debug log; Java Create; survival; the carriage stalled against another block.
+
+## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
+
+One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
+socket), with launcher 1.3.7 and Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` at
+`9209b75e` plus the one uncommitted tag file of #359 (`data/c/tags/block/barrels.json`), built by
+`sunrise-launcher native-build`. A creative world, `tick freeze` and `tick step N` for exact counts, blocks set with
+`/setblock` (single belts only survive when placed under `tick freeze`), contraptions glued with `/create_debug glue`.
+Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/structure/`.
+
+| Case | Create | Port |
+|---|---|---|
+| Two belt chains (a start and an end each) glued to stones on a mechanical bearing `facing=east` at 16 rpm (a creative motor behind it), one chain `facing=south` and one `facing=east`, both `slope=horizontal`; the bearing turned a quarter turn about x (the stones moved up to south: +90°) and the motor taken away so it set the structure down | `BeltBlock.transform` goes to `transformInner` for a rotation about a non-Y axis (`BeltBlock.java:633-641`). A bearing angle of 90 is `StructureTransform`'s `COUNTERCLOCKWISE_90`, three quarter turns (`StructureTransform.java:87-96`). Per loop (`:652-686`): the south horizontal belt (axis z, not the rotation axis x) becomes `vertical` and its direction flips to north at the second turn; the east horizontal belt (axis x, the rotation axis) becomes `sideways`. After three turns: `facing=north,slope=vertical` and `facing=east,slope=sideways`. | The south chain stood at (11,149,10) start and (11,148,10) end as `create:belt[facing=north,part=start|end,slope=vertical]`; the east chain at (12,150,11) and (13,150,11) as `create:belt[facing=east,part=start|end,slope=sideways]`. The stones moved with them. This is the three-turn result for both, and not the one-turn one (`south,vertical`). |
+| A rope pulley (axis x, creative motor at 16 rpm) carrying a `mechanical_drill[facing=down]` down onto obsidian two blocks below the drill | The drill stalls the contraption while it mines the obsidian (`BlockBreakingMovementBehaviour`, `context.stall`); `AbstractContraptionEntity.isStalled` is sent to clients (`ContraptionStallPacket`), which then stop moving it | The pulley's `Contraption` data went from `PerTick: 0.03125f` to `PerTick: 0.0f, Offset: 7.875f` as the drill met the obsidian (the value the client draws from), and back to `PerTick: 0.03125f, Offset: 7.90625f` a few seconds after `/setblock … air` took the obsidian away. Two shots 2 s apart of the stalled drill differ in 1,840 of 921,600 pixels, two of the running one in 21,795 (`04`/`05` and `06`/`07`; clouds and bobbing off, chat hidden) |
+
+Not run: the minecart contraption carrying a vertical belt turned and set down; an elevator stalled against a block; a
+chassis group past 256 cells (#427) and the carried-range clamps (#431, #432) beyond the unit tests; Java Create;
+survival; `main`'s build.
+
 ## Track placement and paving (#638) in game on Dev `ba1f24e` (branch `create-lead-tracks-baseline-462`)
 
 Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless: Xvfb and software Vulkan, driven by the

@@ -442,7 +442,9 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             .filter(|&i| before[i].is_some())
             .map(|i| (i, None))
             .collect();
-        lv.set_slots(pos, &changes);
+        if !lv.set_slots(pos, &changes) {
+            return;
+        }
         super::basin::basin_changed(lv.dim, pos);
         super::basin::set_shown(lv, pos, &[(OVERFLOW_KEY, Some(overflow_tag(&list)))]);
         BUSY.with_borrow_mut(|b| b.insert((lv.dim, pos), ()));

@@ -70,6 +70,32 @@ pub fn members(path: &str) -> Vec<String> {
     }
 }
 
+/// The vanilla blocks of `c:<path>` as a block tag: the members of the tags whose members are
+/// blocks (the names of [`BLOCK_TAGS`], `c:storage_blocks/<material>`); empty for the rest,
+/// whose members are items that are no blocks (ingots, dyes) or a tag of items.
+pub fn block_members(path: &str) -> Vec<String> {
+    let blocks = BLOCK_TAGS.contains(&path)
+        || path.starts_with("storage_blocks/")
+        || path.starts_with("stripped_");
+    if blocks { members(path) } else { Vec::new() }
+}
+
+/// The irregular names whose members are all blocks.
+const BLOCK_TAGS: [&str; 12] = [
+    "barrels",
+    "barrels/wooden",
+    "chests/wooden",
+    "player_workstations/crafting_tables",
+    "cobblestones",
+    "stones",
+    "netherracks",
+    "obsidians",
+    "sands/colorless",
+    "sands/red",
+    "glass_blocks",
+    "glass_blocks/colorless",
+];
+
 /// The names the rule doesn't fit.
 fn irregular(path: &str) -> Option<Vec<String>> {
     let ids = |ids: &[&str]| ids.iter().map(|i| mc(i)).collect::<Vec<_>>();
@@ -191,6 +217,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn block_tags_hold_only_blocks() {
+        assert_eq!(block_members("barrels"), ["minecraft:barrel"]);
+        assert_eq!(
+            block_members("storage_blocks/iron"),
+            ["minecraft:iron_block"]
+        );
+        assert!(block_members("ingots/iron").is_empty());
+        assert!(block_members("eggs").is_empty());
     }
 
     #[test]

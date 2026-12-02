@@ -560,7 +560,10 @@ pub fn sequenced_step_on_depot(
                     ..held
                 }
                 .centred();
-                lv.set_slots(depot, &[(0, Some(stack.clone()))])
+                if !lv.set_slots(depot, &[(0, Some(stack.clone()))]) {
+                    return held;
+                }
+                true
             } else {
                 let slots = lv.slots(depot, depot::SLOTS).unwrap_or_default();
                 let rest = slots.first().cloned().flatten().and_then(|s| s.shrink(1));
@@ -568,9 +571,16 @@ pub fn sequenced_step_on_depot(
                     .into_iter()
                     .find(|&i| slots.get(i).is_some_and(Option::is_none));
                 match free {
-                    Some(i) => lv.set_slots(depot, &[(0, rest), (i, Some(stack.clone()))]),
+                    Some(i) => {
+                        if !lv.set_slots(depot, &[(0, rest), (i, Some(stack.clone()))]) {
+                            return held;
+                        }
+                        true
+                    }
                     None => {
-                        lv.set_slots(depot, &[(0, rest)]);
+                        if !lv.set_slots(depot, &[(0, rest)]) {
+                            return held;
+                        }
                         false
                     }
                 }
@@ -659,7 +669,9 @@ pub fn results_on_depot(
             changes.push((i, stacks::from_slot(host, s)));
         }
     }
-    lv.set_slots(depot, &changes);
+    if !lv.set_slots(depot, &changes) {
+        return held;
+    }
     for (i, n) in dropped {
         // Containers.dropItemStack at the depot's centre, half a block up.
         let at = [

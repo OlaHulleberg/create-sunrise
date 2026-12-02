@@ -404,7 +404,9 @@ fn pull_from_depot(
             continue;
         }
         let emptied = left.is_none();
-        items::set_slot(lv, below, slot, left);
+        if !items::set_slot(lv, below, slot, left) {
+            return Some(None);
+        }
         if slot == 0 && emptied {
             with_world(|w| w.depot_put(dim, below, None));
         }

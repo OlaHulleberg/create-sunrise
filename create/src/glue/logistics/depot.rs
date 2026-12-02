@@ -12,6 +12,11 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::PlayerRef;
 use create_engine::{Block, depot};
 
+/// Whether the depot at `pos` holds no stack.
+pub fn depot_is_empty(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    (0..depot::SLOTS as u32).all(|i| items::slot(lv, pos, i).is_none())
+}
+
 /// The stacks of the depot at `pos`, by slot: (slot, item named with its components
 /// (`items::key_of`, so clients draw a potion's colour and a package's box), count).
 pub fn depot_items(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<(u8, String, u8)> {
@@ -107,11 +112,8 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
 
     fn take_contents(&mut self) -> Option<Vec<Self::Stack>> {
         let stacks = items::slots(self.lv, self.pos, depot::SLOTS as u32)?;
-        if !items::set_slots(
-            self.lv,
-            self.pos,
-            (0..depot::SLOTS as u32).map(|i| (i, None)),
-        ) {
+        let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+        if !self.lv.set_slots(self.pos, &clear) {
             return None;
         }
         let dim = self.lv.dim;
@@ -135,7 +137,7 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
                 facing,
             )
         });
-        if !items::set_slots(self.lv, self.pos, vec![(0, hand)]) {
+        if !self.lv.set_slots(self.pos, &[(0, hand)]) {
             return;
         }
         let _ = self
@@ -233,11 +235,18 @@ fn land_incoming(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         let host = &*lv.host;
         with_world(|w| w.tick_incoming(dim, pos, |item| upright(host, item))).unwrap_or_default()
     };
+    let above = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1] + 1),
+        f64::from(pos[2]) + 0.5,
+    ];
     for a in arrivals {
         match a {
             depot::Arrival::Held { item, count } => {
                 let stack = items::stack_of(&*lv.host, &item, u32::from(count));
-                items::set_slot(lv, pos, 0, stack);
+                if !items::set_slot(lv, pos, 0, stack) {
+                    lv.spawn_items(above, &item, u32::from(count));
+                }
             }
             depot::Arrival::Onto { item, count } => {
                 let held = items::slot(lv, pos, 0);
@@ -255,16 +264,11 @@ fn land_incoming(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 match held {
                     Some(h) if joins => {
                         let grown = items::with_count(&h, h.count() + u32::from(count));
-                        items::set_slot(lv, pos, 0, grown);
+                        if !items::set_slot(lv, pos, 0, grown) {
+                            lv.spawn_items(above, &item, u32::from(count));
+                        }
                     }
-                    _ => {
-                        let at = [
-                            f64::from(pos[0]) + 0.5,
-                            f64::from(pos[1] + 1),
-                            f64::from(pos[2]) + 0.5,
-                        ];
-                        lv.spawn_items(at, &item, u32::from(count));
-                    }
+                    _ => lv.spawn_items(above, &item, u32::from(count)),
                 }
             }
         }

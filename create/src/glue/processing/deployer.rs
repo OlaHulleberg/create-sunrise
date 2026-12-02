@@ -801,8 +801,10 @@ fn add_overflow(lv: &mut ServerLevel<'_>, pos: [i32; 3], stacks_in: Vec<ItemStac
         return;
     };
     let mut list: Vec<ItemStack> = before.iter().flatten().cloned().collect();
+    let mut added = Vec::new();
     for s in stacks_in {
         if list.len() < OVERFLOW_SLOTS {
+            added.push(s.clone());
             list.push(s);
         } else {
             lv.spawn_stack(centre(pos), s, [0.0; 3]);
@@ -812,8 +814,10 @@ fn add_overflow(lv: &mut ServerLevel<'_>, pos: [i32; 3], stacks_in: Vec<ItemStac
         .map(|i| (i, list.get(i).cloned()))
         .filter(|(i, s)| before[*i] != *s)
         .collect();
-    if !changes.is_empty() {
-        lv.set_slots(pos, &changes);
+    if !changes.is_empty() && !lv.set_slots(pos, &changes) {
+        for s in added {
+            lv.spawn_stack(centre(pos), s, [0.0; 3]);
+        }
     }
 }
 

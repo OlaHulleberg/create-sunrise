@@ -59,6 +59,7 @@ pub use containers::TOOLBOX_TYPE;
 // the world does.
 pub(crate) use crafter::crafter_handler_insert;
 pub(crate) use deployer::activate as activate_deployer;
+pub(crate) use deployer::held_stack as deployer_held_stack;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
 pub(crate) use persist::{deployers_from_nbt, deployers_to_nbt};
 pub use press::transitional_of;

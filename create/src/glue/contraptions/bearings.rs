@@ -51,12 +51,13 @@ pub(super) fn register(r: &mut dyn Registrar) {
     }
     r.block_part(key(Block::WindmillBearing), WindmillPart);
     r.block_part(key(Block::MechanicalBearing), MechanicalBearingPart);
+    r.block_part(key(Block::GantryCarriage), CarriagePart);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Chassis
 
-/// `ChassisBlockEntity.collectChassisGroup`: the chassis joined to `pos`, of its kind and axis
+/// `ChassisBlockEntity.collectChassisGroup` (ChassisBlockEntity.java:101-166): the chassis joined to `pos`, of its kind and axis
 /// (a radial chassis' group: the radial chassis on its axis either side). For the value box's
 /// range (`ChassisScrollValueBehaviour`, `World::set_chassis_range`).
 pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
@@ -76,7 +77,7 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
     let mut group = vec![pos];
     let mut seen = HashSet::from([pos]);
     let mut i = 0;
-    while i < group.len() && group.len() < 256 {
+    while i < group.len() {
         let p = group[i];
         i += 1;
         for d in Dir::ALL {
@@ -84,6 +85,10 @@ pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
                 continue;
             }
             let n = add(p, d.offset());
+            // An unloaded neighbour ends this chassis' search (`level.isLoaded`).
+            if !lv.is_loaded(n) {
+                break;
+            }
             // Each cell is looked at once, whether or not it joins.
             if seen.insert(n) && kind(n).as_ref() == Some(&own) {
                 group.push(n);
@@ -799,6 +804,53 @@ fn gantry_shaft(
     Some((facing, part, flag(&props, "powered")))
 }
 
+struct CarriagePart;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for CarriagePart {
+    /// `GantryCarriageBlock.canSurvive`.
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = super::super::states::level_view(level);
+        let facing = super::super::states::level_info(level, event.state)?
+            .1
+            .facing?;
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let shaft =
+            super::super::states::level_info_at(level, add(pos, facing.opposite().offset()))
+                .filter(|(b, _)| *b == Block::GantryShaft)
+                .and_then(|(_, i)| i.facing);
+        Some(create_engine::gantry::carriage_survives(facing, shaft))
+    }
+}
+
+/// `GantryCarriageBlock.neighborChanged` and `GantryCarriageBlockEntity.initialize`: a carriage
+/// without its shaft breaks with its drops. One whose shaft's column is not loaded is left.
+pub(super) fn gantry_carriages_survive(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let mut checks =
+        with_world(|w| std::mem::take(&mut w.dims[dim].gantry_survive)).unwrap_or_default();
+    checks.sort();
+    checks.dedup();
+    for pos in checks {
+        let Some(facing) = facing_of(lv, pos, Block::GantryCarriage) else {
+            continue;
+        };
+        let behind = add(pos, facing.opposite().offset());
+        let loaded = lv
+            .level
+            .chunk_ref(&*lv.host, [behind[0] >> 4, behind[2] >> 4])
+            .is_some_and(|c| c.loaded(&*lv.host));
+        let shaft = facing_of(lv, behind, Block::GantryShaft);
+        if loaded && !create_engine::gantry::carriage_survives(facing, shaft) {
+            lv.destroy_block(pos, true);
+        }
+    }
+}
+
 /// `checkAttachedCarriageBlocks`: carriages beside the shaft facing away from it, off its axis,
 /// try to start on the next tick.
 pub(super) fn gantry_carriages_on(lv: &ServerLevel<'_>, shaft: [i32; 3]) {
@@ -1042,7 +1094,12 @@ fn slide(facing: Dir, n: i32) -> [i32; 3] {
 }
 
 /// A block's world position on a piston's structure at `offset` blocks out.
-fn piston_world(anchor: [i32; 3], local: [i32; 3], facing: Dir, offset: i32) -> [i32; 3] {
+pub(super) fn piston_world(
+    anchor: [i32; 3],
+    local: [i32; 3],
+    facing: Dir,
+    offset: i32,
+) -> [i32; 3] {
     add(add(anchor, local), slide(facing, offset))
 }
 
@@ -1544,7 +1601,7 @@ fn put_or_remove(data: &mut Compound, key: &str, tag: Option<Tag>) {
 pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     let dim = lv.dim;
     let in_chunk = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (chunk[0], chunk[1]);
-    let Some((windmills, ranges, modes, pistons, gantries)) = with_world(|w| {
+    let Some((windmills, ranges, modes, pistons)) = with_world(|w| {
         let d = &w.dims[dim];
         let mut ranges: Vec<([i32; 3], i32)> = d
             .chassis_range
@@ -1567,18 +1624,11 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
             .map(|(p, m)| (*p, m.clone()))
             .collect();
         pistons.sort_by_key(|(p, _)| *p);
-        let gantries: Vec<create_engine::gantry::Moving> = d
-            .gantries
-            .iter()
-            .filter(|g| in_chunk(&g.start))
-            .cloned()
-            .collect();
         (
             w.column_windmills(dim, chunk[0], chunk[1]),
             ranges,
             modes,
             pistons,
-            gantries,
         )
     }) else {
         return;
@@ -1594,11 +1644,6 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
     };
     put_or_remove(
         data,
-        "gantries",
-        (!gantries.is_empty()).then(|| gantries_to_nbt(lv, &gantries)),
-    );
-    put_or_remove(
-        data,
         "pistons",
         (!pistons.is_empty()).then(|| pistons_to_nbt(lv, &pistons)),
     );
@@ -1609,6 +1654,24 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
         "windmills",
         (!windmills.is_empty()).then(|| windmills_to_nbt(lv, &windmills)),
     );
+}
+
+/// The moving gantries that started in column `chunk`, under `gantries` in its attachment: the
+/// carriage they started from is no block while they move, so no block entity can keep them
+/// (`GantryContraptionEntity` is an entity of its own).
+pub(super) fn gantries_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+    let gantries: Vec<create_engine::gantry::Moving> = with_world(|w| {
+        w.dims[lv.dim]
+            .gantries
+            .iter()
+            .filter(|g| (g.start[0] >> 4, g.start[2] >> 4) == (chunk[0], chunk[1]))
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default();
+    if !gantries.is_empty() {
+        data.insert("gantries".into(), gantries_to_nbt(lv, &gantries));
+    }
 }
 
 fn windmills_to_nbt(
@@ -1770,7 +1833,7 @@ fn pistons_from_nbt(
                 &actors::extras_from_nbt(c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             Some((
                 pos,
                 create_engine::world::Moving {
@@ -1856,7 +1919,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                     &actors::extras_from_nbt(c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
-                limit: super::saved_limit(c).map(crate::glue::finite_f32),
+                limit: super::saved_limit(c),
                 blocks,
             })
         })
@@ -1895,7 +1958,7 @@ fn windmills_from_nbt(
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-            let limit = super::limit_from_nbt(lv.dim, pos, c).map(crate::glue::finite_f32);
+            let limit = super::limit_from_nbt(lv.dim, pos, c);
             // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
             // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the
             // `Speed` its block entity loads (`KineticBlockEntity.read`; `getAngularSpeed` reads
@@ -1942,7 +2005,7 @@ fn windmills_from_nbt(
 mod gantry_tests {
     use super::{gantry_carriages_on, tick_gantries};
     use crate::glue::advancements::{self, Owners};
-    use crate::glue::contraptions::num;
+    use crate::glue::contraptions::{Contraptions, num};
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
         GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START, MOTOR, ROLLER, TestServer,
@@ -1951,6 +2014,7 @@ mod gantry_tests {
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{Compound, Tag};
     use create_engine::Block;
+    use create_engine::kinetics::Dir;
 
     /// A gantry carriage is one of the blocks it carries, so `actors::carry` takes its owner
     /// (`Subsystem::carry_out`) as its turn assembles it: its placer, read before that,
@@ -2018,6 +2082,59 @@ mod gantry_tests {
                         s.criteria,
                         [(PLAYER, "create:contraption_actors_builtin".to_owned())],
                     );
+                });
+            },
+        );
+    }
+
+    /// `GantryContraptionEntity` is saved with its own data, not a cell's: its carriage is air
+    /// while it moves, so its column's attachment keeps it, and it loads back from there.
+    #[test]
+    fn a_moving_gantry_is_saved_with_its_column_and_loads_back() {
+        isolated_assembly(
+            "glue::contraptions::bearings::gantry_tests::a_moving_gantry_is_saved_with_its_column_and_loads_back",
+            || {
+                let (carriage, roller, shaft) = ([11, 65, 20], [11, 66, 20], [11, 64, 20]);
+                let cells = [
+                    ([9, 64, 20], MOTOR),
+                    ([10, 64, 20], GANTRY_START),
+                    (shaft, GANTRY_MIDDLE),
+                    ([12, 64, 20], GANTRY_END),
+                    (carriage, GANTRY_CARRIAGE),
+                    (roller, ROLLER),
+                ];
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                for (pos, name) in cells {
+                    s.place(pos, name);
+                }
+                let placed = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                with_test_world(world, || {
+                    with_world(|w| {
+                        for (pos, id) in placed {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let mut lv = s.level();
+                    gantry_carriages_on(&lv, shaft);
+                    crate::glue::contraptions::assembly_turn(&mut lv, carriage);
+                    tick_gantries(&mut lv);
+                    assert!(lv.is_air(carriage), "the structure left");
+
+                    let column = [carriage[0] >> 4, carriage[2] >> 4];
+                    let mut saved = Compound::new();
+                    Contraptions.chunk_data_save(&lv, column, &mut saved);
+                    with_world(|w| w.dims[0].gantries.clear());
+                    Contraptions.chunk_load(&mut lv, column, &saved);
+
+                    let loaded = with_world(|w| w.dims[0].gantries.clone()).unwrap_or_default();
+                    assert_eq!(loaded.len(), 1);
+                    assert_eq!(loaded[0].start, carriage);
+                    assert_eq!(loaded[0].carriage_facing, Dir::Up);
+                    assert_eq!(loaded[0].shaft_facing, Dir::East);
+                    let mut offsets: Vec<[i32; 3]> = loaded[0].blocks.iter().map(|b| b.0).collect();
+                    offsets.sort();
+                    assert_eq!(offsets, [[0, 0, 0], [0, 1, 0]]);
                 });
             },
         );
@@ -2109,18 +2226,11 @@ mod nbt_tests {
                 with_test_world(world, || {
                     let lv = s.level();
                     let mut data = Compound::new();
-                    for key in [
-                        "gantries",
-                        "pistons",
-                        "modes",
-                        "chassis",
-                        "windmills",
-                        "kept",
-                    ] {
+                    for key in ["pistons", "modes", "chassis", "windmills", "kept"] {
                         data.insert(key.into(), Tag::Int(1));
                     }
                     chunk_save(&lv, [0, 0], &mut data);
-                    for key in ["gantries", "pistons", "modes", "chassis", "windmills"] {
+                    for key in ["pistons", "modes", "chassis", "windmills"] {
                         assert!(data.get(&key.into()).is_none(), "{key} stayed");
                     }
                     assert!(data.get(&"kept".into()).is_some());
@@ -2785,9 +2895,9 @@ mod assembly_order_tests {
     use crate::glue::server::update_all;
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::trains::test_server::{
-        AIR, BEARING_UP, BELT, GRASS, HEAD_EAST, MAGNET, MOTOR as MOTOR_EAST, MOTOR_UP,
-        PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING, POLE_EAST, ROPE, ROPE_PULLEY_X,
-        STONE, TestServer, isolated_assembly,
+        AIR, BEARING_UP, BELT, GRASS, HEAD_EAST, LINEAR_CHASSIS_X, MAGNET, MOTOR as MOTOR_EAST,
+        MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING, POLE_EAST, ROPE,
+        ROPE_PULLEY_X, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::BlockUpdateFlags;
@@ -3108,6 +3218,24 @@ mod assembly_order_tests {
                         s.level().block_state(PISTON),
                         Some(s.state(PISTON_EAST_EXTENDED))
                     );
+                });
+            },
+        );
+    }
+
+    /// `ChassisBlockEntity.collectChassisGroup` walks the loaded group to its end.
+    #[test]
+    fn a_chassis_group_of_over_256_blocks_is_collected_whole() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_chassis_group_of_over_256_blocks_is_collected_whole",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    for x in 0..300 {
+                        place(&mut s, [x, 64, 0], LINEAR_CHASSIS_X);
+                    }
+                    let group = super::chassis_group(&s.level(), [0, 64, 0]);
+                    assert_eq!(group.len(), 300);
                 });
             },
         );

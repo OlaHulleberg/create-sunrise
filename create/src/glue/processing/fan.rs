@@ -1020,7 +1020,10 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
             changes.push((i, stacks::from_slot(host, s)));
         }
     }
-    lv.set_slots(at, &changes);
+    if !lv.set_slots(at, &changes) {
+        with_world(|w| w.dims[dim].depots.insert(at, Some(held)));
+        return false;
+    }
     for (i, n) in dropped {
         let p = [
             f64::from(at[0]) + 0.5,
