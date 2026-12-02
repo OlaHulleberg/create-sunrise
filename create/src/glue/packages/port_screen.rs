@@ -43,7 +43,8 @@ struct PortMenu;
 #[crate::platform::sunrise_part]
 impl MenuPart for PortMenu {
     fn menu_slot_rules(&self, host: &dyn Host, event: &mut MenuSlotRulesEvent<'_>) {
-        if event.container == MenuContainer::Main
+        if event.menu == MENU
+            && event.container == MenuContainer::Main
             && !package::is_package(&body::item_id(host, event.stack))
         {
             event.may_place = false;
