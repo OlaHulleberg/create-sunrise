@@ -1063,8 +1063,9 @@ impl BlockPart for AssemblerBlock {
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_rail_swap(host, event),
         };
         let click = event.click;
         let stack = click.stack?;
@@ -1107,6 +1108,21 @@ impl BlockPart for AssemblerBlock {
         );
         Some(InteractionResult::SuccessServer)
     }
+}
+
+/// `CartAssemblerBlock.useItemOn` answers SUCCESS on the client too for another rail's item, so
+/// the client does not place that rail against the assembler before the server answers.
+fn predict_rail_swap(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let kind = RailType::from_item(&event.click.stack?.item().name(&*host))?;
+    let previous = super::super::client_table(&*host, |t| {
+        t.get(states::id(event.state)?)
+            .map(|(_, i)| i.rail_type.unwrap_or(RailType::PoweredRail))
+    })
+    .flatten()?;
+    (kind != previous).then_some(InteractionResult::Success)
 }
 
 /// `CartAssemblerBlock.onWrenched` and `onSneakWrenched` on the assembler at `pos`.
