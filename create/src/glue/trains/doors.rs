@@ -12,6 +12,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::network::Place;
 
 /// `DoorControlBehaviour`'s data key.
 pub const KEY: &str = "DoorControl";
@@ -78,7 +79,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         i32,
         [f64; 3],
     );
-    let trains: Vec<(u32, Option<[i32; 3]>, Vec<CarDoors>)> = with_world(|w| {
+    let trains: Vec<(u32, Option<Place>, Vec<CarDoors>)> = with_world(|w| {
         let r = &w.dims[dim].railway;
         r.trains
             .iter()
@@ -135,7 +136,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     .unwrap_or_default();
     let mut changes: Vec<Change> = Vec::new();
     for (id, station, cars) in trains {
-        let mode = station.map(|p| mode(lv, p));
+        let mode = station.map(|p| mode(lv, p.pos));
         for (c, doors, centre, quarter, pivot) in cars {
             for (o, s, open, facing) in doors {
                 // `getDoorFacing`: the positive way along its axis, turned outward from the
@@ -200,7 +201,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         })
         .flatten();
         if let Some(col) = column {
-            super::super::persist::mark_unsaved(dim, [col.0, col.1]);
+            super::super::persist::mark_unsaved(col.0, [col.1, col.2]);
         }
         if !touched.contains(&(id, c)) {
             touched.push((id, c));

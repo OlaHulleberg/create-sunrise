@@ -11,6 +11,8 @@
 //! not cyclic. What a condition reads of the world beyond the train (its cargo, a link's
 //! network, whether the station is loaded) the glue measures before the tick ([`Probes`]).
 
+use crate::network::Place;
+
 /// `TimedWaitCondition.TimeUnit`: ticks a unit.
 pub const TICKS: i32 = 1;
 pub const SECONDS: i32 = 20;
@@ -434,7 +436,7 @@ pub enum Order {
     /// [`Runtime::already_there`] or [`Runtime::no_path`].
     Navigate(String),
     /// A package instruction: go to the nearest of these stations, answered the same way.
-    NavigateTo(Vec<[i32; 3]>),
+    NavigateTo(Vec<Place>),
     /// `ChangeThrottleInstruction`: the train's throttle is now this many percent.
     Throttle(i32),
 }
@@ -446,7 +448,7 @@ pub enum Order {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Probes {
     pub measures: Vec<((usize, usize), i32)>,
-    pub packages: Option<(Vec<[i32; 3]>, bool)>,
+    pub packages: Option<(Vec<Place>, bool)>,
 }
 
 impl Probes {
@@ -1272,7 +1274,11 @@ mod tests {
             cyclic: true,
             saved_progress: 0,
         };
-        let found = |stations: Vec<[i32; 3]>, any| Probes {
+        let place = Place {
+            dim: 1,
+            pos: [1, 2, 3],
+        };
+        let found = |stations: Vec<Place>, any| Probes {
             measures: Vec::new(),
             packages: Some((stations, any)),
         };
@@ -1286,8 +1292,8 @@ mod tests {
         assert_eq!((r.current, r.cooldown), (0, INTERVAL));
         r.cooldown = 0;
         assert_eq!(
-            r.tick(&s, false, idle(0), &found(vec![[1, 2, 3]], true)),
-            Order::NavigateTo(vec![[1, 2, 3]])
+            r.tick(&s, false, idle(0), &found(vec![place], true)),
+            Order::NavigateTo(vec![place])
         );
         // Nothing aboard: on to fetching; nothing to fetch: on again after a wait.
         let mut r = Runtime::new();

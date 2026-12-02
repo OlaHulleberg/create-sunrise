@@ -126,7 +126,10 @@ pub(crate) fn observed_train_name(
     let dim = lv.dim;
     super::world::with_world(|w| {
         let r = &w.dims[dim].railway;
-        let id = r.observers.get(&pos)?.train?;
+        let id = r
+            .observers
+            .get(&create_engine::network::Place { dim, pos })?
+            .train?;
         let t = r.trains.iter().find(|t| t.id == id)?;
         // `Train.name`: an unnamed train is `train.unnamed`.
         Some(if t.name.is_empty() {

@@ -12,6 +12,7 @@ use super::super::world::with_world;
 use super::railway::{railway_ready, send_trains};
 use crate::glue::names::Named as _;
 use crate::platform::{PlayerRef, ServerHost, Text};
+use create_engine::network::Place;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -157,7 +158,8 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             with_world(|w| {
                 let r = &w.dims[dim].railway;
                 let t = r.trains.iter().find(|t| t.id == pick.train)?;
-                t.train.relocation(&r.net, block, [way[0], 0.0, way[1]])
+                t.train
+                    .relocation(&r.net, Place { dim, pos: block }, [way[0], 0.0, way[1]])
             })
             .flatten()
         });
@@ -364,7 +366,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         let net = &r.net;
         let t = r.trains.iter_mut().find(|t| t.id == pick.train)?;
         let was = t.column;
-        if t.train.speed != 0.0 || !t.train.relocate(net, pos, look) {
+        if t.train.speed != 0.0 || !t.train.relocate(net, Place { dim, pos }, look) {
             return Some(None);
         }
         t.runtime.interrupted();
@@ -376,8 +378,8 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     match moved {
         Some(Some((was, now))) => {
             PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
-            super::super::persist::mark_unsaved(dim, [was.0, was.1]);
-            super::super::persist::mark_unsaved(dim, [now.0, now.1]);
+            super::super::persist::mark_unsaved(was.0, [was.1, was.2]);
+            super::super::persist::mark_unsaved(now.0, [now.1, now.2]);
             say(
                 lv.host,
                 player,

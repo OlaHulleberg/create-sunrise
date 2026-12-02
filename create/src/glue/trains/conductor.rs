@@ -13,6 +13,7 @@ use crate::platform::{
     EntityInteractEvent, EntityRef, Hand, InteractionResult, PlayerRef, ServerHost, SoundSource,
     Text,
 };
+use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
@@ -41,7 +42,7 @@ pub fn set_schedule(dim: usize, train: u32, schedule: Schedule, auto: bool) -> b
         Some(t.column)
     })
     .flatten()
-    .map(|c| super::super::persist::mark_unsaved(dim, [c.0, c.1]))
+    .map(|c| super::super::persist::mark_unsaved(c.0, [c.1, c.2]))
     .is_some()
 }
 
@@ -57,7 +58,7 @@ pub fn take_schedule(dim: usize, train: u32) -> Option<Option<Schedule>> {
         t.runtime = Runtime::new();
         t.runtime.paused = true;
         t.train.nav = None;
-        super::super::persist::mark_unsaved(dim, [t.column.0, t.column.1]);
+        super::super::persist::mark_unsaved(t.column.0, [t.column.1, t.column.2]);
         Some((!auto).then_some(s))
     })
     .flatten()
@@ -250,14 +251,15 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     let _ = now;
     let applied = with_world(|w| {
         let r = &mut w.dims[dim].railway;
-        let s = r.auto_schedules.get(&pos)?.clone();
+        let place = Place { dim, pos };
+        let s = r.auto_schedules.get(&place)?.clone();
         if s.entries.is_empty() {
             return None;
         }
         let t = r
             .trains
             .iter_mut()
-            .find(|t| t.train.bound && t.train.at_station == Some(pos))?;
+            .find(|t| t.train.bound && t.train.at_station == Some(place))?;
         t.runtime = Runtime::for_schedule(&s, true);
         t.train.nav = None;
         t.schedule = Some(s);
@@ -265,7 +267,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     })
     .flatten();
     if let Some(c) = applied {
-        super::super::persist::mark_unsaved(dim, [c.0, c.1]);
+        super::super::persist::mark_unsaved(c.0, [c.1, c.2]);
         crate::glue::advancements::award_later(dim, pos, "conductor");
     }
     applied.is_some()
@@ -281,7 +283,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .trains
             .iter()
             .filter(|t| t.train.bound)
-            .filter_map(|t| t.train.at_station)
+            .filter_map(|t| t.train.at_station.filter(|p| p.dim == dim).map(|p| p.pos))
             .collect()
     })
     .unwrap_or_default();
@@ -336,8 +338,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     // The schedules of stations taken away drop where they stood.
     let dropped = with_world(|w| std::mem::take(&mut w.dims[dim].railway.dropped_schedules))
         .unwrap_or_default();
-    for (pos, s) in dropped {
-        drop_schedule(lv, pos, &s);
+    for (place, s) in dropped {
+        drop_schedule(lv, place.pos, &s);
     }
 }
 

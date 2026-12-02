@@ -2,6 +2,7 @@
 //! (`trains`, `station_names`, `track_curves` of the column's compound).
 
 use crate::platform::{Compound, Host, Tag};
+use create_engine::network::{NodeKey, Place};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Runtime, Schedule, Stack, State, TimeUnit,
 };
@@ -39,8 +40,8 @@ pub fn trains_to_nbt(
                             .iter()
                             .flat_map(|p| {
                                 let mut v = Vec::with_capacity(10);
-                                v.extend(p.from);
-                                v.extend(p.to);
+                                v.extend(p.from.key);
+                                v.extend(p.to.key);
                                 v.push(f(p.position));
                                 v.extend(p.at.map(f));
                                 v
@@ -73,8 +74,8 @@ pub fn trains_to_nbt(
                     speed: t.train.speed,
                     double_ended: t.train.double_ended,
                     heading: t.heading,
-                    at_station: t.train.at_station,
-                    nav: t.train.nav.as_ref().map(|n| n.station),
+                    at_station: t.train.at_station.map(|p| p.pos),
+                    nav: t.train.nav.as_ref().map(|n| n.station.pos),
                     behind: t.train.nav.as_ref().is_some_and(|n| n.behind),
                     throttle: t.train.throttle,
                 };
@@ -456,7 +457,7 @@ pub fn cargo_from_nbt(data: &Compound) -> Vec<Option<Tag>> {
 
 /// Trains saved with a column (`trains_to_nbt`); saves from before carriages (one block list,
 /// no `carriages`) are dropped.
-pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
+pub fn trains_from_nbt(host: &dyn Host, dim: usize, data: &Compound) -> Vec<TrainOnTrack> {
     let Some(Tag::List(list)) = data.get(&"trains".into()) else {
         return Vec::new();
     };
@@ -483,8 +484,14 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
                 .0
                 .iter()
                 .map(|v| Placed {
-                    from: [v[0], v[1], v[2]],
-                    to: [v[3], v[4], v[5]],
+                    from: NodeKey {
+                        dim,
+                        key: [v[0], v[1], v[2]],
+                    },
+                    to: NodeKey {
+                        dim,
+                        key: [v[3], v[4], v[5]],
+                    },
                     position: f(v[6]),
                     at: [f(v[7]), f(v[8]), f(v[9])],
                 })
@@ -566,7 +573,7 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
             }
             // A train in transit without a schedule keeps its destination.
             let nav = m.nav.filter(|_| schedule.is_none()).map(|station| Nav {
-                station,
+                station: Place { dim, pos: station },
                 distance: f64::MAX,
                 started_at: 0.0,
                 path: Vec::new(),
@@ -593,7 +600,7 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
                     double_ended: m.double_ended,
                     speed: m.speed,
                     nav,
-                    at_station: m.at_station,
+                    at_station: m.at_station.map(|pos| Place { dim, pos }),
                     manual: None,
                     throttle: m.throttle,
                     reserved: Vec::new(),
@@ -609,7 +616,7 @@ pub fn trains_from_nbt(host: &dyn Host, data: &Compound) -> Vec<TrainOnTrack> {
                 schedule,
                 runtime,
                 idle: 0,
-                column: (0, 0),
+                column: (dim, 0, 0),
                 sent_tick: 0,
                 sent_edge: usize::MAX,
                 fresh: true,

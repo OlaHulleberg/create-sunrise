@@ -16,6 +16,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::network::Place;
 use create_engine::schedule::Runtime;
 use create_engine::track::TrackShape;
 use create_engine::trains::{
@@ -64,7 +65,13 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
     let mut lv = ServerLevel::new(host, &dimension)?;
     // A schedule the station holds comes back to the player first.
     let dim = lv.dim;
-    let held = with_world(|w| w.dims[dim].railway.auto_schedules.remove(&click.pos)).flatten();
+    let held = with_world(|w| {
+        w.dims[dim].railway.auto_schedules.remove(&Place {
+            dim,
+            pos: click.pos,
+        })
+    })
+    .flatten();
     if let Some(s) = held {
         super::super::persist::mark_pos_unsaved(dim, click.pos);
         super::conductor::give_schedule(lv.host, player, &s);
@@ -124,10 +131,11 @@ impl BlockPart for Station {
         let (dim, pos) = (lv.dim, event.block_pos);
         let took = with_world(|w| {
             let r = &mut w.dims[dim].railway;
-            if !r.stations.contains_key(&pos) || r.auto_schedules.contains_key(&pos) {
+            let place = Place { dim, pos };
+            if !r.stations.contains_key(&place) || r.auto_schedules.contains_key(&place) {
                 return false;
             }
-            r.auto_schedules.insert(pos, schedule);
+            r.auto_schedules.insert(place, schedule);
             true
         })
         .unwrap_or(false);
@@ -196,8 +204,8 @@ fn clear_failure(dim: usize, pos: [i32; 3]) {
 fn station_track(dim: usize, pos: [i32; 3]) -> Option<([i32; 3], TrackShape)> {
     with_world(|w| {
         let r = &w.dims[dim].railway;
-        let target = create_engine::network::target_track(&r.tracks, pos)?;
-        Some((target, r.tracks[&target]))
+        let target = create_engine::network::target_track(&r.tracks, Place { dim, pos })?;
+        Some((target.pos, r.tracks[&target]))
     })
     .flatten()
 }
@@ -222,12 +230,12 @@ pub fn has_track(dim: usize, pos: [i32; 3]) -> bool {
 }
 
 /// The train standing still at the station, if any (`getPresentTrain`).
-fn stopped_at(r: &create_engine::trains::Railway, pos: [i32; 3]) -> Option<usize> {
+fn stopped_at(r: &create_engine::trains::Railway, at: Place) -> Option<usize> {
     r.trains.iter().position(|t| {
         t.train.bound
             && t.train.nav.is_none()
             && t.train.speed == 0.0
-            && t.train.at_station == Some(pos)
+            && t.train.at_station == Some(at)
     })
 }
 
@@ -237,7 +245,7 @@ pub fn present_train(dim: usize, pos: [i32; 3]) -> Option<u32> {
         let r = &w.dims[dim].railway;
         r.trains
             .iter()
-            .find(|t| t.train.bound && t.train.at_station == Some(pos))
+            .find(|t| t.train.bound && t.train.at_station == Some(Place { dim, pos }))
             .map(|t| t.id)
     })
     .flatten()
@@ -248,7 +256,7 @@ pub fn present_train(dim: usize, pos: [i32; 3]) -> Option<u32> {
 pub fn can_disassemble(dim: usize, pos: [i32; 3]) -> bool {
     with_world(|w| {
         let r = &w.dims[dim].railway;
-        let t = &r.trains[stopped_at(r, pos)?];
+        let t = &r.trains[stopped_at(r, Place { dim, pos })?];
         let g = &r.net.graph;
         Some((0..t.train.carriages.len()).all(|c| {
             let (_, front) = t.train.carriage_pose(g, c);
@@ -285,16 +293,17 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     }
     let stopped = with_world(|w| {
         let r = &mut w.dims[dim].railway;
-        let i = stopped_at(r, pos)?;
+        let place = Place { dim, pos };
+        let i = stopped_at(r, place)?;
         let g = &r.net.graph;
         let poses: Vec<_> = (0..r.trains[i].train.carriages.len())
             .map(|c| r.trains[i].train.carriage_pose(g, c))
             .collect();
         let t = r.trains.remove(i);
         if t.name.is_empty() {
-            r.prev_train_names.remove(&pos);
+            r.prev_train_names.remove(&place);
         } else {
-            r.prev_train_names.insert(pos, t.name.clone());
+            r.prev_train_names.insert(place, t.name.clone());
         }
         Some((t, poses))
     })
@@ -341,7 +350,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
     }
-    super::super::persist::mark_unsaved(dim, [t.column.0, t.column.1]);
+    super::super::persist::mark_unsaved(t.column.0, [t.column.1, t.column.2]);
     super::super::persist::mark_pos_unsaved(dim, pos);
     super::controls::disassembled(lv, t.id);
     super::actors::disassembled(lv, t.id);
@@ -352,7 +361,13 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
 
 /// Whether the station is in assembly mode.
 pub fn assembling(dim: usize, pos: [i32; 3]) -> bool {
-    with_world(|w| w.dims[dim].railway.assembling.contains_key(&pos)).unwrap_or(false)
+    with_world(|w| {
+        w.dims[dim]
+            .railway
+            .assembling
+            .contains_key(&Place { dim, pos })
+    })
+    .unwrap_or(false)
 }
 
 /// `enterAssemblyMode`: a train standing at the station is taken apart first; the station's
@@ -365,7 +380,7 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     if assembling(dim, pos) {
         return false;
     }
-    if with_world(|w| stopped_at(&w.dims[dim].railway, pos).is_some()) == Some(true)
+    if with_world(|w| stopped_at(&w.dims[dim].railway, Place { dim, pos }).is_some()) == Some(true)
         && !disassemble(lv, pos, player)
     {
         return false;
@@ -389,10 +404,14 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     let direction = with_bogeys.unwrap_or([along[0] * looked, 0, along[2] * looked]);
     with_world(|w| {
         let r = &mut w.dims[dim].railway;
-        r.assembling.insert(pos, direction);
+        r.assembling.insert(Place { dim, pos }, direction);
         // `startNavigation` again for trains bound here: the station is no destination now.
         for t in &mut r.trains {
-            if t.train.nav.as_ref().is_some_and(|n| n.station == pos) {
+            if t.train
+                .nav
+                .as_ref()
+                .is_some_and(|n| n.station == Place { dim, pos })
+            {
                 t.train.nav = None;
                 t.runtime.interrupted();
             }
@@ -406,8 +425,14 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
 /// `exitAssemblyMode` (`cancelAssembly`).
 pub fn exit_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
-    let was =
-        with_world(|w| w.dims[dim].railway.assembling.remove(&pos).is_some()).unwrap_or(false);
+    let was = with_world(|w| {
+        w.dims[dim]
+            .railway
+            .assembling
+            .remove(&Place { dim, pos })
+            .is_some()
+    })
+    .unwrap_or(false);
     clear_failure(dim, pos);
     if was {
         super::super::persist::mark_pos_unsaved(dim, pos);
@@ -423,7 +448,14 @@ pub type Bogey = (i32, [i32; 3], BogeySize);
 /// from the station's track, block and size.
 pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 3]>, Vec<Bogey>)> {
     let dim = lv.dim;
-    let direction = with_world(|w| w.dims[dim].railway.assembling.get(&pos).copied()).flatten()?;
+    let direction = with_world(|w| {
+        w.dims[dim]
+            .railway
+            .assembling
+            .get(&Place { dim, pos })
+            .copied()
+    })
+    .flatten()?;
     let (target, shape) = station_track(dim, pos)?;
     let mut run = Vec::new();
     let mut bogeys = Vec::new();
@@ -433,7 +465,9 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
             target[1],
             target[2] + direction[2] * (i + 1),
         ];
-        if with_world(|w| w.dims[dim].railway.tracks.get(&p) != Some(&shape)) != Some(false) {
+        if with_world(|w| w.dims[dim].railway.tracks.get(&Place { dim, pos: p }) != Some(&shape))
+            != Some(false)
+        {
             break;
         }
         run.push(p);
@@ -452,9 +486,14 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
 pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
     railway_ready(dim);
-    let Some(direction) =
-        with_world(|w| w.dims[dim].railway.assembling.get(&pos).copied()).flatten()
-    else {
+    let Some(direction) = with_world(|w| {
+        w.dims[dim]
+            .railway
+            .assembling
+            .get(&Place { dim, pos })
+            .copied()
+    })
+    .flatten() else {
         return false;
     };
     let Some((target, _)) = station_track(dim, pos) else {
@@ -572,7 +611,7 @@ fn commit_assembly(
     let heading = [-direction[0], -direction[2]];
     let origin_block = bogeys.first().map_or(target, |f| f.1);
     let Some(mut train) =
-        with_world(|w| Train::assembled(&w.dims[dim].railway.net, origin, dir, laid, &sizes))
+        with_world(|w| Train::assembled(&w.dims[dim].railway.net, dim, origin, dir, laid, &sizes))
             .flatten()
     else {
         assembly_failed(lv, pos, AssemblyError::NoBogeys);
@@ -637,11 +676,12 @@ fn commit_assembly(
         }
         return false;
     }
-    train.at_station = Some(pos);
+    let place = Place { dim, pos };
+    train.at_station = Some(place);
     let Some(col) = with_world(|w| {
         let r = &mut w.dims[dim].railway;
         // `lastDisassembledTrainName`.
-        let name = r.prev_train_names.remove(&pos).unwrap_or_default();
+        let name = r.prev_train_names.remove(&place).unwrap_or_default();
         let mut t = TrainOnTrack {
             id,
             train,
@@ -650,7 +690,7 @@ fn commit_assembly(
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (origin_block[0] >> 4, origin_block[2] >> 4),
+            column: (dim, origin_block[0] >> 4, origin_block[2] >> 4),
             sent_tick: 0,
             sent_edge: usize::MAX,
             fresh: true,
@@ -666,7 +706,7 @@ fn commit_assembly(
     }) else {
         return false;
     };
-    super::super::persist::mark_unsaved(dim, [col.0, col.1]);
+    super::super::persist::mark_unsaved(col.0, [col.1, col.2]);
     clear_failure(dim, pos);
     crate::glue::advancements::train_assembled(lv, pos, &cars);
     // A train assembled here: its comparators read `trainPresent` again.
@@ -789,7 +829,7 @@ fn track_clicked(
             .railway
             .assembling
             .iter()
-            .map(|(p, d)| (*p, *d))
+            .map(|(p, d)| (p.pos, *d))
             .collect()
     })
     .unwrap_or_default();
@@ -915,6 +955,10 @@ mod tests {
     use create_engine::glue::Glue;
     use create_engine::world::{CreateWorld, StateTable};
 
+    fn at(pos: [i32; 3]) -> Place {
+        Place { dim: 0, pos }
+    }
+
     const ALL: [(&str, u16); 5] = [
         ("minecraft:air", 0),
         ("minecraft:stone", 1),
@@ -969,13 +1013,13 @@ mod tests {
         ));
         let d = &mut world.dims[0];
         for x in 10..=26 {
-            d.railway.set_track([x, 64, 0], TrackShape::Xo);
+            d.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
         }
-        d.railway.add_station(TARGET.station);
+        d.railway.add_station(at(TARGET.station));
         d.railway
             .prev_train_names
-            .insert(TARGET.station, "Express".to_owned());
-        d.railway.ensure(&d.track_curves);
+            .insert(at(TARGET.station), "Express".to_owned());
+        d.railway.ensure(std::iter::once((0, &d.track_curves)));
         let car0_glue = Glue::span([14, 65, 0], [15, 65, 0]);
         d.glue.push(car0_glue);
 
@@ -1044,7 +1088,11 @@ mod tests {
                 Some(true)
             );
             assert_eq!(
-                with_world(|w| w.dims[0].railway.prev_train_names.get(&station).cloned()),
+                with_world(|w| w.dims[0]
+                    .railway
+                    .prev_train_names
+                    .get(&at(station))
+                    .cloned()),
                 Some(Some("Express".to_owned()))
             );
             assert_eq!(failure(0, station), Some(prior_failure));
@@ -1088,7 +1136,11 @@ mod tests {
                 Some(true)
             );
             assert_eq!(
-                with_world(|w| w.dims[0].railway.prev_train_names.get(&station).cloned()),
+                with_world(|w| w.dims[0]
+                    .railway
+                    .prev_train_names
+                    .get(&at(station))
+                    .cloned()),
                 Some(Some("Express".to_owned()))
             );
             assert_eq!(failure(0, station), Some(prior_failure));
@@ -1129,8 +1181,8 @@ mod tests {
                 assert_eq!(r.trains.len(), 1);
                 let t = &r.trains[0];
                 assert_eq!(t.name, "Express");
-                assert!(!r.prev_train_names.contains_key(&station));
-                assert_eq!(t.train.at_station, Some(station));
+                assert!(!r.prev_train_names.contains_key(&at(station)));
+                assert_eq!(t.train.at_station, Some(at(station)));
                 assert_eq!(
                     t.cars,
                     vec![

@@ -4,7 +4,9 @@
 //! joins its centre to each of its four ends), every curve its two starts; a place where track
 //! ends, branches, bends out of line or a curve starts is a node (and a straight run gets one at
 //! each chunk line, as Create's); the straight runs between nodes are straight edges, curves are
-//! curved ones. Built once when track changes, never per tick.
+//! curved ones. Built once when track changes, never per tick. Every place and node names its
+//! level (`Place`, `NodeKey`, as `TrackNodeLocation` carries its dimension), so levels built
+//! together are disjoint parts of one graph, as Create's `TrackGraph`s are.
 //!
 //! Stations and signals become points on the edges of the track beside them (`EdgePointStorage`,
 //! `TrackTargetingBehaviour`), and signals split the graph into sections (`SignalEdgeGroup`,
@@ -22,8 +24,22 @@ use crate::track::TrackShape;
 use crate::track_curves::Curves;
 use std::collections::HashMap;
 
-/// A node's place: `TrackNodeLocation`'s half-block x and z, and twice its floored y.
+/// A node's place in its level: `TrackNodeLocation`'s half-block x and z, and twice its floored y.
 pub type Key = [i32; 3];
+
+/// A block of a level: the engine's index of the level (`CreateWorld::dims`) and its position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Place {
+    pub dim: usize,
+    pub pos: [i32; 3],
+}
+
+/// `TrackNodeLocation`: a node's level and its [`Key`] there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeKey {
+    pub dim: usize,
+    pub key: Key,
+}
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -143,7 +159,7 @@ impl Target {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Boundary {
     pub at: Location,
-    pub blocks: [Vec<[i32; 3]>; 2],
+    pub blocks: [Vec<Place>; 2],
     pub types: [SignalType; 2],
     pub chain: [Vec<(usize, usize)>; 2],
 }
@@ -157,29 +173,29 @@ pub fn side_of(edge: usize) -> usize {
 /// A piece of track between two places: a track block's run (its block), a crossing's half, or
 /// a curve.
 struct Segment {
-    ends: [Key; 2],
+    ends: [NodeKey; 2],
     turn: Option<Curve>,
-    block: Option<[i32; 3]>,
+    block: Option<Place>,
     direction: Vec3,
 }
 
-/// A dimension's track graph and what stands on it.
+/// The track graph of every level and what stands on it (`TrackGraph`).
 #[derive(Clone, Debug, Default)]
 pub struct Network {
     pub graph: Graph,
-    pub nodes: HashMap<Key, usize>,
-    pub keys: Vec<Key>,
+    pub nodes: HashMap<NodeKey, usize>,
+    pub keys: Vec<NodeKey>,
     /// Straight track blocks: the edge they lie on and how far along it their centre is.
-    pub blocks: HashMap<[i32; 3], Location>,
+    pub blocks: HashMap<Place, Location>,
     /// Stations bound to the graph: their block and where on it.
-    pub stations: Vec<([i32; 3], Location)>,
+    pub stations: Vec<(Place, Location)>,
     /// Signal boundaries (`SignalBoundary`), each where its track block's centre is.
     pub signals: Vec<Boundary>,
     /// Each signal block on a boundary: its track block and the way (x and z) the trains it stands
     /// for run.
-    pub signal_ways: HashMap<[i32; 3], ([i32; 3], [i32; 2])>,
+    pub signal_ways: HashMap<Place, (Place, [i32; 2])>,
     /// Track observers bound to the graph: their block and where on the piece's even edge.
-    pub observers: Vec<([i32; 3], Location)>,
+    pub observers: Vec<(Place, Location)>,
     /// Per edge, what stands on it, by how far along it.
     pub marks: Vec<Vec<(f64, Mark)>>,
     /// Signal sections: each piece of track's first slot (its stretches between signals are
@@ -190,9 +206,12 @@ pub struct Network {
 
 /// The straight track a station or signal looks at (`TrackTargetingBehaviour`, as this port
 /// places it): the track block beside it running straight along x or z.
-pub fn target_track(tracks: &HashMap<[i32; 3], TrackShape>, pos: [i32; 3]) -> Option<[i32; 3]> {
+pub fn target_track(tracks: &HashMap<Place, TrackShape>, pos: Place) -> Option<Place> {
     for o in [[0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]] {
-        let t = [pos[0] + o[0], pos[1], pos[2] + o[2]];
+        let t = Place {
+            dim: pos.dim,
+            pos: [pos.pos[0] + o[0], pos.pos[1], pos.pos[2] + o[2]],
+        };
         if matches!(tracks.get(&t), Some(TrackShape::Xo | TrackShape::Zo)) {
             return Some(t);
         }
@@ -201,7 +220,7 @@ pub fn target_track(tracks: &HashMap<[i32; 3], TrackShape>, pos: [i32; 3]) -> Op
 }
 
 /// `TrackPropagator.isValidGraphNodeLocation` for a place and the pieces meeting there.
-fn is_node(at: Key, here: &[usize], segments: &[Segment]) -> bool {
+fn is_node(at: NodeKey, here: &[usize], segments: &[Segment]) -> bool {
     if here.len() != 2 {
         return true;
     }
@@ -214,7 +233,7 @@ fn is_node(at: Key, here: &[usize], segments: &[Segment]) -> bool {
     if dot(a, b).abs() < 7.0 / 8.0 {
         return true;
     }
-    let v = key_position(at);
+    let v = key_position(at.key);
     let centred_x = (v[0] - round(v[0]) as f64).abs() >= 1.0e-5;
     let centred_z = (v[2] - round(v[2]) as f64).abs() >= 1.0e-5;
     if centred_x && !centred_z {
@@ -224,28 +243,19 @@ fn is_node(at: Key, here: &[usize], segments: &[Segment]) -> bool {
 }
 
 impl Network {
-    /// The graph of `tracks` (block → shape) and the `curves` between them (only those whose
-    /// both blocks are track), with `stations` and `signals` bound to the track beside them.
-    pub fn build(
-        tracks: &HashMap<[i32; 3], TrackShape>,
-        curves: &Curves,
-        stations: &[[i32; 3]],
-        signals: &[([i32; 3], SignalType)],
-    ) -> Network {
-        Network::build_targeted(tracks, curves, stations, signals, &HashMap::new())
-    }
-
-    /// [`Network::build`] with the signals that picked their track and way (`targets`); the
-    /// others bind to the track beside them.
-    pub fn build_targeted(
-        tracks: &HashMap<[i32; 3], TrackShape>,
-        curves: &Curves,
-        stations: &[[i32; 3]],
-        signals: &[([i32; 3], SignalType)],
-        targets: &HashMap<[i32; 3], Target>,
+    /// The graph of `tracks` (block → shape) and the `curves` between them (each level's, by its
+    /// index; only those whose both blocks are track), with `stations` and `signals` bound to the
+    /// track beside them: those that picked their track and way (`targets`) to that, the others to
+    /// the track beside them. A level's pieces join only its own: levels are disjoint graphs.
+    pub fn build_world<'a>(
+        tracks: &HashMap<Place, TrackShape>,
+        curves: impl IntoIterator<Item = (usize, &'a Curves)>,
+        stations: &[Place],
+        signals: &[(Place, SignalType)],
+        targets: &HashMap<Place, Target>,
     ) -> Network {
         let mut segments: Vec<Segment> = Vec::new();
-        let mut positions: Vec<[i32; 3]> = tracks.keys().copied().collect();
+        let mut positions: Vec<Place> = tracks.keys().copied().collect();
         positions.sort_unstable();
         for p in &positions {
             let shape = tracks[p];
@@ -256,14 +266,18 @@ impl Network {
             // `getElevationAtCenter`: half a block up on a slope.
             let elevation = if axes[0][1] != 0.0 { 0.5 } else { 0.0 };
             let centre = [
-                f64::from(p[0]) + 0.5,
-                f64::from(p[1]) + elevation,
-                f64::from(p[2]) + 0.5,
+                f64::from(p.pos[0]) + 0.5,
+                f64::from(p.pos[1]) + elevation,
+                f64::from(p.pos[2]) + 0.5,
             ];
+            let node = |v: Vec3| NodeKey {
+                dim: p.dim,
+                key: key(v),
+            };
             if let [axis] = axes {
                 let half = scale(*axis, 0.5);
                 segments.push(Segment {
-                    ends: [key(sub(centre, half)), key(add(centre, half))],
+                    ends: [node(sub(centre, half)), node(add(centre, half))],
                     turn: None,
                     block: Some(*p),
                     direction: normalize(*axis),
@@ -272,7 +286,7 @@ impl Network {
                 for axis in axes {
                     for side in [-0.5, 0.5] {
                         segments.push(Segment {
-                            ends: [key(centre), key(add(centre, scale(*axis, side)))],
+                            ends: [node(centre), node(add(centre, scale(*axis, side)))],
                             turn: None,
                             block: None,
                             direction: normalize(*axis),
@@ -281,29 +295,41 @@ impl Network {
                 }
             }
         }
-        let mut turns: Vec<(&[i32; 3], &crate::track_curves::Connection)> = curves
-            .at
-            .iter()
-            .flat_map(|(p, list)| list.iter().filter(|c| c.primary).map(move |c| (p, c)))
-            .filter(|(p, c)| tracks.contains_key(*p) && tracks.contains_key(&c.to))
+        let mut turns: Vec<(usize, &[i32; 3], &crate::track_curves::Connection)> = curves
+            .into_iter()
+            .flat_map(|(dim, curves)| {
+                curves.at.iter().flat_map(move |(p, list)| {
+                    list.iter().filter(|c| c.primary).map(move |c| (dim, p, c))
+                })
+            })
+            .filter(|(dim, p, c)| {
+                tracks.contains_key(&Place {
+                    dim: *dim,
+                    pos: **p,
+                }) && tracks.contains_key(&Place {
+                    dim: *dim,
+                    pos: c.to,
+                })
+            })
             .collect();
-        turns.sort_unstable_by_key(|(p, c)| (**p, c.to));
-        for (_, c) in turns {
+        turns.sort_unstable_by_key(|(dim, p, c)| (*dim, **p, c.to));
+        for (dim, _, c) in turns {
+            let node = |v: Vec3| NodeKey { dim, key: key(v) };
             segments.push(Segment {
-                ends: [key(c.curve.starts[0]), key(c.curve.starts[1])],
+                ends: [node(c.curve.starts[0]), node(c.curve.starts[1])],
                 turn: Some(c.curve.clone()),
                 block: None,
                 direction: [0.0; 3],
             });
         }
-        let mut at: HashMap<Key, Vec<usize>> = HashMap::new();
+        let mut at: HashMap<NodeKey, Vec<usize>> = HashMap::new();
         for (i, s) in segments.iter().enumerate() {
             at.entry(s.ends[0]).or_default().push(i);
             if s.ends[1] != s.ends[0] {
                 at.entry(s.ends[1]).or_default().push(i);
             }
         }
-        let mut places: Vec<Key> = at.keys().copied().collect();
+        let mut places: Vec<NodeKey> = at.keys().copied().collect();
         places.sort_unstable();
         let mut net = Network::default();
         for &p in &places {
@@ -313,7 +339,7 @@ impl Network {
         }
         // Walk each piece from its node to the next node: one edge.
         let mut used = vec![false; segments.len()];
-        let mut on: Vec<([i32; 3], f64)> = Vec::new();
+        let mut on: Vec<(Place, f64)> = Vec::new();
         let mut n = 0;
         while n < net.keys.len() {
             let start = net.keys[n];
@@ -332,7 +358,7 @@ impl Network {
                     } else {
                         seg.ends[0]
                     };
-                    let step = length(sub(key_position(next), key_position(here)));
+                    let step = length(sub(key_position(next.key), key_position(here.key)));
                     if let Some(b) = seg.block {
                         on.push((b, run + step / 2.0));
                     }
@@ -383,13 +409,17 @@ impl Network {
                 net.mark(*loc, mark);
             }
         }
-        let mut signals: Vec<([i32; 3], SignalType)> = signals.to_vec();
+        let mut signals: Vec<(Place, SignalType)> = signals.to_vec();
         signals.sort_unstable_by_key(|s| s.0);
         for &(pos, kind) in &signals {
             // Its own pick (`targetTrack`, `targetDirection`), else the track beside it.
             let picked = targets.get(&pos).and_then(|t| {
-                let way = t.travel(*tracks.get(&t.track)?)?;
-                Some((t.track, way))
+                let track = Place {
+                    dim: pos.dim,
+                    pos: t.track,
+                };
+                let way = t.travel(*tracks.get(&track)?)?;
+                Some((track, way))
             });
             let Some(track) = picked.map(|p| p.0).or_else(|| target_track(tracks, pos)) else {
                 continue;
@@ -442,11 +472,7 @@ impl Network {
 
     /// Track observers on the track beside them (`TrackTargetingBehaviour`, as stations are
     /// placed), each on its piece's even edge; they split no section.
-    pub fn bind_observers(
-        &mut self,
-        tracks: &HashMap<[i32; 3], TrackShape>,
-        observers: &[[i32; 3]],
-    ) {
+    pub fn bind_observers(&mut self, tracks: &HashMap<Place, TrackShape>, observers: &[Place]) {
         for &pos in observers {
             let Some(&loc) = target_track(tracks, pos).and_then(|t| self.blocks.get(&t)) else {
                 continue;
@@ -533,11 +559,11 @@ impl Network {
         false
     }
 
-    fn add_node(&mut self, k: Key) -> usize {
+    fn add_node(&mut self, k: NodeKey) -> usize {
         if let Some(&n) = self.nodes.get(&k) {
             return n;
         }
-        let n = self.graph.node(key_position(k));
+        let n = self.graph.node(key_position(k.key));
         self.nodes.insert(k, n);
         self.keys.push(k);
         n
@@ -547,7 +573,7 @@ impl Network {
     /// track block `track`: None when it is on no edge (`NO_TRACK`); Some(true) when another
     /// point stands within 0.75 of its centre (`OCCUPIED`), save a signal at the same place
     /// (within 0.25, `canCoexistWith`), which the new one joins.
-    pub fn signal_overlap(&self, track: [i32; 3]) -> Option<bool> {
+    pub fn signal_overlap(&self, track: Place) -> Option<bool> {
         let loc = self.blocks.get(&track)?;
         Some(self.marks[loc.edge].iter().any(|&(at, mark)| {
             let d = (at - loc.position).abs();
@@ -558,13 +584,13 @@ impl Network {
     /// The way along the track a block beside it at `pos` looks, from the track block `track`
     /// it targets, on even edge `edge`: the edge's way when the block is on its right, else
     /// back (the trains a signal with no pick of its own stands for), snapped to x or z.
-    fn facing(&self, edge: usize, track: [i32; 3], pos: [i32; 3]) -> [i32; 2] {
+    fn facing(&self, edge: usize, track: Place, pos: Place) -> [i32; 2] {
         let d = self.graph.direction(edge, true);
         let right = [-d[2], 0.0, d[0]];
         let beside = [
-            f64::from(pos[0] - track[0]),
+            f64::from(pos.pos[0] - track.pos[0]),
             0.0,
-            f64::from(pos[2] - track[2]),
+            f64::from(pos.pos[2] - track.pos[2]),
         ];
         let s = if dot(right, beside) < 0.0 { -1.0 } else { 1.0 };
         [(d[0] * s).round() as i32, (d[2] * s).round() as i32]
@@ -576,7 +602,7 @@ impl Network {
     /// along it), and how its marker shows (`SignalBoundary.getOverlayFor`: the first block of
     /// the boundary's first side with one draws it, `DUAL` when the other side has blocks too;
     /// the rest skip). None when it is on no boundary or skips.
-    pub fn signal_marker(&self, pos: [i32; 3]) -> Option<([i32; 3], [i32; 2], bool)> {
+    pub fn signal_marker(&self, pos: Place) -> Option<(Place, [i32; 2], bool)> {
         let &(track, way) = self.signal_ways.get(&pos)?;
         let b = self
             .signals
@@ -594,9 +620,9 @@ impl Network {
     /// way it looks.
     pub fn observer_marker(
         &self,
-        tracks: &HashMap<[i32; 3], TrackShape>,
-        pos: [i32; 3],
-    ) -> Option<([i32; 3], [i32; 2])> {
+        tracks: &HashMap<Place, TrackShape>,
+        pos: Place,
+    ) -> Option<(Place, [i32; 2])> {
         let track = target_track(tracks, pos)?;
         let (_, at) = self.observers.iter().find(|o| o.0 == pos)?;
         Some((track, self.facing(at.edge, track, pos)))
@@ -716,12 +742,15 @@ impl Network {
         }
     }
 
-    /// The point on the track nearest `at` (within half a block) facing along `direction`, on
-    /// either way of its edge.
-    pub fn locate(&self, at: Vec3, direction: Vec3) -> Option<Point> {
+    /// The point on the track of level `dim` nearest `at` (within half a block) facing along
+    /// `direction`, on either way of its edge.
+    pub fn locate(&self, dim: usize, at: Vec3, direction: Vec3) -> Option<Point> {
         let g = &self.graph;
         let mut best: Option<(f64, usize, f64)> = None;
         for e in (0..g.edges.len()).step_by(2) {
+            if self.keys[g.edges[e].from].dim != dim {
+                continue;
+            }
             let span = g.length(e);
             let (t, d) = match &g.edges[e].turn {
                 None => {
@@ -777,8 +806,25 @@ mod tests {
 
     const UP: Vec3 = [0.0, 1.0, 0.0];
 
+    fn place(pos: [i32; 3]) -> Place {
+        Place { dim: 0, pos }
+    }
+
+    fn node(k: Key) -> NodeKey {
+        NodeKey { dim: 0, key: k }
+    }
+
+    fn build(
+        tracks: &HashMap<Place, TrackShape>,
+        curves: &Curves,
+        stations: &[Place],
+        signals: &[(Place, SignalType)],
+    ) -> Network {
+        Network::build_world(tracks, [(0, curves)], stations, signals, &HashMap::new())
+    }
+
     pub fn line(
-        tracks: &mut HashMap<[i32; 3], TrackShape>,
+        tracks: &mut HashMap<Place, TrackShape>,
         from: [i32; 3],
         step: [i32; 3],
         n: i32,
@@ -786,11 +832,11 @@ mod tests {
     ) {
         for i in 0..n {
             tracks.insert(
-                [
+                place([
                     from[0] + step[0] * i,
                     from[1] + step[1] * i,
                     from[2] + step[2] * i,
-                ],
+                ]),
                 shape,
             );
         }
@@ -800,40 +846,40 @@ mod tests {
     fn a_straight_line_is_one_edge_per_chunk() {
         let mut t = HashMap::new();
         line(&mut t, [1, 64, 3], [1, 0, 0], 10, TrackShape::Xo);
-        let n = Network::build(&t, &Curves::default(), &[], &[]);
+        let n = build(&t, &Curves::default(), &[], &[]);
         // Two nodes, one piece of track both ways.
         assert_eq!(n.graph.nodes.len(), 2);
         assert_eq!(n.graph.edges.len(), 2);
         assert!((n.graph.length(0) - 10.0).abs() < 1e-9);
         assert_eq!(n.graph.nodes[0], [1.0, 64.0, 3.5]);
         // Each block's centre on it.
-        let loc = n.blocks[&[4, 64, 3]];
+        let loc = n.blocks[&place([4, 64, 3])];
         assert!((loc.position - 3.5).abs() < 1e-9, "{loc:?}");
         // Over a chunk line: a node there.
         let mut t = HashMap::new();
         line(&mut t, [10, 64, 3], [1, 0, 0], 10, TrackShape::Xo);
-        let n = Network::build(&t, &Curves::default(), &[], &[]);
+        let n = build(&t, &Curves::default(), &[], &[]);
         assert_eq!(n.graph.nodes.len(), 3);
-        assert!(n.nodes.contains_key(&key([16.0, 64.0, 3.5])));
+        assert!(n.nodes.contains_key(&node(key([16.0, 64.0, 3.5]))));
         // A slope up and on: nodes where it bends.
         let mut t = HashMap::new();
         line(&mut t, [0, 64, 1], [0, 0, 1], 3, TrackShape::Zo);
         line(&mut t, [0, 64, 4], [0, 1, 1], 3, TrackShape::As);
         line(&mut t, [0, 67, 7], [0, 0, 1], 3, TrackShape::Zo);
-        let n = Network::build(&t, &Curves::default(), &[], &[]);
+        let n = build(&t, &Curves::default(), &[], &[]);
         assert_eq!(n.graph.edges.len(), 6, "{:?}", n.keys);
-        let slope = n.blocks[&[0, 65, 5]].edge;
+        let slope = n.blocks[&place([0, 65, 5])].edge;
         assert!((n.graph.length(slope) - 3.0 * 2f64.sqrt()).abs() < 1e-9);
         // A 45° bend is too sharp to run over (`canTravelTo`): Create's ramps onto a slope are
         // curves laid by the track item.
-        let onward = n.graph.onward(n.blocks[&[0, 64, 2]].edge);
+        let onward = n.graph.onward(n.blocks[&place([0, 64, 2])].edge);
         assert!(onward.is_empty());
         assert_eq!(n.graph.onward(slope).len(), 0);
     }
 
     /// Straight along x from x = -20 to 2 at z = 0, a quarter turn of radius 7.5 to the south,
     /// and straight on south at x = 10 from z = 8 to 30.
-    pub fn l_shape() -> (HashMap<[i32; 3], TrackShape>, Curves) {
+    pub fn l_shape() -> (HashMap<Place, TrackShape>, Curves) {
         let mut t = HashMap::new();
         line(&mut t, [-20, 64, 0], [1, 0, 0], 23, TrackShape::Xo);
         line(&mut t, [10, 64, 8], [0, 0, 1], 23, TrackShape::Zo);
@@ -852,18 +898,18 @@ mod tests {
     #[test]
     fn a_quarter_turn_joins_two_straights() {
         let (t, c) = l_shape();
-        let n = Network::build(&t, &c, &[], &[]);
+        let n = build(&t, &c, &[], &[]);
         let turn = (0..n.graph.edges.len())
             .find(|&e| n.graph.edges[e].turn.is_some())
             .unwrap();
         assert!((n.graph.length(turn) - 11.78).abs() < 0.05);
         // From the x straight, through the turn and onto the z straight.
-        let west = n.blocks[&[0, 64, 0]].edge;
+        let west = n.blocks[&place([0, 64, 0])].edge;
         let next = n.graph.onward(west);
         assert_eq!(next.len(), 1);
         let after = n.graph.onward(next[0]);
         assert_eq!(after.len(), 1);
-        let south = n.blocks[&[10, 64, 9]].edge;
+        let south = n.blocks[&place([10, 64, 9])].edge;
         assert!(after[0] == south || n.graph.edges[after[0]].to == n.graph.edges[south].from);
         // Nothing runs off the end of the curve sideways.
         assert!(n.graph.edges.iter().all(|e| e.from != e.to));
@@ -874,10 +920,10 @@ mod tests {
         let (mut t, c) = l_shape();
         // The x straight goes on past where the turn leaves.
         line(&mut t, [3, 64, 0], [1, 0, 0], 10, TrackShape::Xo);
-        let n = Network::build(&t, &c, &[], &[]);
-        let at = n.nodes[&key([3.0, 64.0, 0.5])];
+        let n = build(&t, &c, &[], &[]);
+        let at = n.nodes[&node(key([3.0, 64.0, 0.5]))];
         assert_eq!(n.graph.out[at].len(), 3);
-        let west = n.blocks[&[1, 64, 0]].edge;
+        let west = n.blocks[&place([1, 64, 0])].edge;
         let mut onward = n.graph.onward(west);
         onward.sort();
         assert_eq!(onward.len(), 2, "on east, or into the turn");
@@ -894,9 +940,9 @@ mod tests {
         line(&mut t, [6, 64, 5], [1, 0, 0], 5, TrackShape::Xo);
         line(&mut t, [5, 64, 0], [0, 0, 1], 5, TrackShape::Zo);
         line(&mut t, [5, 64, 6], [0, 0, 1], 5, TrackShape::Zo);
-        t.insert([5, 64, 5], TrackShape::CrO);
-        let n = Network::build(&t, &Curves::default(), &[], &[]);
-        let centre = n.nodes[&key([5.5, 64.0, 5.5])];
+        t.insert(place([5, 64, 5]), TrackShape::CrO);
+        let n = build(&t, &Curves::default(), &[], &[]);
+        let centre = n.nodes[&node(key([5.5, 64.0, 5.5]))];
         assert_eq!(n.graph.out[centre].len(), 4);
         let into = n.graph.out[centre]
             .iter()
@@ -911,25 +957,25 @@ mod tests {
         let mut t = HashMap::new();
         line(&mut t, [0, 64, 0], [1, 0, 0], 15, TrackShape::Xo);
         // Signals beside x = 5 and x = 10, a station beside x = 12.
-        let n = Network::build(
+        let n = build(
             &t,
             &Curves::default(),
-            &[[12, 64, 1]],
+            &[place([12, 64, 1])],
             &[
-                ([5, 64, 1], SignalType::Entry),
-                ([10, 64, -1], SignalType::Entry),
+                (place([5, 64, 1]), SignalType::Entry),
+                (place([10, 64, -1]), SignalType::Entry),
             ],
         );
         assert_eq!(n.signals.len(), 2);
         assert_eq!(n.stations.len(), 1);
-        let e = n.blocks[&[0, 64, 0]].edge;
+        let e = n.blocks[&place([0, 64, 0])].edge;
         let (a, b, c) = (n.section(e, 2.0), n.section(e, 7.0), n.section(e, 13.0));
         assert!(a != b && b != c && a != c);
         // At the signal: the section beyond it, either way.
         assert_eq!(n.section(e, 5.5), b);
         assert_eq!(n.section(Graph::reverse(e), 15.0 - 5.5), a);
         // A point found again by where it is.
-        let p = n.locate([7.25, 64.0, 0.5], [-1.0, 0.0, 0.0]).unwrap();
+        let p = n.locate(0, [7.25, 64.0, 0.5], [-1.0, 0.0, 0.0]).unwrap();
         assert_eq!(p.edge, Graph::reverse(e));
         assert!((p.position - 7.75).abs() < 1e-6);
     }
@@ -940,19 +986,19 @@ mod tests {
         line(&mut t, [0, 64, 0], [1, 0, 0], 20, TrackShape::Xo);
         // South of the track at x = 5: for trains running east; north at x = 10: west; both
         // sides at x = 15 (one boundary, a cross signal for the trains running west).
-        let n = Network::build(
+        let n = build(
             &t,
             &Curves::default(),
             &[],
             &[
-                ([5, 64, 1], SignalType::Entry),
-                ([10, 64, -1], SignalType::Entry),
-                ([15, 64, 1], SignalType::Entry),
-                ([15, 64, -1], SignalType::Cross),
+                (place([5, 64, 1]), SignalType::Entry),
+                (place([10, 64, -1]), SignalType::Entry),
+                (place([15, 64, 1]), SignalType::Entry),
+                (place([15, 64, -1]), SignalType::Cross),
             ],
         );
         assert_eq!(n.signals.len(), 3, "the two at x = 15 are one boundary");
-        let east = n.blocks[&[0, 64, 0]].edge;
+        let east = n.blocks[&place([0, 64, 0])].edge;
         let east_side = side_of(east);
         let at = |x: f64| {
             n.signals
@@ -967,9 +1013,9 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(at(5.5).blocks[east_side], [[5, 64, 1]]);
+        assert_eq!(at(5.5).blocks[east_side], [place([5, 64, 1])]);
         assert!(at(5.5).blocks[1 - east_side].is_empty());
-        assert_eq!(at(10.5).blocks[1 - east_side], [[10, 64, -1]]);
+        assert_eq!(at(10.5).blocks[1 - east_side], [place([10, 64, -1])]);
         assert!(at(10.5).blocks[east_side].is_empty());
         let both = at(15.5);
         assert_eq!(both.types[east_side], SignalType::Entry);
@@ -1007,20 +1053,20 @@ mod tests {
         assert_eq!(Target::pick([0; 3], TrackShape::Pd, [1.0, 0.0, 0.0]), None);
         // North of the track (where the rule of the right would make them westbound) and one
         // further away, and a signal with no pick beside x = 15.
-        let targets = HashMap::from([([5, 64, -1], east), ([10, 64, -3], west)]);
-        let n = Network::build_targeted(
+        let targets = HashMap::from([(place([5, 64, -1]), east), (place([10, 64, -3]), west)]);
+        let n = Network::build_world(
             &t,
-            &Curves::default(),
+            [(0, &Curves::default())],
             &[],
             &[
-                ([5, 64, -1], SignalType::Entry),
-                ([10, 64, -3], SignalType::Entry),
-                ([15, 64, -1], SignalType::Entry),
+                (place([5, 64, -1]), SignalType::Entry),
+                (place([10, 64, -3]), SignalType::Entry),
+                (place([15, 64, -1]), SignalType::Entry),
             ],
             &targets,
         );
         assert_eq!(n.signals.len(), 3);
-        let e = n.blocks[&[0, 64, 0]].edge;
+        let e = n.blocks[&place([0, 64, 0])].edge;
         let east_side = side_of(e);
         let at = |x: f64| {
             n.signals
@@ -1035,21 +1081,99 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(at(5.5).blocks[east_side], [[5, 64, -1]]);
-        assert_eq!(at(10.5).blocks[1 - east_side], [[10, 64, -3]]);
-        assert_eq!(at(15.5).blocks[1 - east_side], [[15, 64, -1]]);
+        assert_eq!(at(5.5).blocks[east_side], [place([5, 64, -1])]);
+        assert_eq!(at(10.5).blocks[1 - east_side], [place([10, 64, -3])]);
+        assert_eq!(at(15.5).blocks[1 - east_side], [place([15, 64, -1])]);
         // The marker's model turned against the trains it stands for.
         assert_eq!(
-            n.signal_marker([5, 64, -1]),
-            Some(([5, 64, 0], [-1, 0], false))
+            n.signal_marker(place([5, 64, -1])),
+            Some((place([5, 64, 0]), [-1, 0], false))
         );
         assert_eq!(
-            n.signal_marker([10, 64, -3]),
-            Some(([10, 64, 0], [1, 0], false))
+            n.signal_marker(place([10, 64, -3])),
+            Some((place([10, 64, 0]), [1, 0], false))
         );
         assert_eq!(
-            n.signal_marker([15, 64, -1]),
-            Some(([15, 64, 0], [1, 0], false))
+            n.signal_marker(place([15, 64, -1])),
+            Some((place([15, 64, 0]), [1, 0], false))
+        );
+    }
+
+    #[test]
+    fn levels_built_together_are_disjoint_graphs() {
+        // The same line of track at the same coordinates in two levels, a signal and a station
+        // beside each, and a train's wheel looked for in either.
+        let mut t = HashMap::new();
+        for dim in [0, 1] {
+            for x in 0..15 {
+                t.insert(
+                    Place {
+                        dim,
+                        pos: [x, 64, 0],
+                    },
+                    TrackShape::Xo,
+                );
+            }
+        }
+        let beside = |dim, x| Place {
+            dim,
+            pos: [x, 64, 1],
+        };
+        let c = Curves::default();
+        let n = Network::build_world(
+            &t,
+            [(0, &c), (1, &c)],
+            &[beside(0, 12), beside(1, 3)],
+            &[
+                (beside(0, 5), SignalType::Entry),
+                (beside(1, 5), SignalType::Cross),
+            ],
+            &HashMap::new(),
+        );
+        assert_eq!(
+            n.graph.edges.len(),
+            4,
+            "one piece of track both ways in each level"
+        );
+        let edge = |dim| {
+            n.blocks[&Place {
+                dim,
+                pos: [0, 64, 0],
+            }]
+                .edge
+        };
+        let (a, b) = (edge(0), edge(1));
+        assert_ne!(a / 2, b / 2);
+        assert!(n.graph.onward(a).is_empty() && n.graph.onward(b).is_empty());
+        for dim in [0, 1] {
+            let e = edge(dim);
+            assert_eq!(n.keys[n.graph.edges[e].from].dim, dim);
+            assert_eq!(n.keys[n.graph.edges[e].to].dim, dim);
+            assert!((n.graph.length(e) - 15.0).abs() < 1e-9);
+            let found = n.locate(dim, [7.25, 64.0, 0.5], [1.0, 0.0, 0.0]).unwrap();
+            assert_eq!(found.edge / 2, e / 2);
+        }
+        assert_eq!(n.stations.len(), 2);
+        assert_eq!(n.stations[0].0, beside(0, 12));
+        assert_eq!(n.stations[1].0, beside(1, 3));
+        assert_eq!(n.signals.len(), 2);
+        for (dim, kind) in [(0, SignalType::Entry), (1, SignalType::Cross)] {
+            let b = n
+                .signals
+                .iter()
+                .find(|b| b.blocks.iter().flatten().any(|p| p.dim == dim))
+                .unwrap();
+            assert!(
+                b.blocks
+                    .iter()
+                    .zip(b.types)
+                    .any(|(blocks, t)| !blocks.is_empty() && t == kind)
+            );
+        }
+        assert_ne!(
+            n.section(a, 2.0),
+            n.section(b, 2.0),
+            "sections never join across levels"
         );
     }
 }

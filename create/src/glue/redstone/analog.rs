@@ -24,6 +24,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::comparator as cmp;
+use create_engine::network::Place;
 use create_engine::parts::StateInfo;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -117,13 +118,14 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
             Block::BlazeBurner => Typed::Level(info.heat.map_or(0, cmp::blaze_burner)),
             Block::LitBlazeBurner => Typed::Level(cmp::lit_blaze_burner(info.soul)),
             Block::TrackSignal => Typed::Level(cmp::full(
-                d.railway.lights.get(&pos) == Some(&create_engine::trains::SignalState::Red),
+                d.railway.lights.get(&Place { dim, pos })
+                    == Some(&create_engine::trains::SignalState::Red),
             )),
             Block::TrackStation => Typed::Level(cmp::full(
                 d.railway
                     .trains
                     .iter()
-                    .any(|t| t.train.at_station == Some(pos)),
+                    .any(|t| t.train.at_station == Some(Place { dim, pos })),
             )),
             // `LecternControllerBlock.getAnalogOutputSignal`: always 15.
             Block::LecternController => Typed::Level(15),

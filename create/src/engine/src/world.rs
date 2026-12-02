@@ -1507,6 +1507,7 @@ impl CreateWorld {
             d.brass.insert(pos, b);
             d.brass_initialize.push(pos);
         }
+        let place = crate::network::Place { dim, pos };
         match block {
             Block::TrackSignal => {
                 let kind = if info.cross_signal {
@@ -1515,16 +1516,16 @@ impl CreateWorld {
                     crate::network::SignalType::Entry
                 };
                 // `SignalBlock.getStateForPlacement`: its power is read when it is placed.
-                if !d.railway.signals.contains_key(&pos) {
+                if !d.railway.signals.contains_key(&place) {
                     d.redstone.push(pos);
                 }
-                d.railway.add_signal(pos, kind, info.powered);
+                d.railway.add_signal(place, kind, info.powered);
             }
-            Block::TrackStation => d.railway.add_station(pos),
+            Block::TrackStation => d.railway.add_station(place),
             Block::TrackObserver => {
-                d.railway.add_observer(pos, info.powered);
+                d.railway.add_observer(place, info.powered);
                 let filtered = d.observer_filters.contains_key(&pos);
-                d.railway.set_observer_filtered(pos, filtered);
+                d.railway.set_observer_filtered(place, filtered);
             }
             // `initialize`: an interface or contraption controls read their power when they join
             // (their own states change only as they are placed).
@@ -1543,7 +1544,7 @@ impl CreateWorld {
             Block::ControllerRail => d.rail_checks.push(pos),
             Block::Track => d
                 .railway
-                .set_track(pos, info.track.unwrap_or(crate::track::TrackShape::Zo)),
+                .set_track(place, info.track.unwrap_or(crate::track::TrackShape::Zo)),
             _ => {}
         }
         if block == Block::GantryShaft {
@@ -2255,7 +2256,9 @@ impl CreateWorld {
         if let Some(b) = rail(old)
             && rail(new) != Some(b)
         {
-            self.dims[dim].railway.remove(pos);
+            self.dims[dim]
+                .railway
+                .remove(crate::network::Place { dim, pos });
         }
         // `BeltTunnelBlock.neighborChanged`: only a change of the block below asks `canSurvive`.
         if old != new {
@@ -2738,7 +2741,7 @@ impl CreateWorld {
         d.kinetics.column_unloaded(cx, cz);
         d.unloaded_columns.insert((cx, cz));
         // Its track leaves the graph; trains standing in it leave with it (saved with it).
-        d.railway.column_unloaded(cx, cz);
+        d.railway.column_unloaded(dim, cx, cz);
         d.lifts.column_unloaded(cx, cz);
         d.displays.column_unloaded(cx, cz);
         d.levers.column_unloaded(cx, cz);
@@ -5647,7 +5650,7 @@ impl CreateWorld {
     pub fn column_trains(&mut self, dim: usize, cx: i32, cz: i32) -> Vec<TrainOnTrack> {
         let r = &mut self.dims[dim].railway;
         let mut out = Vec::new();
-        for t in r.trains.iter_mut().filter(|t| t.column == (cx, cz)) {
+        for t in r.trains.iter_mut().filter(|t| t.column == (dim, cx, cz)) {
             t.train.remember(&r.net);
             out.push(t.clone());
         }
@@ -10009,17 +10012,30 @@ mod tests {
         ));
         w.block_changed(0, [0, 0, 0], 0, 10);
         assert_eq!(w.take_redstone(0), [[0, 0, 0]], "placed: its power is read");
-        let s = w.dims[0].railway.signals[&[0, 0, 0]];
+        let s = w.dims[0].railway.signals[&crate::network::Place {
+            dim: 0,
+            pos: [0, 0, 0],
+        }];
         assert_eq!((s.kind, s.powered), (SignalType::Entry, false));
         w.block_changed(0, [0, 0, 0], 10, 11);
         assert!(w.take_redstone(0).is_empty());
-        assert!(w.dims[0].railway.signals[&[0, 0, 0]].powered);
+        assert!(
+            w.dims[0].railway.signals[&crate::network::Place {
+                dim: 0,
+                pos: [0, 0, 0]
+            }]
+                .powered
+        );
         w.neighbor_changed(0, [0, 0, 0], 11);
         assert_eq!(w.take_redstone(0), [[0, 0, 0]], "a neighbour changed");
         assert_eq!(w.powered(11), Some(true));
         w.block_changed(0, [0, 0, 0], 11, 12);
         assert_eq!(
-            w.dims[0].railway.signals[&[0, 0, 0]].kind,
+            w.dims[0].railway.signals[&crate::network::Place {
+                dim: 0,
+                pos: [0, 0, 0]
+            }]
+                .kind,
             SignalType::Cross
         );
         w.block_changed(0, [0, 0, 0], 12, 0);

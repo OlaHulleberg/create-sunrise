@@ -17,6 +17,7 @@ use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
     ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost,
 };
+use create_engine::network::Place;
 use std::cell::RefCell;
 
 /// Server to client: the station's view; client to server: what was done on the screen.
@@ -277,7 +278,8 @@ pub fn forget() {
 /// The station's view now.
 fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     let dim = lv.dim;
-    let name = with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned()).flatten()?;
+    let place = Place { dim, pos };
+    let name = with_world(|w| w.dims[dim].railway.stations.get(&place).cloned()).flatten()?;
     let assembling = assembly::assembling(dim, pos);
     let bogeys = if assembling {
         assembly::assembly_track(lv, pos).map_or(0, |(_, b)| b.len() as i32)
@@ -291,11 +293,11 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
         let t = r
             .trains
             .iter()
-            .find(|t| t.train.bound && t.train.at_station == Some(pos))
+            .find(|t| t.train.bound && t.train.at_station == Some(place))
             .or_else(|| {
                 r.trains
                     .iter()
-                    .filter(|t| t.train.nav.as_ref().is_some_and(|n| n.station == pos))
+                    .filter(|t| t.train.nav.as_ref().is_some_and(|n| n.station == place))
                     .min_by(|a, b| {
                         let d = |t: &&create_engine::trains::TrainOnTrack| {
                             t.train.nav.as_ref().map_or(f64::MAX, |n| n.distance)
@@ -303,7 +305,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
                         d(a).total_cmp(&d(b))
                     })
             })?;
-        let present = t.train.at_station == Some(pos);
+        let present = t.train.at_station == Some(place);
         Some(TrainView {
             id: t.id,
             name: t.name.clone(),
@@ -417,7 +419,13 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         return;
     };
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].railway.stations.contains_key(&pos)) != Some(true) {
+    if with_world(|w| {
+        w.dims[dim]
+            .railway
+            .stations
+            .contains_key(&Place { dim, pos })
+    }) != Some(true)
+    {
         return;
     }
     match edit {
@@ -449,7 +457,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
             })
             .flatten();
             if let Some(c) = column {
-                super::super::persist::mark_unsaved(dim, [c.0, c.1]);
+                super::super::persist::mark_unsaved(c.0, [c.1, c.2]);
             }
         }
         Edit::DropSchedule { .. } => {
@@ -485,7 +493,7 @@ fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
     let dim = lv.dim;
     let changed = with_world(|w| {
         let r = &mut w.dims[dim].railway;
-        match r.stations.get_mut(&pos) {
+        match r.stations.get_mut(&Place { dim, pos }) {
             Some(n) if *n != name => {
                 *n = name;
                 true
@@ -1465,9 +1473,15 @@ pub fn debug_command(
                 let Some(train) = assembly::present_train(dim, pos) else {
                     return format!("no train at {pos:?}");
                 };
-                let here = with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned())
-                    .flatten()
-                    .unwrap_or_default();
+                let here = with_world(|w| {
+                    w.dims[dim]
+                        .railway
+                        .stations
+                        .get(&Place { dim, pos })
+                        .cloned()
+                })
+                .flatten()
+                .unwrap_or_default();
                 let schedule = create_engine::schedule::Schedule {
                     entries: vec![
                         create_engine::schedule::Entry::station(&rest.join(" "), Vec::new()),

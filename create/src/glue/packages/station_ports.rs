@@ -23,6 +23,7 @@ use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, ItemStack, PlayerRef,
     Registrar, Tag,
 };
+use create_engine::network::Place;
 use create_engine::package;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -399,7 +400,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
                 .railway
                 .trains
                 .iter()
-                .filter_map(|t| Some((t.id, t.cars.len(), t.train.at_station?)))
+                .filter_map(|t| Some((t.id, t.cars.len(), t.train.at_station?.pos)))
                 .collect()
         })
         .unwrap_or_default();
@@ -462,7 +463,7 @@ pub(crate) fn package_stations(
     lv: &ServerLevel<'_>,
     fetch: Option<&str>,
     aboard: &[ItemStack],
-) -> Vec<[i32; 3]> {
+) -> Vec<Place> {
     let dim = lv.dim;
     let ports: Vec<([i32; 3], StationPort)> = PORTS.with_borrow(|m| {
         m.iter()
@@ -470,10 +471,11 @@ pub(crate) fn package_stations(
             .flat_map(|(k, l)| l.iter().map(|p| (k.1, p.clone())))
             .collect()
     });
-    let stations: Vec<[i32; 3]> =
+    let stations: Vec<Place> =
         with_world(|w| w.dims[dim].railway.stations.keys().copied().collect()).unwrap_or_default();
-    let mut out: Vec<[i32; 3]> = Vec::new();
+    let mut out: Vec<Place> = Vec::new();
     for (station, port) in ports {
+        let station = Place { dim, pos: station };
         if !stations.contains(&station) || out.contains(&station) {
             continue;
         }

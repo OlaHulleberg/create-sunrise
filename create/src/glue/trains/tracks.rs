@@ -27,7 +27,7 @@ use crate::platform::{
     OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
-use create_engine::network::Target;
+use create_engine::network::{Place, Target};
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{self, End, Failure, Request, TrackShape};
 use create_engine::track_curves::Saved;
@@ -887,8 +887,10 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                     .as_ref()
                     .and_then(|e| e.data(&*lv.host))
                     .and_then(|d| data_target(pos, &d));
-                with_world(|w| w.dims[dim].railway.set_signal_target(pos, target));
-                let state = with_world(|w| w.dims[dim].railway.lights.get(&pos).copied()).flatten();
+                let place = Place { dim, pos };
+                with_world(|w| w.dims[dim].railway.set_signal_target(place, target));
+                let state =
+                    with_world(|w| w.dims[dim].railway.lights.get(&place).copied()).flatten();
                 if let Some(entity) = entity {
                     set_light(lv.host, entity, state.unwrap_or_default());
                 }
@@ -1095,7 +1097,8 @@ fn use_signal(
             return deny(lv, "invalid");
         };
         let dim = lv.dim;
-        let overlap = with_world(|w| w.dims[dim].railway.net.signal_overlap(pos)).flatten();
+        let overlap =
+            with_world(|w| w.dims[dim].railway.net.signal_overlap(Place { dim, pos })).flatten();
         match overlap {
             None => return deny(lv, "invalid"),
             Some(true) => return deny(lv, "occupied"),
@@ -1195,7 +1198,11 @@ impl ItemPart for SignalItem {
         if entity.merge_data(&mut *lv.host, data).is_err() {
             return;
         }
-        with_world(|w| w.dims[dim].railway.set_signal_target(pos, Some(target)));
+        with_world(|w| {
+            w.dims[dim]
+                .railway
+                .set_signal_target(Place { dim, pos }, Some(target))
+        });
         for hand in [crate::platform::Hand::Main, crate::platform::Hand::Off] {
             if let Some(stack) = items::held(&*lv.host, player, hand)
                 && stack_pick(&stack).is_some()
@@ -1240,10 +1247,10 @@ pub fn signal_state_of(data: &Compound) -> SignalState {
 }
 
 /// Signal lights that changed in the railway's tick (None: the signal is gone).
-pub fn lights_changed(lv: &mut ServerLevel<'_>, lights: &[([i32; 3], Option<SignalState>)]) {
-    for &(pos, state) in lights {
+pub fn lights_changed(lv: &mut ServerLevel<'_>, lights: &[(Place, Option<SignalState>)]) {
+    for &(place, state) in lights {
         if let Some(state) = state
-            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+            && let Some(entity) = lv.host.block_entity(lv.level, place.pos)
         {
             set_light(lv.host, entity, state);
         }

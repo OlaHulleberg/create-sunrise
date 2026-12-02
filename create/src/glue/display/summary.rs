@@ -101,8 +101,8 @@ pub(super) fn populate(config: &mut Config, station: Option<&str>) {
 
 /// The name of the station at `pos`, if it is one.
 pub(super) fn station_name(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
-    let dim = lv.dim;
-    with_world(|w| w.dims[dim].railway.stations.get(&pos).cloned()).flatten()
+    let place = create_engine::network::Place { dim: lv.dim, pos };
+    with_world(|w| w.dims[lv.dim].railway.stations.get(&place).cloned()).flatten()
 }
 
 /// The stations whose standing train asked for its display links to refresh
@@ -112,11 +112,12 @@ pub(super) fn stations_to_tell(dim: usize) -> Vec<[i32; 3]> {
         let mut out = Vec::new();
         for t in &mut w.dims[dim].railway.trains {
             if let Some(at) = t.train.at_station
+                && at.dim == dim
                 && t.runtime.display_update
                 && t.schedule.is_some()
             {
                 t.runtime.display_update = false;
-                out.push(at);
+                out.push(at.pos);
             }
         }
         out

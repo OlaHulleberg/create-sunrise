@@ -159,12 +159,15 @@ pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
             let m = r
                 .net
                 .signal_marker(*p)
-                .map(|(t, d, dual)| (t, d, u8::from(dual)));
-            (*p, m)
+                .map(|(t, d, dual)| (t.pos, d, u8::from(dual)));
+            (p.pos, m)
         });
         let observers = r.observers.keys().map(|p| {
-            let m = r.net.observer_marker(&r.tracks, *p).map(|(t, d)| (t, d, 2));
-            (*p, m)
+            let m = r
+                .net
+                .observer_marker(&r.tracks, *p)
+                .map(|(t, d)| (t.pos, d, 2));
+            (p.pos, m)
         });
         signals.chain(observers).collect()
     })
@@ -246,10 +249,10 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
         r.stations
             .keys()
             .map(|p| {
-                let target =
-                    create_engine::network::target_track(&r.tracks, *p).map(|t| (t, r.tracks[&t]));
+                let target = create_engine::network::target_track(&r.tracks, *p)
+                    .map(|t| (t.pos, r.tracks[&t]));
                 let present = r.trains.iter().any(|t| t.train.at_station == Some(*p));
-                (*p, target, present, r.assembling.get(p).copied())
+                (p.pos, target, present, r.assembling.get(p).copied())
             })
             .collect()
     })
