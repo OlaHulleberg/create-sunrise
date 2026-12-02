@@ -56,6 +56,8 @@ Found, then fixed: while the glue opened the menu itself (`player.open_menu`), t
 
 Changes beyond the merge: the postbox and frogport on `minecraft:barrel` in `create-data` with their regenerated data (from `b62e837`; the frogport now carries the barrel's `facing` and `open`, never read) and a use handler that returns `None`; the generated `package_port.json` from `create-data compile` (only that file of its output; the rest of what it writes differs from the committed data and was not committed); in `port_screen`, `client_message` returns when address and mode are unchanged, accepts within 20 blocks and refuses spectators and adventure players (`Player::game_mode` was readable), and `open` returns when the menu is refused.
 
+Sneaking and off-hand clicks (empty hands, a package in hand, on both blocks): the postbox and frogport answer `Fail`, as Create's `PASS_TO_DEFAULT` opens nothing; nothing opened with a sneaking click, empty or with a package. `open`: with the glue's write disabled, the barrel template left `open=false` while the menu was open, so the game does not drive it and the glue's `set_postbox_open` (write and sound) is kept; the sound itself was not heard (headless).
+
 Also run: a stone block by click and by shift-click is refused (carried stays, port unchanged); a package shift-clicked from the inventory lands in the first free slot.
 
 Not run: the open and close sounds (headless); two viewers at once (one client only); a disconnect with it open; a funnel or a train moving packages while the menu is open; the frogport head; the clipboard click; editing the address (the typed text did not reach the screen's field through `sunrise-ctl`).

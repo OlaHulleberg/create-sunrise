@@ -390,8 +390,9 @@ fn use_postbox(
     hand: Hand,
     back: bool,
 ) -> Option<InteractionResult> {
+    // Create's `PASS_TO_DEFAULT` opens nothing; `None` here would let the game open a bare menu.
     if back || hand != Hand::Main {
-        return None;
+        return Some(InteractionResult::Fail);
     }
     let _ = block;
     if super::packages::port_clipboard(lv, player, pos) {

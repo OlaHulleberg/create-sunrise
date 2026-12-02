@@ -1791,8 +1791,9 @@ pub(crate) fn use_port(
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
+    // Create's `PASS_TO_DEFAULT` opens nothing; `None` would let the game open a bare menu.
     if player.entity().is_shift_key_down(&*host) == Some(true) {
-        return None;
+        return Some(InteractionResult::Fail);
     }
     if click.hand != Hand::Main {
         return Some(InteractionResult::Success);
