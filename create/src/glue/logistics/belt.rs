@@ -1459,10 +1459,11 @@ pub fn join_passengers(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let joined = with_world(|w| {
-            w.dims[dim]
-                .belts
-                .get_mut(&c)
-                .is_some_and(|b| b.passengers.inside(id, pos, seg, at))
+            let turning = w.speed(dim, c).unwrap_or(0.0) != 0.0;
+            w.dims[dim].belts.get_mut(&c).is_some_and(|b| {
+                b.passengers.open(turning);
+                b.passengers.inside(id, pos, seg, at)
+            })
         })
         .unwrap_or(false);
         if !joined {

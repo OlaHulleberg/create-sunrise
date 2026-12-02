@@ -1064,7 +1064,7 @@ impl BlockEntityTicks {
         let Some(b) = world.dims[dim].belts.get_mut(&c) else {
             return false;
         };
-        if !b.items.is_empty() {
+        if !b.items.is_empty() || (rpm != 0.0 && !b.passengers.is_empty()) {
             return true;
         }
         let speed = crate::belt::direction_aware_speed(rpm, b.segment.facing);
@@ -9281,6 +9281,21 @@ mod tests {
         assert_eq!(
             b.items.items[0].inserted_from,
             Some(crate::kinetics::Dir::Up)
+        );
+    }
+
+    #[test]
+    fn an_empty_turning_belt_turns_once_something_rides_it() {
+        let mut w = item_belt_world(32.0);
+        assert_eq!(w.block_entity_ticks(0, 0).next(&mut w), None);
+        let c = [0, 8, 0];
+        let seg = w.dims[0].belts[&c].segment;
+        let passengers = &mut w.dims[0].belts.get_mut(&c).unwrap().passengers;
+        passengers.open(true);
+        assert!(passengers.inside(7, c, seg, c));
+        assert_eq!(
+            w.block_entity_ticks(0, 0).next(&mut w),
+            Some(EntityTurn::Belt(c))
         );
     }
 

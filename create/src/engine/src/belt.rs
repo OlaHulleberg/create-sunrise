@@ -1758,6 +1758,14 @@ impl Passengers {
         self.0.as_ref().is_none_or(|m| m.is_empty())
     }
 
+    /// The map `BeltBlockEntity.tick` makes on its first turning tick. The port turns an empty
+    /// belt only when something rides it, so an entity coming onto a turning belt makes it here.
+    pub fn open(&mut self, turning: bool) {
+        if turning {
+            self.0.get_or_insert_with(Default::default);
+        }
+    }
+
     /// The ids, in order.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.0.iter().flat_map(|m| m.keys().copied())
