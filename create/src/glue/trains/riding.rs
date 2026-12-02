@@ -568,6 +568,86 @@ mod tests {
         assert_eq!(fate(false, false, None), Fate::Off);
     }
 
+    /// A train with one carriage shown whole in level 0, standing nowhere on a track.
+    fn train_here(id: u32) -> create_engine::trains::TrainOnTrack {
+        use create_engine::trains::{CarriageShape, Dimensional, Train, TrainOnTrack};
+        TrainOnTrack {
+            id,
+            train: Train {
+                points: Vec::new(),
+                bogeys: Vec::new(),
+                carriages: vec![CarriageShape {
+                    first: 0,
+                    two: false,
+                    bogey_spacing: 3,
+                }],
+                spacing: Vec::new(),
+                double_ended: false,
+                speed: 0.0,
+                nav: None,
+                at_station: None,
+                manual: None,
+                throttle: 1.0,
+                reserved: Vec::new(),
+                placed: Vec::new(),
+                bound: false,
+                stalled: false,
+                speed_before_stall: None,
+                derailed: false,
+                backwards: false,
+                presence: vec![vec![Dimensional {
+                    dim: 0,
+                    position_anchor: None,
+                    rotation_anchors: [None, None],
+                    pivot: None,
+                    discard_ticks: 0,
+                    cutoff: 0.0,
+                    range_changed: false,
+                    shown: false,
+                }]],
+            },
+            cars: Vec::new(),
+            heading: [1, 0],
+            schedule: None,
+            runtime: create_engine::schedule::Runtime::new(),
+            idle: 0,
+            column: (0, 0, 0),
+            sent_tick: 0,
+            sent_edge: usize::MAX,
+            fresh: true,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_rider_whose_seat_is_taken_keeps_waiting_for_it() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_rider_whose_seat_is_taken_keeps_waiting_for_it",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                world.railway.trains.push(train_here(3));
+                s.join(7);
+                with_test_world(world, || {
+                    SEATS.with_borrow_mut(|v| {
+                        v.push(on_seat(8));
+                        v.push(waiting(State::Crossing { player: true }, SEAT, 7));
+                    });
+                    seat_crossing(&mut s.level());
+                    // Someone else sits there: the sit is refused and the rider still waits.
+                    assert_eq!(
+                        SEATS.with_borrow(|v| v.iter().filter(|v| v.rider == 7).count()),
+                        1
+                    );
+                    assert_eq!(riders_of(3).len(), 2);
+                    forget();
+                });
+            },
+        );
+    }
+
     #[test]
     fn the_seat_table_saves_what_sits_or_crosses_and_forgets_a_train_gone() {
         isolated_assembly(
