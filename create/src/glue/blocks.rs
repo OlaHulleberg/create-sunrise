@@ -215,11 +215,6 @@ impl BlockPart for TemplateBlock {
     }
 }
 
-/// The Create block a client's `state` is.
-fn client_block(host: &dyn Host, state: BlockState) -> Option<Block> {
-    super::client_table(host, |t| t.get(states::id(state)?).map(|(b, _)| b)).flatten()
-}
-
 /// The client's answer to `useItemOn` on these blocks, as Create's returns it on a client: a
 /// valve handle has none (its turn is `onBlockActivated`, `board::right_click`'s), a toolbox
 /// (`ToolboxBlock.useItemOn`) takes every click but a sneaking one (a recolour or its menu).
@@ -227,7 +222,7 @@ fn predict_item_on(
     host: &mut dyn crate::platform::ClientHost,
     event: &UseItemOnEvent<'_>,
 ) -> Option<InteractionResult> {
-    let block = client_block(&*host, event.state)?;
+    let block = super::client_state(&*host, event.state)?.0;
     if dye::is_valve_handle(block) {
         return Some(InteractionResult::TryWithEmptyHand);
     }
@@ -250,7 +245,7 @@ fn predict_without_item(
     host: &mut dyn crate::platform::ClientHost,
     event: &UseWithoutItemEvent<'_>,
 ) -> Option<InteractionResult> {
-    let block = client_block(&*host, event.state)?;
+    let block = super::client_state(&*host, event.state)?.0;
     if dye::is_sliding_door(block)
         || matches!(block, Block::TrainTrapdoor | Block::FramedGlassTrapdoor)
     {
