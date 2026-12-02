@@ -10,6 +10,7 @@
 | Large carriage 10x3x3 stone, controls, seat | drawn | draws (`large.png`) |
 | World saved on `main` with a train, loaded on the branch | drawn | zero `block_display`; carriage draws as on `main` (`om_loaded2.png` against `om_main.png`, same picture) |
 | Nobody seated, `go`: train leaves and a player on the roof rides along | the stand-in carries riders | with the stand-in saved: left at once, stand-in and roof rider moved 193.5 to 51.5 together; with it unsaved the train never left |
+| Chest minecart with a plank and a `mechanical_drill[facing=east]` glued on it, assembled by a powered assembler, run over a straight, an ascending rail and a curve, two stones in the drill's line | Cart draws with its blocks and follows the rails | Drew and followed straight, slope (y 149 to 150) and the curve to z 203.4 (`shots/one-renderer/cart_00..30.png`); no jitter seen. The drill did not break the stones, and neither does `main` on the same rig (the drill has no rotation source), so that is a rig fact |
 
 Not run: levers and wheels (controls engage, "Now controlling", but W held 5 s did not move the train under `sunrise-ctl`; not compared with main), inverted controls, portal, minecart and its drill, doors, culling at the screen edge, light in a tunnel, synced size of the large carriage.
 
