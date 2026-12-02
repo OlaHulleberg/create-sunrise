@@ -143,7 +143,18 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         job, side, portal, ..
     } in ASKS.with_borrow_mut(|a| take_for(a, |a| a.to == dim))
     {
-        let (outcome, at) = lay(lv, &job, side, portal);
+        let Some((outcome, at)) = lay(lv, &job, side, portal) else {
+            // The write was refused for now: ask again on this level's next tick.
+            ASKS.with_borrow_mut(|a| {
+                a.push(Ask {
+                    to: dim,
+                    job,
+                    side,
+                    portal,
+                })
+            });
+            continue;
+        };
         let far = Place { dim, pos: at };
         ANSWERS.with_borrow_mut(|a| {
             a.push(Answer {
@@ -238,13 +249,18 @@ fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3
 
 /// The far level's half: the track beside the portal at `portal`, bound to the first track.
 /// The position is the track laid, or what stood in the way.
-fn lay(lv: &mut ServerLevel<'_>, job: &Job, side: Dir, portal: [i32; 3]) -> (Outcome, [i32; 3]) {
+fn lay(
+    lv: &mut ServerLevel<'_>,
+    job: &Job,
+    side: Dir,
+    portal: [i32; 3],
+) -> Option<(Outcome, [i32; 3])> {
     let dim = lv.dim;
     let _ = lv
         .level
         .load_chunk(&mut *lv.host, [portal[0] >> 4, portal[2] >> 4]);
     if lv.block_name(portal).as_deref() != Some(PORTAL) {
-        return (Outcome::Missing, portal);
+        return Some((Outcome::Missing, portal));
     }
     let axis = lv
         .block_state(portal)
@@ -252,7 +268,7 @@ fn lay(lv: &mut ServerLevel<'_>, job: &Job, side: Dir, portal: [i32; 3]) -> (Out
     let axis = match axis.as_deref() {
         Some("x") => Axis::X,
         Some("z") => Axis::Z,
-        _ => return (Outcome::Missing, portal),
+        _ => return Some((Outcome::Missing, portal)),
     };
     let exit = portal::exit_track(side, portal, axis);
     let _ = lv
@@ -262,17 +278,20 @@ fn lay(lv: &mut ServerLevel<'_>, job: &Job, side: Dir, portal: [i32; 3]) -> (Out
         .block_state(exit.pos)
         .filter(|s| lv.host.block_states().replaceable(*s) == Some(true));
     let Some(existing) = existing else {
-        return (Outcome::Blocked(exit.pos), exit.pos);
+        return Some((Outcome::Blocked(exit.pos), exit.pos));
     };
     let shape = TrackShape::as_portal(exit.facing).name();
     let Some(state) = with_props(&*lv.host, job.state, &[("shape", shape), ("turn", "true")])
     else {
         crate::create_log!("[create] a track state has no portal shape {shape}");
-        return (Outcome::Missing, portal);
+        return Some((Outcome::Missing, portal));
     };
     let water = is_water_source(&*lv.host, existing);
     let state = with_waterlogged(&*lv.host, state, water);
-    lv.set_state(exit.pos, state, update_all());
+    // A write that fails lays nothing, binds nothing and reports nothing: it is asked again.
+    lv.level
+        .set_block(&mut *lv.host, exit.pos, state, update_all())
+        .ok()?;
     with_world(|w| {
         let first = Place {
             dim: job.dim,
@@ -282,7 +301,7 @@ fn lay(lv: &mut ServerLevel<'_>, job: &Job, side: Dir, portal: [i32; 3]) -> (Out
             .set_portal(Place { dim, pos: exit.pos }, Some(first));
         w.mark_unsaved(dim, exit.pos);
     });
-    (Outcome::Linked, exit.pos)
+    Some((Outcome::Linked, exit.pos))
 }
 
 /// The far level answered: lay this end when it laid its own, then the next side.
@@ -397,7 +416,7 @@ mod tests {
     /// the answer for the Nether's tracks.
     fn ask(s: &mut TestServer) {
         let job = job(s);
-        let (outcome, pos) = lay(&mut s.level(), &job, Dir::East, EXIT_PORTAL);
+        let (outcome, pos) = lay(&mut s.level(), &job, Dir::East, EXIT_PORTAL).unwrap();
         ANSWERS.with_borrow_mut(|a| {
             a.push(Answer {
                 job,
@@ -450,6 +469,42 @@ mod tests {
                     assert_eq!(ends, Some((Some(at(0, FAR)), Some(at(1, FIRST)))));
                     assert!(s.destroyed.is_empty());
                     assert!(ANSWERS.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_far_write_lays_nothing_and_is_asked_again() {
+        isolated_assembly(
+            "glue::trains::portal::tests::a_refused_far_write_lays_nothing_and_is_asked_again",
+            || {
+                let (mut s, world) = fixture(PORTAL_Z, AIR);
+                with_test_world(world, || {
+                    with_world(|w| w.ensure_dimension(1));
+                    s.unavailable.insert(FAR);
+                    let job = job(&mut s);
+                    ASKS.with_borrow_mut(|a| {
+                        a.push(Ask {
+                            to: 0,
+                            job,
+                            side: Dir::East,
+                            portal: EXIT_PORTAL,
+                        })
+                    });
+                    tick_both(&mut s);
+                    assert_eq!(s.blocks[&FAR], s.state(AIR));
+                    assert_eq!(s.blocks[&FIRST], s.state(TRACK_XO));
+                    assert!(ANSWERS.with_borrow(Vec::is_empty));
+                    assert_eq!(ASKS.with_borrow(Vec::len), 1);
+                    assert!(s.destroyed.is_empty());
+                    // The level can be written again: the same ask now links both ends.
+                    s.unavailable.clear();
+                    tick_both(&mut s);
+                    tick_both(&mut s);
+                    assert_eq!(s.blocks[&FAR], s.state(TRACK_TW_TURN));
+                    assert_eq!(s.blocks[&FIRST], s.state(TRACK_TE_TURN));
+                    assert!(ASKS.with_borrow(Vec::is_empty));
                 });
             },
         );

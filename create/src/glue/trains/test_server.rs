@@ -222,6 +222,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(super) unloaded: HashSet<[i32; 2]>,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
+    /// Writes here answer `Unavailable`, as a level that is not ticking does.
+    pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
     /// state, as a neighbour update would, while still reporting its own success.
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
@@ -298,6 +300,7 @@ impl TestServer {
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
+            unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
             writes: Vec::new(),
@@ -1062,6 +1065,9 @@ impl LevelBlocksBackendMut for TestServer {
         state: BlockState,
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
+        if self.unavailable.contains(&pos) {
+            return Err(LevelWriteError::Unavailable);
+        }
         self.writes.push((pos, state, flags));
         self.glue_at_write
             .push(with_world(|w| w.dims[0].glue.clone()));
