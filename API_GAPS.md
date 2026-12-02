@@ -40,6 +40,10 @@ API, and remove it once the API has it and the port uses it.
   stack keeps one stack once a machine took from it, and the rest lies beside it as further items, where Create keeps
   it as the one entity. Create uses: calls vanilla `ItemEntity.setItem`
   ([`BasinBlock.java:149`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlock.java#L149), `updateEntityAfterFallOn`). Not filed.
+- **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
+  takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
+  block can be sent through it. Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
+  `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). Not filed.
 
 ## Contraptions
 

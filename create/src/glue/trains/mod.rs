@@ -17,7 +17,8 @@
 //!   display the server moves with its carriage, bogey or cart (`CarriageContraptionVisual`,
 //!   `StandardBogeyVisual`, `OrientedContraptionEntity`'s drawing).
 //! - `riding`: carriage seats, a player sitting on an item display stand-in the server keeps on
-//!   the seat.
+//!   the seat, and taken across a portal with the seat's part of the carriage
+//!   (`Carriage.DimensionalCarriageEntity.dismountPlayer`).
 //! - [`TrainControls`] (`controls`, `client`): clicks on carriages, driving by the controls'
 //!   keys and the train HUD.
 //! - [`Carts`] (`carts`, `coupling_draw`): cart assemblers acting on the carts that pass them,
