@@ -1,3 +1,14 @@
+## The railway as world data (#711) in game on Dev `ba1f24e` (branch `cs-integrator-railway-world-data`)
+
+| Case | Create | Port |
+|---|---|---|
+| Train sent A to B (60 blocks), player teleported 640 blocks away for 45 s, then back | the train runs on and arrives | Train at B, none at A |
+| Quit with the train mid-route (neither station holds it, player far away), reload | it still arrives | Train at B after the reload |
+| World saved on main with a train standing at A, loaded on the branch | the train is there once | Train at A; sent to B it left A empty (one train); reloaded twice more, one train each time |
+| Player seated on the carriage, train ran to A, quit and reload | still seated | Same seat (vehicle at the carriage's seat position, x 54.46), train at A |
+
+Not run: cargo changed on a parked train then reload; a portal crossing with riders (covered on the portal branch before this merge); the second quit on the main-saved world was done once per case above, not as a separate pass.
+
 ## Portal tracks (#294) in game on Dev `ba1f24e` (branch `cs-integrator-portal-tracks`)
 
 | Case | Create | Port |
