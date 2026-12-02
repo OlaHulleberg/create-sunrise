@@ -8,7 +8,7 @@
 //! ([`resolve`]) finds the exit and asks the far level; that level's own tick lays its end and
 //! answers; and the first track's level lays its own on its next tick. A link takes a few ticks
 //! more than Create's; a forced chunk keeps the far level ticking meanwhile, let go of when the end is
-//! laid or the server stops ([`release`]).
+//! laid.
 //! The rules are the engine's (`create_engine::portal`).
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
@@ -16,13 +16,17 @@ use super::super::world::{level_index, with_world};
 use super::tracks::shape_of;
 use super::{property, with_props};
 use crate::platform::text::TextStyle;
-use crate::platform::{BlockState, HostBlockStates, LevelRef, ServerHost, Text};
+use crate::platform::{
+    BlockState, HostBlockStates, LevelRef, LoadingValidationCallback, Registrar, ServerHost, Text,
+    TicketController, TicketOwner,
+};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
 use create_engine::portal::{self, Attempt, Finish, Outcome};
 use create_engine::track::TrackShape;
 use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
 
 /// `PortalTrackProvider.isSupportedPortal`: Create's default, the Nether's portal.
 const PORTAL: &str = "minecraft:nether_portal";
@@ -60,8 +64,6 @@ struct Ask {
     job: Job,
     side: Dir,
     portal: [i32; 3],
-    /// This ask forced the exit's chunk, to be let go of once it is laid.
-    held: bool,
 }
 
 /// What came of a pending track's side, for the level of the job. `far` is the track laid, or the
@@ -79,26 +81,26 @@ thread_local! {
     static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The server is stopping: the chunks held for pending asks are let go, as `/forceload` state is
-/// saved with the level and would otherwise outlive the ask.
-pub fn release(host: &mut dyn ServerHost) {
-    let held: Vec<_> = ASKS.with_borrow(|a| {
-        a.iter()
-            .filter(|a| a.held)
-            .map(|a| (a.to, a.portal))
-            .collect()
-    });
-    for (to, portal) in held {
-        if let Some(level) = crate::glue::world::level_id(to).and_then(|id| host.level(&id)) {
-            unforce(host, level, portal);
+/// Vanilla's portal ticket (`TicketType.PORTAL`) is never saved: whatever a stopped server left
+/// behind is dropped when the world loads.
+static TICKETS: OnceLock<TicketController> = OnceLock::new();
+
+pub fn register(r: &mut dyn Registrar) {
+    let validate: Arc<LoadingValidationCallback> = Arc::new(|_, _, tickets| {
+        let held: Vec<_> = tickets.block_tickets().keys().copied().collect();
+        for pos in held {
+            tickets.remove_block_tickets(pos);
         }
-    }
+    });
+    let _ = TICKETS.set(r.register_ticket_controller("portal_track", Some(validate)));
 }
 
-/// Lets go of the exit's chunk an ask forced.
-fn unforce(host: &mut dyn ServerHost, level: LevelRef, portal: [i32; 3]) {
-    if let Some(chunk) = level.chunk_ref(&*host, [portal[0] >> 4, portal[2] >> 4]) {
-        chunk.set_forced(host, false);
+/// Holds or lets go of the exit's chunk, so the far level ticks while its end is laid.
+fn hold(host: &mut dyn ServerHost, level: LevelRef, portal: [i32; 3], on: bool) {
+    if let Some(&controller) = TICKETS.get()
+        && let Some(chunk) = level.chunk_ref(&*host, [portal[0] >> 4, portal[2] >> 4])
+    {
+        chunk.set_mod_forced(host, controller, TicketOwner::Block(portal), on, false);
     }
 }
 
@@ -117,13 +119,12 @@ pub fn resolve(host: &mut dyn ServerHost) {
         let exit = crate::glue::world::level_id(job.dim)
             .and_then(|dimension| exit_portal(&mut ServerLevel::new(host, &dimension)?, at));
         match exit {
-            Some((to, portal, held)) => ASKS.with_borrow_mut(|a| {
+            Some((to, portal)) => ASKS.with_borrow_mut(|a| {
                 a.push(Ask {
                     to,
                     job,
                     side,
                     portal,
-                    held,
                 })
             }),
             None => ANSWERS.with_borrow_mut(|a| {
@@ -167,11 +168,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         partner_gone(lv, place.pos);
     }
     for Ask {
-        job,
-        side,
-        portal,
-        held,
-        ..
+        job, side, portal, ..
     } in ASKS.with_borrow_mut(|a| take_for(a, |a| a.to == dim))
     {
         let Some((outcome, at)) = lay(lv, &job, side, portal) else {
@@ -182,14 +179,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     job,
                     side,
                     portal,
-                    held,
                 })
             });
             continue;
         };
-        if held {
-            unforce(&mut *lv.host, lv.level, portal);
-        }
+        hold(&mut *lv.host, lv.level, portal, false);
         let far = Place { dim, pos: at };
         ANSWERS.with_borrow_mut(|a| {
             a.push(Answer {
@@ -268,7 +262,7 @@ fn next_side(lv: &mut ServerLevel<'_>, mut job: Job) {
 
 /// `AllPortalTracks.fromPortal`: the level the portal at `at` leads to and where it arrives
 /// there, the exit portal built when there is none (`getPortalDestination`).
-fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3], bool)> {
+fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3])> {
     let target = portal::destination(lv.dimension);
     let to = level_index(target)?;
     let level = lv.host.level(target)?;
@@ -280,14 +274,10 @@ fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3
         .find_or_create_portal_exit(&mut *lv.host, at, PROBE)
         .ok()?;
     let at_exit = portal::containing(exit.pos);
-    // Vanilla's portal ticket (`TicketType.PORTAL`) keeps the exit's chunk ticking, so the far
-    // level's tick lays its end with nobody there. The mod API's ticket for that is a forced
-    // chunk; `lay` lets it go, and a chunk `/forceload` already holds is left as it is.
-    let held = level
-        .chunk_ref(&*lv.host, [at_exit[0] >> 4, at_exit[2] >> 4])
-        .filter(|chunk| chunk.forced(&*lv.host) == Some(false))
-        .is_some_and(|chunk| chunk.set_forced(&mut *lv.host, true));
-    Some((to, at_exit, held))
+    // Vanilla's portal ticket keeps the exit's chunk ticking, so the far level's tick lays its
+    // end with nobody there; `lay`'s caller lets it go.
+    hold(&mut *lv.host, level, at_exit, true);
+    Some((to, at_exit))
 }
 
 /// The far level's half: the track beside the portal at `portal`, bound to the first track.
@@ -535,7 +525,6 @@ mod tests {
                             job,
                             side: Dir::East,
                             portal: EXIT_PORTAL,
-                            held: false,
                         })
                     });
                     tick_both(&mut s);

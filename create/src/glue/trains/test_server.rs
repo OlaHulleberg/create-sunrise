@@ -214,6 +214,9 @@ pub(super) struct FakeCart {
     pub(super) pos: [f64; 3],
 }
 
+/// A recorded level teleport: who, to which level, where, and with what rotation.
+type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
+
 pub(in crate::glue) struct TestServer {
     pub(super) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
@@ -254,7 +257,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     pub(super) teleports: Vec<EntityRef>,
     /// The entities sent to another level: which, the level's id, where and the look they were given.
-    pub(super) level_teleports: Vec<(EntityRef, String, [f64; 3], Option<[f32; 2]>)>,
+    pub(super) level_teleports: Vec<Teleport>,
     /// The yaw and pitch of the entities a test gave one.
     pub(super) rotations: Vec<(EntityRef, [f32; 2])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.

@@ -34,6 +34,7 @@ impl Hooks for Create {
         glue::log::register(cx);
         states::register(r);
         persist::register(r);
+        glue::trains::portal::register(r);
 
         for &block in create_engine::Block::ALL.iter() {
             r.block_part(states::key(block), CreateBlock);
@@ -76,8 +77,7 @@ impl Hooks for Create {
     }
 
     /// The server is gone, after a failed start too: Create's world closes.
-    fn server_stopped(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
-        glue::trains::portal::release(host);
+    fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
         for s in SUBSYSTEMS {
             s.world_closed();
         }
