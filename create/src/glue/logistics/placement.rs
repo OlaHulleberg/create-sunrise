@@ -531,9 +531,13 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
                 if !has {
                     break;
                 }
-                player_items::shrink_held(lv.host, player, hand, 1);
             }
-            lv.set_state(p, state, super::super::server::update_all());
+            if !lv.set_state(p, state, super::super::server::update_all()) {
+                continue;
+            }
+            if !player_items::use_one(lv.host, player, hand) {
+                break;
+            }
         }
     }
 }

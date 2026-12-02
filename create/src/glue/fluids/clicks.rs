@@ -249,35 +249,38 @@ fn use_drain(
         return false;
     }
     if let (Some(held), Some(e)) = (held, id.as_deref().and_then(emptying)) {
-        let took = with_world(|w| {
-            let Some(d) = w.dims[dim].drains.get_mut(&pos) else {
-                return false;
-            };
-            let room = d.fluid.is_none_or(|(f, n)| {
-                f == e.fluid && n + e.amount <= create_engine::drain::CAPACITY
-            });
-            if !room {
-                return false;
-            }
-            d.fluid = Some((e.fluid, d.fluid.map_or(0, |f| f.1) + e.amount));
-            w.dims[dim].analog_checks.push(pos);
-            true
+        let room = with_world(|w| {
+            w.dims[dim].drains.get(&pos).is_some_and(|d| {
+                d.fluid.is_none_or(|(f, n)| {
+                    f == e.fluid && n + e.amount <= create_engine::drain::CAPACITY
+                })
+            })
         })
         .unwrap_or(false);
-        if took {
-            if !items::creative(&*lv.host, player) {
-                let left = e.leftover.as_deref().and_then(|l| stack(lv, l, 1));
-                if held.count() <= 1 {
-                    items::set_held(lv.host, player, hand, left);
-                } else {
-                    items::shrink_held(lv.host, player, hand, 1);
-                    if let Some(left) = left {
-                        items::give_back(lv.host, player, left);
-                    }
-                }
-            }
+        if !room {
             return true;
         }
+        if !items::creative(&*lv.host, player) {
+            let left = e.leftover.as_deref().and_then(|l| stack(lv, l, 1));
+            if held.count() <= 1 {
+                if !items::set_held(lv.host, player, hand, left) {
+                    return true;
+                }
+            } else {
+                if !items::shrink_held(lv.host, player, hand, 1) {
+                    return true;
+                }
+                if let Some(left) = left {
+                    items::give_back(lv.host, player, left);
+                }
+            }
+        }
+        with_world(|w| {
+            if let Some(d) = w.dims[dim].drains.get_mut(&pos) {
+                d.fluid = Some((e.fluid, d.fluid.map_or(0, |f| f.1) + e.amount));
+                w.dims[dim].analog_checks.push(pos);
+            }
+        });
         return true;
     }
     super::machines::give_back_drained(lv, pos, player);

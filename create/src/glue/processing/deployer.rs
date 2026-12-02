@@ -1238,7 +1238,7 @@ fn attack(
     let _ = fake.set_attack_strength_ticker(host, i32::MAX);
     let _ = fake.attack(host, target);
     let left = crate::glue::items::held(&*host, fake, Hand::Main);
-    crate::glue::items::set_held(host, fake, Hand::Main, None);
+    let _ = crate::glue::items::set_held(host, fake, Hand::Main, None);
     set_held_stack(&*host, d, left.as_ref());
 }
 
@@ -1481,6 +1481,18 @@ pub fn calm_hive_harvest(
             let Some(honey) = stacks::stack(&*lv.host, "minecraft:honey_bottle", 1) else {
                 return false;
             };
+            let (hand_stack, spare) = match stack.clone().shrink(1) {
+                None => (honey, None),
+                Some(rest) => (rest, Some(honey)),
+            };
+            if !crate::glue::items::set_held(&mut *lv.host, player, click.hand, Some(hand_stack)) {
+                return false;
+            }
+            if let Some(honey) = spare
+                && let Ok(Some(overflow)) = player.give_stack(&mut *lv.host, honey)
+            {
+                let _ = lv.level.pop_resource(&mut *lv.host, pos, overflow);
+            }
             lv.level.play_sound(
                 &mut *lv.host,
                 "minecraft:item.bottle.fill",
@@ -1490,17 +1502,6 @@ pub fn calm_hive_harvest(
                 1.0,
                 None,
             );
-            match stack.clone().shrink(1) {
-                None => {
-                    crate::glue::items::set_held(&mut *lv.host, player, click.hand, Some(honey));
-                }
-                Some(rest) => {
-                    crate::glue::items::set_held(&mut *lv.host, player, click.hand, Some(rest));
-                    if let Ok(Some(overflow)) = player.give_stack(&mut *lv.host, honey) {
-                        let _ = lv.level.pop_resource(&mut *lv.host, pos, overflow);
-                    }
-                }
-            }
             lv.level.game_event(
                 &mut *lv.host,
                 "minecraft:fluid_pickup",
@@ -1584,12 +1585,10 @@ pub fn place_beside(
     {
         return false;
     }
-    lv.place_sound(at);
-    if player.is_creative(&*lv.host) != Some(true)
-        && let Some(living) = lv.host.living(player.entity())
-    {
-        let _ = living.set_hand_item(&mut *lv.host, click.hand, stack.clone().shrink(1));
+    if !crate::glue::items::use_one(&mut *lv.host, player, click.hand) {
+        return false;
     }
+    lv.place_sound(at);
     true
 }
 

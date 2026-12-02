@@ -188,10 +188,7 @@ fn clip_far(
 
 /// Whether `state` is air (`BlockState.isAir`).
 fn is_air(host: &dyn Host, state: BlockState) -> bool {
-    matches!(
-        state.block().name(host).as_str(),
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-    )
+    crate::glue::is_air(state.block().name(host).as_str())
 }
 
 /// `ZapperInteractionHandler.leftClickingBlocksWithTheZapperSelectsTheBlock` → `trySelect`: the
@@ -223,7 +220,9 @@ fn select(host: &mut dyn ServerHost) -> Option<()> {
         return None;
     }
     set_shaper(&mut stack, &settings, Some(&text));
-    set_held(lv.host, player, Hand::Main, Some(stack));
+    if !set_held(lv.host, player, Hand::Main, Some(stack)) {
+        return None;
+    }
     if let Some(at) = player.entity().position(&*lv.host) {
         lv.level.play_sound(
             &mut *lv.host,
@@ -417,7 +416,7 @@ pub(super) fn configure(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8
     }
     let (_, block) = shaper(&stack);
     set_shaper(&mut stack, &settings, block.as_deref());
-    set_held(host, player, hand, Some(stack));
+    let _ = set_held(host, player, hand, Some(stack));
 }
 
 /// What the dynamic brushes read of a level, on either side.

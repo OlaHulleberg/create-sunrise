@@ -7,7 +7,7 @@
 use super::super::server::{self, ServerLevel, update_all};
 use super::super::states;
 use super::super::world::with_world;
-use super::{creative, custom, held, set_custom, set_held, sneaking};
+use super::{custom, held, set_custom, set_held, sneaking, use_one};
 use crate::platform::{
     BlockState, ClientHost, Hand, HostBlockStates, HostSide, InteractionResult, ItemPart,
     ItemStack, PlayerRef, ServerHost, SoundSource, Tag, UseOnEvent,
@@ -114,7 +114,9 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
             InteractionResult::Fail
         }
         bc::Click::Remember => {
-            set_first(lv.host, player, hand, Some(pos));
+            if !set_first(lv.host, player, hand, Some(pos)) {
+                return Some(InteractionResult::Fail);
+            }
             player.set_item_cooldown(lv.host, bc::ITEM, 5);
             InteractionResult::Success
         }
@@ -124,8 +126,8 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
                 return Some(InteractionResult::Fail);
             }
             super::super::advancements::award(lv.host, player, "belt");
-            if !creative(&*lv.host, player) {
-                super::shrink_held(lv.host, player, hand, 1);
+            if !use_one(lv.host, player, hand) {
+                return Some(InteractionResult::Fail);
             }
             set_first(lv.host, player, hand, None);
             if held(&*lv.host, player, hand).is_some() {
@@ -137,14 +139,21 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     Some(answer)
 }
 
-fn set_first(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, pos: Option<[i32; 3]>) {
-    if let Some(mut stack) = held(&*host, player, hand) {
-        set_custom(
-            &mut stack,
-            &[(FIRST_SHAFT_KEY, pos.map(|p| Tag::IntArray(p.to_vec())))],
-        );
-        set_held(host, player, hand, Some(stack));
-    }
+/// Whether the first shaft is now remembered (or forgotten) on the held belt connector.
+fn set_first(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    hand: Hand,
+    pos: Option<[i32; 3]>,
+) -> bool {
+    let Some(mut stack) = held(&*host, player, hand) else {
+        return false;
+    };
+    set_custom(
+        &mut stack,
+        &[(FIRST_SHAFT_KEY, pos.map(|p| Tag::IntArray(p.to_vec())))],
+    );
+    set_held(host, player, hand, Some(stack))
 }
 
 /// Preflights the entire belt before writing. If a write fails, removes placed belts still

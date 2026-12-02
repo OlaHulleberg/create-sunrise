@@ -126,7 +126,9 @@ pub(super) fn use_detector(
         };
         // `FilteringBehaviour.onShortInteract`: the hand's stack becomes the filter (a filter
         // item taken from it), the one it held goes back, with the frame sound.
-        let filter = filters::take_filter(lv.host, player, click.hand);
+        let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
+            return true;
+        };
         let dim = lv.dim;
         let old = with_world(|w| w.dims[dim].detectors.set_filter(pos, filter));
         let old = match old {

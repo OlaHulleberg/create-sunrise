@@ -40,10 +40,7 @@ pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
             || (get("face") == Some("ceiling") && d == Dir::Down)
             || (get("face") == Some("floor") && d == Dir::Up));
     Side {
-        air: matches!(
-            name,
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-        ),
+        air: crate::glue::is_air(name),
         girder: (name == "create:metal_girder")
             .then(|| (get("x") == Some("true"), get("z") == Some("true"))),
         encased: (name == "create:metal_girder_encased_shaft").then(|| {
@@ -220,8 +217,9 @@ pub(super) fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState,
     ) else {
         return;
     };
-    crate::glue::items::wrench::switch_state(lv, pos, next);
-    lv.block_sound("minecraft:block.netherite_block.hit", pos, 0.5, 1.25);
+    if crate::glue::items::wrench::switch_state(lv, pos, next) {
+        lv.block_sound("minecraft:block.netherite_block.hit", pos, 0.5, 1.25);
+    }
 }
 
 /// `GirderWrenchBehavior.handleClick`: the wrench toggles the girder's top or bottom bracket on
@@ -344,7 +342,6 @@ pub(super) fn helper(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     click: &crate::platform::BlockClick<'_>,
-    stack: &crate::platform::ItemStack,
 ) -> Option<crate::platform::InteractionResult> {
     let (at, d) = target(lv, player, click.pos, click.hit.point)?;
     {
@@ -363,10 +360,13 @@ pub(super) fn helper(
                 ("waterlogged", flag(water)),
             ],
         )?;
-        lv.set_state(at, state, super::super::server::update_all());
+        if !lv.set_state(at, state, super::super::server::update_all())
+            || !super::use_one(&mut *lv.host, player, click.hand)
+        {
+            return None;
+        }
         reshape(lv, at);
         lv.place_sound(at);
-        super::use_one(&mut *lv.host, player, click.hand, stack);
         Some(crate::platform::InteractionResult::Success)
     }
 }

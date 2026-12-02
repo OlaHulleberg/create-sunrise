@@ -1383,7 +1383,7 @@ fn tick_boards(lv: &mut ServerLevel<'_>, checks: Vec<[i32; 3]>) {
         });
         for (key, now, want) in [("down", s.down, down), ("up", s.up, up)] {
             if now != want {
-                crate::glue::items::wrench::switch_property(
+                let _ = crate::glue::items::wrench::switch_property(
                     lv,
                     p,
                     key,
@@ -1953,7 +1953,7 @@ fn use_board(
     if let Some(stack) = click.stack
         && stack.item().name(&*lv.host) == "create:display_board"
     {
-        return Some(place_board(&mut lv, player, click, stack));
+        return Some(place_board(&mut lv, player, click));
     }
     let controller = controller_of(&lv, pos)?;
     let y = click.hit.point[1] - f64::from(click.hit.face[1]) * 0.125;
@@ -2068,7 +2068,6 @@ fn place_board(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &crate::platform::BlockClick<'_>,
-    stack: &ItemStack,
 ) -> InteractionResult {
     let pos = click.pos;
     let Some(facing) = board_at(lv, pos).map(|b| b.facing) else {
@@ -2097,13 +2096,12 @@ fn place_board(
     }) else {
         return InteractionResult::Pass;
     };
-    lv.set_state(at, state, update_all());
-    lv.place_sound(at);
-    if player.is_creative(&*lv.host) != Some(true)
-        && let Some(living) = lv.host.living(player.entity())
+    if !lv.set_state(at, state, update_all())
+        || !crate::glue::items::use_one(&mut *lv.host, player, click.hand)
     {
-        let _ = living.set_hand_item(&mut *lv.host, click.hand, stack.clone().shrink(1));
+        return InteractionResult::Pass;
     }
+    lv.place_sound(at);
     InteractionResult::Success
 }
 

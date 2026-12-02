@@ -503,7 +503,9 @@ pub fn use_tunnel_filter(
         FilterClick::Keep => return true,
         FilterClick::Set => {}
     }
-    let filter = filters::take_filter(lv.host, p, click.hand);
+    let Some(filter) = filters::take_filter(lv.host, p, click.hand) else {
+        return true;
+    };
     let dim = lv.dim;
     let old = with_world(|w| {
         let d = &mut w.dims[dim];

@@ -61,13 +61,14 @@ pub(crate) fn helper_target(
         .or_else(|| ladders::helper_target(lv, player, pos, item))
 }
 
+use super::items::use_one;
 use super::server::ServerLevel;
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockFace, BlockState, Compound, Direction, Flow, Hand, Host, HostBlockStates, ItemStack,
+    BlockFace, BlockState, Compound, Direction, Flow, Host, HostBlockStates, ItemStack,
     LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost, SoundSource,
 };
 use create_engine::Block;
@@ -128,21 +129,29 @@ fn with<R>(dim: usize, f: impl FnOnce(&mut Dim) -> R) -> R {
     DECOR.with_borrow_mut(|d| f(d.entry(dim).or_default()))
 }
 
+/// A lookup in level `dim`'s state that makes no entry for a level with none.
+fn read<R>(dim: usize, f: impl FnOnce(&Dim) -> Option<R>) -> Option<R> {
+    DECOR.with_borrow(|d| d.get(&dim).and_then(f))
+}
+
 /// The clipboards placed within `range` blocks of `at` in level `dim` (their centres), with
 /// their pages.
 pub(crate) fn clipboards_near(dim: usize, at: [f64; 3], range: f64) -> Vec<ItemStack> {
-    with(dim, |d| {
-        d.clipboards
-            .iter()
-            .filter(|(p, _)| {
-                (0..3)
-                    .map(|i| (f64::from(p[i]) + 0.5 - at[i]).powi(2))
-                    .sum::<f64>()
-                    <= range * range
-            })
-            .map(|(_, s)| s.clone())
-            .collect()
+    read(dim, |d| {
+        Some(
+            d.clipboards
+                .iter()
+                .filter(|(p, _)| {
+                    (0..3)
+                        .map(|i| (f64::from(p[i]) + 0.5 - at[i]).powi(2))
+                        .sum::<f64>()
+                        <= range * range
+                })
+                .map(|(_, s)| s.clone())
+                .collect(),
+        )
     })
+    .unwrap_or_default()
 }
 
 /// The block and state facts of engine state `id` (server side).
@@ -183,8 +192,7 @@ fn ours(b: Block) -> bool {
 }
 
 fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
-    let o = d.offset();
-    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+    create_engine::pos::saturating_add(p, d.offset())
 }
 
 fn center(p: [i32; 3]) -> [f64; 3] {
@@ -279,26 +287,18 @@ fn sneaking(host: &dyn Host, player: PlayerRef) -> bool {
     player.entity().is_shift_key_down(host) == Some(true)
 }
 
-/// One of the stack in `player`'s `hand` used up (not in creative).
-fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &ItemStack) {
-    if creative(&*host, player) {
-        return;
-    }
-    if let Some(living) = host.living(player.entity()) {
-        let _ = living.set_hand_item(host, hand, stack.clone().shrink(1));
-    }
-}
-
 /// `count` of item `id`, if the game has it.
 fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
     let key = host.item_key(&crate::platform::Identifier::parse(id).ok()?)?;
     ItemStack::new(key, count)
 }
 
-/// Gives `player` one of item `id` (what doesn't fit drops at them).
+/// Gives `player` one of item `id` (what doesn't fit drops at them); a refused give is logged.
 fn give(host: &mut dyn ServerHost, player: PlayerRef, id: &str) {
-    if let Some(stack) = stack_of(&*host, id, 1) {
-        let _ = player.give_stack(host, stack);
+    if let Some(stack) = stack_of(&*host, id, 1)
+        && let Err(e) = player.give_stack(host, stack)
+    {
+        crate::create_log!("[create] giving {id}: {e:?}");
     }
 }
 
@@ -547,7 +547,7 @@ impl Subsystem for Decor {
 
 /// `ItemHatchBlockEntity.filtering`: the filter of the hatch at `pos`, if one.
 pub(crate) fn hatch_filter(dim: usize, pos: [i32; 3]) -> Option<create_engine::filter::Filter> {
-    with(dim, |d| d.hatch_filters.get(&pos).cloned())
+    read(dim, |d| d.hatch_filters.get(&pos).cloned())
 }
 
 /// `FilteringBehaviour.setFilter` on the hatch at `pos`.
@@ -577,7 +577,7 @@ pub(crate) fn set_crate_supply(dim: usize, pos: [i32; 3], item: Option<String>) 
 
 /// The creative crate's supply at `pos` (by level).
 pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<String> {
-    with(dim, |d| d.supplies.get(&pos).cloned())
+    read(dim, |d| d.supplies.get(&pos).cloned())
 }
 
 /// A clipboard of no pages.
@@ -590,28 +590,32 @@ pub(crate) fn clipboard_stack(host: &dyn Host) -> Option<ItemStack> {
 
 /// The clipboard placed at `pos` (`ClipboardBlockEntity.components()` on its stack).
 pub(crate) fn placed_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
-    with(dim, |d| d.clipboards.get(&pos).cloned())
+    read(dim, |d| d.clipboards.get(&pos).cloned())
 }
 
 /// `ClipboardEditPacket` on a placed clipboard (`setComponents`, `onEditedBy`): its stack, and
-/// its `written` state following whether it has pages (`updateWrittenState`).
+/// its `written` state following whether it has pages (`updateWrittenState`). False, with the
+/// clipboard kept as it was, when the world refused the state write.
 pub(crate) fn set_placed_clipboard(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     stack: ItemStack,
     written: bool,
-) {
+) -> bool {
+    let value = flag(written);
+    if lv.property(pos, "written").as_deref() != Some(value)
+        && !lv.set_property(pos, "written", value, super::server::update_all())
+    {
+        return false;
+    }
     let dim = lv.dim;
     with(dim, |d| d.clipboards.insert(pos, stack));
     super::persist::mark_pos_unsaved(dim, pos);
-    let value = if written { "true" } else { "false" };
-    if lv.property(pos, "written").as_deref() != Some(value) {
-        lv.set_property(pos, "written", value, super::server::update_all());
-    }
+    true
 }
 
 /// `BottomlessItemHandler` of a creative crate at `pos`: Some(supply) when one is there.
 pub fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Option<String>> {
     let (b, _) = block_of(lv.block(pos))?;
-    (b == Block::CreativeCrate).then(|| with(lv.dim, |d| d.supplies.get(&pos).cloned()))
+    (b == Block::CreativeCrate).then(|| read(lv.dim, |d| d.supplies.get(&pos).cloned()))
 }

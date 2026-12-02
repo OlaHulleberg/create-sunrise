@@ -14,7 +14,7 @@ use super::super::persist::{mark_pos_unsaved, mark_unsaved};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states::{self, key};
 use super::super::world::with_world;
-use super::{AIRS, add, center, create_info, dir_of, flag, found, prop};
+use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::subsystem::CommandCall;
@@ -2452,10 +2452,10 @@ impl actors::Probe for Reader<'_, '_> {
         };
         let name = lv.state_name(state).unwrap_or_default();
         let same = match filter {
-            None => AIRS.contains(&name.as_str()),
+            None => crate::glue::is_air(&name),
             Some(item) => match pave_name(lv, item) {
                 Some(p) => p == name,
-                None => AIRS.contains(&name.as_str()),
+                None => crate::glue::is_air(&name),
             },
         };
         if same {
@@ -2491,7 +2491,7 @@ impl actors::Probe for Reader<'_, '_> {
         let lv = self.lv;
         let state = lv.block_state(pos)?;
         let name = lv.state_name(state).unwrap_or_default();
-        let air = AIRS.contains(&name.as_str());
+        let air = crate::glue::is_air(&name);
         let replaceable = lv.host.block_states().replaceable(state).unwrap_or(false);
         let liquid = state
             .fluid_state(&lv.host.block_states())
@@ -2619,11 +2619,7 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
     };
     // `IceBlock.playerDestroy`: over a block that blocks motion or a liquid, water, where the
     // ice left nothing else.
-    if ice
-        && lv
-            .block_name(at)
-            .is_some_and(|n| AIRS.contains(&n.as_str()))
-    {
+    if ice && lv.block_name(at).is_some_and(|n| crate::glue::is_air(&n)) {
         let under = [at[0], at[1] - 1, at[2]];
         if let Some(below) = lv.block_state(under) {
             let liquid = below
@@ -2826,7 +2822,7 @@ type Props = Vec<(String, String)>;
 fn reached(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<(String, Props, actors::Reached)> {
     let state = lv.block_state(p)?;
     let (name, props) = super::name_props(&*lv.host, super::num(state))?;
-    if AIRS.contains(&name.as_str()) {
+    if crate::glue::is_air(&name) {
         return None;
     }
     let bush =
