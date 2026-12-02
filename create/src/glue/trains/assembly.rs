@@ -258,11 +258,7 @@ pub fn can_disassemble(dim: usize, pos: [i32; 3]) -> bool {
         let r = &w.railway;
         let t = &r.trains[stopped_at(r, Place { dim, pos })?];
         let g = &r.net.graph;
-        Some((0..t.train.carriages.len()).all(|c| {
-            let (_, front) = t.train.carriage_pose(g, c);
-            let (yaw, pitch) = create_engine::trains::yaw_pitch(front, t.heading);
-            pitch.abs() < 1.0e-3 && ((yaw.rem_euclid(90.0) + 1.0e-3) % 90.0) < 2.0e-3
-        }))
+        Some(t.train.can_disassemble(g, t.heading))
     })
     .flatten()
     .unwrap_or(false)

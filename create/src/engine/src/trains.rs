@@ -10,7 +10,7 @@
 //! station. A schedule sends it from station to station; a player's controls drive it by hand.
 
 use crate::bezier::Vec3;
-use crate::graph::{Graph, Point};
+use crate::graph::{Graph, NodeAt, Point};
 use crate::network::{Mark, Network, NodeKey, Place, SignalType, key_position, side_of};
 use crate::schedule::{Inputs, Order, Probes, Runtime, Schedule, station_matches};
 use crate::track::TrackShape;
@@ -43,6 +43,12 @@ pub const DEFAULT_STATION_NAME: &str = "Track Station";
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn scale(a: Vec3, f: f64) -> Vec3 {
+    [a[0] * f, a[1] * f, a[2] * f]
 }
 fn mid(a: Vec3, b: Vec3) -> Vec3 {
     [
@@ -155,6 +161,122 @@ pub struct Train {
     pub derailed: bool,
     /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
     pub backwards: bool,
+    /// Where each carriage is in each level it is in (`Carriage.entities`), parallel to
+    /// `carriages`. Worked out again from the points, not saved.
+    pub presence: Vec<Vec<Dimensional>>,
+}
+
+/// A carriage in one level (`Carriage.DimensionalCarriageEntity`): its anchors there, in Create's
+/// coordinates (a block over the track, as `TravellingPoint.getPosition`), the portal node it
+/// crosses by, and how much of it shows (`cutoff`: 0 whole, 0 to 1 fading out at the front, -1 to
+/// 0 fading in at the back). Its anchors beyond a portal are on the line from the wheel to the
+/// portal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dimensional {
+    pub dim: usize,
+    pub position_anchor: Option<Vec3>,
+    pub rotation_anchors: [Option<Vec3>; 2],
+    pub pivot: Option<NodeAt>,
+    /// Ticks since no point of the carriage was in this level (`discardTicks`).
+    pub discard_ticks: i32,
+    pub cutoff: f32,
+}
+
+impl Dimensional {
+    fn new(dim: usize) -> Dimensional {
+        Dimensional {
+            dim,
+            position_anchor: None,
+            rotation_anchors: [None, None],
+            pivot: None,
+            discard_ticks: 0,
+            cutoff: 0.0,
+        }
+    }
+
+    /// `leadingAnchor`.
+    pub fn leading_anchor(&self, two: bool) -> Option<Vec3> {
+        if two {
+            self.rotation_anchors[0]
+        } else {
+            self.position_anchor
+        }
+    }
+
+    /// `trailingAnchor`.
+    pub fn trailing_anchor(&self, two: bool) -> Option<Vec3> {
+        if two {
+            self.rotation_anchors[1]
+        } else {
+            self.position_anchor
+        }
+    }
+
+    /// `updateCutoff`: how much of the carriage is across the portal, from how far its anchors
+    /// are from the pivot against its length. `leading_is_current`: the update is for the level
+    /// its leading point is in.
+    fn update_cutoff(&mut self, leading_is_current: bool, two: bool, bogey_spacing: i32) {
+        let [Some(mut leading), Some(mut trailing)] = self.rotation_anchors else {
+            return;
+        };
+        let Some(pivot) = self.pivot else {
+            self.cutoff = 0.0;
+            return;
+        };
+        let portal = [pivot.at[0], pivot.at[1] + 1.0, pivot.at[2]];
+        let half = WHEEL_SPACING / 2.0;
+        let anchor_spacing = half + f64::from(bogey_spacing) + half;
+        if two {
+            let d = sub(trailing, leading);
+            let l = length(d);
+            let along = if l < 1.0e-5 {
+                [0.0; 3]
+            } else {
+                scale(d, 1.0 / l)
+            };
+            trailing = add(trailing, scale(along, half));
+            leading = add(leading, scale(along, -half));
+        }
+        let leading_diff = distance(leading, portal) / anchor_spacing;
+        let trailing_diff = distance(trailing, portal) / anchor_spacing;
+        let current = leading_is_current;
+        self.cutoff = if current && leading_diff > trailing_diff && leading_diff > 1.0 {
+            0.0
+        } else if current && leading_diff < trailing_diff && trailing_diff > 1.0 {
+            1.0
+        } else if !current && leading_diff > trailing_diff && leading_diff > 1.0 {
+            -1.0
+        } else if !current && leading_diff < trailing_diff && trailing_diff > 1.0 {
+            0.0
+        } else if current {
+            (1.0 - leading_diff).clamp(0.0, 1.0) as f32
+        } else {
+            (1.0 - trailing_diff).clamp(0.0, 1.0) as f32 * -1.0
+        };
+    }
+
+    /// `minAllowedLocalCoord`: the lowest local coordinate of the carriage's blocks still shown.
+    pub fn min_allowed_local_coord(&self, bogey_spacing: i32) -> i32 {
+        if self.cutoff <= 0.0 {
+            i32::MIN
+        } else if self.cutoff >= 1.0 {
+            i32::MAX
+        } else {
+            ((-bogey_spacing - 1) as f32 + (2 + bogey_spacing) as f32 * self.cutoff).floor() as i32
+        }
+    }
+
+    /// `maxAllowedLocalCoord`: the highest.
+    pub fn max_allowed_local_coord(&self, bogey_spacing: i32) -> i32 {
+        if self.cutoff >= 0.0 {
+            i32::MAX
+        } else if self.cutoff <= -1.0 {
+            i32::MIN
+        } else {
+            ((-bogey_spacing - 1) as f32 + (2 + bogey_spacing) as f32 * (self.cutoff + 1.0)).ceil()
+                as i32
+        }
+    }
 }
 
 /// What a tick did.
@@ -745,8 +867,10 @@ impl Train {
             speed_before_stall: None,
             derailed: false,
             backwards: false,
+            presence: Vec::new(),
         };
         t.remember(net);
+        t.manage(&net.graph);
         Some(t)
     }
 
@@ -817,6 +941,8 @@ impl Train {
         // Back on the track (`train.derailed = false`).
         self.derailed = false;
         self.remember(net);
+        self.presence.clear();
+        self.manage(&net.graph);
         true
     }
 
@@ -874,8 +1000,10 @@ impl Train {
             speed_before_stall: None,
             derailed: false,
             backwards: false,
+            presence: Vec::new(),
         };
         t.remember(net);
+        t.manage(&net.graph);
         Some(t)
     }
 
@@ -935,6 +1063,9 @@ impl Train {
         }
         self.points = points;
         self.bound = !self.points.is_empty() && self.points.len() == self.bogeys.len() * 2;
+        if self.bound {
+            self.manage(g);
+        }
         self.bound
     }
 
@@ -1040,10 +1171,216 @@ impl Train {
     /// while its ends are in two levels.
     fn anchor_diff(&self, g: &Graph, c: usize) -> f64 {
         let s = self.carriages[c];
-        if self.ends_dim(g, c).is_none() {
-            return f64::from(s.bogey_spacing);
+        let (mut total, mut entries) = (0.0, 0);
+        if self.ends_dim(g, c).is_some() {
+            for d in self.presence.get(c).into_iter().flatten() {
+                if let (Some(a), Some(b)) = (d.leading_anchor(s.two), d.trailing_anchor(s.two)) {
+                    total += distance(a, b);
+                    entries += 1;
+                }
+            }
         }
-        distance_between(self.anchor(g, s.first), self.anchor(g, s.first + 1))
+        if entries == 0 {
+            f64::from(s.bogey_spacing)
+        } else {
+            total / f64::from(entries)
+        }
+    }
+
+    /// `presentInMultipleDimensions`.
+    pub fn present_in_multiple_dimensions(&self, c: usize) -> bool {
+        self.presence.get(c).is_some_and(|d| d.len() > 1)
+    }
+
+    /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to
+    /// the grid (its yaw a multiple of 90 degrees) for a train that faced `heading` when
+    /// assembled.
+    pub fn can_disassemble(&self, g: &Graph, heading: [i32; 2]) -> bool {
+        (0..self.carriages.len()).all(|c| {
+            let (_, front) = self.carriage_pose(g, c);
+            let (yaw, pitch) = yaw_pitch(front, heading);
+            !self.present_in_multiple_dimensions(c)
+                && pitch.abs() < 1.0e-3
+                && ((yaw.rem_euclid(90.0) + 1.0e-3) % 90.0) < 2.0e-3
+        })
+    }
+
+    /// Works out every carriage's anchors and levels again, as after it was put on the track.
+    pub fn manage(&mut self, g: &Graph) {
+        for c in 0..self.carriages.len() {
+            self.update_anchors(g, c);
+        }
+        self.manage_entities(g);
+    }
+
+    /// `Carriage.manageEntities`: a level no point of the carriage is in any more is dropped
+    /// after a few ticks (`discardTicks`).
+    pub fn manage_entities(&mut self, g: &Graph) {
+        for (c, shape) in self.carriages.iter().enumerate() {
+            let Some(list) = self.presence.get_mut(c) else {
+                break;
+            };
+            let wheels =
+                &self.points[2 * shape.first..2 * (shape.first + usize::from(shape.two)) + 2];
+            list.retain_mut(|d| {
+                if wheels.iter().any(|p| p.dim(g) == d.dim) {
+                    d.discard_ticks = 0;
+                    return true;
+                }
+                d.discard_ticks += 1;
+                d.discard_ticks <= 4
+            });
+        }
+    }
+
+    /// Carriage `c`'s level `dim` (`getDimensional`), made when it is not there yet.
+    fn dimensional(&mut self, c: usize, dim: usize) -> &mut Dimensional {
+        let list = &mut self.presence[c];
+        let i = list.iter().position(|d| d.dim == dim).unwrap_or_else(|| {
+            list.push(Dimensional::new(dim));
+            list.len() - 1
+        });
+        &mut list[i]
+    }
+
+    /// `CarriageBogey.getAnchorPosition`: between its wheels, a block over the track.
+    fn lifted_anchor(&self, g: &Graph, b: usize) -> Vec3 {
+        mid(
+            self.points[2 * b].lifted(g),
+            self.points[2 * b + 1].lifted(g),
+        )
+    }
+
+    /// `Carriage.updateContraptionAnchors`: where carriage `c` is in each level its end points
+    /// are in, a point in the other level standing a wheel offset from the portal.
+    fn update_anchors(&mut self, g: &Graph, c: usize) {
+        if self.presence.len() < self.carriages.len() {
+            self.presence.resize_with(self.carriages.len(), Vec::new);
+        }
+        let shape = self.carriages[c];
+        let (lead_bogey, trail_bogey) = (shape.first, self.last_bogey(c));
+        let (lead_point, trail_point) = self.ends(c);
+        let (lead_dim, trail_dim) = (
+            self.bogey_dim(g, lead_bogey),
+            self.bogey_dim(g, trail_bogey),
+        );
+        let (lead_anchor, trail_anchor) = (
+            self.lifted_anchor(g, lead_bogey),
+            self.lifted_anchor(g, trail_bogey),
+        );
+        let spacing = f64::from(shape.bogey_spacing);
+        let half = WHEEL_SPACING / 2.0;
+        for leading in [true, false] {
+            let (own, other) = if leading {
+                (lead_point, trail_point)
+            } else {
+                (trail_point, lead_point)
+            };
+            let (dim, other_dim) = (self.points[own].dim(g), self.points[other].dim(g));
+            if dim == other_dim && leading {
+                let d = self.dimensional(c, dim);
+                d.cutoff = 0.0;
+                d.pivot = None;
+                continue;
+            }
+            let (near, far) = if leading {
+                (half, half + spacing)
+            } else {
+                (spacing + half, half)
+            };
+            let position = if lead_dim == Some(dim) {
+                Some(lead_anchor)
+            } else {
+                self.pivoted(g, c, dim, leading, near)
+            };
+            let rotation = if shape.two {
+                let first = if lead_dim == Some(dim) {
+                    Some(lead_anchor)
+                } else {
+                    self.pivoted(g, c, dim, leading, near)
+                };
+                let second = if trail_dim == Some(dim) {
+                    Some(trail_anchor)
+                } else {
+                    self.pivoted(g, c, dim, leading, far)
+                };
+                [first, second]
+            } else if dim == other_dim {
+                [
+                    Some(self.points[lead_point].lifted(g)),
+                    Some(self.points[trail_point].lifted(g)),
+                ]
+            } else {
+                let here = Some(self.points[own].lifted(g));
+                let across = self.pivoted(g, c, dim, leading, WHEEL_SPACING);
+                if leading {
+                    [here, across]
+                } else {
+                    [across, here]
+                }
+            };
+            let d = self.dimensional(c, dim);
+            d.position_anchor = position;
+            d.rotation_anchors = rotation;
+            d.update_cutoff(leading, shape.two, shape.bogey_spacing);
+        }
+    }
+
+    /// `Carriage.pivoted`: the place `offset` from carriage `c`'s end point `leading`, on the line
+    /// from that point to the portal it crosses by into `dim`.
+    fn pivoted(
+        &mut self,
+        g: &Graph,
+        c: usize,
+        dim: usize,
+        leading: bool,
+        offset: f64,
+    ) -> Option<Vec3> {
+        let pivot = self.find_pivot(g, c, dim, leading)?;
+        let (lead_point, trail_point) = self.ends(c);
+        let start = self.points[if leading { lead_point } else { trail_point }].lifted(g);
+        let portal = [pivot.at[0], pivot.at[1] + 1.0, pivot.at[2]];
+        let t = f64::from((offset / distance(start, portal)) as f32);
+        Some(add(start, scale(sub(portal, start), t)))
+    }
+
+    /// `DimensionalCarriageEntity.findPivot`: the node in `dim` of the portal link nearest the
+    /// carriage's end point, found by following the track from it toward the carriage's other end
+    /// (backward from the leading one, forward from the trailing one) as far as the carriage is
+    /// long and a little more; kept once found.
+    fn find_pivot(&mut self, g: &Graph, c: usize, dim: usize, leading: bool) -> Option<NodeAt> {
+        if let Some(pivot) = self.dimensional(c, dim).pivot {
+            return Some(pivot);
+        }
+        let (lead_point, trail_point) = self.ends(c);
+        let (start, end) = if leading {
+            (lead_point, trail_point)
+        } else {
+            (trail_point, lead_point)
+        };
+        let toward = if leading {
+            Graph::reverse(self.points[end].edge)
+        } else {
+            self.points[end].edge
+        };
+        let reach = f64::from(self.carriages[c].bogey_spacing + 10);
+        let mut scout = self.points[start];
+        let mut found = None;
+        scout.travel_signed(
+            g,
+            if leading { -reach } else { reach },
+            |_, candidates| follow(g, toward, candidates),
+            |nodes| {
+                for node in nodes {
+                    if node.dim == dim {
+                        found = Some(node);
+                    }
+                }
+                true
+            },
+        );
+        self.dimensional(c, dim).pivot = found;
+        found
     }
 
     /// Carriage `c`'s travel (`Carriage.travel`): each wheel of each bogey (from the back when
@@ -1071,6 +1408,7 @@ impl Train {
         };
         let mut moved = distance;
         let from_back = distance < 0.0;
+        let presence: &[Dimensional] = self.presence.get(c).map_or(&[][..], |v| v.as_slice());
         for first_bogey in [true, false] {
             if !first_bogey && !two {
                 continue;
@@ -1126,11 +1464,22 @@ impl Train {
                         Some(t) => follow(g, t, cands),
                         None => control.select(g, from, cands),
                     },
-                    Point::ignore_portals,
+                    // A carriage in two levels may not go on over a second portal, but over the
+                    // one it already crosses by (`Carriage.travel`'s portal listener).
+                    |nodes| {
+                        if presence
+                            .iter()
+                            .any(|d| d.pivot.is_some_and(|p| nodes.iter().any(|n| n.at == p.at)))
+                        {
+                            return false;
+                        }
+                        presence.len() > 1
+                    },
                 );
                 blocked |= point.blocked;
             }
         }
+        self.update_anchors(g, c);
         (moved, blocked)
     }
 
@@ -1153,13 +1502,18 @@ impl Train {
         let stress: Vec<f64> = (1..n)
             .map(|i| {
                 let target = f64::from(self.spacing.get(i - 1).copied().unwrap_or(0));
-                // `Train.tick`: no stress between carriages whose facing ends are in two levels.
-                if self.points[self.ends(i).0].dim(g) != self.points[self.ends(i - 1).1].dim(g) {
-                    return 0.0;
-                }
-                let lead = self.anchor(g, self.carriages[i].first);
-                let trail = self.anchor(g, self.last_bogey(i - 1));
-                target - distance_between(lead, trail)
+                // `Train.tick`: the anchors of the facing ends in the level both are in, none
+                // (no stress) where they are in two.
+                let dim = self.points[self.ends(i).0].dim(g);
+                let actual = (dim == self.points[self.ends(i - 1).1].dim(g))
+                    .then(|| {
+                        let anchor = |c: usize| self.presence.get(c)?.iter().find(|d| d.dim == dim);
+                        let lead = anchor(i)?.leading_anchor(self.carriages[i].two)?;
+                        let trail = anchor(i - 1)?.trailing_anchor(self.carriages[i - 1].two)?;
+                        Some(distance(lead, trail))
+                    })
+                    .flatten();
+                target - actual.unwrap_or(target)
             })
             .collect();
         let (leading_mod, trailing_mod) = if approaching {
@@ -2990,6 +3344,11 @@ impl Railway {
             let t = &mut self.trains[i];
             let was = t.train.speed;
             let run = t.train.tick(&self.net, &mut self.occupancy, t.id);
+            if t.train.bound
+                && (run != Run::Still || was != 0.0 || t.train.presence.iter().any(|p| p.len() > 1))
+            {
+                t.train.manage_entities(&self.net.graph);
+            }
             match run {
                 Run::Arrived => {
                     t.idle = 0;
@@ -4045,6 +4404,142 @@ mod tests {
         assert_eq!(crash.trains, [r.trains[a].id, r.trains[b].id]);
         assert_eq!(crash.dim, 1);
         assert!(crash.at[0] > 100.0, "{:?}", crash.at);
+    }
+
+    fn in_level(dim: usize, x: i32) -> Place {
+        Place {
+            dim,
+            pos: [x, 64, 0],
+        }
+    }
+
+    /// The train of one carriage on two bogeys 3 apart (wheels 31, 29, 28 and 26 of the first
+    /// level, its front east) on `portal_railway`.
+    fn straddling_train(net: &Network) -> Train {
+        let l = layout(&[0, 3], |_| structure(6, &[0, 3], true)).expect("assembles");
+        Train::assembled(
+            net,
+            0,
+            [30.5, 64.0, 0.5],
+            [-1.0, 0.0, 0.0],
+            &l,
+            &[BogeySize::Small; 2],
+        )
+        .expect("on the track")
+    }
+
+    fn near(a: Vec3, b: Vec3) -> bool {
+        distance(a, b) < 1.0e-4
+    }
+
+    #[test]
+    fn a_carriage_over_a_portal_is_in_both_levels_with_its_anchors_beyond_the_portal() {
+        let r = portal_railway();
+        let g = &r.net.graph;
+        let mut t = straddling_train(&r.net);
+        assert_eq!(t.presence.len(), 1);
+        assert_eq!(t.presence[0].len(), 1);
+        assert!(!t.present_in_multiple_dimensions(0));
+        assert!(t.can_disassemble(g, [1, 0]));
+        // 12.25 along: the front bogey's wheels at 102.25 and 100.25 of the second level, the
+        // back bogey's at 40.25 and 38.25 of the first, the portal (41 and 100) between them.
+        t.travel(g, 12.25, &mut Control::Steer(0), false);
+        assert_eq!(t.presence[0].len(), 2);
+        assert!(t.present_in_multiple_dimensions(0));
+        assert!(!t.can_disassemble(g, [1, 0]));
+        let beyond = t.presence[0].iter().find(|d| d.dim == 1).unwrap();
+        // The front bogey wholly there: its anchor at 101.25, a block up; the back one's on the
+        // line from the front wheel to the portal's node, 4 from the wheel (98.25).
+        assert!(near(beyond.position_anchor.unwrap(), [101.25, 65.0, 0.5]));
+        assert!(near(
+            beyond.rotation_anchors[0].unwrap(),
+            [101.25, 65.0, 0.5]
+        ));
+        assert!(near(
+            beyond.rotation_anchors[1].unwrap(),
+            [98.25, 65.0, 0.5]
+        ));
+        assert_eq!(beyond.pivot.unwrap().at, [100.0, 64.0, 0.5]);
+        // 2.25 of the 5 between the outer wheels' ends is across: the leading anchor 0.45 of a
+        // carriage from the portal, the trailing one 0.55, so 0.55 of it is shown fading out.
+        assert!((beyond.cutoff - 0.55).abs() < 1.0e-6);
+        assert_eq!(beyond.min_allowed_local_coord(3), -2);
+        assert_eq!(beyond.max_allowed_local_coord(3), i32::MAX);
+        let behind = t.presence[0].iter().find(|d| d.dim == 0).unwrap();
+        assert!(near(behind.position_anchor.unwrap(), [42.25, 65.0, 0.5]));
+        assert!(near(
+            behind.rotation_anchors[0].unwrap(),
+            [42.25, 65.0, 0.5]
+        ));
+        assert!(near(
+            behind.rotation_anchors[1].unwrap(),
+            [39.25, 65.0, 0.5]
+        ));
+        assert_eq!(behind.pivot.unwrap().at, [41.0, 64.0, 0.5]);
+        assert!((behind.cutoff + 0.45).abs() < 1.0e-6);
+        assert_eq!(behind.min_allowed_local_coord(3), i32::MIN);
+        assert_eq!(behind.max_allowed_local_coord(3), -1);
+        // The bogeys keep their spacing in the stress: it is the bogey spacing while in two levels.
+        assert_eq!(t.anchor_diff(g, 0), 3.0);
+    }
+
+    #[test]
+    fn a_level_a_carriage_has_left_is_dropped_after_a_few_ticks() {
+        let r = portal_railway();
+        let g = &r.net.graph;
+        let mut t = straddling_train(&r.net);
+        t.travel(g, 16.25, &mut Control::Steer(0), false);
+        // Every wheel is in the second level now, the first level still counted.
+        assert_eq!(t.presence[0].len(), 2);
+        assert!(t.points.iter().all(|p| p.dim(g) == 1));
+        for _ in 0..4 {
+            t.manage_entities(g);
+            assert_eq!(t.presence[0].len(), 2);
+        }
+        assert!(!t.can_disassemble(g, [1, 0]));
+        t.manage_entities(g);
+        assert_eq!(t.presence[0].len(), 1);
+        assert_eq!(t.presence[0][0].dim, 1);
+        assert!(t.can_disassemble(g, [1, 0]));
+        // A level a point is in is never dropped.
+        for _ in 0..10 {
+            t.manage_entities(g);
+        }
+        assert_eq!(t.presence[0].len(), 1);
+    }
+
+    #[test]
+    fn a_carriage_in_two_levels_cannot_go_on_over_a_second_portal() {
+        // Level 0 to 40, level 1 only 3 blocks long (100 to 103), then level 2 from 200.
+        let mut r = portal_railway();
+        for x in 103..141 {
+            r.remove(in_level(1, x));
+        }
+        r.set_track(in_level(1, 102), TrackShape::Te);
+        let b = in_level(2, 200);
+        for x in 201..240 {
+            r.set_track(in_level(2, x), TrackShape::Xo);
+        }
+        r.set_track(b, TrackShape::Tw);
+        r.set_portal(in_level(1, 102), Some(b));
+        r.set_portal(b, Some(in_level(1, 102)));
+        let curves = Curves::default();
+        r.ensure([(0, &curves), (1, &curves), (2, &curves)].into_iter());
+        let g = &r.net.graph;
+        let mut t = straddling_train(&r.net);
+        t.travel(g, 10.5, &mut Control::Steer(0), false);
+        assert_eq!(t.presence[0].len(), 2);
+        // The front wheel comes to the end of the second level at 103 and is held there, the
+        // carriage being in two levels already.
+        let (_, blocked) = t.travel(g, 5.0, &mut Control::Steer(0), false);
+        assert!(blocked);
+        assert_eq!(t.points[0].dim(g), 1);
+        assert!((t.points[0].at(g)[0] - 103.0).abs() < 1.0e-9);
+        assert_eq!(t.presence[0].len(), 2);
+        // Alone in one level, it goes on over the same portal.
+        let mut lone = Train::on_bogeys(&r.net, &[in_level(1, 101)], [1.0, 0.0, 0.0]).unwrap();
+        lone.travel(g, 3.0, &mut Control::Steer(0), false);
+        assert_eq!(lone.points[0].dim(g), 2);
     }
 
     #[test]

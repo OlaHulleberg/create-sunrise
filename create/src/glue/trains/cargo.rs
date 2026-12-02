@@ -566,6 +566,7 @@ mod tests {
                 speed_before_stall: None,
                 derailed: false,
                 backwards: false,
+                presence: Vec::new(),
             },
             cars: Vec::new(),
             heading: [1, 0],
