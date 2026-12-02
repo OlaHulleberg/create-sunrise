@@ -1600,6 +1600,8 @@ fn stretch_hit(start: Vec3, end: Vec3, start2: Vec3, end2: Vec3) -> Option<Vec3>
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crash {
     pub trains: [u32; 2],
+    /// The level it happened in.
+    pub dim: usize,
     pub at: Vec3,
     pub combined_speed: f64,
     /// Whether each was driven backwards this tick (`backwardsDriver`).
@@ -2348,6 +2350,11 @@ impl Railway {
     /// Builds the graph again if track, stations, signals or `curves` (each level's, by its
     /// index) changed (`revision`): trains are found on it again, and those navigating look for
     /// their path again.
+    /// The trains standing in level `dim` (by `column`), for the glue's per-level passes.
+    pub fn in_dim(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
+        self.trains.iter().filter(move |t| t.column.0 == dim)
+    }
+
     pub fn ensure<'a>(
         &mut self,
         curves: impl Iterator<Item = (usize, &'a Curves)> + Clone,
@@ -2550,7 +2557,11 @@ impl Railway {
             };
             'trains: for j in 0..self.trains.len() {
                 let o = &self.trains[j].train;
-                if j == i || !o.bound || o.carriages.is_empty() {
+                if j == i
+                    || !o.bound
+                    || o.carriages.is_empty()
+                    || self.trains[j].column.0 != self.trains[i].column.0
+                {
                     continue;
                 }
                 let mut last: Option<Vec3> = None;
@@ -2585,6 +2596,7 @@ impl Railway {
             self.trains[j].runtime.interrupted();
             self.crashes.push(Crash {
                 trains: [self.trains[i].id, self.trains[j].id],
+                dim: self.trains[i].column.0,
                 at,
                 combined_speed: combined,
                 backwards,
@@ -3782,6 +3794,57 @@ mod tests {
         assemble(&mut r, &[[200, 64, 0]], [1.0, 0.0, 0.0]);
         r.trains[a].train.speed = 0.5;
         for _ in 0..20 {
+            r.tick(&mut events);
+        }
+        assert!(r.crashes.is_empty());
+    }
+
+    #[test]
+    fn trains_at_the_same_coordinates_of_two_levels_do_not_crash() {
+        let mut r = straight(300);
+        for x in 0..300 {
+            r.set_track(
+                Place {
+                    dim: 1,
+                    pos: [x, 64, 0],
+                },
+                TrackShape::Xo,
+            );
+        }
+        let curves = Curves::default();
+        r.ensure([(0, &curves), (1, &curves)].into_iter());
+        let a = assemble(&mut r, &[[100, 64, 0]], [1.0, 0.0, 0.0]);
+        let train = Train::on_bogeys(
+            &r.net,
+            &[Place {
+                dim: 1,
+                pos: [110, 64, 0],
+            }],
+            [-1.0, 0.0, 0.0],
+        )
+        .expect("on the track");
+        let id = r.next_id();
+        r.trains.push(TrainOnTrack {
+            id,
+            train,
+            cars: vec![Vec::new()],
+            heading: [1, 0],
+            schedule: None,
+            runtime: Runtime::new(),
+            idle: 0,
+            column: (1, 0, 0),
+            sent_tick: 0,
+            sent_edge: 0,
+            fresh: true,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        });
+        r.trains[a].train.speed = 0.5;
+        r.trains[1].train.speed = 0.5;
+        let mut events = Vec::new();
+        for _ in 0..40 {
             r.tick(&mut events);
         }
         assert!(r.crashes.is_empty());

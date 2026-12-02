@@ -459,8 +459,6 @@ pub struct Dimension {
     /// Analog levers (`lever.rs`), smart observers and threshold switches (`observe.rs`).
     pub levers: crate::lever::Levers,
     pub detectors: crate::observe::Detectors,
-    /// Track, stations and signals, the graph built from them, and the trains on it.
-    pub railway: crate::trains::Railway,
     /// Chutes holding a stack: where it is (1 top, 0 bottom); the only ones that tick.
     /// Set through `set_chute_position`, which marks the column to be saved.
     pub chutes: HashMap<[i32; 3], f32>,
@@ -1356,6 +1354,9 @@ pub struct CreateWorld {
     /// One per level, by the glue's level index (`dimension_index` for the vanilla three, then
     /// mod dimensions in the order they open).
     pub dims: Vec<Dimension>,
+    /// Track, stations and signals of every level, the graph built from them, and the trains on
+    /// it (`GlobalRailwayManager`).
+    pub railway: crate::trains::Railway,
     /// Postboxes whose menus players have open.
     pub postboxes: crate::postbox::Postboxes,
 }
@@ -1375,8 +1376,25 @@ impl CreateWorld {
         CreateWorld {
             table,
             dims: (0..3).map(|_| Dimension::default()).collect(),
+            railway: Default::default(),
             postboxes: Default::default(),
         }
+    }
+
+    /// The railway's graph, built again first if track or any level's curves changed.
+    pub fn ensure_railway(&mut self) -> bool {
+        let Self { dims, railway, .. } = self;
+        railway.ensure(dims.iter().enumerate().map(|(i, d)| (i, &d.track_curves)))
+    }
+
+    /// `Railway::idle` over every level's curves.
+    pub fn railway_idle(&self) -> bool {
+        self.railway.idle(
+            self.dims
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (i, &d.track_curves)),
+        )
     }
 
     /// Level entity registration survives state changes and same-entity recolouring.
