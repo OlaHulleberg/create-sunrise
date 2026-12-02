@@ -1330,11 +1330,11 @@ fn draw_moving_train_controls(
         // (`chase(0, 0, ..)`).
         let k = 1.0 - 0.8f64.powf((frame.now - e.1).max(0.0));
         e.1 = frame.now;
-        for i in 0..3 {
-            e.0[i] = if held.is_none() && i > 0 {
+        for (i, (lever, aim)) in e.0.iter_mut().zip(target).enumerate() {
+            *lever = if held.is_none() && i > 0 {
                 0.0
             } else {
-                e.0[i] + (target[i] - e.0[i]) * k as f32
+                *lever + (aim - *lever) * k as f32
             };
         }
         e.0

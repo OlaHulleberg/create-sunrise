@@ -105,9 +105,9 @@ mod blast;
 pub mod controller;
 pub mod draw;
 mod lifts;
+pub(crate) mod recorded;
 pub mod seats;
 mod superglue;
-pub(crate) mod recorded;
 pub(crate) mod vanilla_draw;
 
 use super::server::ServerLevel;

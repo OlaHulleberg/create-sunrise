@@ -2546,7 +2546,13 @@ impl TrainOnTrack {
         let mut bogeys = vec![None; self.train.bogeys.len()];
         for (c, shape) in self.train.carriages.iter().enumerate() {
             let range = self.train.level_range(c, dim);
-            for b in shape.first..=self.train.last_bogey(c) {
+            let last = self.train.last_bogey(c);
+            for (b, slot) in bogeys
+                .iter_mut()
+                .enumerate()
+                .take(last + 1)
+                .skip(shape.first)
+            {
                 let leading = b == shape.first;
                 if range.hides(bogey_coord(self.heading, shape.bogey_spacing, leading)) {
                     continue;
@@ -2557,7 +2563,7 @@ impl TrainOnTrack {
                 let then = ahead
                     .level_bogey_pose(g, c, b, dim, self.heading)
                     .unwrap_or(now);
-                bogeys[b] = Some((self.train.bogeys[b], pose(now, then)));
+                *slot = Some((self.train.bogeys[b], pose(now, then)));
             }
         }
         Motion {

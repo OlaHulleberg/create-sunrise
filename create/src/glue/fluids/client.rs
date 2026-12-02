@@ -7,7 +7,7 @@ use super::super::states;
 use super::{HOSE, shown_tank};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
+    ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};

@@ -374,7 +374,7 @@ mod tests {
             min: i32::MIN,
             max: -1,
         };
-        let id = 0xC0FF_EE;
+        let id = 0x00C0_FFEE;
         trains().insert(
             id,
             ClientTrain {

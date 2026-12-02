@@ -201,10 +201,16 @@ pub fn renderers(renderers: &mut dyn crate::platform::EntityRenderers) {
 // ---------------------------------------------------------------------------------------------
 // Server
 
+/// A carriage by level, train and carriage.
+type CarriageKey = (usize, u32, usize);
+
+/// What a cart rider was last given: its blocks' hash, its pose and the tick.
+type CartSent = (u64, CartPose, i64);
+
 thread_local! {
     /// What each carriage's stand-in was last given, by level, train and carriage: the stand-in's
     /// entity and its blocks' hash.
-    static SYNCED: RefCell<HashMap<(usize, u32, usize), (u32, u64)>> = RefCell::new(HashMap::new());
+    static SYNCED: RefCell<HashMap<CarriageKey, (u32, u64)>> = RefCell::new(HashMap::new());
 }
 
 static REVISION: AtomicI32 = AtomicI32::new(1);
@@ -212,7 +218,7 @@ static REVISION: AtomicI32 = AtomicI32::new(1);
 thread_local! {
     /// What each cart rider was last given, by level and rider's entity: its blocks' hash, its
     /// pose, and the tick.
-    static CART_SYNCED: RefCell<HashMap<(usize, u32), (u64, CartPose, i64)>> =
+    static CART_SYNCED: RefCell<HashMap<(usize, u32), CartSent>> =
         RefCell::new(HashMap::new());
 }
 
@@ -455,7 +461,7 @@ pub fn client_tick(host: &dyn ClientHost) {
         (std::mem::take(&mut s.queued), stale)
     };
     let (level, seconds) = (host.level(host.dimension()), client::clock());
-    let game_time = level.as_ref().map_or(0, |l| l.game_time(host));
+    let game_time = level.as_ref().map_or(0, |l| l.game_time(host).unwrap_or(0));
     let camera = host.camera().map(|c| c.position);
     PARSED.with_borrow_mut(|parsed| {
         for id in stale {
@@ -542,7 +548,7 @@ pub fn client_tick(host: &dyn ClientHost) {
             draw::draw_blocks(
                 host,
                 &mut recorder,
-                anchor(train, car),
+                p.anchor,
                 &p.blocks,
                 Some(&frame),
                 Lighting::Host,
