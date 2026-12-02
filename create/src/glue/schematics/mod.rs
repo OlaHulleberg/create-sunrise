@@ -737,22 +737,16 @@ fn slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
         .collect()
 }
 
-/// Sets slots of the block entity at `pos` in one transaction, returning whether it committed.
-/// Unchanged slots are successful writes; a write error rolls back the transaction.
-fn set_slots(lv: &mut ServerLevel<'_>, pos: [i32; 3], writes: &[(u32, Option<ItemStack>)]) -> bool {
-    let Some(be) = entity(lv, pos) else {
-        return false;
-    };
+/// `ServerLevel::set_slots` as the cannon's or the table's own write (`OWN_WRITE`).
+fn write_own(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    writes: &[(usize, Option<ItemStack>)],
+) -> bool {
     OWN_WRITE.set(true);
-    let result = lv.host.transaction(|h, tx| {
-        for (slot, stack) in writes {
-            be.set_item_slot(h, tx, *slot, stack.clone())
-                .map_err(|_| ())?;
-        }
-        Ok::<(), ()>(())
-    });
+    let committed = lv.set_slots(pos, writes);
     OWN_WRITE.set(false);
-    result.is_ok()
+    committed
 }
 
 fn item_is(host: &dyn Host, stack: &ItemStack, id: &str) -> bool {
@@ -765,8 +759,8 @@ impl World<'_, '_> {
         be.item_slot(&*self.lv.host, slot as u32).ok().flatten()
     }
 
-    fn set_slot(&mut self, slot: usize, stack: Option<ItemStack>) {
-        set_slots(self.lv, self.pos, &[(slot as u32, stack)]);
+    fn set_slot(&mut self, slot: usize, stack: Option<ItemStack>) -> bool {
+        write_own(self.lv, self.pos, &[(slot, stack)])
     }
 
     /// `findInventories`, once per tick.
@@ -827,11 +821,11 @@ impl CannonWorld for World<'_, '_> {
     fn finish_blueprint(&mut self) {
         let n = self.item(1).map_or(0, |s| s.count());
         let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, n.saturating_add(1));
-        set_slots(self.lv, self.pos, &[(0, None), (1, out)]);
+        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
     }
     fn expire_blueprint(&mut self) {
         let out = packages::body::new_stack(&*self.lv.host, EMPTY_SCHEMATIC, 1);
-        set_slots(self.lv, self.pos, &[(0, None), (1, out)]);
+        write_own(self.lv, self.pos, &[(0, None), (1, out)]);
     }
     fn own_gunpowder(&mut self) -> bool {
         // Create's slot 4 takes only gunpowder (`isItemValid`); the hopper menu takes anything,
@@ -842,8 +836,7 @@ impl CannonWorld for World<'_, '_> {
         else {
             return false;
         };
-        self.set_slot(4, s.shrink(1));
-        true
+        self.set_slot(4, s.shrink(1))
     }
     fn external_gunpowder(&mut self) -> bool {
         let n = self.found().0.len();
@@ -911,23 +904,32 @@ impl CannonWorld for World<'_, '_> {
         let Some(piece) = belt_piece(host, &props) else {
             return;
         };
-        let axis = shaft_axis(piece.slope, piece.facing);
-        if let Some(shaft) = host.block_state_id(&format!("create:shaft[axis={axis}]")) {
-            self.lv.set_state(pos, shaft, super::server::update_all());
-        }
+        let Some(shaft) = interned(piece.shaft) else {
+            return;
+        };
+        let before = self.lv.block_state(pos);
+        let placed = self.lv.set_state(pos, shaft, super::server::update_all());
         if !super::items::create_belts(self.lv, pos, to) {
+            if placed && let Some(before) = before {
+                self.lv.set_state(pos, before, super::server::update_all());
+            }
             return;
         }
         let n = casings.len().max(1) as i32 - 1;
-        let step = [0, 1, 2].map(|i| if n > 0 { (to[i] - pos[i]) / n } else { 0 });
         for (i, c) in casings.iter().enumerate() {
             let kind = match c {
                 1 => "andesite",
                 2 => "brass",
                 _ => continue,
             };
-            let at = [0, 1, 2].map(|k| pos[k] + step[k] * i as i32);
-            super::logistics::set_casing(self.lv, at, Some(kind));
+            // `to` is the belt's other end, `n` steps along it, and the schematic's casings
+            // number its segments from `pos`.
+            let at = [0, 1, 2].map(|k| {
+                let along = i64::from(to[k]) - i64::from(pos[k]);
+                i32::try_from(i64::from(pos[k]) + along / i64::from(n.max(1)) * i as i64)
+            });
+            let [Ok(x), Ok(y), Ok(z)] = at else { continue };
+            super::logistics::set_casing(self.lv, [x, y, z], Some(kind));
         }
     }
 
@@ -978,7 +980,7 @@ impl CannonWorld for World<'_, '_> {
         if out.set_count(n).is_err() {
             return;
         }
-        set_slots(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
+        write_own(self.lv, self.pos, &[(2, input.shrink(1)), (3, Some(out))]);
     }
 
     /// `ForEntity.place` (`StructureTemplate.placeEntities`' entity): its data without its
@@ -2355,7 +2357,7 @@ fn upload(
         crate::create_log!("[create] New Schematic Uploaded: {player}/{file}");
     }
     body::set_schematic_data(&mut stack, &SchematicData::written(file, player, bounds));
-    if !set_slots(lv, pos, &[(0, None), (1, Some(stack))]) {
+    if !write_own(lv, pos, &[(0, None), (1, Some(stack))]) {
         crate::create_log!(
             "[create] Failed to finish schematic upload: {player}/{file}: table slots not written"
         );

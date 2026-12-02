@@ -465,7 +465,9 @@ fn take_slot(
     }
     if !simulate {
         let rest = held.shrink(u32::from(n));
-        items::set_slot(lv, pos, slot as u32, rest);
+        if !items::set_slot(lv, pos, slot as u32, rest) {
+            return None;
+        }
     }
     Some((item, n))
 }
@@ -486,15 +488,17 @@ fn put_slots(
     let before = current.clone();
     let left = create_engine::processing::insert_stacked(&mut current, item, count, max);
     if !simulate && left != count {
-        let set: Vec<(u32, Option<crate::platform::ItemStack>)> = slots
+        let set: Vec<(usize, Option<crate::platform::ItemStack>)> = slots
             .zip(current.into_iter().zip(before))
             .filter(|(_, (now, was))| now != was)
             .map(|(i, (s, _))| {
                 let stack = s.and_then(|(id, n)| items::stack_of(&*lv.host, &id, u32::from(n)));
-                (i as u32, stack)
+                (i, stack)
             })
             .collect();
-        items::set_slots(lv, pos, set);
+        if !lv.set_slots(pos, &set) {
+            return count;
+        }
     }
     left
 }
@@ -1402,11 +1406,13 @@ impl ejector::World for EjectorWorld<'_, '_> {
                 if let Some(left) = export_to_belt_funnel(self.lv, above, f, &held, false)
                     && left != count
                 {
+                    // The funnel has the items already: a refused write leaves nothing to undo.
                     if left == 0 {
-                        items::set_slot(self.lv, pos, 0, None);
-                        with_world(|w| w.depot_put(dim, pos, None));
+                        if items::set_slot(self.lv, pos, 0, None) {
+                            with_world(|w| w.depot_put(dim, pos, None));
+                        }
                     } else {
-                        items::set_slot(self.lv, pos, 0, items::with_count(&held, left));
+                        let _ = items::set_slot(self.lv, pos, 0, items::with_count(&held, left));
                     }
                 }
             }
@@ -1431,7 +1437,7 @@ impl ejector::World for EjectorWorld<'_, '_> {
                     && left != count
                 {
                     let rest = items::with_count(&stack, left).filter(|_| left > 0);
-                    items::set_slot(self.lv, pos, slot as u32, rest);
+                    let _ = items::set_slot(self.lv, pos, slot as u32, rest);
                 }
             }
             return Vec::new();
@@ -1448,8 +1454,10 @@ impl ejector::World for EjectorWorld<'_, '_> {
         taken.extend(incoming.into_iter().map(|i| (i.item, i.count)));
         taken.extend(slots[depot::OUTPUTS].iter().flatten().map(key));
         if !taken.is_empty() {
-            let clear = (0..depot::SLOTS as u32).map(|i| (i, None));
-            items::set_slots(self.lv, pos, clear);
+            let clear: Vec<_> = (0..depot::SLOTS).map(|i| (i, None)).collect();
+            if !self.lv.set_slots(pos, &clear) {
+                return Vec::new();
+            }
             with_world(|w| {
                 w.depot_set_incoming(dim, pos, Vec::new());
                 w.depot_put(dim, pos, None);

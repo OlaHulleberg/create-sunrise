@@ -126,7 +126,6 @@ pub const LEGACY_KEYS: &[&str] = &[
     "create_schematics",
     "windmills",
     "pistons",
-    "gantries",
     "modes",
     "chassis",
     "create_lifts",

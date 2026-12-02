@@ -136,7 +136,9 @@ pub fn crafter_handler_insert(
         if !simulate {
             let mut one = stack.clone();
             let _ = one.set_count(1);
-            lv.set_slots(p, &[(0, Some(one))]);
+            if !lv.set_slots(p, &[(0, Some(one))]) {
+                continue;
+            }
             with_world(|w| w.dims[dim].crafter_checks.push(p));
         }
         left -= 1;
@@ -724,11 +726,19 @@ fn crafter_check(lv: &mut ServerLevel<'_>, pos: [i32; 3], powered_start: bool) {
     let Some(chain) = crafter_chain(lv, pos, filled, powered_start) else {
         return;
     };
-    for p in chain {
-        let item = crafter_slot(lv, p);
-        if item.is_some() {
-            lv.set_slots(p, &[(0, None)]);
+    let mut taken: Vec<([i32; 3], Option<ItemStack>)> = Vec::new();
+    for &p in &chain {
+        let stack = lv.slot(p, 0);
+        if stack.is_some() && !lv.set_slots(p, &[(0, None)]) {
+            for (q, s) in taken {
+                let _ = lv.set_slots(q, &[(0, s)]);
+            }
+            return;
         }
+        taken.push((p, stack));
+    }
+    for (p, stack) in taken {
+        let item = stack.map(|s| stacks::id(&*lv.host, &s));
         let first = crafters_preceding(lv, p).is_empty();
         with_world(|w| {
             let d = &mut w.dims[dim];
