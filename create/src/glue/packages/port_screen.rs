@@ -67,7 +67,9 @@ pub(crate) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let _ = player.open_menu(&mut *lv.host, entity);
+    if player.open_menu(&mut *lv.host, entity).is_err() {
+        return;
+    }
     let mut m = Vec::new();
     for v in pos {
         put_i32(&mut m, v);
@@ -90,6 +92,13 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some((pos, filter, accepts)) = read_settings(data) else {
         return;
     };
+    // `BlockEntityConfigurationPacket.handle`: not a spectator or an adventure player.
+    if matches!(
+        player.game_mode(&*host),
+        Some(crate::platform::GameMode::Spectator | crate::platform::GameMode::Adventure)
+    ) {
+        return;
+    }
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return;
     };
@@ -99,7 +108,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let d2: f64 = (0..3)
         .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
         .sum();
-    if d2 > 10.0 * 10.0 {
+    if d2 > 20.0 * 20.0 {
         return;
     }
     let Some(lv) = ServerLevel::new(host, &dimension) else {
@@ -110,6 +119,14 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         return;
     }
     let filter: String = filter.chars().take(25).collect();
+    // `PackagePortConfigurationPacket.applySettings`: nothing changed, nothing to do.
+    if with(dim, |pk| {
+        pk.ports
+            .get(&pos)
+            .is_some_and(|p| p.filter == filter && p.accepts == accepts)
+    }) {
+        return;
+    }
     with(dim, |pk| {
         if let Some(p) = pk.ports.get_mut(&pos) {
             p.filter = filter;
