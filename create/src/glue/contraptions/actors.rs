@@ -561,18 +561,6 @@ fn debug_glue(lv: &mut ServerLevel<'_>, from: [i32; 3], to: [i32; 3]) -> String 
     }
 }
 
-/// Writes `section` under `key` of `own`, or drops the stale record when there is nothing now.
-fn put_section(own: &mut Compound, key: &str, section: Option<Tag>) {
-    match section {
-        Some(tag) => {
-            own.insert(key.into(), tag);
-        }
-        None => {
-            own.remove(&key.into());
-        }
-    }
-}
-
 /// A saved filter: the item's name, "" for none.
 fn filter_tag(filter: &Option<String>) -> Tag {
     Tag::String(filter.as_deref().unwrap_or("").into())
@@ -617,20 +605,10 @@ fn int_list<'a>(c: &'a Compound, ints: &str, list: &str) -> Option<(&'a [i32], &
     Some((ints.as_slice(), items.as_slice()))
 }
 
-/// `ints` as records of `N` ints, each with the entry of `items` beside it; none when the last
-/// record is partial or the counts differ (a damaged save reads as nothing, never as a part).
-fn paired<'a, const N: usize>(
-    ints: &'a [i32],
-    items: &'a [Tag],
-) -> Option<impl Iterator<Item = (&'a [i32; N], &'a Tag)>> {
-    let (records, rest) = ints.as_chunks::<N>();
-    (rest.is_empty() && records.len() == items.len()).then(|| records.iter().zip(items))
-}
-
 /// Contraption controls as [`controls_to_nbt`] wrote them; none for a damaged record.
 fn controls_from_nbt(nums: &[i32], filters: &[Tag]) -> Option<Vec<([i32; 3], actors::Controls)>> {
     Some(
-        paired::<4>(nums, filters)?
+        crate::glue::paired::<4>(nums, filters)?
             .map(|(n, f)| {
                 let c = actors::Controls {
                     filter: filter_text(f),
@@ -646,8 +624,7 @@ fn controls_from_nbt(nums: &[i32], filters: &[Tag]) -> Option<Vec<([i32; 3], act
 /// Glue areas from their corners (six ints each), each normalized to `min` and `max` as
 /// [`Glue::span`] has it; none for a partial area.
 fn glue_from_nbt(corners: &[i32]) -> Option<Vec<Glue>> {
-    let (areas, rest) = corners.as_chunks::<6>();
-    rest.is_empty().then(|| {
+    crate::glue::records::<6, _>(corners).map(|areas| {
         areas
             .iter()
             .map(|g| Glue::span([g[0], g[1], g[2]], [g[3], g[4], g[5]]))
@@ -707,13 +684,13 @@ pub(super) fn glue_chunk_save(
         Some(Tag::Compound(c)) => c,
         _ => Compound::new(),
     };
-    put_section(
+    crate::glue::put_or_remove(
         &mut own,
         "areas",
         (!areas.is_empty()).then(|| Tag::IntArray(areas)),
     );
     // Contraption controls (`Filter`, `Disabled`, `Powered`): x, y, z and the two flags.
-    put_section(
+    crate::glue::put_or_remove(
         &mut own,
         "controls",
         (!controls.is_empty()).then(|| {
@@ -725,13 +702,13 @@ pub(super) fn glue_chunk_save(
         }),
     );
     // Rollers (`Filter`, `ScrollValue`): x, y, z and the mode.
-    put_section(
+    crate::glue::put_or_remove(
         &mut own,
         "rollers",
         (!rollers.is_empty()).then(|| Tag::Compound(rollers_to_nbt(&rollers))),
     );
     // Track observers' filters: the filter stacks.
-    put_section(
+    crate::glue::put_or_remove(
         &mut own,
         "observers",
         (!observers.is_empty()).then(|| {
@@ -775,7 +752,7 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
     };
     let observers: Vec<([i32; 3], create_engine::filter::Filter)> = section("observers")
         .and_then(|c| int_list(c, "pos", "items"))
-        .and_then(|(pos, items)| paired::<3>(pos, items))
+        .and_then(|(pos, items)| crate::glue::paired::<3>(pos, items))
         .map(|rows| {
             rows.filter_map(|(p, i)| Some((*p, filters::filter_from_nbt(host, i)?)))
                 .collect()
@@ -826,7 +803,7 @@ fn rollers_from_nbt(c: &Compound) -> Vec<([i32; 3], RollerSettings)> {
     let Some((nums, filters)) = int_list(c, "nums", "filters") else {
         return Vec::new();
     };
-    let Some(rows) = paired::<4>(nums, filters) else {
+    let Some(rows) = crate::glue::paired::<4>(nums, filters) else {
         return Vec::new();
     };
     rows.map(|(n, f)| {
@@ -3163,13 +3140,9 @@ fn plough_anvil_award(lv: &mut ServerLevel<'_>, anvil: crate::platform::EntityRe
 /// The push a thrown player's payload carries: three little-endian doubles, none for any other
 /// length. A component that is no number, or too large for a float, reads as 0.
 fn throw_kick(data: &[u8]) -> Option<[f32; 3]> {
-    let (words, rest) = data.as_chunks::<8>();
-    let [x, y, z] = words else {
+    let [x, y, z] = crate::glue::records::<8, _>(data)? else {
         return None;
     };
-    if !rest.is_empty() {
-        return None;
-    }
     Some([x, y, z].map(|w| crate::glue::finite_f32(f64::from_le_bytes(*w) as f32)))
 }
 

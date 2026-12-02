@@ -33,12 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Direction indexing (#685) in game on Dev `ba1f24e` (branch `cs-integrator-dir-index`)
+
 ## Held-item and block writes (#679) in game on Dev `ba1f24e` (branch `cs-integrator-held-items`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
 
 | Case | Create | Port |
 |---|---|---|
+| A world with a driven mechanical bearing carrying a stone, a driven rope pulley with a drill, and a mechanical arm, saved and loaded again | The structures keep turning and extending, the arm stays | After the reload the bearing's contraption was back (`Angle` 230.4°, `Rpm` 16, its stone in `States`), the pulley kept extending (offset 24.47, `PerTick` 0.03125) and the arm block was there |
+
+The note in the round plan about dropping the dead `finite_f32` call-site guards: after merging main there is none left near `limit_from_nbt`/`saved_limit` (the bearings' and gantries' limit readers), so there was nothing to drop. Not run: other directions of arm and pulley; a chunk unloaded and reloaded while moving.
+
 | A wrench right-clicked on an x-axis `shaft` and on an x-axis `gearshift` | The block turns to another axis | Both turned: `shaft[axis=x]` → `axis=y`, `gearshift[axis=x]` → `axis=y` |
 | A stone right-clicked on a `copycat_step` (creative, then survival with 5 stone) | The copycat takes the block as its material, one item used (none in creative) | Material `minecraft:stone` in both; survival went 5 → 4; a second item (oak planks) on the dressed copycat changed nothing |
 | A clipboard right-clicked on the floor while sneaking (survival), then opened with an empty hand and "buy cogs" typed | The clipboard block is placed, the item used; the page keeps the text | Placed at the floor (`clipboard[face=floor,written=false]`), item gone from the inventory; after typing and closing the block read `written=true` with the page text "buy cogs" |

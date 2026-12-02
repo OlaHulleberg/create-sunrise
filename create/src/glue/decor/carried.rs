@@ -38,7 +38,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             BRACKET.into(),
             Tag::IntArray(vec![
                 i32::from(b.wooden),
-                b.facing as i32,
+                b.facing.index(),
                 i32::from(b.along_first),
                 kind,
             ]),

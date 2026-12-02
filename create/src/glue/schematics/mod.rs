@@ -213,7 +213,7 @@ fn decode_aim(a: &[i32]) -> (Option<[i32; 3]>, f32) {
     match a {
         [has, x, y, z, yaw] => (
             (*has != 0).then_some([*x, *y, *z]),
-            finite_f32(f32::from_bits(*yaw as u32)),
+            crate::glue::f32_from_int_bits(*yaw),
         ),
         _ => (None, 0.0),
     }
@@ -234,7 +234,7 @@ fn cannon_from_nums(pos: [i32; 3], n: &[i32]) -> Cannon {
     cannon.fuel = num(0).max(0);
     cannon.blocks_placed = num(4).max(0);
     cannon.blocks_to_place = num(5).max(0);
-    cannon.default_yaw = finite_f32(f32::from_bits(num(6) as u32));
+    cannon.default_yaw = crate::glue::f32_from_int_bits(num(6));
     cannon
 }
 
