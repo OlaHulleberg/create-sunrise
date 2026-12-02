@@ -424,7 +424,8 @@ struct Parsed {
     anchor: [i32; 3],
     /// The blocks that show (the portal's cutoff leaves the others out).
     blocks: Vec<Drawn>,
-    /// Whether anything in them moves: actors, controls, a blaze burner, block entity data.
+    /// Whether anything in them moves: actors, controls, a blaze burner. Other block entities draw the
+    /// same each tick, so their recording is made once.
     animated: bool,
     /// The cutoff the blocks were taken for; none until recorded.
     range: Option<LocalRange>,
@@ -516,12 +517,11 @@ pub fn client_tick(host: &dyn ClientHost) {
                 p.blocks
                     .retain(|b| !range.hides(block_coord(heading, b.at.map(|v| v as i32))));
                 p.animated = p.blocks.iter().any(|b| {
-                    b.entity.is_some()
-                        || b.create.is_some_and(|(block, _)| {
-                            block == create_engine::Block::Controls
-                                || block == create_engine::Block::BlazeBurner
-                                || actor_draw::draws(block)
-                        })
+                    b.create.is_some_and(|(block, _)| {
+                        block == create_engine::Block::Controls
+                            || block == create_engine::Block::BlazeBurner
+                            || actor_draw::draws(block)
+                    })
                 });
                 p.range = Some(range);
             } else if !p.animated
