@@ -153,10 +153,10 @@ impl Subsystem for Colliders {
         // Create's tracking ranges (`AllEntityTypes.contraption`); every tick, as these don't
         // move themselves on clients. A carriage's stand-in is drawn by its renderer
         // (`trains::structure_renderer`), so it is as big as the entity that draws what it
-        // renders (it is not culled while any of the train is in view). A carriage's stays
-        // saved: only saved general entities are ticked, which is where `apply_to` moves a stand-in
-        // with its carriage. A stand-in that comes back from a save is discarded
-        // as a stray and made again from its train.
+        // renders (it is not culled while any of the train is in view). A carriage's stays saved: a
+        // `NoSave` general entity can ride but cannot carry a passenger (vanilla's `startRiding`
+        // refusal), so riders and the roof collider would not follow it. One that comes back
+        // from a save is discarded as a stray and made again from its train.
         for (path, chunks, size, save) in [
             ("stationary_contraption", 20, 0.5, GeneralSavePolicy::Save),
             ("gantry_contraption", 10, 0.5, GeneralSavePolicy::Save),
