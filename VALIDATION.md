@@ -5,8 +5,11 @@
 | Parked carriage draws blocks and block entities (chest, tank with water, nixie, drill, deployer, controls, bogeys) | drawn by the contraption renderer | draws, lit by day and by sea lanterns (`shots/one-renderer/at_a3.png`) |
 | Carriage parked at the far station | drawn | draws, wheels on the rails (`at_b.png`) |
 | Reload of a saved world | no block displays | zero `block_display` entities after reload; carriage draws again |
+| Ridden A to B and back (seated), `go B` after exit at both stations | rider travels with the train | seat and rider moved 54.5 to 196.5 in ~15 s, back to 54.5 in ~20 s; same on `main` was not compared because my rig left its train at B |
+| Player and pigs inside the 16x16 stand-in box next to a parked carriage | n/a | pigs not pushed; player walking in stopped only at the carriage's own collider (z 201.3) |
+| Large carriage 10x3x3 stone, controls, seat | drawn | draws (`large.png`) |
 
-Not run: driven carriage (levers, wheels, inverted controls), portal, minecart, reload of a world saved on main, doors, culling at the screen edge, entity size next to a carriage or cart, large 3x3x10 carriage, light on a carriage moving between light levels. The rig could not tell a departing train from a parked one: the stand-in entity stays where it was assembled on the branch, and a seated rider's position did not change in 160 s.
+Not run: levers and wheels seen from the seat (camera pointed at sky), inverted controls, portal, minecart and its drill, reload of a world saved on main, doors, culling at the screen edge, light in a tunnel, synced size of the large carriage.
 
 ## The railway as world data (#711) in game on Dev `ba1f24e` (branch `cs-integrator-railway-world-data`)
 
