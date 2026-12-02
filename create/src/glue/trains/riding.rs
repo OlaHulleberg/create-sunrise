@@ -7,15 +7,18 @@
 //! rider, or whose train went, goes. Stand-ins are not saved as Create's: one that comes back
 //! with its chunk or a player's file is discarded (`visuals::sweep`), its rider let off.
 //!
-//! A player whose seat a portal's cutoff takes out of the level they ride in, or whose carriage
-//! has left it, is let off and taken to where the carriage is in the other level
-//! (`Carriage.DimensionalCarriageEntity.dismountPlayer`), and sits down again on the same seat
-//! once they are there and the carriage shows it. Mobs on seats are not taken across.
+//! A rider, player or mob, whose seat a portal's cutoff takes out of the level they ride in, or
+//! whose carriage has left it, is let off and taken to where the carriage is in the other level
+//! (`Carriage.DimensionalCarriageEntity.updatePassengerLoadout` and `dismountPlayer`), and sits
+//! down again on the same seat once they are there and the carriage shows it. Create saves a mob
+//! as the seat's passenger data and spawns it again; here the game moves the mob itself
+//! (`EntityRef::teleport_to_level`), which recreates it under a new handle that is found by its
+//! UUID.
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
 use crate::glue::owned::LevelLists as _;
-use crate::platform::{Compound, EntityRef, PlayerRef, ServerHost, Tag};
+use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
 use create_engine::trains::block_coord;
 use std::cell::RefCell;
@@ -23,58 +26,65 @@ use std::cell::RefCell;
 /// The tag on the stand-ins.
 pub const TAG: &str = "create.carriage_seat";
 
-/// A seat in use: its level, the carriage's block it is, and its stand-in.
+/// What a seat's rider is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Sitting on the stand-in `stand`.
+    Seated { stand: u32 },
+    /// Saved with a train that came back (`Contraption.seatMapping`): sits down again once found
+    /// near the seat (a player when they join).
+    Pending,
+    /// Let off to cross into the other level, waiting to sit down again there
+    /// (`Carriage.serialisedPassengers`). `player` tells a player, who is found among the
+    /// online ones, from a mob, who is found in the level by UUID.
+    Crossing { player: bool },
+}
+
+/// A seat that has a rider: its level, the carriage's block it is, the rider's UUID (saved with
+/// the train) and what the rider is doing. A seat has one `Seated` rider; riders waiting for it
+/// to be free are other entries.
 #[derive(Clone, Copy, Debug)]
-struct Seated {
+struct Seat {
     dim: usize,
     at: Target,
-    stand: u32,
-    /// The rider's UUID, saved with the train.
     rider: u128,
+    state: State,
 }
 
 thread_local! {
-    static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
-    /// Riders saved with a train that came back (`Contraption.seatMapping`), by level, seat and
-    /// UUID, sat down again once they are found near their seat (a player when they join).
-    static PENDING: RefCell<Vec<(usize, Target, u128)>> = const { RefCell::new(Vec::new()) };
-    /// Players let off a seat to cross into the other level, by seat and UUID, waiting to sit down
-    /// again there (`Carriage.serialisedPassengers`).
-    static CROSSING: RefCell<Vec<(Target, u128)>> = const { RefCell::new(Vec::new()) };
+    static SEATS: RefCell<Vec<Seat>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn forget() {
-    SEATED.with_borrow_mut(Vec::clear);
-    PENDING.with_borrow_mut(Vec::clear);
-    CROSSING.with_borrow_mut(Vec::clear);
+    SEATS.with_borrow_mut(Vec::clear);
+}
+
+fn remove(seat: &Seat) {
+    SEATS.with_borrow_mut(|s| {
+        s.retain(|s| !(s.at == seat.at && s.rider == seat.rider && s.state == seat.state))
+    });
 }
 
 /// The riders of train `train`, in whichever level, to save with it: carriage, seat and UUID.
+/// Those still waiting to sit down after a load are not saved again.
 pub fn riders_of(train: u32) -> Vec<(u16, [i32; 3], u128)> {
-    let mut riders: Vec<_> = SEATED.with_borrow(|s| {
+    SEATS.with_borrow(|s| {
         s.iter()
-            .filter(|s| s.at.train == train)
+            .filter(|s| s.at.train == train && s.state != State::Pending)
             .map(|s| (s.at.car, s.at.local, s.rider))
             .collect()
-    });
-    CROSSING.with_borrow(|c| {
-        riders.extend(
-            c.iter()
-                .filter(|(at, _)| at.train == train)
-                .map(|(at, uuid)| (at.car, at.local, *uuid)),
-        )
-    });
-    riders
+    })
 }
 
 /// Riders of a train loaded as `train` in level `dim`, to sit down again.
 pub fn riders_loaded(dim: usize, train: u32, riders: Vec<(u16, [i32; 3], u128)>) {
-    PENDING.with_borrow_mut(|p| {
-        p.extend(
-            riders
-                .into_iter()
-                .map(|(car, local, uuid)| (dim, Target { train, car, local }, uuid)),
-        )
+    SEATS.with_borrow_mut(|s| {
+        s.extend(riders.into_iter().map(|(car, local, rider)| Seat {
+            dim,
+            at: Target { train, car, local },
+            rider,
+            state: State::Pending,
+        }))
     });
 }
 
@@ -82,21 +92,22 @@ pub fn riders_loaded(dim: usize, train: u32, riders: Vec<(u16, [i32; 3], u128)>)
 /// anywhere in the level); those of a train gone are forgotten.
 fn seat_pending(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    if PENDING.with_borrow(|p| p.iter().all(|p| p.0 != dim)) || lv.game_time() % 20 != 0 {
-        return;
-    }
-    let waiting: Vec<(Target, u128)> = PENDING.with_borrow(|p| {
-        p.iter()
-            .filter(|p| p.0 == dim)
-            .map(|p| (p.1, p.2))
+    let waiting: Vec<Seat> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.dim == dim && s.state == State::Pending)
+            .copied()
             .collect()
     });
-    for (at, uuid) in waiting {
+    if waiting.is_empty() || lv.game_time() % 20 != 0 {
+        return;
+    }
+    for seat in waiting {
+        let (at, uuid) = (seat.at, seat.rider);
         let exists =
             with_world(|w| w.railway.trains.iter().any(|t| t.id == at.train)).unwrap_or(false);
         let Some(f) = frame(dim, at) else {
             if !exists {
-                PENDING.with_borrow_mut(|p| p.retain(|p| !(p.0 == dim && p.1 == at)));
+                remove(&seat);
             }
             continue;
         };
@@ -119,21 +130,27 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
         let Some(rider) = rider else {
             continue;
         };
-        PENDING.with_borrow_mut(|p| p.retain(|p| !(p.0 == dim && p.1 == at)));
+        remove(&seat);
         sit_entity(lv.host, dim, rider, at);
     }
 }
 
-/// `DimensionalCarriageEntity.updatePassengerLoadout`, the half that seats the players let off in
+/// `DimensionalCarriageEntity.updatePassengerLoadout`, the half that seats the riders let off in
 /// the other level: each sits down once they are in this level and the carriage shows their seat
 /// here. Create runs it when the range changes; the game moves a player after the tick, so it
-/// runs every tick for the players waiting.
+/// runs every tick for the riders waiting.
 fn seat_crossing(lv: &mut ServerLevel<'_>) {
-    if CROSSING.with_borrow(Vec::is_empty) {
-        return;
-    }
+    let crossing: Vec<(Seat, bool)> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter_map(|s| match s.state {
+                State::Crossing { player } => Some((*s, player)),
+                _ => None,
+            })
+            .collect()
+    });
     let dim = lv.dim;
-    for (at, uuid) in CROSSING.with_borrow(Clone::clone) {
+    for (seat, player) in crossing {
+        let (at, uuid) = (seat.at, seat.rider);
         let c = usize::from(at.car);
         let Some((heading, here, range)) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
@@ -147,55 +164,73 @@ fn seat_crossing(lv: &mut ServerLevel<'_>) {
             ))
         })
         .flatten() else {
-            CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
+            remove(&seat);
             continue;
         };
         if !here || !range.contains(block_coord(heading, at.local)) {
             continue;
         }
-        let Some(player) = lv.host.player(uuid) else {
-            CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
-            continue;
+        let rider = if player {
+            let Some(p) = lv.host.player(uuid) else {
+                remove(&seat);
+                continue;
+            };
+            p.entity()
+        } else {
+            let Some(mob) = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid)) else {
+                continue;
+            };
+            mob
         };
-        let rider = player.entity();
         if rider.level(&*lv.host) != Some(lv.level) {
             continue;
         }
-        CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
+        remove(&seat);
         sit_entity(lv.host, dim, rider, at);
     }
 }
 
-/// `Carriage.DimensionalCarriageEntity.dismountPlayer` (capturing): the rider gets off their seat
-/// and is taken to where the carriage is in the other level, `to`, and awarded `train_portal`;
-/// their seat is kept for them until they sit down there. The player's portal cooldown is not
-/// set (`API_GAPS.md`).
-fn dismount_player(
+/// `Carriage.DimensionalCarriageEntity.dismountPlayer` (capturing), and the same for a mob, which
+/// Create saves as the seat's passenger data (`updatePassengerLoadout`): the rider gets off their
+/// seat and is taken to where the carriage is in the other level, `to`, keeping the way they look
+/// (`sp.getYRot(), sp.getXRot()`); a player is awarded `train_portal`. Their seat is kept for
+/// them until they sit down there. The player's portal cooldown is not set (`API_GAPS.md`).
+fn dismount_rider(
     lv: &mut ServerLevel<'_>,
-    seated: Seated,
-    player: PlayerRef,
+    seat: Seat,
+    stand: u32,
+    rider: EntityRef,
     to: Option<(usize, [f64; 3])>,
 ) {
-    SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != seated.stand));
-    CROSSING.with_borrow_mut(|v| v.push((seated.at, seated.rider)));
-    player.entity().stop_riding(lv.host);
-    if let Some(stand) = lv.host.entity(seated.stand) {
+    let player = lv.host.player(seat.rider);
+    SEATS.with_borrow_mut(|v| {
+        if let Some(s) = v.iter_mut().find(|s| s.state == (State::Seated { stand })) {
+            s.state = State::Crossing {
+                player: player.is_some(),
+            };
+        }
+    });
+    let rotation = rider.rotation(&*lv.host);
+    rider.stop_riding(lv.host);
+    if let Some(stand) = lv.host.entity(stand) {
         stand.discard(lv.host);
     }
     let Some((dim, at)) = to else {
         return;
     };
     if let Some(id) = level_id(dim) {
-        player.entity().teleport_to_level(lv.host, &id, at, None);
+        rider.teleport_to_level(lv.host, &id, at, rotation);
     }
-    crate::glue::advancements::award(lv.host, player, "train_portal");
+    if let Some(player) = player {
+        crate::glue::advancements::award(lv.host, player, "train_portal");
+    }
 }
 
 /// The players seated on each train (`countPlayerPassengers`).
 pub fn passengers() -> std::collections::HashMap<u32, i32> {
     let mut out = std::collections::HashMap::new();
-    SEATED.with_borrow(|s| {
-        for s in s {
+    SEATS.with_borrow(|s| {
+        for s in s.iter().filter(|s| matches!(s.state, State::Seated { .. })) {
             *out.entry(s.at.train).or_insert(0) += 1;
         }
     });
@@ -250,9 +285,9 @@ pub fn sit(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target) {
 /// `rider` (a player, or a mob a train took along from a seat) sits on the carriage's seat
 /// `at`. Whether it sat.
 pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: Target) -> bool {
-    let taken = SEATED.with_borrow(|s| {
+    let taken = SEATS.with_borrow(|s| {
         s.iter()
-            .any(|s| s.at.train == at.train && s.at.car == at.car && s.at.local == at.local)
+            .any(|s| s.at == at && matches!(s.state, State::Seated { .. }))
     });
     if taken {
         return false;
@@ -282,12 +317,12 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
     }
     let uuid = rider.uuid(host).unwrap_or(0);
     crate::glue::advancements::seated(host, uuid);
-    SEATED.with_borrow_mut(|s| {
-        s.push(Seated {
+    SEATS.with_borrow_mut(|s| {
+        s.push(Seat {
             dim,
             at,
-            stand: id,
             rider: uuid,
+            state: State::Seated { stand: id },
         })
     });
     true
@@ -295,14 +330,22 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
 
 /// The carriage seat entity `rider` sits on, if it rides one of ours.
 pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
-    let vehicle = rider.vehicle(host)?.id();
-    SEATED.with_borrow(|s| s.iter().find(|s| s.stand == vehicle).map(|s| s.at))
+    seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
+}
+
+/// The seat whose stand-in is `stand`.
+fn seat_on(stand: u32) -> Option<Seat> {
+    SEATS.with_borrow(|s| {
+        s.iter()
+            .find(|s| s.state == (State::Seated { stand }))
+            .copied()
+    })
 }
 
 /// A rider got off `vehicle`: if it is one of ours, it moves first to where Create lets them off
 /// (`ContraptionDismountLocation`), so the game puts them there.
 pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32) {
-    let Some(s) = SEATED.with_borrow(|s| s.iter().find(|s| s.stand == vehicle).copied()) else {
+    let Some(s) = seat_on(vehicle) else {
         return;
     };
     if let (Some(f), Some(stand)) = (frame(s.dim, s.at), host.entity(vehicle)) {
@@ -311,19 +354,25 @@ pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32) {
     }
 }
 
-/// The players riding train `train`'s seats, in whichever level, are let off (a train taken
-/// apart).
+/// The riders on train `train`'s seats, in whichever level, are let off (a train taken apart),
+/// and those crossing into another level forgotten.
 pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
-    let gone: Vec<Seated> = SEATED.with_borrow_mut(|s| {
-        let (gone, kept) = std::mem::take(s)
-            .into_iter()
-            .partition(|s| s.at.train == train);
-        *s = kept;
-        gone
+    let mut stands = Vec::new();
+    SEATS.with_borrow_mut(|s| {
+        s.retain(|s| {
+            if s.at.train != train {
+                return true;
+            }
+            match s.state {
+                State::Seated { stand } => stands.push(stand),
+                State::Pending => return true,
+                State::Crossing { .. } => {}
+            }
+            false
+        })
     });
-    CROSSING.with_borrow_mut(|c| c.retain(|(at, _)| at.train != train));
-    for s in gone {
-        if let Some(e) = lv.host.entity(s.stand) {
+    for stand in stands {
+        if let Some(e) = lv.host.entity(stand) {
             e.eject_passengers(lv.host);
             e.discard(lv.host);
         }
@@ -336,16 +385,21 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     seat_pending(lv);
     seat_crossing(lv);
     let dim = lv.dim;
-    let seated: Vec<Seated> =
-        SEATED.with_borrow(|s| s.iter().filter(|s| s.dim == dim).copied().collect());
-    for s in seated {
-        let stand: Option<EntityRef> = lv.host.entity(s.stand);
-        let ridden = stand
+    let seated: Vec<(Seat, u32)> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter_map(|s| match s.state {
+                State::Seated { stand } if s.dim == dim => Some((*s, stand)),
+                _ => None,
+            })
+            .collect()
+    });
+    for (s, id) in seated {
+        let stand: Option<EntityRef> = lv.host.entity(id);
+        let rider = stand
             .and_then(|e| crate::glue::passengers(e, &*lv.host))
-            .is_some_and(|p| !p.is_empty());
+            .and_then(|p| p.first().copied());
         let f = frame(dim, s.at);
-        let player = lv.host.player(s.rider);
-        let (leaves, across) = match player {
+        let (leaves, across) = match rider {
             Some(_) => with_world(|w| {
                 let t = w.railway.trains.iter().find(|t| t.id == s.at.train)?;
                 let c = usize::from(s.at.car);
@@ -359,22 +413,22 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .unwrap_or((false, None)),
             None => (false, None),
         };
-        match (stand, f, player) {
-            (Some(e), Some(f), _) if ridden && !leaves => {
+        match (stand, f, rider) {
+            (Some(e), Some(f), Some(_)) if !leaves => {
                 let to = f.seat(s.at.local);
                 if e.position(&*lv.host) != Some(to) {
                     e.teleport_to(lv.host, to, None);
                 }
             }
-            (Some(_), f, Some(player)) if ridden && (f.is_some() || across.is_some()) => {
-                dismount_player(lv, s, player, across);
+            (Some(_), f, Some(rider)) if f.is_some() || across.is_some() => {
+                dismount_rider(lv, s, id, rider, across);
             }
             _ => {
                 if let Some(e) = stand {
                     e.eject_passengers(lv.host);
                     e.discard(lv.host);
                 }
-                SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));
+                SEATS.with_borrow_mut(|v| v.retain(|v| v.state != (State::Seated { stand: id })));
             }
         }
     }
@@ -392,12 +446,21 @@ mod tests {
         local: [0, 0, 1],
     };
 
-    fn on_seat() -> Seated {
-        Seated {
+    fn on_seat(rider: u128) -> Seat {
+        Seat {
             dim: 0,
             at: SEAT,
-            stand: 99,
-            rider: 7,
+            rider,
+            state: State::Seated { stand: 99 },
+        }
+    }
+
+    fn waiting(state: State, at: Target, rider: u128) -> Seat {
+        Seat {
+            dim: 0,
+            at,
+            rider,
+            state,
         }
     }
 
@@ -410,17 +473,57 @@ mod tests {
                 s.join(7);
                 let player = s.level().host.player(7).unwrap();
                 let rider = player.entity();
+                s.rotations.push((rider, [90.0, 15.0]));
                 with_test_world(world, || {
-                    SEATED.with_borrow_mut(|v| v.push(on_seat()));
+                    SEATS.with_borrow_mut(|v| v.push(on_seat(7)));
                     let to = [41.0, 64.0, 0.5];
-                    dismount_player(&mut s.level(), on_seat(), player, Some((1, to)));
+                    dismount_rider(&mut s.level(), on_seat(7), 99, rider, Some((1, to)));
                     assert_eq!(
                         s.level_teleports,
-                        [(rider, "minecraft:the_nether".to_owned(), to)]
+                        [(
+                            rider,
+                            "minecraft:the_nether".to_owned(),
+                            to,
+                            Some([90.0, 15.0])
+                        )]
                     );
                     assert_eq!(s.criteria, [(7, "create:train_portal_builtin".to_owned())]);
-                    assert!(SEATED.with_borrow(Vec::is_empty));
+                    assert!(passengers().is_empty());
                     assert_eq!(riders_of(3), [(0, [0, 0, 1], 7)]);
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_let_off_across_a_portal_is_taken_along_with_its_look_and_its_seat_kept() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_let_off_across_a_portal_is_taken_along_with_its_look_and_its_seat_kept",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[[0.0, 64.0, 0.0]], |_| {});
+                let mob = s.carts[0].entity;
+                let uuid = s.carts[0].uuid;
+                s.rotations.push((mob, [-30.0, 5.0]));
+                with_test_world(world, || {
+                    SEATS.with_borrow_mut(|v| v.push(on_seat(uuid)));
+                    let to = [41.0, 64.0, 0.5];
+                    dismount_rider(&mut s.level(), on_seat(uuid), 99, mob, Some((1, to)));
+                    assert_eq!(
+                        s.level_teleports,
+                        [(
+                            mob,
+                            "minecraft:the_nether".to_owned(),
+                            to,
+                            Some([-30.0, 5.0])
+                        )]
+                    );
+                    assert!(s.criteria.is_empty());
+                    assert_eq!(
+                        SEATS.with_borrow(|v| v[0].state),
+                        State::Crossing { player: false }
+                    );
+                    assert_eq!(riders_of(3), [(0, [0, 0, 1], uuid)]);
                     forget();
                 });
             },
@@ -434,13 +537,49 @@ mod tests {
             || {
                 let (mut s, world) = TestServer::with_carts(&[], |_| {});
                 s.join(7);
-                let player = s.level().host.player(7).unwrap();
+                let rider = s.level().host.player(7).unwrap().entity();
                 with_test_world(world, || {
-                    SEATED.with_borrow_mut(|v| v.push(on_seat()));
-                    dismount_player(&mut s.level(), on_seat(), player, None);
+                    SEATS.with_borrow_mut(|v| v.push(on_seat(7)));
+                    dismount_rider(&mut s.level(), on_seat(7), 99, rider, None);
                     assert!(s.level_teleports.is_empty() && s.criteria.is_empty());
                     assert_eq!(riders_of(3), [(0, [0, 0, 1], 7)]);
                     forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_seat_table_saves_what_sits_or_crosses_and_forgets_a_train_gone() {
+        isolated_assembly(
+            "glue::trains::riding::tests::the_seat_table_saves_what_sits_or_crosses_and_forgets_a_train_gone",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let other = Target {
+                    train: 4,
+                    car: 1,
+                    local: [0, 0, 2],
+                };
+                let third = Target {
+                    local: [1, 0, 0],
+                    ..SEAT
+                };
+                with_test_world(world, || {
+                    SEATS.with_borrow_mut(|v| {
+                        v.push(on_seat(7));
+                        v.push(waiting(State::Crossing { player: true }, third, 8));
+                        v.push(waiting(State::Pending, other, 9));
+                        v.push(waiting(State::Pending, SEAT, 10));
+                    });
+                    // A rider waiting to sit down is not saved again.
+                    assert_eq!(riders_of(3), [(0, [0, 0, 1], 7), (0, [1, 0, 0], 8)]);
+                    assert!(riders_of(4).is_empty());
+                    assert_eq!(passengers(), std::collections::HashMap::from([(3, 1)]));
+                    train_gone(&mut s.level(), 3);
+                    assert!(riders_of(3).is_empty() && passengers().is_empty());
+                    assert_eq!(SEATS.with_borrow(Vec::len), 2);
+                    forget();
+                    assert!(SEATS.with_borrow(Vec::is_empty));
                 });
             },
         );

@@ -253,8 +253,10 @@ pub(in crate::glue) struct TestServer {
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     pub(super) teleports: Vec<EntityRef>,
-    /// The entities sent to another level: which, the level's id and where.
-    pub(super) level_teleports: Vec<(EntityRef, String, [f64; 3])>,
+    /// The entities sent to another level: which, the level's id, where and the look they were given.
+    pub(super) level_teleports: Vec<(EntityRef, String, [f64; 3], Option<[f32; 2]>)>,
+    /// The yaw and pitch of the entities a test gave one.
+    pub(super) rotations: Vec<(EntityRef, [f32; 2])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
@@ -318,6 +320,7 @@ impl TestServer {
             removed: Vec::new(),
             teleports: Vec::new(),
             level_teleports: Vec::new(),
+            rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             held_notices: None,
@@ -1283,6 +1286,13 @@ impl EntityPositionBackend for TestServer {
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.pos)
     }
+
+    fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
+        self.rotations
+            .iter()
+            .find(|(e, _)| *e == entity)
+            .map(|(_, r)| *r)
+    }
 }
 
 impl EntityPositionBackendMut for TestServer {
@@ -1306,10 +1316,10 @@ impl EntityPositionBackendMut for TestServer {
         entity: EntityRef,
         dimension: &str,
         pos: [f64; 3],
-        _: Option<[f32; 2]>,
+        rotation: Option<[f32; 2]>,
     ) -> bool {
         self.level_teleports
-            .push((entity, dimension.to_owned(), pos));
+            .push((entity, dimension.to_owned(), pos, rotation));
         true
     }
 }
