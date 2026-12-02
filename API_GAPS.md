@@ -9,8 +9,8 @@ API, and remove it once the API has it and the port uses it.
 - **A portal exit lookup, and a write to another level, in a level's tick**: `find_or_create_portal_exit` answers
   `InTransaction` inside a level tick, and a level other than the ticking one is written only while it ticks (a write
   from the server tick's end answers `Unavailable`). `AllPortalTracks.fromPortal` finds the exit and lays the far track in
-  one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end, so a link
-  takes a few ticks and waits while that level does not tick (before anyone has been to it).
+  one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is
+  forced meanwhile, as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
 
 ## Entities and movement
 

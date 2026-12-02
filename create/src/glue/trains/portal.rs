@@ -7,7 +7,7 @@
 //! ticks. So the first track only records that it found a portal; the server tick's end
 //! ([`resolve`]) finds the exit and asks the far level; that level's own tick lays its end and
 //! answers; and the first track's level lays its own on its next tick. A link takes a few ticks
-//! more than Create's, and waits while the far level does not tick (nobody has been there).
+//! more than Create's; a forced chunk keeps the far level ticking meanwhile.
 //! The rules are the engine's (`create_engine::portal`).
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
@@ -59,6 +59,8 @@ struct Ask {
     job: Job,
     side: Dir,
     portal: [i32; 3],
+    /// This ask forced the exit's chunk, to be let go of once it is laid.
+    held: bool,
 }
 
 /// What came of a pending track's side, for the level of the job. `far` is the track laid, or the
@@ -91,12 +93,13 @@ pub fn resolve(host: &mut dyn ServerHost) {
         let exit = crate::glue::world::level_id(job.dim)
             .and_then(|dimension| exit_portal(&mut ServerLevel::new(host, &dimension)?, at));
         match exit {
-            Some((to, portal)) => ASKS.with_borrow_mut(|a| {
+            Some((to, portal, held)) => ASKS.with_borrow_mut(|a| {
                 a.push(Ask {
                     to,
                     job,
                     side,
                     portal,
+                    held,
                 })
             }),
             None => ANSWERS.with_borrow_mut(|a| {
@@ -140,7 +143,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         partner_gone(lv, place.pos);
     }
     for Ask {
-        job, side, portal, ..
+        job,
+        side,
+        portal,
+        held,
+        ..
     } in ASKS.with_borrow_mut(|a| take_for(a, |a| a.to == dim))
     {
         let Some((outcome, at)) = lay(lv, &job, side, portal) else {
@@ -151,10 +158,18 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     job,
                     side,
                     portal,
+                    held,
                 })
             });
             continue;
         };
+        if held
+            && let Some(chunk) = lv
+                .level
+                .chunk_ref(&*lv.host, [portal[0] >> 4, portal[2] >> 4])
+        {
+            chunk.set_forced(&mut *lv.host, false);
+        }
         let far = Place { dim, pos: at };
         ANSWERS.with_borrow_mut(|a| {
             a.push(Answer {
@@ -233,7 +248,7 @@ fn next_side(lv: &mut ServerLevel<'_>, mut job: Job) {
 
 /// `AllPortalTracks.fromPortal`: the level the portal at `at` leads to and where it arrives
 /// there, the exit portal built when there is none (`getPortalDestination`).
-fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3])> {
+fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3], bool)> {
     let target = portal::destination(lv.dimension);
     let to = level_index(target)?;
     let level = lv.host.level(target)?;
@@ -244,7 +259,15 @@ fn exit_portal(lv: &mut ServerLevel<'_>, at: [i32; 3]) -> Option<(usize, [i32; 3
         .level
         .find_or_create_portal_exit(&mut *lv.host, at, PROBE)
         .ok()?;
-    Some((to, portal::containing(exit.pos)))
+    let at_exit = portal::containing(exit.pos);
+    // Vanilla's portal ticket (`TicketType.PORTAL`) keeps the exit's chunk ticking, so the far
+    // level's tick lays its end with nobody there. The mod API's ticket for that is a forced
+    // chunk; `lay` lets it go, and a chunk `/forceload` already holds is left as it is.
+    let held = level
+        .chunk_ref(&*lv.host, [at_exit[0] >> 4, at_exit[2] >> 4])
+        .filter(|chunk| chunk.forced(&*lv.host) == Some(false))
+        .is_some_and(|chunk| chunk.set_forced(&mut *lv.host, true));
+    Some((to, at_exit, held))
 }
 
 /// The far level's half: the track beside the portal at `portal`, bound to the first track.
@@ -483,13 +506,14 @@ mod tests {
                 with_test_world(world, || {
                     with_world(|w| w.ensure_dimension(1));
                     s.unavailable.insert(FAR);
-                    let job = job(&mut s);
+                    let job = job(&s);
                     ASKS.with_borrow_mut(|a| {
                         a.push(Ask {
                             to: 0,
                             job,
                             side: Dir::East,
                             portal: EXIT_PORTAL,
+                            held: false,
                         })
                     });
                     tick_both(&mut s);
