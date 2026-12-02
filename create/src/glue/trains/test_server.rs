@@ -486,6 +486,7 @@ impl TestServer {
 crate::platform::__mod_api_impl_host_areas!(
     TestServer,
     except(
+        entities,
         block_entities,
         block_states,
         items,
@@ -521,6 +522,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
         block_entities,
+        level_chunks,
         level_datapacks,
         entity_identity,
         entity_lifetime,
@@ -568,6 +570,13 @@ impl ServerHost for TestServer {
 
 impl crate::platform::Backend for TestServer {}
 impl crate::platform::BackendMut for TestServer {}
+
+/// The fake level has no entity but the players': an entity by id is the SDK fake's.
+impl EntitiesHost for TestServer {
+    fn entity(&self, id: u32) -> Option<EntityRef> {
+        self.fake.entity(id)
+    }
+}
 
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
@@ -941,6 +950,17 @@ impl LevelChunksBackend for TestServer {
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
         (MIN_Y..MIN_Y + HEIGHT).contains(&pos[1])
             && !self.unloaded.contains(&[pos[0] >> 4, pos[2] >> 4])
+    }
+}
+
+impl LevelChunksBackendMut for TestServer {
+    fn level_load_chunk(
+        &mut self,
+        _: LevelRef,
+        chunk: [i32; 2],
+    ) -> Result<(), crate::platform::ChunkLoadError> {
+        self.unloaded.remove(&chunk);
+        Ok(())
     }
 }
 

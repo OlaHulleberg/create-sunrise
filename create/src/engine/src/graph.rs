@@ -490,7 +490,9 @@ mod tests {
         );
         assert!(q.blocked);
         assert_eq!((q.edge, q.position), (4, 0.0));
-        assert_eq!(moved, -1.0);
+        // `travel` steps by t (`position / length`, then `incrementT`, as Create does), so the
+        // distance carries float noise: 19/20 + 3/20 is not exactly 22/20.
+        assert!((moved + 1.0).abs() < 1.0e-9, "{moved}");
         assert_eq!(back, [[seen[0][0], seen[0][1]]]);
     }
 }

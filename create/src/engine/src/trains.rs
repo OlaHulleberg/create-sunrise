@@ -263,7 +263,7 @@ impl Dimensional {
         } else if current {
             (1.0 - leading_diff).clamp(0.0, 1.0) as f32
         } else {
-            (1.0 - trailing_diff).clamp(0.0, 1.0) as f32 * -1.0
+            -((1.0 - trailing_diff).clamp(0.0, 1.0) as f32)
         };
     }
 
