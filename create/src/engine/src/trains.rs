@@ -2603,6 +2603,9 @@ pub struct Railway {
     /// Each portal track and the track in the other level it is bound to (the block entity's
     /// `boundLocation`).
     pub portals: HashMap<Place, Place>,
+    /// The tracks a removed portal track was bound to, for the glue to destroy without drops
+    /// (`TrackBlockEntity.remove`).
+    pub partners_gone: Vec<Place>,
     pub stations: HashMap<Place, String>,
     pub signals: HashMap<Place, SignalBlock>,
     /// The track and way each signal picked with its item (`TrackTargetingBehaviour`), as its
@@ -2784,8 +2787,10 @@ impl Railway {
         if let Some(s) = self.auto_schedules.remove(&pos) {
             self.dropped_schedules.push((pos, s));
         }
+        let bound = self.portals.remove(&pos);
+        self.partners_gone.extend(bound);
         if self.tracks.remove(&pos).is_some()
-            || self.portals.remove(&pos).is_some()
+            || bound.is_some()
             || self.stations.remove(&pos).is_some()
             || signal
             || observer
@@ -4472,6 +4477,27 @@ mod tests {
         let curves = Curves::default();
         r.ensure([(0, &curves), (1, &curves)].into_iter());
         r
+    }
+
+    #[test]
+    fn removing_a_portal_track_names_the_track_it_was_bound_to() {
+        let mut r = portal_railway();
+        let (a, b) = (
+            at([40, 64, 0]),
+            Place {
+                dim: 1,
+                pos: [100, 64, 0],
+            },
+        );
+        r.remove(at([10, 64, 0]));
+        assert!(r.partners_gone.is_empty());
+        r.remove(a);
+        assert_eq!(r.partners_gone, [b]);
+        assert!(!r.portals.contains_key(&a));
+        // The other end's own removal names the first again; the glue finds nothing there.
+        r.remove(b);
+        assert_eq!(r.partners_gone, [b, a]);
+        assert!(r.portals.is_empty());
     }
 
     #[test]

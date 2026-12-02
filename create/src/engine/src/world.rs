@@ -342,6 +342,9 @@ pub struct Dimension {
     /// Burners whose block changed: their heat is checked against their fuel's in the next tick
     /// (`BlazeBurnerBlockEntity.tick`'s `updateBlockState`, which a burner set by a command meets).
     pub burner_checks: Vec<[i32; 3]>,
+    /// Straight tracks that were placed: they look for a portal beside them in the next tick
+    /// (`TrackBlock.onPlace` schedules `tick`, whose `connectToPortal` does).
+    pub portal_checks: Vec<[i32; 3]>,
     burner_saved: HashMap<[i32; 3], crate::burner::Burner>,
     /// Redstone links and their networks; the saved frequencies and input of links not placed
     /// yet; links whose input to read again (placed, a neighbour changed, toggled); receivers
@@ -2103,6 +2106,18 @@ impl CreateWorld {
             // `BlazeBurnerBlock.onPlace`: a burner set (lit, or its heat changed) tells the basin
             // above it, so the operator over that looks at once.
             self.dims[dim].notify_basin_contents([pos[0], pos[1] + 1, pos[2]]);
+        }
+        if let Some((Block::Track, n)) = self.table.get(new)
+            && matches!(
+                n.track,
+                Some(crate::track::TrackShape::Xo | crate::track::TrackShape::Zo)
+            )
+            && !self
+                .table
+                .get(old)
+                .is_some_and(|(b, o)| b == Block::Track && o == n)
+        {
+            self.dims[dim].portal_checks.push(pos);
         }
         // Another block: what comparators were told of the old one no longer holds.
         if !self.dims[dim].analog_levels.is_empty() {
@@ -7701,6 +7716,32 @@ mod tests {
         assert!(w.dims[0].block_entities.registration_order(a) > original);
         w.block_changed(0, [6, 0, 0], 16, 13);
         assert_eq!(w.dims[0].block_entities.registration_order([6, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_straight_track_placed_looks_for_a_portal_beside_it() {
+        let names = [
+            ("create:track", vec![("shape", "xo")]),
+            ("create:track", vec![("shape", "zo")]),
+            ("create:track", vec![("shape", "te")]),
+            ("create:track", vec![("shape", "pd")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        for (state, due) in [(10, true), (11, true), (12, false), (13, false)] {
+            let pos = [state as i32, 0, 0];
+            w.block_changed(0, pos, 0, state);
+            assert_eq!(w.dims[0].portal_checks.contains(&pos), due, "{state}");
+        }
+        // Set to what it already is, it is not placed again.
+        w.dims[0].portal_checks.clear();
+        w.block_changed(0, [10, 0, 0], 10, 10);
+        assert!(w.dims[0].portal_checks.is_empty());
+        // A portal end laid over it by the glue is not looked at.
+        w.block_changed(0, [10, 0, 0], 10, 12);
+        assert!(w.dims[0].portal_checks.is_empty());
     }
 
     #[test]
