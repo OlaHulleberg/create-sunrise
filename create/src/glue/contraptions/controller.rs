@@ -19,6 +19,7 @@ use super::super::states::key;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::{center, create_info, in_click_level, name_props, prop};
+use crate::glue::items;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::CommandCall;
@@ -627,7 +628,11 @@ impl ItemPart for ControllerItem {
                     ("has_book", "true"),
                 ],
             )?;
-            // `replaceLectern` and `setController` (a creative player keeps theirs).
+            // `stack.split(1)` (a creative player keeps theirs), then `replaceLectern` and
+            // `setController`.
+            if !items::use_one(&mut *lv.host, player, hand) {
+                return None;
+            }
             let items = controller_items(&stack);
             let dim = lv.dim;
             with_world(|w| {
@@ -639,12 +644,6 @@ impl ItemPart for ControllerItem {
                     },
                 )
             });
-            if !player.is_creative(&*lv.host).unwrap_or(false)
-                && let Some(living) = lv.host.living(player.entity())
-            {
-                let left = stack.clone().shrink(1);
-                let _ = living.set_hand_item(&mut *lv.host, hand, left);
-            }
             lv.set_num(pos, new, update_all());
             mark_pos_unsaved(dim, pos);
             // `AllSoundEvents.CONTROLLER_PUT`: the book's.
@@ -706,14 +705,17 @@ fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>) -> Flow {
     let line = match button.and_then(|b| u8::try_from(b).ok()) {
         Some(b) if usize::from(b) < ct::KEYS.len() => {
             let key = (item_word(words.first()), item_word(words.get(1)));
-            let living = player.and_then(|p| host.living(p.entity()));
-            match living.and_then(|l| Some((l, l.hand_item(&*host, Hand::Main)?))) {
-                Some((l, mut stack)) if is_controller(&*host, Some(&stack)) => {
+            let holding = player.and_then(|p| Some((p, items::held(&*host, p, Hand::Main)?)));
+            match holding {
+                Some((p, mut stack)) if is_controller(&*host, Some(&stack)) => {
                     let mut items = controller_items(&stack);
                     ct::bind(&mut items, b, &key);
                     set_controller_items(&mut stack, &items);
-                    let _ = l.set_hand_item(host, Hand::Main, Some(stack));
-                    format!("controller button {b}: {} + {}", key.0, key.1)
+                    if items::set_held(host, p, Hand::Main, Some(stack)) {
+                        format!("controller button {b}: {} + {}", key.0, key.1)
+                    } else {
+                        "controller: the hand did not take the controller".to_owned()
+                    }
                 }
                 _ => "controller: hold a linked controller".to_owned(),
             }
@@ -854,7 +856,9 @@ fn player_tick(host: &mut dyn ServerHost, me: PlayerRef) {
                 let mut items = controller_items(&stack);
                 ct::bind(&mut items, button, &key);
                 set_controller_items(&mut stack, &items);
-                let _ = living.set_hand_item(host, hand, Some(stack));
+                if !items::set_held(host, me, hand, Some(stack)) {
+                    continue;
+                }
                 let label = Text::literal(ct::KEYS[usize::from(button)]);
                 let line = Text::translate("create.linked_controller.key_bound", vec![label]);
                 let _ = me.action_bar(host, line);
@@ -915,17 +919,14 @@ fn use_lectern(
     if back && holding && me.may_build(&*lv.host).unwrap_or(false) {
         // `swapControllers`: the hand takes the lectern's, the lectern the hand's.
         let new = held.as_ref().map(controller_items).unwrap_or_default();
-        let old = with_world(|w| {
-            let l = w.dims[dim].lecterns.entry(pos).or_default();
-            std::mem::replace(&mut l.items, new)
-        })
-        .unwrap_or_default();
-        if let (Some(stack), Some(living)) = (
-            controller_stack(&*lv.host, &old),
-            lv.host.living(me.entity()),
-        ) {
-            let _ = living.set_hand_item(&mut *lv.host, hand, Some(stack));
+        let old = with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items.clone())
+            .unwrap_or_default();
+        if let Some(stack) = controller_stack(&*lv.host, &old)
+            && !items::set_held(lv.host, me, hand, Some(stack))
+        {
+            return None;
         }
+        with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items = new);
         mark_pos_unsaved(dim, pos);
         book_sound(lv, pos, "minecraft:item.book.put");
         return Some(InteractionResult::Success);

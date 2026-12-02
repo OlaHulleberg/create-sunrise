@@ -3,12 +3,11 @@
 
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use crate::glue::owned::OwnedInventory as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
-    Compound, EntityRef, Host, HostTransaction, Identifier, ItemEntityRef, ItemKey, ItemStack,
-    PlayerRef, Tag,
+    Compound, EntityRef, Hand, Host, HostTransaction, Identifier, ItemEntityRef, ItemKey,
+    ItemStack, PlayerRef, Tag,
 };
 use create_engine::processing::Slot;
 
@@ -242,43 +241,34 @@ impl ServerLevel<'_> {
         }
     }
 
-    /// Gives `stack` to `player` (`Inventory.placeItemBackInInventory`: what doesn't fit drops).
-    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) {
-        let _ = player.give_stack(&mut *self.host, stack);
+    /// Gives `stack` to `player` (`Inventory.placeItemBackInInventory`: what doesn't fit drops);
+    /// a refused give is logged. False when refused: a caller that took the stack from a block
+    /// clears it only once this is true.
+    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) -> bool {
+        let given = player.give_stack(&mut *self.host, stack);
+        if let Err(e) = &given {
+            crate::create_log!("[create] giving a stack to a player: {e:?}");
+        }
+        given.is_ok()
     }
 
     /// The stack in `player`'s main hand.
     pub fn held(&self, player: PlayerRef) -> Option<ItemStack> {
-        let slot = player.selected_slot(&*self.host)?;
-        player
-            .inventory_slots(&*self.host)?
-            .into_iter()
-            .find(|(i, _)| *i as usize == slot)
-            .map(|(_, s)| s)
+        crate::glue::items::held(&*self.host, player, Hand::Main)
     }
 
-    /// Puts `stack` in `player`'s main hand.
-    pub fn set_held(&mut self, player: PlayerRef, stack: Option<ItemStack>) {
-        let Some(slot) = player.selected_slot(&*self.host) else {
-            return;
-        };
-        let _ = player.set_inventory_slot(&mut *self.host, slot as u32, stack);
+    /// Puts `stack` in `player`'s main hand. False when the hand did not take it: callers refuse
+    /// the whole action then.
+    #[must_use]
+    pub fn set_held(&mut self, player: PlayerRef, stack: Option<ItemStack>) -> bool {
+        crate::glue::items::set_held(&mut *self.host, player, Hand::Main, stack)
     }
 
-    /// `n` of the main hand's stack used up.
-    pub fn take_held(&mut self, player: PlayerRef, n: u32) {
-        let Some(held) = self.held(player) else {
-            return;
-        };
-        let left = held.count().saturating_sub(n);
-        let next = if left == 0 {
-            None
-        } else {
-            let mut s = held;
-            let _ = s.set_count(left);
-            Some(s)
-        };
-        self.set_held(player, next);
+    /// `n` of the main hand's stack used up. False when there was no stack or the hand did not
+    /// take the rest.
+    #[must_use]
+    pub fn take_held(&mut self, player: PlayerRef, n: u32) -> bool {
+        crate::glue::items::shrink_held(&mut *self.host, player, Hand::Main, n)
     }
 
     /// Whether `player` is in creative mode.

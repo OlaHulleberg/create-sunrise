@@ -2348,13 +2348,7 @@ impl ItemPart for ContraptionItem {
         } else {
             None
         };
-        let paid = player.is_creative(&*lv.host) == Some(true)
-            || lv.host.living(player.entity()).is_some_and(|living| {
-                living.hand_item(&*lv.host, event.hand).as_ref() == Some(event.stack)
-                    && living.set_hand_item(lv.host, event.hand, event.stack.clone().shrink(1))
-                        == Ok(true)
-            });
-        if !paid {
+        if !crate::glue::items::use_one(lv.host, player, event.hand) {
             if let Some(rider) = rider {
                 rider.remove(lv.host, RemovalReason::Discarded);
             }

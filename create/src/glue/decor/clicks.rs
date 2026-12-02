@@ -482,16 +482,21 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
         collect_clipboard(&mut lv, player, pos);
         return Flow::Cancel;
     }
-    let Some(stack) = with(dim, |d| d.placards.remove(&pos)) else {
+    let Some(stack) = with(dim, |d| d.placards.get(&pos).cloned()) else {
         return Flow::Continue;
     };
-    with(dim, |d| d.shown.push(pos));
-    persist::mark_pos_unsaved(dim, pos);
-    lv.block_sound("minecraft:entity.item_frame.remove_item", pos, 1.0, 1.0);
-    // `player.getInventory().placeItemBackInInventory(heldItem)`.
+    // `player.getInventory().placeItemBackInInventory(heldItem)`: the placard lets go of its
+    // item only once the player has it.
     if let Err(e) = player.give_stack(&mut *lv.host, stack) {
         crate::create_log!("[create] giving the placard's item back: {e:?}");
+        return Flow::Continue;
     }
+    with(dim, |d| {
+        d.placards.remove(&pos);
+        d.shown.push(pos);
+    });
+    persist::mark_pos_unsaved(dim, pos);
+    lv.block_sound("minecraft:entity.item_frame.remove_item", pos, 1.0, 1.0);
     Flow::Continue
 }
 

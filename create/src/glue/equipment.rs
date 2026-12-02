@@ -252,6 +252,13 @@ impl Subsystem for Equipment {
             }
             set_capacity(&mut stack, tank.capacity);
         }
+        // Worn first: a refused write leaves the backtank where it stands.
+        if living
+            .set_equipment(lv.host, EquipmentSlot::Chest, Some(stack))
+            .is_err()
+        {
+            return Flow::Continue;
+        }
         let at = pos.map(|v| f64::from(v) + 0.5);
         lv.level.play_sound(
             &mut *lv.host,
@@ -262,7 +269,6 @@ impl Subsystem for Equipment {
             1.0,
             None,
         );
-        let _ = living.set_equipment(lv.host, EquipmentSlot::Chest, Some(stack));
         lv.destroy_block(pos, false);
         *event.cancellation_result = crate::platform::InteractionResult::Success;
         Flow::Cancel

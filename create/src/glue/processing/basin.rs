@@ -316,25 +316,30 @@ pub fn use_basin(
         let Some(slots) = lv.slots(pos, basin::SLOTS) else {
             return false;
         };
-        let taken: Vec<(usize, Option<ItemStack>)> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_some())
-            .map(|(i, _)| (i, None))
-            .collect();
-        if !taken.is_empty() && lv.set_slots(pos, &taken) {
-            basin_changed(dim, pos);
-            for s in slots.into_iter().flatten() {
-                lv.give(player, s);
+        // Each stack is given first (`placeItemBackInInventory`, then `setStackInSlot`); a slot is
+        // cleared only once its stack was given.
+        let mut given: Vec<(usize, Option<ItemStack>)> = Vec::new();
+        for (i, s) in slots.into_iter().enumerate() {
+            if let Some(s) = s
+                && lv.give(player, s)
+            {
+                given.push((i, None));
             }
-            sound(
-                lv,
-                "minecraft:entity.item.pickup",
-                pos,
-                crate::platform::SoundSource::Players,
-                0.2,
-                1.5,
-            );
+        }
+        if !given.is_empty() {
+            if lv.set_slots(pos, &given) {
+                basin_changed(dim, pos);
+                sound(
+                    lv,
+                    "minecraft:entity.item.pickup",
+                    pos,
+                    crate::platform::SoundSource::Players,
+                    0.2,
+                    1.5,
+                );
+            } else {
+                crate::create_log!("[create] a basin's stacks were given but not cleared");
+            }
         }
         // `be.onEmptied()`: its operator stops, whether or not anything came out.
         with_world(|w| w.dims[dim].basin_emptied(pos));
@@ -982,14 +987,27 @@ pub fn use_burner(
         }
         return false;
     }
-    let Some(remainder) = feed_burner(lv, pos, stack, true, false) else {
+    let Some(remainder) = feed_burner(lv, pos, stack, true, true) else {
         return false;
     };
-    if !lv.creative(player) && held != "create:creative_blaze_cake" {
-        lv.take_held(player, 1);
-        if let Some(r) = remainder {
-            lv.give(player, r);
+    let spent = !lv.creative(player) && held != "create:creative_blaze_cake";
+    let mut leftover = None;
+    if spent {
+        // `useItemOn`: the container takes the emptied hand, else goes to the inventory.
+        let rest = stack.clone().shrink(1);
+        let (in_hand, extra) = if rest.is_some() {
+            (rest, remainder)
+        } else {
+            (remainder, None)
+        };
+        if !crate::glue::items::set_held(&mut *lv.host, player, hand, in_hand) {
+            return false;
         }
+        leftover = extra;
+    }
+    let _ = feed_burner(lv, pos, stack, true, false);
+    if let Some(r) = leftover {
+        lv.give(player, r);
     }
     true
 }

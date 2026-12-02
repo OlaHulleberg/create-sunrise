@@ -118,14 +118,22 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let Some(slot) = r.u8().map(usize::from).filter(|s| *s < SLOTS) else {
                 return;
             };
-            let taken = with(dim, |pk| {
-                let b = pk.ports.get_mut(&pos)?.items[slot].take();
-                pk.wake(pos);
-                pk.touch(pos);
-                b
+            let held = with(dim, |pk| {
+                pk.ports.get(&pos)?.items[slot]
+                    .as_ref()
+                    .map(|b| b.stack.clone())
             });
-            if let Some(b) = taken {
-                let _ = player.give_stack(lv.host, b.stack);
+            // The player first: a refused give leaves the package in the port.
+            if let Some(stack) = held
+                && player.give_stack(lv.host, stack).is_ok()
+            {
+                with(dim, |pk| {
+                    if let Some(port) = pk.ports.get_mut(&pos) {
+                        port.items[slot] = None;
+                    }
+                    pk.wake(pos);
+                    pk.touch(pos);
+                });
                 mark_unsaved(dim, &[pos]);
             }
             super::automation::sync(&mut lv);
@@ -144,15 +152,30 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             // `PackagePortMenu`'s slots take packages only (`PackageItem.isPackage`).
             if let Some(stack) = stack.filter(|s| package::is_package(&body::item_id(&*lv.host, s)))
             {
-                let rest = with(dim, |pk| {
-                    let left = pk.ports.get_mut(&pos)?.insert(parcel(stack.clone()));
-                    pk.wake(pos);
-                    pk.touch(pos);
-                    Some(left)
-                });
-                if let Some(None) = rest {
-                    let _ = player.set_inventory_slot(lv.host, slot, None);
-                    mark_unsaved(dim, &[pos]);
+                // The slot first: a refused write puts nothing in the port.
+                if player.set_inventory_slot(lv.host, slot, None).is_ok() {
+                    let rest = with(dim, |pk| {
+                        let left = pk.ports.get_mut(&pos)?.insert(parcel(stack.clone()));
+                        pk.wake(pos);
+                        pk.touch(pos);
+                        Some(left)
+                    });
+                    let back = match rest {
+                        Some(None) => None,
+                        Some(Some(left)) => Some(left.stack),
+                        None => Some(stack),
+                    };
+                    match back {
+                        None => mark_unsaved(dim, &[pos]),
+                        Some(back) => {
+                            if player
+                                .set_inventory_slot(lv.host, slot, Some(back.clone()))
+                                .is_err()
+                            {
+                                crate::glue::items::give_back(lv.host, player, back);
+                            }
+                        }
+                    }
                 }
             }
             super::automation::sync(&mut lv);

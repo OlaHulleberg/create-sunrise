@@ -8,6 +8,7 @@ use super::super::states;
 use super::super::world::with_world;
 use super::belt::{belt_color, belt_segment, eject_item, segment_at};
 use super::items;
+use crate::glue::items::{Slot, debit};
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{HostBlockStates, PlayerRef, SoundSource, StateConstraint};
 use create_engine::Block;
@@ -116,7 +117,7 @@ fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> 
     if have < shafts {
         return false;
     }
-    let _ = player.set_inventory_slot(&mut *lv.host, ci, cs.shrink(1));
+    let mut plan = vec![(Slot::Inventory(ci), cs, 1)];
     let mut left = shafts;
     for (i, s, id) in slots {
         if left == 0 {
@@ -127,9 +128,9 @@ fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> 
         }
         let n = left.min(s.count());
         left -= n;
-        let _ = player.set_inventory_slot(&mut *lv.host, i, s.shrink(n));
+        plan.push((Slot::Inventory(i), s, n));
     }
-    true
+    debit(&mut *lv.host, player, plan).is_some()
 }
 
 /// `BeltSlicer.useWrench` on the belt segment at `pos`, clicked on `face` at `hit` (from the
