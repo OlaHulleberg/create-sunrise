@@ -1,6 +1,13 @@
 //! A carriage in each level it is in (`Carriage.DimensionalCarriageEntity`): its anchors, the portal it
 //! crosses by, what of it shows (`CarriageContraptionEntity` cutoffs) and who rides it.
 
+use super::carriage::WHEEL_SPACING;
+use super::geometry::{add, distance, length, mid, scale, sub, unit};
+use super::navigation::follow;
+use super::train::Train;
+use crate::bezier::Vec3;
+use crate::graph::{Graph, NodeAt};
+
 /// A carriage in one level (`Carriage.DimensionalCarriageEntity`): its anchors there, in Create's
 /// coordinates (a block over the track, as `TravellingPoint.getPosition`), the portal node it
 /// crosses by, and how much of it shows (`cutoff`: 0 whole, 0 to 1 fading out at the front, -1 to
@@ -335,7 +342,7 @@ impl Train {
 
     /// `Carriage.updateContraptionAnchors`: where carriage `c` is in each level its end points
     /// are in, a point in the other level standing a wheel offset from the portal.
-    fn update_anchors(&mut self, g: &Graph, c: usize) {
+    pub(super) fn update_anchors(&mut self, g: &Graph, c: usize) {
         if self.presence.len() < self.carriages.len() {
             self.presence.resize_with(self.carriages.len(), Vec::new);
         }
@@ -473,9 +480,14 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::network::{Network, Place};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::assembly::layout;
+    use crate::trains::carriage::BogeySize;
+    use crate::trains::motion::Motion;
+    use crate::trains::navigation::Control;
+    use crate::trains::test_support::{portal_railway, push, structure};
 
     fn in_level(dim: usize, x: i32) -> Place {
         Place {

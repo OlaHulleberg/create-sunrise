@@ -22,9 +22,9 @@ mod railway;
 mod relocate;
 mod saved;
 mod signals;
-mod train;
 #[cfg(test)]
 mod test_support;
+mod train;
 
 pub use assembly::*;
 pub use carriage::*;

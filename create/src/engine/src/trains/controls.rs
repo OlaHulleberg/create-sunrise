@@ -1,6 +1,11 @@
 //! A player's hold on a train (`CarriageContraptionEntity.control`, `ControlsServerHandler`,
 //! `manualTrainSpeedModifier`).
 
+use super::railway::{DEFAULT_STATION_NAME, Railway};
+use super::train::{ACCELERATION, TOP_SPEED, TURN_TOP_SPEED, Train};
+use crate::graph::Graph;
+use crate::network::Place;
+
 /// `manualTrainSpeedModifier`: a train driven by hand runs at 75% of a scheduled one's speed.
 pub const MANUAL_SPEED: f64 = 0.75;
 
@@ -20,7 +25,7 @@ impl Train {
     /// 75% of top speed scaled by the throttle and the train's (`cappedTopSpeed`), the turning
     /// speed on a curve, a quarter of it backwards, braking twice as hard against the way it
     /// runs; it leaves the station.
-    fn drive(&mut self, g: &Graph, m: Manual) {
+    pub(super) fn drive(&mut self, g: &Graph, m: Manual) {
         let way = m.throttle.signum();
         let mut top = TOP_SPEED * MANUAL_SPEED;
         let capped = top * m.throttle.abs().min(1.0) * self.throttle;
@@ -195,9 +200,11 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::schedule::Schedule;
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
+    use std::collections::HashMap;
 
     #[test]
     fn controls_drive_and_steer_a_train_by_hand() {

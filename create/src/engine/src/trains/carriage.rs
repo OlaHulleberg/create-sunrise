@@ -1,6 +1,13 @@
 //! A train's carriages and their bogeys (`Carriage`, `CarriageBogey`, `AbstractBogeyBlock`): how the
 //! wheel points move together (`Carriage.travel`) and where each carriage and bogey stands.
 
+use super::dimensional::Dimensional;
+use super::geometry::{distance, distance_between, mid, sub, unit};
+use super::navigation::{Control, follow};
+use super::train::Train;
+use crate::bezier::Vec3;
+use crate::graph::Graph;
+
 /// `StandardBogeyBlock.getWheelPointSpacing` (both sizes).
 pub const WHEEL_SPACING: f64 = 2.0;
 
@@ -44,7 +51,7 @@ impl Train {
     }
 
     /// Carriage `c`'s leading and trailing points (`getLeadingPoint`, `getTrailingPoint`).
-    fn ends(&self, c: usize) -> (usize, usize) {
+    pub(super) fn ends(&self, c: usize) -> (usize, usize) {
         (2 * self.carriages[c].first, 2 * self.last_bogey(c) + 1)
     }
 
@@ -102,7 +109,7 @@ impl Train {
     }
 
     /// The level both ends of carriage `c` are in (`collideWithOtherTrains`), if they are.
-    fn ends_dim(&self, g: &Graph, c: usize) -> Option<usize> {
+    pub(super) fn ends_dim(&self, g: &Graph, c: usize) -> Option<usize> {
         let (lead, trail) = self.ends(c);
         let dim = self.points[lead].dim(g);
         (dim == self.points[trail].dim(g)).then_some(dim)
@@ -110,7 +117,7 @@ impl Train {
 
     /// `Carriage.getAnchorDiff`: how far apart carriage `c`'s bogey anchors are, its bogey spacing
     /// while its ends are in two levels.
-    fn anchor_diff(&self, g: &Graph, c: usize) -> f64 {
+    pub(super) fn anchor_diff(&self, g: &Graph, c: usize) -> f64 {
         let s = self.carriages[c];
         let (mut total, mut entries) = (0.0, 0);
         if self.ends_dim(g, c).is_some() {
@@ -134,7 +141,7 @@ impl Train {
     /// spacing less how far apart its anchors are), so the wheels and bogeys keep their
     /// distance; the front wheel the way of the carriage ahead (or the train's control), the
     /// back wheel the way of the carriage behind. The distance its last wheel moved.
-    fn carriage_travel(
+    pub(super) fn carriage_travel(
         &mut self,
         g: &Graph,
         c: usize,
@@ -232,9 +239,11 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::trains::motion::Motion;
+    use crate::trains::test_support::{
+        assemble, at, l_curves, l_shape, portal_railway, push, three_carriage_layout,
+    };
+    use crate::trains::train::Run;
 
     #[test]
     fn carriages_follow_a_curve_without_drifting_apart() {

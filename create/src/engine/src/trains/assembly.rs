@@ -1,6 +1,11 @@
 //! Assembling a train at a station (`StationBlockEntity.assemble`, `AssemblyException`,
 //! `CarriageContraption.assemble`).
 
+use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
+use super::train::Train;
+use crate::bezier::Vec3;
+use crate::network::Network;
+
 /// `maxAssemblyLength` and `maxBogeyCount`.
 pub const MAX_ASSEMBLY_LENGTH: i32 = 128;
 
@@ -201,9 +206,9 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track_curves::Curves;
+    use crate::trains::geometry::distance;
+    use crate::trains::test_support::{straight, structure, three_carriage_layout};
 
     #[test]
     fn a_station_assembles_carriages_by_create_s_rules() {

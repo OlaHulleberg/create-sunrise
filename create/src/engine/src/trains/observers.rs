@@ -1,5 +1,9 @@
 //! Track observers (`TrackObserver`, `TrackObserverBlockEntity`).
 
+use super::railway::Railway;
+use super::train::TrainOnTrack;
+use crate::network::Place;
+
 /// `TrackObserver.keepAlive`'s count: decremented before and after the trains move each tick
 /// (`tickPoints` both times), so an observer stays lit 3 ticks after the last one leaves.
 pub const OBSERVER_KEEP_ALIVE: i32 = 8;
@@ -51,7 +55,7 @@ impl Railway {
 
     /// The observers each train stands over now (`collectInitiallyOccupiedSignalBlocks` for
     /// them, and the listeners as it runs), for the trains `which` gives.
-    fn occupy_observers(&mut self, which: impl Fn(&TrainOnTrack) -> bool) {
+    pub(super) fn occupy_observers(&mut self, which: impl Fn(&TrainOnTrack) -> bool) {
         if self.net.observers.is_empty() {
             self.occupied.clear();
             return;
@@ -72,7 +76,7 @@ impl Railway {
     }
 
     /// `tickPoints` for the observers: each counts down; a block whose light changes is told.
-    fn tick_observers(&mut self) -> bool {
+    pub(super) fn tick_observers(&mut self) -> bool {
         let mut active = false;
         for o in self.observers.values_mut() {
             o.tick();
@@ -85,9 +89,10 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::test_support::{assemble, at, straight};
+    use crate::trains::train::Run;
 
     #[test]
     fn an_observer_is_lit_while_a_train_passes_over_it() {

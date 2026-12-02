@@ -1,5 +1,11 @@
 //! Putting a derailed train back on the track (`TrainRelocator`).
 
+use super::carriage::WHEEL_SPACING;
+use super::train::Train;
+use crate::bezier::Vec3;
+use crate::graph::Point;
+use crate::network::{Network, Place};
+
 impl Train {
     /// The wheel points `relocate` puts the train at, front first: all of them and true, or those
     /// up to the first that leaves the track (`blocked`) and false. None when `block` is no
@@ -77,9 +83,11 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::railway::Railway;
+    use crate::trains::test_support::{assemble, at, line, straight};
+    use std::collections::HashMap;
 
     #[test]
     fn a_train_relocates_onto_a_track_facing_the_look() {

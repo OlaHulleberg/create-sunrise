@@ -1,6 +1,13 @@
 //! A train's motion as clients get it (`TrainPacket`, `CarriageContraptionEntity`'s synced position and
 //! rotation): the poses, their message, when to send them.
 
+use super::carriage::BogeySize;
+use super::dimensional::{LocalRange, bogey_coord};
+use super::navigation::Control;
+use super::train::{CarBlocks, Run, TrainOnTrack};
+use crate::bezier::Vec3;
+use crate::network::Network;
+
 /// What happened to a train in a tick, for the glue: how it ran, and whether it set off or its
 /// speed changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,9 +343,8 @@ impl TrainOnTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::trains::geometry::distance;
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape};
 
     #[test]
     fn a_motion_carries_which_bogeys_each_carriage_stands_on() {

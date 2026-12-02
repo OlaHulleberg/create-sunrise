@@ -1,6 +1,10 @@
 //! Signals (`SignalBoundary`, `SignalEdgeGroup`, `SignalBlockEntity.SignalState`): which sections are
 //! held, each boundary side's state and the light of its blocks.
 
+use super::railway::Railway;
+use super::train::TrainOnTrack;
+use crate::network::{Network, Place, SignalType};
+
 /// The signal sections in a tick (`SignalEdgeGroup`): which trains stand in each (two distinct
 /// ones are enough to tell whether another train than the one asking does), the boundary each is
 /// reserved for this tick (`reserved`, cleared every tick as Create's `GlobalRailwayManager.tick`
@@ -158,7 +162,7 @@ impl Railway {
     }
 
     /// Which boundary sides redstone holds red, from their blocks' power.
-    fn refresh_forced(&mut self) {
+    pub(super) fn refresh_forced(&mut self) {
         let signals = &self.signals;
         self.occupancy.forced = self
             .net
@@ -179,7 +183,7 @@ impl Railway {
     /// when both sides lead into one section; else an entry signal is green and a cross signal
     /// takes its chain's states (`resolveSignalChain`: all free green, all red red, else
     /// yellow). The blocks whose light changed are kept for clients.
-    fn tick_signal_states(&mut self) {
+    pub(super) fn tick_signal_states(&mut self) {
         let net = &self.net;
         for b in 0..net.signals.len() {
             for side in 0..2 {
@@ -228,9 +232,12 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::navigation::{Found, REDSTONE_RED_SIGNAL, SearchContext, search};
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
+    use crate::trains::train::Run;
+    use std::collections::HashMap;
 
     #[test]
     fn a_signal_state_gives_both_its_indicator_and_its_nixie_lights() {

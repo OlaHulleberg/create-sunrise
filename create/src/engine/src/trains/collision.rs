@@ -1,5 +1,10 @@
 //! Trains meeting (`Train.collideWithOtherTrains`, `Train.findCollidingTrain`, `VecHelper`).
 
+use super::assembly::MAX_ASSEMBLY_LENGTH;
+use super::geometry::{distance, length, sub, unit};
+use super::railway::Railway;
+use crate::bezier::Vec3;
+
 /// `VecHelper.intersect` in the plane across `Axis.Y`: how far along `r` from `p1` and along
 /// `s` from `p2` the two lines meet; None when parallel.
 fn intersect_xz(p1: Vec3, p2: Vec3, r: Vec3, s: Vec3) -> Option<[f64; 2]> {
@@ -74,7 +79,7 @@ impl Railway {
     /// way running backwards) against every other train's carriages and the gaps between them;
     /// meeting one, both crash (`crash`). Each train's `backwards` is spent here
     /// (`backwardsDriver = null`).
-    fn collide(&mut self) {
+    pub(super) fn collide(&mut self) {
         let g = &self.net.graph;
         let mut crashes = Vec::new();
         for i in 0..self.trains.len() {
@@ -151,9 +156,12 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::network::Place;
+    use crate::schedule::Runtime;
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::test_support::{assemble, portal_railway, push, straight};
+    use crate::trains::train::{Train, TrainOnTrack};
 
     #[test]
     fn trains_meeting_head_on_crash_and_stop() {

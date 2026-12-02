@@ -1,5 +1,10 @@
 //! What a railway and its trains save (`RailwaySavedData`, `Train.write`, `GlobalStation.write`).
 
+use super::railway::Railway;
+use super::train::TrainOnTrack;
+use crate::network::Place;
+use crate::schedule::Schedule;
+
 impl Railway {
     /// Every station with what it keeps besides its name: its assembly direction while in
     /// assembly mode, the name of the train last taken apart there and the schedule it holds; by
@@ -134,9 +139,6 @@ impl SavedMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
 
     #[test]
     fn a_saved_trains_motion_reads_back_as_written() {

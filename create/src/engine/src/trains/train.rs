@@ -1,6 +1,18 @@
 //! The train and its tick (`Train`, `Train.tick`, `Train.getNavigationPenalty`): its wheel points on the
 //! graph, its speed, what it was assembled facing and its schedule.
 
+use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
+use super::controls::Manual;
+use super::dimensional::Dimensional;
+use super::geometry::{mid, sub};
+use super::motion::yaw_pitch;
+use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
+use super::signals::Occupancy;
+use crate::bezier::Vec3;
+use crate::graph::{Graph, Point};
+use crate::network::{Mark, Network, NodeKey, Place, key_position, side_of};
+use crate::schedule::{Probes, Runtime, Schedule};
+
 /// `trainTopSpeed` (28 m/s), `trainTurningTopSpeed` (14 m/s) and `trainAcceleration` (3 m/s²)
 /// in blocks a tick.
 pub const TOP_SPEED: f64 = 28.0 / 20.0;
@@ -254,7 +266,7 @@ impl Train {
                         let anchor = |c: usize| self.presence.get(c)?.iter().find(|d| d.dim == dim);
                         let lead = anchor(i)?.leading_anchor(self.carriages[i].two)?;
                         let trail = anchor(i - 1)?.trailing_anchor(self.carriages[i - 1].two)?;
-                        Some(self::distance(lead, trail))
+                        Some(super::geometry::distance(lead, trail))
                     })
                     .flatten();
                 target - actual.unwrap_or(target)
@@ -541,9 +553,11 @@ impl TrainOnTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::railway::Railway;
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, portal_railway};
+    use std::collections::HashMap;
 
     #[test]
     fn a_train_runs_the_curve_to_a_station_and_stops_there() {

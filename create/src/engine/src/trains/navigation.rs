@@ -1,6 +1,14 @@
 //! Path search and driving to a station (`Navigation`, `Train.Penalties`, `TravellingPoint`'s junction
 //! choices): the search, the signal scout, the nearest station a driver may approach.
 
+use super::geometry::length;
+use super::railway::Railway;
+use super::signals::Occupancy;
+use super::train::{ACCELERATION, Train};
+use crate::graph::{Graph, Point};
+use crate::network::{Mark, Network, Place, SignalType, side_of};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
 /// `Train.Penalties`.
 pub const STATION: i32 = 50;
 
@@ -62,7 +70,7 @@ fn slows(g: &Graph, e: usize) -> bool {
 
 /// `TravellingPoint.follow(other)`: at a junction, the way toward the edge the point ahead is
 /// on (searching up to 20 edges down each way), else the first.
-fn follow(g: &Graph, target: usize, candidates: &[usize]) -> usize {
+pub(super) fn follow(g: &Graph, target: usize, candidates: &[usize]) -> usize {
     if let Some(i) = candidates.iter().position(|&c| c == target) {
         return i;
     }
@@ -121,7 +129,7 @@ pub enum Control<'a> {
 }
 
 impl Control<'_> {
-    fn select(&mut self, g: &Graph, from: usize, c: &[usize]) -> usize {
+    pub(super) fn select(&mut self, g: &Graph, from: usize, c: &[usize]) -> usize {
         match self {
             Control::Path(path) => {
                 if let Some(&want) = path.first()
@@ -354,9 +362,9 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
 
 /// What lies ahead of a navigating train (`Navigation.tick`'s signal scout): the signal it must
 /// wait at (its distance), and the nearest curve.
-struct Scouted {
-    signal: Option<f64>,
-    curve: Option<f64>,
+pub(super) struct Scouted {
+    pub(super) signal: Option<f64>,
+    pub(super) curve: Option<f64>,
 }
 
 impl Train {
@@ -365,7 +373,13 @@ impl Train {
     /// (or redstone holds red) stops it; a free one within reach is reserved for it. A cross
     /// signal starts a chain of sections up to the next entry signal: the train waits at the
     /// cross signal while any of them is held, and reserves them all when none is.
-    fn scout(&mut self, net: &Network, occ: &mut Occupancy, me: u32, nav: &Nav) -> Scouted {
+    pub(super) fn scout(
+        &mut self,
+        net: &Network,
+        occ: &mut Occupancy,
+        me: u32,
+        nav: &Nav,
+    ) -> Scouted {
         let g = &net.graph;
         let lead = self.leading(g, !nav.behind);
         let braking = self.speed * self.speed / (2.0 * ACCELERATION);
@@ -673,9 +687,10 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
-    use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, portal_railway};
+    use crate::trains::train::Run;
 
     #[test]
     fn pathfinding_takes_the_branch_that_leads_to_the_station() {

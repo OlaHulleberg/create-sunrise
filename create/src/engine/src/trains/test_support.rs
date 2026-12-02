@@ -1,12 +1,22 @@
 //! Railways the train tests build and the helpers that put trains on them.
 
+use super::assembly::{Layout, Structure, layout};
+use super::railway::Railway;
+use super::train::{Train, TrainOnTrack};
+use crate::bezier::Vec3;
+use crate::network::Place;
+use crate::schedule::Runtime;
+use crate::track::TrackShape;
+use crate::track_curves::{Curves, Saved};
+use std::collections::HashMap;
+
 const UP: Vec3 = [0.0, 1.0, 0.0];
 
-fn at(pos: [i32; 3]) -> Place {
+pub(super) fn at(pos: [i32; 3]) -> Place {
     Place { dim: 0, pos }
 }
 
-fn line(
+pub(super) fn line(
     tracks: &mut HashMap<[i32; 3], TrackShape>,
     from: [i32; 3],
     step: [i32; 3],
@@ -26,7 +36,7 @@ fn line(
 }
 
 /// An L: x from -40 to 2 at z = 0, a quarter turn to the south, x = 10 from z = 8 to 50.
-fn l_shape() -> Railway {
+pub(super) fn l_shape() -> Railway {
     let mut r = Railway::default();
     let mut t = HashMap::new();
     line(&mut t, [-40, 64, 0], [1, 0, 0], 43, TrackShape::Xo);
@@ -37,7 +47,7 @@ fn l_shape() -> Railway {
     r
 }
 
-fn l_curves() -> Curves {
+pub(super) fn l_curves() -> Curves {
     let mut c = Curves::default();
     c.add(Saved {
         from: [2, 64, 0],
@@ -50,7 +60,7 @@ fn l_curves() -> Curves {
     c
 }
 
-fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usize {
+pub(super) fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usize {
     let on: Vec<Place> = under.iter().map(|p| at(*p)).collect();
     let train = Train::on_bogeys(&r.net, &on, front).expect("on the track");
     let id = r.next_id();
@@ -74,7 +84,7 @@ fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usize {
 }
 
 /// A straight run of track along x from x = 0 to `n - 1` at z = 0.
-fn straight(n: i32) -> Railway {
+pub(super) fn straight(n: i32) -> Railway {
     let mut r = Railway::default();
     let mut t = HashMap::new();
     line(&mut t, [0, 64, 0], [1, 0, 0], n, TrackShape::Xo);
@@ -84,7 +94,7 @@ fn straight(n: i32) -> Railway {
     r
 }
 
-fn structure(blocks: usize, bogeys: &[i32], forward: bool) -> Structure {
+pub(super) fn structure(blocks: usize, bogeys: &[i32], forward: bool) -> Structure {
     Structure {
         blocks,
         bogeys: bogeys.to_vec(),
@@ -95,7 +105,7 @@ fn structure(blocks: usize, bogeys: &[i32], forward: bool) -> Structure {
 
 /// Bogeys at 0, 3, 8 and 13 along a station's track: the first two carry one carriage (two
 /// bogeys), the others one each; controls in the first face forward.
-fn three_carriage_layout() -> Layout {
+pub(super) fn three_carriage_layout() -> Layout {
     layout(&[0, 3, 8, 13], |i| match i {
         0 => structure(6, &[0, 3], true),
         2 => structure(3, &[8], false),
@@ -104,7 +114,7 @@ fn three_carriage_layout() -> Layout {
     .expect("assembles")
 }
 
-fn push(r: &mut Railway, train: Train) -> usize {
+pub(super) fn push(r: &mut Railway, train: Train) -> usize {
     let id = r.next_id();
     let cars = vec![Vec::new(); train.carriages.len()];
     r.trains.push(TrainOnTrack {
@@ -128,7 +138,7 @@ fn push(r: &mut Railway, train: Train) -> usize {
 
 /// Level 0 east along x from 0 to 40 with a portal track at 40 (its portal at 41), level 1
 /// from 100 to 140 with a portal track at 100 (its portal at 99), the two bound together.
-fn portal_railway() -> Railway {
+pub(super) fn portal_railway() -> Railway {
     let mut r = Railway::default();
     for x in 0..40 {
         r.set_track(at([x, 64, 0]), TrackShape::Xo);

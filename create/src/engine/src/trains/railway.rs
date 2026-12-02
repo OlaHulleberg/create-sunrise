@@ -1,6 +1,17 @@
 //! The railway (`GlobalRailwayManager`): the track, stations and signals the world has, the graph built
 //! from them, its trains and the tick that runs them.
 
+use super::collision::Crash;
+use super::motion::Event;
+use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
+use super::signals::{Occupancy, SignalBlock, SignalState};
+use super::train::{Run, TrainOnTrack};
+use crate::network::{Network, Place, SignalType};
+use crate::schedule::{Inputs, Order, Schedule, station_matches};
+use crate::track::TrackShape;
+use crate::track_curves::Curves;
+use std::collections::HashMap;
+
 /// GlobalStation's name until one is given.
 pub const DEFAULT_STATION_NAME: &str = "Track Station";
 
@@ -50,11 +61,11 @@ pub struct Railway {
     /// Track observers as the world has them, the observers each train stands over as of its
     /// last move (`occupiedObservers`), and the observers whose `powered` must change.
     pub observers: HashMap<Place, ObserverBlock>,
-    occupied: HashMap<u32, Vec<Place>>,
+    pub(super) occupied: HashMap<u32, Vec<Place>>,
     pub observer_changes: Vec<(Place, bool)>,
-    observers_active: bool,
-    dirty: bool,
-    signals_dirty: bool,
+    pub(super) observers_active: bool,
+    pub(super) dirty: bool,
+    pub(super) signals_dirty: bool,
     /// The revision of each level's curves the graph was built from, by level index.
     curves_seen: Vec<u64>,
 }
@@ -369,9 +380,9 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::SignalType;
     use crate::schedule::{Condition, Entry, TimeUnit};
-    use crate::track_curves::{Curves, Saved};
+    use crate::trains::geometry::{length, sub};
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, portal_railway};
 
     #[test]
     fn a_scheduled_train_shuttles_between_stations() {
