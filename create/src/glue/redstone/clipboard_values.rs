@@ -356,8 +356,9 @@ fn paste_filter(
                         && without_data == s.components().is_none_or(|c| c.as_nbt().is_empty())
                 });
             if let Some((i, s)) = found {
-                let _ = player.set_inventory_slot(&mut *lv.host, i, s.shrink(1));
-                taken = true;
+                taken = player
+                    .set_inventory_slot(&mut *lv.host, i, s.shrink(1))
+                    .is_ok();
             }
         }
         if !taken {

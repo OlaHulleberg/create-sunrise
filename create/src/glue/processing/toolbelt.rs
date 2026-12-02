@@ -553,7 +553,12 @@ fn distribute(
 
 /// `inLimitedMode` + `insertItemStacked`: `stack` into the compartments of its kind (those with
 /// one); what is left.
-fn insert_limited(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: ItemStack) -> Option<ItemStack> {
+fn insert_limited(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    stack: ItemStack,
+    simulate: bool,
+) -> Option<ItemStack> {
     let f = filters(lv, pos);
     let mut left = Some(stack);
     for (c, kind) in f.iter().enumerate() {
@@ -562,9 +567,30 @@ fn insert_limited(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: ItemStack) -> 
             left = Some(s);
             continue;
         }
-        left = distribute(lv, pos, c, s, false);
+        left = distribute(lv, pos, c, s, simulate);
     }
     left
+}
+
+/// Moves the stack in inventory `slot` into a compartment store: `put(lv, stack, simulate)` puts
+/// it in and returns what is left. The slot is written first and the store takes its share only
+/// when the slot took the write, so a refused write neither loses nor duplicates items.
+fn deposit(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    slot: usize,
+    stack: ItemStack,
+    put: impl Fn(&mut ServerLevel<'_>, ItemStack, bool) -> Option<ItemStack>,
+) {
+    let before = stack.count();
+    let left = put(lv, stack.clone(), true);
+    if left.as_ref().map_or(0, ItemStack::count) != before
+        && player
+            .set_inventory_slot(lv.host, slot as u32, left)
+            .is_ok()
+    {
+        put(lv, stack, false);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -657,11 +683,9 @@ fn unequip(lv: &mut ServerLevel<'_>, player: PlayerRef, hotbar: usize, keep: boo
         && is_toolbox(lv, pos)
         && let Some(stack) = hotbar_stack(&*lv.host, player, hotbar)
     {
-        let before = stack.count();
-        let left = distribute(lv, pos, slot, stack, false);
-        if left.as_ref().map_or(0, ItemStack::count) != before {
-            let _ = player.set_inventory_slot(lv.host, hotbar as u32, left);
-        }
+        deposit(lv, player, hotbar, stack, |lv, s, simulate| {
+            distribute(lv, pos, slot, s, simulate)
+        });
     }
     set_equipped(lv.host, player, &list);
 }
@@ -700,12 +724,31 @@ fn equip(
         // Back into the toolbox, else the main inventory (`ItemReturnInvWrapper`: not the
         // hotbar).
         let before = stack.count();
-        let mut left = insert_limited(&mut lv, pos, stack);
+        let mut left = insert_limited(&mut lv, pos, stack.clone(), true);
+        let mut moved = Vec::new();
         if let Some(rest) = left.take() {
-            left = return_to_inventory(&mut lv, player, rest);
+            (moved, left) = inventory_plan(&lv, player, rest);
         }
         if left.as_ref().map_or(0, ItemStack::count) != before {
-            let _ = player.set_inventory_slot(lv.host, hotbar as u32, left);
+            // The hotbar slot first: when it refuses, nothing moves and nothing is equipped.
+            if player
+                .set_inventory_slot(lv.host, hotbar as u32, left)
+                .is_err()
+            {
+                sync(lv.host, player);
+                return;
+            }
+            insert_limited(&mut lv, pos, stack.clone(), false);
+            for (slot, written, count) in moved {
+                if player
+                    .set_inventory_slot(lv.host, slot, Some(written))
+                    .is_err()
+                {
+                    let mut back = stack.clone();
+                    let _ = back.set_count(count);
+                    crate::glue::items::give_back(lv.host, player, back);
+                }
+            }
         }
     }
     let mut list = equipped(&*lv.host, player);
@@ -717,16 +760,17 @@ fn equip(
 }
 
 /// `insertItemStacked` into the main inventory (slots 9..35): stacks of it first, then empty
-/// slots; what is left.
-fn return_to_inventory(
-    lv: &mut ServerLevel<'_>,
+/// slots. The writes it takes (slot, the stack to write, how many items it adds) and what is
+/// left; nothing is written.
+fn inventory_plan(
+    lv: &ServerLevel<'_>,
     player: PlayerRef,
     stack: ItemStack,
-) -> Option<ItemStack> {
+) -> (Vec<(u32, ItemStack, u32)>, Option<ItemStack>) {
     let inv = player.inventory_slots(&*lv.host).unwrap_or_default();
     let max = max_stack(lv, &stack);
     let mut left = stack.count();
-    let mut writes: Vec<(u32, ItemStack)> = Vec::new();
+    let mut writes: Vec<(u32, ItemStack, u32)> = Vec::new();
     for (slot, st) in &inv {
         if left == 0
             || !(9..36).contains(slot)
@@ -738,7 +782,7 @@ fn return_to_inventory(
         let n = left.min(max - st.count());
         let mut x = st.clone();
         let _ = x.set_count(st.count() + n);
-        writes.push((*slot, x));
+        writes.push((*slot, x, n));
         left -= n;
     }
     for slot in 9..36u32 {
@@ -751,17 +795,15 @@ fn return_to_inventory(
         let n = left.min(max);
         let mut x = stack.clone();
         let _ = x.set_count(n);
-        writes.push((slot, x));
+        writes.push((slot, x, n));
         left -= n;
     }
-    for (slot, s) in writes {
-        let _ = player.set_inventory_slot(lv.host, slot, Some(s));
-    }
-    (left > 0).then(|| {
+    let rest = (left > 0).then(|| {
         let mut r = stack;
         let _ = r.set_count(left);
         r
-    })
+    });
+    (writes, rest)
 }
 
 /// `ToolboxDisposeAllPacket.handle`: the inventory goes into the toolbox at `pos`, its slots
@@ -786,11 +828,9 @@ fn dispose_all(host: &mut dyn ServerHost, player: PlayerRef, pos: [i32; 3]) {
         let Some(stack) = hotbar_stack(&*lv.host, player, i) else {
             continue;
         };
-        let before = stack.count();
-        let left = insert_limited(&mut lv, pos, stack);
-        if left.as_ref().map_or(0, ItemStack::count) != before {
-            let _ = player.set_inventory_slot(lv.host, i as u32, left);
-        }
+        deposit(&mut lv, player, i, stack, |lv, s, simulate| {
+            insert_limited(lv, pos, s, simulate)
+        });
     }
     if changed {
         sync(lv.host, player);
@@ -855,22 +895,32 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
             }
         }
         if count < target {
-            if let Some(got) = take(&mut lv, pos, slot, target - count, false) {
+            if let Some(got) = take(&mut lv, pos, slot, target - count, true) {
                 let mut s = stack.clone().unwrap_or(got.clone());
                 let _ = s.set_count(count + got.count());
-                let _ = player.set_inventory_slot(lv.host, hotbar as u32, Some(s));
+                if player
+                    .set_inventory_slot(lv.host, hotbar as u32, Some(s))
+                    .is_ok()
+                {
+                    take(&mut lv, pos, slot, target - count, false);
+                }
             }
         } else if count > target
             && let Some(s) = stack
         {
             let mut extra = s.clone();
             let _ = extra.set_count(count - target);
-            let left = distribute(&mut lv, pos, slot, extra, false);
+            let left = distribute(&mut lv, pos, slot, extra.clone(), true);
             let deposited = count - target - left.map_or(0, |l| l.count());
             if deposited > 0 {
                 let mut s = s;
                 let _ = s.set_count(count - deposited);
-                let _ = player.set_inventory_slot(lv.host, hotbar as u32, Some(s));
+                if player
+                    .set_inventory_slot(lv.host, hotbar as u32, Some(s))
+                    .is_ok()
+                {
+                    distribute(&mut lv, pos, slot, extra, false);
+                }
             }
         }
     }

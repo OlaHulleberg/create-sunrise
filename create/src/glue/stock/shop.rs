@@ -770,9 +770,11 @@ fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Clot
         if i >= 9 || !is_list(&*lv.host, &s) {
             continue;
         }
+        if player.set_inventory_slot(&mut *lv.host, i, None).is_err() {
+            return;
+        }
         prev = Some(s);
         onto = true;
-        let _ = player.set_inventory_slot(&mut *lv.host, i, None);
     }
     if let Some(h) = in_hand.as_ref().filter(|h| is_list(&*lv.host, h)) {
         prev = Some(h.clone());
@@ -935,49 +937,49 @@ pub(super) fn checkout(lv: &mut ServerLevel<'_>, player: PlayerRef, ticker: [i32
         return;
     }
     // Pay: first see that the inventory holds it all, then take it.
-    let slots: Vec<(u32, ItemStack)> = player
+    let mut tally = payment.clone();
+    let mut plan: Vec<(items::Slot, ItemStack, u32)> = Vec::new();
+    let mut paid: Vec<ItemStack> = Vec::new();
+    for (i, s) in player
         .inventory_slots(&*lv.host)
         .unwrap_or_default()
         .into_iter()
         .filter(|(i, _)| *i < 36)
-        .collect();
-    for simulate in [true, false] {
-        // The list leaves the hand before any payment does.
-        if !simulate && !items::set_held(lv.host, player, Hand::Main, None) {
-            return;
+    {
+        let k = Key::of(&s);
+        let left = tally.count_of(&k);
+        if left <= 0 {
+            continue;
         }
-        let mut tally = payment.clone();
-        let mut taken: Vec<ItemStack> = Vec::new();
-        for (i, s) in &slots {
-            let k = Key::of(s);
-            let left = tally.count_of(&k);
-            if left <= 0 {
-                continue;
-            }
-            let n = (s.count() as i32).min(left);
-            tally.add(&k, -n);
-            if simulate {
-                continue;
-            }
-            let _ = player.set_inventory_slot(&mut *lv.host, *i, s.clone().shrink(n as u32));
-            if let Some(t) = body::with_count(s, n as u32) {
-                taken.push(t);
-            }
+        let n = (s.count() as i32).min(left);
+        tally.add(&k, -n);
+        if let Some(t) = body::with_count(&s, n as u32) {
+            paid.push(t);
         }
-        if simulate && tally.total() != 0 {
-            deny(lv);
-            status(
-                lv.host,
-                player,
-                "create.stock_keeper.too_broke",
-                Some("red"),
-            );
-            return;
-        }
-        if !simulate {
-            pay_into(lv, ticker, taken);
-        }
+        plan.push((items::Slot::Inventory(i), s, n as u32));
     }
+    if tally.total() != 0 {
+        deny(lv);
+        status(
+            lv.host,
+            player,
+            "create.stock_keeper.too_broke",
+            Some("red"),
+        );
+        return;
+    }
+    // The list leaves the hand before any payment does; a payment the game refuses gives every
+    // slot and the list back.
+    if !items::set_held(lv.host, player, Hand::Main, None) {
+        return;
+    }
+    if items::debit(&mut *lv.host, player, plan).is_none() {
+        if !items::set_held(lv.host, player, Hand::Main, Some(stack.clone())) {
+            items::give_back(lv.host, player, stack);
+        }
+        return;
+    }
+    pay_into(lv, ticker, paid);
     let address = super::text(items::custom(&stack).get(&LIST_ADDRESS.into()));
     let order = Order::simple(wanted);
     super::broadcast(

@@ -146,11 +146,13 @@ pub fn use_millstone(
     } else {
         outputs
     };
-    let cleared: Vec<(usize, Option<ItemStack>)> = taken.iter().map(|(i, _)| (*i, None)).collect();
-    if lv.set_slots(pos, &cleared) {
-        for (_, s) in taken {
-            lv.give(player, s);
-        }
+    // Each stack is given first, a slot cleared only once its stack was given.
+    let cleared: Vec<(usize, Option<ItemStack>)> = taken
+        .into_iter()
+        .filter_map(|(i, s)| lv.give(player, s).then_some((i, None)))
+        .collect();
+    if !cleared.is_empty() && !lv.set_slots(pos, &cleared) {
+        crate::create_log!("[create] a millstone's stacks were given but not cleared");
     }
     true
 }

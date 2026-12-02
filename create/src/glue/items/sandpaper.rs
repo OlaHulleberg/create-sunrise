@@ -87,11 +87,17 @@ impl ItemPart for SandPaper {
                 let nbt = one.to_nbt(&*host)?;
                 let mut paper = event.stack.clone();
                 set_custom(&mut paper, &[(POLISHING, Some(Tag::Compound(nbt)))]);
-                if !set_held(host, player, hand, item.clone().shrink(1)) {
+                // The paper takes the item first (`itemstack.setTag`), then the other hand gives it
+                // up; a refused hand puts the paper back.
+                if !set_held(host, player, event.hand, Some(paper)) {
                     return None;
                 }
-                if !set_held(host, player, event.hand, Some(paper)) {
-                    let _ = set_held(host, player, hand, Some(item));
+                if !set_held(host, player, hand, item.shrink(1))
+                    && !set_held(host, player, event.hand, Some(event.stack.clone()))
+                {
+                    crate::create_log!(
+                        "[create] sandpaper: a refused item could not be given back"
+                    );
                 }
                 None
             }

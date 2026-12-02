@@ -180,7 +180,12 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 return;
             }
             let one = super::body::with_count(&stack, 1).unwrap_or_else(|| stack.clone());
-            let rest = stack.shrink(1);
+            if player
+                .set_inventory_slot(&mut *lv.host, slot, stack.shrink(1))
+                .is_err()
+            {
+                return;
+            }
             let old = with(dim, |n| {
                 let t = n.tickers.get_mut(&pos)?;
                 let old = if i < 0 {
@@ -197,7 +202,6 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 Some(old)
             });
             let Some(old) = old else { return };
-            let _ = player.set_inventory_slot(&mut *lv.host, slot, rest);
             if let Some(old) = old {
                 super::super::items::give_back(&mut *lv.host, player, old);
             }

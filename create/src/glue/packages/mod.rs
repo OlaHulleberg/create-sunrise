@@ -1707,12 +1707,12 @@ fn use_packager(
         if !package::is_package(&id) || !unwrap(&mut lv, dim, pos, &stack, true) {
             return Some(InteractionResult::Success);
         }
+        if !super::items::shrink_held(&mut *lv.host, player, Hand::Main, 1) {
+            return Some(InteractionResult::Success);
+        }
         unwrap(&mut lv, dim, pos, &stack, false);
         automation::sync(&mut lv);
         stock::stock_check(&mut lv, dim, pos);
-        if let Some(slot) = player.selected_slot(&*lv.host) {
-            let _ = player.set_inventory_slot(&mut *lv.host, slot as u32, stack.shrink(1));
-        }
         let _ = lv.level.play_sound(
             &mut *lv.host,
             "create:depot_plop",
@@ -2049,21 +2049,29 @@ fn chains_held(lv: &ServerLevel<'_>, player: PlayerRef) -> u32 {
         .sum()
 }
 
-/// `getChainsFromInventory(.., false)`: `cost` chains out of the inventory, held stack first.
-fn take_chains(lv: &mut ServerLevel<'_>, player: PlayerRef, mut cost: u32) {
-    let slots = player.inventory_slots(&*lv.host).unwrap_or_default();
-    for (i, s) in slots {
-        if cost == 0 {
+/// `getChainsFromInventory(.., false)`: `cost` chains out of the inventory in Create's order
+/// (`items::payable`), all or nothing. The stacks taken from, as they were (`items::refund` gives
+/// them back), or None.
+fn take_chains(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    mut cost: u32,
+) -> Option<Vec<(super::items::Slot, ItemStack)>> {
+    let mut plan = Vec::new();
+    for (slot, s) in super::items::payable(&*lv.host, player, |s| {
+        s.item().name(&*lv.host) == "minecraft:iron_chain"
+    }) {
+        let n = s.count().min(cost);
+        if n == 0 {
             break;
         }
-        if s.item().name(&*lv.host) != "minecraft:iron_chain" {
-            continue;
-        }
-        let n = s.count().min(cost);
         cost -= n;
-        let rest = body::with_count(&s, s.count() - n);
-        let _ = player.set_inventory_slot(lv.host, i, rest);
+        plan.push((slot, s, n));
     }
+    if cost != 0 {
+        return None;
+    }
+    super::items::debit(&mut *lv.host, player, plan)
 }
 
 /// A chain conveyor clicked with chains on the server: the first one is chosen, the second is
@@ -2154,12 +2162,18 @@ fn chain_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     if !creative && chains_held(lv, player) < cost {
         return fail(lv, "create.chain_conveyor.not_enough_chains");
     }
+    let paid = if creative {
+        Vec::new()
+    } else {
+        let Some(paid) = take_chains(lv, player, cost) else {
+            return fail(lv, "create.chain_conveyor.not_enough_chains");
+        };
+        paid
+    };
     let line = chain_command(lv, first, pos, true);
     if !line.starts_with("chain ") {
+        super::items::refund(&mut *lv.host, player, paid);
         return fail(lv, "create.chain_conveyor.blocks_invalid");
-    }
-    if !creative {
-        take_chains(lv, player, cost);
     }
     chain_status(lv, player, "", false);
     let at = pos.map(|v| f64::from(v) + 0.5);

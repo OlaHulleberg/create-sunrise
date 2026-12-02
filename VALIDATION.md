@@ -33,6 +33,21 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.
+
+| Case | Create | Port |
+|---|---|---|
+| An iron ingot right-clicked on the top of a depot | `SharedDepotBlockMethods.onUse`: the item moves onto the depot, the hand empties | The depot's `Items` holds the ingot and the inventory is empty |
+| A lava bucket right-clicked on a blaze burner with a smouldering blaze | `BlazeBurnerBlock.tryInsert`: fuel taken, an empty bucket back in the hand | `blaze=kindled`, `BurnerState {Fuel: 1, Remaining: 19968}`, inventory one `minecraft:bucket` |
+| Chain conveyors 20 cells apart (cost 8 chains): hotbar slot 1 holds 3 chains, slot 2 (selected) 5, slot 3 holds 3; the second conveyor clicked | `getChainsFromInventory`: the other slots in order, then the selected slot | Slots 1 and 3 empty, the selected one left with 3 (it paid last, 2 chains) |
+| The same with 3 in slot 1, 4 in the selected slot and 6 in the off hand | Other slots, the selected one, then the off hand | Slot 1 empty, the selected slot empty, the off hand 5 |
+| Two track ends 11 cells apart (9 tracks to lay), 4 tracks in slot 1 and 20 in the selected slot, the second end clicked | Paid from the other slots first, then the selected one | Slot 1 emptied, the selected stack 20 → 15; the run is 11 tracks |
+| An iron ingot right-clicked on a weighted ejector | `EjectorBlock.useItemOn` `:149-152` uses the shared depot `onUse`, which accepts only while `state == CHARGED` (`EjectorBlockEntity.java:125`) | The ejector took nothing and the ingot stayed in hand, with a motor beside it at 16 rpm and 200 ticks of wind-up. The same on `origin/main` (`92bb5c72`), so it is not a change of this branch |
+
+Not run: the shop's hotbar lists, toolbox equip and dispose with a full inventory, package port take and put, sandpaper, basin and millstone clicks with a full inventory (an empty hand with a full inventory cannot be set up in survival: the item goes back to the empty selected slot), backtank pickup, crafter insert, lectern controller, belt slicer cost, chain conveyor, the shop. A weighted ejector launching an item at an obstacle could not be set up, since it never took an item by hand on either build.
+
 ## Cart assembler clicks (#688) in game on Dev `ba1f24e` (branch `cs-integrator-cart-assembler`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). An `east_west` regular-rail assembler on a stone floor, clicked from above on its top face. The issue's clicks had aimed at the middle of a side face, which is the Cart Movement Mode setting box (`ValueSettingsInputHandler.java:50-79`).

@@ -20,7 +20,6 @@ use super::super::world::{level_index, with_world};
 use super::saved;
 use crate::glue::items;
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,
@@ -429,7 +428,7 @@ fn lay_track(
             return Err(Some(Failure::NotEnoughTracks));
         };
         if pavement > 0 && pay_offhand_kind(lv, player, pavement).is_none() {
-            refund(lv, player, tracks);
+            items::refund(&mut *lv.host, player, tracks);
             return Err(Some(Failure::NotEnoughPavement));
         }
     }
@@ -685,22 +684,9 @@ fn pay_offhand_kind(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     need: i32,
-) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
+) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
     let item = items::held(&*lv.host, player, crate::platform::Hand::Off)?.item();
-    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
-    pay_item(lv, player, item, need, last)
-}
-
-/// How many of a player's inventory slots `tryConnect` pays from before the off hand
-/// (`Inventory.items`' size). The inventory view also lists the armour and the off hand
-/// (slots 36 to 40), which would pay the off hand twice.
-const ITEMS_SLOTS: u32 = 36;
-
-/// Where a stack paid from is: an inventory slot or the off hand.
-#[derive(Clone, Copy)]
-enum Slot {
-    Inventory(u32),
-    Offhand,
+    pay_item(lv, player, item, need)
 }
 
 /// What to take to make `need` from stacks holding `counts`, in order: the stack's index and
@@ -718,75 +704,23 @@ fn plan_debit(counts: &[u32], need: u32) -> Option<Vec<(usize, u32)>> {
     (left == 0).then_some(plan)
 }
 
-/// Writes `stack` into `slot`; whether the game took it.
-fn write_slot(
-    lv: &mut ServerLevel<'_>,
-    player: crate::platform::PlayerRef,
-    slot: Slot,
-    stack: Option<crate::platform::ItemStack>,
-) -> bool {
-    match slot {
-        Slot::Inventory(i) => player.set_inventory_slot(&mut *lv.host, i, stack).is_ok(),
-        Slot::Offhand => {
-            let Some(living) = lv.host.living(player.entity()) else {
-                return false;
-            };
-            matches!(
-                living.set_hand_item(&mut *lv.host, crate::platform::Hand::Off, stack),
-                Ok(true)
-            )
-        }
-    }
-}
-
-/// Takes `need` of `item` from `player`'s inventory stacks (the one in slot `last` after the
-/// others) and then their off hand, all or nothing: a slot the game refuses puts back what was
-/// taken, and None. Otherwise the stacks taken from, as they were (`refund` gives them back).
+/// Takes `need` of `item` from `player`'s inventory stacks (the selected slot after the others)
+/// and then their off hand, all or nothing: a slot the game refuses puts back what was taken, and
+/// None. Otherwise the stacks taken from, as they were (`refund` gives them back).
 fn pay_item(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     item: crate::platform::ItemKey,
     need: i32,
-    last: Option<u32>,
-) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
-    let mut stacks: Vec<(Slot, crate::platform::ItemStack)> = player
-        .inventory_slots(&*lv.host)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(i, s)| *i < ITEMS_SLOTS && s.item() == item)
-        .map(|(i, s)| (Slot::Inventory(i), s))
-        .collect();
-    stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == last));
-    if let Some(s) =
-        items::held(&*lv.host, player, crate::platform::Hand::Off).filter(|s| s.item() == item)
-    {
-        stacks.push((Slot::Offhand, s));
-    }
+) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
+    let stacks = items::payable(&*lv.host, player, |s| s.item() == item);
     let counts: Vec<u32> = stacks.iter().map(|(_, s)| s.count()).collect();
     let plan = plan_debit(&counts, u32::try_from(need).unwrap_or(0))?;
-    let mut taken = Vec::new();
-    for (i, take) in plan {
-        let (slot, original) = &stacks[i];
-        if !write_slot(lv, player, *slot, original.clone().shrink(take)) {
-            refund(lv, player, taken);
-            return None;
-        }
-        taken.push((*slot, original.clone()));
-    }
-    Some(taken)
-}
-
-/// Puts back the stacks a payment took from, the last taken first.
-fn refund(
-    lv: &mut ServerLevel<'_>,
-    player: crate::platform::PlayerRef,
-    taken: Vec<(Slot, crate::platform::ItemStack)>,
-) {
-    for (slot, original) in taken.into_iter().rev() {
-        if !write_slot(lv, player, slot, Some(original)) {
-            crate::create_log!("[create] a payment for track items could not be given back");
-        }
-    }
+    let plan = plan
+        .into_iter()
+        .map(|(i, take)| (stacks[i].0, stacks[i].1.clone(), take))
+        .collect();
+    items::debit(&mut *lv.host, player, plan)
 }
 
 /// `BezierConnection.spawnItems` for curves taken up with their track: a track at every other
@@ -894,9 +828,8 @@ fn pay_tracks(
     player: crate::platform::PlayerRef,
     item: crate::platform::ItemKey,
     need: i32,
-) -> Option<Vec<(Slot, crate::platform::ItemStack)>> {
-    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
-    pay_item(lv, player, item, need, last)
+) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
+    pay_item(lv, player, item, need)
 }
 
 /// Curves that changed since the last tick: a track left with none is no longer `turn`

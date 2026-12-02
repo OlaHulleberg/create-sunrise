@@ -46,6 +46,41 @@ pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEven
     };
     *event.cancellation_result = InteractionResult::Success;
 
+    // The held item is spent before the block changes, so a hand that refuses it leaves both.
+    let unbreakable = lv
+        .host
+        .item_default_component(stack.item(), "minecraft:unbreakable")
+        .is_some()
+        || stack
+            .components()
+            .is_some_and(|c| c.as_nbt().contains_key(&"minecraft:unbreakable".into()));
+    let keep = recipe.keep_held || lv.creative(player);
+    if !unbreakable && !keep {
+        let damageable = lv
+            .host
+            .item_default_component(stack.item(), "minecraft:max_damage")
+            .is_some();
+        if damageable {
+            if let Some(living) = lv.host.living(player.entity()) {
+                living.hurt_and_break(lv.host, EquipmentSlot::MainHand, 1);
+            }
+        } else {
+            // A container item leaves what it holds (`getCraftingRemainingItem`).
+            let leftover = lv.host.item_crafting_remainder(stack);
+            let rest = stack.clone().shrink(1);
+            let (hand, extra) = if rest.is_some() {
+                (rest, leftover)
+            } else {
+                (leftover, None)
+            };
+            if !lv.set_held(player, hand) {
+                return true;
+            }
+            if let Some(l) = extra {
+                lv.give(player, l);
+            }
+        }
+    }
     sound(&mut lv, pos);
     let Some(old) = lv.block_state(pos) else {
         return true;
@@ -76,36 +111,6 @@ pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEven
         lv.spawn_moving(at, &item, u32::from(n), [0.0; 3]);
     }
 
-    let unbreakable = lv
-        .host
-        .item_default_component(stack.item(), "minecraft:unbreakable")
-        .is_some()
-        || stack
-            .components()
-            .is_some_and(|c| c.as_nbt().contains_key(&"minecraft:unbreakable".into()));
-    let keep = recipe.keep_held || lv.creative(player);
-    if !unbreakable && !keep {
-        let damageable = lv
-            .host
-            .item_default_component(stack.item(), "minecraft:max_damage")
-            .is_some();
-        if damageable {
-            if let Some(living) = lv.host.living(player.entity()) {
-                living.hurt_and_break(lv.host, EquipmentSlot::MainHand, 1);
-            }
-        } else {
-            // A container item leaves what it holds (`getCraftingRemainingItem`).
-            let leftover = lv.host.item_crafting_remainder(stack);
-            lv.take_held(player, 1);
-            if let Some(l) = leftover {
-                if lv.held(player).is_none() {
-                    lv.set_held(player, Some(l));
-                } else {
-                    lv.give(player, l);
-                }
-            }
-        }
-    }
     let placed = first.filter(|_| new_state.is_some()).map(|o| &*o.item);
     crate::glue::advancements::award_casing(lv.host, player, placed);
     true

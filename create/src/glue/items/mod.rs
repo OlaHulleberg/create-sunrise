@@ -601,23 +601,82 @@ pub(crate) fn slot_stack(
     }
 }
 
-/// Where a debug command's stack is.
+/// A place a player's stack is: a hand, or an inventory slot.
 #[derive(Clone, Copy)]
 pub(crate) enum Slot {
     Hand(Hand),
     Inventory(u32),
 }
 
-/// Puts `stack` back where `slot_stack` found it. False when the slot did not take it.
+/// Puts `stack` (None empties it) in `slot`. False when the slot did not take it.
+#[must_use]
 pub(crate) fn set_slot(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     slot: Slot,
-    stack: ItemStack,
+    stack: Option<ItemStack>,
 ) -> bool {
     match slot {
-        Slot::Hand(hand) => set_held(host, player, hand, Some(stack)),
-        Slot::Inventory(i) => player.set_inventory_slot(host, i, Some(stack)).is_ok(),
+        Slot::Hand(hand) => set_held(host, player, hand, stack),
+        Slot::Inventory(i) => player.set_inventory_slot(host, i, stack).is_ok(),
+    }
+}
+
+/// How many of a player's inventory slots come before the off hand (`Inventory.items`' size). The
+/// inventory view also lists the armour and the off hand (slots 36 to 40).
+const ITEMS_SLOTS: u32 = 36;
+
+/// The stacks `wanted` accepts in the order Create pays from them (`getChainsFromInventory`, the
+/// track pavement pass): slots 0 to 35 but the selected one, then the selected slot, then the off hand.
+pub(crate) fn payable(
+    host: &dyn Host,
+    player: PlayerRef,
+    wanted: impl Fn(&ItemStack) -> bool,
+) -> Vec<(Slot, ItemStack)> {
+    let selected = player
+        .selected_slot(host)
+        .and_then(|s| u32::try_from(s).ok());
+    let mut stacks: Vec<(Slot, ItemStack)> = player
+        .inventory_slots(host)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(i, s)| *i < ITEMS_SLOTS && wanted(s))
+        .map(|(i, s)| (Slot::Inventory(i), s))
+        .collect();
+    stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == selected));
+    stacks.extend(
+        held(host, player, Hand::Off)
+            .filter(|s| wanted(s))
+            .map(|s| (Slot::Hand(Hand::Off), s)),
+    );
+    stacks
+}
+
+/// Takes from each slot of `plan` (the stack as it is there, how many of it), all or nothing: a
+/// slot the game refuses gets back what was taken, and None. Otherwise the stacks taken from, as
+/// they were (`refund` gives them back).
+pub(crate) fn debit(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    plan: Vec<(Slot, ItemStack, u32)>,
+) -> Option<Vec<(Slot, ItemStack)>> {
+    let mut taken = Vec::with_capacity(plan.len());
+    for (slot, original, take) in plan {
+        if !set_slot(host, player, slot, original.clone().shrink(take)) {
+            refund(host, player, taken);
+            return None;
+        }
+        taken.push((slot, original));
+    }
+    Some(taken)
+}
+
+/// Puts back the stacks a [`debit`] took from, the last taken first.
+pub(crate) fn refund(host: &mut dyn ServerHost, player: PlayerRef, taken: Vec<(Slot, ItemStack)>) {
+    for (slot, original) in taken.into_iter().rev() {
+        if !set_slot(host, player, slot, Some(original)) {
+            crate::create_log!("[create] a payment could not be given back");
+        }
     }
 }
 
