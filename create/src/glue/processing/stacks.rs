@@ -242,11 +242,14 @@ impl ServerLevel<'_> {
     }
 
     /// Gives `stack` to `player` (`Inventory.placeItemBackInInventory`: what doesn't fit drops);
-    /// a refused give is logged.
-    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) {
-        if let Err(e) = player.give_stack(&mut *self.host, stack) {
+    /// a refused give is logged. False when refused: a caller that took the stack from a block
+    /// clears it only once this is true.
+    pub fn give(&mut self, player: PlayerRef, stack: ItemStack) -> bool {
+        let given = player.give_stack(&mut *self.host, stack);
+        if let Err(e) = &given {
             crate::create_log!("[create] giving a stack to a player: {e:?}");
         }
+        given.is_ok()
     }
 
     /// The stack in `player`'s main hand.

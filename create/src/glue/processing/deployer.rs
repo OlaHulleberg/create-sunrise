@@ -1238,6 +1238,8 @@ fn attack(
     let _ = fake.set_attack_strength_ticker(host, i32::MAX);
     let _ = fake.attack(host, target);
     let left = crate::glue::items::held(&*host, fake, Hand::Main);
+    // The deployer keeps the stack; the fake's hand is scratch that every `prepare_punch_player`
+    // overwrites, so a refused clear leaves nothing to duplicate.
     let _ = crate::glue::items::set_held(host, fake, Hand::Main, None);
     set_held_stack(&*host, d, left.as_ref());
 }
@@ -1376,10 +1378,10 @@ fn harvest(
     let mut other = Vec::new();
     let mut held = None;
     for (slot, s) in slots {
-        let _ = fake.set_inventory_slot(host, slot, None);
+        let cleared = fake.set_inventory_slot(host, slot, None).is_ok();
         if slot == 0 {
             held = Some(s);
-        } else {
+        } else if cleared {
             other.push(s);
         }
     }

@@ -126,25 +126,32 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
     }
 
     fn place_hand(&mut self) {
-        let hand = selected_stack(self.lv, self.player, self.selected);
+        let Some(hand) = selected_stack(self.lv, self.player, self.selected) else {
+            return;
+        };
         let facing =
             player_yaw(self.lv, self.player).map_or(depot::Side::North, depot::Side::of_yaw);
-        let put = hand.as_ref().map(|s| {
-            let id = items::id_of(&*self.lv.host, s);
-            depot::Held::put_by_player(
-                random_angle(self.lv, self.pos),
-                upright(&*self.lv.host, &id),
-                facing,
-            )
-        });
-        if !self.lv.set_slots(self.pos, &[(0, hand)]) {
+        let id = items::id_of(&*self.lv.host, &hand);
+        let put = depot::Held::put_by_player(
+            random_angle(self.lv, self.pos),
+            upright(&*self.lv.host, &id),
+            facing,
+        );
+        // The hand first: a refused write leaves the stack in it, and a refused depot gives the
+        // stack back.
+        if self
+            .player
+            .set_inventory_slot(&mut *self.lv.host, self.selected as u32, None)
+            .is_err()
+        {
             return;
         }
-        let _ = self
-            .player
-            .set_inventory_slot(&mut *self.lv.host, self.selected as u32, None);
+        if !self.lv.set_slots(self.pos, &[(0, Some(hand.clone()))]) {
+            items::give(&mut *self.lv.host, self.player_id, hand);
+            return;
+        }
         let dim = self.lv.dim;
-        with_world(|w| w.depot_put(dim, self.pos, put));
+        with_world(|w| w.depot_put(dim, self.pos, Some(put)));
     }
 }
 
