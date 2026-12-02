@@ -1007,29 +1007,7 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             let last = belt::position_for_offset(c, &seg, length, last);
             super::flaps::tunnel(lv, last, belt::movement_facing(rpm, seg.facing), false);
         }
-        let ids: Vec<u32> = with_world(|w| {
-            w.dims[dim]
-                .belts
-                .get(&c)
-                .map(|b| b.passengers.ids().collect())
-        })
-        .flatten()
-        .unwrap_or_default();
-        let gone: Vec<u32> = ids
-            .into_iter()
-            .filter(|&id| !can_be_transported(lv, id))
-            .collect();
-        let left = with_world(|w| {
-            w.dims[dim].belts.get_mut(&c).is_some_and(|b| {
-                b.passengers
-                    .tick(rpm != 0.0, horizontal, |id| !gone.contains(&id))
-            })
-        })
-        .unwrap_or(false);
-        if left {
-            let players = lv.players();
-            send_passengers(lv, &players, &[c]);
-        }
+        tick_passengers(lv, c, rpm, horizontal);
     }
     let changed = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].belt_changes);
@@ -1410,34 +1388,32 @@ type Passenger = (Option<usize>, [i32; 3], u32, bool);
 
 thread_local! {
     /// Entities inside a belt segment this tick (`BeltBlock.entityInside`), by level: noted in
-    /// the entity's move, where it can't be moved, and carried at the end of the level's tick.
+    /// the entity's move, where they can't be moved, and joined to their controller's passengers
+    /// before the level's belts turn.
     static PASSENGERS: std::cell::RefCell<Vec<Passenger>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `BeltBlock.entityInside` for an entity that is not an item (items land on the belt): noted
-/// to join the controller's passengers and be carried.
+/// to join the controller's passengers.
 pub fn passenger_inside(dim: usize, pos: [i32; 3], entity: u32) {
     PASSENGERS.with_borrow_mut(|p| p.push((Some(dim), pos, entity, false)));
 }
 
 /// `BeltBlock.updateEntityAfterFallOn` (`step_on`, the block under an entity on the ground):
-/// noted to be carried by the segment at its feet or the one below them, found at the end of
-/// the tick. On a slope the segment holding it up reaches above its own block, where
+/// noted to join the passengers of the segment at its feet or the one below them, found when
+/// they are joined. On a slope the segment holding it up reaches above its own block, where
 /// `entity_inside` can't see it.
 pub fn stepped_on(on: [i32; 3], entity: u32) {
     PASSENGERS.with_borrow_mut(|p| p.push((None, on, entity, true)));
 }
 
-/// `BeltMovementHandler.transportEntity` for the entities other than players on this level's
-/// belts: each is moved as the belt runs (`passenger_motion`), toward the middle, up a slope
-/// by stepping up its stairs (`BeltShapes`) and down it at the belt's speed. The mod API moves an
-/// entity only by its motion (`EntityRef::set_velocity`), so a passenger is given the belt's
-/// motion each tick rather than moved by it. Mobs are slowed (slowness II for half a second)
-/// and take no fall damage while carried.
-pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
+/// `BeltBlock.entityInside` for the entities noted in this level since its last belt turns, in
+/// the order they were noted: each joins its controller's passengers or touches them again
+/// (`Passengers::inside`).
+pub fn join_passengers(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let mut mine: Vec<([i32; 3], u32, bool)> = PASSENGERS.with_borrow_mut(|p| {
+    let mine: Vec<([i32; 3], u32, bool)> = PASSENGERS.with_borrow_mut(|p| {
         if p.is_empty() {
             return Vec::new();
         }
@@ -1452,27 +1428,12 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         });
         mine
     });
-    if mine.is_empty() {
-        return;
-    }
-    // One belt segment per entity: the one it stands in (`lastCollidedPos`).
-    mine.sort_by_key(|e| (e.1, e.2));
-    mine.dedup_by_key(|e| e.1);
-    let slowness = lv.host.effect_key("minecraft:slowness");
     let mut told = Vec::new();
     for (pos, id, stepped) in mine {
         let Some(e) = lv.host.entity(id) else {
             continue;
         };
-        let kind = e
-            .kind(&*lv.host)
-            .map(|k| k.name(&*lv.host))
-            .unwrap_or_default();
-        // Items land on the belt.
-        if kind == "minecraft:item" {
-            continue;
-        }
-        let (Some(feet), Some(v)) = (e.position(&*lv.host), e.velocity(&*lv.host)) else {
+        let Some(feet) = e.position(&*lv.host) else {
             continue;
         };
         let at = feet.map(|v| v.floor() as i32);
@@ -1488,8 +1449,12 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         else {
             continue;
         };
+        let kind = e
+            .kind(&*lv.host)
+            .map(|k| k.name(&*lv.host))
+            .unwrap_or_default();
         // An entity that does not ride (diving boots, a flying player...) is neither joined nor
-        // carried (`BeltBlock.entityInside` returns before `transportEntity`).
+        // carried (`BeltBlock.entityInside` returns before `controller.passengers`).
         if !rides(lv, e, id, &kind) {
             continue;
         }
@@ -1497,48 +1462,131 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
             w.dims[dim]
                 .belts
                 .get_mut(&c)
-                .is_some_and(|b| b.passengers.inside(id))
+                .is_some_and(|b| b.passengers.inside(id, pos, seg, at))
         })
         .unwrap_or(false);
-        if joined && !told.contains(&c) {
+        if !joined {
+            continue;
+        }
+        if !told.contains(&c) {
             told.push(c);
         }
         // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`; a player's own client owns it.
-        if joined && kind != "minecraft:player" {
+        if kind != "minecraft:player" {
             let _ = e.set_on_ground(&mut *lv.host, true);
         }
-        // Players are carried by their own clients (`carry_local_player`), which move them.
-        if kind == "minecraft:player" {
-            continue;
-        }
-        let rpm = with_world(|w| w.speed(dim, c)).flatten().unwrap_or(0.0);
-        let living = lv.host.living(e);
-        let Some(m) = belt::passenger_motion(&seg, pos, feet, rpm, false) else {
-            continue;
-        };
-        // Lock mobs in place: MOVEMENT_SLOWDOWN 10 ticks, amplifier 1, hidden.
-        if let (Some(living), Some(key)) = (living, slowness) {
-            living.add_effect(
-                &mut *lv.host,
-                &crate::platform::ActiveEffect::new(key, 10, 1, false, false, false),
-            );
-        }
-        e.reset_fall_distance(&mut *lv.host);
-        // Up a slope it climbs the belt's stairs as it is pushed along (gravity keeps it on
-        // them); down one it sinks at the belt's speed against gravity (0.08 a tick).
-        let vy = if m[1] < 0.0 {
-            m[1] + 0.08
-        } else if m[1] > 0.0 {
-            v[1].min(0.0)
-        } else {
-            v[1]
-        };
-        e.set_velocity(&mut *lv.host, [m[0], vy, m[2]]);
     }
     if !told.is_empty() {
         let players = lv.players();
         send_passengers(lv, &players, &told);
     }
+}
+
+/// The passengers' part of `BeltBlockEntity.tick` (`BeltBlockEntity.java:130-151`) for the
+/// controller `c` turning at `rpm`, once its items have moved: each passenger that stays is
+/// transported.
+fn tick_passengers(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32, horizontal: bool) {
+    let dim = lv.dim;
+    let ids: Vec<u32> = with_world(|w| {
+        w.dims[dim]
+            .belts
+            .get(&c)
+            .map(|b| b.passengers.ids().collect())
+    })
+    .flatten()
+    .unwrap_or_default();
+    let gone: Vec<u32> = ids
+        .into_iter()
+        .filter(|&id| !can_be_transported(lv, id))
+        .collect();
+    let turn = with_world(|w| {
+        w.dims[dim].belts.get_mut(&c).map(|b| {
+            b.passengers
+                .tick(rpm != 0.0, horizontal, |id| !gone.contains(&id))
+        })
+    })
+    .flatten()
+    .unwrap_or_default();
+    if turn.left {
+        let players = lv.players();
+        send_passengers(lv, &players, &[c]);
+    }
+    for (id, info) in turn.carried {
+        if transport_passenger(lv, rpm, id, &info) {
+            with_world(|w| {
+                if let Some(b) = w.dims[dim].belts.get_mut(&c) {
+                    b.passengers.blocked(id);
+                }
+            });
+        }
+    }
+}
+
+/// `BeltMovementHandler.transportEntity` for the passenger `id`, from where it last touched the
+/// belt (`info`), the controller turning at `rpm`: it is moved as the belt runs
+/// (`passenger_motion`), toward the middle, up a slope by stepping up its stairs (`BeltShapes`)
+/// and down it at the belt's speed. The mod API moves an entity only by its motion
+/// (`EntityRef::set_velocity`), so a passenger is given the belt's motion each tick rather than
+/// moved by it. Mobs are slowed (slowness II for half a second) and take no fall damage while
+/// carried. Players are carried by their own clients (`carry_local_player`); only whether
+/// another entity blocks them is worked out here. True when one blocks the passenger.
+fn transport_passenger(
+    lv: &mut ServerLevel<'_>,
+    rpm: f32,
+    id: u32,
+    info: &belt::TransportedEntityInfo,
+) -> bool {
+    let Some(e) = lv.host.entity(id) else {
+        return false;
+    };
+    let (Some(feet), Some(v)) = (e.position(&*lv.host), e.velocity(&*lv.host)) else {
+        return false;
+    };
+    let pos = info.last_collided_pos;
+    let at = feet.map(|v| v.floor() as i32);
+    // Don't fight other belts.
+    if segment_at(lv, pos).is_none() || at != pos && segment_at(lv, at).is_some() {
+        return false;
+    }
+    let Some(m) = belt::passenger_motion(&info.last_collided_state, pos, feet, rpm, false) else {
+        return false;
+    };
+    let player = e
+        .kind(&*lv.host)
+        .is_some_and(|k| k.name(&*lv.host) == "minecraft:player");
+    // Lock mobs in place: MOVEMENT_SLOWDOWN 10 ticks, amplifier 1, hidden.
+    if !player
+        && let (Some(living), Some(key)) =
+            (lv.host.living(e), lv.host.effect_key("minecraft:slowness"))
+    {
+        living.add_effect(
+            &mut *lv.host,
+            &crate::platform::ActiveEffect::new(key, 10, 1, false, false, false),
+        );
+    }
+    if belt::movement_speed(rpm).abs() < 0.5
+        && blocked_by_entity(&*lv.host, lv.level, e, m) == Some(true)
+    {
+        if !player {
+            e.set_velocity(&mut *lv.host, [0.0; 3]);
+        }
+        return true;
+    }
+    if player {
+        return false;
+    }
+    e.reset_fall_distance(&mut *lv.host);
+    // Up a slope it climbs the belt's stairs as it is pushed along (gravity keeps it on
+    // them); down one it sinks at the belt's speed against gravity (0.08 a tick).
+    let vy = if m[1] < 0.0 {
+        m[1] + 0.08
+    } else if m[1] > 0.0 {
+        v[1].min(0.0)
+    } else {
+        v[1]
+    };
+    e.set_velocity(&mut *lv.host, [m[0], vy, m[2]]);
+    false
 }
 
 /// The player `e` is, among this level's.
@@ -1732,6 +1780,32 @@ fn half_block_ahead(motion: [f64; 3]) -> Option<[f64; 3]> {
     (length > 0.0).then(|| motion.map(|v| v / length * 0.5))
 }
 
+/// The "Entity Collisions" of `BeltMovementHandler.transportEntity`: whether an entity that is
+/// not ignored (`ignores_blocking`) stands in the box `e` would reach half a block along
+/// `motion` (nothing, while it has no direction). None when the host cannot read a body.
+fn blocked_by_entity(
+    host: &dyn crate::platform::Host,
+    level: crate::platform::LevelRef,
+    e: crate::platform::EntityRef,
+    motion: [f64; 3],
+) -> Option<bool> {
+    let Some(ahead) = half_block_ahead(motion) else {
+        return Some(false);
+    };
+    let [lo, hi] = e.bounding_box(host)?;
+    let from = std::array::from_fn(|i| lo[i] + ahead[i] + ahead[i].abs());
+    let to = std::array::from_fn(|i| hi[i] + ahead[i] - ahead[i].abs());
+    level
+        .entities_in(host, from, to)?
+        .into_iter()
+        .try_fold(false, |any, other| {
+            if other == e {
+                return Some(any);
+            }
+            Some(any || !ignores_blocking(host, e, other)?)
+        })
+}
+
 /// `BeltMovementHandler.transportEntity` for the local player after travel, before its position
 /// report. Use one contact for either flat SELF movement or the legacy slope push.
 pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
@@ -1787,22 +1861,8 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
     ) else {
         return;
     };
-    if belt::movement_speed(rpm).abs() < 0.5
-        && let Some(ahead) = half_block_ahead(motion)
-    {
-        let Some([lo, hi]) = e.bounding_box(&*host) else {
-            return;
-        };
-        let from = std::array::from_fn(|i| lo[i] + ahead[i] + ahead[i].abs());
-        let to = std::array::from_fn(|i| hi[i] + ahead[i] - ahead[i].abs());
-        let blocked = level.entities_in(&*host, from, to).and_then(|entities| {
-            entities
-                .into_iter()
-                .filter(|other| *other != e)
-                .map(|other| ignores_blocking(&*host, e, other).map(|ignored| !ignored))
-                .try_fold(false, |any, blocks| Some(any || blocks?))
-        });
-        match blocked {
+    if belt::movement_speed(rpm).abs() < 0.5 {
+        match blocked_by_entity(&*host, level, e, motion) {
             // A body the client cannot read: neither move the player nor stop it.
             None => return,
             Some(true) => {
