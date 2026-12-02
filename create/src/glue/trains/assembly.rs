@@ -36,8 +36,9 @@ fn after_empty_main(host: &dyn ServerHost, player: PlayerRef, click: &BlockClick
             .is_none_or(|s| s.count() == 0)
 }
 
-/// `StationBlock.useItemOn`: sneaking, or with a wrench or a filled map in hand, the click is
-/// not the station's; else its screen opens.
+/// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
+/// a filled map answers `FAIL`, as Create does for a map without `StationMapData` (the port has
+/// no map markers: API_GAPS.md); else its screen opens.
 fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     if after_empty_main(&*host, player, click) {
@@ -48,8 +49,11 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
     }
     if let Some(stack) = click.stack {
         let id = stack.item().name(&*host);
-        if id == "create:wrench" || id == "minecraft:filled_map" {
+        if id == "create:wrench" {
             return None;
+        }
+        if id == "minecraft:filled_map" {
+            return Some(InteractionResult::Fail);
         }
         // `PackagePortTargetSelectionHandler.onUse`: a postbox chooses the station (its client
         // drew the choice), nothing opens.
