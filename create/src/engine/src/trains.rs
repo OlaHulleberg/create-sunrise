@@ -2698,8 +2698,8 @@ impl Railway {
     }
 
     pub fn add_station(&mut self, pos: Place) {
-        if !self.stations.contains_key(&pos) {
-            self.stations.insert(pos, DEFAULT_STATION_NAME.to_owned());
+        if let std::collections::hash_map::Entry::Vacant(e) = self.stations.entry(pos) {
+            e.insert(DEFAULT_STATION_NAME.to_owned());
             self.dirty = true;
         }
     }
