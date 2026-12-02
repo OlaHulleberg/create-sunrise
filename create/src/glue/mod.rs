@@ -349,6 +349,12 @@ pub fn ensure_column(host: &mut dyn ServerHost, dimension: &str, chunk: [i32; 2]
 
 fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
     let data = persist::read(lv, chunk);
+    // Old keys move into the railway, which is not read yet (the overworld opens it): the column
+    // is neither read nor rewritten now, and is asked for again.
+    if trains::railway_data::legacy_waits(lv, &data) {
+        forget_column(lv.dim, chunk);
+        return;
+    }
     for s in SUBSYSTEMS {
         s.chunk_load(lv, chunk, &data);
     }

@@ -2186,8 +2186,7 @@ fn unit(d: Vec3) -> Vec3 {
 pub type CarBlocks = Vec<([i32; 3], u32)>;
 
 /// An assembled train: its motion, each carriage's blocks (offset from its leading bogey's
-/// block, state), the way its front faced when assembled (a unit along x or z), its schedule,
-/// and the column it is saved with (its level's index, then the column).
+/// block, state), the way its front faced when assembled (a unit along x or z) and its schedule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrainOnTrack {
     pub id: u32,
@@ -2198,7 +2197,6 @@ pub struct TrainOnTrack {
     pub runtime: Runtime,
     /// Ticks since it last arrived (no cargo moves: `IdleCargoCondition` counts them all).
     pub idle: i32,
-    pub column: (usize, i32, i32),
     /// For the glue: when clients were last told of it, the leading edge then, and whether
     /// they must get its blocks.
     pub sent_tick: u64,
@@ -2245,14 +2243,8 @@ impl TrainOnTrack {
         }
     }
 
-    /// The column its first carriage stands in, in the level of its first wheel.
-    pub fn column_on(&self, net: &Network) -> (usize, i32, i32) {
-        let g = &net.graph;
-        // A bogey in two levels has no anchor of its own: its first wheel stands for it.
-        let at = match self.train.points.first() {
-            Some(p) if self.train.bound && self.train.bogey_dim(g, 0).is_none() => p.at(g),
-            _ => self.position(net),
-        };
+    /// The level of its first wheel.
+    pub fn level(&self, net: &Network) -> usize {
         let dim = if self.train.bound {
             self.train
                 .points
@@ -2261,24 +2253,18 @@ impl TrainOnTrack {
         } else {
             self.train.placed.first().map(|p| p.from.dim)
         };
-        (
-            dim.unwrap_or_default(),
-            (at[0].floor() as i32) >> 4,
-            (at[2].floor() as i32) >> 4,
-        )
+        dim.unwrap_or_default()
     }
 }
 
-/// What happened to a train in a tick, for the glue: how it ran, whether it set off or its
-/// speed changed, and the column it was saved with before and after.
+/// What happened to a train in a tick, for the glue: how it ran, and whether it set off or its
+/// speed changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: u32,
     pub run: Run,
     pub started: bool,
     pub accelerating: bool,
-    pub was: (usize, i32, i32),
-    pub now: (usize, i32, i32),
 }
 
 /// Ticks between motion updates while a train is on a curve (clients draw it gliding along the
@@ -2702,8 +2688,6 @@ pub struct Railway {
     /// The track and way each signal picked with its item (`TrackTargetingBehaviour`), as its
     /// block entity keeps them; a signal with none binds to the track beside it.
     pub signal_targets: HashMap<Place, crate::network::Target>,
-    /// Names saved with a column, waiting for their station block.
-    pub saved_names: HashMap<Place, String>,
     /// Stations in assembly mode (`StationBlock.ASSEMBLING`), each with its assembly
     /// direction (a unit along x or z from its track); no train is sent to them.
     pub assembling: HashMap<Place, [i32; 3]>,
@@ -2760,12 +2744,8 @@ impl Railway {
     }
 
     pub fn add_station(&mut self, pos: Place) {
-        if !self.stations.contains_key(&pos) {
-            let name = self
-                .saved_names
-                .remove(&pos)
-                .unwrap_or_else(|| DEFAULT_STATION_NAME.to_owned());
-            self.stations.insert(pos, name);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.stations.entry(pos) {
+            e.insert(DEFAULT_STATION_NAME.to_owned());
             self.dirty = true;
         }
     }
@@ -2890,80 +2870,31 @@ impl Railway {
         }
     }
 
-    /// A column left: its track, stations and signals leave the graph, its trains memory
-    /// (saved with it).
-    pub fn column_unloaded(&mut self, dim: usize, cx: i32, cz: i32) {
-        let out = |p: &Place| (p.dim, p.pos[0] >> 4, p.pos[2] >> 4) != (dim, cx, cz);
-        let (t, s, g) = (self.tracks.len(), self.stations.len(), self.signals.len());
-        let o = self.observers.len();
-        self.tracks.retain(|p, _| out(p));
-        self.portals.retain(|p, _| out(p));
-        self.stations.retain(|p, _| out(p));
-        self.signals.retain(|p, _| out(p));
-        self.observers.retain(|p, _| out(p));
-        if o != self.observers.len() {
-            self.dirty = true;
-        }
-        let gone = &mut self.lights_changed;
-        self.lights.retain(|p, _| {
-            let keep = out(p);
-            if !keep {
-                gone.push((*p, None));
-            }
-            keep
-        });
-        self.saved_names.retain(|p, _| out(p));
-        self.assembling.retain(|p, _| out(p));
-        self.auto_schedules.retain(|p, _| out(p));
-        self.prev_train_names.retain(|p, _| out(p));
-        self.trains.retain(|t| t.column != (dim, cx, cz));
-        if (t, s, g) != (self.tracks.len(), self.stations.len(), self.signals.len()) {
-            self.dirty = true;
-        }
-    }
-
-    /// The station names in a column, to save with it.
-    pub fn column_names(&self, dim: usize, cx: i32, cz: i32) -> Vec<([i32; 3], String)> {
-        let mut out: Vec<([i32; 3], String)> = self
+    /// Every station with what it keeps besides its name: its assembly direction while in
+    /// assembly mode, the name of the train last taken apart there and the schedule it holds; by
+    /// level, then position.
+    pub fn saved_stations(&self) -> Vec<(usize, SavedStation)> {
+        let mut out: Vec<(usize, SavedStation)> = self
             .stations
             .iter()
-            .filter(|(p, n)| {
-                (p.dim, p.pos[0] >> 4, p.pos[2] >> 4) == (dim, cx, cz) && *n != DEFAULT_STATION_NAME
+            .map(|(p, n)| {
+                (
+                    p.dim,
+                    SavedStation {
+                        pos: p.pos,
+                        name: n.clone(),
+                        assembling: self.assembling.get(p).copied(),
+                        prev_train: self.prev_train_names.get(p).cloned(),
+                        auto_schedule: self.auto_schedules.get(p).cloned(),
+                    },
+                )
             })
-            .map(|(p, n)| (p.pos, n.clone()))
             .collect();
-        out.sort();
+        out.sort_by_key(|(dim, s)| (*dim, s.pos));
         out
     }
 
-    /// What a column saves of its stations: each one's name, its assembly direction while in
-    /// assembly mode, and the name of the train last taken apart there; only those with
-    /// something to save.
-    pub fn column_stations(&self, dim: usize, cx: i32, cz: i32) -> Vec<SavedStation> {
-        let in_column = |p: &Place| (p.dim, p.pos[0] >> 4, p.pos[2] >> 4) == (dim, cx, cz);
-        let mut out: Vec<SavedStation> = self
-            .stations
-            .iter()
-            .filter(|(p, _)| in_column(p))
-            .map(|(p, n)| SavedStation {
-                pos: p.pos,
-                name: n.clone(),
-                assembling: self.assembling.get(p).copied(),
-                prev_train: self.prev_train_names.get(p).cloned(),
-                auto_schedule: self.auto_schedules.get(p).cloned(),
-            })
-            .filter(|s| {
-                s.name != DEFAULT_STATION_NAME
-                    || s.assembling.is_some()
-                    || s.prev_train.is_some()
-                    || s.auto_schedule.is_some()
-            })
-            .collect();
-        out.sort_by_key(|s| s.pos);
-        out
-    }
-
-    /// Stations saved with a column that joined, before their blocks are found.
+    /// Stations saved in level `dim` (`saved_stations`), on the graph when it is next built.
     pub fn load_stations(&mut self, dim: usize, saved: Vec<SavedStation>) {
         for s in saved {
             let place = Place { dim, pos: s.pos };
@@ -2976,26 +2907,21 @@ impl Railway {
             if let Some(a) = s.auto_schedule {
                 self.auto_schedules.insert(place, a);
             }
-            if s.name != DEFAULT_STATION_NAME {
-                self.load_names(std::iter::once((place, s.name)));
+            if self.stations.insert(place, s.name.clone()) != Some(s.name) {
+                self.dirty = true;
             }
         }
     }
 
-    /// Station names saved with a column that joined, before its blocks are found.
-    pub fn load_names(&mut self, saved: impl Iterator<Item = (Place, String)>) {
-        for (p, n) in saved {
-            match self.stations.get_mut(&p) {
-                Some(name) => *name = n,
-                None => {
-                    self.saved_names.insert(p, n);
-                }
-            }
+    /// The trains to save, with where their points are by the graph's nodes.
+    pub fn trains_to_save(&mut self) -> &[TrainOnTrack] {
+        for t in &mut self.trains {
+            t.train.remember(&self.net);
         }
+        &self.trains
     }
 
-    /// Trains saved with a column that joined: each gets a fresh id, and is found on the
-    /// graph when it is next built.
+    /// Trains saved: each gets a fresh id, and is found on the graph when it is next built.
     pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
         let mut ids = Vec::new();
         for mut t in saved {
@@ -3026,10 +2952,12 @@ impl Railway {
             .filter(move |t| t.train.bound && t.train.in_levels().any(|d| d == dim))
     }
 
-    /// The trains whose first wheel is in level `dim` (their `column`'s level, where they are
-    /// saved), for passes that treat a train once: its schedule's probes, its signal lead.
+    /// The trains whose first wheel is in level `dim`, for passes that treat a train once: its
+    /// schedule's probes, its signal lead.
     pub fn homed_in(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
-        self.trains.iter().filter(move |t| t.column.0 == dim)
+        self.trains
+            .iter()
+            .filter(move |t| t.level(&self.net) == dim)
     }
 
     /// Builds the graph again if track, stations, signals or `curves` (each level's, by its
@@ -3632,15 +3560,11 @@ impl Railway {
                 _ => {}
             }
             if run != Run::Still || was != 0.0 {
-                let before = t.column;
-                t.column = t.column_on(&self.net);
                 events.push(Event {
                     id: t.id,
                     run,
                     started: was == 0.0 && t.train.speed != 0.0,
                     accelerating: was != t.train.speed,
-                    was: before,
-                    now: t.column,
                 });
             }
         }
@@ -3846,7 +3770,6 @@ mod tests {
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (0, 0, 0),
             sent_tick: 0,
             sent_edge: 0,
             fresh: true,
@@ -4239,7 +4162,6 @@ mod tests {
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (0, 0, 0),
             sent_tick: 0,
             sent_edge: 0,
             fresh: true,
@@ -4561,7 +4483,6 @@ mod tests {
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (1, 0, 0),
             sent_tick: 0,
             sent_edge: 0,
             fresh: true,
@@ -4656,7 +4577,7 @@ mod tests {
         assert!((front[0] - 103.0625).abs() < 1e-4, "{front:?}");
         assert!((back[0] - 101.0625).abs() < 1e-4, "{back:?}");
         assert_eq!((front[1], front[2]), (64.0, 0.5));
-        assert_eq!(r.trains[i].column.0, 1);
+        assert_eq!(r.trains[i].level(&r.net), 1);
     }
 
     #[test]
@@ -4677,9 +4598,9 @@ mod tests {
         assert_eq!((moved, blocked), (0.5, false));
         let (front, back) = (t.points[0].at(g), t.points[1].at(g));
         assert!((front[0] - 101.5).abs() < 1e-4 && (back[0] - 40.5).abs() < 1e-4);
-        // Its column is the first wheel's level and place, not the middle of two levels.
+        // Its level is the first wheel's, not the middle of two levels.
         r.trains[i].train = t;
-        assert_eq!(r.trains[i].column_on(&r.net), (1, 6, 0));
+        assert_eq!(r.trains[i].level(&r.net), 1);
     }
 
     #[test]
@@ -4725,7 +4646,6 @@ mod tests {
         )
         .expect("on the track");
         let b = push(&mut r, standing);
-        r.trains[b].column = (1, 6, 0);
         r.trains[a].train.speed = 0.9;
         let mut events = Vec::new();
         for _ in 0..200 {

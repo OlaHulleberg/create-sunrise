@@ -212,7 +212,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
     }
 }
 
-/// Cargo of trains this level no longer has (unloaded with their column) is forgotten: the
+/// Cargo of trains this level no longer has (taken apart or gone) is forgotten: the
 /// storage, the other block entities' data and the extras each carriage kept.
 pub fn prune(lv: &ServerLevel<'_>) {
     let dim = lv.dim;
@@ -231,6 +231,7 @@ pub fn moved(train: u32) {
             t.idle = 0;
         }
     });
+    super::railway_data::mark_unsaved();
 }
 
 /// `Direction.getNearest` of a unit-ish vector along an axis.
@@ -576,7 +577,6 @@ mod tests {
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            column: (0, 0, 0),
             sent_tick: 0,
             sent_edge: usize::MAX,
             fresh: true,

@@ -441,17 +441,17 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         }
         Edit::Train { id, name, icon, .. } => {
             let name: String = name.chars().take(TRAIN_NAME_MAX).collect();
-            let column = with_world(|w| {
+            let found = with_world(|w| {
                 let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
                 if !name.trim().is_empty() {
                     t.name = name;
                 }
                 t.icon = icon.min(2);
-                Some(t.column)
+                Some(())
             })
             .flatten();
-            if let Some(c) = column {
-                super::super::persist::mark_unsaved(c.0, [c.1, c.2]);
+            if found.is_some() {
+                super::railway_data::mark_unsaved_now();
             }
         }
         Edit::DropSchedule { .. } => {
@@ -482,7 +482,7 @@ fn send_update(host: &mut dyn ServerHost, player: PlayerRef, view: &[u8]) {
     net::send_to_player(host, player, CHANNEL, &out);
 }
 
-/// `updateName`: the station's name, saved with its column.
+/// `updateName`: the station's name, saved with the railway.
 fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
     let dim = lv.dim;
     let changed = with_world(|w| {
@@ -496,7 +496,7 @@ fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
         }
     });
     if changed == Some(true) {
-        super::super::persist::mark_pos_unsaved(dim, pos);
+        super::railway_data::mark_unsaved_now();
     }
 }
 

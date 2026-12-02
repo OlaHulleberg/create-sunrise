@@ -31,7 +31,8 @@ Core glue modules:
 | `glue/states.rs` | Create's block states ↔ engine ids; block keys (`states::key(Block)`). |
 | `glue/world.rs` | The engine's `CreateWorld` (`with_world`) and level indices. |
 | `glue/server.rs` | `ServerLevel`: a server level in engine terms (blocks as engine ids, redstone, set/destroy). |
-| `glue/persist.rs` | Per-column saved data that belongs to no block entity (trains, superglue), in one chunk attachment. |
+| `glue/persist.rs` | Per-column saved data that belongs to no block entity (superglue...), in one chunk attachment. |
+| `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), in one attachment on the overworld that loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type, the network solve, speeds to clients, part drawing. |

@@ -200,16 +200,16 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let next = super::car_id(next);
-        let column = with_world(|w| {
+        let found = with_world(|w| {
             let t = w.railway.trains.iter_mut().find(|t| t.id == id)?;
             if let Some(b) = t.cars.get_mut(c)?.iter_mut().find(|(p, _)| *p == o) {
                 b.1 = next;
             }
-            Some(t.column)
+            Some(())
         })
         .flatten();
-        if let Some(col) = column {
-            super::super::persist::mark_unsaved(col.0, [col.1, col.2]);
+        if found.is_some() {
+            super::railway_data::mark_unsaved_now();
         }
         if !touched.contains(&(id, c)) {
             touched.push((id, c));

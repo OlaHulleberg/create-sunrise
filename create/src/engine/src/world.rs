@@ -2771,8 +2771,6 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         d.kinetics.column_unloaded(cx, cz);
         d.unloaded_columns.insert((cx, cz));
-        // Its track leaves the graph; trains standing in it leave with it (saved with it).
-        self.railway.column_unloaded(dim, cx, cz);
         d.lifts.column_unloaded(cx, cz);
         d.displays.column_unloaded(cx, cz);
         d.levers.column_unloaded(cx, cz);
@@ -5716,19 +5714,7 @@ impl CreateWorld {
         out
     }
 
-    /// The trains in a column now (where their pivot bogey stands), to save with it: where
-    /// their points are by the graph's nodes.
-    pub fn column_trains(&mut self, dim: usize, cx: i32, cz: i32) -> Vec<TrainOnTrack> {
-        let r = &mut self.railway;
-        let mut out = Vec::new();
-        for t in r.trains.iter_mut().filter(|t| t.column == (dim, cx, cz)) {
-            t.train.remember(&r.net);
-            out.push(t.clone());
-        }
-        out
-    }
-
-    /// Trains saved with a column that joined: each gets a fresh id.
+    /// Trains saved: each gets a fresh id.
     pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
         self.railway.load_trains(saved)
     }

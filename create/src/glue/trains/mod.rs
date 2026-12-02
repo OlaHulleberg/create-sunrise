@@ -6,7 +6,7 @@
 //! - [`Trains`] (`railway`, `tracks`, `assembly`, `saved`): the railway's tick, the stations'
 //!   assembly mode and assembly, the bogeys clicked onto their assembly track, the track item's
 //!   placement, the curves and signal lights clients draw (both in the track blocks' own block
-//!   entity data), and the trains' save with their columns.
+//!   entity data), and the railway's save with the level (`railway_data`).
 //! - `station_screen`, `schedule_screen` (`gui`): the station's screens (`StationScreen`,
 //!   `AssemblyScreen`: its name, assembly, the train's name) and the schedule's editor
 //!   (`ScheduleScreen`), drawn as the mod's own screens.
@@ -75,6 +75,7 @@ pub(crate) mod gui;
 mod horn;
 pub(crate) mod portal;
 mod railway;
+pub(super) mod railway_data;
 mod relocate;
 mod riding;
 mod saved;

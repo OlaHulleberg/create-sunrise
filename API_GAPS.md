@@ -11,6 +11,11 @@ API, and remove it once the API has it and the port uses it.
   from the server tick's end answers `Unavailable`). `AllPortalTracks.fromPortal` finds the exit and lays the far track in
   one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is
   forced meanwhile, as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
+- **A moment before a level's data is saved**: `level_save` fires after the level was saved, and `chunk_data_save`
+  covers chunks but nothing covers level attachments. Create's railway is `SavedData` encoded at save
+  (`RailwaySavedData.java:103`, `GlobalRailwayManager.java:110-113` `markTracksDirty`). The port writes the railway at
+  the end of a tick that changed what a player sees, and every 100 ticks while trains only move, so a crash loses at
+  most that much motion. Not filed.
 
 ## Entities and movement
 
