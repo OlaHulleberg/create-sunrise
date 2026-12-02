@@ -440,25 +440,39 @@ impl Sent {
 /// Ticks a structure's mounted storage waits after sending (`MountedStorageManager.tick`).
 pub const STORAGE_SYNC_COOLDOWN: u8 = 8;
 
-/// `MountedStorageManager.syncCooldown`: how long until a structure's changed storages are sent
-/// again.
+/// `MountedStorageManager.syncCooldown` and what one entity showing a structure last sent: how
+/// long until its changed storages are sent again. Each entity that shows the structure (a
+/// train's stand-in in each level) has its own, as each has its own `MountedStorageManager`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StorageSync {
     cooldown: u8,
+    /// The change this entity last sent, or was given whole with its blocks.
+    seen: u64,
 }
 
 impl StorageSync {
+    /// An entity just given its structure whole, when the storages last changed at `changed_at`
+    /// (0 when they have not).
+    pub fn given(changed_at: u64) -> StorageSync {
+        StorageSync {
+            cooldown: 0,
+            seen: changed_at,
+        }
+    }
+
     /// `MountedStorageManager.tick`: while the cooldown runs it only counts down; once it is out,
-    /// `take_dirty` (whether a synced storage changed, marking them clean) decides whether to
-    /// send now, which starts the cooldown again.
-    pub fn tick(&mut self, take_dirty: impl FnOnce() -> bool) -> bool {
+    /// `changed_at` (when a synced storage last changed, 0 if never) decides whether there is
+    /// something new to send now, which marks it sent and starts the cooldown again.
+    pub fn tick(&mut self, changed_at: impl FnOnce() -> u64) -> bool {
         if self.cooldown > 0 {
             self.cooldown -= 1;
             return false;
         }
-        if !take_dirty() {
+        let at = changed_at();
+        if at <= self.seen {
             return false;
         }
+        self.seen = at;
         self.cooldown = STORAGE_SYNC_COOLDOWN;
         true
     }
@@ -622,12 +636,27 @@ mod tests {
     fn changed_storages_are_sent_once_the_cooldown_is_out_and_not_before() {
         let mut sync = StorageSync::default();
         // Nothing changed: nothing is sent, and no cooldown starts.
-        assert!(!sync.tick(|| false));
-        assert!(sync.tick(|| true));
+        assert!(!sync.tick(|| 0));
+        assert!(sync.tick(|| 1));
+        // The same change is not sent again.
+        assert!(!sync.tick(|| panic!("storages are not read during the cooldown")));
         // `syncCooldown = 8`: the next eight ticks only count down, and leave a change dirty.
-        for _ in 0..8 {
+        for _ in 1..8 {
             assert!(!sync.tick(|| panic!("storages are not read during the cooldown")));
         }
-        assert!(sync.tick(|| true));
+        assert!(!sync.tick(|| 1));
+        assert!(sync.tick(|| 2));
+    }
+
+    #[test]
+    fn each_entity_showing_a_structure_sends_a_change_once() {
+        // A train's stand-ins in two levels share a storage: a change made while both are
+        // idle reaches each of them, and one sending does not clear the other's.
+        let (mut here, mut there) = (StorageSync::given(0), StorageSync::given(0));
+        assert!(here.tick(|| 5));
+        assert!(there.tick(|| 5));
+        // An entity given the structure whole already has what changed before.
+        let mut fresh = StorageSync::given(5);
+        assert!(!fresh.tick(|| 5));
     }
 }

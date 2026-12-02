@@ -213,8 +213,6 @@ struct CartSent {
     hash: u64,
     pose: CartPose,
     tick: i64,
-    /// Where its tanks' changes are kept (`actors::take_dirty`).
-    storage: [i32; 3],
     sync: StorageSync,
 }
 
@@ -260,13 +258,19 @@ pub fn sync(
     let stamp = (carrier.id(), hash);
     let storage = super::cargo::key(train, car);
     let send = SYNCED.with_borrow_mut(|s| match s.get_mut(&(dim, train, car)) {
-        Some((id, h, sync)) if (*id, *h) == stamp => sync.tick(|| actors::take_dirty(dim, storage)),
+        Some((id, h, sync)) if (*id, *h) == stamp => {
+            sync.tick(|| actors::dirty_serial(dim, storage))
+        }
         _ => {
+            // Given whole, with the tanks as they are.
             s.insert(
                 (dim, train, car),
-                (stamp.0, stamp.1, StorageSync::default()),
+                (
+                    stamp.0,
+                    stamp.1,
+                    StorageSync::given(actors::dirty_serial(dim, storage)),
+                ),
             );
-            actors::forget_dirty(dim, storage);
             true
         }
     });
@@ -317,7 +321,7 @@ pub struct CartStructure<'a> {
     /// How far the cart moved this tick.
     pub motion: [f64; 3],
     pub blocks: &'a [([i32; 3], u32)],
-    /// Where its mounted storage's changes are kept (`actors::take_dirty`).
+    /// Where its mounted storage's changes are kept (`actors::dirty_serial`).
     pub storage: [i32; 3],
     /// What its block entities hold (`actors::held_to_nbt`).
     pub held: Option<&'a Tag>,
@@ -336,14 +340,16 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
     let (dim, id, now) = (lv.dim, rider.id(), lv.game_time());
     let hash = colliders::blocks_hash(cart.blocks);
     let last = CART_SYNCED.with_borrow(|s| s.get(&(dim, id)).copied());
-    let mut sync = last
-        .filter(|l| l.hash == hash)
-        .map_or_else(StorageSync::default, |l| l.sync);
-    let send = if last.is_none_or(|l| l.hash != hash) {
-        actors::forget_dirty(dim, cart.storage);
-        true
-    } else {
-        sync.tick(|| actors::take_dirty(dim, cart.storage))
+    let (send, sync) = match last.filter(|l| l.hash == hash) {
+        Some(l) => {
+            let mut sync = l.sync;
+            (sync.tick(|| actors::dirty_serial(dim, cart.storage)), sync)
+        }
+        // Given whole, with the tanks as they are.
+        None => (
+            true,
+            StorageSync::given(actors::dirty_serial(dim, cart.storage)),
+        ),
     };
     let pose = CartPose {
         offset: std::array::from_fn(|i| (cart.pivot[i] - at[i]) as f32),
@@ -362,7 +368,6 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
                 hash,
                 pose,
                 tick: now,
-                storage: cart.storage,
                 sync,
             },
         )
@@ -403,15 +408,7 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
 
 /// Riders of level `dim` that were not synced at `now` are forgotten.
 pub fn prune_carts(dim: usize, now: i64) {
-    CART_SYNCED.with_borrow_mut(|s| {
-        s.retain(|k, v| {
-            let kept = k.0 != dim || v.tick == now;
-            if !kept {
-                actors::forget_dirty(k.0, v.storage);
-            }
-            kept
-        })
-    });
+    CART_SYNCED.with_borrow_mut(|s| s.retain(|k, v| k.0 != dim || v.tick == now));
 }
 
 /// Carriages that are no longer posed in level `dim` (`live`) are forgotten.

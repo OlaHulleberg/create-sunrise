@@ -668,27 +668,28 @@ mod tests {
                 let item = [9, 64, 12];
                 s.place(fluid, PORTABLE_FLUID_INTERFACE);
                 with_test_world(world, || {
-                    let lv = s.level();
-                    let (p, distance) = stationary_interface(
-                        &lv,
-                        centre,
-                        Dir::South,
-                        Block::PortableFluidInterface,
-                    )
-                    .unwrap();
-                    assert_eq!(p, fluid);
-                    assert!(distance > 0.0);
-                    // An item interface does not meet a fluid one, and the other way round.
-                    assert_eq!(
-                        stationary_interface(
+                    {
+                        let lv = s.level();
+                        let (p, distance) = stationary_interface(
                             &lv,
                             centre,
                             Dir::South,
-                            Block::PortableStorageInterface
-                        ),
-                        None
-                    );
-                    drop(lv);
+                            Block::PortableFluidInterface,
+                        )
+                        .unwrap();
+                        assert_eq!(p, fluid);
+                        assert!(distance > 0.0);
+                        // An item interface does not meet a fluid one, and the other way round.
+                        assert_eq!(
+                            stationary_interface(
+                                &lv,
+                                centre,
+                                Dir::South,
+                                Block::PortableStorageInterface
+                            ),
+                            None
+                        );
+                    }
                     s.place(fluid, "minecraft:air");
                     s.place(item, PORTABLE_STORAGE_INTERFACE);
                     let lv = s.level();
