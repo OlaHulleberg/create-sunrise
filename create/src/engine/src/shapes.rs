@@ -132,9 +132,8 @@ pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Box>> {
                 .collect();
             Some(b)
         }
-        // `BeltBlock.getCollisionShape` with an empty `CollisionContext` is `BeltShapes.getShape`
-        // (the driver's worlds hold no cased belt).
-        Block::Belt => Some(belt_shape(&info.belt?, false)),
+        // `BeltBlock.getCollisionShape` with an empty `CollisionContext` is `BeltShapes.getShape`.
+        Block::Belt => Some(belt_shape(&info.belt?, info.cased)),
         _ => None,
     }
 }
@@ -474,6 +473,33 @@ mod tests {
         assert_eq!(
             belt_shape(&belt_of(Dir::South, "horizontal", "middle"), false),
             boxes[..1]
+        );
+    }
+
+    #[test]
+    fn the_colliders_of_a_belt_state_include_its_casing() {
+        let props = |casing| {
+            [
+                ("facing", "south"),
+                ("slope", "horizontal"),
+                ("part", "middle"),
+                ("casing", casing),
+            ]
+        };
+        let boxes = |casing| {
+            colliders(Block::Belt, &StateInfo::read(props(casing).into_iter()))
+                .unwrap()
+                .into_iter()
+                .map(pixels)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(boxes("false"), [[1.0, 3.0, 0.0, 15.0, 13.0, 16.0]]);
+        assert_eq!(
+            boxes("true"),
+            [
+                [1.0, 3.0, 0.0, 15.0, 13.0, 16.0],
+                [0.0, 0.0, 0.0, 16.0, 11.0, 16.0]
+            ]
         );
     }
 
