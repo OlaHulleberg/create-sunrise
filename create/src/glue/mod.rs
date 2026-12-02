@@ -353,7 +353,9 @@ fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         s.chunk_load(lv, chunk, &data);
     }
     let legacy = persist::holds_legacy(&data);
-    if legacy {
+    // Old keys stay in the column until the railway they move into is read: written without
+    // them first, their trains would be lost.
+    if legacy && trains::railway_data::loaded() {
         persist::mark_unsaved(lv.dim, chunk);
     }
     entity_data::load(lv, chunk, legacy);

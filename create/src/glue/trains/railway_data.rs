@@ -55,6 +55,11 @@ pub fn register(r: &mut dyn Registrar) {
     }
 }
 
+/// Whether the railway was read from the attachment.
+pub fn loaded() -> bool {
+    LOADED.get()
+}
+
 /// The world closed: the next one reads its railway again.
 pub fn forget() {
     LOADED.set(false);
@@ -77,7 +82,7 @@ pub fn mark_unsaved_now() {
 /// railway into the world and sits the trains' riders. Without a saved railway nothing is put;
 /// the attachment being unreadable leaves the next tick to ask again.
 pub fn open(lv: &mut ServerLevel<'_>) {
-    if LOADED.get() || lv.dimension != "minecraft:overworld" {
+    if LOADED.get() || lv.dimension != "minecraft:overworld" || !crate::glue::world::is_open() {
         return;
     }
     let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
