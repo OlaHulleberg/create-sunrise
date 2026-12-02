@@ -49,6 +49,16 @@ pub(super) fn draw(
     props: &[(&str, &str)],
     nbt: &Compound,
 ) {
+    let (wall, angle) = placement(id, props);
+    if id.ends_with("_sign") {
+        sign(host, draw, id.ends_with("_hanging_sign"), wall, angle, nbt);
+    } else if id.ends_with("_banner") {
+        banner(draw, wall, angle, banner_colour(id), nbt);
+    }
+}
+
+/// Whether the sign or banner `id` hangs on a wall, and the turn of its model (degrees).
+pub(crate) fn placement(id: &str, props: &[(&str, &str)]) -> (bool, f32) {
     let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     let wall = id.contains("_wall_");
     let angle = if wall {
@@ -64,16 +74,15 @@ pub(super) fn draw(
             .unwrap_or(0.0)
             * 22.5
     };
-    if id.ends_with("_sign") {
-        sign(host, draw, id.ends_with("_hanging_sign"), wall, angle, nbt);
-    } else if id.ends_with("_banner") {
-        let colour = id
-            .strip_prefix("minecraft:")
-            .and_then(|n| n.split("_wall_banner").next())
-            .and_then(|n| n.strip_suffix("_banner").or(Some(n)))
-            .map_or(0xF9FFFE, dye_colour);
-        banner(draw, wall, angle, colour, nbt);
-    }
+    (wall, angle)
+}
+
+/// The base colour of the banner block `id`.
+pub(crate) fn banner_colour(id: &str) -> u32 {
+    id.strip_prefix("minecraft:")
+        .and_then(|n| n.split("_wall_banner").next())
+        .and_then(|n| n.strip_suffix("_banner").or(Some(n)))
+        .map_or(0xF9FFFE, dye_colour)
 }
 
 /// `DyeColor.getTextColor`.
@@ -258,7 +267,7 @@ fn sign(
 
 /// `BannerRenderer.renderPatterns` under the banner's pose: the pole (none on a wall), then the
 /// flag in the banner base, its colour and each pattern (`patterns`, up to 16) in its dye.
-fn banner(
+pub(crate) fn banner(
     draw: &mut dyn BlockEntityDrawContext,
     wall: bool,
     angle: f32,
@@ -296,4 +305,28 @@ fn banner(
         }
         draw.pop();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_banner_turns_by_its_facing_and_a_standing_one_by_its_rotation() {
+        assert_eq!(
+            placement("minecraft:red_wall_banner", &[("facing", "east")]),
+            (true, 270.0)
+        );
+        assert_eq!(
+            placement("minecraft:red_banner", &[("rotation", "3")]),
+            (false, 67.5)
+        );
+    }
+
+    #[test]
+    fn a_banner_block_names_its_base_colour() {
+        assert_eq!(banner_colour("minecraft:red_banner"), 0xB02E26);
+        assert_eq!(banner_colour("minecraft:red_wall_banner"), 0xB02E26);
+        assert_eq!(banner_colour("minecraft:white_wall_banner"), 0xF9FFFE);
+    }
 }

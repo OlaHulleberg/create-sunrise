@@ -7,16 +7,32 @@ use super::super::states;
 use super::{HOSE, shown_tank};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, FluidBoxOptions, FluidStack, Registrar, Tag,
+    ClientHost, Compound, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
 use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
-use create_engine::tank::Fluid;
+use create_engine::tank::{Fluid, Multi};
 use std::cell::RefCell;
 use std::collections::HashMap;
+
+thread_local! {
+    /// The registry keys of the fluids the game has (`Fluid::id`), resolved when models are
+    /// baked: a fluid's box is drawn where no host is at hand (`fluid_box`).
+    static KEYS: RefCell<HashMap<&'static str, FluidKey>> = RefCell::new(HashMap::new());
+}
+
+/// The fluids' keys, resolved again whenever models are baked.
+pub(super) fn models_baked(host: &dyn ClientHost) {
+    KEYS.with_borrow_mut(|keys| {
+        *keys = Fluid::ALL
+            .iter()
+            .filter_map(|f| host.fluid_key(f.id()).map(|key| (f.id(), key)))
+            .collect();
+    });
+}
 
 pub(super) fn register(r: &mut dyn Registrar) {
     let Some(kind) = kinetics::kind() else {
@@ -236,11 +252,11 @@ impl FluidEntity {
             return;
         };
         match block {
-            Block::FluidTank | Block::CreativeFluidTank => draw_tank(host, event),
+            Block::FluidTank | Block::CreativeFluidTank => draw_tank(event),
             Block::SteamWhistle => draw_whistle(event, &info),
             Block::ItemDrain => super::drawn::draw(host, event),
             Block::SteamEngine => super::engine::draw(host, event, &info),
-            Block::Spout => super::spouted::draw(host, event),
+            Block::Spout => super::spouted::draw(&mut *event.draw, event.entity.nbt()),
             Block::HosePulley => draw_hose(event),
             Block::FluidValve => {
                 super::rims::draw(event);
@@ -252,7 +268,7 @@ impl FluidEntity {
             }
             Block::GlassFluidPipe => {
                 super::rims::draw(event);
-                super::flows::draw(host, event);
+                super::flows::draw(event);
             }
             Block::FluidPipe | Block::EncasedFluidPipe | Block::MechanicalPump => {
                 super::rims::draw(event)
@@ -265,7 +281,7 @@ impl FluidEntity {
 /// `FluidTankRenderer`: the fluid's box over the whole tank from its controller. Water and lava
 /// are drawn as the game draws a still fluid (water in its default colour); Create's own as their
 /// fluid's still texture on a block model stretched to the box.
-fn draw_tank(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+fn draw_tank(event: &mut crate::glue::Submit<'_>) {
     let Some(m) = shown_tank(event.entity) else {
         return;
     };
@@ -275,14 +291,21 @@ fn draw_tank(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         }
         return;
     }
-    let Some((min, max)) = create_engine::tank::fluid_box(&m) else {
-        return;
+    if draw_tank_fluid(&mut *event.draw, &m) {
+        event.draw.keep();
+    }
+}
+
+/// `FluidTankRenderer.renderFluid`: the fluid's box over the whole tank `m`. Whether it drew.
+fn draw_tank_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext, m: &Multi) -> bool {
+    let Some((min, max)) = create_engine::tank::fluid_box(m) else {
+        return false;
     };
     let Some(fluid) = m.tank.fluid else {
-        return;
+        return false;
     };
-    fluid_box(host, &mut *event.draw, fluid, m.tank.amount, min, max);
-    event.draw.keep();
+    fluid_box(draw, fluid, m.tank.amount, min, max);
+    true
 }
 
 /// A fluid's box from `min` to `max` (in blocks from the block's corner), as `FluidRenderer`
@@ -290,7 +313,6 @@ fn draw_tank(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
 /// game has no key for) the fluid's still texture on a block model stretched to the box. Tanks,
 /// spouts, drains and basins draw theirs with it.
 pub(crate) fn fluid_box(
-    host: &dyn ClientHost,
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
     fluid: Fluid,
     amount: u32,
@@ -298,7 +320,7 @@ pub(crate) fn fluid_box(
     max: [f32; 3],
 ) {
     let bounds = [min[0], min[1], min[2], max[0], max[1], max[2]];
-    let drawn = host.fluid_key(fluid.id()).is_some_and(|key| {
+    if let Some(key) = KEYS.with_borrow(|keys| keys.get(fluid.id()).cloned()) {
         let options = FluidBoxOptions::new(true, 0.0);
         let options = if fluid == Fluid::Water {
             options.with_argb(0xFF3F_76E4)
@@ -306,9 +328,6 @@ pub(crate) fn fluid_box(
             options
         };
         draw.fluid_box(&FluidStack::new(key, amount.max(1)), bounds, options);
-        true
-    });
-    if drawn {
         return;
     }
     // Create's virtual fluids: their still texture tinted, builder's tea as it is and a potion
@@ -611,6 +630,27 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
         draw.pop();
     }
     settled
+}
+
+/// The fluid a tank, spout or item drain shows riding a train or cart (`FluidTankRenderer`,
+/// `SpoutRenderer`, `ItemDrainRenderer` in `renderBlockEntities`), from the data it had when the
+/// structure took it: no host needed, so an entity's renderer draws it. A tank without a window
+/// (a boiler) shows no gauge riding.
+pub(crate) fn draw_riding(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    block: Block,
+    nbt: &Compound,
+) {
+    match block {
+        Block::FluidTank | Block::CreativeFluidTank => {
+            if let Some(m) = super::tank_in(nbt).filter(|m| m.window) {
+                draw_tank_fluid(draw, &m);
+            }
+        }
+        Block::ItemDrain => super::drawn::draw_fluid(draw, nbt),
+        Block::Spout => super::spouted::draw(draw, nbt),
+        _ => {}
+    }
 }
 
 /// What a fluid tank, spout, item drain or smart pipe shows while it rides a moving structure
