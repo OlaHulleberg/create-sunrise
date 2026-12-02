@@ -33,6 +33,16 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Direction indexing (#685) in game on Dev `ba1f24e` (branch `cs-integrator-dir-index`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
+
+| Case | Create | Port |
+|---|---|---|
+| A world with a driven mechanical bearing carrying a stone, a driven rope pulley with a drill, and a mechanical arm, saved and loaded again | The structures keep turning and extending, the arm stays | After the reload the bearing's contraption was back (`Angle` 230.4°, `Rpm` 16, its stone in `States`), the pulley kept extending (offset 24.47, `PerTick` 0.03125) and the arm block was there |
+
+The note in the round plan about dropping the dead `finite_f32` call-site guards: after merging main there is none left near `limit_from_nbt`/`saved_limit` (the bearings' and gantries' limit readers), so there was nothing to drop. Not run: other directions of arm and pulley; a chunk unloaded and reloaded while moving.
+
 ## Carts and portable storage (#680) in game on Dev `ba1f24e` (branch `cs-integrator-trains-storage`)
 
 Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
