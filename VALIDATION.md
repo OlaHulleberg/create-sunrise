@@ -48,7 +48,16 @@ Runs on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless,
 
 Changes beyond the merge: `create:train_contents` is declared `GeneralSavePolicy::NoSave` and the stray discard (`STRAYS`, `joined`, `discard_strays`, `forget`, the `entity_join_level` impl) is removed; the test that restated `renders`' list is removed.
 
-Not run: the drawing following the carriage on a turn or a slope (it ran at rest only); a long carriage seen from the side for early culling (the 16 by 16 box was kept); opening a door on a carriage (`refresh_car`); the item drain's rolling item and the boiler gauge (not drawn, as before this PR).
+Moving (same world, train rig of two bogeys, a platform, a tank, belts, a banner and a seated villager; controls facing east at the rear and west at the front, because a train drives away from the controls' facing, and one set facing west gave `no_controls`): the train drove A to C and B to C on its own.
+
+| Case | Create | Port |
+|---|---|---|
+| Carriage through a curve (49,149,70) and a slope (49,149..152) and a second curve at y 152, `shots/train-contents/m02.png`, `m04.png`, `m06.png` | The contents turn and tilt with the carriage | Tank, belts, banner and the villager follow the carriage in each frame; none was left behind or drawn upright |
+| Close shots on the stationary train (`f_close1.png`, `f_close2.png`) | A dyed belt, a tank, a basin, banners | All drawn at their positions on the platform |
+| Long carriage from the side and at 40 blocks (`f_side.png`, `f_far.png`) | Drawn at any distance | Whole carriage drawn in both, nothing cut |
+| Looking at and attacking air above and beside the carriage in survival (three angles, three swings each) | Nothing is hit | `looking_at` stayed `None`; the train's entity count stayed 1 |
+
+Not run: a heading of 180 degrees (the route never turns round); opening a door on a carriage (`refresh_car`; no door in the rig); the item drain's rolling item and the boiler gauge (not drawn, as before this PR).
 
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
