@@ -65,11 +65,10 @@ impl Subsystem for Interaction {
         }
     }
 
-    /// `ValueSettingsInputHandler.onBlockActivated` on both sides, and the client's prediction
-    /// of a hand crank's or valve handle's use (`HandCrankBlock.useItemOn` answers SUCCESS on
-    /// the client too). `ItemUseOverrides` follows on the server: a click on the crank, a valve
-    /// handle or the analog lever is the block's own use, whatever the hand holds but the
-    /// wrench.
+    /// `ValueSettingsInputHandler.onBlockActivated`, then `ItemUseOverrides` and
+    /// `ValveHandleBlock.onBlockActivated`, on both sides: a click on the crank or the analog
+    /// lever is the block's own use whatever the hand holds but the wrench, and a valve
+    /// handle's click is its own.
     fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
         match host {
             HostSide::Server(host) => {
@@ -78,7 +77,12 @@ impl Subsystem for Interaction {
                 }
                 item_use_overrides::right_click(host, event)
             }
-            HostSide::Client(host) => board::right_click(host, event),
+            HostSide::Client(host) => {
+                if board::right_click(host, event) == Flow::Cancel {
+                    return Flow::Cancel;
+                }
+                item_use_overrides::right_click_client(host, event)
+            }
         }
     }
 

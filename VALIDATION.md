@@ -1,3 +1,21 @@
+## Click predictions that wait for the server's answer (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-predict-answers`)
+
+| Case | Create | Port |
+|---|---|---|
+| Crank: wrench sneaking | dismantles | block removed |
+| Crank: empty hand, stone sneaking, wrench | turns once, nothing placed | crank stays, nothing placed above; the turn itself was not read |
+| Valve handle: dye | recolours | `copper_valve_handle` became `red_valve_handle` |
+| Valve handle: empty, wrench, adventure | turns / nothing | block kept; sneaking wrench removed it |
+| Toolbox: sneaking empty hand | nothing, no menu | no screen |
+| Toolbox: empty hand | opens menu | container screen opened |
+| Toolbox: dye | recolours | `brown_toolbox` became `red_toolbox` |
+| Pulse repeater: click | toggles `inverted` | toggled |
+| Pulse repeater: sneak, adventure | no toggle | no change |
+| Pulse repeater: wrench | rotates | `facing` north to east |
+| Powered latch: click / sneak / wrench / adventure | toggles / none / rotates / none | same |
+
+Not run: analog lever red dust at max and min and the wrench toggle (dust is not visible through the control tool; clicks sent no error and the block was unchanged); the crank's rotation; a powered latch held by inputs letting the held item be used; a held item with the block in hand while sneaking on the valve handle.
+
 ## Client state reads (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-client-state-reads`)
 
 | Case | Create | Port |

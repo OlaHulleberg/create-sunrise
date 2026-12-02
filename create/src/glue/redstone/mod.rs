@@ -29,7 +29,7 @@
 
 mod analog;
 mod carried;
-mod client;
+pub(crate) mod client;
 pub(crate) mod clipboard_values;
 pub(crate) mod detectors;
 mod parts;
