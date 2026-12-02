@@ -189,12 +189,17 @@ fn fluid_top(total: u32) -> f32 {
     2.0 / 16.0 + 12.0 / 16.0 * (1.0 - (1.0 - level) * (1.0 - level))
 }
 
-/// `BasinRenderer.renderFluids`: the fluids side by side across the basin, as high as they fill
-/// it, from its block entity data `nbt`. The height they reach.
-pub(crate) fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) -> f32 {
+/// `BasinRenderer`: the fluids side by side across the basin, as high as they fill it, and the
+/// items in a ring on the bottom or bobbing on the fluid, a stack's every eight one more.
+fn draw_basin(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    draw: &mut dyn BlockEntityDrawContext,
+    pos: [i32; 3],
+    nbt: &Compound,
+) {
     let fluids = basin_fluids(nbt);
     let total: u32 = fluids.iter().map(|f| f.1).sum();
-    let y_max = fluid_top(total);
+    let fluid_top = fluid_top(total);
     if total >= 1 {
         let (y_min, z_min, z_max) = (2.0 / 16.0, 2.0 / 16.0, 14.0 / 16.0);
         let mut x_min = 2.0 / 16.0;
@@ -206,23 +211,11 @@ pub(crate) fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Com
                 *fluid,
                 *units,
                 [x_min, y_min, z_min],
-                [x_max, y_max, z_max],
+                [x_max, fluid_top, z_max],
             );
             x_min = x_max;
         }
     }
-    y_max
-}
-
-/// `BasinRenderer`: the fluids side by side across the basin, as high as they fill it, and the
-/// items in a ring on the bottom or bobbing on the fluid, a stack's every eight one more.
-fn draw_basin(
-    reads: &dyn crate::glue::carried_reads::CarriedReads,
-    draw: &mut dyn BlockEntityDrawContext,
-    pos: [i32; 3],
-    nbt: &Compound,
-) {
-    let fluid_top = draw_basin_fluids(draw, nbt);
     let rotation = ingredient_rotation(reads, draw, pos);
     draw_basin_items(reads, draw, pos, nbt, fluid_top, rotation);
 }

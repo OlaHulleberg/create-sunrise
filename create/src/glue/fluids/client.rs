@@ -635,24 +635,15 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
     settled
 }
 
-/// The fluid a tank, spout or item drain shows riding a train or cart (`FluidTankRenderer`,
-/// `SpoutRenderer`, `ItemDrainRenderer` in `renderBlockEntities`), from the data it had when the
-/// structure took it: no host needed, so an entity's renderer draws it. A tank without a window
-/// (a boiler) shows no gauge riding.
-pub(crate) fn draw_riding(
+/// The fluid a tank with a window shows riding a train or cart (`FluidTankRenderer`), from the
+/// data it had when the structure took it. A boiler's gauges are not drawn: they are kept by
+/// position, which a train's contents do not have apart.
+pub(crate) fn draw_riding_tank(
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
-    block: Block,
     nbt: &Compound,
 ) {
-    match block {
-        Block::FluidTank | Block::CreativeFluidTank => {
-            if let Some(m) = super::tank_in(nbt).filter(|m| m.window) {
-                draw_tank_fluid(draw, &m);
-            }
-        }
-        Block::ItemDrain => super::drawn::draw_fluid(draw, nbt),
-        Block::Spout => super::spouted::draw(draw, nbt),
-        _ => {}
+    if let Some(m) = super::tank_in(nbt).filter(|m| m.window) {
+        draw_tank_fluid(draw, &m);
     }
 }
 

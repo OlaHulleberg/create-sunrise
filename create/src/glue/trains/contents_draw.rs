@@ -10,16 +10,20 @@
 //! the carriage's own space: the same code a bearing's structure draws with
 //! (`Subsystem::draw_carried`), from the data alone.
 
+use super::super::contraptions::draw::{CARRIED_UP, draw_carried};
 use super::super::contraptions::vanilla_draw;
 use super::super::server::ServerLevel;
+use super::super::states;
+use crate::glue::EntityData;
+use crate::glue::carried_reads::{CarriedReads, ItemReads};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    Compound, EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory,
+    BlockState, Compound, EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory,
     GeneralSavePolicy, Holder, Registrar, RemovalReason, SpawnBody, Tag,
 };
 use create_engine::Block;
 use create_engine::parts::StateInfo;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// The entity type: one per carriage or cart contraption.
 pub const KIND: &str = "create:train_contents";
@@ -59,7 +63,9 @@ enum Shape {
     Block {
         block: Block,
         info: StateInfo,
-        cased: bool,
+        props: Vec<(String, String)>,
+        /// Its state, found when first drawn (the client's states are known once a world opens).
+        state: OnceLock<BlockState>,
     },
     /// A banner: whether it hangs on a wall, its turn (degrees) and its base colour.
     Banner { wall: bool, angle: f32, colour: u32 },
@@ -136,24 +142,25 @@ impl Drawn {
                 _ => None,
             })
             .collect();
-        let props: Vec<(&str, &str)> = props
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
         let shape = match id.strip_prefix("create:").and_then(Block::from_name) {
             Some(block) if renders(block) => {
-                let mut info = StateInfo::read(props.iter().copied());
+                let mut info = StateInfo::read(props.iter().map(|(k, v)| (k.as_str(), v.as_str())));
                 if block != Block::Belt {
                     info.belt = None;
                 }
                 Shape::Block {
                     block,
                     info,
-                    cased: props.contains(&("casing", "true")),
+                    props,
+                    state: OnceLock::new(),
                 }
             }
             Some(_) => return None,
             None if id.starts_with("minecraft:") && id.ends_with("_banner") => {
+                let props: Vec<(&str, &str)> = props
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
                 let (wall, angle) = vanilla_draw::placement(&id, &props);
                 Shape::Banner {
                     wall,
@@ -303,25 +310,161 @@ impl EntityRenderer for Renderer {
                     colour,
                 } => vanilla_draw::banner(draw, *wall, *angle, *colour, &b.nbt),
                 Shape::Block {
-                    block: Block::Belt,
-                    info,
-                    cased,
-                } => crate::glue::logistics::client::draw_riding_belt(
-                    draw, info, *cased, [0; 3], &b.nbt,
-                ),
-                Shape::Block {
-                    block: Block::Basin,
+                    block: Block::FluidTank | Block::CreativeFluidTank,
                     ..
+                } => crate::glue::fluids::client::draw_riding_tank(draw, &b.nbt),
+                Shape::Block {
+                    block,
+                    info,
+                    props,
+                    state,
                 } => {
-                    crate::glue::processing::client::draw_basin_fluids(draw, &b.nbt);
-                }
-                Shape::Block { block, .. } => {
-                    crate::glue::fluids::client::draw_riding(draw, *block, &b.nbt)
+                    let resolved = state.get().copied().or_else(|| {
+                        let props: Vec<(&str, &str)> = props
+                            .iter()
+                            .map(|(k, v)| (k.as_str(), v.as_str()))
+                            .collect();
+                        let found = states::resolve(states::key(*block), &props)?;
+                        Some(*state.get_or_init(|| found))
+                    });
+                    if let Some(state) = resolved {
+                        let reads = RowReads {
+                            block: *block,
+                            info: *info,
+                            props,
+                        };
+                        draw_carried(
+                            &reads,
+                            draw,
+                            [0, CARRIED_UP, 0],
+                            state,
+                            *block,
+                            EntityData::new(&b.nbt),
+                        );
+                    }
                 }
             }
             draw.pop();
         }
         Ok(())
+    }
+}
+
+/// What a renderer knows of a block of the contents: the block and its state's facts, and no
+/// world, items or camera, so the items and text its renderer would read are not drawn (the
+/// carriage's displays show them).
+struct RowReads<'a> {
+    block: Block,
+    info: StateInfo,
+    props: &'a [(String, String)],
+}
+
+impl ItemReads for RowReads<'_> {
+    fn item_stack(&self, _: &str, _: u32) -> Option<crate::platform::ItemStack> {
+        None
+    }
+
+    fn plain_item_stack(&self, _: &str, _: u32) -> Option<crate::platform::ItemStack> {
+        None
+    }
+
+    fn item_upright(&self, _: &str) -> bool {
+        false
+    }
+
+    fn item_solid(&self, _: &str) -> bool {
+        false
+    }
+}
+
+impl CarriedReads for RowReads<'_> {
+    fn item_from_nbt(&self, _: &Compound) -> Option<crate::platform::ItemStack> {
+        None
+    }
+
+    fn item_uses_block_light(&self, _: &crate::platform::ItemStack) -> bool {
+        false
+    }
+
+    fn item_is_block(&self, _: &crate::platform::ItemStack) -> bool {
+        false
+    }
+
+    fn is_block_item(&self, _: &str) -> bool {
+        false
+    }
+
+    fn block_state_id(&self, _: &str) -> Option<BlockState> {
+        None
+    }
+
+    fn block_state_string(&self, _: BlockState) -> Option<String> {
+        None
+    }
+
+    fn block_state_of(
+        &self,
+        _: crate::platform::BlockKey,
+        _: &[(&str, &str)],
+    ) -> Option<BlockState> {
+        None
+    }
+
+    fn block_name(&self, _: crate::platform::BlockKey) -> String {
+        String::new()
+    }
+
+    fn block_item_stack(&self, _: crate::platform::BlockKey) -> Option<crate::platform::ItemStack> {
+        None
+    }
+
+    fn client_state(&self, _: BlockState) -> Option<(Block, StateInfo)> {
+        Some((self.block, self.info))
+    }
+
+    fn state_property(&self, _: BlockState, name: &str) -> Option<String> {
+        self.props
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn block_sound(&self, _: BlockState) -> Option<crate::platform::BlockSoundType> {
+        None
+    }
+
+    fn block_state_at(&self, _: [i32; 3]) -> Option<BlockState> {
+        None
+    }
+
+    fn block_data_at(&self, _: [i32; 3]) -> Option<Compound> {
+        None
+    }
+
+    fn brightness(&self, _: crate::platform::LightLayer, _: [i32; 3]) -> Option<i32> {
+        None
+    }
+
+    fn camera_position(&self) -> Option<[f64; 3]> {
+        None
+    }
+
+    fn text_from_json(&self, _: &str) -> Option<crate::platform::Text> {
+        None
+    }
+
+    fn display_options(&self) -> Vec<Vec<String>> {
+        Vec::new()
+    }
+
+    fn material_quads(
+        &self,
+        _: BlockState,
+        _: [i32; 3],
+        _: &[create_engine::copycat::Box3],
+        _: f32,
+        _: &mut dyn FnMut(&str, [[f32; 3]; 4], [f32; 4], u32),
+    ) {
     }
 }
 
@@ -357,11 +500,14 @@ mod tests {
         };
         assert_eq!(drawn.at, [1, 2, 3]);
         assert_eq!(drawn.nbt, entity);
-        let Shape::Block { block, info, cased } = &drawn.shape else {
+        let Shape::Block {
+            block, info, props, ..
+        } = &drawn.shape
+        else {
             panic!("a block");
         };
         assert_eq!(*block, Block::Belt);
-        assert!(*cased);
+        assert!(props.contains(&("casing".to_owned(), "true".to_owned())));
         assert_eq!(
             info.belt.map(|s| s.facing),
             Some(create_engine::kinetics::Dir::East)

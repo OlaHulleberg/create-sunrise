@@ -1267,28 +1267,6 @@ fn belt_color(nbt: &Compound) -> Option<String> {
     .filter(|c| !c.is_empty())
 }
 
-/// A belt segment riding a moving structure, still: `BeltRenderer`'s halves and pulley in its
-/// dye, and the casing of a `cased` one (`BeltModel`), from its block entity data `nbt`.
-pub(crate) fn draw_riding_belt(
-    draw: &mut dyn BlockEntityDrawContext,
-    info: &create_engine::parts::StateInfo,
-    cased: bool,
-    pos: [i32; 3],
-    nbt: &Compound,
-) {
-    draw_segment(
-        draw,
-        Block::Belt,
-        info,
-        pos,
-        [0.0; 2],
-        belt_color(nbt).as_deref(),
-    );
-    if cased && let Some(seg) = info.belt {
-        draw_casing(draw, &seg, nbt);
-    }
-}
-
 /// `BeltRenderer`: the segment's halves, their texture scrolling as the belt turns (and drawn
 /// in its dye's colour), and the pulley turning on the belt's axis, posed partials `kinetics`
 /// leaves to logistics.
@@ -2001,7 +1979,19 @@ pub(crate) fn draw_carried(
             };
             let nbt = event.entity.nbt();
             let cased = reads.state_property(event.state, "casing").as_deref() == Some("true");
-            draw_riding_belt(&mut *event.draw, &info, cased, event.pos, nbt);
+            // `BeltRenderer`'s halves and pulley in the belt's dye, still, and a cased one's casing
+            // (`BeltModel`).
+            draw_segment(
+                &mut *event.draw,
+                Block::Belt,
+                &info,
+                event.pos,
+                [0.0; 2],
+                belt_color(nbt).as_deref(),
+            );
+            if cased && let Some(seg) = info.belt {
+                draw_casing(&mut *event.draw, &seg, nbt);
+            }
             draw_riding_items(&mut *event.draw, reads, block, nbt);
         }
         // An arm as it stood when the structure took it (its block entity doesn't tick
