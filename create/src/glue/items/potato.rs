@@ -1221,12 +1221,9 @@ fn block_hit(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, hit: ClipH
     };
     let place = std::array::from_fn(|i| hit.block[i] + face[i]);
     let is_air = |host: &dyn Host, pos| {
-        level.block(host, pos).is_none_or(|b| {
-            matches!(
-                b.name(host).as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            )
-        })
+        level
+            .block(host, pos)
+            .is_none_or(|b| crate::glue::is_air(&b.name(host)))
     };
     let replaceable = is_air(host, place)
         || level.block(host, place).is_some_and(|b| {

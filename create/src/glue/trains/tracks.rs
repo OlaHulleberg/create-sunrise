@@ -858,7 +858,7 @@ fn mark_selection(
     } else {
         stack.remove(&Glint);
     }
-    items::set_held(lv.host, player, hand, Some(stack));
+    let _ = items::set_held(lv.host, player, hand, Some(stack));
 }
 
 /// `TrackBlockItem.clearSelection`, server side: the pick goes and the action bar says so.
@@ -1056,7 +1056,7 @@ fn set_stack_pick(
             (PICK_DIRECTION, pick.map(|t| Tag::Byte(i8::from(t.front)))),
         ],
     );
-    items::set_held(lv.host, player, hand, Some(stack));
+    let _ = items::set_held(lv.host, player, hand, Some(stack));
 }
 
 /// Where a click on `pos` (holding `here`) places a block: `pos` itself when its block is

@@ -397,9 +397,13 @@ pub(super) fn tick_layers(lv: &mut super::ServerLevel<'_>) {
                 if !has {
                     break;
                 }
-                items::shrink_held(lv.host, player, hand, 1);
             }
-            lv.set_state(p, state, super::all());
+            if !lv.set_state(p, state, super::all()) {
+                continue;
+            }
+            if !items::use_one(lv.host, player, hand) {
+                break;
+            }
         }
     }
 }

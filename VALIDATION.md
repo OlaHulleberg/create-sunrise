@@ -46,6 +46,24 @@ One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headle
 
 Not a defect: a first attempt at an S-curve 6 across and 6 along answered "Turn too sharp", as Create's limits do. Not run: curves over other replaceable blocks; the sound of the sneak-click.
 
+## Held-item and block writes (#679) in game on Dev `ba1f24e` (branch `cs-integrator-held-items`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
+
+| Case | Create | Port |
+|---|---|---|
+| A wrench right-clicked on an x-axis `shaft` and on an x-axis `gearshift` | The block turns to another axis | Both turned: `shaft[axis=x]` → `axis=y`, `gearshift[axis=x]` → `axis=y` |
+| A stone right-clicked on a `copycat_step` (creative, then survival with 5 stone) | The copycat takes the block as its material, one item used (none in creative) | Material `minecraft:stone` in both; survival went 5 → 4; a second item (oak planks) on the dressed copycat changed nothing |
+| A clipboard right-clicked on the floor while sneaking (survival), then opened with an empty hand and "buy cogs" typed | The clipboard block is placed, the item used; the page keeps the text | Placed at the floor (`clipboard[face=floor,written=false]`), item gone from the inventory; after typing and closing the block read `written=true` with the page text "buy cogs" |
+| A `copycat_step` in creative with 5 stone in hand | The material is taken, the stack stays | Material stone, stack still 5 |
+| A water bucket, then a glass bottle, right-clicked on the top of an empty `basin` (survival) | The bucket empties into the basin (1000), the bottle fills from it (250) | Basin 1000 water, bucket back as `minecraft:bucket`; then the basin read 750 and the hand held a `minecraft:potion`. (On the basin's side the click sets its filter slot instead, as in Create) |
+| A water bucket on an `item_drain` (survival) | The drain fills, the empty bucket comes back | Drain 1000 water, hand `minecraft:bucket` |
+| An `empty_blaze_burner` on a blaze, and on a `spawner` of blazes, with 1 burner and with 2 (survival) | The blaze (or the spawner's) is captured, one empty burner used | Blaze: gone, 1 → `blaze_burner`, 2 → one burner + one empty left. Spawner: the same counts, the spawner stays |
+| A `filter` set into a `brass_funnel`, a `brass_tunnel` (side filter) and a `content_observer` (survival), then an `attribute_filter` on each | One item used each time, the old filter handed back | All three took the filter (item gone), then each took the attribute filter and returned the filter |
+| A shopping list checked out at a stock ticker | The list leaves the hand, payment taken once | **Not run**: needs a table-cloth shop, a stock ticker, a packager and stock link on one network with stock, and a list bound to that network; too much to build here |
+
+Not run: the cased-belt pulley wrench (a shaft on a cased belt); a refused write on any of these (the write refusals are covered by the unit tests); other held-item uses.
+
 ## Carts and portable storage (#680) in game on Dev `ba1f24e` (branch `cs-integrator-trains-storage`)
 
 Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher

@@ -674,6 +674,9 @@ pub(super) fn use_item_on(
     if !with(dim, |n| add_panel(n, (click.pos, slot), net)) {
         return Some(InteractionResult::Success);
     }
+    if !items::use_one(lv.host, player, click.hand) {
+        return Some(InteractionResult::Success);
+    }
     say(lv.host, player, "create.logistically_linked.connected");
     // `addPanel`: a second panel's sound, and the block's own place sound.
     let at = click.pos.map(|v| f64::from(v) + 0.5);
@@ -686,11 +689,6 @@ pub(super) fn use_item_on(
         0.8,
         None,
     );
-    if !items::creative(&*lv.host, player) {
-        let mut s = stack;
-        let _ = s.set_count(s.count().saturating_sub(1));
-        items::set_held(lv.host, player, click.hand, (s.count() > 0).then_some(s));
-    }
     Some(InteractionResult::Success)
 }
 
@@ -882,8 +880,9 @@ fn tune_to(
         )],
     );
     let _ = stack.set(&super::Glint, true);
-    items::set_held(host, player, hand, Some(stack));
-    say(host, player, "create.logistically_linked.tuned");
+    if items::set_held(host, player, hand, Some(stack)) {
+        say(host, player, "create.logistically_linked.tuned");
+    }
 }
 
 /// `FactoryPanelBehaviour.setValueSettings`: the target amount from the board (`row` 0 items,

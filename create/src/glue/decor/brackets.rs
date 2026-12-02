@@ -116,6 +116,10 @@ fn use_bracket(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'
     if old == Some(new) {
         return;
     }
+    let survival = !creative(&*lv.host, player);
+    if survival && !use_one(&mut *lv.host, player, event.hand) {
+        return;
+    }
     let sound = if wooden {
         "minecraft:block.scaffolding.place"
     } else {
@@ -128,11 +132,8 @@ fn use_bracket(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'
     });
     girders::around(dim, pos);
     persist::mark_pos_unsaved(dim, pos);
-    if !creative(&*lv.host, player) {
-        use_one(&mut *lv.host, player, event.hand, event.stack);
-        if let Some(b) = old {
-            give(&mut *lv.host, player, b.block());
-        }
+    if survival && let Some(b) = old {
+        give(&mut *lv.host, player, b.block());
     }
 }
 

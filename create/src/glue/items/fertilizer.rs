@@ -4,7 +4,7 @@
 //! vanilla's room to grow.
 
 use super::super::server::{ServerLevel, UPDATE_CLIENTS};
-use super::{creative, shrink_held};
+use super::use_one;
 use crate::platform::{
     BlockState, Host, HostSide, InteractionResult, ItemPart, LevelRef, ServerHost, UseOnEvent,
 };
@@ -49,8 +49,8 @@ fn grow(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interaction
             break;
         }
     }
-    if !creative(&*lv.host, player) {
-        shrink_held(lv.host, player, event.hand, 1);
+    if !use_one(lv.host, player, event.hand) {
+        return Some(InteractionResult::Fail);
     }
     Some(InteractionResult::Success)
 }

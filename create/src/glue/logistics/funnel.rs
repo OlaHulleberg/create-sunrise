@@ -89,7 +89,9 @@ pub(crate) fn set_funnel_filter(
     hand: crate::platform::Hand,
 ) {
     use crate::glue::items::filters;
-    let filter = filters::take_filter(lv.host, p, hand);
+    let Some(filter) = filters::take_filter(lv.host, p, hand) else {
+        return;
+    };
     let max = super::amount::filter_max(&*lv.host, filter.as_ref());
     let dim = lv.dim;
     let old = with_world(|w| {

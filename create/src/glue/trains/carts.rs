@@ -1017,25 +1017,6 @@ fn status(host: &mut dyn ServerHost, player: Option<crate::platform::PlayerRef>,
     }
 }
 
-/// The stack in the hand the click used shrinks by one, keeping its components (not in
-/// creative). False when it could not be taken from the hand.
-fn use_one(
-    host: &mut dyn ServerHost,
-    player: crate::platform::PlayerRef,
-    hand: crate::platform::Hand,
-) -> bool {
-    if player.is_creative(&*host) == Some(true) {
-        return true;
-    }
-    let Some(stack) = crate::glue::items::held(&*host, player, hand) else {
-        return false;
-    };
-    let Some(living) = host.living(player.entity()) else {
-        return false;
-    };
-    living.set_hand_item(host, hand, stack.shrink(1)) == Ok(true)
-}
-
 // ---------------------------------------------------------------------------------------------
 // The assembler block
 
@@ -1105,7 +1086,7 @@ impl BlockPart for AssemblerBlock {
             return Some(InteractionResult::Fail);
         }
         let creative = player.is_creative(&*lv.host) == Some(true);
-        if !use_one(lv.host, player, click.hand) {
+        if !crate::glue::items::use_one(lv.host, player, click.hand) {
             lv.set_state(click.pos, event.state, update_all());
             return Some(InteractionResult::Fail);
         }
@@ -1261,7 +1242,7 @@ fn place_assembler(
     if !lv.set_state(pos, placed, update_all()) {
         return false;
     }
-    if !use_one(lv.host, player, hand) {
+    if !crate::glue::items::use_one(lv.host, player, hand) {
         lv.set_state(pos, state, update_all());
         return false;
     }
@@ -1903,7 +1884,7 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
         .filter(|&p| {
             lv.block_state(p)
                 .and_then(|state| lv.host.block_state_string(state))
-                .is_some_and(|id| crate::glue::contraptions::AIRS.contains(&id.as_str()))
+                .is_some_and(|id| crate::glue::is_air(&id))
         })
         .collect();
     actors::expect_cart_held(lv, key, on.held.as_ref(), place, |p| free.contains(&p));
@@ -2494,7 +2475,7 @@ fn click_coupling(
     match prepare_coupling(lv, first.uuid, nc.uuid, distance, false) {
         Ok(edit) => {
             // The coupling is taken from the hand before the carts are coupled.
-            if !use_one(lv.host, player, hand) {
+            if !crate::glue::items::use_one(lv.host, player, hand) {
                 return;
             }
             edit.apply(lv.host);

@@ -658,7 +658,9 @@ fn copy_placed(
     let mut to = clipboard::content(held);
     create_engine::clipboard::copy_entries(&mut to, &from);
     let stack = clipboard::with_content(held, Some(&to));
-    items::set_held(&mut *lv.host, player, hand, Some(stack));
+    if !items::set_held(&mut *lv.host, player, hand, Some(stack)) {
+        return;
+    }
     let mut white = TextStyle::default();
     white.color = Some("white".into());
     let mut green = TextStyle::default();
@@ -731,8 +733,9 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
     if let Some(tag) = write(&mut lv, player, click.pos, side) {
         // `ClipboardContent.setCopiedValues`: the copy replaces what it held.
         let stack = clipboard::with_copied_values(&*lv.host, stack, tag);
-        items::set_held(&mut *lv.host, player, click.hand, Some(stack));
-        tell(&mut lv, player, click.pos, false);
+        if items::set_held(&mut *lv.host, player, click.hand, Some(stack)) {
+            tell(&mut lv, player, click.pos, false);
+        }
     }
     *event.cancellation_result = InteractionResult::Success;
     Flow::Cancel

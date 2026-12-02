@@ -52,6 +52,10 @@ fn throw(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {
             .wrapping_add(1_442_695_040_888_963_407);
         ((seed >> 40) as f64 / (1u64 << 24) as f64 - 0.5) * 2.0
     };
+    let stack = held(&*host, player, event.hand)?;
+    if !set_held(host, player, event.hand, stack.shrink(used)) {
+        return None;
+    }
     for value in create_engine::nugget::orbs(used) {
         let o = [draw(), draw(), draw()];
         let n = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt().max(1e-9);
@@ -69,7 +73,5 @@ fn throw(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {
         ]);
         let _ = level.summon(host, "minecraft:experience_orb", at, nbt);
     }
-    let stack = held(&*host, player, event.hand)?;
-    set_held(host, player, event.hand, stack.shrink(used));
     Some(())
 }
