@@ -33,6 +33,23 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Train contents drawing (#294) in game on Dev `ba1f24e` (branch `cs-integrator-train-contents`)
+
+Runs on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.11's jar by its pinned sha512; the mod is `create/` of this branch. A creative world. Screenshots: `/box/shared/create-sunrise/port-294-2026-12-02/shots/train-contents/`. Create's side is read from `FluidTankRenderer`, `BasinRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, `BeltRenderer` and the banner drawing in `ContraptionRenderInfo`; Java Create itself was not run.
+
+| Case | Create | Port |
+|---|---|---|
+| A train of one carriage (two small bogeys, a stone platform, controls facing east) carrying a creative tank, a basin with a spout, an item drain, two dyed belts, two cased belts, a standing and a wall banner; water put in the tank, basin and drain; assembled with `create_debug station` | The carried tank, basin, spout, drain fluid, belt dye and casing and banners are drawn on the moving carriage | Assembled: tank, basin, spout, drain, belts and the banner are drawn on the carriage (`assembled.png`, `a2.png`); the water in the tank shows. Not read off the images: belt dye (the dyed belts sit behind the platform's far side) and the wall banner |
+| Entities of the type with the train assembled | One drawing per carriage | `execute if entity @e[type=create:train_contents]` passes with one |
+| Taken apart (`disassemble`) | The drawing goes with the train | The entity is gone (`Test failed`); assembled again: one |
+| World saved and reloaded with the train assembled | No stray, no duplicate | After the reload the count is one (`NoSave`: the type is not written, the train's own displays rebuild it) |
+| A cart on a cart assembler (powered by a redstone block) carrying a creative tank, a basin, a cased belt and a banner | The same drawing on a minecart contraption | `create_debug carts list` read `3 blocks`; the count of the entity went from one to two (one per carriage or cart); tank, basin and banner are drawn (`cart.png`) |
+| Looking and attacking at a block 3 blocks away inside the entity's 16 by 16 box | An invisible box takes no click | `looking_at` stayed on the block (`entity: None`), so the box is not picked. Attacking was not run in survival |
+
+Changes beyond the merge: `create:train_contents` is declared `GeneralSavePolicy::NoSave` and the stray discard (`STRAYS`, `joined`, `discard_strays`, `forget`, the `entity_join_level` impl) is removed; the test that restated `renders`' list is removed.
+
+Not run: the drawing following the carriage on a turn or a slope (it ran at rest only); a long carriage seen from the side for early culling (the 16 by 16 box was kept); opening a door on a carriage (`refresh_car`); the item drain's rolling item and the boiler gauge (not drawn, as before this PR).
+
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.
