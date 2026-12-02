@@ -564,6 +564,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     for p in standing {
         if let Some(id) = level_id(p.dim)
             && let Some(at) = ServerLevel::new(&mut *lv.host, &id)
+            && at.is_loaded(p.pos)
             && at.has_neighbor_signal(p.pos)
         {
             powered.insert(p);
