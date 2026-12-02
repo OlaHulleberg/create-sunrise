@@ -52,6 +52,7 @@ impl Subsystem for Trains {
         super::schedule_screen::register(r);
         super::conductor::register(r);
         super::contents_draw::register(r);
+        super::carriage_renderer::register(r);
         r.block_part(states::key(Block::TrackStation), assembly::Station);
         r.block_part(states::key(Block::Track), assembly::TrackClick);
         r.block_part(states::key(Block::TrackObserver), Observer);
@@ -65,6 +66,7 @@ impl Subsystem for Trains {
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
         super::contents_draw::renderers(renderers);
+        super::carriage_renderer::renderers(renderers);
     }
 
     fn world_closed(&self) {
@@ -78,6 +80,7 @@ impl Subsystem for Trains {
         super::station_draw::forget();
         super::carriage_draw::forget();
         visuals::forget();
+        super::carriage_renderer::forget();
         super::actors::forget();
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
@@ -319,6 +322,8 @@ impl Subsystem for Trains {
         super::station_screen::tick_client(host);
         super::schedule_screen::tick_client(host);
         super::relocate::client_tick(host);
+        super::client::tick(host);
+        super::carriage_renderer::client_tick(host);
     }
 
     /// `TrackBlock.RenderProperties.getExtraPositions`: `TrackBlockEntity.connections`' keys.
@@ -399,6 +404,7 @@ impl Subsystem for Trains {
         super::relocate::client_reset();
         super::carriage_draw::reset();
         super::client::reset();
+        super::carriage_renderer::reset();
         super::station_screen::reset();
         super::schedule_screen::reset();
     }

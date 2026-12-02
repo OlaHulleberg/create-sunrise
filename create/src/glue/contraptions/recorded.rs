@@ -436,50 +436,55 @@ impl BlockEntityDrawContext for Recorder<'_> {
 }
 
 #[cfg(test)]
+impl Command {
+    /// The command and its plain arguments, for comparing recordings.
+    fn describe(&self) -> String {
+        match self {
+            Command::Push => "push".into(),
+            Command::Pop => "pop".into(),
+            Command::Translate(by) => format!("translate {by:?}"),
+            Command::RotateAbout {
+                axis,
+                degrees,
+                pivot,
+            } => format!("rotate {axis:?} {degrees} {pivot:?}"),
+            Command::Scale(by) => format!("scale {by:?}"),
+            Command::SetLight(light) => format!("light {light:#x}"),
+            Command::LevelLight => "level_light".into(),
+            Command::Unlit(on) => format!("unlit {on}"),
+            Command::Quad {
+                sprite, uv, tint, ..
+            } => format!("quad {sprite} {uv:?} {tint:#x}"),
+            Command::Cube {
+                from,
+                to,
+                faces,
+                tint,
+            } => format!("cube {from:?} {to:?} {faces:?} {tint:#x}"),
+            Command::Spin {
+                axis,
+                pivot,
+                degrees_per_tick,
+                phase,
+            } => format!("spin {axis:?} {pivot:?} {degrees_per_tick} {phase}"),
+            Command::Still => "still".into(),
+            _ => "other".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Recording {
+    /// Each command and its plain arguments, for comparing recordings.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        self.0.iter().map(Command::describe).collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::testing::FakeHost;
-
-    impl Command {
-        /// The command and its plain arguments, for comparing recordings.
-        fn describe(&self) -> String {
-            match self {
-                Command::Push => "push".into(),
-                Command::Pop => "pop".into(),
-                Command::Translate(by) => format!("translate {by:?}"),
-                Command::RotateAbout {
-                    axis,
-                    degrees,
-                    pivot,
-                } => format!("rotate {axis:?} {degrees} {pivot:?}"),
-                Command::Scale(by) => format!("scale {by:?}"),
-                Command::SetLight(light) => format!("light {light:#x}"),
-                Command::LevelLight => "level_light".into(),
-                Command::Unlit(on) => format!("unlit {on}"),
-                Command::Quad {
-                    sprite, uv, tint, ..
-                } => format!("quad {sprite} {uv:?} {tint:#x}"),
-                Command::Cube {
-                    from,
-                    to,
-                    faces,
-                    tint,
-                } => format!("cube {from:?} {to:?} {faces:?} {tint:#x}"),
-                Command::Spin {
-                    axis,
-                    pivot,
-                    degrees_per_tick,
-                    phase,
-                } => format!("spin {axis:?} {pivot:?} {degrees_per_tick} {phase}"),
-                Command::Still => "still".into(),
-                _ => "other".into(),
-            }
-        }
-    }
-
-    fn lines(recording: &Recording) -> Vec<String> {
-        recording.0.iter().map(Command::describe).collect()
-    }
 
     #[test]
     fn a_recording_replays_into_a_second_recorder_call_for_call() {
@@ -539,8 +544,8 @@ mod tests {
             "still",
             "pop",
         ];
-        assert_eq!(lines(&first), expected);
-        assert_eq!(lines(&second), expected);
+        assert_eq!(first.lines(), expected);
+        assert_eq!(second.lines(), expected);
     }
 
     #[test]

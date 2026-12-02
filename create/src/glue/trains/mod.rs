@@ -13,12 +13,14 @@
 //! - `conductor`: schedules handed to a mob on a carriage seat behind controls, or held by a
 //!   station for the trains arriving there; `relocate`: moving a standing train with the
 //!   wrench.
-//! - `visuals`: trains and cart contraptions as players see them, each block a vanilla block
-//!   display the server moves with its carriage, bogey or cart (`CarriageContraptionVisual`,
-//!   `StandardBogeyVisual`, `OrientedContraptionEntity`'s drawing).
-//!   What their block entities draw that a display cannot (fluids, a belt's dye and casing, a
-//!   banner's model) is one `create:train_contents` entity beside them (`contents`,
-//!   `contents_draw`).
+//! - `carriage_renderer`: carriages as players see them, drawn by the client renderer of each
+//!   level's `create:carriage_contraption` stand-in, blocks, block entities, actors and bogeys
+//!   (`CarriageContraptionEntityRenderer`, `CarriageContraptionVisual`, `StandardBogeyVisual`),
+//!   from the train store `client` keeps.
+//! - `visuals`: cart contraptions as players see them, each block a vanilla block display the
+//!   server moves with its cart (`OrientedContraptionEntity`'s drawing). What their block
+//!   entities draw that a display cannot (fluids, a belt's dye and casing, a banner's model) is
+//!   one `create:train_contents` entity beside them (`contents`, `contents_draw`).
 //! - `riding`: carriage seats, a rider, player or mob, sitting on an item display stand-in the server keeps on
 //!   the seat, and taken across a portal with the seat's part of the carriage
 //!   (`Carriage.DimensionalCarriageEntity.dismountPlayer`).
@@ -65,6 +67,7 @@ pub mod actors;
 pub mod assembly;
 mod cargo;
 mod carriage_draw;
+mod carriage_renderer;
 mod carts;
 mod client;
 mod conductor;

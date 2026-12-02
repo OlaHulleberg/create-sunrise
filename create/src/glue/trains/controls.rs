@@ -782,21 +782,16 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The controls at block `local` of carriage `car` of train `train` while a player holds them
-/// (in whichever level): the keys held (a bit per control) and whether they face the train's back.
-pub fn held_at(train: u32, car: usize, local: [i32; 3]) -> Option<(u8, bool)> {
-    let (player, inverted) = CONTROLLING.with_borrow(|c| {
-        c.iter()
-            .find(|c| c.at.train == train && usize::from(c.at.car) == car && c.at.local == local)
-            .map(|c| (c.player, c.inverted))
-    })?;
-    let keys = INPUTS.with_borrow(|all| {
-        all.iter()
-            .flat_map(|(_, i)| i.players.iter())
-            .find(|(p, _)| *p == player)
-            .map_or(0, |(_, c)| c.held())
-    });
-    Some((keys, inverted))
+/// The controls this client holds on carriage `car` of train `train`
+/// (`ControlsHandler.getControlsPos`): their block in the carriage and the keys held
+/// (`currentlyPressed`, a bit per control).
+pub fn driving(train: u32, car: usize) -> Option<([i32; 3], u8)> {
+    DRIVER.with_borrow(|d| {
+        let t = d
+            .controls
+            .filter(|t| t.train == train && usize::from(t.car) == car)?;
+        Some((t.local, d.pressed))
+    })
 }
 
 /// `ControlsMovementBehaviour.stopMoving`: train `train` was taken apart; its controls are let

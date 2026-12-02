@@ -175,12 +175,14 @@ fn holds_structure(data: &Compound) -> bool {
 /// `blocks` (offsets in whole blocks from the anchor) with their states, and what the block
 /// entity of each shows (`Contraption.updateTags`: what contraption `key` carries for it, by the
 /// same offset). Clients light them where they are drawn.
-fn blocks_tags(
+/// `text` names a state's id as saved: a structure's own numbering, or a carriage's.
+pub(crate) fn blocks_tags(
     c: &mut Compound,
     suffix: &str,
     lv: &ServerLevel<'_>,
     key: [i32; 3],
     blocks: &[([i32; 3], u32)],
+    text: fn(&dyn Host, u32) -> Option<String>,
 ) {
     let host = &*lv.host;
     let mut entities = super::actors::shown_entities(lv, key);
@@ -204,7 +206,7 @@ fn blocks_tags(
         Tag::List(
             blocks
                 .iter()
-                .map(|(_, s)| Tag::String(state_text(host, *s).unwrap_or_default().as_str().into()))
+                .map(|(_, s)| Tag::String(text(host, *s).unwrap_or_default().as_str().into()))
                 .collect(),
         ),
     );
@@ -275,7 +277,7 @@ pub(super) fn show_turn(
 ) {
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(TURN));
-    blocks_tags(&mut c, "", lv, anchor, blocks);
+    blocks_tags(&mut c, "", lv, anchor, blocks, state_text);
     c.insert("Axis".into(), Tag::Int(axis_index(axis)));
     let now = lv.game_time();
     c.insert("Angle".into(), float(turn.angle_at(now)));
@@ -306,7 +308,7 @@ pub(super) struct Glide<'a> {
 pub(super) fn show_glide(lv: &mut ServerLevel<'_>, anchor: [i32; 3], g: Glide<'_>) {
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(GLIDE));
-    blocks_tags(&mut c, "", lv, g.key, g.blocks);
+    blocks_tags(&mut c, "", lv, g.key, g.blocks, state_text);
     c.insert("Origin".into(), Tag::IntArray(g.origin.to_vec()));
     c.insert("Dir".into(), Tag::IntArray(g.dir.to_vec()));
     c.insert("Offset".into(), float(g.offset));
@@ -334,8 +336,8 @@ pub(super) struct Hands<'a> {
 pub(super) fn show_clock(lv: &mut ServerLevel<'_>, anchor: [i32; 3], h: Hands<'_>) {
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(CLOCK));
-    blocks_tags(&mut c, "", lv, anchor, h.hour);
-    blocks_tags(&mut c, "2", lv, anchor, h.minute);
+    blocks_tags(&mut c, "", lv, anchor, h.hour, state_text);
+    blocks_tags(&mut c, "2", lv, anchor, h.minute, state_text);
     c.insert("Axis".into(), Tag::Int(axis_index(h.axis)));
     c.insert("Angle".into(), float(h.angles.0));
     c.insert("Angle2".into(), float(h.angles.1));
@@ -355,7 +357,7 @@ pub(super) fn show_elevator(
 ) {
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(ELEVATOR));
-    blocks_tags(&mut c, "", lv, anchor, &e.blocks);
+    blocks_tags(&mut c, "", lv, anchor, &e.blocks, state_text);
     let (y_hi, y_lo) = crate::glue::f64_to_halves(e.y);
     let nums = vec![
         e.anchor[0],
@@ -411,18 +413,18 @@ fn vec3(v: &[i32]) -> [i32; 3] {
 }
 
 /// A block of a structure as the client draws it: its offset, block and properties.
-struct Drawn {
-    at: [f32; 3],
+pub(crate) struct Drawn {
+    pub(crate) at: [f32; 3],
     state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
-    entity: Option<Compound>,
+    pub(crate) entity: Option<Compound>,
     block: BlockKey,
     props: Vec<(String, String)>,
     /// The Create block and facts of its state.
-    create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
+    pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
 }
 
-fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
+pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
     let offsets = ints(c, &format!("Blocks{suffix}"));
     let entities = match c.get(&format!("Entities{suffix}").as_str().into()) {
         Some(Tag::List(l)) => l.as_slice(),
@@ -596,7 +598,7 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
 /// How a structure's blocks are lit as they are drawn (`ContraptionMatrices.getLight`: the world's
 /// light where each block is now).
 #[derive(Clone, Copy)]
-enum Lighting {
+pub(crate) enum Lighting {
     /// Drawn spinning (`spin`): the level lights each block where it turns to, each frame
     /// (`level_light`).
     Host,
@@ -607,13 +609,13 @@ enum Lighting {
 /// Where a structure's blocks are this frame: the anchor, and a transform from block-local to
 /// anchor-relative coordinates (relative, so `f32` keeps its precision far from the origin).
 #[derive(Clone, Copy)]
-struct WorldPose {
+pub(crate) struct WorldPose {
     anchor: [i32; 3],
     local: create_engine::math::Mat4,
 }
 
 impl WorldPose {
-    fn translated(anchor: [i32; 3], shift: [f32; 3]) -> Self {
+    pub(crate) fn translated(anchor: [i32; 3], shift: [f32; 3]) -> Self {
         use create_engine::math::{Mat4, Vec3};
         Self {
             anchor,
@@ -650,7 +652,12 @@ impl WorldPose {
     /// block light in bits 8..16, as the draw context takes it), the cell found as
     /// `BlockEntityRenderHelper.getLightPos` does. A cell the client holds no chunk for reads as
     /// the game's light query does there: full sky, no block light.
-    fn light(self, host: &dyn ClientHost, level: Option<&LevelRef>, local: [f32; 3]) -> u32 {
+    pub(crate) fn light(
+        self,
+        host: &dyn ClientHost,
+        level: Option<&LevelRef>,
+        local: [f32; 3],
+    ) -> u32 {
         let at = self.cell(local);
         let read = |layer, unloaded: i32| {
             let v = level.and_then(|l| l.brightness(host, layer, at));
@@ -764,7 +771,7 @@ fn is_controls(b: &Drawn) -> bool {
 }
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
-fn draw_blocks(
+pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     anchor: [i32; 3],
@@ -798,7 +805,7 @@ fn draw_blocks(
         }
         draw.block(b.state);
         if let Some((block, info)) = b.create {
-            let actor = actors.filter(|_| actor_draw::draws(block));
+            let actor = actors.filter(|f| f.draws(block));
             draw_parts(host, draw, block, &info, &props, actor.is_some());
             match actor {
                 Some(frame) => {

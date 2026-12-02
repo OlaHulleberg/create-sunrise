@@ -3,7 +3,8 @@
 //! so entities stand on it, walk into its sides and ride along as it moves and turns. Bearings,
 //! windmills, clocks, pistons, pulleys and elevators each have a stand-in of Create's
 //! `ControlledContraptionEntity`, gantries of `GantryContraptionEntity` and train carriages of
-//! `CarriageContraptionEntity`, saved with the structure it carries; a cart's structure is
+//! `CarriageContraptionEntity`, saved with the structure it carries (a carriage's is made again from
+//! its train, and drawn by `trains::carriage_renderer`); a cart's structure is
 //! carried by its rider, so the cart under it passes (`canCollideWith`).
 //!
 //! The game sweeps entities against the boxes and carries the bodies standing on them. It reads a
@@ -90,8 +91,7 @@ fn carrying_codec() -> AttachmentCodec<Option<Owner>> {
             let (kind, at, n) = match owner {
                 Some(Owner::Anchor(p, n)) => (0, *p, i32::from(*n)),
                 Some(Owner::Gantry(p)) => (1, *p, 0),
-                Some(Owner::Carriage(train, car)) => (2, [*car as i32, 0, 0], *train as i32),
-                Some(Owner::Cart(_)) | None => (-1, [0; 3], 0),
+                Some(Owner::Carriage(..) | Owner::Cart(_)) | None => (-1, [0; 3], 0),
             };
             Ok(Compound::from([
                 ("Kind".into(), Tag::Int(kind)),
@@ -115,7 +115,6 @@ fn carrying_codec() -> AttachmentCodec<Option<Owner>> {
             Ok(match int("Kind")? {
                 0 => Some(Owner::Anchor(at, n.clamp(0, 255) as u8)),
                 1 => Some(Owner::Gantry(at)),
-                2 => Some(Owner::Carriage(n as u32, at[0].max(0) as usize)),
                 _ => None,
             })
         },
@@ -130,6 +129,11 @@ thread_local! {
     static STRAYS: RefCell<Vec<(usize, EntityRef)>> = const { RefCell::new(Vec::new()) };
     /// The structure each carrier carries, by the carrier's entity id.
     static CARRIERS: RefCell<HashMap<u32, (usize, Owner)>> = RefCell::new(HashMap::new());
+}
+
+/// The carrier standing in for `owner` in level `dim` (a carriage's renderer draws through it).
+pub fn carrier(dim: usize, owner: Owner) -> Option<EntityRef> {
+    PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.entity))
 }
 
 /// A structure's blocks (offsets and states), for telling whether its boxes must be made again.
@@ -147,19 +151,22 @@ pub struct Colliders;
 impl Subsystem for Colliders {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // Create's tracking ranges (`AllEntityTypes.contraption`); every tick, as these don't
-        // move themselves on clients.
-        for (path, chunks) in [
-            ("stationary_contraption", 20),
-            ("gantry_contraption", 10),
-            ("carriage_contraption", 15),
+        // move themselves on clients. A carriage's stand-in is drawn by its renderer
+        // (`trains::carriage_renderer`), so it is as big as the entity that draws what it
+        // renders (`train_contents`: it is not culled while any of the train is in view), and is
+        // made again from the train, never saved.
+        for (path, chunks, size, save) in [
+            ("stationary_contraption", 20, 0.5, GeneralSavePolicy::Save),
+            ("gantry_contraption", 10, 0.5, GeneralSavePolicy::Save),
+            ("carriage_contraption", 15, 16.0, GeneralSavePolicy::NoSave),
         ] {
             if let Err(e) = r.declare_general_entity(
                 path,
                 GeneralEntityCategory::Misc,
-                0.5,
-                0.5,
+                size,
+                size,
                 None,
-                GeneralSavePolicy::Save,
+                save,
                 false,
                 false,
                 Some(crate::platform::PushReaction::IgnoreEntity),

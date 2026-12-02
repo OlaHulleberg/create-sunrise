@@ -883,6 +883,18 @@ pub enum Motion {
     /// About `axis` through the anchor's centre, at `angle` degrees now, turning `rate` degrees a
     /// tick.
     Turn { axis: Axis, angle: f32, rate: f32 },
+    /// As a carriage stands (`CarriageContraptionEntity`): its blocks' offsets are in its own
+    /// space, `frame` poses them in the world (absolute, not from an anchor's corner), and it
+    /// moves `per_tick` blocks a tick.
+    Carriage {
+        frame: create_engine::train_controls::Frame,
+        per_tick: [f64; 3],
+        /// `movingBackwards`.
+        backwards: bool,
+        /// The train controls a player here holds (block offset) and the keys held (a bit per
+        /// control, `ControlsHandler.currentlyPressed`).
+        drive: Option<([i32; 3], u8)>,
+    },
 }
 
 /// A structure's actors this frame: its anchor, the server's word, its motion and the time.
@@ -898,6 +910,14 @@ pub struct Frame<'a> {
     pub camera: Option<[f64; 3]>,
     /// On an elevator, what its contraption controls show.
     pub elevator: Option<ElevatorView<'a>>,
+}
+
+impl Frame<'_> {
+    /// Whether `block` is an actor this frame draws: train controls only on a carriage
+    /// (`ControlsMovementBehaviour.renderInContraption`).
+    pub fn draws(&self, block: Block) -> bool {
+        draws(block) || (block == Block::Controls && matches!(self.motion, Motion::Carriage { .. }))
+    }
 }
 
 /// What an elevator's client knows for its contraption controls: its column's floors
@@ -930,6 +950,10 @@ thread_local! {
     /// Moving contraption controls' animations and shown floor, by anchor and block.
     static CONTROLS: RefCell<HashMap<RollKey, ControlsAnim>> =
         RefCell::new(HashMap::new());
+    /// Each carriage's train controls' levers (`LeverAngles`: hand, speed, steering) and the
+    /// time they were last moved, by anchor and block.
+    static LEVERS: RefCell<HashMap<RollKey, ([f32; 3], f64)>> =
+        RefCell::new(HashMap::new());
     /// `renderWorld.random` for the floor names' flicker.
     static FLICKER: std::cell::Cell<u64> = const { std::cell::Cell::new(0x9E37_79B9_7F4A_7C15) };
 }
@@ -938,12 +962,14 @@ thread_local! {
 pub fn client_reset() {
     ROLLS.with_borrow_mut(HashMap::clear);
     CONTROLS.with_borrow_mut(HashMap::clear);
+    LEVERS.with_borrow_mut(HashMap::clear);
 }
 
 /// The structure of `anchor` is no longer drawn.
 pub fn client_forget(anchor: [i32; 3]) {
     ROLLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
     CONTROLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
+    LEVERS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
 }
 
 /// Runs `f` on the animations of the contraption controls at block `local` of the structure
@@ -1065,6 +1091,7 @@ fn draw_moving_controls(
         Motion::Glide { shift, .. } => [0, 1, 2]
             .map(|i| f64::from(frame.anchor[i]) + f64::from(shift[i]) + f64::from(local[i]) + 0.5),
         Motion::Turn { .. } => [0, 1, 2].map(|i| f64::from(frame.anchor[i] + local[i]) + 0.5),
+        Motion::Carriage { frame: f, .. } => f.to_world(local.map(|v| f64::from(v) + 0.5)),
     };
     let distance = frame.camera.map_or(0.0, |c| {
         (0..3).map(|i| (world[i] - c[i]).powi(2)).sum::<f64>()
@@ -1142,6 +1169,10 @@ pub fn draw_moving(
         draw_moving_controls(draw, frame, info, local);
         return;
     }
+    if block == Block::Controls {
+        draw_moving_train_controls(draw, frame, info, local);
+        return;
+    }
     let Some(kind) = Kind::of(block) else {
         return;
     };
@@ -1169,6 +1200,28 @@ pub fn draw_moving(
                 v,
                 [0, 1, 2].map(|i| turned[i] + 0.5),
                 actors::turned_facing(facing, axis, f64::from(angle)),
+            )
+        }
+        Motion::Carriage {
+            frame: f, per_tick, ..
+        } => {
+            let from = f.to_local(f.pivot);
+            let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + per_tick[i]));
+            let way = f.to_world(o);
+            let origin = f.to_world([0.0; 3]);
+            let way: [f64; 3] = std::array::from_fn(|i| way[i] - origin[i]);
+            let k = (0..3)
+                .max_by(|a, b| way[*a].abs().total_cmp(&way[*b].abs()))
+                .unwrap_or(0);
+            let mut off = [0; 3];
+            off[k] = way[k].signum() as i32;
+            (
+                std::array::from_fn(|i| to[i] - from[i]),
+                f.to_world(point),
+                Dir::ALL
+                    .into_iter()
+                    .find(|d| d.offset() == off)
+                    .unwrap_or(facing),
             )
         }
     };
@@ -1210,6 +1263,75 @@ pub fn draw_moving(
         _ => {}
     }
     actor_parts(&mut Drawing(draw), block, info, &d);
+}
+
+/// `ControlsMovementBehaviour.renderInContraption` through `ControlsRenderer.render`: train
+/// controls on a carriage, whose levers chase where a hand holding them puts them (`LeverAngles`,
+/// `Chaser.EXP` at 0.2 a tick): the hand up, the speed lever by how fast the carriage moves (its
+/// way against `movingBackwards ^ inverted`) and the steering by the keys.
+fn draw_moving_train_controls(
+    draw: &mut dyn BlockEntityDrawContext,
+    frame: &Frame<'_>,
+    info: &StateInfo,
+    local: [i32; 3],
+) {
+    let (
+        Motion::Carriage {
+            frame: car,
+            per_tick,
+            backwards,
+            drive,
+        },
+        Some(facing),
+    ) = (frame.motion, info.facing)
+    else {
+        return;
+    };
+    // `inverted`: the controls do not face the way the train was assembled toward (opposite its
+    // heading), `ControlsMovementBehaviour`'s `getInitialOrientation().getCounterClockWise()`.
+    let assembly = match [-car.heading[0], -car.heading[1]] {
+        [1, _] => Dir::East,
+        [-1, _] => Dir::West,
+        [_, 1] => Dir::South,
+        _ => Dir::North,
+    };
+    let inverted = facing != assembly;
+    let held = drive.filter(|(at, _)| *at == local).map(|(_, keys)| keys);
+    let target = match held {
+        Some(keys) => {
+            let has = |k: u8| f32::from(u8::from(keys & (1 << k) != 0));
+            let speed = per_tick.iter().map(|v| v * v).sum::<f64>().sqrt().min(0.5) as f32;
+            [
+                1.0,
+                if backwards ^ inverted { -speed } else { speed },
+                has(create_engine::train_controls::RIGHT)
+                    - has(create_engine::train_controls::LEFT),
+            ]
+        }
+        None => [0.0; 3],
+    };
+    let levers = LEVERS.with_borrow_mut(|l| {
+        let e = l
+            .entry((frame.anchor, local))
+            .or_insert(([0.0; 3], frame.now));
+        // `Chaser.EXP` at 0.2 each tick; a hand let go drops the speed and steering at once
+        // (`chase(0, 0, ..)`).
+        let k = 1.0 - 0.8f64.powf((frame.now - e.1).max(0.0));
+        e.1 = frame.now;
+        for i in 0..3 {
+            e.0[i] = if held.is_none() && i > 0 {
+                0.0
+            } else {
+                e.0[i] + (target[i] - e.0[i]) * k as f32
+            };
+        }
+        e.0
+    });
+    let doing = Doing {
+        levers,
+        ..Doing::default()
+    };
+    actor_parts(&mut Drawing(draw), Block::Controls, info, &doing);
 }
 
 /// `DeployerActorVisual`: the pole (turned a quarter about the facing when its shaft runs across
