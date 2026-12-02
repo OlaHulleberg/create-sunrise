@@ -477,7 +477,8 @@ pub fn turned_facing(facing: Dir, axis: crate::kinetics::Axis, deg: f64) -> Dir 
 
 impl Actor {
     /// `shouldActorTrigger`: the motion since the last tick; a new block reached, or the first
-    /// movement.
+    /// movement. `AbstractContraptionEntity.shouldActorTrigger` takes the first movement of a
+    /// `PortableStorageInterfaceMovement` whatever the motion, so an interface at rest connects.
     fn trigger(&mut self, position: [f64; 3], grid: [i32; 3]) -> bool {
         let Some(previous) = self.position else {
             return false;
@@ -487,7 +488,9 @@ impl Actor {
         // one's is turned back into its own frame.
         self.relative_motion = unturn(self.motion, &self.turns);
         previous.map(|v| v.floor() as i32) != grid
-            || (length(self.relative_motion) > 0.0 && self.first_movement)
+            || (self.first_movement
+                && (matches!(self.kind, Kind::Interface { .. })
+                    || length(self.relative_motion) > 0.0))
     }
 
     /// `isActive`: not turned off, and (a breaker) not moving away from its facing; a roller only
@@ -2008,6 +2011,27 @@ mod tests {
         assert!((stalled_at - 360.0).abs() <= 4.8, "stopped at {stalled_at}");
         assert!(connected && released);
         assert_eq!(world.0.connected, None, "let go once it turned away");
+    }
+
+    #[test]
+    fn an_interface_at_rest_connects_on_its_first_movement() {
+        let key = [7, 7, 7];
+        let mut world = Interfaces(crate::psi::Stationary::default());
+        let mut a = Actor::new([1, 0, 0], Kind::Interface { fluid: false }, Dir::East, -1);
+        let rest = [2.5, 0.5, 0.5];
+        // The first tick only notes where it is; the second has no motion and still visits.
+        a.tick_interface(rest, &mut world, key);
+        a.tick_interface(rest, &mut world, key);
+        assert!(
+            world.0.is_connected(),
+            "an interface at rest never connected"
+        );
+        let mut still = Actor::new([1, 0, 0], Kind::Roller, Dir::East, -1);
+        assert!(!still.trigger(rest, [2, 0, 0]));
+        assert!(
+            !still.trigger(rest, [2, 0, 0]),
+            "only an interface ignores motion"
+        );
     }
 
     #[test]
