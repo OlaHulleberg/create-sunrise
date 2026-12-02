@@ -68,6 +68,10 @@ struct Client {
     /// Depots holding a stack that stands upright, facing the camera.
     upright_depots: std::collections::HashSet<[i32; 3]>,
     belts: HashMap<[i32; 3], ClientBelt>,
+    /// The controller of each belt segment, and what each controller carries
+    /// (`BeltBlockEntity.passengers`), for collision.
+    segments: HashMap<[i32; 3], [i32; 3]>,
+    riders: HashMap<[i32; 3], belt::Passengers>,
     arms: HashMap<[i32; 3], ClientArm>,
     ejectors: HashMap<[i32; 3], ClientEjector>,
     /// The speeds the kinetic block entities last drew with, for the ticks.
@@ -103,6 +107,8 @@ pub fn reset_logistics() {
         c.depots.clear();
         c.sliding.clear();
         c.belts.clear();
+        c.segments.clear();
+        c.riders.clear();
         c.speeds.clear();
         c.dyed.clear();
         c.flaps.clear();
@@ -561,6 +567,18 @@ pub fn logistics_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8])
             belts_from_server(data);
             true
         }
+        belt::PASSENGERS_CHANNEL => {
+            if let Some((controller, passengers)) = belt::decode_passengers(data) {
+                CLIENT.with_borrow_mut(|c| {
+                    if passengers.is_empty() {
+                        c.riders.remove(&controller);
+                    } else {
+                        c.riders.insert(controller, passengers);
+                    }
+                });
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -880,14 +898,35 @@ fn belts_from_server(data: &[u8]) {
     for contents in belt::decode(data) {
         let c = contents.controller;
         CLIENT.with_borrow_mut(|cl| {
+            if let Some(old) = cl.belts.get(&c) {
+                for p in old.contents.chain() {
+                    if cl.segments.get(&p) == Some(&c) {
+                        cl.segments.remove(&p);
+                    }
+                }
+            }
             if contents.length == 0 {
                 cl.belts.remove(&c);
+                cl.riders.remove(&c);
                 return;
             }
+            cl.segments.extend(contents.chain().map(|p| (p, c)));
             let prev = contents.items.items.iter().map(|i| i.position).collect();
             cl.belts.insert(c, ClientBelt { contents, prev });
         });
     }
+}
+
+/// `BeltBlock.getCollisionShape` on a client, from the belts and passengers the server told it
+/// of ([`belt::collides_whole`]); a segment it knows no controller for is whole.
+pub(super) fn belt_collides_whole(pos: [i32; 3], entity: Option<u32>) -> bool {
+    CLIENT.with_borrow(|c| {
+        let Some(controller) = c.segments.get(&pos) else {
+            return belt::collides_whole(entity, None);
+        };
+        let none = belt::Passengers::default();
+        belt::collides_whole(entity, Some(c.riders.get(controller).unwrap_or(&none)))
+    })
 }
 
 /// Each client tick: held stacks still sliding move on a tick (`DepotBehaviour.tick` on the

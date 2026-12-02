@@ -1639,21 +1639,19 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
         ));
     }
     // FrogportBlock (`SharedProperties::softMetal`, netherite's sounds): no properties of its
-    // own, so a waterloggable template carries AllShapes.PACKAGE_PORT. Waxed copper grate's: a
-    // full block's legacy solidity (`isSolid`, which a declared block keeps from its template),
-    // as Create's shape gives (its bounds average over 0.73 of a block), so a wall sign, banner
-    // or torch stays on it; no occlusion, so light passes. Its packages, filter and chain are
-    // the native mod's.
+    // own (it is not waterloggable). The barrel's template, as the postbox's: its menu is a
+    // `ModContainer` the game opens itself, as the toolbox's and the schematic cannon's; the
+    // barrel's `facing` and `open` are never read. AllShapes.PACKAGE_PORT, as a fixed shape. Its
+    // packages, filter and chain are the native mod's.
     if n == "package_frogport" {
         return Some(declared(
-            "minecraft:waxed_copper_grate",
+            "minecraft:barrel",
             "minecraft:netherite_block",
             true,
             Some(fixed(&[
                 [0., 0., 0., 16., 4., 16.],
                 [2., 2., 2., 14., 14., 14.],
             ])),
-            // `waterlogged` is the template's own.
             own(&[]),
             true,
         ));
@@ -1676,15 +1674,20 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
         ));
     }
     // PostboxBlock (`SharedProperties::wooden`): facing, `open` (its menu is open), waterlogged;
-    // AllShapes.POSTBOX (the same box turned any way), solid as the frogport (its bounds
-    // average 0.875 of a block), on the same template.
+    // AllShapes.POSTBOX (the same box turned any way). The barrel's template, as the frogport's:
+    // its menu is opened by the game, which sets the barrel's `open` as players open and close it,
+    // and its `facing` and `open` are the template's own, with only waterlogging declared here.
     if dyed(n, "postbox").is_some() {
         return Some(declared(
-            "minecraft:waxed_copper_grate",
+            "minecraft:barrel",
             "minecraft:stripped_spruce_wood",
             false,
             Some(by_horizontal(&[[2., 0., 0., 14., 14., 16.]])),
-            own(&[("facing", horizontal), ("open", bools)]),
+            own(&[
+                ("facing", horizontal),
+                ("open", bools),
+                ("waterlogged", bools),
+            ]),
             true,
         ));
     }
@@ -3928,8 +3931,7 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     }
     if b.name == "belt" {
         // BeltBlock.getCollisionShape: BeltShapes.getCollisionShape (cut at 19 px) for what is
-        // not yet riding the belt. Create gives its passengers the whole outline; a content shape
-        // can't tell a passenger, so every entity has the cut one.
+        // not riding the belt; the glue answers the whole outline to no entity and passengers.
         doc.insert("collision_shapes".into(), crate::shapes::belt_shapes().1);
     }
     if b.name == "factory_gauge" {
@@ -4401,7 +4403,7 @@ mod tests {
         {
             let list = expected["unlisted_properties"].as_object().unwrap();
             assert_eq!(unlisted, list.keys().cloned().collect());
-            assert_eq!(list.len(), 975);
+            assert_eq!(list.len(), 959);
             assert!(list.values().all(|reason| {
                 reason
                     .as_str()
@@ -4766,12 +4768,19 @@ mod tests {
             states_and_default(&doc),
             (8, pairs(&[("facing", "north"), ("waterlogged", "false")]))
         );
-        // PostboxBlock: facing and open of its own; waterlogged is its solid template's.
+        // PostboxBlock: facing and open are the barrel template's; waterlogged is its own.
         let doc = declare("lime_postbox", (2.0, 2.0, 64));
-        assert_eq!(doc["template"], "minecraft:waxed_copper_grate");
+        assert_eq!(doc["template"], "minecraft:barrel");
         assert_eq!(
             states_and_default(&doc),
-            (8, pairs(&[("facing", "north"), ("open", "false")]))
+            (
+                16,
+                pairs(&[
+                    ("facing", "north"),
+                    ("open", "false"),
+                    ("waterlogged", "false")
+                ])
+            )
         );
         // NixieTubeBlock: floor by default, light 5; only the orange one has an item.
         let doc = declare("nixie_tube", (3.0, 6.0, 64));

@@ -244,6 +244,7 @@ impl Subsystem for Packages {
         let _ = DUST_PARTICLE.set(r.particle_key("minecraft:dust"));
         let _ = HAPPY.set(r.particle_key("minecraft:happy_villager"));
         automation::register(r);
+        port_screen::register(r);
         station_ports::register(r);
         for &b in Block::ALL.iter().filter(|&&b| is_packager(b) || is_port(b)) {
             r.block_part(states::key(b), PackageBlock);
@@ -545,6 +546,21 @@ impl Subsystem for Packages {
         true
     }
 
+    /// `AnimatedContainerBehaviour.openCount` of a frogport: its head opens while a player has
+    /// its menu open.
+    fn mod_container_viewers(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::ModContainerViewersEvent<'_>,
+    ) {
+        let Some(dim) = level_index(event.dimension) else {
+            return;
+        };
+        if with(dim, |pk| pk.ports.get(&event.pos).is_some_and(|p| p.frog)) {
+            frog_draw::viewed(dim, event.pos, event.viewers > 0);
+        }
+    }
+
     /// Once in each world, the client asks for what it draws.
     fn client_tick(&self, host: &mut dyn ClientHost) {
         port_screen::tick(host);
@@ -553,14 +569,6 @@ impl Subsystem for Packages {
         if !SYNCED.get() && net::send_to_server(host, create_engine::client::CHANNEL, b"sync") {
             SYNCED.set(true);
         }
-    }
-
-    fn screen_render_post(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut crate::platform::ScreenRenderPostEvent<'_>,
-    ) {
-        port_screen::screen_render_post(host, event);
     }
 
     fn screen_mouse_pressed(
@@ -1777,14 +1785,15 @@ pub fn arm_extract(lv: &mut ServerLevel<'_>, pos: [i32; 3], simulate: bool) -> O
     Some(b.stack)
 }
 
-/// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's screen.
+/// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's menu.
 pub(crate) fn use_port(
     host: &mut dyn ServerHost,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
+    // Create's `PASS_TO_DEFAULT` opens nothing; `None` would let the game open a bare menu.
     if player.entity().is_shift_key_down(&*host) == Some(true) {
-        return None;
+        return Some(InteractionResult::Fail);
     }
     if click.hand != Hand::Main {
         return Some(InteractionResult::Success);
@@ -1797,7 +1806,9 @@ pub(crate) fn use_port(
     if port_clipboard(&mut lv, player, click.pos) {
         return Some(InteractionResult::Success);
     }
-    port_screen::open(&mut lv, player, click.pos, false);
+    if !port_screen::open(&mut lv, player, click.pos) {
+        return None;
+    }
     Some(InteractionResult::Success)
 }
 
