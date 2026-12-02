@@ -687,14 +687,8 @@ fn pay_offhand_kind(
     need: i32,
 ) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
     let item = items::held(&*lv.host, player, crate::platform::Hand::Off)?.item();
-    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
-    pay_item(lv, player, item, need, last)
+    pay_item(lv, player, item, need)
 }
-
-/// How many of a player's inventory slots `tryConnect` pays from before the off hand
-/// (`Inventory.items`' size). The inventory view also lists the armour and the off hand
-/// (slots 36 to 40), which would pay the off hand twice.
-const ITEMS_SLOTS: u32 = 36;
 
 /// What to take to make `need` from stacks holding `counts`, in order: the stack's index and
 /// how many from it. None when they hold fewer than `need`.
@@ -711,29 +705,16 @@ fn plan_debit(counts: &[u32], need: u32) -> Option<Vec<(usize, u32)>> {
     (left == 0).then_some(plan)
 }
 
-/// Takes `need` of `item` from `player`'s inventory stacks (the one in slot `last` after the
-/// others) and then their off hand, all or nothing: a slot the game refuses puts back what was
-/// taken, and None. Otherwise the stacks taken from, as they were (`refund` gives them back).
+/// Takes `need` of `item` from `player`'s inventory stacks (the selected slot after the others)
+/// and then their off hand, all or nothing: a slot the game refuses puts back what was taken, and
+/// None. Otherwise the stacks taken from, as they were (`refund` gives them back).
 fn pay_item(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     item: crate::platform::ItemKey,
     need: i32,
-    last: Option<u32>,
 ) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
-    let mut stacks: Vec<(items::Slot, crate::platform::ItemStack)> = player
-        .inventory_slots(&*lv.host)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(i, s)| *i < ITEMS_SLOTS && s.item() == item)
-        .map(|(i, s)| (items::Slot::Inventory(i), s))
-        .collect();
-    stacks.sort_by_key(|(slot, _)| matches!(slot, items::Slot::Inventory(i) if Some(*i) == last));
-    if let Some(s) =
-        items::held(&*lv.host, player, crate::platform::Hand::Off).filter(|s| s.item() == item)
-    {
-        stacks.push((items::Slot::Hand(Hand::Off), s));
-    }
+    let stacks = items::payable(&*lv.host, player, |s| s.item() == item);
     let counts: Vec<u32> = stacks.iter().map(|(_, s)| s.count()).collect();
     let plan = plan_debit(&counts, u32::try_from(need).unwrap_or(0))?;
     let plan = plan
@@ -849,8 +830,7 @@ fn pay_tracks(
     item: crate::platform::ItemKey,
     need: i32,
 ) -> Option<Vec<(items::Slot, crate::platform::ItemStack)>> {
-    let last = player.selected_slot(&*lv.host).map(|s| s as u32);
-    pay_item(lv, player, item, need, last)
+    pay_item(lv, player, item, need)
 }
 
 /// Curves that changed since the last tick: a track left with none is no longer `turn`

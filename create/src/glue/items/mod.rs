@@ -601,7 +601,7 @@ pub(crate) fn slot_stack(
     }
 }
 
-/// Where a debug command's stack is.
+/// A place a player's stack is: a hand, or an inventory slot.
 #[derive(Clone, Copy)]
 pub(crate) enum Slot {
     Hand(Hand),
@@ -620,6 +620,36 @@ pub(crate) fn set_slot(
         Slot::Hand(hand) => set_held(host, player, hand, stack),
         Slot::Inventory(i) => player.set_inventory_slot(host, i, stack).is_ok(),
     }
+}
+
+/// How many of a player's inventory slots come before the off hand (`Inventory.items`' size). The
+/// inventory view also lists the armour and the off hand (slots 36 to 40).
+const ITEMS_SLOTS: u32 = 36;
+
+/// The stacks `wanted` accepts in the order Create pays from them (`getChainsFromInventory`, the
+/// track pavement pass): slots 0 to 35 but the selected one, then the selected slot, then the off hand.
+pub(crate) fn payable(
+    host: &dyn Host,
+    player: PlayerRef,
+    wanted: impl Fn(&ItemStack) -> bool,
+) -> Vec<(Slot, ItemStack)> {
+    let selected = player
+        .selected_slot(host)
+        .and_then(|s| u32::try_from(s).ok());
+    let mut stacks: Vec<(Slot, ItemStack)> = player
+        .inventory_slots(host)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(i, s)| *i < ITEMS_SLOTS && wanted(s))
+        .map(|(i, s)| (Slot::Inventory(i), s))
+        .collect();
+    stacks.sort_by_key(|(slot, _)| matches!(slot, Slot::Inventory(i) if Some(*i) == selected));
+    stacks.extend(
+        held(host, player, Hand::Off)
+            .filter(|s| wanted(s))
+            .map(|s| (Slot::Hand(Hand::Off), s)),
+    );
+    stacks
 }
 
 /// Takes from each slot of `plan` (the stack as it is there, how many of it), all or nothing: a

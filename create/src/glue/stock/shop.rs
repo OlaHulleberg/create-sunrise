@@ -771,7 +771,7 @@ fn use_shop(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], c: &Clot
             continue;
         }
         if player.set_inventory_slot(&mut *lv.host, i, None).is_err() {
-            continue;
+            return;
         }
         prev = Some(s);
         onto = true;
