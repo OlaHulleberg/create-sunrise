@@ -767,16 +767,25 @@ impl Arms {
         self.changes.push(pos);
     }
 
-    /// `ArmBlockEntity.read`: a placed arm takes `arm` at once (keeping how it hangs), one not
-    /// found yet when it is.
-    pub fn read(&mut self, pos: [i32; 3], mut arm: Arm) {
-        let Some(old) = self.arms.remove(&pos) else {
+    /// `ArmBlockEntity.read`: a placed arm takes `arm`'s points, phase, target, movement, held
+    /// stack, selection mode, `Powered` and goggles at once, keeping how it hangs, its last
+    /// points and its lazy tick; one not found yet takes `arm` when it is.
+    pub fn read(&mut self, pos: [i32; 3], arm: Arm) {
+        let Some(mut live) = self.arms.remove(&pos) else {
             self.saved.insert(pos, arm);
             return;
         };
-        self.unwatch(pos, &old);
-        arm.ceiling = old.ceiling;
-        self.arms.insert(pos, arm);
+        self.unwatch(pos, &live);
+        live.inputs = arm.inputs;
+        live.outputs = arm.outputs;
+        live.phase = arm.phase;
+        live.progress = arm.progress;
+        live.index = arm.index;
+        live.held = arm.held;
+        live.selection = arm.selection;
+        live.powered = arm.powered;
+        live.goggles = arm.goggles;
+        self.arms.insert(pos, live);
         self.watch_points(pos);
         self.wake(pos);
         self.changes.push(pos);
@@ -1281,6 +1290,18 @@ mod tests {
         assert!(!arms.arms.contains_key(&q));
         arms.placed(q, false);
         assert!(arms.arms[&q].powered && !arms.arms[&q].ceiling);
+    }
+
+    #[test]
+    fn read_keeps_the_last_points_of_a_placed_arm() {
+        let mut arms = Arms::default();
+        let p = [0, 64, 0];
+        arms.placed(p, false);
+        arms.arms.get_mut(&p).unwrap().last_input = 2;
+        let mut saved = Arm::new(false);
+        saved.index = 1;
+        arms.read(p, saved);
+        assert_eq!((arms.arms[&p].index, arms.arms[&p].last_input), (1, 2));
     }
 
     #[test]
