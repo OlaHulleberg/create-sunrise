@@ -100,12 +100,6 @@ impl Subsystem for Trains {
     /// A column saved before the railway was kept with the level (`trains`, `station_names`,
     /// `track_curves`): moved into it once, the column then written without them.
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
-        // The railway they move into is read first (an overworld column asks for it here); a
-        // column loaded before it can be read keeps its keys, and moves on its next load.
-        railway_data::open(lv);
-        if !railway_data::loaded() {
-            return;
-        }
         let dim = lv.dim;
         let trains = saved::trains_from_nbt(&*lv.host, dim, data);
         let names = saved::stations_of(data.get(&"station_names".into()));

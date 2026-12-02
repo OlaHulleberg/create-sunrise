@@ -934,7 +934,7 @@ fn int_rows(data: &Compound, key: &str) -> Vec<i32> {
 }
 
 /// The engine's levels for the names [`structure_to_nbt`] saved, in the order it saved them; a
-/// level the server does not have is `None`. Asked before the world is borrowed: naming a level
+/// level is `None` only while no world is open. Asked before the world is borrowed: naming a level
 /// may add it to the world.
 pub fn structure_levels(data: &Compound) -> Vec<Option<usize>> {
     match data.get(&"Dimensions".into()) {
@@ -949,8 +949,8 @@ pub fn structure_levels(data: &Compound) -> Vec<Option<usize>> {
     }
 }
 
-/// What [`structure_to_nbt`] saved, put into the railway; a level the server does not have, and
-/// what is in it, is left out.
+/// What [`structure_to_nbt`] saved, put into the railway. A level the server lacks keeps its place
+/// in the world, as in Create (`DimensionPalette.decode`); what is in it comes back with the level.
 pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &Compound) {
     let level = |i: i32| usize::try_from(i).ok().and_then(|i| *levels.get(i)?);
     let place = |row: &[i32]| {

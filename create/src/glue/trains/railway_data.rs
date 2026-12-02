@@ -60,6 +60,17 @@ pub fn loaded() -> bool {
     LOADED.get()
 }
 
+/// Whether a column holding old keys has to wait: the trains and curves in them move into the
+/// railway, which an overworld column reads itself and any other waits for the overworld to open.
+/// Written without them first, they would be lost.
+pub fn legacy_waits(lv: &mut ServerLevel<'_>, data: &Compound) -> bool {
+    if !crate::glue::persist::holds_legacy(data) {
+        return false;
+    }
+    open(lv);
+    !loaded()
+}
+
 /// The world closed: the next one reads its railway again.
 pub fn forget() {
     LOADED.set(false);
@@ -171,7 +182,7 @@ mod tests {
     use super::super::railway::Trains;
     use super::super::saved;
     use super::super::test_server::{TestServer, isolated_assembly};
-    use super::{flush, forget, mark_unsaved_now, open, register};
+    use super::{flush, forget, legacy_waits, mark_unsaved_now, open, register};
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{Compound, Tag};
@@ -279,6 +290,37 @@ mod tests {
                         assert_eq!(w.railway.trains[0].name, "Express");
                     })
                     .expect("a world");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_old_nether_column_waits_for_the_railway_and_keeps_its_keys() {
+        isolated_assembly(
+            "glue::trains::railway_data::tests::an_old_nether_column_waits_for_the_railway_and_keeps_its_keys",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    let old = Compound::from([("trains".into(), Tag::List(Vec::new()))]);
+                    // The Nether's column loads before the overworld has read the railway.
+                    assert!(legacy_waits(
+                        &mut s.level_as(1, "minecraft:the_nether"),
+                        &old
+                    ));
+                    // A column without old keys has nothing to wait for.
+                    assert!(!legacy_waits(
+                        &mut s.level_as(1, "minecraft:the_nether"),
+                        &Compound::new()
+                    ));
+                    // An overworld column reads the railway itself, then moves its keys.
+                    assert!(!legacy_waits(&mut s.level(), &old));
+                    assert!(super::loaded());
+                    // The Nether column asked for again no longer waits.
+                    assert!(!legacy_waits(
+                        &mut s.level_as(1, "minecraft:the_nether"),
+                        &old
+                    ));
                 });
             },
         );

@@ -349,13 +349,17 @@ pub fn ensure_column(host: &mut dyn ServerHost, dimension: &str, chunk: [i32; 2]
 
 fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
     let data = persist::read(lv, chunk);
+    // Old keys move into the railway, which is not read yet (the overworld opens it): the column
+    // is neither read nor rewritten now, and is asked for again.
+    if trains::railway_data::legacy_waits(lv, &data) {
+        forget_column(lv.dim, chunk);
+        return;
+    }
     for s in SUBSYSTEMS {
         s.chunk_load(lv, chunk, &data);
     }
     let legacy = persist::holds_legacy(&data);
-    // Old keys stay in the column until the railway they move into is read: written without
-    // them first, their trains would be lost.
-    if legacy && trains::railway_data::loaded() {
+    if legacy {
         persist::mark_unsaved(lv.dim, chunk);
     }
     entity_data::load(lv, chunk, legacy);
