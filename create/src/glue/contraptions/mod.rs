@@ -599,7 +599,15 @@ pub fn state_of_text(host: &dyn Host, text: &str) -> Option<u32> {
 
 /// The name and properties of state `id`.
 pub fn name_props(host: &dyn Host, id: u32) -> Option<(String, Vec<(String, String)>)> {
-    let text = state_text(host, id)?;
+    state_name_props(host, unnum(id)?)
+}
+
+/// The name and properties of `state`.
+pub fn state_name_props(
+    host: &dyn Host,
+    state: BlockState,
+) -> Option<(String, Vec<(String, String)>)> {
+    let text = host.block_state_string(state)?;
     let (name, props) = states::split(&text);
     Some((
         name.to_owned(),
@@ -1467,10 +1475,6 @@ struct Clicker {
     player: Option<PlayerRef>,
     sneaking: bool,
     held: Option<String>,
-    /// The off hand's turn after an empty main hand. Create's blocks answer an empty main hand
-    /// `SUCCESS` on the client too, so the off hand is never tried after it; here the client
-    /// can't know, tries the off hand, and an empty-hand action must not run twice.
-    after_empty_main: bool,
 }
 
 fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
@@ -1479,15 +1483,10 @@ fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
         .and_then(|p| p.entity().is_shift_key_down(host))
         .unwrap_or(false);
     let held = click.stack.map(|s| s.item().name(host));
-    let after_empty_main = click.hand == crate::platform::Hand::Off
-        && player.is_none_or(|p| {
-            super::items::held(host, p, crate::platform::Hand::Main).is_none_or(|s| s.count() == 0)
-        });
     Clicker {
         player,
         sneaking,
         held,
-        after_empty_main,
     }
 }
 

@@ -76,8 +76,9 @@ impl crate::platform::BlockPart for DecorBlock {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_item_on(host, event),
         };
         let click = event.click;
         let mut dimension = String::new();
@@ -141,8 +142,9 @@ impl crate::platform::BlockPart for DecorBlock {
         host: crate::platform::HostSide,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => return predict_without_item(host, event),
         };
         let click = event.click;
         let (block, _) = block_of(states::id(event.state)?)?;
@@ -184,6 +186,60 @@ impl crate::platform::BlockPart for DecorBlock {
         if states::id(event.state).and_then(block_of).map(|(b, _)| b) == Some(Block::DeskBell) {
             event.source = true;
         }
+    }
+}
+
+/// The client's answer to a click on one of `DecorBlock`'s blocks, where Create's `useItemOn`
+/// does not wait for the server: a placard's (`PlacardBlock.useItemOn`: not sneaking), an item
+/// hatch's (`ItemHatchBlock.useItemOn`) and a girder's shaft (`GirderBlock.useItemOn`)
+/// are `SUCCESS`, a clipboard has none (`ClipboardBlock.useWithoutItem` follows). The girder's
+/// wrench and placement helper (`GirderWrenchBehavior`, Catnip's `PlacementOffset.placeInWorld`)
+/// and the crate are left to the template.
+fn predict_item_on(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    match super::create_block(&*host, event.state)? {
+        Block::Placard => {
+            let player = host.player(click.player)?;
+            Some(if sneaking(&*host, player) {
+                InteractionResult::TryWithEmptyHand
+            } else {
+                InteractionResult::Success
+            })
+        }
+        Block::Clipboard => Some(InteractionResult::TryWithEmptyHand),
+        Block::ItemHatch => Some(InteractionResult::Success),
+        Block::MetalGirder => (click.stack?.item().name(&*host) == "create:shaft")
+            .then_some(InteractionResult::Success),
+        _ => None,
+    }
+}
+
+/// The client's answer to `useWithoutItem` on the same blocks: the desk bell's ding
+/// (`DeskBellBlock.useWithoutItem`), the clipboard's screen or its collecting
+/// (`ClipboardBlock.useWithoutItem`: `SUCCESS` while sneaking, else with its block entity), and a
+/// placard's pass (it has none).
+fn predict_without_item(
+    host: &mut dyn crate::platform::ClientHost,
+    event: &UseWithoutItemEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    match super::create_block(&*host, event.state)? {
+        Block::DeskBell => Some(InteractionResult::Success),
+        Block::Placard => Some(InteractionResult::Pass),
+        Block::Clipboard => {
+            let player = host.player(click.player)?;
+            let level = host.level(host.dimension())?;
+            let shown = sneaking(&*host, player) || host.block_entity(level, click.pos).is_some();
+            Some(if shown {
+                InteractionResult::Success
+            } else {
+                InteractionResult::Pass
+            })
+        }
+        _ => None,
     }
 }
 

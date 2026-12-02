@@ -441,7 +441,10 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     shown::set_server(lv.dim, pos, material);
     let (text, special) = match material {
         Some(m) => {
-            let special = match body::candidate(lv, m, pos).as_ref().map(Special::of) {
+            let special = match body::candidate(&*lv.host, lv.level, m, pos)
+                .as_ref()
+                .map(Special::of)
+            {
                 None | Some(Special::None) => 0,
                 Some(Special::Bars) => 1,
                 Some(Special::Trapdoor) => 2,
@@ -570,7 +573,7 @@ fn restore(lv: &mut ServerLevel<'_>, pos: [i32; 3], material: &str, item: Option
     let material = lv.host.block_state_id(material);
     let keep = match (material, &item) {
         (Some(m), Some(it)) => {
-            let given = body::accepted(lv, pos, shape, it, None);
+            let given = body::accepted(&*lv.host, lv.level, pos, shape, it, None);
             let host = &*lv.host;
             let name = |s: BlockState| s.block().name(host);
             cc::keeps_material(

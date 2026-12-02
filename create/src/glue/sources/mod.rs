@@ -16,8 +16,8 @@ use super::world::with_world;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
-    ClientHost, Compound, EquipmentSlot, Flow, FluidPassageEvent, HostSide, LevelHost,
-    ParticleProviders, Registrar, RegistrationContext, RightClickBlockEvent, ServerHost, Tag,
+    ClientHost, Compound, EquipmentSlot, Flow, FluidPassageEvent, LevelHost, ParticleProviders,
+    Registrar, RegistrationContext, ServerHost, Tag,
 };
 use create_engine::Block;
 use create_engine::client::Draw;
@@ -222,12 +222,5 @@ impl Subsystem for Sources {
 
     fn fluid_passage(&self, level: &dyn LevelHost, event: &mut FluidPassageEvent<'_>) {
         waterwheels::fluid_passage(level, event);
-    }
-
-    fn right_click_block(&self, host: HostSide, event: &mut RightClickBlockEvent<'_>) -> Flow {
-        match host {
-            HostSide::Client(host) => waterwheels::predict(host, event),
-            HostSide::Server(_) => Flow::Continue,
-        }
     }
 }
