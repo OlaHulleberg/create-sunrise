@@ -618,21 +618,23 @@ impl Subsystem for Carts {
         debug_command(host, event)
     }
 
-    /// `ControllerRailBlock.onWrenched` (no sound: it places the turned rail and notifies).
+    /// `ControllerRailBlock.onWrenched` (no sound: it places the turned rail and notifies), and
+    /// the cart assembler's `onWrenched` and `onSneakWrenched`.
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        _player: crate::platform::PlayerRef,
+        player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         _clicked: Dir,
         _point: [f64; 3],
         sneaking: bool,
     ) -> bool {
-        if block != Block::ControllerRail || sneaking {
-            return false;
+        match block {
+            Block::CartAssembler => wrench_assembler(lv, player, pos, sneaking),
+            Block::ControllerRail if !sneaking => wrench_controller_rail(lv, pos),
+            _ => return false,
         }
-        wrench_controller_rail(lv, pos);
         true
     }
 
@@ -784,10 +786,11 @@ impl Subsystem for Carts {
     }
 }
 
-/// The controller rail at `pos` turned by the wrench (`create_engine::rail::wrenched`). A rail
-/// stands on whatever holds it now; a slope needs a block with collision on its high side
-/// (`BaseRailBlock.shouldBeRemoved`, its sturdy faces approximated by any collision).
+/// `ControllerRailBlock.onWrenched`: the controller rail at `pos` turned by the wrench
+/// (`create_engine::rail::wrenched`) to the first turn `isStableWith` accepts, then
+/// `placeAndNotify`.
 fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    use crate::platform::{BlockFace, NeighbourUpdate, SupportType};
     use create_engine::rail::{Rail, Shape, wrenched};
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -804,33 +807,38 @@ fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         backwards: backwards == "true",
         power: 0,
     };
-    let solid = |p: [i32; 3]| {
-        let cell = [0, 1, 2, 3, 4, 5].map(|k| f64::from(p[k % 3] + i32::from(k >= 3)));
-        crate::glue::collision_boxes(lv.level, host, cell).is_some_and(|b| !b.is_empty())
+    let rigid = |p: [i32; 3]| {
+        lv.level
+            .block_face_sturdy(host, p, BlockFace::Up, SupportType::Rigid)
+            == Some(true)
     };
+    // `isStableWith`.
     let stable = |s: Shape| {
-        let high = match s {
-            Shape::AscendingEast => Some(Dir::East),
-            Shape::AscendingWest => Some(Dir::West),
-            Shape::AscendingNorth => Some(Dir::North),
-            Shape::AscendingSouth => Some(Dir::South),
-            _ => None,
-        };
-        high.is_none_or(|d| {
-            let o = d.offset();
-            solid([pos[0] + o[0], pos[1], pos[2] + o[2]])
-        })
+        let o = s.pointing().offset();
+        rigid([pos[0], pos[1] - 1, pos[2]])
+            && (!s.ascending() || rigid([pos[0] + o[0], pos[1], pos[2] + o[2]]))
     };
     let Some(next) = wrenched(rail, stable) else {
         return;
     };
     let backwards = if next.backwards { "true" } else { "false" };
-    if let Some(s) = super::with_props(
+    let Some(placed) = super::with_props(
         host,
         state,
         &[("shape", next.shape.name()), ("backwards", backwards)],
-    ) {
-        lv.set_state(pos, s, update_all());
+    ) else {
+        return;
+    };
+    // `placeAndNotify`.
+    if lv.set_state(pos, placed, update_all()) {
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let below = [pos[0], pos[1] - 1, pos[2]];
+        let ascending = next.shape.ascending().then_some(above);
+        for at in std::iter::once(below).chain(ascending) {
+            let _ =
+                lv.level
+                    .update_neighbors(&mut *lv.host, at, placed, NeighbourUpdate::Neighbours);
+        }
     }
 }
 
@@ -1053,15 +1061,17 @@ impl BlockPart for AssemblerBlock {
         });
     }
 
-    /// `CartAssemblerBlock.useItemOn` (another rail type's item swaps the rail it stands in
-    /// for) and the wrench's `onWrenched` / `onSneakWrenched`.
+    /// `CartAssemblerBlock.useItemOn`: another rail type's item swaps the rail it stands in
+    /// for. The wrench is `WrenchItem.useOn`'s (`wrench_used`), which a sneaking click reaches
+    /// too: the game skips a block's `useItemOn` for a sneaking player holding an item.
     fn use_item_on(
         &self,
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => return predict_rail_swap(host, event),
         };
         let click = event.click;
         let stack = click.stack?;
@@ -1070,10 +1080,6 @@ impl BlockPart for AssemblerBlock {
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let info = assembler(lv.block(click.pos))?;
-        if item == "create:wrench" {
-            wrench_assembler(&mut lv, player, click.pos, event.state, &info);
-            return Some(InteractionResult::SuccessServer);
-        }
         let kind = RailType::from_item(&item)?;
         let previous = info.rail_type.unwrap_or(RailType::PoweredRail);
         if kind == previous {
@@ -1110,16 +1116,34 @@ impl BlockPart for AssemblerBlock {
     }
 }
 
+/// `CartAssemblerBlock.useItemOn` answers SUCCESS on the client too for another rail's item, so
+/// the client does not place that rail against the assembler before the server answers.
+fn predict_rail_swap(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let kind = RailType::from_item(&event.click.stack?.item().name(&*host))?;
+    let previous = super::super::client_table(&*host, |t| {
+        t.get(states::id(event.state)?)
+            .map(|(_, i)| i.rail_type.unwrap_or(RailType::PoweredRail))
+    })
+    .flatten()?;
+    (kind != previous).then_some(InteractionResult::Success)
+}
+
+/// `CartAssemblerBlock.onWrenched` and `onSneakWrenched` on the assembler at `pos`.
 fn wrench_assembler(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
-    state: BlockState,
-    info: &create_engine::parts::StateInfo,
+    sneaking: bool,
 ) {
+    let (Some(state), Some(info)) = (lv.block_state(pos), assembler(lv.block(pos))) else {
+        return;
+    };
     let east_west = info.rail != Some(create_engine::rail::Shape::NorthSouth);
     let shape = |ew: bool| if ew { "east_west" } else { "north_south" };
-    if player.entity().is_shift_key_down(&*lv.host) == Some(true) {
+    if sneaking {
         // `onSneakWrenched`: the assembler to the player (`getDropsNoRail`), its rail stays.
         let kind = info.rail_type.unwrap_or(RailType::PoweredRail);
         let Some(base) = super::default_state(&*lv.host, kind.item()) else {
@@ -1136,15 +1160,12 @@ fn wrench_assembler(
         let Some(stack) = item_stack(&*lv.host, "create:cart_assembler", 1) else {
             return;
         };
-        // The assembler is given only for a rail the level accepted, and taken back when the
-        // give is refused.
-        if !lv.set_state(pos, rail, update_all()) {
-            return;
-        }
+        // Create gives the drops first; a refused give leaves the assembler (and its mode) as it is.
         if !creative && let Err(e) = player.give_stack(lv.host, stack) {
             crate::create_log!("[create] giving the wrenched cart assembler: {e:?}");
-            lv.set_state(pos, state, update_all());
+            return;
         }
+        lv.set_state(pos, rail, update_all());
         return;
     }
     let (ew, backwards) = cart::wrenched(east_west, info.backwards);
@@ -1153,8 +1174,15 @@ fn wrench_assembler(
         &*lv.host,
         state,
         &[("shape", shape(ew)), ("backwards", backwards)],
-    ) {
-        lv.set_state(pos, s, update_all());
+    ) && lv.set_state(pos, s, update_all())
+    {
+        // `world.updateNeighborsAt(pos.below(), this)`.
+        let _ = lv.level.update_neighbors(
+            &mut *lv.host,
+            [pos[0], pos[1] - 1, pos[2]],
+            s,
+            crate::platform::NeighbourUpdate::Neighbours,
+        );
     }
 }
 
@@ -3171,11 +3199,17 @@ fn load(lv: &mut ServerLevel<'_>) {
 mod tests {
     use super::*;
     use crate::glue::{contraptions::actors, world::with_test_world};
-    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    use crate::platform::{
+        Identifier,
+        prelude::{ItemsHost, PlayersHost},
+        testing::FakeHost,
+    };
     use create_engine::belt::{Inventory, Item};
 
     use super::super::test_server::{
-        AIR, ASSEMBLER, BARREL, BELT, COAL, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
+        AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
+        BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, MINECART, ROLLER, STONE,
+        TestServer, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4149,6 +4183,62 @@ mod tests {
                     assert_eq!(drop.stack.count(), 1);
                     assert!(assembler_rail_drop(s.state(STONE), ASSEMBLER_POS).is_none());
                     assert!(assembler_rail_drop(s.state(AIR), ASSEMBLER_POS).is_none());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_wrench_turns_a_placed_assembler_across_its_rail() {
+        isolated_assembly(
+            "glue::trains::carts::tests::the_wrench_turns_a_placed_assembler_across_its_rail",
+            || {
+                const PLAYER: u128 = 0xfeed;
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                s.join(PLAYER);
+                let player = s.player(PLAYER).unwrap();
+                s.place(ASSEMBLER_POS, ASSEMBLER_EAST_WEST);
+                let (north_south, backwards) = (
+                    s.state(ASSEMBLER_NORTH_SOUTH),
+                    s.state(ASSEMBLER_EAST_WEST_BACKWARDS),
+                );
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    // `ControllerRailBlock.rotate(CLOCKWISE_90)`: east-west becomes north-south
+                    // with `backwards` as it was; turning back flips it.
+                    wrench_assembler(&mut lv, player, ASSEMBLER_POS, false);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(north_south));
+                    wrench_assembler(&mut lv, player, ASSEMBLER_POS, false);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(backwards));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_wrench_turns_a_controller_rail_only_onto_a_rigid_support() {
+        isolated_assembly(
+            "glue::trains::carts::tests::the_wrench_turns_a_controller_rail_only_onto_a_rigid_support",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                let rail = s.state(CONTROLLER_RAIL);
+                let turned = s.state(CONTROLLER_RAIL_TURNED);
+                s.place(ASSEMBLER_POS, CONTROLLER_RAIL);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    // `isStableWith` needs a rigid block below: none of the turns is, so the
+                    // rail stays as it is.
+                    wrench_controller_rail(&mut lv, ASSEMBLER_POS);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(rail));
+                    s.place(
+                        [ASSEMBLER_POS[0], ASSEMBLER_POS[1] - 1, ASSEMBLER_POS[2]],
+                        STONE,
+                    );
+                    let mut lv = s.level();
+                    // `rotate(CLOCKWISE_90)`: east-west, pointing west along x, so `backwards`
+                    // is cycled.
+                    wrench_controller_rail(&mut lv, ASSEMBLER_POS);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(turned),);
                 });
             },
         );

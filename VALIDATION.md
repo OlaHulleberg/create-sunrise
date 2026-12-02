@@ -33,6 +33,21 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Cart assembler clicks (#688) in game on Dev `ba1f24e` (branch `cs-integrator-cart-assembler`)
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). An `east_west` regular-rail assembler on a stone floor, clicked from above on its top face. The issue's clicks had aimed at the middle of a side face, which is the Cart Movement Mode setting box (`ValueSettingsInputHandler.java:50-79`).
+
+| Case | Create | Port |
+|---|---|---|
+| Survival: `powered_rail` (5) clicked on the assembler | `CartAssemblerBlock.useItemOn` `:169-192`: `rail_type` set, one item used, the old rail given back | `rail_type=powered_rail`, inventory 4 `powered_rail` and 1 `rail` |
+| Then 2 `detector_rail` | The same, the powered rail comes back | `rail_type=detector_rail`; 1 `detector_rail`, 1 `powered_rail`, 1 `rail` |
+| Creative: `powered_rail`, `activator_rail`, `detector_rail` in turn | `rail_type` follows each | `rail_type` followed each; no ghost rail in the screenshot |
+| Wrench, twice | `shape` north_south, then east_west with `backwards` flipped | `shape=north_south,backwards=false`, then `shape=east_west,backwards=true` |
+| Sneak and wrench | `onSneakWrenched`: the assembler is picked up, the rail stays | An assembler item in the inventory and `minecraft:detector_rail[shape=north_south]` left (the rail it then was) |
+| A controller rail wrenched over stone | `ControllerRailBlock.onWrenched`: turned and `backwards` flipped when stable | `shape=east_west,backwards=true` |
+
+Not run: a controller rail wrenched over air (a rail placed over air breaks at once, so there was nothing to wrench); the middle of the north or south face opening the value box (the crosshair never reached that face on this thin block).
+
 ## Mixer speed and live operator reads (branch `cs-integrator-mixer`) in game on Dev `ba1f24e`
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). The branch keeps the mixer's one medium-speed constant (`gauge::MEDIUM_SPEED`) and has a live operator's data re-read set only the fields Create's `read` sets. It fixes no player-visible bug seen in game: main behaves the same in cases 1 and 2.

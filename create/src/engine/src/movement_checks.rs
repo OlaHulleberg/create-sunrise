@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(sides("create:desk_bell", &[("facing", "north")]), 0);
         // A cart assembler is a rail: on the block below it.
         assert_eq!(
-            sides("create:cart_assembler", &[("rail_shape", "north_south")]),
+            sides("create:cart_assembler", &[("shape", "north_south")]),
             down
         );
         // Floor blocks.
