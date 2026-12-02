@@ -53,7 +53,7 @@ Integrator fixes beyond the review's four: `transport_passengers` skips an entit
 
 ## Client prediction (#294) in game on Dev `ba1f24e` (branch `cs-integrator-client-predict`)
 
-One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`), `sunrise-ctl interact` on blocks set by `/setblock`, in survival, each click once. This is a spot check of the review lists, not all of them.
+One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`), `sunrise-ctl interact` on blocks set by `/setblock`, in survival, each click once. This is a spot check of the review lists, not all of them. The last five rows ran on the station-map build, which is this branch plus one line.
 
 | Case | Create | Port |
 |---|---|---|
@@ -65,8 +65,13 @@ One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-
 | Station, empty hands; a stone in the off hand; sneaking | Opens its screen once; sneaking passes | Screen opened once in both; sneaking opened none |
 | Bucket of water on a fluid tank | Fills the tank, the bucket is not also used on the world | The water bucket became an empty bucket, no water placed |
 | Mechanical bearing, empty hands, with and without a stone in the off hand | Acts once | No screen and no second toggle seen; the block itself shows nothing to count |
+| Wrench on a shaft and on a cogwheel, twice each | Rotates one step per click | `axis` x to y and back to x, one step per click, on both |
+| Sneak-wrench on a shaft | Picks it up once | The block went to air and one shaft was in the inventory |
+| Seat, empty hands; a stone in the off hand | One seat entity, sat on once | One seat entity after each click (`/say` as each `create:seat`); whether the player was riding was not confirmed (`execute on vehicle` printed nothing) |
+| Valve handle, empty hands, two clicks | One 90 degree turn per click | The first click set `TargetAngle` 90 and `TotalUseTicks` 7; the second, 1.8 s later, changed nothing more, so no double turn is visible but the second turn did not show either |
+| Hand crank, empty hands | A click turns it while held | No state change from one `interact` (it needs a held click), so no double turn seen |
 
-Not run: the off hand with the sliding door, trapdoor and seat (the control's visibility check refused the face with a stone below), whether a seat was sat on once, the empty hand on a track, observer, chassis, windmill, rope and elevator pulley, elevator contact, controls, nixie tube, display link, stock ticker, requester, packager and frogport, the wrench on any of them, a block on a track, the crafter, lectern controller and display board, the postbox with a clipboard, hand crank and valve handle, the brass diode and the other redstone blocks (the item ids did not exist under the names I tried), the chute (same), a copycat, planks on a water wheel's frame cell, a placard, clipboard, hatch and girder.
+Not run: the off hand with the sliding door and trapdoor (the control's visibility check refused the face with a stone below), a chute (the click gives nothing to count), the empty hand on a track, observer, chassis, windmill, rope and elevator pulley, elevator contact, controls, nixie tube, display link, stock ticker, requester, packager and frogport, the wrench on any of them, a block on a track, the crafter, lectern controller and display board, the postbox with a clipboard, a valve handle recoloured by a dye, the brass diode and the other redstone blocks (the id I tried does not exist), a copycat, planks on a water wheel's frame cell, a placard, clipboard, hatch and girder.
 
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
