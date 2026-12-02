@@ -520,7 +520,7 @@ pub const MAX_PLACEMENT_LENGTH: i32 = 32;
 /// What `tryConnect` reads besides the two ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
-    /// The first track still has a `has_be` property (`original_missing` otherwise).
+    /// The first track still has a `turn` property (`TrackBlock.HAS_BE`) (`original_missing` otherwise).
     pub original_present: bool,
     /// The second track's block entity is tilted (`turn_start`).
     pub second_tilted: bool,
