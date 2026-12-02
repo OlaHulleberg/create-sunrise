@@ -19,7 +19,7 @@
 //!   What their block entities draw that a display cannot (fluids, a belt's dye and casing, a
 //!   banner's model) is one `create:train_contents` entity beside them (`contents`,
 //!   `contents_draw`).
-//! - `riding`: carriage seats, a player sitting on an item display stand-in the server keeps on
+//! - `riding`: carriage seats, a rider, player or mob, sitting on an item display stand-in the server keeps on
 //!   the seat, and taken across a portal with the seat's part of the carriage
 //!   (`Carriage.DimensionalCarriageEntity.dismountPlayer`).
 //! - [`TrainControls`] (`controls`, `client`): clicks on carriages, driving by the controls'
