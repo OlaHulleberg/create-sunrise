@@ -202,7 +202,6 @@ fn place(now: &Now, part: Part) -> [f64; 3] {
 /// get their displays, those that moved move them, and those gone or out of reach lose them.
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    super::contents_draw::discard_strays(lv);
     if lv.game_time() % SWEEP_TICKS == 0 {
         sweep(lv);
     }

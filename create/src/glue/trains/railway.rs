@@ -60,14 +60,6 @@ impl Subsystem for Trains {
         super::contents_draw::renderers(renderers);
     }
 
-    fn entity_join_level(
-        &self,
-        _host: &mut dyn ServerHost,
-        event: &mut crate::platform::EntityJoinLevelEvent<'_>,
-    ) -> Flow {
-        super::contents_draw::joined(event)
-    }
-
     fn world_closed(&self) {
         tracks::forget();
         super::cargo::forget();
@@ -78,7 +70,6 @@ impl Subsystem for Trains {
         super::station_draw::forget();
         super::carriage_draw::forget();
         visuals::forget();
-        super::contents_draw::forget();
         super::actors::forget();
         riding::forget();
     }

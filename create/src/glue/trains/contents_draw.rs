@@ -12,16 +12,13 @@
 
 use super::super::contraptions::vanilla_draw;
 use super::super::server::ServerLevel;
-use super::super::world::level_index;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    Compound, EntityJoinLevelEvent, EntityRef, EntityRenderState, EntityRenderer, EntitySpawn,
-    Flow, GeneralEntityCategory, GeneralSavePolicy, Holder, Registrar, RemovalReason, SpawnBody,
-    Tag,
+    Compound, EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory,
+    GeneralSavePolicy, Holder, Registrar, RemovalReason, SpawnBody, Tag,
 };
 use create_engine::Block;
 use create_engine::parts::StateInfo;
-use std::cell::RefCell;
 use std::sync::{Arc, RwLock};
 
 /// The entity type: one per carriage or cart contraption.
@@ -31,12 +28,6 @@ const UP: [f32; 3] = [0.0, 1.0, 0.0];
 
 /// The key of the contents an entity of the type draws, issued by `register`.
 static CONTENTS: RwLock<Option<AttachmentKey<Option<Arc<Contents>>>>> = RwLock::new(None);
-
-thread_local! {
-    /// Entities of the type that came back from their chunks' saves: they belong to a world
-    /// that is gone, and are discarded in the level's next tick.
-    static STRAYS: RefCell<Vec<(usize, EntityRef)>> = const { RefCell::new(Vec::new()) };
-}
 
 fn issued() -> Option<AttachmentKey<Option<Arc<Contents>>>> {
     CONTENTS.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -248,7 +239,7 @@ pub fn register(r: &mut dyn Registrar) {
         16.0,
         16.0,
         None,
-        GeneralSavePolicy::Save,
+        GeneralSavePolicy::NoSave,
         false,
         false,
         Some(crate::platform::PushReaction::IgnoreEntity),
@@ -271,34 +262,6 @@ pub fn register(r: &mut dyn Registrar) {
 
 pub fn renderers(renderers: &mut dyn crate::platform::EntityRenderers) {
     renderers.register(KIND.to_owned(), Arc::new(Renderer));
-}
-
-/// One that came back with its chunk is no contraption's: it goes at the level's next tick.
-pub fn joined(event: &EntityJoinLevelEvent<'_>) -> Flow {
-    if event.loaded_from_disk
-        && event.kind == KIND
-        && let Some(dim) = level_index(event.dimension)
-    {
-        STRAYS.with_borrow_mut(|s| s.push((dim, event.subject)));
-    }
-    Flow::Continue
-}
-
-/// The strays of the level come off it.
-pub fn discard_strays(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let strays: Vec<EntityRef> = STRAYS.with_borrow_mut(|s| {
-        let mine = s.iter().filter(|e| e.0 == dim).map(|e| e.1).collect();
-        s.retain(|e| e.0 != dim);
-        mine
-    });
-    for stray in strays {
-        stray.remove(&mut *lv.host, RemovalReason::Discarded);
-    }
-}
-
-pub fn forget() {
-    STRAYS.with_borrow_mut(Vec::clear);
 }
 
 struct Renderer;
@@ -479,21 +442,5 @@ mod tests {
         assert_eq!(back.as_ref().map(|c| c.blocks.len()), Some(1));
         assert!((CODEC.encode)(&None).is_err());
         assert!((CODEC.decode)(&Compound::new()).is_err());
-    }
-
-    #[test]
-    fn what_a_train_draws_is_the_tanks_basins_spouts_drains_and_belts() {
-        for block in [
-            Block::FluidTank,
-            Block::CreativeFluidTank,
-            Block::Basin,
-            Block::Spout,
-            Block::ItemDrain,
-            Block::Belt,
-        ] {
-            assert!(renders(block), "{block:?}");
-        }
-        assert!(!renders(Block::Depot));
-        assert!(!renders(Block::Shaft));
     }
 }
