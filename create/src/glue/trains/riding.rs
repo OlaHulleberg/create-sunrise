@@ -130,8 +130,9 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
         let Some(rider) = rider else {
             continue;
         };
-        remove(&seat);
-        sit_entity(lv.host, dim, rider, at);
+        if sit_entity(lv.host, dim, rider, at) {
+            remove(&seat);
+        }
     }
 }
 
@@ -185,8 +186,10 @@ fn seat_crossing(lv: &mut ServerLevel<'_>) {
         if rider.level(&*lv.host) != Some(lv.level) {
             continue;
         }
-        remove(&seat);
-        sit_entity(lv.host, dim, rider, at);
+        // A refused sit (the seat taken meanwhile) keeps the rider waiting for it.
+        if sit_entity(lv.host, dim, rider, at) {
+            remove(&seat);
+        }
     }
 }
 

@@ -6,9 +6,11 @@
 | Train A to B across the portal (no rider) | the train crosses | Train present at B in the Nether |
 | Bound pair and train after quit and reload | kept | Both ends `turn=true`, train 1 present at B |
 | Exit blocked | a chat line says why, the track is removed | `Cannot place portal track:` / `Target location blocked`, track destroyed |
-| Seated player crossing | `dismountPlayer` puts them off on the far side | Before the fix the player was dropped at the portal end. With the fix (`a_rider_stays_seated_until_the_carriage_has_a_place_in_the_other_level`) the rider waits seated; **not confirmed in game** |
+| Seated player crossing (yaw 90 before) | `dismountPlayer` puts them off on the far side, they sit again, `train_portal` is awarded | Rode to the portal, crossed, was seated again on the same seat at the far end, yaw stayed 90, `train_portal` awarded (`advancements={create:train_portal=true}` passed) |
+| Mob on the second seat (pig, leashed to the player, seated before assembly) | crosses with the seat and sits again | Crossed A→B and B→A, each time `sit_entity` returned true on the far side |
+| Train after the crossing | arrives whole at B | Arrived at B only when the overworld chunks near the portal were loaded (see below) |
 
-Not run: seated crossing after the fix, a mob on a second seat, facing on arrival, the `train_portal` advancement, quit with a link pending then reload, the train drawn on both sides mid-crossing (a train is not an entity, the control tool showed nothing). Trains stopped departing after their first arrival on `main` too (#710), which blocked every run after the fix.
+Train stops short with its rear still in the overworld when no one is near the overworld end (the train is ticked by the chunk column it is in, which was unloaded); after `forceload add` there it reached B. Not changed here. Not run: quit with a link pending then reload, the train drawn on both sides mid-crossing (a train is not an entity, the control tool showed nothing).
 
 ## Package tooltip (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-postbox-tidy`)
 
