@@ -82,8 +82,8 @@ fn heats_above(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
     let block = host
         .level(host.dimension())
         .and_then(|l| l.block_state(host, above))
-        .and_then(states::id)
-        .and_then(|id| crate::glue::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten());
+        .and_then(|state| crate::glue::client_state(host, state))
+        .map(|(block, _)| block);
     matches!(block, Some(Block::Basin | Block::FluidTank))
 }
 
@@ -95,8 +95,8 @@ fn beside_ticker(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
     [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|[dx, dz]| {
         level
             .block_state(host, [pos[0] + dx, pos[1], pos[2] + dz])
-            .and_then(states::id)
-            .and_then(|id| crate::glue::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten())
+            .and_then(|state| crate::glue::client_state(host, state))
+            .map(|(block, _)| block)
             == Some(Block::StockTicker)
     })
 }
@@ -119,10 +119,7 @@ pub fn tick(host: &dyn ClientHost) {
     for pos in positions {
         let info = level
             .and_then(|l| l.block_state(host, pos))
-            .and_then(states::id)
-            .and_then(|id| {
-                crate::glue::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-            });
+            .and_then(|state| crate::glue::client_state(host, state));
         let Some((Block::BlazeBurner, info)) = info else {
             HEADS.with_borrow_mut(|h| h.remove(&pos));
             continue;

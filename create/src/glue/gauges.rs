@@ -205,15 +205,6 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
     }
 }
 
-/// The block and state info of `state` on the client.
-fn client_block(
-    host: &dyn ClientHost,
-    state: crate::platform::BlockState,
-) -> Option<(Block, StateInfo)> {
-    let id = states::id(state)?;
-    super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-}
-
 /// Draws gauges' dials and flywheels' wheels; ticks their needles and wheels on the client.
 struct Animated;
 
@@ -236,7 +227,7 @@ impl BlockEntityPart for Animated {
             return;
         };
         let host = event.subject.host();
-        let Some((block, _)) = client_block(&*host, state) else {
+        let Some((block, _)) = super::client_state(&*host, state) else {
             return;
         };
         match block {
@@ -245,7 +236,7 @@ impl BlockEntityPart for Animated {
                     return;
                 };
                 let time = level.game_time(&*host).unwrap_or(0) as u64;
-                if let Some((block, info)) = client_block(&*host, state) {
+                if let Some((block, info)) = super::client_state(&*host, state) {
                     dust(host, block, &info, pos, &shown);
                 }
                 if block == Block::Stressometer {
@@ -285,7 +276,7 @@ impl BlockEntityPart for Animated {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some((block, info)) = client_block(host, event.state) else {
+        let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };
         match block {

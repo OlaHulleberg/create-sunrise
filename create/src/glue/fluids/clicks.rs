@@ -9,7 +9,6 @@
 use super::super::items;
 use super::super::processing::recipes;
 use super::super::server::ServerLevel;
-use super::super::states;
 use super::super::world::with_world;
 use super::pipes::pipe_sides_of;
 use super::{flag, info_at, state_with};
@@ -433,14 +432,11 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
     let player = host.player(click.player)?;
     let state = host
         .level(host.dimension())
-        .and_then(|l| l.block_state(&*host, click.pos))
-        .map_or(0, states::id_or_none);
-    if state == 0 {
+        .and_then(|l| l.block_state(&*host, click.pos))?;
+    let (block, state_info) = super::super::client_state(&*host, state)?;
+    if !CLICKED.contains(&block) {
         return None;
     }
-    let block = super::super::client_table(&*host, |t| t.get(state).map(|(b, _)| b))
-        .flatten()
-        .filter(|b| CLICKED.contains(b))?;
     let id = click
         .stack
         .filter(|s| s.count() > 0)
@@ -452,9 +448,7 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
         Block::ItemDrain => fluid_item || !id.as_deref().is_some_and(|i| is_block_item(&*host, i)),
         Block::FluidPipe | Block::GlassFluidPipe => id.as_deref() == Some("create:copper_casing"),
         Block::SmartFluidPipe => {
-            let info =
-                super::super::client_table(&*host, |t| t.get(state).map(|(_, i)| *i)).flatten();
-            info.is_some_and(|i| on_filter_slot(&i, click.pos, click.hit.point))
+            on_filter_slot(&state_info, click.pos, click.hit.point)
                 && !id
                     .as_deref()
                     .is_some_and(|i| matches!(i, "create:wrench" | "create:mechanical_arm"))

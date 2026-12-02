@@ -430,10 +430,10 @@ fn turn_local_player(host: &mut dyn ClientHost) {
         return;
     };
     // The client's own state table: the server's world isn't on this thread.
-    let turntable = super::super::states::id(state).and_then(|id| {
-        super::super::client_table(&*host, |t| matches!(t.get(id), Some((Block::Turntable, _))))
-    });
-    if turntable != Some(true) {
+    if !matches!(
+        super::super::client_state(&*host, state),
+        Some((Block::Turntable, _))
+    ) {
         return;
     }
     let rpm = host

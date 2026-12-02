@@ -8,7 +8,6 @@
 
 use super::super::items::filters;
 use super::super::server::ServerLevel;
-use super::super::states;
 use super::super::world::with_world;
 use super::items;
 use crate::platform::{ClientHost, Host, HostBlockStates, PlayerRef, Tag};
@@ -195,12 +194,8 @@ fn client_info(
 ) -> Option<(Block, create_engine::parts::StateInfo)> {
     let state = host
         .level(host.dimension())
-        .and_then(|l| l.block_state(host, pos))
-        .map_or(0, states::id_or_none);
-    if state == 0 {
-        return None;
-    }
-    super::super::client_table(host, |t| t.get(state).map(|(b, i)| (b, *i))).flatten()
+        .and_then(|l| l.block_state(host, pos))?;
+    super::super::client_state(host, state)
 }
 
 /// The filter slot's stack size as this client sees it (the filter its block entity shows).

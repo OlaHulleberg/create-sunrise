@@ -5,7 +5,6 @@
 //! second one is clicked).
 
 use super::super::net;
-use super::super::states;
 use super::gauge::PANELS;
 use super::gauge_screen::{self, CHANNEL};
 use super::keeper::put_i32;
@@ -180,13 +179,9 @@ pub(super) fn panel(host: &dyn ClientHost, pp: PanelPos) -> Option<Shown> {
 /// The face and facing of the gauge at `pos` on this client.
 pub(super) fn orientation(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Face, Dir)> {
     let state = host.level(host.dimension())?.block_state(host, pos)?;
-    let id = states::id(state)?;
-    super::super::client_table(host, |t| {
-        let (b, i) = t.get(id)?;
-        (b == Block::FactoryGauge).then_some(())?;
-        Some((i.face?, i.facing?))
-    })
-    .flatten()
+    let (block, info) = super::super::client_state(host, state)?;
+    (block == Block::FactoryGauge).then_some(())?;
+    Some((info.face?, info.facing?))
 }
 
 /// The active panel whose value box a hit at `point` lands on, and whether it has an item.
@@ -313,8 +308,8 @@ fn relocation_target(host: &dyn ClientHost, from: PanelPos) -> Option<PanelPos> 
     }
     let packager = level
         .block_state(host, behind)
-        .and_then(states::id)
-        .and_then(|id| super::super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten());
+        .and_then(|state| super::super::client_state(host, state))
+        .map(|(block, _)| block);
     if packager == Some(Block::Packager) {
         return None;
     }
@@ -772,15 +767,9 @@ fn draw_link_path(
     let redstone = host
         .level(host.dimension())
         .and_then(|l| l.block_state(host, link.from.0))
-        .and_then(states::id)
-        .and_then(|id| {
-            crate::glue::client_table(host, |t| {
-                t.get(id)
-                    .filter(|(b, _)| *b == Block::RedstoneLink)
-                    .map(|(_, i)| i.receiver)
-            })
-            .flatten()
-        });
+        .and_then(|state| crate::glue::client_state(host, state))
+        .filter(|(block, _)| *block == Block::RedstoneLink)
+        .map(|(_, info)| info.receiver);
     let reversed = redstone != Some(true);
     let (color, lift) = match redstone {
         None => (0x3C9852, 0.0),

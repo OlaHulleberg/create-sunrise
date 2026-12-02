@@ -159,11 +159,9 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let mut heard: HashMap<(Group, u8), Heard> = HashMap::new();
     let mut gone = Vec::new();
     for (pos, speed) in near {
-        let state = level
+        let Some((block, _)) = level
             .block_state(&*host, pos)
-            .map_or(0, super::super::states::id_or_none);
-        let Some(block) =
-            super::super::client_table(&*host, |t| t.get(state).map(|(b, _)| b)).flatten()
+            .and_then(|state| super::super::client_state(&*host, state))
         else {
             gone.push(pos);
             continue;

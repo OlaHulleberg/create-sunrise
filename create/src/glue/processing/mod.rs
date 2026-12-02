@@ -619,10 +619,8 @@ impl Subsystem for Processing {
                 let block = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, click.pos))
-                    .and_then(super::states::id)
-                    .and_then(|id| {
-                        super::client_table(&*host, |t| t.get(id).map(|(b, _)| b)).flatten()
-                    });
+                    .and_then(|state| super::client_state(&*host, state))
+                    .map(|(block, _)| block);
                 if let Some(block) = block
                     && client::filter_slot_click(&*host, block, click)
                 {

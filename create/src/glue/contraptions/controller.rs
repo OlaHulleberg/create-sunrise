@@ -63,11 +63,7 @@ impl crate::platform::BlockEntityPart for LecternDraw {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some(id) = super::super::states::id(event.state) else {
-            return;
-        };
-        let Some((Block::LecternController, info)) =
-            super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
+        let Some((Block::LecternController, info)) = super::super::client_state(host, event.state)
         else {
             return;
         };

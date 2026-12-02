@@ -3,7 +3,6 @@
 //! contents (a creative tank shows none), read from what their block entities show clients (`TANK`,
 //! `BOILER`).
 
-use super::super::states;
 use super::{BOILER, TANK, tank_in};
 use crate::platform::{ClientHost, Compound, Tag};
 use create_engine::Block;
@@ -22,11 +21,8 @@ fn tank_of(data: Compound) -> Option<Multi> {
 
 /// The Create block at `pos` this client shows.
 fn block_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Block> {
-    let state = host
-        .level(host.dimension())?
-        .block_state(host, pos)
-        .and_then(states::id)?;
-    super::super::client_table(host, |t| t.get(state).map(|(b, _)| b)).flatten()
+    let state = host.level(host.dimension())?.block_state(host, pos)?;
+    super::super::client_state(host, state).map(|(block, _)| block)
 }
 
 /// The controller of the tank the tank block at `pos` is part of, and its tank: below the
@@ -109,12 +105,10 @@ pub(super) fn tooltip(
             let pitch = create_engine::whistle::pitch(|h| {
                 let p = [pos[0], pos[1] + h, pos[2]];
                 let level = host.level(host.dimension())?;
-                let id = level.block_state(host, p).and_then(states::id)?;
-                super::super::client_table(host, |t| match t.get(id) {
-                    Some((Block::SteamWhistleExtension, i)) => i.extender,
+                match super::super::client_state(host, level.block_state(host, p)?) {
+                    Some((Block::SteamWhistleExtension, info)) => info.extender,
                     _ => None,
-                })
-                .flatten()
+                }
             });
             lines.push(create_engine::gauge::goggles(
                 0,
@@ -148,10 +142,7 @@ pub(super) fn tooltip(
 /// (`GeneratingKineticBlockEntity.addToGoggleTooltip`): its capacity at the speed it turns.
 fn engine_lines(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Vec<Vec<(String, u32)>>> {
     let level = host.level(host.dimension())?;
-    let info_at = |p: [i32; 3]| {
-        let id = level.block_state(host, p).and_then(states::id)?;
-        super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-    };
+    let info_at = |p: [i32; 3]| super::super::client_state(host, level.block_state(host, p)?);
     let (_, info) = info_at(pos)?;
     let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
     let shaft = create_engine::steam::shaft_pos(pos, facing);
