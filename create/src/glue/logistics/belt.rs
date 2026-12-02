@@ -1488,21 +1488,24 @@ pub fn transport_passengers(lv: &mut ServerLevel<'_>) {
         else {
             continue;
         };
-        if rides(lv, e, id, &kind) {
-            let joined = with_world(|w| {
-                w.dims[dim]
-                    .belts
-                    .get_mut(&c)
-                    .is_some_and(|b| b.passengers.inside(id))
-            })
-            .unwrap_or(false);
-            if joined && !told.contains(&c) {
-                told.push(c);
-            }
-            // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`; a player's own client owns it.
-            if joined && kind != "minecraft:player" {
-                let _ = e.set_on_ground(&mut *lv.host, true);
-            }
+        // An entity that does not ride (diving boots, a flying player...) is neither joined nor
+        // carried (`BeltBlock.entityInside` returns before `transportEntity`).
+        if !rides(lv, e, id, &kind) {
+            continue;
+        }
+        let joined = with_world(|w| {
+            w.dims[dim]
+                .belts
+                .get_mut(&c)
+                .is_some_and(|b| b.passengers.inside(id))
+        })
+        .unwrap_or(false);
+        if joined && !told.contains(&c) {
+            told.push(c);
+        }
+        // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`; a player's own client owns it.
+        if joined && kind != "minecraft:player" {
+            let _ = e.set_on_ground(&mut *lv.host, true);
         }
         // Players are carried by their own clients (`carry_local_player`), which move them.
         if kind == "minecraft:player" {
