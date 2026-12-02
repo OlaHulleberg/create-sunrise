@@ -1548,13 +1548,14 @@ fn transport_passenger(
     if segment_at(lv, pos).is_none() || at != pos && segment_at(lv, at).is_some() {
         return false;
     }
-    let Some(m) = belt::passenger_motion(&info.last_collided_state, pos, feet, rpm, false) else {
+    if !belt::passenger_locked(&info.last_collided_state, pos, feet, rpm) {
         return false;
-    };
+    }
     let player = e
         .kind(&*lv.host)
         .is_some_and(|k| k.name(&*lv.host) == "minecraft:player");
-    // Lock mobs in place: MOVEMENT_SLOWDOWN 10 ticks, amplifier 1, hidden.
+    // Lock mobs in place: MOVEMENT_SLOWDOWN 10 ticks, amplifier 1, hidden. It comes before the
+    // off-centre return, so a mob too far off the middle to be moved is slowed all the same.
     if !player
         && let (Some(living), Some(key)) =
             (lv.host.living(e), lv.host.effect_key("minecraft:slowness"))
@@ -1564,6 +1565,9 @@ fn transport_passenger(
             &crate::platform::ActiveEffect::new(key, 10, 1, false, false, false),
         );
     }
+    let Some(m) = belt::passenger_motion(&info.last_collided_state, pos, feet, rpm, false) else {
+        return false;
+    };
     if belt::movement_speed(rpm).abs() < 0.5
         && blocked_by_entity(&*lv.host, lv.level, e, m) == Some(true)
     {

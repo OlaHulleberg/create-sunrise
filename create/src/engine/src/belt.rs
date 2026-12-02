@@ -439,6 +439,13 @@ pub fn eject(
     ([at[0], at[1] + 6.0 / 16.0, at[2]], motion)
 }
 
+/// `BeltMovementHandler.transportEntity` up to the lock: the belt turns at least 1 rpm and the
+/// entity is on top (more than a quarter block above it). Mobs are slowed from here on
+/// (`:92`), before the off-centre return (`:116`) that stops the belt moving them.
+pub fn passenger_locked(seg: &Segment, pos: [i32; 3], feet: [f64; 3], rpm: f32) -> bool {
+    seg.transports() && rpm.abs() >= 1.0 && feet[1] - 0.25 >= f64::from(pos[1])
+}
+
 /// `BeltMovementHandler.transportEntity`: how far an entity standing on the belt segment `seg`
 /// at `pos` (feet at `feet`) moves this tick, the belt turning at `rpm`; None when the belt
 /// leaves it be (too slow, the entity not on top or off to the side). `steering`: a living
@@ -450,7 +457,7 @@ pub fn passenger_motion(
     rpm: f32,
     steering: bool,
 ) -> Option<[f64; 3]> {
-    if !seg.transports() || rpm.abs() < 1.0 || feet[1] - 0.25 < f64::from(pos[1]) {
+    if !passenger_locked(seg, pos, feet, rpm) {
         return None;
     }
     let axis = seg.facing.axis();
@@ -2182,6 +2189,22 @@ mod tests {
         // Nothing for one inside the belt, or on a belt too slow.
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.1, 0.5], 48.0, false).is_none());
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.8, 0.5], 0.5, false).is_none());
+    }
+
+    #[test]
+    fn a_mob_too_far_off_the_middle_to_be_moved_is_still_slowed() {
+        let seg = Segment {
+            facing: Dir::South,
+            slope: Slope::Horizontal,
+            part: Part::Middle,
+        };
+        // A block and a quarter across, beyond 48/64 of the middle: not moved, but locked
+        // (`BeltMovementHandler.java:92` runs before the return at `:116`).
+        let feet = [1.75, 64.8125, 0.5];
+        assert!(passenger_motion(&seg, [0, 64, 0], feet, 48.0, false).is_none());
+        assert!(passenger_locked(&seg, [0, 64, 0], feet, 48.0));
+        assert!(!passenger_locked(&seg, [0, 64, 0], [0.5, 64.1, 0.5], 48.0));
+        assert!(!passenger_locked(&seg, [0, 64, 0], feet, 0.5));
     }
 
     #[test]
