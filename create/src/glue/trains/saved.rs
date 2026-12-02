@@ -959,7 +959,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             pos: [row[1], row[2], row[3]],
         })
     };
-    for row in int_rows(data, "Tracks").chunks_exact(5) {
+    for row in int_rows(data, "Tracks").as_chunks::<5>().0 {
         let shape = usize::try_from(row[4])
             .ok()
             .and_then(|i| TrackShape::ALL.get(i));
@@ -967,12 +967,12 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             w.railway.set_track(at, *shape);
         }
     }
-    for row in int_rows(data, "Portals").chunks_exact(8) {
+    for row in int_rows(data, "Portals").as_chunks::<8>().0 {
         if let (Some(a), Some(b)) = (place(&row[..4]), place(&row[4..])) {
             w.railway.set_portal(a, Some(b));
         }
     }
-    for row in int_rows(data, "Signals").chunks_exact(6) {
+    for row in int_rows(data, "Signals").as_chunks::<6>().0 {
         if let Some(at) = place(&row[..4]) {
             let kind = if row[4] != 0 {
                 SignalType::Cross
@@ -982,7 +982,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             w.railway.add_signal(at, kind, row[5] != 0);
         }
     }
-    for row in int_rows(data, "SignalTargets").chunks_exact(8) {
+    for row in int_rows(data, "SignalTargets").as_chunks::<8>().0 {
         if let Some(at) = place(&row[..4]) {
             let target = Target {
                 track: [row[4], row[5], row[6]],
@@ -991,7 +991,7 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             w.railway.set_signal_target(at, Some(target));
         }
     }
-    for row in int_rows(data, "Observers").chunks_exact(6) {
+    for row in int_rows(data, "Observers").as_chunks::<6>().0 {
         if let Some(at) = place(&row[..4]) {
             w.railway.add_observer(at, row[5] != 0);
             w.railway.set_observer_filtered(at, row[4] != 0);
