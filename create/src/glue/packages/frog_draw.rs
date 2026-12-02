@@ -5,7 +5,7 @@
 //! tick an animation started, whether it deposits, and its package.
 //!
 //! A package for it a few ticks away opens its mouth (`anticipate`, `anticipationProgress`), and
-//! so does its screen while a player has it open (`manualOpenAnimationProgress`), from the ticks
+//! so does its menu while a player has it open (`manualOpenAnimationProgress`), from the ticks
 //! each began in the same data. Its sounds (`FrogportSounds`) and the rope's dust as it catches
 //! are the server's, played where the clients would play them.
 
@@ -52,14 +52,15 @@ struct Shown {
 }
 
 /// What a frogport keeps for its clients beside the engine's state: its anticipations seen
-/// (the engine's count) and when the last began, the players with its screen open, and when
+/// (the engine's count) and when the last began, whether a player has its menu open, and when
 /// it was last opened and closed.
 #[derive(Default)]
 struct Kept {
     anticipations: u32,
     anticipated: Option<i64>,
-    viewers: Vec<u128>,
-    /// Whether it had viewers at the last look.
+    /// Whether a player has its menu open now.
+    viewed: bool,
+    /// Whether it was viewed at the last look.
     open: bool,
     opened: Option<i64>,
     closed: Option<i64>,
@@ -112,15 +113,9 @@ pub(super) fn animated(nbt: &Compound) -> bool {
         || within(long("Closed"), 4)
 }
 
-/// `openTracker`: `player` opened the screen of the port at `pos` (`open`) or closed it.
-pub(super) fn viewer(dim: usize, pos: [i32; 3], player: u128, open: bool) {
-    KEPT.with_borrow_mut(|k| {
-        let kept = k.entry((dim, pos)).or_default();
-        kept.viewers.retain(|p| *p != player);
-        if open {
-            kept.viewers.push(player);
-        }
-    });
+/// `openTracker.openCount > 0` of the frogport at `pos`: whether a player has its menu open.
+pub(super) fn viewed(dim: usize, pos: [i32; 3], viewed: bool) {
+    KEPT.with_borrow_mut(|k| k.entry((dim, pos)).or_default().viewed = viewed);
 }
 
 /// `manualOpenAnimationProgress` at `now` (ticks with the partial tick): chasing 1 at 0.35 a
@@ -142,7 +137,6 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now = lv.game_time();
     let host: &dyn crate::platform::Host = &*lv.host;
-    let players: Vec<u128> = lv.players().iter().map(|p| p.uuid()).collect();
     let shown: Vec<([i32; 3], Shown)> = with(dim, |pk| {
         pk.ports
             .iter()
@@ -157,15 +151,12 @@ pub(super) fn sync(lv: &mut ServerLevel<'_>) {
                             kept.anticipated = Some(now);
                         }
                     }
-                    // A viewer gone from the level has closed it.
-                    kept.viewers.retain(|v| players.contains(v));
-                    let open = !kept.viewers.is_empty();
-                    if open && !kept.open {
+                    if kept.viewed && !kept.open {
                         kept.opened = Some(now);
-                    } else if kept.open && !open {
+                    } else if kept.open && !kept.viewed {
                         kept.closed = Some(now);
                     }
-                    kept.open = open;
+                    kept.open = kept.viewed;
                     (kept.anticipated, kept.opened, kept.closed)
                 });
                 let target = p.target.and_then(|t| {
