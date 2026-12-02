@@ -1,3 +1,11 @@
+## Package tooltip (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-postbox-tidy`)
+
+| Case | Create | Port |
+|---|---|---|
+| Hover a package with an address and contents: inventory, creative tab, chest | address in gold, first three stacks, "and N more..." | Not seen: the control tool's screenshots draw no mouse cursor, so no hover tooltip could be captured. The package was given and shown in the creative screen and hotbar. |
+
+Checks (fmt, check, clippy, tests, mod build) are all 0. The tooltip's lines are covered only by the unit test of `package_lines`.
+
 # Validation
 
 Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise
