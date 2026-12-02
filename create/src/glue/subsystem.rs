@@ -236,7 +236,7 @@ pub trait Subsystem: Sync {
     /// subsystem's own client tables), and `keep` is the structure's to call.
     fn draw_carried(
         &self,
-        _host: &dyn ClientHost,
+        _reads: &dyn crate::glue::carried_reads::CarriedReads,
         _block: create_engine::Block,
         _event: &mut crate::glue::Submit<'_>,
     ) {

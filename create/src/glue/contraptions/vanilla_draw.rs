@@ -43,7 +43,7 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
 /// Draws the sign or banner `id` (with `props`) from its block entity data `nbt`, under the
 /// pose of its block's corner.
 pub(super) fn draw(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     id: &str,
     props: &[(&str, &str)],
@@ -51,7 +51,7 @@ pub(super) fn draw(
 ) {
     let (wall, angle) = placement(id, props);
     if id.ends_with("_sign") {
-        sign(host, draw, id.ends_with("_hanging_sign"), wall, angle, nbt);
+        sign(reads, draw, id.ends_with("_hanging_sign"), wall, angle, nbt);
     } else if id.ends_with("_banner") {
         banner(draw, wall, angle, banner_colour(id), nbt);
     }
@@ -182,7 +182,7 @@ fn json(tag: &Tag, out: &mut String) {
 /// the middle, in the side's colour darkened (`getDarkColor`) or, glowing, in its colour full
 /// bright with an outline (black text glowing: ringed with its dark colour).
 fn sign(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     hanging: bool,
     wall: bool,
@@ -205,9 +205,8 @@ fn sign(
             .map(|m| {
                 let mut s = String::new();
                 json(m, &mut s);
-                host.text_from_json(&s)
-                    .ok()
-                    .flatten()
+                reads
+                    .text_from_json(&s)
                     .unwrap_or_else(|| crate::platform::Text::literal(""))
             })
             .collect();

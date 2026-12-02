@@ -17,6 +17,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
+use crate::glue::carried_reads::ItemReads;
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::math::{Mat4, Vec3};
@@ -29,14 +30,27 @@ pub struct Extra {
     pub pose: Mat4,
 }
 
-/// Server item-display poses have no resource-pack model to resolve. Keep their
-/// item classification separate from the model-dependent client renderer.
-pub(crate) struct DisplayItemLayout;
-impl crate::glue::logistics::client::ItemLayout for DisplayItemLayout {
-    fn solid(&self, host: &dyn crate::platform::Host, id: &str) -> bool {
+/// What the renderers read for the items of server item displays: no resource-pack model to
+/// resolve, so an item's layout is classified from the item itself.
+struct DisplayReads<'a>(&'a dyn crate::platform::Host);
+
+impl ItemReads for DisplayReads<'_> {
+    fn item_stack(&self, id: &str, count: u32) -> Option<crate::platform::ItemStack> {
+        crate::glue::logistics::items::stack_of(self.0, id, count)
+    }
+
+    fn plain_item_stack(&self, id: &str, count: u32) -> Option<crate::platform::ItemStack> {
+        crate::glue::processing::stacks::stack(self.0, id, count)
+    }
+
+    fn item_upright(&self, id: &str) -> bool {
+        crate::glue::logistics::items::upright(self.0, id)
+    }
+
+    fn item_solid(&self, id: &str) -> bool {
         let id = create_engine::arm::item_id(id);
         let id = create_engine::tank::split_potion_item(id).map_or(id, |(item, _)| item);
-        crate::glue::logistics::items::is_block_item(host, id)
+        crate::glue::logistics::items::is_block_item(self.0, id)
             || create_engine::package::is_package(id)
     }
 }
@@ -60,8 +74,7 @@ pub fn extras(lv: &ServerLevel<'_>, car: u32, entity: &Compound) -> Vec<Extra> {
                 let mut r = Recorder::new(host);
                 crate::glue::logistics::client::draw_riding_items(
                     &mut r,
-                    host,
-                    &DisplayItemLayout,
+                    &DisplayReads(host),
                     block,
                     entity,
                 );
@@ -71,7 +84,7 @@ pub fn extras(lv: &ServerLevel<'_>, car: u32, entity: &Compound) -> Vec<Extra> {
                 let mut r = Recorder::new(host);
                 crate::glue::processing::client::draw_riding_items(
                     &mut r,
-                    host,
+                    &DisplayReads(host),
                     block,
                     info.facing,
                     prop("pointing"),

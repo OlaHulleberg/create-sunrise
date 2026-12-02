@@ -6,7 +6,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::TANK;
 use super::client::fluid_box;
-use crate::platform::{ClientHost, Compound, ItemDisplayContext, Tag};
+use crate::platform::{Compound, ItemDisplayContext, Tag};
 use create_engine::kinetics::Dir;
 use create_engine::tank::Codes;
 use std::cell::RefCell;
@@ -117,7 +117,10 @@ pub(super) fn draw_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext,
 }
 
 /// `ItemDrainRenderer`: its fluid and the stack crossing it.
-pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+pub(super) fn draw(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+) {
     draw_fluid(&mut *event.draw, event.entity.nbt());
     let Some((item, count, position, prev, from)) = shown(event.entity) else {
         return;
@@ -125,15 +128,11 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     if from.axis() == create_engine::kinetics::Axis::Y {
         return;
     }
-    let Some(stack) = crate::platform::Identifier::parse(&item)
-        .ok()
-        .and_then(|i| host.item_key(&i))
-        .and_then(|k| crate::platform::ItemStack::new(k, 1))
-    else {
+    let Some(stack) = reads.plain_item_stack(&item, 1) else {
         return;
     };
-    let block = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
-    let upright = crate::glue::logistics::upright(host, &item);
+    let block = reads.item_uses_block_light(&stack);
+    let upright = reads.item_upright(&item);
     let draw = &mut *event.draw;
     let t = draw.partial();
     let offset = prev + (position - prev) * t;

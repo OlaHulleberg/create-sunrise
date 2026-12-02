@@ -12,8 +12,8 @@ use super::{
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockEntityPart, BlockPart, ClientHost, HostSide, InteractionResult, ItemPart, PlayerRef,
-    Registrar, Tag, UseItemOnEvent, UseOnEvent,
+    BlockEntityPart, BlockPart, HostSide, InteractionResult, ItemPart, PlayerRef, Registrar, Tag,
+    UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::decor::{self, BracketKind};
@@ -207,12 +207,19 @@ impl BlockEntityPart for BracketEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 }
 
 impl BracketEntity {
-    fn submit(&self, _host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(
+        &self,
+        _reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(Tag::String(text)) = event.entity.nbt().get(&BRACKET.into()) else {
             return;
         };
@@ -244,6 +251,9 @@ pub(super) fn shown_text(b: Option<decor::Bracket>) -> String {
 }
 
 /// A shaft, cog or pipe riding a moving structure: its bracket as it was taken.
-pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    BracketEntity.submit(host, event);
+pub(super) fn draw_carried(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+) {
+    BracketEntity.submit(reads, event);
 }

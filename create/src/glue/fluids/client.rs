@@ -234,20 +234,27 @@ impl BlockEntityPart for FluidEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 }
 
 impl FluidEntity {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
+    fn submit(
+        &self,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        let Some((block, info)) = reads.client_state(event.state) else {
             return;
         };
         match block {
             Block::FluidTank | Block::CreativeFluidTank => draw_tank(event),
             Block::SteamWhistle => draw_whistle(event, &info),
-            Block::ItemDrain => super::drawn::draw(host, event),
-            Block::SteamEngine => super::engine::draw(host, event, &info),
+            Block::ItemDrain => super::drawn::draw(reads, event),
+            Block::SteamEngine => super::engine::draw(reads, event, &info),
             Block::Spout => super::spouted::draw(&mut *event.draw, event.entity.nbt()),
             Block::HosePulley => draw_hose(event),
             Block::FluidValve => {
@@ -256,7 +263,7 @@ impl FluidEntity {
             }
             Block::SmartFluidPipe => {
                 super::rims::draw(event);
-                draw_pipe_filter(host, event, &info);
+                draw_pipe_filter(reads, event, &info);
             }
             Block::GlassFluidPipe => {
                 super::rims::draw(event);
@@ -453,7 +460,11 @@ fn draw_pointer(event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
 /// `FilteringRenderer` on a smart pipe: the item in its filter slot (`SmartPipeFilterSlot`'s
 /// place, turn and tilt, the value box's scale), drawn as `ValueBoxRenderer
 /// .renderItemIntoValueBox` does: a block at its full size, a flat item at half pushed back.
-fn draw_pipe_filter(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
+fn draw_pipe_filter(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+    info: &StateInfo,
+) {
     let Some(Tag::String(id)) = event.entity.nbt().get(&super::plumbing::FILTER.into()) else {
         return;
     };
@@ -461,10 +472,10 @@ fn draw_pipe_filter(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, 
     let (Some(face), Some(facing)) = (info.face, info.facing) else {
         return;
     };
-    let Some(stack) = super::super::logistics::items::stack_of(host, &id, 1) else {
+    let Some(stack) = reads.item_stack(&id, 1) else {
         return;
     };
-    let solid = host.item_uses_block_light(&stack, crate::platform::ItemDisplayContext::Fixed);
+    let solid = reads.item_uses_block_light(&stack);
     let (slot, angle, tilt) = create_engine::fluids::smart_pipe_filter_slot(face, facing);
     let scale =
         create_engine::fluids::SMART_PIPE_SLOT_SCALE * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
@@ -649,7 +660,7 @@ pub(crate) fn draw_riding(
 /// (`FluidTankRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, the pipe's filter, in
 /// `renderBlockEntities`), from the data it had when the structure took it.
 pub(crate) fn draw_carried(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     block: Block,
     event: &mut crate::glue::Submit<'_>,
 ) {
@@ -661,6 +672,6 @@ pub(crate) fn draw_carried(
             | Block::ItemDrain
             | Block::SmartFluidPipe
     ) {
-        FluidEntity.submit(host, event);
+        FluidEntity.submit(reads, event);
     }
 }

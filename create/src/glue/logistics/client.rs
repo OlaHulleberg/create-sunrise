@@ -6,12 +6,11 @@
 
 use super::super::states;
 use super::BELT_COLOR;
-use super::items::stack_of;
 use crate::glue::names::Named as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, Host, ItemDisplayContext, Tag,
+    ClientHost, Compound, ItemDisplayContext, Tag,
 };
 use create_engine::Block;
 use create_engine::arm;
@@ -407,26 +406,6 @@ fn speed(pos: [i32; 3]) -> f32 {
     CLIENT.with_borrow(|c| c.speeds.get(&pos).copied().unwrap_or(0.0))
 }
 
-/// Model facts needed by logistics item layout (`DepotRenderer`, `BeltRenderer`).
-/// Client rendering resolves the model; server display recording uses display item semantics.
-pub(crate) trait ItemLayout {
-    fn solid(&self, host: &dyn Host, id: &str) -> bool;
-}
-
-struct ClientItemLayout<'a>(&'a dyn ClientHost);
-impl ItemLayout for ClientItemLayout<'_> {
-    fn solid(&self, host: &dyn Host, id: &str) -> bool {
-        stack_of(host, id, 1).is_some_and(|stack| {
-            self.0
-                .item_uses_block_light(&stack, ItemDisplayContext::Fixed)
-        })
-    }
-}
-
-fn block_item(host: &dyn ClientHost, id: &str) -> bool {
-    ClientItemLayout(host).solid(host, id)
-}
-
 /// `PackageItem.isPackage` of an item named with its components or not.
 fn package(id: &str) -> bool {
     create_engine::package::is_package(create_engine::arm::item_id(id))
@@ -609,7 +588,11 @@ fn new_flaps(pos: [i32; 3], data: &Compound) {
 
 /// `ChuteRenderer`: a windowed chute's stack at half size, turning as it falls, between where
 /// the server last put it and a tick on (`chute::CHUTE_ITEM`).
-fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: &Compound) {
+fn draw_chute_item(
+    draw: &mut dyn BlockEntityDrawContext,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
+    nbt: &Compound,
+) {
     let Some(Tag::String(id)) = nbt.get(&super::chute::CHUTE_ITEM.into()) else {
         return;
     };
@@ -624,7 +607,7 @@ fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: 
     let at = float(super::chute::CHUTE_POSITION);
     let motion = float(super::chute::CHUTE_MOTION);
     let position = (at + motion * draw.partial()).clamp(0.0, 1.0);
-    let Some(stack) = stack_of(host, &id, 1) else {
+    let Some(stack) = reads.item_stack(&id, 1) else {
         return;
     };
     // The light inside the chute is dark; the light outside isn't readable on a client.
@@ -690,7 +673,7 @@ fn draw_flaps(
 /// The flaps of the funnel or tunnel `block` at `pos` (`FunnelRenderer`, `BeltTunnelRenderer`).
 fn draw_block_flaps(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     block: Block,
     info: &create_engine::parts::StateInfo,
     pos: [i32; 3],
@@ -720,15 +703,14 @@ fn draw_block_flaps(
             let (Some(axis), Some(shape)) = (info.axis, info.tunnel) else {
                 return;
             };
-            let level = host.level(host.dimension());
             for side in create_engine::tunnel::sides(axis, shape) {
                 // A flap might be hidden: by a tunnel next to it, or an extended belt funnel
                 // facing it.
                 let o = side.offset();
                 let next = [pos[0] + o[0], pos[1], pos[2] + o[2]];
-                let hidden = level
-                    .and_then(|l| l.block_state(host, next))
-                    .and_then(|s| crate::glue::client_state(host, s))
+                let hidden = reads
+                    .block_state_at(next)
+                    .and_then(|s| reads.client_state(s))
                     .is_some_and(|(b, i)| match b {
                         Block::AndesiteTunnel | Block::BrassTunnel => true,
                         Block::AndesiteBeltFunnel | Block::BrassBeltFunnel => {
@@ -1141,8 +1123,12 @@ fn partial(draw: &mut dyn BlockEntityDrawContext, name: &str) {
 }
 
 /// Draws `count` of item `id` as it lies (`ItemDisplayContext.FIXED`).
-fn item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, id: &str) {
-    if let Some(stack) = stack_of(host, id, 1) {
+fn item(
+    draw: &mut dyn BlockEntityDrawContext,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
+    id: &str,
+) {
+    if let Some(stack) = reads.item_stack(id, 1) {
         draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
     }
 }
@@ -1174,7 +1160,10 @@ impl BlockEntityPart for LogisticsEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 
     /// A belt's controller draws all its items: it is in view while any of the belt is.
@@ -1204,20 +1193,24 @@ impl BlockEntityPart for LogisticsEntity {
 }
 
 impl LogisticsEntity {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
+    fn submit(
+        &self,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        let Some((block, info)) = reads.client_state(event.state) else {
             return;
         };
         new_flaps(event.pos, event.entity.nbt());
         if block == Block::Chute {
-            draw_chute_item(&mut *event.draw, host, event.entity.nbt());
+            draw_chute_item(&mut *event.draw, reads, event.entity.nbt());
         }
-        draw_block_flaps(&mut *event.draw, host, block, &info, event.pos);
+        draw_block_flaps(&mut *event.draw, reads, block, &info, event.pos);
         if matches!(
             block,
             Block::BrassFunnel | Block::BrassBeltFunnel | Block::SmartChute | Block::BrassTunnel
         ) {
-            draw_filter(&mut *event.draw, host, block, &info, event.entity.nbt());
+            draw_filter(&mut *event.draw, reads, block, &info, event.entity.nbt());
             return;
         }
         if !matches!(
@@ -1232,9 +1225,9 @@ impl LogisticsEntity {
         let draw = &mut *event.draw;
         let partial_tick = draw.partial();
         // The camera from the block entity, for the items standing upright to face.
-        let eye = host
-            .camera()
-            .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(pos[k])) as f32));
+        let eye = reads
+            .camera_position()
+            .map(|c| [0, 1, 2].map(|k| (c[k] - f64::from(pos[k])) as f32));
         match block {
             Block::Belt => {
                 let color = belt_color(event.entity.nbt());
@@ -1246,28 +1239,20 @@ impl LogisticsEntity {
                     }
                 });
                 draw_segment(draw, block, &info, pos, speeds, color.as_deref());
-                let cased = event
-                    .state
-                    .property(
-                        &crate::platform::HostBlockStates::block_states(host),
-                        "casing",
-                    )
-                    .ok()
-                    .flatten()
-                    == Some("true");
+                let cased = reads.state_property(event.state, "casing").as_deref() == Some("true");
                 if cased && let Some(seg) = info.belt {
                     draw_casing(draw, &seg, event.entity.nbt());
                 }
-                draw_belt_items(draw, host, pos, partial_tick, eye);
+                draw_belt_items(draw, reads, pos, partial_tick, eye);
             }
-            Block::Depot => draw_depot(draw, host, pos, partial_tick, eye),
+            Block::Depot => draw_depot(draw, reads, pos, partial_tick, eye),
             Block::WeightedEjector => {
-                draw_depot(draw, host, pos, partial_tick, eye);
+                draw_depot(draw, reads, pos, partial_tick, eye);
                 if let Some(facing) = info.facing {
-                    draw_ejector(draw, host, pos, facing, partial_tick);
+                    draw_ejector(draw, reads, pos, facing, partial_tick);
                 }
             }
-            Block::MechanicalArm => draw_arm(draw, host, pos, partial_tick),
+            Block::MechanicalArm => draw_arm(draw, reads, pos, partial_tick),
             _ => {}
         }
     }
@@ -1440,7 +1425,7 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
 /// its copies under it.
 fn draw_belt_items(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     c: [i32; 3],
     t: f32,
     eye: Option<[f32; 3]>,
@@ -1452,23 +1437,14 @@ fn draw_belt_items(
     }) else {
         return;
     };
-    draw_belt_contents(
-        draw,
-        host,
-        &ClientItemLayout(host),
-        &contents,
-        &prev,
-        t,
-        eye,
-    );
+    draw_belt_contents(draw, reads, &contents, &prev, t, eye);
 }
 
 /// `BeltRenderer.renderItems`: each item where it lies along the belt (from where it was a tick
 /// ago, `prev`), turned and stacked as Create lays it.
 fn draw_belt_contents(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
-    layout: &dyn ItemLayout,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     contents: &belt::Contents,
     prev: &[f32],
     t: f32,
@@ -1483,9 +1459,9 @@ fn draw_belt_contents(
             it.position
         };
         let place = belt::item_place(&contents.segment, length, at, it.side_offset);
-        let solid = layout.solid(host, &it.item);
-        if super::items::upright(host, &it.item) {
-            draw_upright_on_belt(draw, host, &place, it, solid, eye);
+        let solid = reads.item_solid(&it.item);
+        if reads.item_upright(&it.item) {
+            draw_upright_on_belt(draw, reads, &place, it, solid, eye);
             continue;
         }
         let copies = belt::item_copies(u32::from(it.count), solid, it.angle, package(&it.item));
@@ -1498,7 +1474,7 @@ fn draw_belt_contents(
         for copy in copies {
             draw.push();
             pose(draw, copy);
-            item(draw, host, &it.item);
+            item(draw, reads, &it.item);
             draw.pop();
         }
         draw.pop();
@@ -1518,7 +1494,7 @@ fn facing_camera(at: [f32; 3], eye: Option<[f32; 3]>) -> f32 {
 /// 1/16 out, each copy at its own angle 1/16 further back, at half size.
 fn draw_upright_on_belt(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     place: &belt::Place,
     it: &belt::Item,
     solid: bool,
@@ -1538,7 +1514,15 @@ fn draw_upright_on_belt(
     draw.translate(at);
     draw.rotate_about(UP, facing_camera(at, eye), [0.0; 3]);
     draw.translate([0.0, 3.0 / 32.0, 1.0 / 16.0]);
-    upright_copies(draw, host, &it.item, it.count, solid, it.angle as f32, None);
+    upright_copies(
+        draw,
+        reads,
+        &it.item,
+        it.count,
+        solid,
+        it.angle as f32,
+        None,
+    );
     draw.pop();
 }
 
@@ -1547,7 +1531,7 @@ fn draw_upright_on_belt(
 /// when a block item, at half size (a package lifted 4 px at one and a half).
 fn upright_copies(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     id: &str,
     count: u8,
     solid: bool,
@@ -1574,7 +1558,7 @@ fn upright_copies(
         } else {
             draw.scale([0.5; 3]);
         }
-        item(draw, host, id);
+        item(draw, reads, id);
         draw.pop();
     }
 }
@@ -1583,7 +1567,7 @@ fn upright_copies(
 /// by its angle; each output 0.35 out at 45° steps.
 fn draw_depot(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     pos: [i32; 3],
     t: f32,
     eye: Option<[f32; 3]>,
@@ -1593,7 +1577,7 @@ fn draw_depot(
     else {
         return;
     };
-    let upright = draw_depot_stacks(draw, host, &ClientItemLayout(host), &contents, prev, t, eye);
+    let upright = draw_depot_stacks(draw, reads, &contents, prev, t, eye);
     // An upright stack faces the camera: drawn again each frame.
     CLIENT.with_borrow_mut(|c| {
         if upright {
@@ -1608,8 +1592,7 @@ fn draw_depot(
 /// it is, and the outputs around it.
 fn draw_depot_stacks(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
-    layout: &dyn ItemLayout,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     contents: &depot::Contents,
     prev: depot::Held,
     t: f32,
@@ -1617,8 +1600,8 @@ fn draw_depot_stacks(
 ) -> bool {
     let mut any_upright = false;
     for (slot, id, count) in &contents.stacks {
-        let solid = layout.solid(host, id);
-        if super::items::upright(host, id) {
+        let solid = reads.item_solid(id);
+        if reads.item_upright(id) {
             any_upright = true;
             // `renderItem` with `renderUpright`: turned by its angle, then to face the camera
             // from the depot's centre, 3/32 up and 1/16 back. An output is first carried out to
@@ -1642,7 +1625,7 @@ fn draw_depot_stacks(
             };
             draw.rotate_about(UP, angle + yaw, [0.0; 3]);
             draw.translate([0.0, 3.0 / 32.0, -1.0 / 16.0]);
-            upright_copies(draw, host, id, *count, solid, 0.0, Some(&mut rng));
+            upright_copies(draw, reads, id, *count, solid, 0.0, Some(&mut rng));
             draw.pop();
             continue;
         }
@@ -1671,7 +1654,7 @@ fn draw_depot_stacks(
         for p in poses {
             draw.push();
             pose(draw, depot::top_centre() * p);
-            item(draw, host, id);
+            item(draw, reads, id);
             draw.pop();
         }
         draw.pop();
@@ -1692,7 +1675,12 @@ pub(super) fn arm_goggles(pos: [i32; 3]) -> bool {
     CLIENT.with_borrow(|c| c.arms.get(&pos).is_some_and(|a| a.shown.goggles))
 }
 
-fn draw_arm(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, pos: [i32; 3], t: f32) {
+fn draw_arm(
+    draw: &mut dyn BlockEntityDrawContext,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    pos: [i32; 3],
+    t: f32,
+) {
     let Some((s, progress)) = CLIENT.with_borrow(|c| {
         c.arms.get(&pos).map(|a| {
             let shown = arm::Shown {
@@ -1706,14 +1694,14 @@ fn draw_arm(draw: &mut dyn BlockEntityDrawContext, host: &dyn ClientHost, pos: [
         return;
     };
     let speed = CLIENT.with_borrow(|c| c.speeds.get(&pos).copied().unwrap_or(0.0));
-    draw_arm_shown(draw, host, pos, &s, progress, speed, t);
+    draw_arm_shown(draw, reads, pos, &s, progress, speed, t);
 }
 
 /// `ArmRenderer` for an arm as `s` shows it at `progress`, turning at `speed` (a dancing one
 /// sways only while it turns).
 fn draw_arm_shown(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     pos: [i32; 3],
     s: &arm::Shown,
     progress: f32,
@@ -1740,7 +1728,7 @@ fn draw_arm_shown(
     let held = s
         .held
         .as_ref()
-        .map(|i| super::items::is_block_item(host, i) && block_item(host, i));
+        .map(|i| reads.is_block_item(i) && reads.item_solid(i));
     let p = arm::poses(&now, s.ceiling, held);
     let sign = if s.ceiling { -1.0 } else { 1.0 };
     draw.push();
@@ -1788,7 +1776,7 @@ fn draw_arm_shown(
     if let Some(id) = &s.held {
         draw.push();
         pose(draw, p.item);
-        item(draw, host, id);
+        item(draw, reads, id);
         draw.pop();
     }
     draw.pop();
@@ -1799,7 +1787,7 @@ fn draw_arm_shown(
 /// (`rotateXDegrees(time × 40)`) about the axis across its facing.
 fn draw_ejector(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     pos: [i32; 3],
     facing: Dir,
     t: f32,
@@ -1873,7 +1861,7 @@ fn draw_ejector(
         draw.translate([off.x, off.y, off.z]);
         draw.rotate_about(axis_of(tumble), tsign * time * 40.0, CENTRE);
         pose(draw, m);
-        item(draw, host, id);
+        item(draw, reads, id);
         draw.pop();
     }
 }
@@ -1884,7 +1872,7 @@ fn draw_ejector(
 /// value box's half scale for a flat item and its half scale for a block.
 fn draw_filter(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     block: Block,
     info: &create_engine::parts::StateInfo,
     nbt: &Compound,
@@ -1903,7 +1891,7 @@ fn draw_filter(
             };
             let id = id.to_string_lossy();
             if let Some(slot) = create_engine::tunnel::filter_slot(axis, shape, side) {
-                draw_filter_stack(draw, host, &id, side, slot, 0.0);
+                draw_filter_stack(draw, reads, &id, side, slot, 0.0);
             }
         }
         return;
@@ -1943,7 +1931,7 @@ fn draw_filter(
         let Some(slot) = slot else {
             continue;
         };
-        draw_filter_stack(draw, host, &id, side, slot, tilt);
+        draw_filter_stack(draw, reads, &id, side, slot, tilt);
     }
 }
 
@@ -1951,7 +1939,7 @@ fn draw_filter(
 /// degrees (`FilteringRenderer`).
 fn draw_filter_stack(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     id: &str,
     side: Dir,
     slot: [f64; 3],
@@ -1960,10 +1948,10 @@ fn draw_filter_stack(
     if id.is_empty() {
         return;
     }
-    let Some(stack) = stack_of(host, id, 1) else {
+    let Some(stack) = reads.item_stack(id, 1) else {
         return;
     };
-    let solid = block_item(host, id);
+    let solid = reads.item_solid(id);
     let scale = 0.5 * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
     // A slot on the face of a block that occludes (a smart chute here) would take the dark light
     // inside it; the light outside isn't readable on a client, so it is drawn fully lit.
@@ -1992,43 +1980,29 @@ fn draw_filter_stack(
 /// held stack at rest where it lay), a chute's stack and the filter in a slot
 /// (`FilteringRenderer`).
 pub(crate) fn draw_carried(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     block: Block,
     event: &mut crate::glue::Submit<'_>,
 ) {
     match block {
         Block::Depot | Block::WeightedEjector => {
-            draw_riding_items(
-                &mut *event.draw,
-                host,
-                &ClientItemLayout(host),
-                block,
-                event.entity.nbt(),
-            );
+            draw_riding_items(&mut *event.draw, reads, block, event.entity.nbt());
         }
         Block::Chute
         | Block::SmartChute
         | Block::BrassFunnel
         | Block::BrassBeltFunnel
-        | Block::BrassTunnel => LogisticsEntity.submit(host, event),
+        | Block::BrassTunnel => LogisticsEntity.submit(reads, event),
         // `BeltRenderer` riding: the segment and its casing, still, and the belt's items from
         // the segment that keeps them, laid out from where its controller is.
         Block::Belt => {
-            let Some((_, info)) = crate::glue::client_state(host, event.state) else {
+            let Some((_, info)) = reads.client_state(event.state) else {
                 return;
             };
             let nbt = event.entity.nbt();
-            let cased = event
-                .state
-                .property(
-                    &crate::platform::HostBlockStates::block_states(host),
-                    "casing",
-                )
-                .ok()
-                .flatten()
-                == Some("true");
+            let cased = reads.state_property(event.state, "casing").as_deref() == Some("true");
             draw_riding_belt(&mut *event.draw, &info, cased, event.pos, nbt);
-            draw_riding_items(&mut *event.draw, host, &ClientItemLayout(host), block, nbt);
+            draw_riding_items(&mut *event.draw, reads, block, nbt);
         }
         // An arm as it stood when the structure took it (its block entity doesn't tick
         // riding: no turning, no dance).
@@ -2045,7 +2019,7 @@ pub(crate) fn draw_carried(
             };
             let s = arm::Shown::of(at, &a);
             let t = event.draw.partial();
-            draw_arm_shown(&mut *event.draw, host, event.pos, &s, s.progress, 0.0, t);
+            draw_arm_shown(&mut *event.draw, reads, event.pos, &s, s.progress, 0.0, t);
         }
         _ => {}
     }
@@ -2057,18 +2031,17 @@ pub(crate) fn draw_carried(
 /// from where its controller is. Needs no client: the trains' riding displays are posed by it.
 pub(crate) fn draw_riding_items(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
-    layout: &dyn ItemLayout,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     block: Block,
     nbt: &Compound,
 ) {
     match block {
         Block::Depot | Block::WeightedEjector => {
-            depot_items(draw, host, layout, nbt);
+            depot_items(draw, reads, nbt);
         }
         Block::Chute | Block::SmartChute => {
             if nbt.contains_key(&super::chute::CHUTE_ITEM.into()) {
-                draw_chute_item(draw, host, nbt);
+                draw_chute_item(draw, reads, nbt);
                 return;
             }
             // Not shown since it settled: its slot's stack, resting in the middle as the chute
@@ -2089,7 +2062,7 @@ pub(crate) fn draw_riding_items(
                     Tag::Float(0.5f32.to_bits()),
                 ),
             ]);
-            draw_chute_item(draw, host, &shown);
+            draw_chute_item(draw, reads, &shown);
         }
         Block::Belt => {
             let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
@@ -2104,7 +2077,7 @@ pub(crate) fn draw_riding_items(
                 let prev: Vec<f32> = contents.items.items.iter().map(|i| i.position).collect();
                 draw.push();
                 draw.translate(o);
-                draw_belt_contents(draw, host, layout, &contents, &prev, 1.0, None);
+                draw_belt_contents(draw, reads, &contents, &prev, 1.0, None);
                 draw.pop();
             }
         }
@@ -2114,8 +2087,7 @@ pub(crate) fn draw_riding_items(
 
 fn depot_items(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn Host,
-    layout: &dyn ItemLayout,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     nbt: &Compound,
 ) {
     let Some(Tag::List(items)) = nbt.get(&"Items".into()) else {
@@ -2153,7 +2125,7 @@ fn depot_items(
         held,
         stacks,
     };
-    draw_depot_stacks(draw, host, layout, &contents, held, 1.0, None);
+    draw_depot_stacks(draw, reads, &contents, held, 1.0, None);
 }
 
 #[cfg(test)]
@@ -2163,12 +2135,13 @@ mod tests {
 
     #[test]
     fn client_layout_does_not_infer_package_geometry_without_a_model() {
+        use crate::glue::carried_reads::{ClientReads, ItemReads as _};
         let host = crate::platform::testing::FakeHost::new();
         let id = "create:cardboard_package_10x8";
         assert!(create_engine::package::is_package(id));
         // An unavailable item has no resolved client model, even if its identifier
         // would be classified as a package for server display recording.
-        assert!(!super::block_item(&host, id));
+        assert!(!ClientReads(&host).item_solid(id));
     }
 
     /// The decomposed pose put back together moves points where the pose does.

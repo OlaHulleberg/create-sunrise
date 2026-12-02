@@ -103,9 +103,18 @@ fn is_copycat_id(id: u32) -> bool {
 
 /// A copycat's shape from its block state (`facing`, a step's `half`).
 fn shape_of(host: &dyn crate::platform::Host, state: BlockState) -> Option<Shape> {
-    let block = copycat_block(state.block())?;
     let facts = host.block_states();
-    let prop = |k: &str| state.property(&facts, k).ok().flatten().map(str::to_owned);
+    shape_from(state.block(), |k| {
+        state.property(&facts, k).ok().flatten().map(str::to_owned)
+    })
+}
+
+/// A copycat block's shape from its state's properties `prop`.
+fn shape_from(
+    block: crate::platform::BlockKey,
+    prop: impl Fn(&str) -> Option<String>,
+) -> Option<Shape> {
+    let block = copycat_block(block)?;
     let facing = prop("facing").as_deref().and_then(cc::dir_named);
     Some(match block {
         Block::CopycatPanel => Shape::Panel(facing.unwrap_or(Dir::Up)),
@@ -154,12 +163,12 @@ pub(crate) fn schematic_safe_data(
 impl Subsystem for Copycats {
     fn draw_carried(
         &self,
-        host: &dyn crate::platform::ClientHost,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
         if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
-            parts::draw_carried(host, event);
+            parts::draw_carried(reads, event);
         }
     }
 

@@ -3,8 +3,8 @@
 
 use super::dir_named;
 use crate::platform::{
-    BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, ClientHost, Compound, HostBlockStates,
-    ItemDisplayContext, ItemStack, Registrar, Tag,
+    BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, Compound, ItemDisplayContext, Registrar,
+    Tag,
 };
 use create_engine::decor;
 use create_engine::kinetics::Dir;
@@ -49,37 +49,36 @@ impl BlockEntityPart for PlacardEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 }
 
 impl PlacardEntity {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(
+        &self,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(Tag::Compound(item)) = event.entity.nbt().get(&ITEM.into()) else {
             return;
         };
         if item.is_empty() {
             return;
         }
-        let Some(stack) = ItemStack::from_nbt(host, item) else {
+        let Some(stack) = reads.item_from_nbt(item) else {
             return;
         };
-        let facts = host.block_states();
-        let prop = |k: &str| {
-            event
-                .state
-                .property(&facts, k)
-                .ok()
-                .flatten()
-                .map(str::to_owned)
-        };
+        let prop = |k: &str| reads.state_property(event.state, k);
         let face = prop("face").unwrap_or_default();
         let facing = prop("facing")
             .as_deref()
             .and_then(dir_named)
             .unwrap_or(Dir::North);
         // `PlacardRenderer` halves an item whose model is 3D (`isGui3d`).
-        let block_item = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
+        let block_item = reads.item_uses_block_light(&stack);
         let ceiling = face == "ceiling";
         let yaw = if ceiling { 180.0 } else { 0.0 } + 180.0 + decor::horizontal_angle(facing);
         let pitch = match face.as_str() {
@@ -101,6 +100,9 @@ impl PlacardEntity {
 }
 
 /// A placard riding a moving structure: its item as it was taken (`PlacardRenderer`).
-pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    PlacardEntity.submit(host, event);
+pub(super) fn draw_carried(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+) {
+    PlacardEntity.submit(reads, event);
 }

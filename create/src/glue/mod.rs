@@ -3,6 +3,7 @@
 
 pub(crate) mod advancements;
 pub mod blocks;
+pub mod carried_reads;
 pub mod contraptions;
 pub mod copycat;
 pub mod cracks;

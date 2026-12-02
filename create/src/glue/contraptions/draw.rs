@@ -12,12 +12,11 @@ use super::super::world::{level_index, with_world};
 use super::actor_draw::{self, Frame, Motion};
 use super::state_text;
 use crate::glue::EntityData;
-use crate::glue::names::Named as _;
+use crate::glue::carried_reads::{CarriedReads, ClientReads};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
-    BlockState, ClientHost, Compound, Host, HostBlockStates, LevelRef, Registrar,
-    RegistrationContext, StateConstraint, Tag,
+    BlockState, ClientHost, Compound, Registrar, RegistrationContext, Tag,
 };
 use create_engine::Block;
 use create_engine::bearing::Turn;
@@ -422,7 +421,7 @@ struct Drawn {
     create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
 }
 
-fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
+fn drawn_blocks(reads: &dyn CarriedReads, c: &Compound, suffix: &str) -> Vec<Drawn> {
     let offsets = ints(c, &format!("Blocks{suffix}"));
     let entities = match c.get(&format!("Entities{suffix}").as_str().into()) {
         Some(Tag::List(l)) => l.as_slice(),
@@ -440,9 +439,9 @@ fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
         .filter_map(|(i, (o, t))| {
             let Tag::String(t) = t else { return None };
             let text = t.to_string_lossy();
-            let state = host.block_state_id(&text)?;
+            let state = reads.block_state_id(&text)?;
             let (_, props) = states::split(&text);
-            let create = super::super::client_state(host, state);
+            let create = reads.client_state(state);
             let entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(e.clone()),
                 _ => None,
@@ -520,14 +519,14 @@ fn axis_vector(i: i32) -> [f32; 3] {
     }
 }
 
-fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
+fn parse(reads: &dyn CarriedReads, c: &Compound) -> Option<Shape> {
     let since = match c.get(&"Since".into()) {
         Some(Tag::Long(t)) => *t as f64,
         _ => 0.0,
     };
     Some(match int(c, "Kind")? {
         TURN => Shape::Turn {
-            blocks: drawn_blocks(host, c, ""),
+            blocks: drawn_blocks(reads, c, ""),
             axis: axis_vector(int(c, "Axis")?),
             angle: get_float(c, "Angle").unwrap_or(0.0),
             since,
@@ -535,7 +534,7 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
             limit: get_float(c, "Limit"),
         },
         GLIDE => Shape::Glide {
-            blocks: drawn_blocks(host, c, ""),
+            blocks: drawn_blocks(reads, c, ""),
             origin: vec3(ints(c, "Origin")).map(|v| v as f32),
             dir: vec3(ints(c, "Dir")).map(|v| v as f32),
             offset: get_float(c, "Offset").unwrap_or(0.0),
@@ -545,8 +544,8 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
             rope: c.get(&"Rope".into()).is_some(),
         },
         CLOCK => Shape::Clock {
-            hour: drawn_blocks(host, c, ""),
-            minute: drawn_blocks(host, c, "2"),
+            hour: drawn_blocks(reads, c, ""),
+            minute: drawn_blocks(reads, c, "2"),
             axis: axis_vector(int(c, "Axis")?),
             angles: (get_float(c, "Angle")?, get_float(c, "Angle2")?),
             speeds: (get_float(c, "Speed")?, get_float(c, "Speed2")?),
@@ -579,7 +578,7 @@ fn parse(host: &dyn Host, c: &Compound) -> Option<Shape> {
                 ),
             };
             Shape::Elevator {
-                blocks: drawn_blocks(host, c, ""),
+                blocks: drawn_blocks(reads, c, ""),
                 rpm: f(18)?,
                 target: (at(16)? != 0).then_some(at(17)?),
                 prev_y: y,
@@ -650,11 +649,10 @@ impl WorldPose {
     /// block light in bits 8..16, as the draw context takes it), the cell found as
     /// `BlockEntityRenderHelper.getLightPos` does. A cell the client holds no chunk for reads as
     /// the game's light query does there: full sky, no block light.
-    fn light(self, host: &dyn ClientHost, level: Option<&LevelRef>, local: [f32; 3]) -> u32 {
+    fn light(self, reads: &dyn CarriedReads, local: [f32; 3]) -> u32 {
         let at = self.cell(local);
         let read = |layer, unloaded: i32| {
-            let v = level.and_then(|l| l.brightness(host, layer, at));
-            v.unwrap_or(unloaded).clamp(0, 15) as u32 * 16
+            reads.brightness(layer, at).unwrap_or(unloaded).clamp(0, 15) as u32 * 16
         };
         read(crate::platform::LightLayer::Sky, 15)
             | read(crate::platform::LightLayer::Block, 0) << 8
@@ -765,7 +763,7 @@ fn is_controls(b: &Drawn) -> bool {
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
 fn draw_blocks(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     anchor: [i32; 3],
     blocks: &[Drawn],
@@ -773,10 +771,6 @@ fn draw_blocks(
     lighting: Lighting,
 ) {
     let own = draw.light();
-    // The level once for the whole structure: each block reads its light from it.
-    let level = matches!(lighting, Lighting::Sampled(_))
-        .then(|| host.level(host.dimension()))
-        .flatten();
     if let Lighting::Host = lighting {
         draw.level_light();
     }
@@ -787,19 +781,24 @@ fn draw_blocks(
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         if let Lighting::Sampled(pose) = lighting {
-            draw.set_light(pose.light(host, level.as_ref(), b.at));
+            draw.set_light(pose.light(reads, b.at));
         }
         draw.push();
         draw.translate(b.at);
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity) {
-            draw_carried(host, draw, anchor, b, block, EntityData::new(entity));
+            let pos = [
+                anchor[0] + b.at[0] as i32,
+                anchor[1] + b.at[1] as i32 + CARRIED_UP,
+                anchor[2] + b.at[2] as i32,
+            ];
+            draw_carried(reads, draw, pos, b.state, block, EntityData::new(entity));
         }
         draw.block(b.state);
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|_| actor_draw::draws(block));
-            draw_parts(host, draw, block, &info, &props, actor.is_some());
+            draw_parts(reads, draw, block, &info, &props, actor.is_some());
             match actor {
                 Some(frame) => {
                     let local = b.at.map(|v| v.round() as i32);
@@ -818,11 +817,11 @@ fn draw_blocks(
                 None => {}
             }
         } else {
-            draw_entity_block(host, draw, b.block, &props);
+            draw_entity_block(reads, draw, b.block, &props);
             if let Some(entity) = &b.entity {
-                let id = b.block.name(host);
+                let id = reads.block_name(b.block);
                 if super::vanilla_draw::draws(&id) {
-                    super::vanilla_draw::draw(host, draw, &id, &props, entity);
+                    super::vanilla_draw::draw(reads, draw, &id, &props, entity);
                 }
             }
         }
@@ -856,12 +855,12 @@ fn draw_blocks(
 /// model as authored (the same special renderer), turned to the block's facing as
 /// `ChestRenderer` turns it (`-facing.toYRot()` about its middle), closed.
 fn draw_entity_block(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     block: BlockKey,
     props: &[(&str, &str)],
 ) {
-    let id = block.name(host);
+    let id = reads.block_name(block);
     let drawn = matches!(
         id.as_str(),
         "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:ender_chest"
@@ -869,10 +868,7 @@ fn draw_entity_block(
     if !drawn {
         return;
     }
-    let Some(stack) = host
-        .block_item(block)
-        .and_then(|i| crate::platform::ItemStack::new(i, 1))
-    else {
+    let Some(stack) = reads.block_item_stack(block) else {
         return;
     };
     let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
@@ -922,40 +918,35 @@ fn drawn_by_movement(block: create_engine::Block) -> bool {
 
 /// `BlockEntityRenderHelper.renderBlockEntities` for one block of a structure: what its block
 /// entity held, drawn by each subsystem as its renderer draws it (`Subsystem::draw_carried`),
-/// for a position of its own far from the world's blocks (`anchor`, the block's offset, and
-/// far up), with the structure keeping what it draws.
-fn draw_carried(
-    host: &dyn ClientHost,
+/// for a position of its own far from the world's blocks (`pos`: the block's offset from the
+/// anchor, and far up), with the structure keeping what it draws.
+pub(crate) fn draw_carried(
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
-    anchor: [i32; 3],
-    b: &Drawn,
+    pos: [i32; 3],
+    state: BlockState,
     block: create_engine::Block,
     entity: crate::glue::EntityData<'_>,
 ) {
     if drawn_by_movement(block) {
         return;
     }
-    let pos = [
-        anchor[0] + b.at[0] as i32,
-        anchor[1] + b.at[1] as i32 + CARRIED_UP,
-        anchor[2] + b.at[2] as i32,
-    ];
     let name = format!("create:{}", block.name());
     let mut inner = Unkept(draw, false);
     let mut event = crate::glue::Submit {
         pos,
         block: &name,
-        state: b.state,
+        state,
         entity,
         draw: &mut inner,
     };
     for s in super::super::SUBSYSTEMS {
-        s.draw_carried(host, block, &mut event);
+        s.draw_carried(reads, block, &mut event);
     }
 }
 
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level.
-const CARRIED_UP: i32 = 1 << 20;
+pub(crate) const CARRIED_UP: i32 = 1 << 20;
 
 /// A draw context whose `keep` does nothing: the structure keeps what is drawn, or not. A
 /// part a block entity turns (`spin`) is drawn at its phase, still: the structure's own turn is
@@ -1111,16 +1102,12 @@ fn whole_model(block: create_engine::Block) -> bool {
 /// Draws `block` with the given properties set, as its state; nothing when the block has no such
 /// state.
 fn draw_block(
-    host: &dyn Host,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     block: BlockKey,
     props: &[(&str, &str)],
 ) {
-    let constraints: Vec<StateConstraint> = props
-        .iter()
-        .map(|(k, v)| StateConstraint::new(*k, *v))
-        .collect();
-    if let Ok(state) = BlockState::of(&host.block_states(), block, &constraints) {
+    if let Some(state) = reads.block_state_of(block, props) {
         draw.block(state);
     }
 }
@@ -1130,7 +1117,7 @@ fn draw_block(
 /// block model; none for a block whose model is already all of it. An actor drawn moving
 /// (`actor`) draws its own drill head.
 fn draw_parts(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     block: create_engine::Block,
     info: &create_engine::parts::StateInfo,
@@ -1158,8 +1145,8 @@ fn draw_parts(
             draw.rotate_about(axis, d.phase, [0.5; 3]);
         }
         match prop {
-            Some(p) => draw_block(host, draw, model, &[p]),
-            None => draw_block(host, draw, model, props),
+            Some(p) => draw_block(reads, draw, model, &[p]),
+            None => draw_block(reads, draw, model, props),
         }
         draw.pop();
     }
@@ -1167,20 +1154,20 @@ fn draw_parts(
 
 /// The bearing's separate top model, drawn under the same pose as its structure.
 fn draw_bearing_top(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     top: Option<(Block, Model)>,
 ) {
     if let Some((block, model)) = top
         && let Some((part, Some(facing))) = super::super::kinetics::part_model(block, model)
     {
-        draw_block(host, draw, part, &[facing]);
+        draw_block(reads, draw, part, &[facing]);
     }
 }
 
 /// Draws the anchor's structure and its bearing top, if it has one.
 fn submit(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     event: &mut crate::glue::Submit<'_>,
     c: &Compound,
     top: Option<(Block, Model)>,
@@ -1191,8 +1178,8 @@ fn submit(
     let rev = int(c, "Rev").unwrap_or(0);
     let fresh = SHOWN.with_borrow(|s| s.get(&pos).is_none_or(|x| x.rev != rev));
     if fresh {
-        let Some(shape) = parse(host, c) else {
-            draw_bearing_top(host, draw, top);
+        let Some(shape) = parse(reads, c) else {
+            draw_bearing_top(reads, draw, top);
             return;
         };
         SHOWN.with_borrow_mut(|s| {
@@ -1211,7 +1198,7 @@ fn submit(
     }
     let now = draw.game_time() as f64 + f64::from(draw.partial());
     let partial = draw.partial();
-    let camera = host.camera().map(|c| c.position);
+    let camera = reads.camera_position();
     let anim = draw.animation_time();
     let view = actor_draw::view(data);
     SHOWN.with_borrow_mut(|s| {
@@ -1258,9 +1245,9 @@ fn submit(
                     };
                     draw.push();
                     draw.rotate_about(*axis, here, [0.5; 3]);
-                    draw_bearing_top(host, draw, top);
+                    draw_bearing_top(reads, draw, top);
                     draw_blocks(
-                        host,
+                        reads,
                         draw,
                         pos,
                         blocks,
@@ -1272,8 +1259,8 @@ fn submit(
                     // A steady turn is kept and spun by the game, which lights it where it turns.
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
-                    draw_bearing_top(host, draw, top);
-                    draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    draw_bearing_top(reads, draw, top);
+                    draw_blocks(reads, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                     draw.keep();
                 }
@@ -1294,9 +1281,9 @@ fn submit(
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     if is_hour {
-                        draw_bearing_top(host, draw, top);
+                        draw_bearing_top(reads, draw, top);
                     }
-                    draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    draw_blocks(reads, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                 }
                 draw.keep();
@@ -1335,7 +1322,7 @@ fn submit(
                 draw.push();
                 draw.translate(shift);
                 draw_blocks(
-                    host,
+                    reads,
                     draw,
                     pos,
                     blocks,
@@ -1345,7 +1332,7 @@ fn submit(
                 draw.pop();
                 // The magnet and rope down to it.
                 if *rope {
-                    draw_hanging(host, draw, None, at, true);
+                    draw_hanging(reads, draw, None, at, true);
                 }
             }
             Shape::Elevator {
@@ -1388,7 +1375,7 @@ fn submit(
                 draw.push();
                 draw.translate(origin);
                 draw_blocks(
-                    host,
+                    reads,
                     draw,
                     pos,
                     blocks,
@@ -1399,11 +1386,11 @@ fn submit(
                 // The magnet a block over its anchor, and the belt up to the pulley.
                 let offset = (f64::from(pos[1]) - y - 1.0) as f32;
                 let turn = if event.block == "create:elevator_pulley" {
-                    facing_turn(host, event.state)
+                    facing_turn(reads, event.state)
                 } else {
                     180.0
                 };
-                draw_hanging(host, draw, Some(turn), offset, true);
+                draw_hanging(reads, draw, Some(turn), offset, true);
             }
         }
     });
@@ -1670,7 +1657,7 @@ thread_local! {
 /// magnet (or its half near the pulley) `offset` blocks down while running or at 0, the rope's
 /// (or belt's) half under the pulley, and while running the rope down to the magnet.
 fn draw_hanging(
-    host: &dyn ClientHost,
+    reads: &dyn CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     turn: Option<f32>,
     offset: f32,
@@ -1679,7 +1666,7 @@ fn draw_hanging(
     let [rope, magnet] = HANGING.with_borrow_mut(|h| {
         *h.get_or_insert_with(|| {
             ["create:rope", "create:pulley_magnet"]
-                .map(|b| host.block_state_id(b).map(|s| s.block()))
+                .map(|b| reads.block_state_id(b).map(|s| s.block()))
         })
     });
     let at = |draw: &mut dyn BlockEntityDrawContext, key: Option<BlockKey>, down: f32| {
@@ -1697,7 +1684,7 @@ fn draw_hanging(
         if let Some(a) = turn {
             draw.rotate_about([0.0, 1.0, 0.0], a, [0.5; 3]);
         }
-        draw_block(host, draw, key, props);
+        draw_block(reads, draw, key, props);
         draw.pop();
     };
     let part = states::partial;
@@ -1746,7 +1733,7 @@ fn draw_hanging(
 }
 
 /// A rope or elevator pulley at rest draws what hangs from it (`PULLEY_REST`).
-fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+fn draw_resting(reads: &dyn CarriedReads, event: &mut crate::glue::Submit<'_>) {
     let elevator = match event.block {
         "create:rope_pulley" => false,
         "create:elevator_pulley" => true,
@@ -1756,13 +1743,13 @@ fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         Some(Tag::Int(v)) => *v as f32,
         _ => 0.0,
     };
-    let turn = elevator.then(|| facing_turn(host, event.state));
-    draw_hanging(host, event.draw, turn, offset, false);
+    let turn = elevator.then(|| facing_turn(reads, event.state));
+    draw_hanging(reads, event.draw, turn, offset, false);
 }
 
 /// An elevator pulley's turn by its state's facing.
-fn facing_turn(host: &dyn ClientHost, state: crate::platform::BlockState) -> f32 {
-    let facing = host
+fn facing_turn(reads: &dyn CarriedReads, state: crate::platform::BlockState) -> f32 {
+    let facing = reads
         .block_state_string(state)
         .and_then(|t| {
             let (_, props) = states::split(&t);
@@ -1823,26 +1810,28 @@ impl BlockEntityPart for StructurePart {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
+        let reads = &ClientReads(host);
         let event = &mut crate::glue::Submit::of(event);
         let top = match event.block {
             "create:mechanical_bearing"
             | "create:windmill_bearing"
-            | "create:clockwork_bearing" => super::super::client_state(host, event.state)
+            | "create:clockwork_bearing" => reads
+                .client_state(event.state)
                 .and_then(|(block, info)| Some((block, client::bearing_top(block, info.facing?)?))),
             _ => None,
         };
         let entity = event.entity;
         let Some(Tag::Compound(structure)) = super::super::kinetics::synced(entity.nbt(), KEY)
         else {
-            draw_bearing_top(host, event.draw, top);
+            draw_bearing_top(reads, event.draw, top);
             if SHOWN.with_borrow_mut(|s| s.remove(&event.pos).is_some()) {
                 actor_draw::client_forget(event.pos);
             } else {
-                draw_resting(host, event);
+                draw_resting(reads, event);
             }
             return;
         };
-        submit(host, event, structure, top);
+        submit(reads, event, structure, top);
     }
 
     /// A structure is drawn wherever it moves to: never culled.

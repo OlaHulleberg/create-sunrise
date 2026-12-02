@@ -148,25 +148,23 @@ fn basin_fluids(nbt: &Compound) -> Vec<(Fluid, u32)> {
 /// bottom (`setAreFluidsMoving`: running, at most 20 running ticks), their speed chasing 20°
 /// (or 0) a tick by a tenth of the gap each tick; this frame's angle.
 fn ingredient_rotation(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &dyn BlockEntityDrawContext,
     pos: [i32; 3],
 ) -> f32 {
     let mixer = [pos[0], pos[1] + 2, pos[2]];
-    let moving = host
-        .local_player()
-        .and_then(|p| p.level(host))
-        .and_then(|l| host.block_entity(l, mixer))
-        .and_then(|e| e.data(host))
-        .is_some_and(|d| match d.get(&basin_glue::MIXER_KEY.into()) {
-            Some(Tag::Compound(c)) => match (c.get(&"T".into()), c.get(&"S".into())) {
-                (Some(Tag::Int(t)), Some(Tag::Long(at))) => {
-                    create_engine::basin::shown_ticks(*t, draw.game_time() - at) <= 20
-                }
+    let moving =
+        reads
+            .block_data_at(mixer)
+            .is_some_and(|d| match d.get(&basin_glue::MIXER_KEY.into()) {
+                Some(Tag::Compound(c)) => match (c.get(&"T".into()), c.get(&"S".into())) {
+                    (Some(Tag::Int(t)), Some(Tag::Long(at))) => {
+                        create_engine::basin::shown_ticks(*t, draw.game_time() - at) <= 20
+                    }
+                    _ => false,
+                },
                 _ => false,
-            },
-            _ => false,
-        });
+            });
     let target = if moving { 20.0 } else { 0.0 };
     let now = TICKS.get();
     SPINS.with_borrow_mut(|s| {
@@ -219,20 +217,20 @@ pub(crate) fn draw_basin_fluids(draw: &mut dyn BlockEntityDrawContext, nbt: &Com
 /// `BasinRenderer`: the fluids side by side across the basin, as high as they fill it, and the
 /// items in a ring on the bottom or bobbing on the fluid, a stack's every eight one more.
 fn draw_basin(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     nbt: &Compound,
 ) {
     let fluid_top = draw_basin_fluids(draw, nbt);
-    let rotation = ingredient_rotation(host, draw, pos);
-    draw_basin_items(host, draw, pos, nbt, fluid_top, rotation);
+    let rotation = ingredient_rotation(reads, draw, pos);
+    draw_basin_items(reads, draw, pos, nbt, fluid_top, rotation);
 }
 
 /// `BasinRenderer`'s items: in a ring on the bottom or bobbing on the fluid, turned by
 /// `rotation` (`ingredientRotation`), a stack's every eight one more.
 fn draw_basin_items(
-    host: &dyn crate::platform::Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     nbt: &Compound,
@@ -257,7 +255,7 @@ fn draw_basin_items(
     draw.translate([0.5, 0.2, 0.5]);
     draw.rotate_about([0.0, 1.0, 0.0], rotation, [0.0; 3]);
     for (id, n) in items {
-        let Some(stack) = stacks::stack(host, &id, 1) else {
+        let Some(stack) = reads.plain_item_stack(&id, 1) else {
             count -= 1;
             continue;
         };
@@ -289,7 +287,7 @@ fn draw_basin_items(
 /// `BasinRenderer`'s `visualizedOutputItems`: the items leaving a basin's spout, falling out of
 /// it over their moment (only the first third of it unless another basin is there).
 fn draw_spout_items(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     facing: Dir,
@@ -305,10 +303,9 @@ fn draw_spout_items(
     let o = facing.offset().map(|v| v as f32);
     let out = [0.5 + o[0] * 0.55, 0.0, 0.5 + o[2] * 0.55];
     let next = [pos[0] + o[0] as i32, pos[1], pos[2] + o[2] as i32];
-    let out_to_basin = host
-        .level(host.dimension())
-        .and_then(|l| l.block_state(host, next))
-        .and_then(|state| crate::glue::client_state(host, state))
+    let out_to_basin = reads
+        .block_state_at(next)
+        .and_then(|state| reads.client_state(state))
         .map(|(block, _)| block)
         == Some(Block::Basin);
     let time = draw.game_time() as f32 + draw.partial();
@@ -318,7 +315,7 @@ fn draw_spout_items(
         if !(0.0..=1.0).contains(&progress) || (!out_to_basin && progress > 0.35) {
             continue;
         }
-        let Some(stack) = stacks::stack(host, &id, 1) else {
+        let Some(stack) = reads.plain_item_stack(&id, 1) else {
             continue;
         };
         draw.push();
@@ -442,13 +439,20 @@ impl BlockEntityPart for MachineDraw {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 }
 
 impl MachineDraw {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some((block, info)) = crate::glue::client_state(host, event.state) else {
+    fn submit(
+        &self,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        let Some((block, info)) = reads.client_state(event.state) else {
             return;
         };
         match block {
@@ -460,7 +464,7 @@ impl MachineDraw {
             }
             Block::Deployer => {
                 let rpm = kinetics::speeds_of(event.entity.nbt())[0];
-                draw_deployer(host, event.draw, event.pos, rpm);
+                draw_deployer(reads, event.draw, event.pos, rpm);
             }
             Block::MechanicalMixer => {
                 let speeds = kinetics::speeds_of(event.entity.nbt());
@@ -472,9 +476,9 @@ impl MachineDraw {
                 }
             }
             Block::Basin => {
-                draw_basin(host, event.draw, event.pos, event.entity.nbt());
+                draw_basin(reads, event.draw, event.pos, event.entity.nbt());
                 let facing = info.facing.unwrap_or(Dir::Down);
-                draw_spout_items(host, event.draw, event.pos, facing, event.entity.nbt());
+                draw_spout_items(reads, event.draw, event.pos, facing, event.entity.nbt());
             }
             Block::BlazeBurner => super::burner_draw::draw(
                 event.draw,
@@ -489,18 +493,18 @@ impl MachineDraw {
                     == Some(&Tag::Byte(1)),
             ),
             Block::MechanicalCrafter => {
-                draw_crafter(host, event.draw, event.pos, event.entity.nbt());
+                draw_crafter(reads, event.draw, event.pos, event.entity.nbt());
             }
             Block::MechanicalSaw => {
                 let speed = kinetics::speeds_of(event.entity.nbt())[0];
                 draw_saw_blade(event.draw, &info, speed);
-                draw_saw_items(host, event.draw, &info, speed, event.entity.nbt());
+                draw_saw_items(reads, event.draw, &info, speed, event.entity.nbt());
             }
             _ => {}
         }
         if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer) {
             draw_machine_filter(
-                host,
+                reads,
                 event.draw,
                 block,
                 &info,
@@ -543,7 +547,7 @@ fn draw_press_head(draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3], facing:
 /// The deployer's pole and hand (pointing, or holding) at its hand's offset this frame
 /// (`getHandOffset`), and what it holds (`DeployerRenderer.renderItem`).
 fn draw_deployer(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     rpm: f32,
@@ -573,7 +577,11 @@ fn draw_deployer(
         None => draw_partial(draw, hand, dir_name(s.facing)),
     }
     draw.pop();
-    let Some(stack) = d.held.as_ref().and_then(|h| stacks::stack(host, &h.0, 1)) else {
+    let Some(stack) = d
+        .held
+        .as_ref()
+        .and_then(|h| reads.plain_item_stack(&h.0, 1))
+    else {
         return;
     };
     // `AngleHelper.horizontalAngle(facing) + 180`; up and down tip the item over x.
@@ -591,8 +599,7 @@ fn draw_deployer(
     };
     // Facing up and still, it shows its item turning on top (`displayMode`).
     let display = s.facing == Dir::Up && rpm == 0.0 && !punch;
-    let block = host.item_block(stack.item()).is_some()
-        && host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
+    let block = reads.item_is_block(&stack) && reads.item_uses_block_light(&stack);
     draw.push();
     draw.translate([o[0] * at + 0.5, o[1] * at + 0.5, o[2] * at + 0.5]);
     draw.rotate_about([0.0, 1.0, 0.0], horizontal + 180.0, [0.0; 3]);
@@ -630,13 +637,16 @@ fn draw_deployer(
 }
 
 /// A crafter's facing and pointing as the client sees the block at `pos`; None for any other.
-fn crafter_seen(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Dir, &'static str)> {
-    let state = host.level(host.dimension())?.block_state(host, pos)?;
-    let (block, info) = crate::glue::client_state(host, state)?;
+fn crafter_seen(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    pos: [i32; 3],
+) -> Option<(Dir, &'static str)> {
+    let state = reads.block_state_at(pos)?;
+    let (block, info) = reads.client_state(state)?;
     if block != Block::MechanicalCrafter {
         return None;
     }
-    let text = host.block_state_string(state)?;
+    let text = reads.block_state_string(state)?;
     let pointing = states::split(&text)
         .1
         .into_iter()
@@ -675,12 +685,12 @@ fn horizontal_angle(d: Dir) -> f32 {
 /// arrow (`renderAndTransform`); the item in its slot while idle, the grid moving between
 /// crafters while they work (`crafter_items`).
 fn draw_crafter(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     pos: [i32; 3],
     nbt: &Compound,
 ) {
-    let Some((facing, pointing)) = crafter_seen(host, pos) else {
+    let Some((facing, pointing)) = crafter_seen(reads, pos) else {
         return;
     };
     let (phase, covered, item) = match nbt.get(&super::crafter::CRAFTER_KEY.into()) {
@@ -737,7 +747,7 @@ fn draw_crafter(
             .unwrap_or(create_engine::crafter::Pointing::Up),
     );
     let o = target.offset();
-    let valid = crafter_seen(host, [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]])
+    let valid = crafter_seen(reads, [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]])
         .is_some_and(|(f, p)| f == facing && (pointing_x(p) - pointing_x(pointing)).abs() != 180.0);
     if valid {
         posed(draw, "part_crafter_belt");
@@ -745,12 +755,12 @@ fn draw_crafter(
     } else {
         posed(draw, "part_crafter_arrow");
     }
-    crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
+    crafter_items(reads, draw, facing, pointing, phase, item.as_deref(), nbt);
 }
 
 /// `MechanicalCrafterRenderer.renderItems`: the grid at work, else the item in its slot.
 fn crafter_items(
-    host: &dyn crate::platform::Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
@@ -760,10 +770,10 @@ fn crafter_items(
 ) {
     const IDLE: i32 = 0;
     if phase != IDLE {
-        draw_crafter_grid(host, draw, facing, pointing, phase, nbt);
+        draw_crafter_grid(reads, draw, facing, pointing, phase, nbt);
         return;
     }
-    if let Some(stack) = item.and_then(|i| stacks::stack(host, i, 1)) {
+    if let Some(stack) = item.and_then(|i| reads.plain_item_stack(i, 1)) {
         let f = facing.offset().map(|v| v as f32 * 0.58 + 0.5);
         draw.push();
         draw.translate(f);
@@ -799,7 +809,7 @@ fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
 /// gathering, shrinking away and the result spinning up in their place. Its `countDown` runs on
 /// from the server's word at the phase's start (`S`, `D`) at the crafter's speed.
 fn draw_crafter_grid(
-    host: &dyn crate::platform::Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
@@ -873,7 +883,7 @@ fn draw_crafter_grid(
         if only_first && (*x != 0 || *y != 0) {
             continue;
         }
-        let Some(stack) = stacks::stack(host, id, 1) else {
+        let Some(stack) = reads.plain_item_stack(id, 1) else {
             continue;
         };
         draw.push();
@@ -895,7 +905,7 @@ fn draw_crafter_grid(
             if x != 0 || y != 0 {
                 continue;
             }
-            let Some(stack) = stacks::stack(host, &id, 1) else {
+            let Some(stack) = reads.plain_item_stack(&id, 1) else {
                 continue;
             };
             draw.push();
@@ -953,7 +963,7 @@ pub fn filter_slot_click(
 /// in each slot, at half the value box's half scale for a flat item and its half scale for a
 /// block.
 fn draw_machine_filter(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     block: Block,
     info: &StateInfo,
@@ -967,13 +977,13 @@ fn draw_machine_filter(
     if id.is_empty() {
         return;
     }
-    let Some(stack) = stacks::stack(host, &id, 1) else {
+    let Some(stack) = reads.plain_item_stack(&id, 1) else {
         return;
     };
-    let flipped = host
+    let flipped = reads
         .block_state_string(state)
         .is_some_and(|s| s.contains("flipped=true"));
-    let solid = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
+    let solid = reads.item_uses_block_light(&stack);
     let scale = 0.5 * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
     for (_, slot, y_rot, x_rot) in super::filtering::drawn(block, info, flipped) {
         draw.push();
@@ -994,7 +1004,7 @@ fn draw_machine_filter(
 /// `remainingTime`, which a client counts down too and holds above 5 until the server cuts);
 /// its results side by side.
 fn draw_saw_items(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     info: &StateInfo,
     speed: f32,
@@ -1052,10 +1062,10 @@ fn draw_saw_items(
     draw.translate([if outputs <= 1 { 0.5 } else { 0.25 }, 0.0, offset]);
     draw.translate([if along_z { -1.0 } else { 0.0 }, 0.0, 0.0]);
     for (rendered, (id, _)) in items.iter().enumerate() {
-        let Some(stack) = stacks::stack(host, id, 1) else {
+        let Some(stack) = reads.plain_item_stack(id, 1) else {
             continue;
         };
-        let block = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
+        let block = reads.item_uses_block_light(&stack);
         draw.push();
         draw.translate([0.0, if block { 0.925 } else { 13.0 / 16.0 }, 0.0]);
         if applied && outputs > 1 {
@@ -1139,12 +1149,12 @@ fn draw_mixer_part(draw: &mut dyn BlockEntityDrawContext, d: &parts::Draw, offse
 /// a moving structure (`BasinRenderer`, `MechanicalCrafterRenderer` in
 /// `renderBlockEntities`), from the data it had when the structure took it.
 pub(super) fn draw_carried(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     block: Block,
     event: &mut crate::glue::Submit<'_>,
 ) {
     if matches!(block, Block::Basin | Block::MechanicalCrafter) {
-        MachineDraw.submit(host, event);
+        MachineDraw.submit(reads, event);
     }
 }
 
@@ -1155,7 +1165,7 @@ pub(super) fn draw_carried(
 /// client: the trains' riding displays are posed by it.
 pub(crate) fn draw_riding_items(
     draw: &mut dyn BlockEntityDrawContext,
-    host: &dyn crate::platform::Host,
+    reads: &dyn crate::glue::carried_reads::ItemReads,
     block: Block,
     facing: Option<Dir>,
     pointing: Option<&str>,
@@ -1164,7 +1174,7 @@ pub(crate) fn draw_riding_items(
     match block {
         Block::Basin => {
             let total: u32 = basin_fluids(nbt).iter().map(|f| f.1).sum();
-            draw_basin_items(host, draw, [0; 3], nbt, fluid_top(total), 0.0);
+            draw_basin_items(reads, draw, [0; 3], nbt, fluid_top(total), 0.0);
         }
         Block::MechanicalCrafter => {
             let (Some(facing), Some(pointing)) = (facing, pointing) else {
@@ -1181,7 +1191,7 @@ pub(crate) fn draw_riding_items(
                 Some(Tag::String(s)) => s.to_string().ok(),
                 _ => None,
             };
-            crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
+            crafter_items(reads, draw, facing, pointing, phase, item.as_deref(), nbt);
         }
         _ => {}
     }

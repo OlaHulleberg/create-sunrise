@@ -164,11 +164,14 @@ pub(super) fn shown_speed(nbt: &Compound) -> f32 {
 }
 
 /// The engine's way (`getFacing`), and its shaft's position and axis when it has one.
-fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<(Dir, [i32; 3], Axis)> {
+fn shaft(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    pos: [i32; 3],
+    info: &StateInfo,
+) -> Option<(Dir, [i32; 3], Axis)> {
     let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
     let at = create_engine::steam::shaft_pos(pos, facing);
-    let level = host.level(host.dimension())?;
-    let (block, shaft) = super::super::client_state(host, level.block_state(host, at)?)?;
+    let (block, shaft) = reads.client_state(reads.block_state_at(at)?)?;
     if block != Block::PoweredShaft {
         return None;
     }
@@ -200,8 +203,12 @@ fn vertical_angle(d: Dir) -> f32 {
     }
 }
 
-pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
-    let Some((facing, at, axis)) = shaft(host, event.pos, info) else {
+pub(super) fn draw(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+    info: &StateInfo,
+) {
+    let Some((facing, at, axis)) = shaft(reads, event.pos, info) else {
         return;
     };
     let speed = shown_speed(event.entity.nbt());
@@ -453,7 +460,9 @@ pub(super) fn client_tick(
     info: &StateInfo,
 ) {
     play_pools(host, now);
-    let Some((facing, at, axis)) = shaft(&*host, pos, info) else {
+    let Some((facing, at, axis)) =
+        shaft(&crate::glue::carried_reads::ClientReads(&*host), pos, info)
+    else {
         return;
     };
     if speed == 0.0 || axis == facing.axis() {

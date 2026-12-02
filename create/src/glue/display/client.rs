@@ -63,7 +63,7 @@ pub(super) fn reset() {
 }
 
 /// Each cycle's flap options, in the client's language.
-fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
+pub(crate) fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
     DISPLAYS.with_borrow_mut(|d| {
         d.options
             .get_or_insert_with(|| {
@@ -358,7 +358,15 @@ fn draw_nixie(
     let Some((left, right)) = DISPLAYS.with_borrow(|d| d.nixies.get(&pos).cloned()) else {
         return;
     };
-    draw_nixie_text(host, draw, state, block, facing, &left, &right);
+    draw_nixie_text(
+        &crate::glue::carried_reads::ClientReads(host),
+        draw,
+        state,
+        block,
+        facing,
+        &left,
+        &right,
+    );
 }
 
 /// `NixieTubeBlockEntity.tick` on a client (`signalState`): the state of the train signal the
@@ -613,7 +621,7 @@ pub(super) fn render_signal_glows(
 /// `NixieTubeRenderer`: the tube's two characters, `left` and `right`, in its colour, each
 /// flickering toward its dark colour (`drawTube`).
 fn draw_nixie_text(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     draw: &mut dyn BlockEntityDrawContext,
     state: crate::platform::BlockState,
     block: Block,
@@ -627,7 +635,7 @@ fn draw_nixie_text(
     else {
         return;
     };
-    let text = host.block_state_string(state).unwrap_or_default();
+    let text = reads.block_state_string(state).unwrap_or_default();
     let (_, props) = states::split(&text);
     let Some(face) = props
         .iter()
@@ -686,7 +694,7 @@ fn draw_board(
 /// A nixie tube riding a moving structure: the characters it showed when the structure took it
 /// (`NixieTubeRenderer` in `renderBlockEntities`).
 pub(super) fn draw_carried(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     block: Block,
     event: &mut crate::glue::Submit<'_>,
 ) {
@@ -696,7 +704,7 @@ pub(super) fn draw_carried(
         return;
     };
     if block == Block::DisplayBoard {
-        draw_carried_board(host, event, c);
+        draw_carried_board(reads, event, c);
         return;
     }
     if !display::is_nixie(block) {
@@ -709,11 +717,14 @@ pub(super) fn draw_carried(
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
-    let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
+    let Some(facing) = reads
+        .client_state(event.state)
+        .and_then(|(_, info)| info.facing)
+    else {
         return;
     };
     draw_nixie_text(
-        host,
+        reads,
         event.draw,
         event.state,
         block,
@@ -727,17 +738,20 @@ pub(super) fn draw_carried(
 /// structure took it, settled (`FlapDisplayRenderer` in `renderBlockEntities`; a board on a
 /// structure has no speed, so its flaps stand still).
 fn draw_carried_board(
-    host: &dyn ClientHost,
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
     event: &mut crate::glue::Submit<'_>,
     c: &crate::platform::Compound,
 ) {
     let Some(b) = super::carried::board_of(c) else {
         return;
     };
-    let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
+    let Some(facing) = reads
+        .client_state(event.state)
+        .and_then(|(_, info)| info.facing)
+    else {
         return;
     };
-    let options = options(host);
+    let options = reads.display_options();
     let lines: Vec<(String, Vec<display::ShownSection>)> = b
         .lines
         .unwrap_or_default()

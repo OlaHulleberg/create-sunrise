@@ -325,14 +325,14 @@ impl Subsystem for Decor {
 
     fn draw_carried(
         &self,
-        host: &dyn crate::platform::ClientHost,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
         if block == Block::Placard {
-            placard::draw_carried(host, event);
+            placard::draw_carried(reads, event);
         } else if bracketed(block) {
-            brackets::draw_carried(host, event);
+            brackets::draw_carried(reads, event);
         }
     }
 

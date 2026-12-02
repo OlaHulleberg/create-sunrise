@@ -7,7 +7,8 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::level_index;
 use super::{
-    MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with, with_prop,
+    MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_from, shape_of, shown,
+    with, with_prop,
 };
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -568,13 +569,22 @@ impl BlockEntityPart for CopycatEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(
+            &crate::glue::carried_reads::ClientReads(host),
+            &mut crate::glue::Submit::of(event),
+        );
     }
 }
 
 impl CopycatEntity {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
-        let Some(shape) = shape_of(host, event.state) else {
+    fn submit(
+        &self,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        let Some(shape) = shape_from(event.state.block(), |k| {
+            reads.state_property(event.state, k)
+        }) else {
             return;
         };
         let nbt = &event.entity.nbt();
@@ -588,14 +598,14 @@ impl CopycatEntity {
             _ => Special::None,
         };
         let material = if text.is_empty() {
-            host.block_state_id(cc::BASE)
+            reads.block_state_id(cc::BASE)
         } else {
-            host.block_state_id(&text)
+            reads.block_state_id(&text)
         };
         super::shown::set_client(event.pos, material.filter(|_| !text.is_empty()));
         // `getSoundType` on this client: the material's.
         super::sound::set_client(event.pos, &text, || {
-            material.and_then(|m| crate::platform::HostBlockStates::block_states(host).sound(m))
+            material.and_then(|m| reads.block_sound(m))
         });
         let Some(material) = material else {
             return;
@@ -603,7 +613,7 @@ impl CopycatEntity {
         let draw = &mut *event.draw;
         match cc::drawn(shape, special) {
             Drawn::Whole => {
-                let full = host.block_state_string(material).unwrap_or_default();
+                let full = reads.block_state_string(material).unwrap_or_default();
                 let (_, props) = states::split(&full);
                 crate::glue::states::draw_block(&mut *draw, material.block(), &props);
             }
@@ -615,31 +625,15 @@ impl CopycatEntity {
                 );
             }
             Drawn::Cut(boxes) => {
-                let Some(Some(sprites)) = host.block_sprites(&[material]).pop() else {
-                    return;
-                };
-                for [lo, hi] in boxes {
-                    let from = lo.map(|v| v - OVER);
-                    let to = hi.map(|v| v + OVER);
-                    for side in Direction::ALL {
-                        for face in &sprites.sides[side as usize] {
-                            // Faces inside the material's block are not on its sides.
-                            if face.inset != 0.0 {
-                                continue;
-                            }
-                            let Some((corners, uv)) = face.quad_on(side, from, to) else {
-                                continue;
-                            };
-                            let tint = if face.tint_index >= 0 {
-                                host.block_tint_color(material, face.tint_index, event.pos)
-                                    .unwrap_or(0xFF_FFFF)
-                            } else {
-                                0xFF_FFFF
-                            };
-                            draw.quad(&face.texture, corners, uv, tint & 0xFF_FFFF);
-                        }
-                    }
-                }
+                reads.material_quads(
+                    material,
+                    event.pos,
+                    &boxes,
+                    OVER,
+                    &mut |texture, corners, uv, tint| {
+                        draw.quad(texture, corners, uv, tint);
+                    },
+                );
             }
         }
         draw.keep();
@@ -647,6 +641,9 @@ impl CopycatEntity {
 }
 
 /// A copycat riding a moving structure: its material as it was taken (`CopycatModel`).
-pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    CopycatEntity.submit(host, event);
+pub(super) fn draw_carried(
+    reads: &dyn crate::glue::carried_reads::CarriedReads,
+    event: &mut crate::glue::Submit<'_>,
+) {
+    CopycatEntity.submit(reads, event);
 }

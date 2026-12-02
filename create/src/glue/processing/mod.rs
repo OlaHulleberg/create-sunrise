@@ -180,11 +180,11 @@ pub struct Processing;
 impl Subsystem for Processing {
     fn draw_carried(
         &self,
-        host: &dyn crate::platform::ClientHost,
+        reads: &dyn crate::glue::carried_reads::CarriedReads,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
     ) {
-        client::draw_carried(host, block, event);
+        client::draw_carried(reads, block, event);
     }
 
     fn carry_out(
