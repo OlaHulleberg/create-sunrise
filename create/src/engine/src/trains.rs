@@ -780,7 +780,7 @@ impl Train {
         for place in places.iter().take(self.bogeys.len()) {
             for d in [-WHEEL_SPACING / 2.0, WHEEL_SPACING / 2.0] {
                 let mut p = front;
-                p.travel_signed(g, -(f64::from(*place) + d), |_, _| 0);
+                p.travel_signed(g, -(f64::from(*place) + d), |_, _| 0, Point::ignore_portals);
                 points.push(p);
                 if p.blocked {
                     return Some((points, false));
@@ -797,18 +797,7 @@ impl Train {
     pub fn relocation(&self, net: &Network, block: Place, look: Vec3) -> Option<(Vec<Vec3>, bool)> {
         let (points, ok) = self.relocated(net, block, look)?;
         let g = &net.graph;
-        // `TravellingPoint.getPosition`: a block up along the track's normal.
-        let up = |p: &Point| {
-            let length = g.length(p.edge);
-            let t = if length == 0.0 {
-                0.0
-            } else {
-                p.position / length
-            };
-            let (at, n) = (p.at(g), g.normal(p.edge, t));
-            [at[0] + n[0], at[1] + n[1], at[2] + n[2]]
-        };
-        Some((points.iter().map(up).collect(), ok))
+        Some((points.iter().map(|p| p.lifted(g)).collect(), ok))
     }
 
     /// `TrainRelocator.relocate`: the train put back on the track with its front bogey on the
@@ -849,8 +838,8 @@ impl Train {
             let p = net.locate(b.dim, at, front)?;
             let mut lead = p;
             let mut trail = p;
-            lead.travel_signed(g, WHEEL_SPACING / 2.0, |_, _| 0);
-            trail.travel_signed(g, -WHEEL_SPACING / 2.0, |_, _| 0);
+            lead.travel_signed(g, WHEEL_SPACING / 2.0, |_, _| 0, Point::ignore_portals);
+            trail.travel_signed(g, -WHEEL_SPACING / 2.0, |_, _| 0, Point::ignore_portals);
             if lead.blocked || trail.blocked {
                 return None;
             }
@@ -1020,6 +1009,43 @@ impl Train {
         (mid(a, c), unit(sub(a, c)))
     }
 
+    /// The level bogey `b` is in (`CarriageBogey.getDimension`): none while its wheels are in
+    /// two levels or one is on a portal link.
+    pub fn bogey_dim(&self, g: &Graph, b: usize) -> Option<usize> {
+        let (lead, trail) = (self.points[2 * b], self.points[2 * b + 1]);
+        if g.edges[lead.edge].interdimensional || g.edges[trail.edge].interdimensional {
+            return None;
+        }
+        let dim = lead.dim(g);
+        (dim == trail.dim(g)).then_some(dim)
+    }
+
+    /// `CarriageBogey.getStress`: the wheel spacing less how far apart the wheels are, none while
+    /// the bogey is in no one level.
+    fn bogey_stress(&self, g: &Graph, b: usize) -> f64 {
+        if self.bogey_dim(g, b).is_none() {
+            return 0.0;
+        }
+        WHEEL_SPACING - distance_between(self.points[2 * b].at(g), self.points[2 * b + 1].at(g))
+    }
+
+    /// The level both ends of carriage `c` are in (`collideWithOtherTrains`), if they are.
+    fn ends_dim(&self, g: &Graph, c: usize) -> Option<usize> {
+        let (lead, trail) = self.ends(c);
+        let dim = self.points[lead].dim(g);
+        (dim == self.points[trail].dim(g)).then_some(dim)
+    }
+
+    /// `Carriage.getAnchorDiff`: how far apart carriage `c`'s bogey anchors are, its bogey spacing
+    /// while its ends are in two levels.
+    fn anchor_diff(&self, g: &Graph, c: usize) -> f64 {
+        let s = self.carriages[c];
+        if self.ends_dim(g, c).is_none() {
+            return f64::from(s.bogey_spacing);
+        }
+        distance_between(self.anchor(g, s.first), self.anchor(g, s.first + 1))
+    }
+
     /// Carriage `c`'s travel (`Carriage.travel`): each wheel of each bogey (from the back when
     /// running backwards) moves what the one before it moved, corrected by its bogey's stress
     /// (`getStress`: wheel spacing less how far apart its wheels are) and the carriage's (bogey
@@ -1039,8 +1065,7 @@ impl Train {
         let mut blocked = false;
         let two = shape.two;
         let stress = if two {
-            f64::from(shape.bogey_spacing)
-                - distance_between(self.anchor(g, shape.first), self.anchor(g, shape.first + 1))
+            f64::from(shape.bogey_spacing) - self.anchor_diff(g, c)
         } else {
             0.0
         };
@@ -1057,8 +1082,7 @@ impl Train {
                 shape.first + 1
             };
             let bogey_correction = stress * if actually_first { 0.5 } else { -0.5 };
-            let bogey_stress = WHEEL_SPACING
-                - distance_between(self.points[2 * b].at(g), self.points[2 * b + 1].at(g));
+            let bogey_stress = self.bogey_stress(g, b);
             for first_wheel in [true, false] {
                 let actually_first_wheel = first_wheel ^ from_back;
                 let p = if actually_first_wheel {
@@ -1095,10 +1119,15 @@ impl Train {
                     }
                 });
                 let point = &mut self.points[p];
-                moved = point.travel_signed(g, to_move, |from, cands| match target {
-                    Some(t) => follow(g, t, cands),
-                    None => control.select(g, from, cands),
-                });
+                moved = point.travel_signed(
+                    g,
+                    to_move,
+                    |from, cands| match target {
+                        Some(t) => follow(g, t, cands),
+                        None => control.select(g, from, cands),
+                    },
+                    Point::ignore_portals,
+                );
                 blocked |= point.blocked;
             }
         }
@@ -1123,10 +1152,14 @@ impl Train {
         }
         let stress: Vec<f64> = (1..n)
             .map(|i| {
+                let target = f64::from(self.spacing.get(i - 1).copied().unwrap_or(0));
+                // `Train.tick`: no stress between carriages whose facing ends are in two levels.
+                if self.points[self.ends(i).0].dim(g) != self.points[self.ends(i - 1).1].dim(g) {
+                    return 0.0;
+                }
                 let lead = self.anchor(g, self.carriages[i].first);
                 let trail = self.anchor(g, self.last_bogey(i - 1));
-                f64::from(self.spacing.get(i - 1).copied().unwrap_or(0))
-                    - distance_between(lead, trail)
+                target - distance_between(lead, trail)
             })
             .collect();
         let (leading_mod, trailing_mod) = if approaching {
@@ -1686,7 +1719,12 @@ impl TrainOnTrack {
 
     /// The column its first carriage stands in, in the level of its first wheel.
     pub fn column_on(&self, net: &Network) -> (usize, i32, i32) {
-        let at = self.position(net);
+        let g = &net.graph;
+        // A bogey in two levels has no anchor of its own: its first wheel stands for it.
+        let at = match self.train.points.first() {
+            Some(p) if self.train.bound && self.train.bogey_dim(g, 0).is_none() => p.at(g),
+            _ => self.position(net),
+        };
         let dim = if self.train.bound {
             self.train
                 .points
@@ -2041,6 +2079,9 @@ impl ObserverBlock {
 #[derive(Debug, Default)]
 pub struct Railway {
     pub tracks: HashMap<Place, TrackShape>,
+    /// Each portal track and the track in the other level it is bound to (the block entity's
+    /// `boundLocation`).
+    pub portals: HashMap<Place, Place>,
     pub stations: HashMap<Place, String>,
     pub signals: HashMap<Place, SignalBlock>,
     /// The track and way each signal picked with its item (`TrackTargetingBehaviour`), as its
@@ -2088,6 +2129,17 @@ pub struct Railway {
 impl Railway {
     pub fn set_track(&mut self, pos: Place, shape: TrackShape) {
         if self.tracks.insert(pos, shape) != Some(shape) {
+            self.dirty = true;
+        }
+    }
+
+    /// A portal track bound to a track of another level, or unbound (`bind`).
+    pub fn set_portal(&mut self, pos: Place, bound: Option<Place>) {
+        let old = match bound {
+            Some(b) => self.portals.insert(pos, b),
+            None => self.portals.remove(&pos),
+        };
+        if old != bound {
             self.dirty = true;
         }
     }
@@ -2212,6 +2264,7 @@ impl Railway {
             self.dropped_schedules.push((pos, s));
         }
         if self.tracks.remove(&pos).is_some()
+            || self.portals.remove(&pos).is_some()
             || self.stations.remove(&pos).is_some()
             || signal
             || observer
@@ -2227,6 +2280,7 @@ impl Railway {
         let (t, s, g) = (self.tracks.len(), self.stations.len(), self.signals.len());
         let o = self.observers.len();
         self.tracks.retain(|p, _| out(p));
+        self.portals.retain(|p, _| out(p));
         self.stations.retain(|p, _| out(p));
         self.signals.retain(|p, _| out(p));
         self.observers.retain(|p, _| out(p));
@@ -2372,6 +2426,7 @@ impl Railway {
         self.net = Network::build_world(
             &self.tracks,
             curves.clone(),
+            &self.portals,
             &stations,
             &signals,
             &self.signal_targets,
@@ -2549,6 +2604,9 @@ impl Railway {
             } else {
                 0
             };
+            let Some(dim) = t.ends_dim(g, c) else {
+                continue;
+            };
             let (lead, trail) = t.carriage_ends(g, c);
             let (start, end) = if t.speed < 0.0 {
                 (trail, lead)
@@ -2557,15 +2615,14 @@ impl Railway {
             };
             'trains: for j in 0..self.trains.len() {
                 let o = &self.trains[j].train;
-                if j == i
-                    || !o.bound
-                    || o.carriages.is_empty()
-                    || self.trains[j].column.0 != self.trains[i].column.0
-                {
+                if j == i || !o.bound || o.carriages.is_empty() {
                     continue;
                 }
                 let mut last: Option<Vec3> = None;
                 for k in 0..o.carriages.len() {
+                    if o.ends_dim(g, k) != Some(dim) {
+                        continue;
+                    }
                     let (start2, end2) = o.carriage_ends(g, k);
                     let near = distance(start2, start).min(distance(end2, start));
                     if near > f64::from(MAX_ASSEMBLY_LENGTH) {
@@ -2575,13 +2632,13 @@ impl Railway {
                     let gap = last.and_then(|l| stretch_hit(start, end, l, start2));
                     last = Some(end2);
                     if let Some(at) = gap.or_else(|| stretch_hit(start, end, start2, end2)) {
-                        crashes.push((i, j, at));
+                        crashes.push((i, j, at, dim));
                         break 'trains;
                     }
                 }
             }
         }
-        for (i, j, at) in crashes {
+        for (i, j, at, dim) in crashes {
             if self.trains[i].train.derailed {
                 continue;
             }
@@ -2596,7 +2653,7 @@ impl Railway {
             self.trains[j].runtime.interrupted();
             self.crashes.push(Crash {
                 trains: [self.trains[i].id, self.trains[j].id],
-                dim: self.trains[i].column.0,
+                dim,
                 at,
                 combined_speed: combined,
                 backwards,
@@ -3848,6 +3905,146 @@ mod tests {
             r.tick(&mut events);
         }
         assert!(r.crashes.is_empty());
+    }
+
+    /// Level 0 east along x from 0 to 40 with a portal track at 40 (its portal at 41), level 1
+    /// from 100 to 140 with a portal track at 100 (its portal at 99), the two bound together.
+    fn portal_railway() -> Railway {
+        let mut r = Railway::default();
+        for x in 0..40 {
+            r.set_track(at([x, 64, 0]), TrackShape::Xo);
+        }
+        for x in 101..141 {
+            r.set_track(
+                Place {
+                    dim: 1,
+                    pos: [x, 64, 0],
+                },
+                TrackShape::Xo,
+            );
+        }
+        let (a, b) = (
+            at([40, 64, 0]),
+            Place {
+                dim: 1,
+                pos: [100, 64, 0],
+            },
+        );
+        r.set_track(a, TrackShape::Te);
+        r.set_track(b, TrackShape::Tw);
+        r.set_portal(a, Some(b));
+        r.set_portal(b, Some(a));
+        let curves = Curves::default();
+        r.ensure([(0, &curves), (1, &curves)].into_iter());
+        r
+    }
+
+    #[test]
+    fn a_train_runs_over_a_portal_link_into_the_other_level_at_its_speed() {
+        let mut r = portal_railway();
+        let i = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[i].train.speed = 0.6;
+        let mut events = Vec::new();
+        let mut blocked = false;
+        for _ in 0..25 {
+            r.tick(&mut events);
+            blocked |= events.iter().any(|e| e.run == Run::Blocked);
+        }
+        assert!(!blocked && !r.trains[i].train.derailed);
+        // Coasting loses `ACCELERATION` a tick: 25 ticks run 25 · 0.6 − 0.0075 · (1 + … + 25)
+        // = 12.5625 blocks, the link with no length in between. The front wheel started at 31.5
+        // and the portal is at 41; the back wheel two blocks behind it.
+        let t = &r.trains[i].train;
+        assert!((t.speed - 0.4125).abs() < 1e-9, "{}", t.speed);
+        let g = &r.net.graph;
+        let (front, back) = (t.points[0].at(g), t.points[1].at(g));
+        assert_eq!(t.points[0].dim(g), 1);
+        assert_eq!(t.points[1].dim(g), 1);
+        assert!((front[0] - 103.0625).abs() < 1e-4, "{front:?}");
+        assert!((back[0] - 101.0625).abs() < 1e-4, "{back:?}");
+        assert_eq!((front[1], front[2]), (64.0, 0.5));
+        assert_eq!(r.trains[i].column.0, 1);
+    }
+
+    #[test]
+    fn a_bogey_over_a_portal_is_in_no_level_and_is_not_stressed() {
+        let mut r = portal_railway();
+        let i = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        let mut t = r.trains[i].train.clone();
+        let g = &r.net.graph;
+        // The front wheel 1 block into level 1, the back wheel 1 block short of the portal.
+        t.travel(g, 10.5, &mut Control::Steer(0), false);
+        assert_eq!((t.points[0].dim(g), t.points[1].dim(g)), (1, 0));
+        assert_eq!(t.bogey_dim(g, 0), None);
+        assert_eq!(t.bogey_stress(g, 0), 0.0);
+        let (front, back) = (t.points[0].at(g), t.points[1].at(g));
+        assert!((front[0] - 101.0).abs() < 1e-4 && (back[0] - 40.0).abs() < 1e-4);
+        // Both wheels keep moving what the train does, with no correction for their distance.
+        let (moved, blocked) = t.travel(g, 0.5, &mut Control::Steer(0), false);
+        assert_eq!((moved, blocked), (0.5, false));
+        let (front, back) = (t.points[0].at(g), t.points[1].at(g));
+        assert!((front[0] - 101.5).abs() < 1e-4 && (back[0] - 40.5).abs() < 1e-4);
+        // Its column is the first wheel's level and place, not the middle of two levels.
+        r.trains[i].train = t;
+        assert_eq!(r.trains[i].column_on(&r.net), (1, 6, 0));
+    }
+
+    #[test]
+    fn a_train_finds_a_station_beyond_a_portal_and_stops_there() {
+        let mut r = portal_railway();
+        let station = Place {
+            dim: 1,
+            pos: [130, 64, 1],
+        };
+        r.add_station(station);
+        let curves = Curves::default();
+        r.ensure([(0, &curves), (1, &curves)].into_iter());
+        let i = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        let target = r.station_index(station).unwrap();
+        assert!(r.navigate(i, &[target]));
+        // 0.5 to the chunk line, 9 to the portal, none across it, 12 + 16 to the chunk line
+        // beyond and 2.5 along to the middle of the station's track block.
+        let nav = r.trains[i].train.nav.clone().unwrap();
+        assert!((nav.distance - 40.0).abs() < 1e-6, "{}", nav.distance);
+        let mut events = Vec::new();
+        for _ in 0..2000 {
+            r.tick(&mut events);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+        }
+        let t = &r.trains[i].train;
+        assert_eq!(t.at_station, Some(station));
+        assert_eq!(t.points[0].dim(&r.net.graph), 1);
+    }
+
+    #[test]
+    fn trains_meeting_beyond_a_portal_crash_in_the_level_they_meet_in() {
+        let mut r = portal_railway();
+        let a = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        let standing = Train::on_bogeys(
+            &r.net,
+            &[Place {
+                dim: 1,
+                pos: [110, 64, 0],
+            }],
+            [-1.0, 0.0, 0.0],
+        )
+        .expect("on the track");
+        let b = push(&mut r, standing);
+        r.trains[b].column = (1, 6, 0);
+        r.trains[a].train.speed = 0.9;
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            r.tick(&mut events);
+            if !r.crashes.is_empty() {
+                break;
+            }
+        }
+        let crash = r.crashes[0];
+        assert_eq!(crash.trains, [r.trains[a].id, r.trains[b].id]);
+        assert_eq!(crash.dim, 1);
+        assert!(crash.at[0] > 100.0, "{:?}", crash.at);
     }
 
     #[test]

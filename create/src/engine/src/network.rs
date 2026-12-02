@@ -177,6 +177,8 @@ struct Segment {
     turn: Option<Curve>,
     block: Option<Place>,
     direction: Vec3,
+    /// A portal link: its ends are nodes (`DiscoveredLocation.forceNode`).
+    link: bool,
 }
 
 /// The track graph of every level and what stands on it (`TrackGraph`).
@@ -221,7 +223,7 @@ pub fn target_track(tracks: &HashMap<Place, TrackShape>, pos: Place) -> Option<P
 
 /// `TrackPropagator.isValidGraphNodeLocation` for a place and the pieces meeting there.
 fn is_node(at: NodeKey, here: &[usize], segments: &[Segment]) -> bool {
-    if here.len() != 2 {
+    if here.len() != 2 || here.iter().any(|&s| segments[s].link) {
         return true;
     }
     // `viaTurn` forces a node at both ends of a curve.
@@ -242,14 +244,26 @@ fn is_node(at: NodeKey, here: &[usize], segments: &[Segment]) -> bool {
     round(v[0]) % 16 == 0
 }
 
+/// The middle of a track block's run (`getElevationAtCenter`: half a block up on a slope).
+fn centre(p: Place, shape: TrackShape) -> Vec3 {
+    let elevation = if shape.axes()[0][1] != 0.0 { 0.5 } else { 0.0 };
+    [
+        f64::from(p.pos[0]) + 0.5,
+        f64::from(p.pos[1]) + elevation,
+        f64::from(p.pos[2]) + 0.5,
+    ]
+}
+
 impl Network {
     /// The graph of `tracks` (block → shape) and the `curves` between them (each level's, by its
     /// index; only those whose both blocks are track), with `stations` and `signals` bound to the
     /// track beside them: those that picked their track and way (`targets`) to that, the others to
-    /// the track beside them. A level's pieces join only its own: levels are disjoint graphs.
+    /// the track beside them. A level's pieces join only its own, but for the links `portals` gives
+    /// (a portal track, the track it is bound to): levels are disjoint graphs otherwise.
     pub fn build_world<'a>(
         tracks: &HashMap<Place, TrackShape>,
         curves: impl IntoIterator<Item = (usize, &'a Curves)>,
+        portals: &HashMap<Place, Place>,
         stations: &[Place],
         signals: &[(Place, SignalType)],
         targets: &HashMap<Place, Target>,
@@ -263,13 +277,7 @@ impl Network {
                 continue;
             }
             let axes = shape.axes();
-            // `getElevationAtCenter`: half a block up on a slope.
-            let elevation = if axes[0][1] != 0.0 { 0.5 } else { 0.0 };
-            let centre = [
-                f64::from(p.pos[0]) + 0.5,
-                f64::from(p.pos[1]) + elevation,
-                f64::from(p.pos[2]) + 0.5,
-            ];
+            let centre = centre(*p, shape);
             let node = |v: Vec3| NodeKey {
                 dim: p.dim,
                 key: key(v),
@@ -281,6 +289,7 @@ impl Network {
                     turn: None,
                     block: Some(*p),
                     direction: normalize(*axis),
+                    link: false,
                 });
             } else {
                 for axis in axes {
@@ -290,6 +299,7 @@ impl Network {
                             turn: None,
                             block: None,
                             direction: normalize(*axis),
+                            link: false,
                         });
                     }
                 }
@@ -320,6 +330,36 @@ impl Network {
                 turn: Some(c.curve.clone()),
                 block: None,
                 direction: [0.0; 3],
+                link: false,
+            });
+        }
+        // `TrackBlock.getConnected`: a portal track's own axis end and its bound track's first axis
+        // end, each in its own level; the link is the same one from either track.
+        let mut links: Vec<[NodeKey; 2]> = portals
+            .iter()
+            .filter_map(|(p, bound)| {
+                let (shape, bound_shape) = (*tracks.get(p)?, *tracks.get(bound)?);
+                let end = |p: Place, shape: TrackShape| NodeKey {
+                    dim: p.dim,
+                    key: key(add(centre(p, shape), scale(shape.axes()[0], 0.5))),
+                };
+                let ends = [end(*p, shape), end(*bound, bound_shape)];
+                Some(if ends[0] <= ends[1] {
+                    ends
+                } else {
+                    [ends[1], ends[0]]
+                })
+            })
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        for ends in links {
+            segments.push(Segment {
+                ends,
+                turn: None,
+                block: None,
+                direction: [0.0; 3],
+                link: true,
             });
         }
         let mut at: HashMap<NodeKey, Vec<usize>> = HashMap::new();
@@ -563,7 +603,7 @@ impl Network {
         if let Some(&n) = self.nodes.get(&k) {
             return n;
         }
-        let n = self.graph.node(key_position(k.key));
+        let n = self.graph.node(k.dim, key_position(k.key));
         self.nodes.insert(k, n);
         self.keys.push(k);
         n
@@ -820,7 +860,14 @@ mod tests {
         stations: &[Place],
         signals: &[(Place, SignalType)],
     ) -> Network {
-        Network::build_world(tracks, [(0, curves)], stations, signals, &HashMap::new())
+        Network::build_world(
+            tracks,
+            [(0, curves)],
+            &HashMap::new(),
+            stations,
+            signals,
+            &HashMap::new(),
+        )
     }
 
     pub fn line(
@@ -1057,6 +1104,7 @@ mod tests {
         let n = Network::build_world(
             &t,
             [(0, &Curves::default())],
+            &HashMap::new(),
             &[],
             &[
                 (place([5, 64, -1]), SignalType::Entry),
@@ -1123,6 +1171,7 @@ mod tests {
         let n = Network::build_world(
             &t,
             [(0, &c), (1, &c)],
+            &HashMap::new(),
             &[beside(0, 12), beside(1, 3)],
             &[
                 (beside(0, 5), SignalType::Entry),
@@ -1175,5 +1224,149 @@ mod tests {
             n.section(b, 2.0),
             "sections never join across levels"
         );
+    }
+
+    /// Level 0 east along x from 0 to 40 (a portal track at 40, whose portal is at 41), level 1
+    /// from 100 to 140 (a portal track at 100, whose portal is at 99), the two bound together.
+    fn portal_world() -> (HashMap<Place, TrackShape>, HashMap<Place, Place>) {
+        let mut t = HashMap::new();
+        for x in 0..40 {
+            t.insert(
+                Place {
+                    dim: 0,
+                    pos: [x, 64, 0],
+                },
+                TrackShape::Xo,
+            );
+        }
+        for x in 101..141 {
+            t.insert(
+                Place {
+                    dim: 1,
+                    pos: [x, 64, 0],
+                },
+                TrackShape::Xo,
+            );
+        }
+        let (a, b) = (
+            Place {
+                dim: 0,
+                pos: [40, 64, 0],
+            },
+            Place {
+                dim: 1,
+                pos: [100, 64, 0],
+            },
+        );
+        t.insert(a, TrackShape::Te);
+        t.insert(b, TrackShape::Tw);
+        (t, HashMap::from([(a, b), (b, a)]))
+    }
+
+    #[test]
+    fn a_portal_link_joins_the_levels_through_a_node_at_each_side() {
+        let (t, portals) = portal_world();
+        let c = Curves::default();
+        let n = Network::build_world(&t, [(0, &c), (1, &c)], &portals, &[], &[], &HashMap::new());
+        // The link joins the east end of the track at x = 40 to the west end of the one at 100.
+        let (a, b) = (
+            n.nodes[&NodeKey {
+                dim: 0,
+                key: key([41.0, 64.0, 0.5]),
+            }],
+            n.nodes[&NodeKey {
+                dim: 1,
+                key: key([100.0, 64.0, 0.5]),
+            }],
+        );
+        let link = n.graph.out[a]
+            .iter()
+            .copied()
+            .find(|&e| n.graph.edges[e].to == b)
+            .expect("a link");
+        assert!(n.graph.edges[link].interdimensional);
+        assert_eq!(n.graph.length(link), 0.0);
+        // From the end of level 0's run a train goes on over it, and from there on in level 1; the
+        // other way too. Nothing else joins the levels.
+        let east = n.blocks[&Place {
+            dim: 0,
+            pos: [39, 64, 0],
+        }]
+            .edge;
+        let east = if n.graph.edges[east].to == a {
+            east
+        } else {
+            east ^ 1
+        };
+        assert_eq!(n.graph.onward(east), [link]);
+        let into = n.graph.onward(link);
+        assert_eq!(into.len(), 1);
+        assert_eq!(n.keys[n.graph.edges[into[0]].from].dim, 1);
+        assert_eq!(
+            n.graph.edges.iter().filter(|e| e.interdimensional).count(),
+            2
+        );
+        // Tracks bound to nothing, or to a block that is no track, are not linked.
+        let n = Network::build_world(
+            &t,
+            [(0, &c), (1, &c)],
+            &HashMap::new(),
+            &[],
+            &[],
+            &HashMap::new(),
+        );
+        assert!(n.graph.edges.iter().all(|e| !e.interdimensional));
+        let lost = HashMap::from([(
+            Place {
+                dim: 0,
+                pos: [40, 64, 0],
+            },
+            Place {
+                dim: 1,
+                pos: [7, 64, 0],
+            },
+        )]);
+        let n = Network::build_world(&t, [(0, &c), (1, &c)], &lost, &[], &[], &HashMap::new());
+        assert!(n.graph.edges.iter().all(|e| !e.interdimensional));
+    }
+
+    #[test]
+    fn signal_sections_join_across_a_portal_link() {
+        let (t, portals) = portal_world();
+        let c = Curves::default();
+        let beside = |dim, x| Place {
+            dim,
+            pos: [x, 64, 1],
+        };
+        let n = Network::build_world(
+            &t,
+            [(0, &c), (1, &c)],
+            &portals,
+            &[],
+            &[
+                (beside(0, 20), SignalType::Entry),
+                (beside(1, 120), SignalType::Entry),
+            ],
+            &HashMap::new(),
+        );
+        let on = |dim, x| {
+            n.blocks[&Place {
+                dim,
+                pos: [x, 64, 0],
+            }]
+        };
+        let section = |dim, x: i32| {
+            let loc = on(dim, x);
+            n.section(loc.edge, loc.position)
+        };
+        let (before, joined, after) = (section(0, 10), section(0, 30), section(1, 130));
+        assert_eq!(
+            section(1, 110),
+            joined,
+            "the track beyond the link is the same section"
+        );
+        assert_ne!(before, joined);
+        assert_ne!(after, joined);
+        assert_ne!(after, before);
     }
 }
