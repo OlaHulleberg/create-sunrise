@@ -66,10 +66,7 @@ pub(crate) fn may_use_value_box(host: &dyn Host, player: PlayerRef) -> bool {
 
 /// Read the behaviour's activity from the current client block entity.
 pub(crate) fn client_active(host: &dyn crate::platform::ClientHost, pos: [i32; 3]) -> bool {
-    let block = super::super::client_table(host, |t| {
-        t.get(super::board::block_at(host, pos)).map(|(b, _)| b)
-    })
-    .flatten();
+    let block = super::super::redstone::client_block_of(host, pos);
     let data = host
         .level(host.dimension())
         .and_then(|l| host.block_entity(l, pos))

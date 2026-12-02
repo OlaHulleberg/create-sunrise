@@ -3,7 +3,7 @@
 //! the next frame with `LevelRef::set_client_break_progress`, which the hook's read-only host
 //! cannot call.
 
-use super::{SUBSYSTEMS, client_table, states};
+use super::{SUBSYSTEMS, client_state};
 use crate::platform::{ClientBreakProgressEvent, ClientHost, LevelRef};
 use create_engine::Block;
 use create_engine::cracks::Cracks;
@@ -73,8 +73,7 @@ pub(crate) fn block_at(
     level: LevelRef,
     pos: [i32; 3],
 ) -> Option<(Block, StateInfo)> {
-    let state = level.block_state(host, pos)?;
-    client_table(host, |t| t.get(states::id(state)?).map(|(b, i)| (b, *i))).flatten()
+    client_state(host, level.block_state(host, pos)?)
 }
 
 /// The client left its world: no crack is shown, and none is waiting.

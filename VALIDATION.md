@@ -1,3 +1,11 @@
+## Client state reads (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-client-state-reads`)
+
+| Case | Create | Port |
+|---|---|---|
+| Creative motor, shaft, speedometer, stressometer on a line | kinetic network forms, gauges read | shaft and gauges joined the network (source set); speedometer reads 16 rpm (`Gauge` 0.24 / 16), stressometer capacity 262144 |
+
+Not run: a value box and a valve handle on this build (the refactor is mechanical and Checks are green); gauge needle drawing was not screenshotted.
+
 # Validation
 
 Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise

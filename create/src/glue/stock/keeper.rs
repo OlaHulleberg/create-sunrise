@@ -1717,9 +1717,7 @@ fn blaze_keeper(
         .find_map(|[dx, dz]| {
             let at = [pos[0] + dx, pos[1], pos[2] + dz];
             let state = level.block_state(host, at)?;
-            let block = super::super::states::id(state).and_then(|id| {
-                crate::glue::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten()
-            })?;
+            let (block, _) = crate::glue::client_state(host, state)?;
             if block != Block::BlazeBurner {
                 return None;
             }

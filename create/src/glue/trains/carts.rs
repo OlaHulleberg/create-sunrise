@@ -1122,11 +1122,10 @@ fn predict_rail_swap(
     event: &UseItemOnEvent<'_>,
 ) -> Option<InteractionResult> {
     let kind = RailType::from_item(&event.click.stack?.item().name(&*host))?;
-    let previous = super::super::client_table(&*host, |t| {
-        t.get(states::id(event.state)?)
-            .map(|(_, i)| i.rail_type.unwrap_or(RailType::PoweredRail))
-    })
-    .flatten()?;
+    let previous = super::super::client_state(&*host, event.state)?
+        .1
+        .rail_type
+        .unwrap_or(RailType::PoweredRail);
     (kind != previous).then_some(InteractionResult::Success)
 }
 

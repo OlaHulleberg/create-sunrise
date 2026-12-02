@@ -2088,10 +2088,8 @@ pub fn select_point(
             let state = host
                 .level(host.dimension())
                 .and_then(|l| l.block_state(&*host, click.pos));
-            let kind = state.and_then(|state| match super::super::states::id(state) {
-                Some(id) => super::super::client_table(&*host, |t| t.get(id).map(|(b, _)| b))
-                    .flatten()
-                    .and_then(point_kind),
+            let kind = state.and_then(|state| match super::super::client_state(&*host, state) {
+                Some((block, _)) => point_kind(block),
                 None => {
                     let text = host.block_state_string(state)?;
                     vanilla_point_kind(super::super::states::split(&text).0)
@@ -2128,10 +2126,8 @@ fn put_on_goggles(
             let arm = h
                 .level(h.dimension())
                 .and_then(|l| l.block_state(&**h, click.pos))
-                .and_then(super::super::states::id)
-                .and_then(|id| {
-                    super::super::client_table(&**h, |t| t.get(id).map(|(b, _)| b)).flatten()
-                })
+                .and_then(|state| super::super::client_state(&**h, state))
+                .map(|(block, _)| block)
                 == Some(Block::MechanicalArm);
             goggles && arm && !super::client::arm_goggles(click.pos)
         }

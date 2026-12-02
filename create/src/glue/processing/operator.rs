@@ -88,10 +88,7 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
     let level = host.level(host.dimension())?;
     let facts = host.block_states();
     let state_at = |p: [i32; 3]| level.block_state(&*host, p);
-    let info_at = |p: [i32; 3]| {
-        let id = state_at(p).and_then(states::id)?;
-        super::super::client_table(&*host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-    };
+    let info_at = |p: [i32; 3]| super::super::client_state(&*host, state_at(p)?);
     let replaceable = |p: [i32; 3]| state_at(p).is_some_and(|s| facts.replaceable(s) == Some(true));
     let up = moved_spot(event, info_at, replaceable)?;
     Some(if replaceable(up) {

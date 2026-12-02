@@ -168,9 +168,7 @@ fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<(Dir,
     let facing = create_engine::steam::connected_direction(info.face?, info.facing?);
     let at = create_engine::steam::shaft_pos(pos, facing);
     let level = host.level(host.dimension())?;
-    let id = level.block_state(host, at).and_then(states::id)?;
-    let (block, shaft) =
-        super::super::client_table(host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()?;
+    let (block, shaft) = super::super::client_state(host, level.block_state(host, at)?)?;
     if block != Block::PoweredShaft {
         return None;
     }
