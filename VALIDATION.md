@@ -33,6 +33,25 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Carts and portable storage (#680) in game on Dev `ba1f24e` (branch `cs-integrator-trains-storage`)
+
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
+tag file of #359. Rails along x, a regular cart assembler powered by a redstone block (`getActionForCart`: a powered regular
+assembler assembles), an unpowered `powered_rail` further along as the brake.
+
+| Case | Create | Port |
+|---|---|---|
+| A plain minecart pushed over the assembler carrying an `item_vault` (64 cobblestone) with a `portable_storage_interface` glued to it | The cart is assembled and carries the vault with its items | `create_debug carts list` read `3 blocks ... stored 64`, and the cart stopped on the brake rail |
+| A cart (3 blocks: vault with 64 cobblestone, interface on its +z side facing south, glued with `create_debug glue`) rolling east and stopping on an unpowered rail at x=22, with a stationary interface facing north in the cell 2 beyond the cart's interface (z+3: the moving interface looks 1.85 blocks ahead, so its search starts at that cell) and a hopper under it over a chest | The stationary interface connects to the contraption's and the hopper/chute pulls the stored items | A stationary interface one cell from the cart's (z+2) never connects, which is also Create's rule (the search runs from the cell 1.85 ahead). At z+3 it connected and the chest took all 64 cobblestone (`stored 0` after). |
+| The same, but the cart assembled at rest on the assembler (redstone block placed under a standing cart) with the stationary interface already in place, on the branch before the commit that lets an interface trigger on its first movement (`feb1255b`) | Connects at rest (`shouldActorTrigger` ignores motion for a `PortableStorageInterfaceMovement`) | Nothing reached the chest (the interface found the stationary one every tick but never visited it: `working` stayed none) |
+| The same at rest, with that commit (`91465295`) | As above | The chest took all 64 cobblestone |
+| Disassembly: the powered signal removed and the cart pushed over the assembler after the drain | The contraption is put back, its storage as it is | Vault and interface back in place, vault empty, chest 64, no cobblestone item on the ground: nothing lost or doubled |
+
+The gap was older than this PR: the trigger (`engine/actors.rs` `trigger`) is the same on `origin/main`, where a cart at rest never visits its interface. (I did not run the cart-at-rest case on a build of main: main has no lending of the cart's storage to interfaces at all, so it cannot drain either way.)
+
+Not run: the vault saved and reloaded while the chute pulls; the chest-only cart; the fluid interface with a tank cart. These stay with the unit tests.
+
 ## Slot writes (#681) in game on Dev `ba1f24e` (branch `cs-integrator-slot-writes`)
 
 One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged).
@@ -52,7 +71,7 @@ Not run: the schematicannon fed from a belt (needs a schematic file); the unit t
 
 ## Minecart contraptions (#678) in game on Dev `ba1f24e` (branch `cs-integrator-carts-baseline`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
 1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
 tag file of #359. A creative world, rails laid along x, carts given a push with `Motion`.
 
@@ -67,7 +86,7 @@ Not run: an assembler with a swapped rail type in game (see the second row); the
 
 ## Contraption actors (#412-#417, #421, #423-#426, #456, #475-#477, #481, #482, #484) in game on Dev `ba1f24e` (branch `cs-integrator-actors`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
 1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
 tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/actors/`.
 
@@ -84,7 +103,7 @@ Not run: rollers across a chunk boundary after save/reload (a roller's mode is n
 
 ## Generated block tags (#359, #486, #492) in game on Dev `ba1f24e` (branch `cs-integrator-docs-data`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
 1.3.7, Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` of this branch, with no hand-added tag file.
 
 | Case | Create | Port |
@@ -107,7 +126,7 @@ Not run: shortening a belt whose end segment is dry (the unit tests cover it); a
 
 ## Belt breaking and casing (#676) in game on Dev `ba1f24e` (branch `cs-integrator-belt-baseline`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
 1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of `cs/fuzz-belts` (this branch plus
 #677) and the uncommitted tag file of #359. Screenshots: `/box/shared/create-sunrise/issues-2026-12-01/shots/belt-baseline/`.
 
@@ -120,7 +139,7 @@ Not run: Java Create; survival; the break particles on each segment.
 
 ## Gantry carriage (#667, #668) in game on Dev `ba1f24e` (branch `cs-integrator-gantry`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), launcher
 1.3.7, Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch plus the uncommitted
 tag file of #359. Creative world, `tick freeze` for exact setup.
 
@@ -133,7 +152,7 @@ Not run: #669's debug log; Java Create; survival; the carriage stalled against a
 
 ## Contraption structure (#427, #430, #431, #432, #434, #495, #497) in game on Dev `ba1f24e` (branch `cs-integrator-structure`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the control
 socket), with launcher 1.3.7 and Create 6.0.10's jar by its pinned sha512. The mod is `git archive` of `create/` at
 `9209b75e` plus the one uncommitted tag file of #359 (`data/c/tags/block/barrels.json`), built by
 `sunrise-launcher native-build`. A creative world, `tick freeze` and `tick step N` for exact counts, blocks set with
@@ -217,7 +236,7 @@ flowers (`canBeReplaced() || is(FLOWERS)`, `:530`); sneaking to clear a pick; th
 
 ## Overstressed bearings (#661) in game on Dev `ba1f24e` (branch `fix/bearing-overstress`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
 control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `88b7bfc2` plus the one uncommitted tag
 file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
 `native-ba1f24e-19af5779b90a`, the instance's selected build. No DEBUG build was made: the branch's DEBUG log
@@ -513,7 +532,7 @@ modes; a clockwork's hand arrangements; `main`'s build.
 
 ## Bearing speed-change timing (#652) in game on Dev `ba1f24e` (branch `fix/bearing-speed-changed-now`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
 control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `803913f7` plus the one uncommitted tag
 file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
 `native-ba1f24e-1185121c5bd1`, the instance's selected build. No DEBUG build was made: nothing differed. A new creative
@@ -558,7 +577,7 @@ clockwork bearing, survival, Java Create.
 
 ## Belt set-down parity (#647) in game on Dev `ba1f24e` (branch `fix/set-down-diffs`)
 
-One run on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
+Runs on 2026-12-01 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, software Vulkan, driven by the
 control socket), with launcher 1.3.7. The mod is `git archive` of `create/` at `f764f303` plus the one uncommitted tag
 file of #359 (`data/c/tags/block/barrels.json`), built by `sunrise-launcher native-build` as
 `native-ba1f24e-ee5e4c5f280c`, the instance's selected build. No DEBUG build was made: nothing differed. A new creative
