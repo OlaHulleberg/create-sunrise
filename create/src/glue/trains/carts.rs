@@ -4235,7 +4235,6 @@ mod tests {
                     // rail stays as it is.
                     wrench_controller_rail(&mut lv, ASSEMBLER_POS);
                     assert_eq!(lv.block_state(ASSEMBLER_POS), Some(rail));
-                    drop(lv);
                     s.place(
                         [ASSEMBLER_POS[0], ASSEMBLER_POS[1] - 1, ASSEMBLER_POS[2]],
                         STONE,
