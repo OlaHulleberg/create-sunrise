@@ -155,14 +155,14 @@ pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let marks: Vec<([i32; 3], Option<Pointing>)> = with_world(|w| {
         let r = &w.railway;
-        let signals = r.signals.keys().map(|p| {
+        let signals = r.signals.keys().filter(|p| p.dim == dim).map(|p| {
             let m = r
                 .net
                 .signal_marker(*p)
                 .map(|(t, d, dual)| (t.pos, d, u8::from(dual)));
             (p.pos, m)
         });
-        let observers = r.observers.keys().map(|p| {
+        let observers = r.observers.keys().filter(|p| p.dim == dim).map(|p| {
             let m = r
                 .net
                 .observer_marker(&r.tracks, *p)
@@ -248,6 +248,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         r.stations
             .keys()
+            .filter(|p| p.dim == dim)
             .map(|p| {
                 let target = create_engine::network::target_track(&r.tracks, *p)
                     .map(|t| (t.pos, r.tracks[&t]));

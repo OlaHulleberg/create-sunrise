@@ -8,17 +8,17 @@ use super::railway::decode_state_names;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
-use create_engine::trains::{Motion, Pose};
+use create_engine::trains::{CarPose, LocalRange, Motion, Pose, block_coord};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A train a client knows: each carriage's blocks (as assembled, from its leading bogey, in the
-/// server's numbering), the way it faced then, each carriage's last pose and when it came
-/// (client seconds).
+/// server's numbering), the way it faced then, each carriage's last pose in this client's level
+/// with what of it shows (none while it is not in that level) and when it came (client seconds).
 struct ClientTrain {
     cars: Vec<Vec<([i32; 3], u32)>>,
     heading: [i32; 2],
-    poses: Vec<Pose>,
+    poses: Vec<Option<CarPose>>,
     since: f32,
 }
 
@@ -126,7 +126,22 @@ pub fn carriage_hit(
         for (&train, t) in trains {
             let dt = f64::from(now - t.since);
             for (c, (pose, blocks)) in t.poses.iter().zip(&t.cars).enumerate() {
+                let Some(CarPose { pose, range }) = pose else {
+                    continue;
+                };
                 let f = frame(pose, t.heading, dt);
+                // `ContraptionHandlerClient`: a block hidden by the portal is not hit.
+                let shown: Vec<([i32; 3], u32)>;
+                let blocks = if *range == LocalRange::WHOLE {
+                    blocks
+                } else {
+                    shown = blocks
+                        .iter()
+                        .filter(|(o, _)| !range.hides(block_coord(t.heading, *o)))
+                        .copied()
+                        .collect();
+                    &shown
+                };
                 if let Some((local, along)) = ray_trace(&f, blocks, origin, target, shape)
                     && best.is_none_or(|(_, b)| along < b)
                 {
@@ -162,7 +177,8 @@ pub fn nearest_point(host: &dyn ClientHost, train: u32, to: [f64; 3]) -> Option<
         let dt = f64::from(now - t.since);
         t.poses
             .iter()
-            .map(|p| frame(p, t.heading, dt).pivot)
+            .flatten()
+            .map(|p| frame(&p.pose, t.heading, dt).pivot)
             .min_by(|a, b| {
                 let d = |p: &[f64; 3]| (0..3).map(|i| (p[i] - to[i]).powi(2)).sum::<f64>();
                 d(a).total_cmp(&d(b))
@@ -178,7 +194,7 @@ pub fn carriage_view(host: &dyn ClientHost, at: Target) -> Option<(f32, [i32; 2]
     TRAINS.with_borrow(|trains| {
         let t = trains.get(&at.train)?;
         let car = usize::from(at.car);
-        let pose = t.poses.get(car)?;
+        let pose = &t.poses.get(car)?.as_ref()?.pose;
         let id = t.cars.get(car)?.iter().find(|(o, _)| *o == at.local)?.1;
         // The pose's yaw turns counterclockwise from the heading; `angle` is the same measure
         // of the heading, and `atan2(dz, dx)` its negative.

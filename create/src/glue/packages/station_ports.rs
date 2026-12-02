@@ -397,7 +397,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     if PORTS.with_borrow(|m| m.keys().any(|k| k.0 == dim)) {
         let standing: Vec<(u32, usize, [i32; 3])> = with_world(|w| {
             w.railway
-                .in_dim(dim)
+                .homed_in(dim)
                 .filter_map(|t| Some((t.id, t.cars.len(), t.train.at_station?.pos)))
                 .collect()
         })

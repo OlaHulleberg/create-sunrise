@@ -64,11 +64,11 @@ thread_local! {
     static CONTROLLING: RefCell<Vec<Controlling>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The players holding train `train`'s controls in level `dim` (`getControllingPlayer`).
-pub(crate) fn drivers(dim: usize, train: u32) -> Vec<u128> {
+/// The players holding train `train`'s controls, in whichever level (`getControllingPlayer`).
+pub(crate) fn drivers(train: u32) -> Vec<u128> {
     CONTROLLING.with_borrow(|c| {
         c.iter()
-            .filter(|c| c.dim == dim && c.at.train == train)
+            .filter(|c| c.at.train == train)
             .map(|c| c.player)
             .collect()
     })
@@ -412,16 +412,16 @@ fn inverted(host: &dyn Host, state: BlockState, heading: [i32; 2]) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Server
 
-/// A carriage's pose (`Carriage`'s entity): its frame, from the train on the graph.
+/// A carriage's pose in level `dim` (`Carriage`'s entity there): its frame, from the train on
+/// the graph; none while it is not in `dim`.
 fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
     with_world(|w| {
         let r = &w.railway;
         let t = r.trains.iter().find(|t| t.id == train && t.train.bound)?;
-        let c = usize::from(car);
-        (c < t.train.carriages.len()).then(|| {
-            let (pivot, front) = t.train.carriage_pose(&r.net.graph, c);
-            Frame::new(pivot, front, t.heading)
-        })
+        let (pivot, front) = t
+            .train
+            .level_pose(&r.net.graph, usize::from(car), dim, t.heading)?;
+        Some(Frame::new(pivot, front, t.heading))
     })
     .flatten()
 }
@@ -478,7 +478,7 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         ToServer::Click { target, wrench } => {
             CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target, wrench)));
         }
-        ToServer::Input { target, stop, .. } if stop => stop_controlling(host, dim, target),
+        ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
         ToServer::Throttle { target, steps } => {
             with_world(|w| {
@@ -525,11 +525,11 @@ fn send_client(host: &mut dyn ServerHost, player: u128, m: ToClient) {
 
 /// `AbstractContraptionEntity.stopControlling`: the carriage's controlling player is told
 /// (`ControlsStopControllingPacket`) and it has none.
-fn stop_controlling(host: &mut dyn ServerHost, dim: usize, at: Target) {
+fn stop_controlling(host: &mut dyn ServerHost, at: Target) {
     let gone = CONTROLLING.with_borrow_mut(|c| {
         let i = c
             .iter()
-            .position(|c| c.dim == dim && c.at.train == at.train && c.at.car == at.car)?;
+            .position(|c| c.at.train == at.train && c.at.car == at.car)?;
         Some(c.remove(i).player)
     });
     if let Some(player) = gone {
@@ -560,11 +560,11 @@ fn use_controls(
 ) {
     let holder = CONTROLLING.with_borrow(|c| {
         c.iter()
-            .find(|c| c.dim == dim && c.at.train == at.train && c.at.car == at.car)
+            .find(|c| c.at.train == at.train && c.at.car == at.car)
             .map(|c| c.player)
     });
     if let Some(holder) = holder {
-        stop_controlling(host, dim, at);
+        stop_controlling(host, at);
         if holder == player {
             return;
         }
@@ -714,7 +714,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         let Some((_, pos, spectator, creative)) =
             server_player(&*lv.host, *player).filter(|p| p.0 == dim)
         else {
-            stop_controlling(lv.host, dim, at);
+            stop_controlling(lv.host, at);
             let_go.push(*player);
             continue;
         };
@@ -726,7 +726,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         // keys that outlive the hold, from the block's state each tick).
         let kept = CONTROLLING.with_borrow(|c| {
             c.iter()
-                .find(|c| c.dim == dim && c.at == at)
+                .find(|c| c.at == at)
                 .map(|c| (c.inverted, c.driving))
         });
         let (inverted, mut driving) = match kept {
@@ -753,13 +753,13 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
             with_world(|w| w.railway.control(at.train, held, inverted, &mut driving)).flatten()
         };
         CONTROLLING.with_borrow_mut(|c| {
-            if let Some(c) = c.iter_mut().find(|c| c.dim == dim && c.at == at) {
+            if let Some(c) = c.iter_mut().find(|c| c.at == at) {
                 c.driving = driving;
             }
         });
         match result {
             Some(p) => prompt(lv.host, *player, p),
-            None => stop_controlling(lv.host, dim, at),
+            None => stop_controlling(lv.host, at),
         }
     }
     inputs.players.retain(|(p, _)| !let_go.contains(p));
@@ -783,22 +783,16 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The controls at block `local` of carriage `car` of train `train` in level `dim` while a
-/// player holds them: the keys held (a bit per control) and whether they face the train's back.
-pub fn held_at(dim: usize, train: u32, car: usize, local: [i32; 3]) -> Option<(u8, bool)> {
+/// The controls at block `local` of carriage `car` of train `train` while a player holds them
+/// (in whichever level): the keys held (a bit per control) and whether they face the train's back.
+pub fn held_at(train: u32, car: usize, local: [i32; 3]) -> Option<(u8, bool)> {
     let (player, inverted) = CONTROLLING.with_borrow(|c| {
         c.iter()
-            .find(|c| {
-                c.dim == dim
-                    && c.at.train == train
-                    && usize::from(c.at.car) == car
-                    && c.at.local == local
-            })
+            .find(|c| c.at.train == train && usize::from(c.at.car) == car && c.at.local == local)
             .map(|c| (c.player, c.inverted))
     })?;
     let keys = INPUTS.with_borrow(|all| {
         all.iter()
-            .filter(|(d, _)| *d == dim)
             .flat_map(|(_, i)| i.players.iter())
             .find(|(p, _)| *p == player)
             .map_or(0, |(_, c)| c.held())
@@ -809,15 +803,14 @@ pub fn held_at(dim: usize, train: u32, car: usize, local: [i32; 3]) -> Option<(u
 /// `ControlsMovementBehaviour.stopMoving`: train `train` was taken apart; its controls are let
 /// go.
 pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
-    let dim = lv.dim;
     let held: Vec<Target> = CONTROLLING.with_borrow(|c| {
         c.iter()
-            .filter(|c| c.dim == dim && c.at.train == train)
+            .filter(|c| c.at.train == train)
             .map(|c| c.at)
             .collect()
     });
     for at in held {
-        stop_controlling(lv.host, dim, at);
+        stop_controlling(lv.host, at);
     }
 }
 

@@ -8,10 +8,12 @@
 //! wheels turn as the carriage moves their way, saw blades run, deployers stroke as they pass
 //! block centres.
 //!
-//! A carriage has its displays while the chunk under it is loaded (`Carriage.manageEntities`
-//! spawns its entity the same way); they go when it leaves, when the train goes, and with the
-//! world. They are never saved as Create's: one that comes back with its chunk is discarded and
-//! made again from the train (`sweep`).
+//! A carriage has its displays, in each level it is in (`Carriage.entities`: across a portal it is
+//! drawn in both, each without the blocks its cutoff hides, `CarriageContraption.isHiddenInPortal`),
+//! while the chunk under it is loaded (`Carriage.manageEntities` spawns its entity the same
+//! way); they go when it leaves, when the train goes, and with the world. They are never saved
+//! as Create's: one that comes back with its chunk is discarded and made again from the train
+//! (`sweep`).
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -20,7 +22,7 @@ use crate::platform::{Compound, Tag, Transformation};
 use create_engine::Block;
 use create_engine::parts::StateInfo;
 use create_engine::train_controls::Frame;
-use create_engine::trains::{BogeySize, yaw_pitch};
+use create_engine::trains::{BogeySize, LocalRange, block_coord, bogey_coord, yaw_pitch};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -45,6 +47,10 @@ struct Shown {
     /// Each train controls' levers (`LeverAngles`: hand, speed, steering), by its block's
     /// centre in the carriage.
     levers: Vec<([f64; 3], [f32; 3])>,
+    /// What of the carriage showed when the group was made: a change of it (a carriage moving
+    /// through a portal) makes the group again (`updateRenderedCutoff` invalidates the
+    /// structure).
+    range: LocalRange,
 }
 
 /// A display's place: its point in the carriage's (or bogey's) space, from which the display
@@ -148,6 +154,10 @@ struct Now {
     /// The way it runs (its front).
     front: [f64; 3],
     loaded: bool,
+    /// What of a carriage shows (`portalCutoffMin`, `portalCutoffMax`) and the way its train
+    /// faced when assembled, to tell which blocks.
+    range: LocalRange,
+    heading: [i32; 2],
     /// A cart's contraption's blocks, when it has no displays yet.
     blocks: Option<Vec<([i32; 3], u32)>>,
     /// What a cart's contraption's block entities hold (`actors::storage_to_nbt`), when it has
@@ -195,26 +205,20 @@ fn place(now: &Now, part: Part) -> [f64; 3] {
     std::array::from_fn(|i| now.at[i] + v[i])
 }
 
-/// The level's tick, after the trains moved: carriages and bogeys that came into loaded chunks
-/// get their displays, those that moved move them, and those gone or out of reach lose them.
-pub fn tick(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    if lv.game_time() % SWEEP_TICKS == 0 {
-        sweep(lv);
-    }
-    let empty = SHOWN.with_borrow(|s| !s.keys().any(|k| k.0 == dim && k.2 != CART));
-    let any = with_world(|w| w.railway.in_dim(dim).any(|t| t.train.bound)).unwrap_or(false);
-    if empty && !any {
-        return;
-    }
-    let now: Vec<Now> = with_world(|w| {
+/// Each carriage and bogey drawn in level `dim`, posed there: a carriage across a portal is in two
+/// levels, with its own pose and cutoff in each (`DimensionalCarriageEntity`).
+fn poses_in(dim: usize) -> Vec<Now> {
+    with_world(|w| {
         let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.in_dim(dim).filter(|t| t.train.bound) {
+        for t in r.present_in(dim) {
             let a = side_turn(t.heading);
             for c in 0..t.train.carriages.len().min(t.cars.len()) {
-                let (pivot, front) = t.train.carriage_pose(g, c);
+                let Some((pivot, front)) = t.train.level_pose(g, c, dim, t.heading) else {
+                    continue;
+                };
+                let range = t.train.level_range(c, dim);
                 let f = Frame::new(pivot, front, t.heading);
                 let (yaw, pitch) = display_angles(f.yaw, f.pitch, t.heading);
                 out.push(Now {
@@ -225,42 +229,88 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     turn: -a,
                     front,
                     loaded: false,
+                    range,
+                    heading: t.heading,
                     blocks: None,
                     held: None,
                 });
-            }
-            for b in 0..t.train.bogeys.len() {
-                let (anchor, front) = t.train.bogey_pose(g, b);
-                let (yaw, pitch) = yaw_pitch(front, t.heading);
-                let (yaw, pitch) = display_angles(yaw, pitch, t.heading);
-                out.push(Now {
-                    key: (dim, u128::from(t.id), BOGEY, b),
-                    at: anchor,
-                    yaw,
-                    pitch,
-                    // The partials run along z; the heading's turn about up from there.
-                    turn: f64::from(t.heading[0])
-                        .atan2(f64::from(t.heading[1]))
-                        .to_degrees()
-                        - a,
-                    front,
-                    loaded: false,
-                    blocks: None,
-                    held: None,
-                });
+                let shape = t.train.carriages[c];
+                for b in shape.first..=t.train.last_bogey(c) {
+                    // `CarriageContraptionVisual.animate`: a bogey over the seam is hidden.
+                    let leading = b == shape.first;
+                    if range.hides(bogey_coord(t.heading, shape.bogey_spacing, leading)) {
+                        continue;
+                    }
+                    let Some((anchor, front)) = t.train.level_bogey_pose(g, c, b, dim, t.heading)
+                    else {
+                        continue;
+                    };
+                    let (yaw, pitch) = yaw_pitch(front, t.heading);
+                    let (yaw, pitch) = display_angles(yaw, pitch, t.heading);
+                    out.push(Now {
+                        key: (dim, u128::from(t.id), BOGEY, b),
+                        at: anchor,
+                        yaw,
+                        pitch,
+                        // The partials run along z; the heading's turn about up from there.
+                        turn: f64::from(t.heading[0])
+                            .atan2(f64::from(t.heading[1]))
+                            .to_degrees()
+                            - a,
+                        front,
+                        loaded: false,
+                        range,
+                        heading: t.heading,
+                        blocks: None,
+                        held: None,
+                    });
+                }
             }
         }
         out
     })
-    .unwrap_or_default();
-    sync(lv, now, &[CAR, BOGEY]);
+    .unwrap_or_default()
 }
 
-/// Carriage `car` of train `train` changed a block (a door opened): its displays are made
-/// again from its blocks next tick.
+/// The level's tick, after the trains moved: carriages and bogeys that came into loaded chunks
+/// get their displays, those that moved move them, and those gone or out of reach lose them.
+pub fn tick(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    if lv.game_time() % SWEEP_TICKS == 0 {
+        sweep(lv);
+    }
+    let empty = SHOWN.with_borrow(|s| !s.keys().any(|k| k.0 == dim && k.2 != CART));
+    let any = with_world(|w| w.railway.present_in(dim).next().is_some()).unwrap_or(false);
+    if empty && !any {
+        return;
+    }
+    let now = poses_in(dim);
+    sync(lv, now, &[CAR, BOGEY]);
+    // `entity != null` for `manageEntities`, which drops a level at once while it has none.
+    with_world(|w| {
+        for t in &mut w.railway.trains {
+            let id = u128::from(t.id);
+            for (c, list) in t.train.presence.iter_mut().enumerate() {
+                if let Some(d) = list.iter_mut().find(|d| d.dim == dim) {
+                    d.shown = SHOWN.with_borrow(|s| s.contains_key(&(dim, id, CAR, c)));
+                }
+            }
+        }
+    });
+}
+
+/// Carriage `car` of train `train` changed a block (a door opened): its displays, in every level
+/// it is in, are made again from its blocks next tick.
 pub fn refresh_car(lv: &mut ServerLevel<'_>, train: u32, car: usize) {
-    let key = (lv.dim, u128::from(train), CAR, car);
-    if let Some(shown) = SHOWN.with_borrow_mut(|s| s.remove(&key)) {
+    let gone: Vec<Shown> = SHOWN.with_borrow_mut(|s| {
+        let keys: Vec<Key> = s
+            .keys()
+            .filter(|k| k.1 == u128::from(train) && k.2 == CAR && k.3 == car)
+            .copied()
+            .collect();
+        keys.iter().filter_map(|k| s.remove(k)).collect()
+    });
+    for shown in gone {
         for (id, _) in shown.displays {
             if let Some(e) = lv.host.entity(id) {
                 e.discard(lv.host);
@@ -305,6 +355,8 @@ pub fn carts(lv: &mut ServerLevel<'_>, list: Vec<CartPose<'_>>) {
                 turn: f64::from(base) + 90.0,
                 front: [0.0; 3],
                 loaded: false,
+                range: LocalRange::WHOLE,
+                heading: [0, 0],
                 blocks: (!shown).then(|| blocks.to_vec()),
                 held: if shown { None } else { held.cloned() },
             }
@@ -338,6 +390,14 @@ fn sync(lv: &mut ServerLevel<'_>, mut now: Vec<Now>, kinds: &[u8]) {
         }
     }
     for n in now.iter().filter(|n| n.loaded) {
+        let stale = SHOWN.with_borrow(|s| s.get(&n.key).is_some_and(|v| v.range != n.range));
+        if stale && let Some(old) = SHOWN.with_borrow_mut(|s| s.remove(&n.key)) {
+            for (id, _) in old.displays {
+                if let Some(e) = lv.host.entity(id) {
+                    e.discard(lv.host);
+                }
+            }
+        }
         let known = SHOWN.with_borrow(|s| s.contains_key(&n.key));
         if !known {
             let shown = spawn(lv, n);
@@ -532,6 +592,7 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
                 size: None,
                 rolls: Vec::new(),
                 levers: Vec::new(),
+                range: n.range,
             };
         };
         radius = size.wheel_radius();
@@ -556,6 +617,12 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
             .flatten()
             .unwrap_or_default(),
         };
+        // `isHiddenInPortal`: what the portal's cutoff hides is not drawn, nor are its actors and
+        // what its block entities hold.
+        let blocks: Vec<_> = blocks
+            .into_iter()
+            .filter(|(o, _)| !n.range.hides(block_coord(n.heading, *o)))
+            .collect();
         // What their block entities hold (`renderBlockEntities`), shown by displays of their own.
         let entities = if kind == CART {
             crate::glue::contraptions::actors::shown_entities_of(lv, n.held.as_ref())
@@ -702,6 +769,7 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
         size: bogey_size,
         rolls: Vec::new(),
         levers: Vec::new(),
+        range: n.range,
     }
 }
 
@@ -709,7 +777,7 @@ fn spawn(lv: &mut ServerLevel<'_>, n: &Now) -> Shown {
 /// player holds them), the speed lever's way (`movingBackwards ^ inverted`: -1 or 1, times how
 /// far the carriage moves), the steering (right 1, left -1), by the controls' centre.
 fn lever_targets(n: &Now) -> Vec<([f64; 3], [f32; 3])> {
-    let (dim, id, kind, car) = n.key;
+    let (_, id, kind, car) = n.key;
     if kind != CAR {
         return Vec::new();
     }
@@ -745,7 +813,7 @@ fn lever_targets(n: &Now) -> Vec<([f64; 3], [f32; 3])> {
                 (centre[1] - 1.5).round() as i32,
                 centre[2].round() as i32,
             ];
-            let target = match super::controls::held_at(dim, train, car, local) {
+            let target = match super::controls::held_at(train, car, local) {
                 Some((keys, inverted)) => {
                     let has = |k: u8| keys & (1 << k) != 0;
                     let steer = f32::from(u8::from(has(create_engine::train_controls::RIGHT)))
@@ -898,4 +966,127 @@ fn display_nbt(
         ]),
     );
     nbt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::network::Place;
+    use create_engine::track::TrackShape;
+    use create_engine::track_curves::Curves;
+    use create_engine::trains::{Control, Structure, Train, TrainOnTrack, layout};
+
+    fn place(dim: usize, x: i32) -> Place {
+        Place {
+            dim,
+            pos: [x, 64, 0],
+        }
+    }
+
+    #[test]
+    fn a_train_over_a_portal_is_posed_in_both_levels_with_its_own_cutoff_in_each() {
+        isolated_assembly(
+            "glue::trains::visuals::tests::a_train_over_a_portal_is_posed_in_both_levels_with_its_own_cutoff_in_each",
+            || {
+                let (_s, mut world) = TestServer::with_carts(&[], |_| {});
+                // Level 0 east along x to 40 with a portal track at 40 (its portal at 41), level 1
+                // from 100 (its portal at 99) to 140.
+                let r = &mut world.railway;
+                for x in 0..40 {
+                    r.set_track(place(0, x), TrackShape::Xo);
+                }
+                for x in 101..141 {
+                    r.set_track(place(1, x), TrackShape::Xo);
+                }
+                let (a, b) = (place(0, 40), place(1, 100));
+                r.set_track(a, TrackShape::Te);
+                r.set_track(b, TrackShape::Tw);
+                r.set_portal(a, Some(b));
+                r.set_portal(b, Some(a));
+                let curves = Curves::default();
+                r.ensure([(0, &curves), (1, &curves)].into_iter());
+                let l = layout(&[0, 3], |_| Structure {
+                    blocks: 6,
+                    bogeys: vec![0, 3],
+                    forward: true,
+                    ..Structure::default()
+                })
+                .expect("assembles");
+                let mut train = Train::assembled(
+                    &r.net,
+                    0,
+                    [30.5, 64.0, 0.5],
+                    [-1.0, 0.0, 0.0],
+                    &l,
+                    &[BogeySize::Small; 2],
+                )
+                .expect("on the track");
+                // 12.25 along: the front bogey wholly in level 1 (anchor 101.25), the back one
+                // wholly in level 0 (39.25).
+                train.travel(&r.net.graph, 12.25, &mut Control::Steer(0), false);
+                let id = r.next_id();
+                r.trains.push(TrainOnTrack {
+                    id,
+                    train,
+                    cars: vec![vec![([0, 0, 0], 1)]],
+                    heading: [1, 0],
+                    schedule: None,
+                    runtime: create_engine::schedule::Runtime::new(),
+                    idle: 0,
+                    column: (0, 0, 0),
+                    sent_tick: 0,
+                    sent_edge: usize::MAX,
+                    fresh: true,
+                    name: String::new(),
+                    icon: 0,
+                    players: 0,
+                    probes: Default::default(),
+                });
+                with_test_world(world, || {
+                    let keys = |dim| {
+                        poses_in(dim)
+                            .into_iter()
+                            .map(|n| (n.key.2, n.key.3, n.at, n.range))
+                            .collect::<Vec<_>>()
+                    };
+                    let (zero, one) = (keys(0), keys(1));
+                    // Each level draws the one carriage.
+                    for list in [&zero, &one] {
+                        assert_eq!(list.iter().filter(|k| k.0 == CAR).count(), 1);
+                    }
+                    // The bogeys the cutoffs leave: level 1 shows the leading one (coordinate 0)
+                    // and the trailing one (+3, `CarriageContraptionVisual`'s sign for a train
+                    // facing east); level 0 hides both (its range ends at -1).
+                    let bogeys = |list: &Vec<(u8, usize, [f64; 3], LocalRange)>| {
+                        list.iter().filter(|k| k.0 == BOGEY).count()
+                    };
+                    assert_eq!((bogeys(&zero), bogeys(&one)), (0, 2));
+                    let car = |list: &Vec<(u8, usize, [f64; 3], LocalRange)>| {
+                        *list.iter().find(|k| k.0 == CAR).unwrap()
+                    };
+                    // The pivots are under the leading anchors of each level.
+                    assert!((car(&zero).2[0] - 42.25).abs() < 1e-4, "{:?}", car(&zero));
+                    assert!((car(&one).2[0] - 101.25).abs() < 1e-4, "{:?}", car(&one));
+                    assert_eq!(
+                        car(&zero).3,
+                        LocalRange {
+                            min: i32::MIN,
+                            max: -1
+                        }
+                    );
+                    assert_eq!(
+                        car(&one).3,
+                        LocalRange {
+                            min: -2,
+                            max: i32::MAX
+                        }
+                    );
+                    // A level the train is not in draws nothing.
+                    assert!(keys(2).is_empty());
+                });
+            },
+        );
+    }
 }

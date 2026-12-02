@@ -83,7 +83,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         let g = &r.net.graph;
         let mut out = Vec::new();
-        for t in r.in_dim(dim).filter(|t| t.train.bound) {
+        for t in r.present_in(dim) {
             let cars = &t.train.carriages;
             for i in 0..cars.len().saturating_sub(1) {
                 let trailing = cars[i].first + usize::from(cars[i].two);
@@ -91,8 +91,14 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 if leading >= t.train.bogeys.len() {
                     continue;
                 }
-                let (a, fa) = t.train.bogey_pose(g, trailing);
-                let (b, fb) = t.train.bogey_pose(g, leading);
+                // Both carriages must be in this level (`CarriageCouplingRenderer`), each bogey
+                // where this level has it.
+                let (Some((a, fa)), Some((b, fb))) = (
+                    t.train.level_bogey_pose(g, i, trailing, dim, t.heading),
+                    t.train.level_bogey_pose(g, i + 1, leading, dim, t.heading),
+                ) else {
+                    continue;
+                };
                 // Out from each bogey toward the other carriage.
                 let up = 7.0 / 32.0;
                 let a = [a[0] - fa[0], a[1] - fa[1] + up, a[2] - fa[2]];

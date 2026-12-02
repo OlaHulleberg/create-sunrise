@@ -52,17 +52,27 @@ const STORAGE_SLOTS: u32 = 27;
 /// it): a bound on untrusted save data only, never on what a live container carries.
 const STORAGE_SLOTS_MAX: usize = 256;
 
+/// Whose a mounted-storage key is: the level of a contraption in the world, none for a train's
+/// carriage (`trains::cargo::key`'s x of `i32::MIN`), which a train across a portal ticks in two
+/// levels and which keeps one storage.
+type Home = (Option<usize>, [i32; 3]);
+
+fn home(dim: usize, key: [i32; 3]) -> Home {
+    ((key[0] != i32::MIN).then_some(dim), key)
+}
+
 thread_local! {
-    /// Storage blocks' items while their contraption moves, by dimension and contraption (a
-    /// piston's position, a gantry's start): each block's offset and what it holds.
-    static STORAGE: RefCell<HashMap<(usize, [i32; 3]), Mounted>> = RefCell::new(HashMap::new());
+    /// Storage blocks' items while their contraption moves, by level (none for a train's
+    /// carriage) and contraption (a piston's position, a gantry's start): each block's offset and
+    /// what it holds.
+    static STORAGE: RefCell<HashMap<Home, Mounted>> = RefCell::new(HashMap::new());
     /// `BlockBreakingKineticBlockEntity.NEXT_BREAKER_ID`.
     static NEXT_BREAKER: Cell<i32> = const { Cell::new(0) };
     /// Rollers placed this tick (`setPlacedBy` → `searchForSharedValues`).
     static ROLLERS_PLACED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// What the other block entities of moving contraptions held, by dimension and
     /// contraption, as `STORAGE`: each block's offset and its data.
-    static HELD: RefCell<HashMap<(usize, [i32; 3]), Carrying>> = RefCell::new(HashMap::new());
+    static HELD: RefCell<HashMap<Home, Carrying>> = RefCell::new(HashMap::new());
 }
 
 /// What a carried block's block entity held besides mounted storage
@@ -123,7 +133,7 @@ impl<T> BlockData<T> {
 /// Whether the deployer at block `local` of contraption `key` punches (`Mode.PUNCH`).
 pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bool {
     HELD.with_borrow(|m| {
-        m.get(&(dim, key)).is_some_and(|held| {
+        m.get(&home(dim, key)).is_some_and(|held| {
             held.iter().any(|(o, d)| {
                 *o == local
                     && d.deployer
@@ -224,13 +234,13 @@ pub(crate) fn lend_storage(
     key: [i32; 3],
     storage: Vec<([i32; 3], Vec<Option<ItemStack>>)>,
 ) {
-    STORAGE.with_borrow_mut(|m| m.insert((dim, key), storage));
+    STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
 }
 
 /// The storage lent under `key`, as the actors left it.
 pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<ItemStack>>)> {
     STORAGE
-        .with_borrow_mut(|m| m.remove(&(dim, key)))
+        .with_borrow_mut(|m| m.remove(&home(dim, key)))
         .unwrap_or_default()
 }
 
@@ -249,8 +259,8 @@ pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
 /// Everything still lent under `key` (its storage and its block data as a save keeps it), taken
 /// back; None when nothing was lent.
 pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted, Option<Tag>)> {
-    let storage = STORAGE.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
-    if storage.is_none() && !HELD.with_borrow(|m| m.contains_key(&(lv.dim, key))) {
+    let storage = STORAGE.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
+    if storage.is_none() && !HELD.with_borrow(|m| m.contains_key(&home(lv.dim, key))) {
         return None;
     }
     Some((storage.unwrap_or_default(), held_to_nbt(lv, key)))
@@ -1171,10 +1181,10 @@ pub(crate) fn carry_storage(
         }
     }
     if !stored.is_empty() {
-        STORAGE.with_borrow_mut(|m| m.insert((dim, key), stored));
+        STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), stored));
     }
     if !held.is_empty() {
-        HELD.with_borrow_mut(|m| m.insert((dim, key), held));
+        HELD.with_borrow_mut(|m| m.insert(home(dim, key), held));
     }
     (taken_parts, failed)
 }
@@ -1185,7 +1195,7 @@ pub(crate) fn carry_storage(
 pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i32; 3], Compound> {
     let host = &*lv.host;
     HELD.with_borrow(|m| {
-        let Some(list) = m.get(&(lv.dim, key)) else {
+        let Some(list) = m.get(&home(lv.dim, key)) else {
             return HashMap::new();
         };
         list.iter()
@@ -1237,8 +1247,8 @@ pub(crate) fn shown_entities_of(
     let key = [i32::MIN, i32::MIN, i32::MIN];
     storage_from_nbt(lv, key, tag);
     let shown = shown_entities(lv, key);
-    STORAGE.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
-    HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
+    STORAGE.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
+    HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
     shown
 }
 
@@ -1269,7 +1279,7 @@ pub(crate) fn carry_held(
         }
     }
     if !held.is_empty() {
-        HELD.with_borrow_mut(|m| m.insert((dim, key), held));
+        HELD.with_borrow_mut(|m| m.insert(home(dim, key), held));
     }
     taken_parts
 }
@@ -1278,13 +1288,13 @@ pub(crate) fn carry_held(
 /// ([`storage_to_nbt`]), for the cart to keep; none when it holds nothing.
 pub(crate) fn held_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag> {
     let tag = storage_to_nbt(lv, key);
-    HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key)));
+    HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key)));
     tag
 }
 
 #[cfg(test)]
 pub(crate) fn has_test_held(dim: usize, key: [i32; 3]) -> bool {
-    HELD.with_borrow(|m| m.contains_key(&(dim, key)))
+    HELD.with_borrow(|m| m.contains_key(&home(dim, key)))
 }
 
 /// Prepare placement-time state for free destinations only. Other saved state is applied only
@@ -1307,7 +1317,7 @@ pub(crate) fn release_cart_held(
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
 ) -> Vec<([i32; 3], ItemStack)> {
-    let Some(list) = HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key))) else {
+    let Some(list) = HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key))) else {
         return Vec::new();
     };
     held_list_drops(lv, list, place, placed, Back::Landed)
@@ -1466,7 +1476,7 @@ fn stage_held(
     let dim = lv.dim;
     // Only what staging reads is copied out: each offset, the deployer of a free cell, the tank.
     let Some(list) = HELD.with_borrow_mut(|m| {
-        let list = m.get_mut(&(dim, key))?;
+        let list = m.get_mut(&home(dim, key))?;
         Some(
             list.iter_mut()
                 .map(|(o, data)| {
@@ -1509,7 +1519,7 @@ fn release_held(
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
 ) {
-    if let Some(list) = HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key))) {
+    if let Some(list) = HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key))) {
         release_held_list(lv, list, place, placed, Back::Landed);
     }
 }
@@ -1813,7 +1823,7 @@ pub(crate) fn release_storage(
 ) {
     release_held(lv, key, &place, &placed);
     let stored = STORAGE
-        .with_borrow_mut(|m| m.remove(&(lv.dim, key)))
+        .with_borrow_mut(|m| m.remove(&home(lv.dim, key)))
         .unwrap_or_default();
     release_stored(&mut ServerStorage(lv), stored, place, placed);
 }
@@ -1965,22 +1975,22 @@ pub(crate) fn return_refused_cargo(
         }
     });
     let place = |o| add(origin, o);
-    if let Some(mut list) = STORAGE.with_borrow_mut(|m| m.remove(&(dim, key))) {
+    if let Some(mut list) = STORAGE.with_borrow_mut(|m| m.remove(&home(dim, key))) {
         return_refused_stored(lv, origin, refused, &mut list);
         if !list.is_empty() {
-            STORAGE.with_borrow_mut(|m| m.insert((dim, key), list));
+            STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), list));
         }
     }
 
     let cleared: HashSet<[i32; 3]> = blocks.iter().map(|(o, _)| *o).collect();
     let (standing, mut refused_held) = HELD
         .with_borrow_mut(|m| {
-            let list = m.get_mut(&(dim, key))?;
+            let list = m.get_mut(&home(dim, key))?;
             let standing = prune_held_tanks(list, origin, &cleared, refused);
             let out = take_refused(list, origin, refused);
             list.retain(|(_, d)| !d.is_empty());
             if list.is_empty() {
-                m.remove(&(dim, key));
+                m.remove(&home(dim, key));
             }
             Some((standing, out))
         })
@@ -2072,7 +2082,7 @@ fn release_stored<T>(
 /// Every stack contraption `key` carries (`MountedStorageManager.getAllItems`), copied.
 pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
     STORAGE.with_borrow(|m| {
-        m.get(&(dim, key))
+        m.get(&home(dim, key))
             .map(|list| {
                 list.iter()
                     .flat_map(|(_, s)| s.iter().flatten().cloned())
@@ -2085,8 +2095,9 @@ pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
 /// What contraptions no longer kept (`keep(key)` false) carried is forgotten: their mounted
 /// storage and the other block entities' data ([`HELD`]) alike.
 pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {
-    STORAGE.with_borrow_mut(|m| m.retain(|(d, k), _| *d != dim || keep(*k)));
-    HELD.with_borrow_mut(|m| m.retain(|(d, k), _| *d != dim || keep(*k)));
+    // A train's carriage has no level of its own: it is kept or forgotten by `keep` alone.
+    STORAGE.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
+    HELD.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
 }
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
@@ -2110,7 +2121,7 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
         c
     };
     let mut blocks: Vec<Tag> = STORAGE.with_borrow(|m| {
-        m.get(&(dim, key)).map_or_else(Vec::new, |list| {
+        m.get(&home(dim, key)).map_or_else(Vec::new, |list| {
             list.iter()
                 .map(|(o, slots)| Tag::Compound(slots_nbt(o, slots)))
                 .collect()
@@ -2118,7 +2129,7 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
     });
     // Other block entities' data: marked `held`, with a deployer's and a tank's state.
     HELD.with_borrow(|m| {
-        for (o, d) in m.get(&(dim, key)).into_iter().flatten() {
+        for (o, d) in m.get(&home(dim, key)).into_iter().flatten() {
             let mut c = slots_nbt(o, &d.slots);
             let mut held = Compound::new();
             if let Some(data) = &d.data {
@@ -2268,10 +2279,10 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
         held.push(([x, y, z], d));
     }
     if !stored.is_empty() {
-        STORAGE.with_borrow_mut(|m| m.insert((lv.dim, key), stored));
+        STORAGE.with_borrow_mut(|m| m.insert(home(lv.dim, key), stored));
     }
     if !held.is_empty() {
-        HELD.with_borrow_mut(|m| m.insert((lv.dim, key), held));
+        HELD.with_borrow_mut(|m| m.insert(home(lv.dim, key), held));
     }
 }
 
@@ -2433,7 +2444,7 @@ impl actors::Probe for Reader<'_, '_> {
     }
     fn material(&self, filter: Option<&str>) -> u32 {
         STORAGE.with_borrow(|m| {
-            let Some(list) = m.get(&(self.lv.dim, self.key)) else {
+            let Some(list) = m.get(&home(self.lv.dim, self.key)) else {
                 return 0;
             };
             list.iter()
@@ -2642,7 +2653,7 @@ fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemSt
     let limit = slot_limit(lv, &stack);
     let dim = lv.dim;
     let left = STORAGE.with_borrow_mut(|m| {
-        let Some(list) = m.get_mut(&(dim, key)) else {
+        let Some(list) = m.get_mut(&home(dim, key)) else {
             return Some(stack);
         };
         // `ItemHandlerHelper.insertItem`: slot by slot, onto the same items or into an empty
@@ -3185,7 +3196,7 @@ fn take_one(lv: &ServerLevel<'_>, key: [i32; 3], local: [i32; 3]) -> Option<Item
     let dim = lv.dim;
     let host = &*lv.host;
     let filter = HELD.with_borrow(|m| {
-        let (_, d) = m.get(&(dim, key))?.iter().find(|(o, _)| *o == local)?;
+        let (_, d) = m.get(&home(dim, key))?.iter().find(|(o, _)| *o == local)?;
         let tag = d
             .engine
             .as_ref()?
@@ -3205,7 +3216,7 @@ fn extract_one(
     accepts: impl Fn(&ItemStack) -> bool,
 ) -> Option<ItemStack> {
     STORAGE.with_borrow_mut(|m| {
-        let list = m.get_mut(&(dim, key))?;
+        let list = m.get_mut(&home(dim, key))?;
         for (_, s) in list.iter_mut() {
             for slot in s.iter_mut() {
                 let Some(stack) = slot.as_ref() else {
@@ -3233,7 +3244,7 @@ fn with_held<R>(
 ) -> Option<R> {
     HELD.with_borrow_mut(|m| {
         let (_, data) = m
-            .get_mut(&(dim, key))?
+            .get_mut(&home(dim, key))?
             .iter_mut()
             .find(|(o, _)| *o == local)?;
         Some(f(data))
@@ -3553,7 +3564,7 @@ fn with_carried_tanks<R>(
     f: impl FnOnce(&mut [&mut create_engine::tank::Multi]) -> R,
 ) -> Option<R> {
     HELD.with_borrow_mut(|m| {
-        let list = m.get_mut(&(dim, key))?;
+        let list = m.get_mut(&home(dim, key))?;
         let mut tanks: Vec<&mut create_engine::tank::Multi> = list
             .iter_mut()
             .filter_map(|(_, d)| d.tank.as_mut())
@@ -3709,7 +3720,7 @@ pub fn psi_room(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) -> Optio
     let limit = slot_limit(lv, stack);
     let dim = lv.dim;
     Some(STORAGE.with_borrow(|m| {
-        m.get(&(dim, key))
+        m.get(&home(dim, key))
             .map_or(0, |list| room_in(list, stack, limit))
     }))
 }
@@ -3760,7 +3771,7 @@ pub fn psi_insert(
     let before = stack.count();
     let dim = lv.dim;
     let left = STORAGE.with_borrow_mut(|m| {
-        let Some(list) = m.get_mut(&(dim, key)) else {
+        let Some(list) = m.get_mut(&home(dim, key)) else {
             return Some(stack);
         };
         let mut left = stack.count();
@@ -3817,7 +3828,7 @@ pub fn psi_extract(
     }
     let dim = lv.dim;
     let taken = STORAGE.with_borrow_mut(|m| {
-        let list = m.get_mut(&(dim, key))?;
+        let list = m.get_mut(&home(dim, key))?;
         let mut out: Option<ItemStack> = None;
         for (_, s) in list.iter_mut() {
             for slot in s.iter_mut() {
@@ -4494,7 +4505,7 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
     let breaking = d.deployer.as_ref().and_then(|dp| dp.breaking);
     let line = show(&[0; 3], &d);
     let key = [i32::MIN + 1, pos[1], i32::MIN + 1];
-    HELD.with_borrow_mut(|m| m.insert((dim, key), vec![([0; 3], d)]));
+    HELD.with_borrow_mut(|m| m.insert(home(dim, key), vec![([0; 3], d)]));
     expect_back(lv, key, |o| add(pos, o), |_| true);
     // The block stays: it is found again as a loaded one is, taking what waits for it.
     let state = lv.block(pos);
@@ -4994,12 +5005,12 @@ mod tests {
                     crate::glue::trains::test_server::TestServer::with_carts(&[], |_| {});
                 let lv = s.level();
                 let kind_of = |lv: &ServerLevel<'_>| {
-                    HELD.with_borrow_mut(|m| m.remove(&(lv.dim, key)))
+                    HELD.with_borrow_mut(|m| m.remove(&home(lv.dim, key)))
                         .map(|list| list[0].1.entity_kind.clone())
                 };
                 HELD.with_borrow_mut(|m| {
                     m.insert(
-                        (lv.dim, key),
+                        home(lv.dim, key),
                         vec![([1, 0, 0], chest(Some("minecraft:chest")))],
                     )
                 });
@@ -5503,23 +5514,31 @@ mod tests {
     #[test]
     fn retain_storage_forgets_what_unkept_contraptions_carried_in_both_maps() {
         let (kept, gone) = ([1, 0, 0], [2, 0, 0]);
+        let train = [i32::MIN, 5, 0];
+        let all = [
+            (Some(0), kept),
+            (Some(0), gone),
+            (Some(1), gone),
+            (None, train),
+        ];
         STORAGE.with_borrow_mut(|m| {
-            for key in [(0, kept), (0, gone), (1, gone)] {
+            for key in all {
                 m.insert(key, Vec::new());
             }
         });
         HELD.with_borrow_mut(|m| {
-            for key in [(0, kept), (0, gone), (1, gone)] {
+            for key in all {
                 m.insert(key, Vec::new());
             }
         });
+        // A train's carriage is judged by `keep` in whichever level the pass runs.
         retain_storage(0, |key| key == kept);
-        let keys = |m: Vec<&(usize, [i32; 3])>| {
+        let keys = |m: Vec<&Home>| {
             let mut keys: Vec<_> = m.into_iter().copied().collect();
             keys.sort();
             keys
         };
-        let expected = [(0, kept), (1, gone)];
+        let expected = [(Some(0), kept), (Some(1), gone)];
         assert_eq!(STORAGE.with_borrow(|m| keys(m.keys().collect())), expected);
         assert_eq!(HELD.with_borrow(|m| keys(m.keys().collect())), expected);
     }
@@ -5581,7 +5600,7 @@ mod tests {
                     Some(&Tag::List(vec![block(0), block(1), block(2)])),
                 );
                 let amounts: Vec<u32> = HELD.with_borrow_mut(|m| {
-                    m.remove(&(lv.dim, key))
+                    m.remove(&home(lv.dim, key))
                         .unwrap()
                         .iter()
                         .map(|(_, d)| d.tank.unwrap().tank.amount)

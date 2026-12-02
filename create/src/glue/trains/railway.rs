@@ -38,6 +38,10 @@ pub struct Trains;
 thread_local! {
     /// Scratch for a tick's train events, kept to not allocate.
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// The levels each train was last sent to, to tell the clients of a level it left and send
+    /// a level it entered the whole train.
+    static SENT: RefCell<std::collections::HashMap<u32, Vec<usize>>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 impl Subsystem for Trains {
@@ -68,6 +72,7 @@ impl Subsystem for Trains {
         visuals::forget();
         super::actors::forget();
         riding::forget();
+        SENT.with_borrow_mut(std::collections::HashMap::clear);
     }
 
     /// A rider getting off a carriage's seat is let off where Create lets them off.
@@ -127,7 +132,7 @@ impl Subsystem for Trains {
         if !trains.is_empty() {
             data.insert(
                 "trains".into(),
-                saved::trains_to_nbt(&*lv.host, &trains, &|id| riding::riders_of(dim, id), &|t| {
+                saved::trains_to_nbt(&*lv.host, &trains, &riding::riders_of, &|t| {
                     super::cargo::to_nbt(lv, t.id, t.cars.len())
                 }),
             );
@@ -414,7 +419,7 @@ impl Subsystem for Trains {
         };
         let dim = lv.dim;
         let ids: Vec<u32> =
-            with_world(|w| w.railway.in_dim(dim).map(|t| t.id).collect()).unwrap_or_default();
+            with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
         let mut lv = lv;
         send_trains_to(&mut lv, &[player], &ids, true);
     }
@@ -437,14 +442,14 @@ fn send_trains_to(lv: &mut ServerLevel<'_>, players: &[PlayerRef], ids: &[u32], 
         let r = &mut w.railway;
         let mut out = Vec::new();
         for t in r.trains.iter_mut().filter(|t| ids.contains(&t.id)) {
-            if !t.train.bound {
+            if !t.train.bound || !t.train.in_levels().any(|d| d == dim) {
                 continue;
             }
             let full = full || t.fresh;
             t.fresh = false;
             t.sent_tick = tick;
             t.sent_edge = t.train.points.first().map_or(0, |p| p.edge);
-            out.push(t.motion(&r.net, CURVE_UPDATE_TICKS, full));
+            out.push(t.motion(&r.net, CURVE_UPDATE_TICKS, full, dim));
         }
         out
     })
@@ -566,7 +571,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut events = EVENTS.take();
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
-    let (due, fresh, lights) = with_world(|w| {
+    let (due, fresh, left, lights) = with_world(|w| {
         w.ensure_railway();
         // The stations a train stands at, before and after: a station's comparators read
         // `trainPresent`, a signal's whether it is red.
@@ -589,20 +594,50 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
         }
         observed.append(&mut w.railway.observer_changes);
         let r = &w.railway;
-        let due: Vec<(usize, u32)> = events
-            .iter()
-            .filter_map(|e| {
-                let t = r.trains.iter().find(|t| t.id == e.id)?;
-                t.due(&r.net, tick, e).then_some((t.column.0, e.id))
-            })
-            .collect();
-        let fresh: Vec<(usize, u32)> = r
-            .trains
-            .iter()
-            .filter(|t| t.fresh && t.train.bound)
-            .map(|t| (t.column.0, t.id))
-            .collect();
-        (due, fresh, lights)
+        // Each train goes to the players of every level it is in.
+        let mut due: Vec<(usize, u32)> = Vec::new();
+        for e in events.iter() {
+            if let Some(t) = r.trains.iter().find(|t| t.id == e.id)
+                && t.due(&r.net, tick, e)
+            {
+                due.extend(t.train.in_levels().map(|d| (d, e.id)));
+            }
+        }
+        let mut fresh: Vec<(usize, u32)> = Vec::new();
+        for t in r.trains.iter().filter(|t| t.fresh && t.train.bound) {
+            fresh.extend(t.train.in_levels().map(|d| (d, t.id)));
+        }
+        // A level a train came into gets it whole, a level it left is told to forget it.
+        let mut left: Vec<(usize, u32)> = Vec::new();
+        SENT.with_borrow_mut(|sent| {
+            for t in r.trains.iter().filter(|t| t.train.bound) {
+                let known = sent.get(&t.id);
+                if known.is_some_and(|k| {
+                    t.train.in_levels().all(|d| k.contains(&d))
+                        && k.iter().all(|d| t.train.in_levels().any(|x| x == *d))
+                }) {
+                    continue;
+                }
+                let mut now: Vec<usize> = t.train.in_levels().collect();
+                now.sort_unstable();
+                now.dedup();
+                if let Some(k) = known {
+                    left.extend(k.iter().filter(|d| !now.contains(d)).map(|d| (*d, t.id)));
+                    fresh.extend(now.iter().filter(|d| !k.contains(d)).map(|d| (*d, t.id)));
+                } else if !t.fresh {
+                    fresh.extend(now.iter().map(|d| (*d, t.id)));
+                }
+                sent.insert(t.id, now);
+            }
+            if sent.len() > r.trains.len() {
+                sent.retain(|id, _| r.trains.iter().any(|t| t.id == *id));
+            }
+        });
+        for list in [&mut due, &mut fresh] {
+            list.sort_unstable();
+            list.dedup();
+        }
+        (due, fresh, left, lights)
     })
     .unwrap_or_default();
     // Saved with the column it stands in: the one it left and the one it is in save again.
@@ -617,6 +652,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     if observed.is_empty()
         && fresh.is_empty()
         && due.is_empty()
+        && left.is_empty()
         && lights.is_empty()
         && crashes.is_empty()
     {
@@ -644,6 +680,9 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
                 send_trains(&mut at, &ids, full);
             }
         }
+        for &(_, id) in left.iter().filter(|l| l.0 == dim) {
+            send_train_clear(&mut at, id);
+        }
         tracks::lights_changed(&mut at, &lights);
         for c in crashes.iter().filter(|c| c.dim == dim) {
             crashed(&mut at, c);
@@ -669,8 +708,8 @@ fn crashed(lv: &mut ServerLevel<'_>, c: &create_engine::trains::Crash) {
         );
     }
     for (k, &train) in c.trains.iter().enumerate() {
-        let drivers = super::controls::drivers(lv.dim, train);
-        for (_, _, rider) in riding::riders_of(lv.dim, train) {
+        let drivers = super::controls::drivers(train);
+        for (_, _, rider) in riding::riders_of(train) {
             if drivers.contains(&rider) {
                 continue;
             }
@@ -707,7 +746,7 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
     );
     let wanted: Vec<Wanted> = with_world(|w| {
         w.railway
-            .in_dim(dim)
+            .homed_in(dim)
             .filter_map(|t| {
                 let s = t.schedule.as_ref()?;
                 let at = t.runtime.probes_wanted(s);
@@ -772,8 +811,13 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                     let key = (name(&freq[0]), name(&freq[1]));
                     with_world(|w| w.dims[dim].links.any_power(&key)).map_or(0, i32::from)
                 }
+                // The station's own level (`Train.getCurrentStation` is in its dimension).
                 Condition::Unloaded => station.map_or(0, |s| {
-                    i32::from(!lv.level.entity_ticking(&*lv.host, s.pos).unwrap_or(true))
+                    let ticking = level_id(s.dim)
+                        .and_then(|id| lv.host.level(&id))
+                        .and_then(|l| l.entity_ticking(&*lv.host, s.pos))
+                        .unwrap_or(true);
+                    i32::from(!ticking)
                 }),
                 _ => 0,
             };

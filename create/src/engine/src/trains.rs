@@ -171,6 +171,10 @@ pub struct Train {
 /// crosses by, and how much of it shows (`cutoff`: 0 whole, 0 to 1 fading out at the front, -1 to
 /// 0 fading in at the back). Its anchors beyond a portal are on the line from the wheel to the
 /// portal.
+///
+/// Create has no upside-down bogey (`AbstractBogeyBlock.canBeUpsideDown` is false and nothing
+/// overrides it; `CarriageBogey`'s constructor keeps `type.canBeUpsideDown() && upsideDown`), so
+/// `pivoted`'s +-1 for one and the stress of a flipped pair are not needed here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dimensional {
     pub dim: usize,
@@ -180,6 +184,9 @@ pub struct Dimensional {
     /// Ticks since no point of the carriage was in this level (`discardTicks`).
     pub discard_ticks: i32,
     pub cutoff: f32,
+    /// The display for this level exists (`entity != null`); the glue sets it once it has made
+    /// the display group and clears it when the group goes.
+    pub shown: bool,
 }
 
 impl Dimensional {
@@ -191,6 +198,7 @@ impl Dimensional {
             pivot: None,
             discard_ticks: 0,
             cutoff: 0.0,
+            shown: false,
         }
     }
 
@@ -266,6 +274,14 @@ impl Dimensional {
         }
     }
 
+    /// The range that shows (`updateRenderedCutoff`).
+    pub fn range(&self, bogey_spacing: i32) -> LocalRange {
+        LocalRange {
+            min: self.min_allowed_local_coord(bogey_spacing),
+            max: self.max_allowed_local_coord(bogey_spacing),
+        }
+    }
+
     /// `maxAllowedLocalCoord`: the highest.
     pub fn max_allowed_local_coord(&self, bogey_spacing: i32) -> i32 {
         if self.cutoff >= 0.0 {
@@ -277,6 +293,50 @@ impl Dimensional {
                 as i32
         }
     }
+}
+
+/// Which local coordinates along a carriage show in a level (`portalCutoffMin`, `portalCutoffMax`):
+/// those strictly between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalRange {
+    pub min: i32,
+    pub max: i32,
+}
+
+impl LocalRange {
+    /// The whole carriage shows (`notInPortal`).
+    pub const WHOLE: LocalRange = LocalRange {
+        min: i32::MIN,
+        max: i32::MAX,
+    };
+
+    /// `CarriageContraption.isHiddenInPortal(int)`: outside the range or on its edge (`atSeam`).
+    pub fn hides(self, coord: i32) -> bool {
+        self != Self::WHOLE && (coord <= self.min || coord >= self.max)
+    }
+}
+
+/// The local coordinate along the carriage of the block at offset `o` in a train assembled
+/// facing `heading` (`CarriageContraption.isHiddenInPortal(BlockPos)`: its axis's coordinate times
+/// minus the assembly direction's step, and the assembly direction is the way back).
+pub fn block_coord(heading: [i32; 2], o: [i32; 3]) -> i32 {
+    o[0] * heading[0] + o[2] * heading[1]
+}
+
+/// The coordinate the Flywheel visual hides a bogey by (`CarriageContraptionVisual.checkCarriage`:
+/// 0 for the leading bogey, else `bogeySpacing` times the step of the assembly direction's
+/// counterclockwise side). That side's step is the opposite of the heading's along z, so the
+/// sign is as Create has it, not the block coordinate's.
+pub fn bogey_coord(heading: [i32; 2], bogey_spacing: i32, leading: bool) -> i32 {
+    if leading {
+        return 0;
+    }
+    let step = if heading[0] != 0 {
+        heading[0]
+    } else {
+        -heading[1]
+    };
+    bogey_spacing * step
 }
 
 /// What a tick did.
@@ -1151,6 +1211,67 @@ impl Train {
         (dim == trail.dim(g)).then_some(dim)
     }
 
+    /// The pose of carriage `c` in level `dim` (its pivot as `carriage_pose` has it, and its front):
+    /// that of `carriage_pose` while it is in one level, else from its anchors there
+    /// (`alignEntity`). None while it is not in `dim`.
+    pub fn level_pose(
+        &self,
+        g: &Graph,
+        c: usize,
+        dim: usize,
+        heading: [i32; 2],
+    ) -> Option<(Vec3, Vec3)> {
+        let d = self.presence.get(c)?.iter().find(|d| d.dim == dim)?;
+        if !self.present_in_multiple_dimensions(c) {
+            return Some(self.carriage_pose(g, c));
+        }
+        let (anchor, [Some(a), Some(b)]) = (d.position_anchor?, d.rotation_anchors) else {
+            return None;
+        };
+        let front = unit(sub(a, b));
+        Some((
+            crate::train_controls::Frame::at_anchor(anchor, front, heading).pivot,
+            front,
+        ))
+    }
+
+    /// Bogey `b` of carriage `c` in level `dim`: where it is when it is in that level itself, else
+    /// carried with the carriage (`CarriageContraptionEntityRenderer.translateBogey`: its place
+    /// in the carriage, flat). None while the carriage is not in `dim`.
+    pub fn level_bogey_pose(
+        &self,
+        g: &Graph,
+        c: usize,
+        b: usize,
+        dim: usize,
+        heading: [i32; 2],
+    ) -> Option<(Vec3, Vec3)> {
+        let (pivot, front) = self.level_pose(g, c, dim, heading)?;
+        if self.bogey_dim(g, b) == Some(dim) {
+            return Some(self.bogey_pose(g, b));
+        }
+        let s = self.carriages[c];
+        let back = if b == s.first {
+            0.0
+        } else {
+            f64::from(s.bogey_spacing)
+        };
+        Some((
+            sub(pivot, scale(front, back)),
+            unit([front[0], 0.0, front[2]]),
+        ))
+    }
+
+    /// What of carriage `c` shows in level `dim` (`updateRenderedCutoff`).
+    pub fn level_range(&self, c: usize, dim: usize) -> LocalRange {
+        self.presence
+            .get(c)
+            .and_then(|l| l.iter().find(|d| d.dim == dim))
+            .map_or(LocalRange::WHOLE, |d| {
+                d.range(self.carriages[c].bogey_spacing)
+            })
+    }
+
     /// `CarriageBogey.getStress`: the wheel spacing less how far apart the wheels are, none while
     /// the bogey is in no one level.
     fn bogey_stress(&self, g: &Graph, b: usize) -> f64 {
@@ -1187,6 +1308,11 @@ impl Train {
         }
     }
 
+    /// The levels the train's carriages are in (a level once for each carriage in it).
+    pub fn in_levels(&self) -> impl Iterator<Item = usize> + '_ {
+        self.presence.iter().flatten().map(|d| d.dim)
+    }
+
     /// `presentInMultipleDimensions`.
     pub fn present_in_multiple_dimensions(&self, c: usize) -> bool {
         self.presence.get(c).is_some_and(|d| d.len() > 1)
@@ -1213,8 +1339,8 @@ impl Train {
         self.manage_entities(g);
     }
 
-    /// `Carriage.manageEntities`: a level no point of the carriage is in any more is dropped
-    /// after a few ticks (`discardTicks`).
+    /// `Carriage.manageEntities`: a level no point of the carriage is in any more is dropped at
+    /// once while it has no display (`entity == null`), else after a few ticks (`discardTicks`).
     pub fn manage_entities(&mut self, g: &Graph) {
         for (c, shape) in self.carriages.iter().enumerate() {
             let Some(list) = self.presence.get_mut(c) else {
@@ -1226,6 +1352,9 @@ impl Train {
                 if wheels.iter().any(|p| p.dim(g) == d.dim) {
                     d.discard_ticks = 0;
                     return true;
+                }
+                if !d.shown {
+                    return false;
                 }
                 d.discard_ticks += 1;
                 d.discard_ticks <= 4
@@ -2138,13 +2267,21 @@ pub struct Pose {
     pub pitch: f32,
 }
 
-/// A train's motion as clients get it: each carriage's pose, each bogey's size and pose, the
-/// way it faced when assembled, and each carriage's blocks (only when clients must learn them).
+/// A carriage in the level a message is for: its pose there and what of it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarPose {
+    pub pose: Pose,
+    pub range: LocalRange,
+}
+
+/// A train's motion in one level as clients there get it: each carriage's pose in that level (none
+/// where it is not in it), each bogey's size and pose, the way it faced when assembled, and each
+/// carriage's blocks (only when clients must learn them).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub id: u32,
     pub heading: [i32; 2],
-    pub cars: Vec<Pose>,
+    pub cars: Vec<Option<CarPose>>,
     pub bogeys: Vec<(BogeySize, Pose)>,
     pub blocks: Option<Vec<CarBlocks>>,
 }
@@ -2177,10 +2314,11 @@ fn get_pose(d: &[u8], k: usize) -> Option<Pose> {
 
 impl Motion {
     /// The message: id, heading, carriage and bogey counts, whether blocks follow; each
-    /// carriage's pose; each bogey's size and pose; then each carriage's block count and
-    /// blocks. A message of the id alone clears the train.
+    /// carriage's presence byte, then (when present) its pose and the range that shows; each
+    /// bogey's size and pose; then each carriage's block count and blocks. A message of the id
+    /// alone clears the train.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + 48 * self.cars.len() + 49 * self.bogeys.len());
+        let mut out = Vec::with_capacity(8 + 57 * self.cars.len() + 49 * self.bogeys.len());
         out.extend_from_slice(&self.id.to_le_bytes());
         out.push(
             HEADINGS
@@ -2192,7 +2330,12 @@ impl Motion {
         out.push(self.bogeys.len().min(255) as u8);
         out.push(u8::from(self.blocks.is_some()));
         for c in self.cars.iter().take(255) {
-            put_pose(&mut out, c);
+            out.push(u8::from(c.is_some()));
+            if let Some(c) = c {
+                put_pose(&mut out, &c.pose);
+                out.extend_from_slice(&c.range.min.to_le_bytes());
+                out.extend_from_slice(&c.range.max.to_le_bytes());
+            }
         }
         for (size, p) in self.bogeys.iter().take(255) {
             out.push(u8::from(*size == BogeySize::Large));
@@ -2229,8 +2372,24 @@ impl Motion {
         let mut k = 8;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
-            cars.push(get_pose(d, k).ok_or(Some(id))?);
-            k += 48;
+            let here = *d.get(k).ok_or(Some(id))? != 0;
+            k += 1;
+            if !here {
+                cars.push(None);
+                continue;
+            }
+            let pose = get_pose(d, k).ok_or(Some(id))?;
+            let range = d.get(k + 48..k + 56).ok_or(Some(id))?;
+            let i =
+                |j: usize| i32::from_le_bytes([range[j], range[j + 1], range[j + 2], range[j + 3]]);
+            cars.push(Some(CarPose {
+                pose,
+                range: LocalRange {
+                    min: i(0),
+                    max: i(4),
+                },
+            }));
+            k += 56;
         }
         let mut bogeys = Vec::with_capacity(n_bogeys);
         for _ in 0..n_bogeys {
@@ -2273,8 +2432,8 @@ impl Motion {
 impl TrainOnTrack {
     /// Its motion now and as it will be `ticks` later at this speed along its path, for
     /// clients to draw in between: each carriage turning about its pivot, each bogey about
-    /// its anchor.
-    pub fn motion(&self, net: &Network, ticks: u64, full: bool) -> Motion {
+    /// its anchor. For the players of level `dim`: a carriage not in it has no pose.
+    pub fn motion(&self, net: &Network, ticks: u64, full: bool, dim: usize) -> Motion {
         let g = &net.graph;
         let mut ahead = self.train.clone();
         let mut path = ahead
@@ -2304,7 +2463,15 @@ impl TrainOnTrack {
             }
         };
         let cars = (0..self.train.carriages.len())
-            .map(|c| pose(self.train.carriage_pose(g, c), ahead.carriage_pose(g, c)))
+            .map(|c| {
+                let now = self.train.level_pose(g, c, dim, self.heading)?;
+                // A carriage across a portal has no anchors ahead: it stands for the update.
+                let then = ahead.level_pose(g, c, dim, self.heading)?;
+                Some(CarPose {
+                    pose: pose(now, then),
+                    range: self.train.level_range(c, dim),
+                })
+            })
             .collect();
         let bogeys = (0..self.train.bogeys.len())
             .map(|b| {
@@ -2755,14 +2922,23 @@ impl Railway {
         curves.any(|(dim, c)| c.revision != self.curves_seen.get(dim).copied().unwrap_or(0))
     }
 
-    /// Builds the graph again if track, stations, signals or `curves` (each level's, by its
-    /// index) changed (`revision`): trains are found on it again, and those navigating look for
-    /// their path again.
-    /// The trains standing in level `dim` (by `column`), for the glue's per-level passes.
-    pub fn in_dim(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
+    /// The trains with a carriage in level `dim` (`Carriage.entities` has it), for the glue's
+    /// per-level passes: a train across a portal is in both levels.
+    pub fn present_in(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
+        self.trains
+            .iter()
+            .filter(move |t| t.train.bound && t.train.in_levels().any(|d| d == dim))
+    }
+
+    /// The trains whose first wheel is in level `dim` (their `column`'s level, where they are
+    /// saved), for passes that treat a train once: its schedule's probes, its signal lead.
+    pub fn homed_in(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
         self.trains.iter().filter(move |t| t.column.0 == dim)
     }
 
+    /// Builds the graph again if track, stations, signals or `curves` (each level's, by its
+    /// index) changed (`revision`): trains are found on it again, and those navigating look for
+    /// their path again.
     pub fn ensure<'a>(
         &mut self,
         curves: impl Iterator<Item = (usize, &'a Curves)> + Clone,
@@ -3853,8 +4029,8 @@ mod tests {
         r.ensure(std::iter::once((0, &l_curves())));
         let i = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
         r.trains[i].cars = vec![vec![([0, 0, 0], 7), ([0, 1, 0], 9)]];
-        let m = r.trains[i].motion(&r.net, 2, true);
-        let c = m.cars[0];
+        let m = r.trains[i].motion(&r.net, 2, true, 0);
+        let c = m.cars[0].expect("in level 0").pose;
         assert_eq!((c.yaw, c.yaw_rate, c.pitch), (0.0, 0.0, 0.0));
         assert!((c.at[0] + 29.5).abs() < 1e-6 && c.at[2] == 0.5);
         assert_eq!(m.bogeys.len(), 1);
@@ -3873,8 +4049,8 @@ mod tests {
             r.tick(&mut events);
         }
         r.tick(&mut events);
-        let m = r.trains[i].motion(&r.net, 2, false);
-        let c = m.cars[0];
+        let m = r.trains[i].motion(&r.net, 2, false, 0);
+        let c = m.cars[0].expect("in level 0").pose;
         assert!(c.yaw < 0.0 && c.yaw > -90.0, "{}", c.yaw);
         assert!(c.yaw_rate < 0.0, "{}", c.yaw_rate);
         assert!(r.trains[i].due(&r.net, 1000, &events[0]));
@@ -4115,7 +4291,7 @@ mod tests {
         let d = |a: usize, b: usize| distance(t.anchor(g, a), t.anchor(g, b));
         assert!((d(0, 1) - 3.0).abs() < 0.05 && (d(2, 3) - 5.0).abs() < 0.05);
         // Each carriage and bogey is its own part for clients.
-        let m = r.trains[i].motion(&r.net, 2, true);
+        let m = r.trains[i].motion(&r.net, 2, true, 0);
         assert_eq!((m.cars.len(), m.bogeys.len()), (3, 4));
         assert_eq!(Motion::decode(&m.encode()), Ok(m));
     }
@@ -4489,9 +4665,13 @@ mod tests {
         let g = &r.net.graph;
         let mut t = straddling_train(&r.net);
         t.travel(g, 16.25, &mut Control::Steer(0), false);
-        // Every wheel is in the second level now, the first level still counted.
+        // Every wheel is in the second level now, the first level still counted. Both have
+        // their displays (`entity != null`).
         assert_eq!(t.presence[0].len(), 2);
         assert!(t.points.iter().all(|p| p.dim(g) == 1));
+        for d in &mut t.presence[0] {
+            d.shown = true;
+        }
         for _ in 0..4 {
             t.manage_entities(g);
             assert_eq!(t.presence[0].len(), 2);
@@ -4506,6 +4686,131 @@ mod tests {
             t.manage_entities(g);
         }
         assert_eq!(t.presence[0].len(), 1);
+    }
+
+    #[test]
+    fn a_level_with_no_display_yet_is_dropped_at_once() {
+        // `Carriage.manageEntities`: `entity == null && discard` removes the entry at once.
+        let r = portal_railway();
+        let g = &r.net.graph;
+        let mut t = straddling_train(&r.net);
+        t.travel(g, 16.25, &mut Control::Steer(0), false);
+        assert_eq!(t.presence[0].len(), 2);
+        t.presence[0].iter_mut().find(|d| d.dim == 1).unwrap().shown = true;
+        t.manage_entities(g);
+        // The first level had none: gone. The second has, and no wheel left it.
+        assert_eq!(t.presence[0].len(), 1);
+        assert_eq!(t.presence[0][0].dim, 1);
+    }
+
+    #[test]
+    fn the_blocks_a_cutoff_hides_are_those_outside_it_and_on_its_seam() {
+        assert!(!LocalRange::WHOLE.hides(0) && !LocalRange::WHOLE.hides(i32::MAX));
+        // Fading out at the front (`min` -2 for a spacing of 3 at 0.55): -2 is on the seam.
+        let beyond = LocalRange {
+            min: -2,
+            max: i32::MAX,
+        };
+        assert_eq!(
+            [-3, -2, -1, 0, 5].map(|c| beyond.hides(c)),
+            [true, true, false, false, false]
+        );
+        let behind = LocalRange {
+            min: i32::MIN,
+            max: -1,
+        };
+        assert_eq!(
+            [-3, -2, -1, 0].map(|c| behind.hides(c)),
+            [false, false, true, true]
+        );
+        // A carriage whole in one level hides nothing; the same range both ways hides all.
+        let none = LocalRange {
+            min: i32::MAX,
+            max: i32::MAX,
+        };
+        assert!(none.hides(0) && none.hides(i32::MIN));
+    }
+
+    #[test]
+    fn a_block_is_along_the_carriage_by_the_way_its_train_faced_and_a_bogey_by_create_s_sign() {
+        // `isHiddenInPortal(BlockPos)`: the axis's coordinate times minus the assembly
+        // direction's step, the assembly direction being opposite the heading.
+        assert_eq!(block_coord([1, 0], [3, 7, 5]), 3);
+        assert_eq!(block_coord([-1, 0], [3, 7, 5]), -3);
+        assert_eq!(block_coord([0, 1], [3, 7, 5]), 5);
+        assert_eq!(block_coord([0, -1], [3, 7, 5]), -5);
+        // `CarriageContraptionVisual`: the trailing bogey at spacing times the step of the
+        // assembly direction's counterclockwise side (west -> south +1, east -> north -1,
+        // north -> west -1, south -> east +1), the leading one at 0.
+        assert_eq!(
+            [[1, 0], [-1, 0], [0, 1], [0, -1]].map(|h| bogey_coord(h, 3, false)),
+            [3, -3, -3, 3]
+        );
+        assert_eq!(bogey_coord([0, 1], 3, true), 0);
+    }
+
+    #[test]
+    fn a_carriage_over_a_portal_has_a_pose_in_each_level_it_is_in() {
+        let mut r = portal_railway();
+        let mut t = straddling_train(&r.net);
+        t.travel(&r.net.graph, 12.25, &mut Control::Steer(0), false);
+        let g = &r.net.graph;
+        let east = [1.0, 0.0, 0.0];
+        // Its anchors a block over the track: the pivot is under the leading anchor.
+        let (pivot, front) = t.level_pose(g, 0, 1, [1, 0]).unwrap();
+        assert!(near(pivot, [101.25, 64.0, 0.5]) && near(front, east));
+        let (pivot, front) = t.level_pose(g, 0, 0, [1, 0]).unwrap();
+        assert!(near(pivot, [42.25, 64.0, 0.5]) && near(front, east));
+        assert_eq!(t.level_pose(g, 0, 2, [1, 0]), None);
+        // The leading bogey is in the second level and drawn there where it is; in the first it
+        // is carried with the carriage. The trailing one, the other way about.
+        let pose = |b, dim| t.level_bogey_pose(g, 0, b, dim, [1, 0]).unwrap();
+        assert!(near(pose(0, 1).0, [101.25, 64.0, 0.5]));
+        assert!(near(pose(0, 0).0, [42.25, 64.0, 0.5]));
+        assert!(near(pose(1, 0).0, [39.25, 64.0, 0.5]));
+        assert!(near(pose(1, 1).0, [98.25, 64.0, 0.5]));
+        assert_eq!(
+            t.level_range(0, 1),
+            LocalRange {
+                min: -2,
+                max: i32::MAX
+            }
+        );
+        assert_eq!(
+            t.level_range(0, 0),
+            LocalRange {
+                min: i32::MIN,
+                max: -1
+            }
+        );
+        assert_eq!(t.level_range(0, 2), LocalRange::WHOLE);
+        // Both levels have the train; a third does not.
+        let i = push(&mut r, t);
+        assert!([0, 1].iter().all(|d| r.present_in(*d).count() == 1));
+        assert_eq!(r.present_in(2).count(), 0);
+        // And clients of each level get its pose there, with what shows, or none.
+        r.trains[i].cars = vec![vec![([0, 0, 0], 7)]];
+        let [m0, m1, m2] = [0, 1, 2].map(|d| r.trains[i].motion(&r.net, 2, true, d));
+        assert_eq!(
+            m0.cars[0].unwrap().range,
+            LocalRange {
+                min: i32::MIN,
+                max: -1
+            }
+        );
+        assert_eq!(
+            m1.cars[0].unwrap().range,
+            LocalRange {
+                min: -2,
+                max: i32::MAX
+            }
+        );
+        assert!(near(m1.cars[0].unwrap().pose.at, [101.25, 64.0, 0.5]));
+        assert!(near(m0.cars[0].unwrap().pose.at, [42.25, 64.0, 0.5]));
+        assert_eq!(m2.cars, [None]);
+        for m in [m0, m1, m2] {
+            assert_eq!(Motion::decode(&m.encode()), Ok(m));
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@
 
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, LevelRef, ServerHost, Tag};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
 
@@ -22,10 +22,15 @@ pub const MODES: [&str; 6] = ["all", "north", "east", "south", "west", "none"];
 
 /// The station's door control (0: all).
 pub fn mode(lv: &ServerLevel<'_>, pos: [i32; 3]) -> u8 {
-    let Some(e) = lv.host.block_entity(lv.level, pos) else {
+    mode_in(&*lv.host, lv.level, pos)
+}
+
+/// The door control of the station at `pos` of `level`.
+fn mode_in(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> u8 {
+    let Some(e) = host.block_entity(level, pos) else {
         return 0;
     };
-    match e.data(&*lv.host).and_then(|d| d.get(&KEY.into()).cloned()) {
+    match e.data(host).and_then(|d| d.get(&KEY.into()).cloned()) {
         Some(Tag::Int(m)) => m.rem_euclid(MODES.len() as i32) as u8,
         _ => 0,
     }
@@ -81,8 +86,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     );
     let trains: Vec<(u32, Option<Place>, Vec<CarDoors>)> = with_world(|w| {
         let r = &w.railway;
-        r.in_dim(dim)
-            .filter(|t| t.train.bound)
+        r.present_in(dim)
             .filter_map(|t| {
                 let cars: Vec<CarDoors> = t
                     .cars
@@ -117,7 +121,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                             }
                         }
                         let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-                        let (pivot, front) = t.train.carriage_pose(&r.net.graph, c);
+                        let (pivot, front) = t.train.level_pose(&r.net.graph, c, dim, t.heading)?;
                         let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
                         let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
                         Some((c, doors, centre, quarter, pivot))
@@ -135,7 +139,11 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     .unwrap_or_default();
     let mut changes: Vec<Change> = Vec::new();
     for (id, station, cars) in trains {
-        let mode = station.map(|p| mode(lv, p.pos));
+        // The station's block entity is in the station's own level.
+        let mode = station.and_then(|p| {
+            let level = crate::glue::world::level_id(p.dim).and_then(|id| lv.host.level(&id))?;
+            Some(mode_in(&*lv.host, level, p.pos))
+        });
         for (c, doors, centre, quarter, pivot) in cars {
             for (o, s, open, facing) in doors {
                 // `getDoorFacing`: the positive way along its axis, turned outward from the

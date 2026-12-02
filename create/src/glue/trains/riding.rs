@@ -39,11 +39,11 @@ pub fn forget() {
     PENDING.with_borrow_mut(Vec::clear);
 }
 
-/// The riders of train `train` in level `dim`, to save with it: carriage, seat and UUID.
-pub fn riders_of(dim: usize, train: u32) -> Vec<(u16, [i32; 3], u128)> {
+/// The riders of train `train`, in whichever level, to save with it: carriage, seat and UUID.
+pub fn riders_of(train: u32) -> Vec<(u16, [i32; 3], u128)> {
     SEATED.with_borrow(|s| {
         s.iter()
-            .filter(|s| s.dim == dim && s.at.train == train)
+            .filter(|s| s.at.train == train)
             .map(|s| (s.at.car, s.at.local, s.rider))
             .collect()
     })
@@ -123,7 +123,7 @@ pub fn is_seat(host: &dyn ServerHost, state: crate::platform::BlockState) -> boo
         .is_some_and(|(name, _)| name.starts_with("create:") && name.ends_with("_seat"))
 }
 
-/// The carriage's frame now.
+/// The carriage's frame now in level `dim`, none while it is not in it.
 fn frame(dim: usize, at: Target) -> Option<Frame> {
     with_world(|w| {
         let r = &w.railway;
@@ -132,10 +132,8 @@ fn frame(dim: usize, at: Target) -> Option<Frame> {
             .iter()
             .find(|t| t.id == at.train && t.train.bound)?;
         let c = usize::from(at.car);
-        (c < t.train.carriages.len()).then(|| {
-            let (pivot, front) = t.train.carriage_pose(&r.net.graph, c);
-            Frame::new(pivot, front, t.heading)
-        })
+        let (pivot, front) = t.train.level_pose(&r.net.graph, c, dim, t.heading)?;
+        Some(Frame::new(pivot, front, t.heading))
     })
     .flatten()
 }
@@ -168,9 +166,8 @@ pub fn sit(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target) {
 /// `at`. Whether it sat.
 pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: Target) -> bool {
     let taken = SEATED.with_borrow(|s| {
-        s.iter().any(|s| {
-            s.dim == dim && s.at.train == at.train && s.at.car == at.car && s.at.local == at.local
-        })
+        s.iter()
+            .any(|s| s.at.train == at.train && s.at.car == at.car && s.at.local == at.local)
     });
     if taken {
         return false;
@@ -229,13 +226,13 @@ pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32) {
     }
 }
 
-/// The players riding train `train`'s seats in level `dim` are let off (a train taken apart).
+/// The players riding train `train`'s seats, in whichever level, are let off (a train taken
+/// apart).
 pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
-    let dim = lv.dim;
     let gone: Vec<Seated> = SEATED.with_borrow_mut(|s| {
         let (gone, kept) = std::mem::take(s)
             .into_iter()
-            .partition(|s| s.dim == dim && s.at.train == train);
+            .partition(|s| s.at.train == train);
         *s = kept;
         gone
     });
