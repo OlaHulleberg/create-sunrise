@@ -4723,12 +4723,20 @@ impl CreateWorld {
         self.write_belt_items(dim, controller, items, None, false);
     }
 
-    /// `BrassTunnelBlockEntity.read`: a placed tunnel's distribution state is replaced at once;
-    /// one not found yet takes it when it is.
+    /// `BrassTunnelBlockEntity.read`: a placed tunnel's distribution state is replaced at once,
+    /// but for `newItemArrived`, which is not saved; the assembly progress of the stack goes on
+    /// with it when the stack stays. One not found yet takes it when it is.
     pub fn read_brass(&mut self, dim: usize, pos: [i32; 3], saved: crate::tunnel::SavedBrass) {
         let d = &mut self.dims[dim];
         match d.brass.get_mut(&pos) {
-            Some(live) => *live = crate::tunnel::Brass::from_saved(saved),
+            Some(live) => {
+                let mut read = crate::tunnel::Brass::from_saved(saved);
+                read.new_item = live.new_item;
+                if read.stack == live.stack {
+                    read.stack_progress = live.stack_progress.take();
+                }
+                *live = read;
+            }
             None => {
                 d.brass_saved.insert(pos, saved);
             }
@@ -4834,25 +4842,36 @@ impl CreateWorld {
         d.plumbing.creative_changes.push(pos);
     }
 
-    /// `MechanicalMixerBlockEntity.read`: a constructed mixer's state at once; until its block
-    /// loads, what it read.
+    /// `MechanicalMixerBlockEntity.read`: a constructed mixer takes `running`, `runningTicks` and
+    /// its `basinChecker`'s `NeedsUpdate` at once and keeps `processingTicks`, `currentRecipe` and
+    /// `basinRemoved`, which `read` never touches; until its block loads, what it read.
     pub fn read_mixer(&mut self, dim: usize, pos: [i32; 3], saved: crate::basin::Mixer) {
         let d = &mut self.dims[dim];
         match d.mixers.get_mut(&pos) {
-            Some(live) => *live = saved,
+            Some(live) => {
+                live.running = saved.running;
+                live.running_ticks = saved.running_ticks;
+                live.operator.checker = saved.operator.checker;
+            }
             None => {
                 d.mixer_saved.insert(pos, saved);
             }
         }
     }
 
-    /// `MechanicalPressBlockEntity.read`: a constructed press's state at once, a running one
-    /// shown to its clients again; until its block loads, what it read.
+    /// `PressingBehaviour.read`: a constructed press takes `running`, `mode`, `finished`,
+    /// `runningTicks` and its `basinChecker`'s `NeedsUpdate` at once, a running one shown to its
+    /// clients again, and keeps `currentRecipe` and `basinRemoved`, which `read` never touches;
+    /// until its block loads, what it read.
     pub fn read_press(&mut self, dim: usize, pos: [i32; 3], saved: crate::press::Press) {
         let d = &mut self.dims[dim];
         match d.presses.get_mut(&pos) {
             Some(live) => {
-                *live = saved;
+                live.running = saved.running;
+                live.mode = saved.mode;
+                live.finished = saved.finished;
+                live.ticks = saved.ticks;
+                live.operator.checker = saved.operator.checker;
                 if saved.running {
                     d.press_changes.push(pos);
                 }
@@ -4875,14 +4894,29 @@ impl CreateWorld {
         }
     }
 
-    /// `DeployerBlockEntity.read`: a placed deployer's state at once.
+    /// `DeployerBlockEntity.read`: a placed deployer takes `State`, `Mode`, `Timer`, `Powered`
+    /// and `Owner` (when saved) at once. Its hand and inventory are its fake player's, which
+    /// `read` fills only before the fake player exists (`deferredInventoryList`,
+    /// `initHandler`). Its reach, fist bump and the rest are not read.
     pub fn read_deployer(&mut self, dim: usize, pos: [i32; 3], saved: crate::deployer::Deployer) {
         let d = &mut self.dims[dim];
         let Some(live) = d.deployers.get_mut(&pos) else {
             d.deployer_saved.insert(pos, saved);
             return;
         };
-        *live = saved;
+        live.state = saved.state;
+        live.mode = saved.mode;
+        live.timer = saved.timer;
+        live.locked = saved.locked;
+        if saved.owner.is_some() {
+            live.owner = saved.owner;
+        }
+        if !live.initialized {
+            live.held = saved.held;
+            live.held_damage = saved.held_damage;
+            live.held_components = saved.held_components;
+            live.inventory = saved.inventory;
+        }
         d.deployer_changes.push(pos);
     }
 
@@ -4898,7 +4932,8 @@ impl CreateWorld {
         *live = crate::crusher::Crusher { entity, ..saved };
     }
 
-    /// `BlazeBurnerBlockEntity.read`: a placed burner's fuel at once, and its block shows the
+    /// `BlazeBurnerBlockEntity.read`: a placed burner takes `fuelLevel`, `burnTimeRemaining` and
+    /// `isCreative` at once, keeping its lazy tick and `stockKeeper`, and its block shows the
     /// heat it gives at its next tick (`tick` → `updateBlockState`).
     pub fn read_burner(&mut self, dim: usize, pos: [i32; 3], saved: crate::burner::Burner) {
         let d = &mut self.dims[dim];
@@ -4906,7 +4941,9 @@ impl CreateWorld {
             d.burner_saved.insert(pos, saved);
             return;
         };
-        *live = saved;
+        live.fuel = saved.fuel;
+        live.remaining = saved.remaining;
+        live.creative = saved.creative;
         if live.burning() && !d.burning.contains(&pos) {
             d.burning.push(pos);
         }
@@ -5470,13 +5507,30 @@ impl CreateWorld {
         self.dims[dim].link_saved.extend(saved);
     }
 
-    /// `EjectorBlockEntity.read`: a placed ejector takes `e` at once, one not found yet when it
-    /// is.
+    /// `EjectorBlockEntity.read`: a placed ejector takes `e`'s launcher, state, lid, `Powered`,
+    /// launched items (new stacks, so none is the one it tracked: `trackedItem` is compared by
+    /// identity, `EjectorBlockEntity.java:314`) and early target at once, keeping its pending
+    /// launch and scan cooldown; one not found yet takes `e` when it is.
     pub fn read_ejector(&mut self, dim: usize, pos: [i32; 3], e: crate::ejector::Ejector) {
         let d = &mut self.dims[dim];
         match d.ejectors.get_mut(&pos) {
             Some(live) => {
-                *live = e;
+                live.launcher = e.launcher;
+                live.state = e.state;
+                live.lid = e.lid;
+                live.powered = e.powered;
+                live.max_stack = e.max_stack;
+                live.early = e.early;
+                live.tracked = None;
+                live.flying = e
+                    .flying
+                    .into_iter()
+                    .map(|mut f| {
+                        f.id = live.next_id;
+                        live.next_id = live.next_id.wrapping_add(1);
+                        f
+                    })
+                    .collect();
                 d.ejector_changes.push(pos);
             }
             None => {
@@ -14381,6 +14435,32 @@ mod tests {
         }
     }
 
+    /// The glue writes a mixer's cycle into its block entity's data for its clients, and the game
+    /// reads that data back through `read` on every write: a running mixer keeps counting its
+    /// processing time down and its recipe, and applies it.
+    #[test]
+    fn a_mixer_read_back_every_tick_still_applies_its_recipe() {
+        let (basin, at) = ([0, 8, 0], [0, 10, 0]);
+        let mut w = basin_world();
+        w.block_changed(0, basin, 0, BASIN[0]);
+        w.block_changed(0, at, 0, MIXER);
+        w.dims[0].mixers.get_mut(&at).unwrap().start(4);
+        let mut applied_at = None;
+        for t in 0..200 {
+            let m = w.dims[0].mixers.get_mut(&at).unwrap();
+            if m.tick(32.0, 0) == crate::basin::MixStep::Apply {
+                applied_at = Some(t);
+                break;
+            }
+            let saved = read_mixer(m.running, m.running_ticks, m.operator.checker.pending());
+            w.read_mixer(0, at, saved);
+        }
+        // 20 ticks down, the tick a fresh mixer spends going to -1, then at 32 rpm
+        // log2(512 / 32) * 15 + 1 = 61 ticks at the bottom.
+        assert_eq!(applied_at, Some(20 + 1 + 61));
+        assert_eq!(w.dims[0].mixers[&at].operator.recipe, Some(4));
+    }
+
     /// A press's as `MechanicalPressBlockEntity.read` fills it.
     fn read_press(running: bool, ticks: i32, needs_update: bool) -> crate::press::Press {
         crate::press::Press {
@@ -14392,6 +14472,139 @@ mod tests {
             ticks,
             ..Default::default()
         }
+    }
+
+    /// The glue's read-back of a running press's cycle every tick keeps its `currentRecipe`.
+    #[test]
+    fn a_press_read_back_every_tick_keeps_its_recipe_and_cycle() {
+        let at = [0, 10, 0];
+        let mut w = basin_world();
+        w.block_changed(0, at, 0, PRESS);
+        w.dims[0].presses.get_mut(&at).unwrap().start_in_basin(4);
+        let mut down_at = None;
+        for t in 0..100 {
+            let p = w.dims[0].presses.get_mut(&at).unwrap();
+            if p.tick(32.0) == crate::press::Tick::Down {
+                down_at = Some(t);
+                break;
+            }
+            let saved = crate::press::Press {
+                mode: p.mode,
+                finished: p.finished,
+                ..read_press(p.running, p.ticks, p.operator.checker.pending())
+            };
+            w.read_press(0, at, saved);
+        }
+        // 4 cycle ticks a game tick at 32 rpm (1 + 32 / 512 * 59), down at 120.
+        assert_eq!(down_at, Some(30));
+        let p = &w.dims[0].presses[&at];
+        assert_eq!(p.operator.recipe, Some(4));
+        assert_eq!(p.mode, crate::press::Mode::Basin);
+    }
+
+    #[test]
+    fn a_burner_read_keeps_its_lazy_tick_and_stock_keeper() {
+        let (burner, mut w) = ([0, 8, 0], basin_world());
+        w.block_changed(0, burner, 0, 7);
+        let live = w.dims[0].burners.get_mut(&burner).unwrap();
+        live.stock_keeper = true;
+        live.lazy = crate::block_entity::SmartBlockEntity::new(3);
+        let lazy = live.lazy;
+        let fed = crate::burner::Burner {
+            fuel: crate::burner::Fuel::Normal,
+            remaining: 90,
+            ..Default::default()
+        };
+        w.read_burner(0, burner, fed);
+        let live = &w.dims[0].burners[&burner];
+        assert_eq!(
+            (live.fuel, live.remaining),
+            (crate::burner::Fuel::Normal, 90)
+        );
+        assert!(live.stock_keeper);
+        assert_eq!(live.lazy, lazy);
+    }
+
+    #[test]
+    fn a_deployer_read_keeps_the_hand_of_its_fake_player() {
+        let at = [0, 8, 0];
+        let mut w = basin_world();
+        let hand = Some(("minecraft:dirt".to_string(), 3));
+        w.dims[0].deployers.insert(
+            at,
+            crate::deployer::Deployer {
+                held: hand.clone(),
+                initialized: true,
+                reach: 0.5,
+                ..Default::default()
+            },
+        );
+        let saved = crate::deployer::Deployer {
+            state: crate::deployer::State::Expanding,
+            timer: 500,
+            ..Default::default()
+        };
+        w.read_deployer(0, at, saved);
+        let live = &w.dims[0].deployers[&at];
+        assert_eq!(
+            (live.state, live.timer),
+            (crate::deployer::State::Expanding, 500)
+        );
+        assert_eq!(
+            (&live.held, live.initialized, live.reach),
+            (&hand, true, 0.5)
+        );
+    }
+
+    #[test]
+    fn an_ejector_read_keeps_its_scan_and_pending_launch() {
+        let at = [0, 8, 0];
+        let mut w = basin_world();
+        w.dims[0].ejectors.insert(
+            at,
+            crate::ejector::Ejector {
+                launch: true,
+                scan_cooldown: 5,
+                tracked: Some(7),
+                next_id: 3,
+                ..Default::default()
+            },
+        );
+        let flying = crate::ejector::Flying {
+            id: 0,
+            time: 2,
+            item: "minecraft:dirt".into(),
+            count: 1,
+        };
+        let saved = crate::ejector::Ejector {
+            powered: true,
+            flying: vec![flying],
+            ..Default::default()
+        };
+        w.read_ejector(0, at, saved);
+        let live = &w.dims[0].ejectors[&at];
+        assert_eq!(
+            (live.launch, live.scan_cooldown, live.tracked),
+            (true, 5, None)
+        );
+        assert!(live.powered);
+        assert_eq!(live.flying.iter().map(|f| f.id).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn a_brass_tunnel_read_keeps_its_new_item_flag() {
+        let at = [0, 8, 0];
+        let mut w = basin_world();
+        let mut live = crate::tunnel::Brass::from_saved(Default::default());
+        live.new_item = true;
+        w.dims[0].brass.insert(at, live);
+        let saved = crate::tunnel::SavedBrass {
+            progress: 4,
+            ..Default::default()
+        };
+        w.read_brass(0, at, saved);
+        let live = &w.dims[0].brass[&at];
+        assert_eq!((live.progress, live.new_item), (4, true));
     }
 
     /// `BasinOperatingBlockEntity.addBehaviours`: the `basinChecker` is constructed with the

@@ -560,7 +560,7 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
     // `getBasin`, `isSpeedRequirementFulfilled` (medium speed), `isRunning` and
     // `canContinueProcessing`.
     if !basin_at(lv, basin_pos)
-        || speed.abs() < basin::MIXER_MIN_SPEED
+        || speed.abs() < create_engine::gauge::MEDIUM_SPEED
         || m.running
         || !super::spoutput::can_continue(lv, basin_pos)
     {

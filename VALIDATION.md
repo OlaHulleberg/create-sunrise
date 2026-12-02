@@ -41,9 +41,29 @@ One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headle
 |---|---|---|
 | An iron ingot right-clicked on the top of a depot | `SharedDepotBlockMethods.onUse`: the item moves onto the depot, the hand empties | The depot's `Items` holds the ingot and the inventory is empty |
 | A lava bucket right-clicked on a blaze burner with a smouldering blaze | `BlazeBurnerBlock.tryInsert`: fuel taken, an empty bucket back in the hand | `blaze=kindled`, `BurnerState {Fuel: 1, Remaining: 19968}`, inventory one `minecraft:bucket` |
+| Chain conveyors 20 cells apart (cost 8 chains): hotbar slot 1 holds 3 chains, slot 2 (selected) 5, slot 3 holds 3; the second conveyor clicked | `getChainsFromInventory`: the other slots in order, then the selected slot | Slots 1 and 3 empty, the selected one left with 3 (it paid last, 2 chains) |
+| The same with 3 in slot 1, 4 in the selected slot and 6 in the off hand | Other slots, the selected one, then the off hand | Slot 1 empty, the selected slot empty, the off hand 5 |
+| Two track ends 11 cells apart (9 tracks to lay), 4 tracks in slot 1 and 20 in the selected slot, the second end clicked | Paid from the other slots first, then the selected one | Slot 1 emptied, the selected stack 20 → 15; the run is 11 tracks |
 | An iron ingot right-clicked on a weighted ejector | `EjectorBlock.useItemOn` `:149-152` uses the shared depot `onUse`, which accepts only while `state == CHARGED` (`EjectorBlockEntity.java:125`) | The ejector took nothing and the ingot stayed in hand, with a motor beside it at 16 rpm and 200 ticks of wind-up. The same on `origin/main` (`92bb5c72`), so it is not a change of this branch |
 
-Not run: toolbox equip and dispose with a full inventory, package port take and put, sandpaper, basin and millstone clicks with a full inventory (an empty hand with a full inventory cannot be set up in survival: the item goes back to the empty selected slot), backtank pickup, crafter insert, lectern controller, belt slicer cost, chain conveyor, the shop. A weighted ejector launching an item at an obstacle could not be set up, since it never took an item by hand on either build.
+Not run: the shop's hotbar lists, toolbox equip and dispose with a full inventory, package port take and put, sandpaper, basin and millstone clicks with a full inventory (an empty hand with a full inventory cannot be set up in survival: the item goes back to the empty selected slot), backtank pickup, crafter insert, lectern controller, belt slicer cost, chain conveyor, the shop. A weighted ejector launching an item at an obstacle could not be set up, since it never took an item by hand on either build.
+
+## Mixer speed and live operator reads (branch `cs-integrator-mixer`) in game on Dev `ba1f24e`
+
+One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). The branch keeps the mixer's one medium-speed constant (`gauge::MEDIUM_SPEED`) and has a live operator's data re-read set only the fields Create's `read` sets. It fixes no player-visible bug seen in game: main behaves the same in cases 1 and 2.
+
+| Case | Create | Port |
+|---|---|---|
+| 1. Basin with 1 andesite and 1 iron nugget, a mixer two cells above, a cog beside the mixer on a vertical axis driven by a creative motor at 16 rpm | `MechanicalMixerBlock.getMinimumRequiredSpeedLevel` is medium (30 rpm): the mixer never starts | `Speed -16`, `Running 0b`, the basin unchanged after 200 ticks |
+| 2. The same at 32 rpm | The head goes down, mixes `andesite_alloy` and comes back | `Running` went 1, then 0; the basin holds `create:andesite_alloy` (two after the second batch) |
+| 3. A mechanical press (`facing=north`, a motor at its south end) over a depot with an iron ingot | `iron_sheet` | The depot holds `create:iron_sheet` (`Ticks 242`) |
+| 4. The same press over a basin with an egg, sugar and cinder flour | The compacting recipe `blaze_cake_base` | The basin holds `create:blaze_cake_base` |
+| 5. A deployer (`facing=down`) driven by a motor beside it, a cobblestone clicked into its hand | It deploys the held block | `HeldItem` cobblestone; after 200 ticks a cobblestone block stands in the cell below |
+| 6. A blaze burner fed coal by right-click | Takes the fuel | `BurnerState {Fuel: 1, Remaining: 1553}`, `blaze=kindled` |
+
+Notes: a mixer is driven from a cog beside it (its rotation axis is Y, `MechanicalMixerBlock.java:44-45`), and a pump the same way, not from a shaft at its end (`KineticBlock.hasShaftTowards` is false). `tick step N` returns before the ticks have run, so each wait polled the game time.
+
+Not run: an ejector launching at an obstacle (an item right-clicked onto the weighted ejector did not appear in its data, so no launch could be set up), a brass tunnel splitting items, a mechanical arm moving items. These stay with the engine tests of the changed reads (`world.rs`). The ejector read now clears `tracked` because Create compares it by identity (`EjectorBlockEntity.java:314`); no in-game check of that.
 
 ## Tracks (#687) in game on Dev `ba1f24e` (branch `cs-integrator-tracks`)
 

@@ -459,7 +459,7 @@ impl Run {
         // `getBasin`, `isSpeedRequirementFulfilled` (medium speed), `isRunning` and
         // `canContinueProcessing`.
         if !self.basin_at(at)
-            || speed.abs() < basin::MIXER_MIN_SPEED
+            || speed.abs() < create_engine::gauge::MEDIUM_SPEED
             || m.running
             || !self.spout_can_continue(at)
         {
