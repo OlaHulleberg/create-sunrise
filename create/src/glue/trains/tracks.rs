@@ -20,7 +20,6 @@ use super::super::world::{level_index, with_world};
 use super::saved;
 use crate::glue::items;
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,

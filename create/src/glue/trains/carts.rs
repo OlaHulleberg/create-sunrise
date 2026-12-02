@@ -29,7 +29,6 @@ use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::found;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
     BlockPart, BlockState, ClientHost, Compound, EntityInteractEvent, EntityJoinLevelEvent,
