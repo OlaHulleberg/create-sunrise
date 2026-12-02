@@ -148,7 +148,8 @@ pub fn set_stack(
         b.new_item = item.count > 0;
         w.mark_unsaved(dim, pos);
     });
-    super::items::set_slot(lv, pos, 0, stack);
+    // The slot only mirrors the tunnel's own state.
+    let _ = super::items::set_slot(lv, pos, 0, stack);
 }
 
 /// The stack a brass tunnel's slot holds changed by a hopper, a funnel or another mod (its
@@ -900,6 +901,6 @@ pub(super) fn tick_brass(lv: &mut ServerLevel<'_>, t: [i32; 3]) {
                 .and_then(|s| super::items::with_count(&s, u32::from(left)))
                 .or_else(|| super::belt::belt_stack(lv, &part))
         };
-        super::items::set_slot(lv, t, 0, rest);
+        let _ = super::items::set_slot(lv, t, 0, rest);
     }
 }

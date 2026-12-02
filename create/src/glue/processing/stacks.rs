@@ -186,8 +186,10 @@ impl ServerLevel<'_> {
             .flatten()
     }
 
-    /// Writes `changes` (slot, stack) into the block entity at `pos`, all or nothing. False
-    /// when there is no such block entity or a write is refused.
+    /// Writes `changes` (slot, stack) into the block entity at `pos` in one transaction: whether
+    /// it committed. A refused write (or no block entity there) leaves every slot as it was; a
+    /// write of the stack a slot already holds is no refusal.
+    #[must_use]
     pub fn set_slots(&mut self, pos: [i32; 3], changes: &[(usize, Option<ItemStack>)]) -> bool {
         let Some(entity) = self.entity_at(pos) else {
             return false;
