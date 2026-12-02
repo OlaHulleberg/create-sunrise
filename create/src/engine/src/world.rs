@@ -4834,12 +4834,17 @@ impl CreateWorld {
         d.plumbing.creative_changes.push(pos);
     }
 
-    /// `MechanicalMixerBlockEntity.read`: a constructed mixer's state at once; until its block
-    /// loads, what it read.
+    /// `MechanicalMixerBlockEntity.read`: a constructed mixer takes `running`, `runningTicks` and
+    /// its `basinChecker`'s `NeedsUpdate` at once and keeps `processingTicks`, `currentRecipe` and
+    /// `basinRemoved`, which `read` never touches; until its block loads, what it read.
     pub fn read_mixer(&mut self, dim: usize, pos: [i32; 3], saved: crate::basin::Mixer) {
         let d = &mut self.dims[dim];
         match d.mixers.get_mut(&pos) {
-            Some(live) => *live = saved,
+            Some(live) => {
+                live.running = saved.running;
+                live.running_ticks = saved.running_ticks;
+                live.operator.checker = saved.operator.checker;
+            }
             None => {
                 d.mixer_saved.insert(pos, saved);
             }
@@ -14379,6 +14384,32 @@ mod tests {
             running_ticks: ticks,
             ..Default::default()
         }
+    }
+
+    /// The glue writes a mixer's cycle into its block entity's data for its clients, and the game
+    /// reads that data back through `read` on every write: a running mixer keeps counting its
+    /// processing time down and its recipe, and applies it.
+    #[test]
+    fn a_mixer_read_back_every_tick_still_applies_its_recipe() {
+        let (basin, at) = ([0, 8, 0], [0, 10, 0]);
+        let mut w = basin_world();
+        w.block_changed(0, basin, 0, BASIN[0]);
+        w.block_changed(0, at, 0, MIXER);
+        w.dims[0].mixers.get_mut(&at).unwrap().start(4);
+        let mut applied_at = None;
+        for t in 0..200 {
+            let m = w.dims[0].mixers.get_mut(&at).unwrap();
+            if m.tick(32.0, 0) == crate::basin::MixStep::Apply {
+                applied_at = Some(t);
+                break;
+            }
+            let saved = read_mixer(m.running, m.running_ticks, m.operator.checker.pending());
+            w.read_mixer(0, at, saved);
+        }
+        // 20 ticks down, the tick a fresh mixer spends going to -1, then at 32 rpm
+        // log2(512 / 32) * 15 + 1 = 61 ticks at the bottom.
+        assert_eq!(applied_at, Some(20 + 1 + 61));
+        assert_eq!(w.dims[0].mixers[&at].operator.recipe, Some(4));
     }
 
     /// A press's as `MechanicalPressBlockEntity.read` fills it.
