@@ -2,12 +2,13 @@
 
 | Case | Create | Port |
 |---|---|---|
-| Train sent A to B (60 blocks), player teleported 640 blocks away for 45 s, then back | the train runs on and arrives | Train at B, none at A |
+| Train sent A to B over 610 blocks of track, player teleported 1500 blocks the other way at once (route chunks unloaded, checked with `execute if loaded`) | the train runs on and arrives | Train at B after 32 s. The same run on `main` (separate world, same build): after 243 s the train was at neither station and its carriage entities were still at the start (x 51.5), so it was stuck |
 | Quit with the train mid-route (neither station holds it, player far away), reload | it still arrives | Train at B after the reload |
 | World saved on main with a train standing at A, loaded on the branch | the train is there once | Train at A; sent to B it left A empty (one train); reloaded twice more, one train each time |
+| World saved on `main` with a train in the Nether (station names NA, NB) and the player logged out there, loaded on the branch | the train is there with its names | One train at NA; `go NB` found the name and the train arrived at NB; after a second quit and load, one train at NB and the names still worked |
 | Player seated on the carriage, train ran to A, quit and reload | still seated | Same seat (vehicle at the carriage's seat position, x 54.46), train at A |
 
-Not run: cargo changed on a parked train then reload; a portal crossing with riders (covered on the portal branch before this merge); the second quit on the main-saved world was done once per case above, not as a separate pass.
+Not run: cargo changed on a parked train then reload (the control tool has no way to open a carriage's chest, and an interface rig was not built); a portal crossing with riders (covered on the portal branch before this merge). The first 60-block try of case 1 was too short to tell and is not counted. A main run once closed its server after the teleport ("entity pass is lifted"); not seen on the branch.
 
 ## Portal tracks (#294) in game on Dev `ba1f24e` (branch `cs-integrator-portal-tracks`)
 
