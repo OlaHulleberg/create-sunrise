@@ -7,7 +7,8 @@
 //! ticks. So the first track only records that it found a portal; the server tick's end
 //! ([`resolve`]) finds the exit and asks the far level; that level's own tick lays its end and
 //! answers; and the first track's level lays its own on its next tick. A link takes a few ticks
-//! more than Create's; a forced chunk keeps the far level ticking meanwhile.
+//! more than Create's; a forced chunk keeps the far level ticking meanwhile, let go of when the end is
+//! laid or the server stops ([`release`]).
 //! The rules are the engine's (`create_engine::portal`).
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
@@ -15,7 +16,7 @@ use super::super::world::{level_index, with_world};
 use super::tracks::shape_of;
 use super::{property, with_props};
 use crate::platform::text::TextStyle;
-use crate::platform::{BlockState, HostBlockStates, ServerHost, Text};
+use crate::platform::{BlockState, HostBlockStates, LevelRef, ServerHost, Text};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
@@ -76,6 +77,29 @@ thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
     static ASKS: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
     static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The server is stopping: the chunks held for pending asks are let go, as `/forceload` state is
+/// saved with the level and would otherwise outlive the ask.
+pub fn release(host: &mut dyn ServerHost) {
+    let held: Vec<_> = ASKS.with_borrow(|a| {
+        a.iter()
+            .filter(|a| a.held)
+            .map(|a| (a.to, a.portal))
+            .collect()
+    });
+    for (to, portal) in held {
+        if let Some(level) = crate::glue::world::level_id(to).and_then(|id| host.level(&id)) {
+            unforce(host, level, portal);
+        }
+    }
+}
+
+/// Lets go of the exit's chunk an ask forced.
+fn unforce(host: &mut dyn ServerHost, level: LevelRef, portal: [i32; 3]) {
+    if let Some(chunk) = level.chunk_ref(&*host, [portal[0] >> 4, portal[2] >> 4]) {
+        chunk.set_forced(host, false);
+    }
 }
 
 /// The world closed.
@@ -163,12 +187,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             });
             continue;
         };
-        if held
-            && let Some(chunk) = lv
-                .level
-                .chunk_ref(&*lv.host, [portal[0] >> 4, portal[2] >> 4])
-        {
-            chunk.set_forced(&mut *lv.host, false);
+        if held {
+            unforce(&mut *lv.host, lv.level, portal);
         }
         let far = Place { dim, pos: at };
         ANSWERS.with_borrow_mut(|a| {
@@ -378,6 +398,7 @@ fn finish(lv: &mut ServerLevel<'_>, job: Job) {
         style.color = Some(color.to_owned());
         text.with_style(style)
     };
+    let player = players[i].0;
     let args = failure
         .at
         .map(|p| Vec::from(p.map(|c| Text::literal(c.to_string()))))
@@ -386,15 +407,16 @@ fn finish(lv: &mut ServerLevel<'_>, job: Job) {
         format!("create.portal_track.{}", failure.reason.key()),
         args,
     );
-    let line = coloured(
+    let failed = coloured(
         Text::literal("<!> ").append(Text::translate("create.portal_track.failed", Vec::new())),
         "gold",
-    )
-    .append(coloured(
+    );
+    let why = coloured(
         Text::literal(" - ").append(coloured(reason, "#FFD3B4")),
         "gray",
-    ));
-    super::action_bar(lv.host, players[i].0, line);
+    );
+    let _ = player.tell(&mut *lv.host, failed);
+    let _ = player.tell(&mut *lv.host, why);
 }
 
 #[cfg(test)]

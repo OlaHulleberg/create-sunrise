@@ -76,7 +76,8 @@ impl Hooks for Create {
     }
 
     /// The server is gone, after a failed start too: Create's world closes.
-    fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+    fn server_stopped(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        glue::trains::portal::release(host);
         for s in SUBSYSTEMS {
             s.world_closed();
         }
