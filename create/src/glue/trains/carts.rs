@@ -618,21 +618,23 @@ impl Subsystem for Carts {
         debug_command(host, event)
     }
 
-    /// `ControllerRailBlock.onWrenched` (no sound: it places the turned rail and notifies).
+    /// `ControllerRailBlock.onWrenched` (no sound: it places the turned rail and notifies), and
+    /// the cart assembler's `onWrenched` and `onSneakWrenched`.
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
-        _player: crate::platform::PlayerRef,
+        player: crate::platform::PlayerRef,
         pos: [i32; 3],
         block: Block,
         _clicked: Dir,
         _point: [f64; 3],
         sneaking: bool,
     ) -> bool {
-        if block != Block::ControllerRail || sneaking {
-            return false;
+        match block {
+            Block::CartAssembler => wrench_assembler(lv, player, pos, sneaking),
+            Block::ControllerRail if !sneaking => wrench_controller_rail(lv, pos),
+            _ => return false,
         }
-        wrench_controller_rail(lv, pos);
         true
     }
 
@@ -1053,8 +1055,9 @@ impl BlockPart for AssemblerBlock {
         });
     }
 
-    /// `CartAssemblerBlock.useItemOn` (another rail type's item swaps the rail it stands in
-    /// for) and the wrench's `onWrenched` / `onSneakWrenched`.
+    /// `CartAssemblerBlock.useItemOn`: another rail type's item swaps the rail it stands in
+    /// for. The wrench is `WrenchItem.useOn`'s (`wrench_used`), which a sneaking click reaches
+    /// too: the game skips a block's `useItemOn` for a sneaking player holding an item.
     fn use_item_on(
         &self,
         host: HostSide<'_>,
@@ -1070,10 +1073,6 @@ impl BlockPart for AssemblerBlock {
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let info = assembler(lv.block(click.pos))?;
-        if item == "create:wrench" {
-            wrench_assembler(&mut lv, player, click.pos, event.state, &info);
-            return Some(InteractionResult::SuccessServer);
-        }
         let kind = RailType::from_item(&item)?;
         let previous = info.rail_type.unwrap_or(RailType::PoweredRail);
         if kind == previous {
@@ -1110,16 +1109,19 @@ impl BlockPart for AssemblerBlock {
     }
 }
 
+/// `CartAssemblerBlock.onWrenched` and `onSneakWrenched` on the assembler at `pos`.
 fn wrench_assembler(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
-    state: BlockState,
-    info: &create_engine::parts::StateInfo,
+    sneaking: bool,
 ) {
+    let (Some(state), Some(info)) = (lv.block_state(pos), assembler(lv.block(pos))) else {
+        return;
+    };
     let east_west = info.rail != Some(create_engine::rail::Shape::NorthSouth);
     let shape = |ew: bool| if ew { "east_west" } else { "north_south" };
-    if player.entity().is_shift_key_down(&*lv.host) == Some(true) {
+    if sneaking {
         // `onSneakWrenched`: the assembler to the player (`getDropsNoRail`), its rail stays.
         let kind = info.rail_type.unwrap_or(RailType::PoweredRail);
         let Some(base) = super::default_state(&*lv.host, kind.item()) else {
@@ -1153,8 +1155,15 @@ fn wrench_assembler(
         &*lv.host,
         state,
         &[("shape", shape(ew)), ("backwards", backwards)],
-    ) {
-        lv.set_state(pos, s, update_all());
+    ) && lv.set_state(pos, s, update_all())
+    {
+        // `world.updateNeighborsAt(pos.below(), this)`.
+        let _ = lv.level.update_neighbors(
+            &mut *lv.host,
+            [pos[0], pos[1] - 1, pos[2]],
+            s,
+            crate::platform::NeighbourUpdate::Neighbours,
+        );
     }
 }
 
@@ -3171,11 +3180,16 @@ fn load(lv: &mut ServerLevel<'_>) {
 mod tests {
     use super::*;
     use crate::glue::{contraptions::actors, world::with_test_world};
-    use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    use crate::platform::{
+        Identifier,
+        prelude::{ItemsHost, PlayersHost},
+        testing::FakeHost,
+    };
     use create_engine::belt::{Inventory, Item};
 
     use super::super::test_server::{
-        AIR, ASSEMBLER, BARREL, BELT, COAL, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
+        AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
+        BARREL, BELT, COAL, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4149,6 +4163,33 @@ mod tests {
                     assert_eq!(drop.stack.count(), 1);
                     assert!(assembler_rail_drop(s.state(STONE), ASSEMBLER_POS).is_none());
                     assert!(assembler_rail_drop(s.state(AIR), ASSEMBLER_POS).is_none());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_wrench_turns_a_placed_assembler_across_its_rail() {
+        isolated_assembly(
+            "glue::trains::carts::tests::the_wrench_turns_a_placed_assembler_across_its_rail",
+            || {
+                const PLAYER: u128 = 0xfeed;
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                s.join(PLAYER);
+                let player = s.player(PLAYER).unwrap();
+                s.place(ASSEMBLER_POS, ASSEMBLER_EAST_WEST);
+                let (north_south, backwards) = (
+                    s.state(ASSEMBLER_NORTH_SOUTH),
+                    s.state(ASSEMBLER_EAST_WEST_BACKWARDS),
+                );
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    // `ControllerRailBlock.rotate(CLOCKWISE_90)`: east-west becomes north-south
+                    // with `backwards` as it was; turning back flips it.
+                    wrench_assembler(&mut lv, player, ASSEMBLER_POS, false);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(north_south));
+                    wrench_assembler(&mut lv, player, ASSEMBLER_POS, false);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(backwards));
                 });
             },
         );
