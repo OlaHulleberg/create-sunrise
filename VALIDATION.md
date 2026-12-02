@@ -1,3 +1,15 @@
+## Portal tracks (#294) in game on Dev `ba1f24e` (branch `cs-integrator-portal-tracks`)
+
+| Case | Create | Port |
+|---|---|---|
+| Far end laid in a world where the far level was never loaded; forced chunk released after | link at once | Link at once; `forceload query` empty afterwards |
+| Train A to B across the portal (no rider) | the train crosses | Train present at B in the Nether |
+| Bound pair and train after quit and reload | kept | Both ends `turn=true`, train 1 present at B |
+| Exit blocked | a chat line says why, the track is removed | `Cannot place portal track:` / `Target location blocked`, track destroyed |
+| Seated player crossing | `dismountPlayer` puts them off on the far side | Before the fix the player was dropped at the portal end. With the fix (`a_rider_stays_seated_until_the_carriage_has_a_place_in_the_other_level`) the rider waits seated; **not confirmed in game** |
+
+Not run: seated crossing after the fix, a mob on a second seat, facing on arrival, the `train_portal` advancement, quit with a link pending then reload, the train drawn on both sides mid-crossing (a train is not an entity, the control tool showed nothing). Trains stopped departing after their first arrival on `main` too (#710), which blocked every run after the fix.
+
 ## Package tooltip (round 3) in game on Dev `ba1f24e` (branch `cs-integrator-postbox-tidy`)
 
 | Case | Create | Port |
