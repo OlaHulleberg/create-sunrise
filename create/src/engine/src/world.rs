@@ -5508,8 +5508,9 @@ impl CreateWorld {
     }
 
     /// `EjectorBlockEntity.read`: a placed ejector takes `e`'s launcher, state, lid, `Powered`,
-    /// launched items (new stacks, so not the tracked one) and early target at once, keeping its
-    /// pending launch, scan cooldown and tracked stack; one not found yet takes `e` when it is.
+    /// launched items (new stacks, so none is the one it tracked: `trackedItem` is compared by
+    /// identity, `EjectorBlockEntity.java:314`) and early target at once, keeping its pending
+    /// launch and scan cooldown; one not found yet takes `e` when it is.
     pub fn read_ejector(&mut self, dim: usize, pos: [i32; 3], e: crate::ejector::Ejector) {
         let d = &mut self.dims[dim];
         match d.ejectors.get_mut(&pos) {
@@ -5520,6 +5521,7 @@ impl CreateWorld {
                 live.powered = e.powered;
                 live.max_stack = e.max_stack;
                 live.early = e.early;
+                live.tracked = None;
                 live.flying = e
                     .flying
                     .into_iter()
@@ -14583,7 +14585,7 @@ mod tests {
         let live = &w.dims[0].ejectors[&at];
         assert_eq!(
             (live.launch, live.scan_cooldown, live.tracked),
-            (true, 5, Some(7))
+            (true, 5, None)
         );
         assert!(live.powered);
         assert_eq!(live.flying.iter().map(|f| f.id).collect::<Vec<_>>(), [3]);
