@@ -132,8 +132,9 @@ pub fn colliders(block: Block, info: &StateInfo) -> Option<Vec<Box>> {
                 .collect();
             Some(b)
         }
-        // `BeltBlock.getCollisionShape` with an empty `CollisionContext` is `BeltShapes.getShape`.
-        Block::Belt => belt(info),
+        // `BeltBlock.getCollisionShape` with an empty `CollisionContext` is `BeltShapes.getShape`
+        // (the driver's worlds hold no cased belt).
+        Block::Belt => Some(belt_shape(&info.belt?, false)),
         _ => None,
     }
 }
@@ -149,11 +150,10 @@ fn quarter_to(d: Dir) -> u8 {
     }
 }
 
-/// `BeltShapes.getBeltShape` (the casing shape of an uncased belt is empty; the driver's
-/// worlds hold none other). A vertical belt is modelled as its full part: the ejector
-/// scenarios place none, and its ending pulleys differ.
-fn belt(info: &StateInfo) -> Option<Vec<Box>> {
-    let seg = info.belt?;
+/// `BeltShapes.getShape`: the boxes of `getBeltShape` and of `getCasingShape` (`cased`: the
+/// state's `casing`), whose union is the belt segment's outline. `BeltBlock.getCollisionShape`
+/// answers it to what the belt carries.
+pub fn belt_shape(seg: &crate::belt::Segment, cased: bool) -> Vec<Box> {
     // The building parts, as `makeFlatFull` and friends define them (south-facing).
     let flat_full = || px(1.0, 3.0, 0.0, 15.0, 13.0, 16.0);
     let flat_end = || {
@@ -234,19 +234,62 @@ fn belt(info: &StateInfo) -> Option<Vec<Box>> {
                 composed(flat_end(), slope(true))
             }
         }
-        // Vertical belts: the flat part turned on its side (`VerticalBeltShaper`).
+        // `VerticalBeltShaper`: the flat parts stood up (X by -90), the ones facing north or
+        // west turned over (X by 180).
         (Slope::Vertical, _) => {
-            let mut b = turned_x(flat_full(), true);
-            min_max(&mut b);
-            vec![b]
+            let parts = if full {
+                vec![flat_full()]
+            } else if part_v == Part::Start {
+                composed(vec![flat_full()], flat_end())
+            } else {
+                composed(flat_end(), vec![flat_full()])
+            };
+            let over = matches!(seg.facing, Dir::North | Dir::West);
+            parts
+                .into_iter()
+                .map(|b| {
+                    let up = turned_x(b, false);
+                    if over {
+                        turned_x(turned_x(up, true), true)
+                    } else {
+                        up
+                    }
+                })
+                .collect()
         }
     };
-    Some(
-        boxes
-            .into_iter()
-            .map(|b| turned_y(b, quarter_to(seg.facing)))
-            .collect(),
-    )
+    boxes
+        .into_iter()
+        .map(|b| turned_y(b, quarter_to(seg.facing)))
+        .chain(if cased { casing(seg) } else { Vec::new() })
+        .collect()
+}
+
+/// `BeltShapes.getCasingShape` of a cased belt segment.
+fn casing(seg: &crate::belt::Segment) -> Vec<Box> {
+    use crate::belt::{Part, Slope};
+    // `AllShapes.CASING_11PX` up, and `PARTIAL_CASING` (`forHorizontal`, south) turned to `side`.
+    let whole = || vec![px(0.0, 0.0, 0.0, 16.0, 11.0, 16.0)];
+    let partial = |side: Dir| {
+        vec![turned_y(
+            px(0.0, 0.0, 5.0, 16.0, 11.0, 16.0),
+            quarter_to(side),
+        )]
+    };
+    let upward = seg.slope == Slope::Upward;
+    match (seg.slope, seg.part) {
+        (Slope::Vertical | Slope::Sideways, _) => Vec::new(),
+        (Slope::Horizontal, _) => whole(),
+        (_, Part::Middle | Part::Pulley) => partial(if upward {
+            seg.facing
+        } else {
+            seg.facing.opposite()
+        }),
+        (_, Part::Start) if upward => whole(),
+        (_, Part::Start) => partial(seg.facing.opposite()),
+        (Slope::Downward, Part::End) => whole(),
+        (_, Part::End) => partial(seg.facing),
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +444,99 @@ mod tests {
                     13.0 / 16.0,
                     8.0 / 16.0
                 ],
+            ]
+        );
+    }
+
+    fn belt_of(facing: Dir, slope: &str, part: &str) -> crate::belt::Segment {
+        let facing = match facing {
+            Dir::North => "north",
+            Dir::South => "south",
+            Dir::East => "east",
+            _ => "west",
+        };
+        info_of(&[("facing", facing), ("slope", slope), ("part", part)])
+            .belt
+            .unwrap()
+    }
+
+    fn pixels(b: [f64; 6]) -> [f64; 6] {
+        b.map(|v| v * 16.0)
+    }
+
+    #[test]
+    fn a_cased_flat_belt_is_its_plate_over_the_eleven_pixel_casing() {
+        // `getCasingShape`: `AllShapes.CASING_11PX` for a horizontal belt, whatever its part.
+        let boxes = belt_shape(&belt_of(Dir::South, "horizontal", "middle"), true);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(pixels(boxes[0]), [1.0, 3.0, 0.0, 15.0, 13.0, 16.0]);
+        assert_eq!(pixels(boxes[1]), [0.0, 0.0, 0.0, 16.0, 11.0, 16.0]);
+        assert_eq!(
+            belt_shape(&belt_of(Dir::South, "horizontal", "middle"), false),
+            boxes[..1]
+        );
+    }
+
+    #[test]
+    fn a_slope_is_cased_on_its_low_side_and_its_ends_by_their_part() {
+        // `PARTIAL_CASING` is cuboid(0, 0, 5, 16, 11, 16) for a belt facing south; turned to
+        // east it fills x from 5 to 16. A middle slope up takes it on its facing, one down on
+        // the opposite side.
+        let partial = |facing, slope, part| {
+            pixels(
+                *belt_shape(&belt_of(facing, slope, part), true)
+                    .last()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            partial(Dir::East, "upward", "middle"),
+            [5.0, 0.0, 0.0, 16.0, 11.0, 16.0]
+        );
+        assert_eq!(
+            partial(Dir::East, "downward", "middle"),
+            [0.0, 0.0, 0.0, 11.0, 11.0, 16.0]
+        );
+        // The ends: the full casing where the slope meets the ground, else the partial one.
+        assert_eq!(
+            partial(Dir::South, "upward", "end"),
+            [0.0, 0.0, 5.0, 16.0, 11.0, 16.0]
+        );
+        assert_eq!(
+            partial(Dir::South, "downward", "start"),
+            [0.0, 0.0, 0.0, 16.0, 11.0, 11.0]
+        );
+    }
+
+    #[test]
+    fn vertical_and_sideways_belts_have_no_casing_shape() {
+        for slope in ["vertical", "sideways"] {
+            let seg = belt_of(Dir::South, slope, "middle");
+            assert_eq!(belt_shape(&seg, true), belt_shape(&seg, false));
+        }
+    }
+
+    #[test]
+    fn a_vertical_belt_end_is_its_two_halves_stood_up() {
+        // `VERTICAL_END` facing south: `compose(FLAT_END_PART, FLAT_FULL_PART)` turned by -90
+        // about x, so z becomes y and 16 - y becomes z.
+        let end = belt_shape(&belt_of(Dir::South, "vertical", "end"), false);
+        assert_eq!(
+            end.into_iter().map(pixels).collect::<Vec<_>>(),
+            vec![
+                [1.0, 8.0, 4.0, 15.0, 16.0, 12.0],
+                [1.0, 8.0, 3.0, 15.0, 15.0, 13.0],
+                [1.0, 0.0, 3.0, 15.0, 8.0, 13.0],
+            ]
+        );
+        // Facing north it is turned over (x by 180) and then about y: the halves swap places.
+        let north = belt_shape(&belt_of(Dir::North, "vertical", "end"), false);
+        assert_eq!(
+            north.into_iter().map(pixels).collect::<Vec<_>>(),
+            vec![
+                [1.0, 0.0, 4.0, 15.0, 8.0, 12.0],
+                [1.0, 1.0, 3.0, 15.0, 8.0, 13.0],
+                [1.0, 8.0, 3.0, 15.0, 16.0, 13.0],
             ]
         );
     }

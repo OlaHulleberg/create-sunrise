@@ -33,6 +33,24 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Belt collision by rider (#294) in game on Dev `ba1f24e` (branch `cs-integrator-belt-collision`)
+
+One run on 2026-12-02 of Dev `dev-2026-11-26-ba1f24e` (headless, `cargo sunrise-mod run`, control socket), Create 6.0.10's jar by its pinned sha512, main merged. Three 6-long east-facing belts at 16 rpm from a creative motor: flat (z 15), rising slope (z 25) and flat cased (z 35); positions read with `sunrise-ctl state` and `entities` every few ticks. Screenshot: `shots/belt-collision/belts.png` in the work folder.
+
+| Case | Create | Port |
+|---|---|---|
+| Player standing on the flat belt | `BeltBlock.entityInside` joins it, `BeltMovementHandler.transportEntity` carries it at `speed / 480` | Moves 0.0333 per tick, on ground, y 149.812 every tick, no steps back (4.5 to 3.63 over 25 samples) |
+| The same sneaking | `entityInside` returns for a sneaking player (not carried) | x unchanged over 40 ticks |
+| Player in copper diving boots | `DivingBootsItem.isWornBy` (`BeltBlock.java:194`): not carried | x unchanged over 40 ticks; the same player without the boots moves 1.43 in 40 ticks |
+| Cased flat belt | Whole outline for a rider | Carried at the same 0.0333 per tick, y 149.812, on ground |
+| Rising slope, player from the upper end to the foot | Carried down, standing on the slope outline | Smooth descent (y 153.0 to 149.8) at the belt's speed, one one-tick on-ground blip at x 2.66; no rubber-banding |
+| Pig set down on the flat, the cased and the sloped belt | Carried by `transportEntity` | Carried at 0.0333 per tick on all three; set down on the slope's upper end it walks down |
+| Pig in copper diving boots on the flat belt | Not carried (`entityInside` returns) | **Was carried on the author's head** (the boots test only decided who joined the passengers, not who was moved); now stays at x 4.5 for the whole run |
+
+Not run: a second client (rubber-banding was looked for only on the local player, in one client), vertical belts and their endings, a belt that stops under a mob, belt slicing under a rider, full cardboard armour, a flying player, the collision height compared for rider and non-rider at a slope's upper end.
+
+Integrator fixes beyond the review's four: `transport_passengers` skips an entity that does not ride (`rides` false) before joining or carrying it.
+
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.

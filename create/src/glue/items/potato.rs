@@ -528,7 +528,7 @@ fn ammo(host: &dyn Host, player: PlayerRef) -> Option<(Source, ItemStack, &'stat
 }
 
 /// `Entity.isAlive`: a living entity's, or any other's presence in its level.
-fn alive(host: &dyn Host, e: EntityRef) -> bool {
+pub(crate) fn alive(host: &dyn Host, e: EntityRef) -> bool {
     match host.living(e) {
         Some(l) => l.alive(host) == Some(true),
         None => e.added_to_level(host),
