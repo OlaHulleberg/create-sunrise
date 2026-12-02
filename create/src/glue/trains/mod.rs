@@ -75,7 +75,7 @@ mod coupling_draw;
 mod doors;
 pub(crate) mod gui;
 mod horn;
-mod portal;
+pub(crate) mod portal;
 mod railway;
 mod relocate;
 mod riding;

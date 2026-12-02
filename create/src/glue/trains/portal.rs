@@ -2,18 +2,20 @@
 //! beside the portal's twin in the other level (`TrackBlock.connectToPortal`,
 //! `AllPortalTracks.fromPortal`), and the two stand or fall together (`TrackBlockEntity.remove`).
 //!
-//! Java lays both ends in one call. Here a level is written only while it ticks, so the level of
-//! the first track finds the exit, mails the other level to lay its end, and lays its own when
-//! the answer comes back. Both levels tick in the same server tick; each `level_tick` runs
-//! [`tick`] for its own level and reads only its own blocks. The rules are the engine's
-//! (`create_engine::portal`).
+//! Java lays both ends in one call. Here the exit lookup cannot be made from a level's tick (the
+//! host refuses it inside the transaction a tick runs in) and a level is written only while it
+//! ticks. So the first track only records that it found a portal; the server tick's end
+//! ([`resolve`]) finds the exit and asks the far level; that level's own tick lays its end and
+//! answers; and the first track's level lays its own on its next tick. A link takes a few ticks
+//! more than Create's, and waits while the far level does not tick (nobody has been there).
+//! The rules are the engine's (`create_engine::portal`).
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
 use super::super::world::{level_index, with_world};
 use super::tracks::shape_of;
 use super::{property, with_props};
 use crate::platform::text::TextStyle;
-use crate::platform::{BlockState, HostBlockStates, Text};
+use crate::platform::{BlockState, HostBlockStates, ServerHost, Text};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
@@ -43,40 +45,74 @@ struct Job {
     attempt: Attempt,
 }
 
-enum Mail {
-    /// Level `to` is asked to lay the end beside its portal at `portal`, for the track whose
-    /// portal is on `side`.
-    Ask {
-        to: usize,
-        job: Job,
-        side: Dir,
-        portal: [i32; 3],
-    },
-    /// What came of it, for the level of the job. `far` is the track laid, or the block in the way.
-    Answer {
-        job: Job,
-        side: Dir,
-        outcome: Outcome,
-        far: Place,
-    },
+/// A track that found a portal on one of its sides and waits for [`resolve`].
+struct Pending {
+    job: Job,
+    side: Dir,
+    at: [i32; 3],
 }
 
-impl Mail {
-    fn to(&self) -> usize {
-        match self {
-            Mail::Ask { to, .. } => *to,
-            Mail::Answer { job, .. } => job.dim,
-        }
-    }
+/// The far level is asked to lay its end beside the portal at `portal`, for the track whose
+/// portal is on `side`: it can only be written while that level ticks.
+struct Ask {
+    to: usize,
+    job: Job,
+    side: Dir,
+    portal: [i32; 3],
+}
+
+/// What came of a pending track's side, for the level of the job. `far` is the track laid, or the
+/// block in the way.
+struct Answer {
+    job: Job,
+    side: Dir,
+    outcome: Outcome,
+    far: Place,
 }
 
 thread_local! {
-    static MAIL: RefCell<Vec<Mail>> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
+    static ASKS: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
+    static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The world closed.
 pub fn forget() {
-    MAIL.with_borrow_mut(Vec::clear);
+    PENDING.with_borrow_mut(Vec::clear);
+    ASKS.with_borrow_mut(Vec::clear);
+    ANSWERS.with_borrow_mut(Vec::clear);
+}
+
+/// The sides the level ticks found a portal on (`AllPortalTracks.fromPortal`): each one's exit
+/// is found, built when there is none (`getPortalDestination`), here outside any transaction,
+/// and the far level is asked to lay its end.
+pub fn resolve(host: &mut dyn ServerHost) {
+    for Pending { job, side, at } in PENDING.with_borrow_mut(std::mem::take) {
+        let exit = crate::glue::world::level_id(job.dim)
+            .and_then(|dimension| exit_portal(&mut ServerLevel::new(host, &dimension)?, at));
+        match exit {
+            Some((to, portal)) => ASKS.with_borrow_mut(|a| {
+                a.push(Ask {
+                    to,
+                    job,
+                    side,
+                    portal,
+                })
+            }),
+            None => ANSWERS.with_borrow_mut(|a| {
+                let far = Place {
+                    dim: job.dim,
+                    pos: at,
+                };
+                a.push(Answer {
+                    job,
+                    side,
+                    outcome: Outcome::Missing,
+                    far,
+                })
+            }),
+        }
+    }
 }
 
 /// What the items of `all` that `wanted` says are for this level, taken out of it.
@@ -89,43 +125,43 @@ fn take_for<T>(all: &mut Vec<T>, wanted: impl Fn(&T) -> bool) -> Vec<T> {
     mine
 }
 
-/// A level's tick: tracks whose partner went, answers and asks from the other level, and the
+/// A level's tick: tracks whose partner went, the answers to its tracks' sides, and the
 /// straight tracks placed since (`TrackBlock.tick`).
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let quiet =
         with_world(|w| w.railway.partners_gone.is_empty() && w.dims[dim].portal_checks.is_empty())
             .unwrap_or(true);
-    if quiet && MAIL.with_borrow(Vec::is_empty) {
+    if quiet && ASKS.with_borrow(Vec::is_empty) && ANSWERS.with_borrow(Vec::is_empty) {
         return;
     }
     let gone = with_world(|w| take_for(&mut w.railway.partners_gone, |p| p.dim == dim));
     for place in gone.unwrap_or_default() {
         partner_gone(lv, place.pos);
     }
-    for mail in MAIL.with_borrow_mut(|m| take_for(m, |m| m.to() == dim)) {
-        match mail {
-            Mail::Ask {
-                job, side, portal, ..
-            } => {
-                let (outcome, at) = lay(lv, &job, side, portal);
-                let far = Place { dim, pos: at };
-                MAIL.with_borrow_mut(|m| {
-                    m.push(Mail::Answer {
-                        job,
-                        side,
-                        outcome,
-                        far,
-                    })
-                });
-            }
-            Mail::Answer {
+    for Ask {
+        job, side, portal, ..
+    } in ASKS.with_borrow_mut(|a| take_for(a, |a| a.to == dim))
+    {
+        let (outcome, at) = lay(lv, &job, side, portal);
+        let far = Place { dim, pos: at };
+        ANSWERS.with_borrow_mut(|a| {
+            a.push(Answer {
                 job,
                 side,
                 outcome,
                 far,
-            } => answered(lv, job, side, outcome, far),
-        }
+            })
+        });
+    }
+    for Answer {
+        job,
+        side,
+        outcome,
+        far,
+    } in ANSWERS.with_borrow_mut(|a| take_for(a, |a| a.job.dim == dim))
+    {
+        answered(lv, job, side, outcome, far);
     }
     let placed = with_world(|w| std::mem::take(&mut w.dims[dim].portal_checks));
     for pos in placed.unwrap_or_default() {
@@ -178,20 +214,8 @@ fn next_side(lv: &mut ServerLevel<'_>, mut job: Job) {
         if lv.block_name(at).as_deref() != Some(PORTAL) {
             continue;
         }
-        match exit_portal(lv, at) {
-            Some((to, portal)) => {
-                MAIL.with_borrow_mut(|m| {
-                    m.push(Mail::Ask {
-                        to,
-                        job,
-                        side,
-                        portal,
-                    })
-                });
-                return;
-            }
-            None => job.attempt.tried(Outcome::Missing),
-        }
+        PENDING.with_borrow_mut(|p| p.push(Pending { job, side, at }));
+        return;
     }
     finish(lv, job);
 }
@@ -369,18 +393,22 @@ mod tests {
         }
     }
 
-    fn ask(job: Job) {
-        MAIL.with_borrow_mut(|m| {
-            m.push(Mail::Ask {
-                to: 0,
+    /// What [`resolve`] does once the exit is found: the Overworld lays the far end and records
+    /// the answer for the Nether's tracks.
+    fn ask(s: &mut TestServer) {
+        let job = job(s);
+        let (outcome, pos) = lay(&mut s.level(), &job, Dir::East, EXIT_PORTAL);
+        ANSWERS.with_borrow_mut(|a| {
+            a.push(Answer {
                 job,
                 side: Dir::East,
-                portal: EXIT_PORTAL,
+                outcome,
+                far: at(0, pos),
             })
         });
     }
 
-    /// Both levels tick, the Overworld's first: it answers the ask, the Nether's reads it.
+    /// Both levels tick: the Nether's reads the answer.
     fn tick_both(s: &mut TestServer) {
         tick(&mut s.level());
         tick(&mut s.level_as(1, NETHER));
@@ -396,7 +424,7 @@ mod tests {
     }
 
     fn linked(s: &mut TestServer) {
-        ask(job(s));
+        ask(s);
         tick_both(s);
     }
 
@@ -421,7 +449,7 @@ mod tests {
                     });
                     assert_eq!(ends, Some((Some(at(0, FAR)), Some(at(1, FIRST)))));
                     assert!(s.destroyed.is_empty());
-                    assert!(MAIL.with_borrow(Vec::is_empty));
+                    assert!(ANSWERS.with_borrow(Vec::is_empty));
                 });
             },
         );
@@ -491,7 +519,7 @@ mod tests {
                 let (mut s, world) = fixture(PORTAL_Z, AIR);
                 with_test_world(world, || {
                     with_world(|w| w.ensure_dimension(1));
-                    ask(job(&s));
+                    ask(&mut s);
                     tick(&mut s.level());
                     s.place(FIRST, AIR);
                     tick(&mut s.level_as(1, NETHER));

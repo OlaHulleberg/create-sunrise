@@ -107,11 +107,17 @@ impl Hooks for Create {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::ServerTickEvent<'_>,
     ) {
-        if let crate::platform::ServerTickPhase::ServerTickStart { world_running } = event.phase {
-            world::set_running(world_running);
-            if world::is_open() {
-                glue::items::refresh_item_groups(host);
+        match event.phase {
+            crate::platform::ServerTickPhase::ServerTickStart { world_running } => {
+                world::set_running(world_running);
+                if world::is_open() {
+                    glue::items::refresh_item_groups(host);
+                }
             }
+            crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
+                glue::trains::portal::resolve(host);
+            }
+            _ => {}
         }
     }
 

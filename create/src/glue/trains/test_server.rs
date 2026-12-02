@@ -521,6 +521,7 @@ crate::platform::__mod_api_impl_backend_areas!(
 crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
+        level_dimension,
         block_entities,
         level_chunks,
         level_datapacks,
@@ -950,6 +951,28 @@ impl LevelChunksBackend for TestServer {
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
         (MIN_Y..MIN_Y + HEIGHT).contains(&pos[1])
             && !self.unloaded.contains(&[pos[0] >> 4, pos[2] >> 4])
+    }
+}
+
+/// The fake level's portal lookup answers a fixed exit: the Overworld's exit portal of the
+/// portal track tests.
+impl LevelDimensionBackendMut for TestServer {
+    fn level_find_or_create_portal_exit(
+        &mut self,
+        level: LevelRef,
+        _: [i32; 3],
+        _: [f64; 2],
+    ) -> Result<crate::platform::PortalExit, crate::platform::PortalError> {
+        let exit = crate::platform::PortalExit::new(
+            level,
+            [100.5, 64.0, 100.5],
+            crate::platform::PortalRotation::new(
+                crate::platform::PortalAngle::Set(0.0),
+                crate::platform::PortalAngle::Set(0.0),
+            ),
+            None,
+        );
+        Ok(exit)
     }
 }
 
