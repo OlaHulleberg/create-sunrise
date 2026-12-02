@@ -2002,6 +2002,8 @@ fn predict_board(
     let named = click.stack.is_some_and(|s| {
         filters::plain_name(filters::component(&*host, s, "minecraft:custom_name")).is_some()
     });
+    // The client can't read the board's lines, so a click that depends on them is not answered
+    // (`None`); the server's answer stands, and repeating that click only clears a line again.
     block_use::board(held.as_deref(), named, running).map(crate::glue::click_result)
 }
 

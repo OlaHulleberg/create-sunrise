@@ -896,6 +896,8 @@ impl BlockPart for LecternPart {
             crate::platform::HostSide::Server(host) => host,
             crate::platform::HostSide::Client(host) => {
                 let me = host.player(event.click.player)?;
+                // Whether a user already holds the lectern is not known here (`None`); the
+                // server's busy check stops a second start.
                 return block_use::lectern(
                     sneaking(&*host, Some(me)),
                     in_lectern_reach(&*host, me, event.click.pos)?,
