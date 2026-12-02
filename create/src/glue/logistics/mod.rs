@@ -770,7 +770,7 @@ fn predict_use(
     click: &crate::platform::BlockClick<'_>,
     item_hook: bool,
 ) -> Option<InteractionResult> {
-    let (block, _) = client::table_info(&*host, state)?;
+    let (block, _) = crate::glue::client_state(&*host, state)?;
     if !matches!(
         block,
         Block::Depot | Block::WeightedEjector | Block::Chute | Block::SmartChute

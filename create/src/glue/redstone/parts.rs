@@ -411,9 +411,7 @@ fn predict(
     click: &BlockClick<'_>,
     item_hook: bool,
 ) -> Option<InteractionResult> {
-    let (block, info) = states::id(state).and_then(|id| {
-        crate::glue::client_table(&*host, |t| t.get(id).map(|(b, i)| (b, *i))).flatten()
-    })?;
+    let (block, info) = crate::glue::client_state(&*host, state)?;
     let player = host.player(click.player)?;
     let back = player.is_secondary_use_active(&*host).unwrap_or(false);
     let wrench = click.stack.map(|s| s.item().name(&*host)).as_deref() == Some("create:wrench");

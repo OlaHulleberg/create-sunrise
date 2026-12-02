@@ -164,10 +164,7 @@ fn predict(
     host: &mut dyn crate::platform::ClientHost,
     event: &UseItemOnEvent<'_>,
 ) -> Option<InteractionResult> {
-    let (block, info) = crate::glue::client_table(&*host, |t| {
-        t.get(states::id(event.state)?).map(|(b, i)| (b, *i))
-    })
-    .flatten()?;
+    let (block, info) = crate::glue::client_state(&*host, event.state)?;
     if !matches!(block, Block::Shaft | Block::Cogwheel | Block::LargeCogwheel) {
         return None;
     }
