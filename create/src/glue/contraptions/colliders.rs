@@ -152,15 +152,15 @@ impl Subsystem for Colliders {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // Create's tracking ranges (`AllEntityTypes.contraption`); every tick, as these don't
         // move themselves on clients. A carriage's stand-in is drawn by its renderer
-        // (`trains::structure_renderer`), so it is as big as the entity that draws what it
-        // renders (it is not culled while any of the train is in view). A carriage's stays saved: a
-        // `NoSave` general entity can ride but cannot carry a passenger (vanilla's `startRiding`
-        // refusal), so riders and the roof collider would not follow it. One that comes back
-        // from a save is discarded as a stray and made again from its train.
-        for (path, chunks, size, save) in [
-            ("stationary_contraption", 20, 0.5, GeneralSavePolicy::Save),
-            ("gantry_contraption", 10, 0.5, GeneralSavePolicy::Save),
-            ("carriage_contraption", 15, 16.0, GeneralSavePolicy::Save),
+        // (`trains::structure_renderer`) while its 16-block box is in view, so a longer carriage
+        // can be culled at the screen edge. Every stand-in is saved: a `NoSave` general entity
+        // can ride but cannot carry a passenger (vanilla's `startRiding` refusal), so riders and
+        // the roof collider would not follow a carriage's. One that comes back from a save is
+        // discarded as a stray and made again from its train.
+        for (path, chunks, size) in [
+            ("stationary_contraption", 20, 0.5),
+            ("gantry_contraption", 10, 0.5),
+            ("carriage_contraption", 15, 16.0),
         ] {
             if let Err(e) = r.declare_general_entity(
                 path,
@@ -168,7 +168,7 @@ impl Subsystem for Colliders {
                 size,
                 size,
                 None,
-                save,
+                GeneralSavePolicy::Save,
                 false,
                 false,
                 Some(crate::platform::PushReaction::IgnoreEntity),
