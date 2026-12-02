@@ -90,31 +90,6 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
-## Train contents drawing (#294) in game on Dev `ba1f24e` (branch `cs-integrator-train-contents`)
-
-Runs on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.11's jar by its pinned sha512; the mod is `create/` of this branch. A creative world. Screenshots: `/box/shared/create-sunrise/port-294-2026-12-02/shots/train-contents/`. Create's side is read from `FluidTankRenderer`, `BasinRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, `BeltRenderer` and the banner drawing in `ContraptionRenderInfo`; Java Create itself was not run.
-
-| Case | Create | Port |
-|---|---|---|
-| A train of one carriage (two small bogeys, a stone platform, controls facing east) carrying a creative tank, a basin with a spout, an item drain, two dyed belts, two cased belts, a standing and a wall banner; water put in the tank, basin and drain; assembled with `create_debug station` | The carried tank, basin, spout, drain fluid, belt dye and casing and banners are drawn on the moving carriage | Assembled: tank, basin, spout, drain, belts and the banner are drawn on the carriage (`assembled.png`, `a2.png`); the water in the tank shows. Not read off the images: belt dye (the dyed belts sit behind the platform's far side) and the wall banner |
-| Entities of the type with the train assembled | One drawing per carriage | `execute if entity @e[type=create:train_contents]` passes with one |
-| Taken apart (`disassemble`) | The drawing goes with the train | The entity is gone (`Test failed`); assembled again: one |
-| World saved and reloaded with the train assembled | No stray, no duplicate | After the reload the count is one (`NoSave`: the type is not written, the train's own displays rebuild it) |
-| A cart on a cart assembler (powered by a redstone block) carrying a creative tank, a basin, a cased belt and a banner | The same drawing on a minecart contraption | `create_debug carts list` read `3 blocks`; the count of the entity went from one to two (one per carriage or cart); tank, basin and banner are drawn (`cart.png`) |
-| Looking and attacking at a block 3 blocks away inside the entity's 16 by 16 box | An invisible box takes no click | `looking_at` stayed on the block (`entity: None`), so the box is not picked. Attacking was not run in survival |
-
-Changes beyond the merge: `create:train_contents` is declared `GeneralSavePolicy::NoSave` and the stray discard (`STRAYS`, `joined`, `discard_strays`, `forget`, the `entity_join_level` impl) is removed; the test that restated `renders`' list is removed.
-
-Moving (same world, train rig of two bogeys, a platform, a tank, belts, a banner and a seated villager; controls facing east at the rear and west at the front, because a train drives away from the controls' facing, and one set facing west gave `no_controls`): the train drove A to C and B to C on its own.
-
-| Case | Create | Port |
-|---|---|---|
-| Carriage through a curve (49,149,70) and a slope (49,149..152) and a second curve at y 152, `shots/train-contents/m02.png`, `m04.png`, `m06.png` | The contents turn and tilt with the carriage | Tank, belts, banner and the villager follow the carriage in each frame; none was left behind or drawn upright |
-| Close shots on the stationary train (`f_close1.png`, `f_close2.png`) | A dyed belt, a tank, a basin, banners | All drawn at their positions on the platform |
-| Long carriage from the side and at 40 blocks (`f_side.png`, `f_far.png`) | Drawn at any distance | Whole carriage drawn in both, nothing cut |
-| Looking at and attacking air above and beside the carriage in survival (three angles, three swings each) | Nothing is hit | `looking_at` stayed `None`; the train's entity count stayed 1 |
-
-Not run: a heading of 180 degrees (the route never turns round); opening a door on a carriage (`refresh_car`; no door in the rig); the item drain's rolling item and the boiler gauge (not drawn, as before this PR).
 ## Postbox menu (#294) in game on Dev `ba1f24e` (branch `cs-integrator-postbox`)
 
 Runs on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.11's jar by its pinned sha512; the mod is `create/` of this branch, with the generated `menu/package_port.json`. A creative world, the packages tried in survival. Screenshot: `/box/shared/create-sunrise/port-294-2026-12-02/shots/postbox/open.png`. Compared with `PackagePortMenu`, `PackagePortScreen`, `PostboxBlockEntity` and `PackagePortConfigurationPacket` in Create's Java at `b62e837`.

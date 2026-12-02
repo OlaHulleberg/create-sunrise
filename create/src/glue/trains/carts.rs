@@ -48,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-pub(super) const CONTRAPTION: &str = "create:contraption";
+pub const CONTRAPTION: &str = "create:contraption";
 
 /// The issued attachment keys: the overworld's ordinary couplings and assembler modes (`saved`),
 /// and the rider's structure, motion and pending drops.

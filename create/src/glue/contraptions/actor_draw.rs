@@ -55,7 +55,7 @@ const UP: [f32; 3] = [0.0, 1.0, 0.0];
 const EAST: [f32; 3] = [1.0, 0.0, 0.0];
 const SOUTH: [f32; 3] = [0.0, 0.0, 1.0];
 
-/// Where an actor's parts go: a block entity's draw (`Drawing`), or the poses of displays
+/// Where an actor's parts go: a block entity's draw (`Drawing`), or the poses
 /// (`Poses`), with a pose stack as `PoseStack`'s.
 pub trait Parts {
     fn push(&mut self);
@@ -132,7 +132,7 @@ pub fn quat_apply(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     [p[0], p[1], p[2]]
 }
 
-/// The poses of an actor's parts, for displays: each part's name, facing state and pose in its
+/// The poses of an actor's parts: each part's name, facing state and pose in its
 /// block (from the block's corner).
 #[derive(Default)]
 pub struct Poses {

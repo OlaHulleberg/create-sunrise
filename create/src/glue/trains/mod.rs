@@ -13,14 +13,12 @@
 //! - `conductor`: schedules handed to a mob on a carriage seat behind controls, or held by a
 //!   station for the trains arriving there; `relocate`: moving a standing train with the
 //!   wrench.
-//! - `carriage_renderer`: carriages as players see them, drawn by the client renderer of each
-//!   level's `create:carriage_contraption` stand-in, blocks, block entities, actors and bogeys
-//!   (`CarriageContraptionEntityRenderer`, `CarriageContraptionVisual`, `StandardBogeyVisual`),
-//!   from the train store `client` keeps.
-//! - `visuals`: cart contraptions as players see them, each block a vanilla block display the
-//!   server moves with its cart (`OrientedContraptionEntity`'s drawing). What their block
-//!   entities draw that a display cannot (fluids, a belt's dye and casing, a banner's model) is
-//!   one `create:train_contents` entity beside them (`contents`, `contents_draw`).
+//! - `structure_renderer`: carriages and cart contraptions as players see them, drawn by the
+//!   client renderer of each level's `create:carriage_contraption` stand-in and of each cart's
+//!   `create:contraption` rider: blocks, block entities, actors and a carriage's bogeys
+//!   (`CarriageContraptionEntityRenderer`, `CarriageContraptionVisual`, `StandardBogeyVisual`,
+//!   `ContraptionEntityRenderer`), a carriage from the train store `client` keeps and a cart from
+//!   the pose its rider syncs.
 //! - `riding`: carriage seats, a rider, player or mob, sitting on an item display stand-in the server keeps on
 //!   the seat, and taken across a portal with the seat's part of the carriage
 //!   (`Carriage.DimensionalCarriageEntity.dismountPlayer`).
@@ -67,12 +65,9 @@ pub mod actors;
 pub mod assembly;
 mod cargo;
 mod carriage_draw;
-mod structure_renderer;
 mod carts;
 mod client;
 mod conductor;
-mod contents;
-mod contents_draw;
 pub(super) mod controls;
 mod coupling_draw;
 mod doors;
@@ -87,14 +82,14 @@ mod schedule_screen;
 mod station_draw;
 mod station_screen;
 mod structure;
+mod structure_renderer;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
 mod tracks;
-mod visuals;
 
 pub(crate) use cargo::key as cargo_key;
 
-pub use carts::{Carts, assembler_mode, set_assembler_mode};
+pub use carts::{CONTRAPTION, Carts, assembler_mode, set_assembler_mode};
 pub(crate) use carts::{put_cart_carried, take_cart_carried};
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;
