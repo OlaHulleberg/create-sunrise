@@ -100,11 +100,11 @@ pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
     shown(entity).is_some_and(|(_, _, p, q, _)| p != q)
 }
 
-/// `ItemDrainRenderer.renderFluid` (the basin's fluid) and `renderItem`.
-pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    if let Some(Tag::IntArray(v)) = event.entity.nbt().get(&TANK.into()).cloned()
+/// `ItemDrainRenderer.renderFluid`: the fluid in the drain's basin, from its block entity data.
+pub(super) fn draw_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext, nbt: &Compound) {
+    if let Some(Tag::IntArray(v)) = nbt.get(&TANK.into())
         && let &[fluid, amount, capacity] = v.as_slice()
-        && let Some(fluid) = Codes::fluid(&super::fluid_keys(event.entity.nbt(), TANK), fluid)
+        && let Some(fluid) = Codes::fluid(&super::fluid_keys(nbt, TANK), fluid)
         && amount > 0
         && capacity > 0
     {
@@ -112,15 +112,13 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         let (min, max) = (2.0 / 16.0, 14.0 / 16.0);
         let y = 5.0 / 16.0;
         let top = y + 7.0 / 16.0 * level;
-        fluid_box(
-            host,
-            &mut *event.draw,
-            fluid,
-            amount as u32,
-            [min, y, min],
-            [max, top, max],
-        );
+        fluid_box(draw, fluid, amount as u32, [min, y, min], [max, top, max]);
     }
+}
+
+/// `ItemDrainRenderer`: its fluid and the stack crossing it.
+pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+    draw_fluid(&mut *event.draw, event.entity.nbt());
     let Some((item, count, position, prev, from)) = shown(event.entity) else {
         return;
     };

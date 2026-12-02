@@ -5,13 +5,13 @@
 use super::super::states;
 use super::client::fluid_box;
 use super::{SPOUT_START, TANK};
-use crate::platform::{ClientHost, Tag};
+use crate::platform::{BlockEntityDrawContext, Compound, Tag};
 use create_engine::spout::FILLING_TIME;
 use create_engine::tank::Codes;
 
 /// The game time the spout's cycle started, while it runs.
-fn start(entity: crate::glue::EntityData<'_>) -> Option<i64> {
-    match entity.nbt().get(&SPOUT_START.into()) {
+fn start(nbt: &Compound) -> Option<i64> {
+    match nbt.get(&SPOUT_START.into()) {
         Some(Tag::IntArray(v)) => v.first().map(|t| i64::from(*t)),
         _ => None,
     }
@@ -19,14 +19,14 @@ fn start(entity: crate::glue::EntityData<'_>) -> Option<i64> {
 
 /// Whether a spout moves this frame (its cycle runs).
 pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
-    start(entity).is_some()
+    start(entity.nbt()).is_some()
 }
 
-pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    let tank = match event.entity.nbt().get(&TANK.into()) {
+pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) {
+    let tank = match nbt.get(&TANK.into()) {
         Some(Tag::IntArray(v)) => match v.as_slice() {
             &[fluid, amount, capacity] if amount > 0 && capacity > 0 => {
-                let keys = super::fluid_keys(event.entity.nbt(), TANK);
+                let keys = super::fluid_keys(nbt, TANK);
                 Codes::fluid(&keys, fluid).map(|f| (f, amount, capacity))
             }
             _ => None,
@@ -37,18 +37,10 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         let level = (amount as f32 / capacity as f32).clamp(0.175, 1.0);
         let (min, max) = (2.5 / 16.0, 2.5 / 16.0 + 11.0 / 16.0);
         let top = min + 11.0 / 16.0 * level;
-        fluid_box(
-            host,
-            &mut *event.draw,
-            fluid,
-            amount as u32,
-            [min, min, min],
-            [max, top, max],
-        );
+        fluid_box(draw, fluid, amount as u32, [min, min, min], [max, top, max]);
     }
     // `processingTicks` and the frame's part of a tick.
-    let pt = start(event.entity).map(|s| {
-        let draw = &*event.draw;
+    let pt = start(nbt).map(|s| {
         let ticks = FILLING_TIME as f32 - (draw.game_time() - s) as f32;
         ticks - draw.partial()
     });
@@ -62,8 +54,7 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         let r = radius.abs() / 32.0;
         if r > 0.0 {
             fluid_box(
-                host,
-                &mut *event.draw,
+                draw,
                 fluid,
                 amount as u32,
                 [0.5 - r, -1.2, 0.5 - r],
@@ -78,7 +69,6 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         Some(pt) if pt < 10.0 => -1.0,
         Some(_) => radius,
     };
-    let draw = &mut *event.draw;
     draw.push();
     for name in ["part_spout_top", "part_spout_middle", "part_spout_bottom"] {
         if let Some(part) = states::partial(name) {
