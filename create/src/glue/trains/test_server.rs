@@ -30,6 +30,21 @@ pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
 pub(in crate::glue) const STONE: &str = "minecraft:stone";
 pub(in crate::glue) const SLIME: &str = "minecraft:slime_block";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
+/// Assemblers on a regular rail: along x, along z, and along x pointing the other way.
+pub(super) const ASSEMBLER_EAST_WEST: &str =
+    "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=east_west]";
+pub(super) const ASSEMBLER_NORTH_SOUTH: &str =
+    "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=north_south]";
+pub(super) const ASSEMBLER_EAST_WEST_BACKWARDS: &str =
+    "create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]";
+/// A controller rail along z, the same along x (the wrench turns the shape before `backwards`),
+/// and the one a clockwise wrench makes of it.
+pub(super) const CONTROLLER_RAIL: &str =
+    "create:controller_rail[backwards=false,power=0,shape=north_south,waterlogged=false]";
+const CONTROLLER_RAIL_EAST_WEST: &str =
+    "create:controller_rail[backwards=false,power=0,shape=east_west,waterlogged=false]";
+pub(super) const CONTROLLER_RAIL_TURNED: &str =
+    "create:controller_rail[backwards=true,power=0,shape=east_west,waterlogged=false]";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
 pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
@@ -87,12 +102,18 @@ pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false
 /// A linear chassis along x.
 pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
     "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
-const CART_STATES: [(&str, u16); 37] = [
+const CART_STATES: [(&str, u16); 43] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
     (SLIME, 0),
     (ASSEMBLER, 0),
+    (ASSEMBLER_EAST_WEST, 1),
+    (ASSEMBLER_NORTH_SOUTH, 2),
+    (ASSEMBLER_EAST_WEST_BACKWARDS, 3),
+    (CONTROLLER_RAIL, 0),
+    (CONTROLLER_RAIL_EAST_WEST, 1),
+    (CONTROLLER_RAIL_TURNED, 2),
     (ANCHOR, 0),
     (BELT, 0),
     (BELT_END, 1),
