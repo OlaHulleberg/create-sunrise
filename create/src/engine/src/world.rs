@@ -1357,8 +1357,6 @@ pub struct CreateWorld {
     /// One per level, by the glue's level index (`dimension_index` for the vanilla three, then
     /// mod dimensions in the order they open).
     pub dims: Vec<Dimension>,
-    /// Postboxes whose menus players have open.
-    pub postboxes: crate::postbox::Postboxes,
 }
 
 /// `minecraft:overworld` 0, `minecraft:the_nether` 1, `minecraft:the_end` 2.
@@ -1376,7 +1374,6 @@ impl CreateWorld {
         CreateWorld {
             table,
             dims: (0..3).map(|_| Dimension::default()).collect(),
-            postboxes: Default::default(),
         }
     }
 
