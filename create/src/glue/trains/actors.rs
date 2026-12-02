@@ -71,10 +71,10 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .unwrap_or_default()
         };
         colliders::place(lv, owner, carrier, pose, hash, blocks, super::car_state);
-        super::carriage_renderer::sync(lv, *train, *car, hash, blocks);
+        super::structure_renderer::sync(lv, *train, *car, hash, blocks);
     }
-    super::carriage_renderer::prune(dim, |t, c| poses.iter().any(|p| (p.0, p.1) == (t, c)));
-    super::carriage_renderer::set_shown(dim);
+    super::structure_renderer::prune(dim, |t, c| poses.iter().any(|p| (p.0, p.1) == (t, c)));
+    super::structure_renderer::set_shown(dim);
     CARRIED.with_borrow_mut(|m| {
         m.retain(|k, _| k.0 != dim || poses.iter().any(|(t, c, _)| (*t, *c) == (k.1, k.2)));
     });

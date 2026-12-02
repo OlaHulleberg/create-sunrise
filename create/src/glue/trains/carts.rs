@@ -48,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-const CONTRAPTION: &str = "create:contraption";
+pub(super) const CONTRAPTION: &str = "create:contraption";
 
 /// The issued attachment keys: the overworld's ordinary couplings and assembler modes (`saved`),
 /// and the rider's structure, motion and pending drops.
@@ -554,8 +554,8 @@ impl Subsystem for Carts {
         if let Err(e) = r.declare_general_entity(
             "contraption",
             GeneralEntityCategory::Misc,
-            1.0,
-            1.0,
+            16.0,
+            16.0,
             None,
             GeneralSavePolicy::Save,
             false,
@@ -2624,24 +2624,27 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
     tell_couplings(lv, &carts);
     tick_selected(lv);
-    super::visuals::carts(
-        lv,
-        visuals
-            .iter()
-            .filter_map(|on| {
-                let p = carts.get(&on.cart)?.pos;
-                Some((
-                    on.cart,
-                    [p[0], p[1] + 0.5, p[2]],
-                    on.m.angle(),
-                    on.m.turn.pitch,
-                    mounted::y_rot(on.m.initial),
-                    on.m.blocks.as_slice(),
-                    on.held.as_ref(),
-                ))
-            })
-            .collect(),
-    );
+    for on in &visuals {
+        let Some(nc) = carts.get(&on.cart) else {
+            continue;
+        };
+        let Some(rider) = rider_of(lv, nc) else {
+            continue;
+        };
+        super::structure_renderer::sync_cart(
+            lv,
+            rider,
+            &super::structure_renderer::CartStructure {
+                pivot: [nc.pos[0], nc.pos[1] + 0.5, nc.pos[2]],
+                initial: mounted::y_rot(on.m.initial),
+                turn: on.m.turn,
+                motion: nc.velocity,
+                blocks: &on.m.blocks,
+                held: on.held.as_ref(),
+            },
+        );
+    }
+    super::structure_renderer::prune_carts(lv.dim, lv.game_time());
     // Nothing is saved over data that was not read yet.
     if overworld && CARTS.with_borrow(|c| c.dirty && c.loaded) {
         save(lv);

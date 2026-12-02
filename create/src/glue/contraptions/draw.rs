@@ -184,8 +184,19 @@ pub(crate) fn blocks_tags(
     blocks: &[([i32; 3], u32)],
     text: fn(&dyn Host, u32) -> Option<String>,
 ) {
-    let host = &*lv.host;
-    let mut entities = super::actors::shown_entities(lv, key);
+    let entities = super::actors::shown_entities(lv, key);
+    blocks_tags_of(c, suffix, &*lv.host, entities, blocks, text);
+}
+
+/// [`blocks_tags`] for block entity data already taken (`actors::shown_entities_of`).
+pub(crate) fn blocks_tags_of(
+    c: &mut Compound,
+    suffix: &str,
+    host: &dyn Host,
+    mut entities: HashMap<[i32; 3], Compound>,
+    blocks: &[([i32; 3], u32)],
+    text: fn(&dyn Host, u32) -> Option<String>,
+) {
     if !entities.is_empty() {
         c.insert(
             format!("Entities{suffix}").as_str().into(),

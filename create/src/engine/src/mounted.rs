@@ -359,18 +359,44 @@ impl Mounted {
 /// Where a cart's structure stands (`OrientedContraptionEntity`): its anchor's centre half a
 /// block over the cart at `cart`, turned `Y(angle - base) Z(pitch) Y(base)`.
 pub fn pose(cart: [f64; 3], initial: Dir, turn: &Orientation) -> crate::collider::Pose {
+    posed_at(
+        [cart[0], cart[1] + 0.5, cart[2]],
+        f64::from(y_rot(initial)),
+        f64::from(turn.yaw),
+        f64::from(turn.pitch),
+    )
+}
+
+/// The structure of a contraption whose anchor's centre is `centre`, its initial orientation turned
+/// `base` degrees and its `yaw` and `pitch` as an `OrientedContraptionEntity` has them: drawn
+/// `Y(angle - base) Z(pitch) Y(base)` about the centre (`applyLocalTransforms`), which is
+/// `Y(angle - base - 90) X(pitch) Y(base + 90)`.
+pub fn posed_at(centre: [f64; 3], base: f64, yaw: f64, pitch: f64) -> crate::collider::Pose {
     use crate::kinetics::Axis;
-    let base = f64::from(y_rot(initial));
-    let angle = base - f64::from(turn.yaw);
+    let angle = base - yaw;
     let yaw = -(angle - base - 90.0);
     crate::collider::Pose {
-        centre: [cart[0], cart[1] + 0.5, cart[2]],
-        turns: [
-            (Axis::Y, base + 90.0),
-            (Axis::X, f64::from(turn.pitch)),
-            (Axis::Y, -yaw),
-        ],
+        centre,
+        turns: [(Axis::Y, base + 90.0), (Axis::X, pitch), (Axis::Y, -yaw)],
     }
+}
+
+/// `OrientedContraptionEntity.applyLocalTransforms`: the turns a client draws the structure with
+/// `partial` of the way from its last tick to this one, outermost first, each an axis and degrees:
+/// `rotateY(getViewYRot)`, `rotateZ(getViewXRot)`, `rotateY(initialYaw)`. `yaw` and `pitch` are
+/// the last tick's and this tick's.
+pub fn view_turns(
+    yaw: [f32; 2],
+    pitch: [f32; 2],
+    initial_yaw: f32,
+    partial: f32,
+) -> [([f32; 3], f32); 3] {
+    use crate::arm::angle_lerp;
+    [
+        ([0.0, 1.0, 0.0], -angle_lerp(partial, yaw[0], yaw[1])),
+        ([0.0, 0.0, 1.0], angle_lerp(partial, pitch[0], pitch[1])),
+        ([0.0, 1.0, 0.0], initial_yaw),
+    ]
 }
 
 /// `AllDataComponents.MINECRAFT_CONTRAPTION_DATA`, kept in `minecraft:custom_data`.
@@ -597,6 +623,38 @@ mod tests {
             placed_cart([1, 2, 3], Some(RailShape::AscendingEast)),
             [1.5, 2.5625, 3.5]
         );
+    }
+
+    #[test]
+    fn the_view_turns_put_a_block_where_the_collider_pose_does() {
+        // `Y(-yaw) Z(pitch) Y(initial)` is applied last turn first: a block one east of the anchor, on
+        // a cart that faced south when assembled (initial 0) and now turns by 90, is one south.
+        let turns = view_turns([90.0; 2], [0.0; 2], 0.0, 0.5);
+        let seen = turns
+            .iter()
+            .rev()
+            .fold([1.0_f64, 0.0, 0.0], |v, (axis, deg)| {
+                let axis = if axis[1] == 1.0 {
+                    crate::kinetics::Axis::Y
+                } else {
+                    crate::kinetics::Axis::Z
+                };
+                crate::actors::turn_vec(v, axis, f64::from(*deg))
+            });
+        let [x, y, z] = seen;
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9 && (z - 1.0).abs() < 1e-9);
+        let pose = posed_at([0.0; 3], 0.0, 90.0, 0.0);
+        let [x, y, z] = pose.to_world([1.5, 0.5, 0.5]);
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9 && (z - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_view_turns_go_halfway_between_ticks_by_the_shortest_way() {
+        // 350 to 10 degrees is 20 degrees, not 340: halfway is 0.
+        let turns = view_turns([350.0, 10.0], [4.0, 8.0], 180.0, 0.5);
+        assert_eq!(turns[0].1, -360.0);
+        assert_eq!(turns[1].1, 6.0);
+        assert_eq!(turns[2].1, 180.0);
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub mod actors;
 pub mod assembly;
 mod cargo;
 mod carriage_draw;
-mod carriage_renderer;
+mod structure_renderer;
 mod carts;
 mod client;
 mod conductor;

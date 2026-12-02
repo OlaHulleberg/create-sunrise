@@ -895,6 +895,12 @@ pub enum Motion {
         /// control, `ControlsHandler.currentlyPressed`).
         drive: Option<([i32; 3], u8)>,
     },
+    /// As a cart's contraption stands (`OrientedContraptionEntity`): `pose` poses its blocks'
+    /// offsets in the world, and it moves `per_tick` blocks a tick.
+    Cart {
+        pose: create_engine::collider::Pose,
+        per_tick: [f64; 3],
+    },
 }
 
 /// A structure's actors this frame: its anchor, the server's word, its motion and the time.
@@ -1092,6 +1098,7 @@ fn draw_moving_controls(
             .map(|i| f64::from(frame.anchor[i]) + f64::from(shift[i]) + f64::from(local[i]) + 0.5),
         Motion::Turn { .. } => [0, 1, 2].map(|i| f64::from(frame.anchor[i] + local[i]) + 0.5),
         Motion::Carriage { frame: f, .. } => f.to_world(local.map(|v| f64::from(v) + 0.5)),
+        Motion::Cart { pose, .. } => pose.to_world(local.map(|v| f64::from(v) + 0.5)),
     };
     let distance = frame.camera.map_or(0.0, |c| {
         (0..3).map(|i| (world[i] - c[i]).powi(2)).sum::<f64>()
@@ -1224,6 +1231,11 @@ pub fn draw_moving(
                     .unwrap_or(facing),
             )
         }
+        Motion::Cart { pose, per_tick } => (
+            actors::unturn(per_tick, &pose.turns),
+            pose.to_world(point),
+            actors::posed_facing(facing, &pose.turns),
+        ),
     };
     let disabled = view.off.contains(&local);
     let stalled = view.stalled;

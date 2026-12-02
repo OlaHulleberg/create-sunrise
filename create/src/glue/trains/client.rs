@@ -1,7 +1,7 @@
 //! The trains a client knows (`CarriageContraptionEntity` on the client): each carriage's
 //! blocks and its pose as the server last sent it, gliding on from there at its velocity and
 //! yaw rate, for clicks on carriages, the train HUD's arrow and the carriage renderer
-//! (`carriage_renderer`), which poses what it draws from [`carriage_now`].
+//! (`structure_renderer`), which poses what it draws from [`carriage_now`].
 
 use super::super::states;
 use super::railway::decode_state_names;

@@ -4,7 +4,7 @@
 //! windmills, clocks, pistons, pulleys and elevators each have a stand-in of Create's
 //! `ControlledContraptionEntity`, gantries of `GantryContraptionEntity` and train carriages of
 //! `CarriageContraptionEntity`, saved with the structure it carries (a carriage's is made again from
-//! its train, and drawn by `trains::carriage_renderer`); a cart's structure is
+//! its train, and drawn by `trains::structure_renderer`); a cart's structure is
 //! carried by its rider, so the cart under it passes (`canCollideWith`).
 //!
 //! The game sweeps entities against the boxes and carries the bodies standing on them. It reads a
@@ -152,8 +152,8 @@ impl Subsystem for Colliders {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // Create's tracking ranges (`AllEntityTypes.contraption`); every tick, as these don't
         // move themselves on clients. A carriage's stand-in is drawn by its renderer
-        // (`trains::carriage_renderer`), so it is as big as the entity that draws what it
-        // renders (`train_contents`: it is not culled while any of the train is in view), and is
+        // (`trains::structure_renderer`), so it is as big as the entity that draws what it
+        // renders (it is not culled while any of the train is in view), and is
         // made again from the train, never saved.
         for (path, chunks, size, save) in [
             ("stationary_contraption", 20, 0.5, GeneralSavePolicy::Save),

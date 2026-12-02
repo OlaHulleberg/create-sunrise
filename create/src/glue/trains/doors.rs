@@ -5,7 +5,7 @@
 //! station's block entity data (`DoorControl`, Create's key), set from its screen. Doors are
 //! looked at every 4 ticks, not every tick as Create's movement behaviour does.
 //!
-//! A carriage's blocks are drawn as the blocks they are (`carriage_renderer`), so an open door is
+//! A carriage's blocks are drawn as the blocks they are (`structure_renderer`), so an open door is
 //! shown as Create's door once its panels are hidden (`open`, not `visible`), not sliding aside on
 //! the way; a door that changed has its carriage's blocks sent again.
 
@@ -246,6 +246,6 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         }
     }
     for (id, c) in touched {
-        super::carriage_renderer::refresh(id, c);
+        super::structure_renderer::refresh(id, c);
     }
 }

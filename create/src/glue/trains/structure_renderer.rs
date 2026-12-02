@@ -1,15 +1,19 @@
-//! Carriages as players see them (`CarriageContraptionEntityRenderer`, `CarriageContraptionVisual`,
-//! `StandardBogeyVisual`): one client renderer on each level's `create:carriage_contraption`
-//! stand-in draws the carriage's blocks, its block entities and actors, then its bogeys.
+//! Moving structures riding the rails as players see them (`ContraptionEntityRenderer`): one
+//! client renderer on each level's `create:carriage_contraption` stand-in draws a carriage's
+//! blocks, its block entities and actors, then its bogeys (`CarriageContraptionEntityRenderer`,
+//! `CarriageContraptionVisual`, `StandardBogeyVisual`), and one on a cart's rider,
+//! `create:contraption`, draws the cart's structure (`OrientedContraptionEntity`).
 //!
-//! The server syncs each stand-in the blocks of its carriage as they are carried (`sync`, the
-//! same rows a bearing's structure sends, `draw::blocks_tags`). A client tick records what they
-//! draw (`client_tick`, `draw::draw_blocks` into a `Recorder`: `renderBlockEntities` reads the
-//! level, which `submit` cannot), and `submit` replays the recording under the pose the client's
-//! train store gives (`client::carriage_now`), with the portal's cutoff (`isHiddenInPortal`: the
-//! blocks it hides are left out of the recording, a bogey over the seam is not drawn). A carriage
-//! with nothing moving in it is recorded once; one with actors, controls, a burner or block
-//! entity data is recorded again each tick, so its actors advance by ticks, not by frames.
+//! The server syncs each of them the blocks of its structure as they are carried (`sync`,
+//! `sync_cart`: the same rows a bearing's structure sends, `draw::blocks_tags`). A client tick
+//! records what they draw (`client_tick`, `draw::draw_blocks` into a `Recorder`:
+//! `renderBlockEntities` reads the level, which `submit` cannot), and `submit` replays the
+//! recording under the pose the structure has. A carriage's comes from the client's train store
+//! (`client::carriage_now`) with the portal's cutoff (`isHiddenInPortal`: the blocks it hides are
+//! left out of the recording, a bogey over the seam is not drawn); a cart's is synced beside its
+//! blocks (`CartPose`) and turned as `OrientedContraptionEntity.applyLocalTransforms` does. A
+//! structure with nothing moving in it is recorded once; one with actors, controls, a burner or
+//! block entity data is recorded again each tick, so its actors advance by ticks, not by frames.
 
 use super::super::contraptions::actor_draw::{self, Drawing, Motion, Parts, View};
 use super::super::contraptions::colliders::{self, Owner};
@@ -20,8 +24,9 @@ use super::super::world::with_world;
 use super::client::{self, Standing};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    ClientHost, Compound, EntityRenderState, EntityRenderer, Holder, Registrar, Tag,
+    ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer, Holder, Registrar, Tag,
 };
+use create_engine::mounted::{self, Orientation};
 use create_engine::trains::{BogeySize, LocalRange, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -33,23 +38,42 @@ const UP: [f32; 3] = [0.0, 1.0, 0.0];
 /// Ticks a carriage may go unseen before its recording is dropped.
 const UNSEEN_TICKS: u64 = 40;
 
-/// The key of the carriage an entity of the type draws, issued by `register`.
+/// The key of the structure an entity of the types draws, issued by `register`.
 static CARRIED: RwLock<Option<AttachmentKey<Option<Arc<Shown>>>>> = RwLock::new(None);
+/// The key of the pose a cart's rider draws its structure at, issued by `register`.
+static POSED: RwLock<Option<AttachmentKey<Option<CartPose>>>> = RwLock::new(None);
 
 fn issued() -> Option<AttachmentKey<Option<Arc<Shown>>>> {
     CARRIED.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// What a stand-in draws: which carriage of which train, the number of this version of its
-/// blocks, and the blocks as `draw::blocks_tags` writes them.
+fn issued_pose() -> Option<AttachmentKey<Option<CartPose>>> {
+    POSED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// What a structure is: a carriage of a train, or a cart's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    Carriage { train: u32, car: usize },
+    Cart,
+}
+
+/// What an entity draws: which structure, the number of this version of its blocks, and the
+/// blocks as `draw::blocks_tags` writes them (with the train and carriage of a carriage's).
 pub struct Shown {
-    train: u32,
-    car: usize,
+    subject: Subject,
     rev: i32,
     data: Compound,
 }
 
-const CODEC: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
+/// A structure's blocks are sent, never saved: the owner of a cart's rider saves them already, and
+/// a carriage is made again from its train.
+const SAVED: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
+    encode: |_| Ok(Compound::new()),
+    decode: |_| Ok(None),
+};
+
+const WIRE: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
     encode: |shown| Ok(shown.as_ref().ok_or(AttachmentError::Decode)?.data.clone()),
     decode: |data| Shown::decode(data).map(|s| Some(Arc::new(s))),
 };
@@ -60,29 +84,118 @@ impl Shown {
             Some(Tag::Int(v)) => Ok(*v),
             _ => Err(AttachmentError::Decode),
         };
+        let subject = if data.contains_key(&"Train".into()) {
+            Subject::Carriage {
+                train: int("Train")?.cast_unsigned(),
+                car: usize::try_from(int("Car")?).map_err(|_| AttachmentError::Decode)?,
+            }
+        } else {
+            Subject::Cart
+        };
         Ok(Shown {
-            train: int("Train")?.cast_unsigned(),
-            car: usize::try_from(int("Car")?).map_err(|_| AttachmentError::Decode)?,
+            subject,
             rev: int("Rev")?,
             data: data.clone(),
         })
     }
+
+    /// Where its actors keep their state, for `entity`: a place of its own, far from any
+    /// structure's anchor (blocks drawn riding read their position from it, with a block's offset
+    /// and far up).
+    fn anchor(&self, entity: u32) -> [i32; 3] {
+        match self.subject {
+            Subject::Carriage { train, car } => [
+                (train % 400_000) as i32 * 4096,
+                (car % 400_000) as i32 * 4096,
+                0,
+            ],
+            Subject::Cart => [-((entity % 400_000) as i32 + 1) * 4096, 0, 0],
+        }
+    }
 }
 
-/// Declares the stand-in's synced carriage.
+/// Where a cart's structure stands for its rider, as `OrientedContraptionEntity` has it: the
+/// rider is a passenger of the cart, so what the client draws is relative to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CartPose {
+    /// From the rider to the structure's pivot, its anchor block's centre.
+    offset: [f32; 3],
+    /// `prevYaw` and `yaw`.
+    yaw: [f32; 2],
+    /// `prevPitch` and `pitch`.
+    pitch: [f32; 2],
+    /// `getInitialYaw`.
+    initial: f32,
+    /// How far the cart moved this tick, in the world.
+    motion: [f32; 3],
+}
+
+const POSE_CODEC: AttachmentCodec<Option<CartPose>> = AttachmentCodec {
+    encode: |pose| Ok(pose.as_ref().ok_or(AttachmentError::Decode)?.encode()),
+    decode: |data| CartPose::decode(data).map(Some),
+};
+
+impl CartPose {
+    fn encode(&self) -> Compound {
+        let floats = self
+            .offset
+            .into_iter()
+            .chain(self.yaw)
+            .chain(self.pitch)
+            .chain([self.initial])
+            .chain(self.motion)
+            .map(|v| Tag::Float(v.to_bits()))
+            .collect();
+        Compound::from([("Pose".into(), Tag::List(floats))])
+    }
+
+    fn decode(data: &Compound) -> Result<CartPose, AttachmentError> {
+        let Some(Tag::List(list)) = data.get(&"Pose".into()) else {
+            return Err(AttachmentError::Decode);
+        };
+        let floats: Vec<f32> = list
+            .iter()
+            .filter_map(|t| match t {
+                Tag::Float(bits) => Some(crate::glue::finite_f32(f32::from_bits(*bits))),
+                _ => None,
+            })
+            .collect();
+        let &[ox, oy, oz, y0, y1, p0, p1, initial, mx, my, mz] = floats.as_slice() else {
+            return Err(AttachmentError::Decode);
+        };
+        Ok(CartPose {
+            offset: [ox, oy, oz],
+            yaw: [y0, y1],
+            pitch: [p0, p1],
+            initial,
+            motion: [mx, my, mz],
+        })
+    }
+}
+
+/// Declares the structures' synced blocks and a cart's synced pose.
 pub fn register(r: &mut dyn Registrar) {
     match r.register_attachment_type(
-        AttachmentDescriptor::new("create:carried_carriage", || None::<Arc<Shown>>)
-            .serialize(CODEC)
-            .sync(CODEC),
+        AttachmentDescriptor::new("create:carried_structure_blocks", || None::<Arc<Shown>>)
+            .serialize(SAVED)
+            .sync(WIRE),
     ) {
         Ok(key) => *CARRIED.write().unwrap_or_else(|e| e.into_inner()) = Some(key),
-        Err(e) => crate::create_log!("[create] declaring the carried carriage: {e:?}"),
+        Err(e) => crate::create_log!("[create] declaring a carried structure's blocks: {e:?}"),
+    }
+    match r.register_attachment_type(
+        AttachmentDescriptor::new("create:cart_pose", || None::<CartPose>)
+            .serialize(POSE_CODEC)
+            .sync(POSE_CODEC),
+    ) {
+        Ok(key) => *POSED.write().unwrap_or_else(|e| e.into_inner()) = Some(key),
+        Err(e) => crate::create_log!("[create] declaring a cart's pose: {e:?}"),
     }
 }
 
 pub fn renderers(renderers: &mut dyn crate::platform::EntityRenderers) {
     renderers.register(colliders::CARRIAGE.to_owned(), Arc::new(Renderer));
+    renderers.register(super::carts::CONTRAPTION.to_owned(), Arc::new(Renderer));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -96,9 +209,17 @@ thread_local! {
 
 static REVISION: AtomicI32 = AtomicI32::new(1);
 
+thread_local! {
+    /// What each cart rider was last given, by level and rider's entity: its blocks' hash, its
+    /// pose, and the tick.
+    static CART_SYNCED: RefCell<HashMap<(usize, u32), (u64, CartPose, i64)>> =
+        RefCell::new(HashMap::new());
+}
+
 /// The world closed.
 pub fn forget() {
     SYNCED.with_borrow_mut(HashMap::clear);
+    CART_SYNCED.with_borrow_mut(HashMap::clear);
 }
 
 /// After the carriage's stand-in was placed (`colliders::place`): clients in the level get its
@@ -157,6 +278,82 @@ pub fn sync(
     }
 }
 
+/// A cart's structure as its rider's tick has it.
+pub struct CartStructure<'a> {
+    /// The structure's pivot, its anchor block's centre, in the world.
+    pub pivot: [f64; 3],
+    pub initial: f32,
+    pub turn: Orientation,
+    /// How far the cart moved this tick.
+    pub motion: [f64; 3],
+    pub blocks: &'a [([i32; 3], u32)],
+    /// What its block entities hold (`actors::held_to_nbt`).
+    pub held: Option<&'a Tag>,
+}
+
+/// A cart rider's tick: clients in the level get its structure's blocks when the rider is new or
+/// they changed, and its pose when that changed (`OrientedContraptionEntity`'s `yaw`, `prevYaw`
+/// and `pitch`, which Create's own entity keeps on both sides).
+pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructure<'_>) {
+    let (Some(blocks_key), Some(pose_key)) = (issued(), issued_pose()) else {
+        return;
+    };
+    let Some(at) = rider.position(&*lv.host) else {
+        return;
+    };
+    let (dim, id, now) = (lv.dim, rider.id(), lv.game_time());
+    let hash = colliders::blocks_hash(cart.blocks);
+    let last = CART_SYNCED.with_borrow(|s| s.get(&(dim, id)).copied());
+    let pose = CartPose {
+        offset: std::array::from_fn(|i| (cart.pivot[i] - at[i]) as f32),
+        yaw: [cart.turn.prev_yaw, cart.turn.yaw],
+        pitch: [
+            last.map_or(cart.turn.pitch, |(_, p, _)| p.pitch[1]),
+            cart.turn.pitch,
+        ],
+        initial: cart.initial,
+        motion: cart.motion.map(|v| v as f32),
+    };
+    CART_SYNCED.with_borrow_mut(|s| s.insert((dim, id), (hash, pose, now)));
+    if last.is_none_or(|(h, _, _)| h != hash) {
+        // A cart's anchor is its assembler, not drawn (Create puts its rail back there).
+        let blocks: Vec<([i32; 3], u32)> = cart
+            .blocks
+            .iter()
+            .copied()
+            .filter(|(o, _)| *o != [0, 0, 0])
+            .collect();
+        let entities = super::super::contraptions::actors::shown_entities_of(lv, cart.held);
+        let mut data = Compound::new();
+        draw::blocks_tags_of(&mut data, "", &*lv.host, entities, &blocks, super::car_text);
+        data.insert(
+            "Rev".into(),
+            Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
+        );
+        // A cart whose blocks do not fit a synced attachment is not drawn.
+        match Shown::decode(&data) {
+            Ok(shown) => {
+                if let Err(e) =
+                    blocks_key.set(&mut *lv.host, Holder::Entity(id), Some(Arc::new(shown)))
+                {
+                    crate::create_log!("[create] a cart's structure cannot be drawn: {e:?}");
+                }
+            }
+            Err(e) => crate::create_log!("[create] a cart's structure: {e:?}"),
+        }
+    }
+    if last.is_none_or(|(_, p, _)| p != pose)
+        && let Err(e) = pose_key.set(&mut *lv.host, Holder::Entity(id), Some(pose))
+    {
+        crate::create_log!("[create] a cart's pose: {e:?}");
+    }
+}
+
+/// Riders of level `dim` that were not synced at `now` are forgotten.
+pub fn prune_carts(dim: usize, now: i64) {
+    CART_SYNCED.with_borrow_mut(|s| s.retain(|k, v| k.0 != dim || v.2 == now));
+}
+
 /// Carriages that are no longer posed in level `dim` (`live`) are forgotten.
 pub fn prune(dim: usize, live: impl Fn(u32, usize) -> bool) {
     SYNCED.with_borrow_mut(|s| s.retain(|k, _| k.0 != dim || live(k.1, k.2)));
@@ -185,13 +382,15 @@ pub fn set_shown(dim: usize) {
 // ---------------------------------------------------------------------------------------------
 // Client
 
-/// What this client keeps for a stand-in it has seen.
+/// What this client keeps for an entity it has seen.
 struct Entry {
     /// The version of its blocks last taken up.
     rev: Option<i32>,
     /// The client tick it was last drawn in.
     seen: u64,
     recording: Option<Recording>,
+    /// A cart's structure as its last frame stood it: its pivot in the world and its pose.
+    stood: Option<([f64; 3], CartPose)>,
 }
 
 /// `submit` may run off the hook thread, so what it reads is shared.
@@ -212,9 +411,11 @@ fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A stand-in's blocks as the client tick draws them.
+/// An entity's blocks as the client tick draws them.
 struct Parsed {
     shown: Arc<Shown>,
+    /// Where its actors keep their state (`Shown::anchor`).
+    anchor: [i32; 3],
     /// The blocks that show (the portal's cutoff leaves the others out).
     blocks: Vec<Drawn>,
     /// Whether anything in them moves: actors, controls, a blaze burner, block entity data.
@@ -225,16 +426,6 @@ struct Parsed {
 
 thread_local! {
     static PARSED: RefCell<HashMap<u32, Parsed>> = RefCell::new(HashMap::new());
-}
-
-/// Where a carriage's actors keep their state: a place of its own, far from any structure's
-/// anchor (blocks drawn riding read their position from it, with a block's offset and far up).
-fn anchor(train: u32, car: usize) -> [i32; 3] {
-    [
-        (train % 400_000) as i32 * 4096,
-        (car % 400_000) as i32 * 4096,
-        0,
-    ]
 }
 
 /// The client left its world.
@@ -269,13 +460,14 @@ pub fn client_tick(host: &dyn ClientHost) {
     PARSED.with_borrow_mut(|parsed| {
         for id in stale {
             if let Some(p) = parsed.remove(&id) {
-                actor_draw::client_forget(anchor(p.shown.train, p.shown.car));
+                actor_draw::client_forget(p.anchor);
             }
         }
         for (id, shown) in queued {
             parsed.insert(
                 id,
                 Parsed {
+                    anchor: shown.anchor(id),
                     shown,
                     blocks: Vec::new(),
                     animated: false,
@@ -284,17 +476,39 @@ pub fn client_tick(host: &dyn ClientHost) {
             );
         }
         for (id, p) in parsed.iter_mut() {
-            let (train, car) = (p.shown.train, p.shown.car);
-            let Some(now) = client::carriage_now(train, car, seconds, 0.0) else {
-                continue;
+            let (range, heading, pivot, motion) = match p.shown.subject {
+                Subject::Carriage { train, car } => {
+                    let Some(now) = client::carriage_now(train, car, seconds, 0.0) else {
+                        continue;
+                    };
+                    let motion = Motion::Carriage {
+                        frame: now.frame,
+                        per_tick: now.per_tick,
+                        backwards: now.backwards,
+                        drive: super::controls::driving(train, car),
+                    };
+                    (now.range, now.frame.heading, now.frame.pivot, motion)
+                }
+                Subject::Cart => {
+                    let Some((pivot, pose)) = shared().entries.get(id).and_then(|e| e.stood) else {
+                        continue;
+                    };
+                    let motion = Motion::Cart {
+                        pose: mounted::posed_at(
+                            pivot,
+                            f64::from(pose.initial),
+                            f64::from(pose.yaw[1]),
+                            f64::from(pose.pitch[1]),
+                        ),
+                        per_tick: pose.motion.map(f64::from),
+                    };
+                    (LocalRange::WHOLE, [1, 0], pivot, motion)
+                }
             };
-            if p.range != Some(now.range) {
-                let heading = now.frame.heading;
+            if p.range != Some(range) {
                 p.blocks = draw::drawn_blocks(host, &p.shown.data, "");
-                p.blocks.retain(|b| {
-                    !now.range
-                        .hides(block_coord(heading, b.at.map(|v| v as i32)))
-                });
+                p.blocks
+                    .retain(|b| !range.hides(block_coord(heading, b.at.map(|v| v as i32))));
                 p.animated = p.blocks.iter().any(|b| {
                     b.entity.is_some()
                         || b.create.is_some_and(|(block, _)| {
@@ -303,7 +517,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                                 || actor_draw::draws(block)
                         })
                 });
-                p.range = Some(now.range);
+                p.range = Some(range);
             } else if !p.animated
                 && shared()
                     .entries
@@ -312,19 +526,14 @@ pub fn client_tick(host: &dyn ClientHost) {
             {
                 continue;
             }
-            let cell = now.frame.pivot.map(|v| v.floor() as i32);
+            let cell = pivot.map(|v| v.floor() as i32);
             let light = WorldPose::translated(cell, [0.0; 3]).light(host, level.as_ref(), [0.0; 3]);
             let mut recorder = Recorder::new(host, light, game_time, game_time as f64);
             let view = View::default();
             let frame = actor_draw::Frame {
-                anchor: anchor(train, car),
+                anchor: p.anchor,
                 view: &view,
-                motion: Motion::Carriage {
-                    frame: now.frame,
-                    per_tick: now.per_tick,
-                    backwards: now.backwards,
-                    drive: super::controls::driving(train, car),
-                },
+                motion,
                 now: game_time as f64,
                 partial: 0.0,
                 camera,
@@ -373,6 +582,25 @@ fn draw_blocks(
     draw.rotate_about(UP, f.yaw as f32, [0.0; 3]);
     tilt(draw, f);
     draw.translate([-0.5, 1.0, -0.5]);
+    blocks.replay(draw);
+    draw.pop();
+}
+
+/// `OrientedContraptionEntity.applyLocalTransforms` for a cart's structure: the recording of its
+/// blocks (from the anchor block's corner) replayed about its pivot, `partial` of the way from the
+/// last tick's turn to this one's, its blocks' space centred on the pivot.
+fn draw_cart(
+    draw: &mut dyn BlockEntityDrawContext,
+    pose: &CartPose,
+    partial: f32,
+    blocks: &Recording,
+) {
+    draw.push();
+    draw.translate(pose.offset);
+    for (axis, degrees) in mounted::view_turns(pose.yaw, pose.pitch, pose.initial, partial) {
+        draw.rotate_about(axis, degrees, [0.0; 3]);
+    }
+    draw.translate([-0.5; 3]);
     blocks.replay(draw);
     draw.pop();
 }
@@ -466,14 +694,35 @@ impl EntityRenderer for Renderer {
         else {
             return Ok(());
         };
+        // A cart's rider draws nothing before its pose came.
+        let stood = match shown.subject {
+            Subject::Carriage { .. } => None,
+            Subject::Cart => {
+                let Some(pose_key) = issued_pose() else {
+                    return Ok(());
+                };
+                let Some(pose) = entity
+                    .attachments
+                    .as_ref()
+                    .and_then(|a| a.get(&pose_key).ok().flatten())
+                    .and_then(|p| *p)
+                else {
+                    return Ok(());
+                };
+                let pivot = std::array::from_fn(|i| entity.position[i] + f64::from(pose.offset[i]));
+                Some((pivot, pose))
+            }
+        };
         let mut s = shared();
         let tick = s.tick;
         let entry = s.entries.entry(entity.id).or_insert(Entry {
             rev: None,
             seen: tick,
             recording: None,
+            stood: None,
         });
         entry.seen = tick;
+        entry.stood = stood.or(entry.stood);
         let new = entry.rev != Some(shown.rev);
         if new {
             entry.rev = Some(shown.rev);
@@ -482,18 +731,29 @@ impl EntityRenderer for Renderer {
         if new {
             s.queued.insert(entity.id, shown.clone());
         }
-        // A carriage not in this level, or one whose blocks are not taken up yet, draws nothing
-        // (the bogeys go with it: they are drawn by the same pose).
-        let seconds = client::clock() + f64::from(entity.partial) * 0.05;
-        let Some(standing) = client::carriage_now(shown.train, shown.car, seconds, entity.partial)
-        else {
-            return Ok(());
-        };
-        if recording && let Some(r) = s.entries.get(&entity.id).and_then(|e| e.recording.as_ref()) {
-            draw_blocks(draw, entity.position, &standing, r);
-        }
-        for b in standing.bogeys.iter().flatten() {
-            draw_bogey(draw, entity.position, b);
+        let blocks = s.entries.get(&entity.id).and_then(|e| e.recording.as_ref());
+        match (shown.subject, stood) {
+            (Subject::Carriage { train, car }, _) => {
+                // A carriage not in this level, or one whose blocks are not taken up yet, draws
+                // nothing (the bogeys go with it: they are drawn by the same pose).
+                let seconds = client::clock() + f64::from(entity.partial) * 0.05;
+                let Some(standing) = client::carriage_now(train, car, seconds, entity.partial)
+                else {
+                    return Ok(());
+                };
+                if recording && let Some(r) = blocks {
+                    draw_blocks(draw, entity.position, &standing, r);
+                }
+                for b in standing.bogeys.iter().flatten() {
+                    draw_bogey(draw, entity.position, b);
+                }
+            }
+            (Subject::Cart, Some((_, pose))) => {
+                if recording && let Some(r) = blocks {
+                    draw_cart(draw, &pose, entity.partial, r);
+                }
+            }
+            (Subject::Cart, None) => {}
         }
         Ok(())
     }
@@ -628,14 +888,77 @@ mod tests {
         data.insert("Rev".into(), Tag::Int(9));
         let shown = Shown::decode(&data).expect("decodes");
         assert_eq!(
-            (shown.train, shown.car, shown.rev),
-            ((-5i32).cast_unsigned(), 2, 9)
+            (shown.subject, shown.rev),
+            (
+                Subject::Carriage {
+                    train: (-5i32).cast_unsigned(),
+                    car: 2
+                },
+                9
+            )
         );
         assert_eq!(
-            (CODEC.encode)(&Some(Arc::new(shown))).ok(),
+            (WIRE.encode)(&Some(Arc::new(shown))).ok(),
             Some(data.clone())
         );
         data.remove(&"Car".into());
         assert!(Shown::decode(&data).is_err());
+    }
+
+    #[test]
+    fn blocks_without_a_train_are_a_carts() {
+        let mut data = Compound::new();
+        data.insert("Rev".into(), Tag::Int(3));
+        let shown = Shown::decode(&data).expect("decodes");
+        assert_eq!(shown.subject, Subject::Cart);
+        assert_eq!(shown.anchor(0), [-4096, 0, 0]);
+    }
+
+    #[test]
+    fn a_cart_pose_survives_the_wire() {
+        let pose = CartPose {
+            offset: [0.0, 0.5, 0.0],
+            yaw: [80.0, 100.0],
+            pitch: [10.0, 12.0],
+            initial: 90.0,
+            motion: [0.25, 0.0, -0.5],
+        };
+        let data = (POSE_CODEC.encode)(&Some(pose)).expect("encodes");
+        assert_eq!((POSE_CODEC.decode)(&data).expect("decodes"), Some(pose));
+    }
+
+    #[test]
+    fn a_recorded_cart_replays_at_the_pose_its_oriented_entity_gives() {
+        let host = FakeHost::new();
+        let blocks = block_recording(&host);
+        // `OrientedContraptionEntity.applyLocalTransforms`: halfway from yaw 80 to 100 is 90, which
+        // is drawn as -90 about Y, then the pitch 10 about Z, then the initial yaw 90 about Y, and
+        // the blocks' space moved half a block back from the anchor's centre.
+        let pose = CartPose {
+            offset: [0.0, 0.5, 0.0],
+            yaw: [80.0, 100.0],
+            pitch: [10.0, 10.0],
+            initial: 90.0,
+            motion: [0.0; 3],
+        };
+        let mut out = Recorder::new(&host, 0, 0, 0.0);
+        draw_cart(&mut out, &pose, 0.5, &blocks);
+        assert_eq!(
+            out.finish().lines(),
+            [
+                "push",
+                "translate [0.0, 0.5, 0.0]",
+                "rotate [0.0, 1.0, 0.0] -90 [0.0, 0.0, 0.0]",
+                "rotate [0.0, 0.0, 1.0] 10 [0.0, 0.0, 0.0]",
+                "rotate [0.0, 1.0, 0.0] 90 [0.0, 0.0, 0.0]",
+                "translate [-0.5, -0.5, -0.5]",
+                "level_light",
+                "push",
+                "translate [1.0, 0.0, 0.0]",
+                "quad create:block/casing [0.0, 0.0, 16.0, 16.0] 0xffffff",
+                "pop",
+                "pop",
+            ]
+        );
     }
 }
