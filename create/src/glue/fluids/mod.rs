@@ -725,6 +725,11 @@ fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
+    let _ = entity.merge_data(&mut *lv.host, tank_data(m));
+}
+
+/// The data a block entity shows its clients of tank `m` (none: no tank).
+pub(crate) fn tank_data(m: Option<&Multi>) -> Compound {
     let mut codes = Codes::default();
     let v = m.map_or_else(Vec::new, |m| {
         vec![
@@ -747,7 +752,7 @@ fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>) {
                 .collect(),
         ),
     );
-    let _ = entity.merge_data(&mut *lv.host, data);
+    data
 }
 
 /// The tank a block entity shows its clients.

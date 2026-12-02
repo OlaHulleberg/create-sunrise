@@ -5,8 +5,9 @@
 //! `create:contraption`, draws the cart's structure (`OrientedContraptionEntity`).
 //!
 //! The server syncs each of them the blocks of its structure as they are carried (`sync`,
-//! `sync_cart`: the same rows a bearing's structure sends, `draw::blocks_tags`). A client tick
-//! records what they draw (`client_tick`, `draw::draw_blocks` into a `Recorder`:
+//! `sync_cart`: the same rows a bearing's structure sends, `draw::blocks_tags`) when its blocks
+//! change, and again when a tank it carries changed, on `MountedStorageManager`'s cooldown. A
+//! client tick records what they draw (`client_tick`, `draw::draw_blocks` into a `Recorder`:
 //! `renderBlockEntities` reads the level, which `submit` cannot), and `submit` replays the
 //! recording under the pose the structure has. A carriage's comes from the client's train store
 //! (`client::carriage_now`) with the portal's cutoff (`isHiddenInPortal`: the blocks it hides are
@@ -16,6 +17,7 @@
 //! block entity data is recorded again each tick, so its actors advance by ticks, not by frames.
 
 use super::super::contraptions::actor_draw::{self, Drawing, Motion, Parts, View};
+use super::super::contraptions::actors;
 use super::super::contraptions::colliders::{self, Owner};
 use super::super::contraptions::draw::{self, Drawn, Lighting, WorldPose};
 use super::super::contraptions::recorded::{Recorder, Recording};
@@ -26,7 +28,7 @@ use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
     ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer, Holder, Registrar, Tag,
 };
-use create_engine::mounted::{self, Orientation};
+use create_engine::mounted::{self, Orientation, StorageSync};
 use create_engine::trains::{BogeySize, LocalRange, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -204,13 +206,23 @@ pub fn renderers(renderers: &mut dyn crate::platform::EntityRenderers) {
 /// A carriage by level, train and carriage.
 type CarriageKey = (usize, u32, usize);
 
-/// What a cart rider was last given: its blocks' hash, its pose and the tick.
-type CartSent = (u64, CartPose, i64);
+/// What a cart rider was last given: its blocks' hash, its pose and the tick, and when its
+/// changed storage may be sent again.
+#[derive(Clone, Copy)]
+struct CartSent {
+    hash: u64,
+    pose: CartPose,
+    tick: i64,
+    /// Where its tanks' changes are kept (`actors::take_dirty`).
+    storage: [i32; 3],
+    sync: StorageSync,
+}
 
 thread_local! {
     /// What each carriage's stand-in was last given, by level, train and carriage: the stand-in's
-    /// entity and its blocks' hash.
-    static SYNCED: RefCell<HashMap<CarriageKey, (u32, u64)>> = RefCell::new(HashMap::new());
+    /// entity and its blocks' hash, and when its changed storage may be sent again.
+    static SYNCED: RefCell<HashMap<CarriageKey, (u32, u64, StorageSync)>> =
+        RefCell::new(HashMap::new());
 }
 
 static REVISION: AtomicI32 = AtomicI32::new(1);
@@ -229,7 +241,8 @@ pub fn forget() {
 }
 
 /// After the carriage's stand-in was placed (`colliders::place`): clients in the level get its
-/// blocks (`blocks`, hashing to `hash`) when the stand-in is new or they changed.
+/// blocks (`blocks`, hashing to `hash`) when the stand-in is new or they changed, and again when
+/// a tank it carries changed, once the sync cooldown is out (`MountedStorageManager.tick`).
 pub fn sync(
     lv: &mut ServerLevel<'_>,
     train: u32,
@@ -245,10 +258,21 @@ pub fn sync(
         return;
     };
     let stamp = (carrier.id(), hash);
-    if SYNCED.with_borrow(|s| s.get(&(dim, train, car)) == Some(&stamp)) {
+    let storage = super::cargo::key(train, car);
+    let send = SYNCED.with_borrow_mut(|s| match s.get_mut(&(dim, train, car)) {
+        Some((id, h, sync)) if (*id, *h) == stamp => sync.tick(|| actors::take_dirty(dim, storage)),
+        _ => {
+            s.insert(
+                (dim, train, car),
+                (stamp.0, stamp.1, StorageSync::default()),
+            );
+            actors::forget_dirty(dim, storage);
+            true
+        }
+    });
+    if !send {
         return;
     }
-    SYNCED.with_borrow_mut(|s| s.insert((dim, train, car), stamp));
     let mut data = Compound::new();
     draw::blocks_tags(
         &mut data,
@@ -293,6 +317,8 @@ pub struct CartStructure<'a> {
     /// How far the cart moved this tick.
     pub motion: [f64; 3],
     pub blocks: &'a [([i32; 3], u32)],
+    /// Where its mounted storage's changes are kept (`actors::take_dirty`).
+    pub storage: [i32; 3],
     /// What its block entities hold (`actors::held_to_nbt`).
     pub held: Option<&'a Tag>,
 }
@@ -310,18 +336,38 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
     let (dim, id, now) = (lv.dim, rider.id(), lv.game_time());
     let hash = colliders::blocks_hash(cart.blocks);
     let last = CART_SYNCED.with_borrow(|s| s.get(&(dim, id)).copied());
+    let mut sync = last
+        .filter(|l| l.hash == hash)
+        .map_or_else(StorageSync::default, |l| l.sync);
+    let send = if last.is_none_or(|l| l.hash != hash) {
+        actors::forget_dirty(dim, cart.storage);
+        true
+    } else {
+        sync.tick(|| actors::take_dirty(dim, cart.storage))
+    };
     let pose = CartPose {
         offset: std::array::from_fn(|i| (cart.pivot[i] - at[i]) as f32),
         yaw: [cart.turn.prev_yaw, cart.turn.yaw],
         pitch: [
-            last.map_or(cart.turn.pitch, |(_, p, _)| p.pitch[1]),
+            last.map_or(cart.turn.pitch, |l| l.pose.pitch[1]),
             cart.turn.pitch,
         ],
         initial: cart.initial,
         motion: cart.motion.map(|v| v as f32),
     };
-    CART_SYNCED.with_borrow_mut(|s| s.insert((dim, id), (hash, pose, now)));
-    if last.is_none_or(|(h, _, _)| h != hash) {
+    CART_SYNCED.with_borrow_mut(|s| {
+        s.insert(
+            (dim, id),
+            CartSent {
+                hash,
+                pose,
+                tick: now,
+                storage: cart.storage,
+                sync,
+            },
+        )
+    });
+    if send {
         // A cart's anchor is its assembler, not drawn (Create puts its rail back there).
         let blocks: Vec<([i32; 3], u32)> = cart
             .blocks
@@ -348,7 +394,7 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
             Err(e) => crate::create_log!("[create] a cart's structure: {e:?}"),
         }
     }
-    if last.is_none_or(|(_, p, _)| p != pose)
+    if last.is_none_or(|l| l.pose != pose)
         && let Err(e) = pose_key.set(&mut *lv.host, Holder::Entity(id), Some(pose))
     {
         crate::create_log!("[create] a cart's pose: {e:?}");
@@ -357,7 +403,15 @@ pub fn sync_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, cart: &CartStructur
 
 /// Riders of level `dim` that were not synced at `now` are forgotten.
 pub fn prune_carts(dim: usize, now: i64) {
-    CART_SYNCED.with_borrow_mut(|s| s.retain(|k, v| k.0 != dim || v.2 == now));
+    CART_SYNCED.with_borrow_mut(|s| {
+        s.retain(|k, v| {
+            let kept = k.0 != dim || v.tick == now;
+            if !kept {
+                actors::forget_dirty(k.0, v.storage);
+            }
+            kept
+        })
+    });
 }
 
 /// Carriages that are no longer posed in level `dim` (`live`) are forgotten.
