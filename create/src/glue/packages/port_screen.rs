@@ -398,28 +398,14 @@ fn screen_draw(host: &dyn ClientHost, frame: MenuScreenFrame<'_>, draw: &mut dyn
     });
 }
 
-/// The buttons' and the address's tooltips, and a package's address under its own.
+/// The buttons' and the address's tooltips. A package's own tooltip is `items::tooltip`'s.
 fn screen_tooltip(
     host: &dyn ClientHost,
     frame: MenuScreenFrame<'_>,
     slot: Option<u32>,
     out: &mut Vec<(Text, u32)>,
 ) {
-    if let Some(slot) = slot {
-        let stack = host
-            .local_player()
-            .and_then(|p| p.container_menu(host))
-            .and_then(|m| m.slot(host, slot as usize))
-            .flatten();
-        let to = stack.map(|s| body::address(&s)).unwrap_or_default();
-        if !to.is_empty() {
-            let mut style = crate::platform::text::TextStyle::default();
-            style.color = Some("gold".to_owned());
-            out.push((
-                Text::literal(format!("\u{2192} {to}")).with_style(style),
-                0xFFFF_FFFF,
-            ));
-        }
+    if slot.is_some() {
         return;
     }
     let Some(target) = OPEN.with_borrow(|o| o.as_ref().map(|o| o.target)) else {

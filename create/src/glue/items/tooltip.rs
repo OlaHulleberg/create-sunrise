@@ -7,7 +7,8 @@
 use super::{Item, is};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use crate::platform::text::TextStyle;
+use crate::glue::packages::body;
+use crate::platform::text::{TextContent, TextStyle};
 use crate::platform::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
 
 /// `FontHelper.Palette.STANDARD_CREATE`: the primary and highlight colours.
@@ -22,10 +23,14 @@ const HIGH_IMPACT: f32 = 8.0;
 const MEDIUM_CAPACITY: f32 = 256.0;
 const HIGH_CAPACITY: f32 = 1024.0;
 
-fn styled(text: impl Into<String>, color: &str) -> Text {
+fn color_style(color: &str) -> TextStyle {
     let mut style = TextStyle::default();
     style.color = Some(color.to_owned());
-    Text::literal(text).with_style(style)
+    style
+}
+
+fn styled(text: impl Into<String>, color: &str) -> Text {
+    Text::literal(text).with_style(color_style(color))
 }
 
 fn line(parts: Vec<Text>) -> (Text, u32) {
@@ -302,10 +307,55 @@ fn number(v: f32) -> String {
     }
 }
 
+/// `PackageItem.appendHoverText`: the address in gold, then the first three stacks as
+/// "name xN" in gray and "and N more..." in italics for the rest. `stacks` are the contents'
+/// non-empty, non-spawn-egg stacks' hover names and counts, in slot order.
+fn package_lines(address: Option<&str>, stacks: Vec<(Text, u32)>) -> Vec<(Text, u32)> {
+    let mut out = Vec::new();
+    if let Some(address) = address {
+        out.push((
+            Text::literal(format!("\u{2192} {address}")).with_style(color_style("gold")),
+            u32::MAX,
+        ));
+    }
+    let skipped = stacks.len().saturating_sub(3);
+    for (mut name, count) in stacks.into_iter().take(3) {
+        name.style.color = Some("gray".to_owned());
+        out.push((
+            name.append(Text::literal(" x"))
+                .append(Text::literal(count.to_string())),
+            u32::MAX,
+        ));
+    }
+    if skipped > 0 {
+        let mut more = Text::new(TextContent::Translatable {
+            key: "container.shulkerBox.more".to_owned(),
+            fallback: Some("and %s more...".to_owned()),
+            arguments: vec![Text::literal(skipped.to_string())],
+        });
+        more.style.italic = Some(true);
+        out.push((more, u32::MAX));
+    }
+    out
+}
+
 /// `ClientEvents.addToItemTooltip` for Create's items: the description after the name, the
 /// kinetic stats after a blank line at the end.
 pub(super) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
     let item = event.stack.item();
+    // `getTooltipLines` runs `appendHoverText` before the event, so a package's lines come
+    // first and the description goes in after the name.
+    if create_engine::package::is_package(&body::item_id(host, &event.stack)) {
+        let stacks = body::contents(host, &event.stack)
+            .into_iter()
+            .flatten()
+            .filter(|s| !body::item_id(host, s).ends_with("_spawn_egg"))
+            .map(|s| (host.hover_name(&s).unwrap_or_default(), s.count()))
+            .collect();
+        for (text, color) in package_lines(body::stored_address(&event.stack).as_deref(), stacks) {
+            let _ = event.lines.push(text, color);
+        }
+    }
     let Some(key) = description_key(host, item) else {
         return;
     };
@@ -321,5 +371,56 @@ pub(super) fn item_tooltip(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'
         for (text, color) in stats {
             let _ = event.lines.push(text, color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gray(name: &str, count: u32) -> (Text, u32) {
+        let mut name = Text::literal(name);
+        name.style.color = Some("gray".to_owned());
+        (
+            name.append(Text::literal(" x"))
+                .append(Text::literal(count.to_string())),
+            u32::MAX,
+        )
+    }
+
+    #[test]
+    fn a_package_shows_its_address_in_gold_even_when_empty() {
+        for address in ["Home", ""] {
+            let lines = package_lines(Some(address), Vec::new());
+            assert_eq!(
+                lines,
+                vec![(
+                    Text::literal(format!("\u{2192} {address}")).with_style(color_style("gold")),
+                    u32::MAX
+                )]
+            );
+        }
+        assert!(package_lines(None, Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_package_lists_three_stacks_then_how_many_more() {
+        let stacks = (1..=5)
+            .map(|i| (Text::literal(format!("s{i}")), i))
+            .collect();
+        let lines = package_lines(Some("A"), stacks);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[1], gray("s1", 1));
+        assert_eq!(lines[3], gray("s3", 3));
+        let (more, _) = &lines[4];
+        assert_eq!(more.style.italic, Some(true));
+        assert_eq!(
+            more.content,
+            TextContent::Translatable {
+                key: "container.shulkerBox.more".into(),
+                fallback: Some("and %s more...".into()),
+                arguments: vec![Text::literal("2")],
+            }
+        );
     }
 }
