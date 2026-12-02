@@ -10,7 +10,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_id, level_index, with_world};
 use super::super::{kinetics, persist, states};
-use super::{assembly, riding, saved, tracks, visuals};
+use super::{assembly, railway_data, riding, saved, tracks, visuals};
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, Flow, Host, InteractionResult,
@@ -49,6 +49,7 @@ thread_local! {
 impl Subsystem for Trains {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         tracks::register(r);
+        railway_data::register(r);
         super::schedule_screen::register(r);
         super::conductor::register(r);
         super::contents_draw::register(r);
@@ -69,6 +70,7 @@ impl Subsystem for Trains {
 
     fn world_closed(&self) {
         tracks::forget();
+        railway_data::forget();
         super::portal::forget();
         super::cargo::forget();
         assembly::forget();
@@ -95,59 +97,29 @@ impl Subsystem for Trains {
         crate::platform::Flow::Continue
     }
 
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+    /// A column saved before the railway was kept with the level (`trains`, `station_names`,
+    /// `track_curves`): moved into it once, the column then written without them.
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
         let dim = lv.dim;
-        let mut trains = saved::trains_from_nbt(&*lv.host, dim, data);
-        let riders = saved::riders_from_nbt(data);
-        let cargo = saved::cargo_from_nbt(data);
-        // Each is the column's it was saved with, until it moves: a train taken apart where it
-        // stood saves that column again, and unloads with it.
-        for t in &mut trains {
-            t.column = (dim, chunk[0], chunk[1]);
-        }
-        let names = saved::stations_from_nbt(data);
-        let curves = saved::curves_from_nbt(data);
+        let trains = saved::trains_from_nbt(&*lv.host, dim, data);
+        let names = saved::stations_of(data.get(&"station_names".into()));
+        let curves = saved::curves_of(data.get(&"track_curves".into()));
         if trains.is_empty() && names.is_empty() && curves.is_empty() {
             return;
         }
-        let ids = with_world(|w| {
-            let ids = w.load_trains(trains);
-            for (id, r) in ids.iter().zip(riders) {
-                riding::riders_loaded(dim, *id, r);
-            }
+        let held = with_world(|w| {
+            let held = railway_data::put_trains(w, trains);
             w.railway.load_stations(dim, names);
             for c in curves {
                 w.dims[dim].track_curves.add(c);
             }
-            ids
+            held
         })
         .unwrap_or_default();
-        for (id, c) in ids.into_iter().zip(cargo) {
+        for (id, c) in held {
             super::cargo::from_nbt(lv, id, c.as_ref());
         }
-    }
-
-    fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
-        let dim = lv.dim;
-        let Some((trains, names)) = with_world(|w| {
-            (
-                w.column_trains(dim, chunk[0], chunk[1]),
-                w.railway.column_stations(dim, chunk[0], chunk[1]),
-            )
-        }) else {
-            return;
-        };
-        if !trains.is_empty() {
-            data.insert(
-                "trains".into(),
-                saved::trains_to_nbt(&*lv.host, &trains, &riding::riders_of, &|t| {
-                    super::cargo::to_nbt(lv, t.id, t.cars.len())
-                }),
-            );
-        }
-        if !names.is_empty() {
-            data.insert("station_names".into(), saved::stations_to_nbt(&names));
-        }
+        railway_data::mark_unsaved_now();
     }
 
     /// `TrackBlockEntity.write`'s `Connections`: the curves whose primary end is the track, and
@@ -246,6 +218,7 @@ impl Subsystem for Trains {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        railway_data::open(lv);
         // The controls drive before the trains move; their HUD hears of the move after.
         super::controls::before_trains(lv);
         tick_trains(lv);
@@ -270,6 +243,7 @@ impl Subsystem for Trains {
         super::conductor::tick(lv);
         super::station_screen::tick(lv);
         super::relocate::preview(lv);
+        railway_data::flush(lv);
     }
 
     fn entity_interact(
@@ -568,7 +542,7 @@ pub fn railway_ready() {
 /// arrives, every few ticks on a curve, as it passes onto another edge, and every ten ticks
 /// while its speed changes; trains found on the graph again (loaded) are sent whole; signal
 /// lights only when one turns red or back.
-fn tick_trains(lv: &mut ServerLevel<'_>) {
+pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     // `GlobalRailwayManager.tick`: the one railway ticks once, from the overworld.
     if lv.dimension != "minecraft:overworld" || with_world(|w| w.railway_idle()) != Some(false) {
         return;
@@ -590,6 +564,7 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     for p in standing {
         if let Some(id) = level_id(p.dim)
             && let Some(at) = ServerLevel::new(&mut *lv.host, &id)
+            && at.is_loaded(p.pos)
             && at.has_neighbor_signal(p.pos)
         {
             powered.insert(p);
@@ -622,7 +597,9 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
     let (due, fresh, left, lights) = with_world(|w| {
-        w.ensure_railway();
+        if w.ensure_railway() {
+            railway_data::mark_unsaved_now();
+        }
         // The stations a train stands at, before and after: a station's comparators read
         // `trainPresent`, a signal's whether it is red.
         let at = |r: &create_engine::trains::Railway| -> Vec<Place> {
@@ -690,11 +667,11 @@ fn tick_trains(lv: &mut ServerLevel<'_>) {
         (due, fresh, left, lights)
     })
     .unwrap_or_default();
-    // Saved with the column it stands in: the one it left and the one it is in save again.
-    for e in &events {
-        if e.was != e.now || e.run == Run::Arrived {
-            persist::mark_unsaved(e.was.0, [e.was.1, e.was.2]);
-            persist::mark_unsaved(e.now.0, [e.now.1, e.now.2]);
+    if !events.is_empty() {
+        if events.iter().any(|e| e.started || e.run == Run::Arrived) {
+            railway_data::mark_unsaved_now();
+        } else {
+            railway_data::mark_unsaved();
         }
     }
     events.clear();
