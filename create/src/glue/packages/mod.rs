@@ -1805,7 +1805,9 @@ pub(crate) fn use_port(
     if port_clipboard(&mut lv, player, click.pos) {
         return Some(InteractionResult::Success);
     }
-    port_screen::open(&mut lv, player, click.pos);
+    if !port_screen::open(&mut lv, player, click.pos) {
+        return None;
+    }
     Some(InteractionResult::Success)
 }
 

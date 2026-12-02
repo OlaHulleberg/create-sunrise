@@ -397,7 +397,9 @@ fn use_postbox(
     if super::packages::port_clipboard(lv, player, pos) {
         return Some(InteractionResult::Success);
     }
-    super::packages::port_screen::open(lv, player, pos);
+    if !super::packages::port_screen::open(lv, player, pos) {
+        return None;
+    }
     Some(InteractionResult::Success)
 }
 

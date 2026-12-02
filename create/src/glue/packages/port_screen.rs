@@ -52,25 +52,20 @@ impl MenuPart for PortMenu {
     }
 }
 
-/// `PackagePortBlockEntity.use` (`openMenu`): the menu over the block entity's slots, then what
-/// its screen shows beside them.
-pub(crate) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
+/// `PackagePortBlockEntity.use` (`openMenu`): the slots show what the engine holds and the client is
+/// told what its screen shows beside them; the game opens the menu itself (the port's block is a
+/// barrel's template with a `ModContainer` menu), so false (not handled) is returned to let it.
+pub(crate) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
     let Some((frog, filter, accepts, target)) = with(dim, |pk| {
         pk.ports
             .get(&pos)
             .map(|p| (p.frog, p.filter.clone(), p.accepts, p.target.is_some()))
     }) else {
-        return;
+        return true;
     };
     // The slots show what the engine holds.
     super::automation::sync(lv);
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
-        return;
-    };
-    if player.open_menu(&mut *lv.host, entity).is_err() {
-        return;
-    }
     let mut m = Vec::new();
     for v in pos {
         put_i32(&mut m, v);
@@ -80,6 +75,7 @@ pub(crate) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     m.push(u8::from(accepts));
     m.push(u8::from(target));
     net::send_to_player(lv.host, player, CHANNEL, &m);
+    false
 }
 
 /// The settings a closed screen sends: where the port is, its address and whether it receives.

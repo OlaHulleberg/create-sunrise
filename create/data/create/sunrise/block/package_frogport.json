@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:waxed_copper_grate",
+  "template": "minecraft:barrel",
   "properties": {
     "hardness": 3.0,
     "explosion_resistance": 6.0,
@@ -26,5 +26,8 @@
         0.875
       ]
     ]
+  },
+  "components": {
+    "!minecraft:cooking_fuel": {}
   }
 }
