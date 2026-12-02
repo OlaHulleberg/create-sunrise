@@ -33,6 +33,24 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Postbox menu (#294) in game on Dev `ba1f24e` (branch `cs-integrator-postbox`)
+
+Runs on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.11's jar by its pinned sha512; the mod is `create/` of this branch, with the generated `menu/package_port.json`. A creative world, the packages tried in survival. Screenshot: `/box/shared/create-sunrise/port-294-2026-12-02/shots/postbox/open.png`. Compared with `PackagePortMenu`, `PackagePortScreen`, `PostboxBlockEntity` and `PackagePortConfigurationPacket` in Create's Java at `b62e837`.
+
+| Case | Create | Port |
+|---|---|---|
+| Right click a red postbox | The menu opens with 18 package slots over the inventory, the model opens | The screen opens with the address header and 18 slots in two rows; block state `open=true` |
+| A package shift-clicked in, taken out by click, put in the inventory, shift-clicked in again, screen closed, reopened | One package, where it was left | Server inventory plus port held 4 the whole time (`clear @s ... 0` read 4, then 3 with 1 in the port); reopened with the package in slot 0 |
+| Close with Esc | The postbox shuts | `open=false` after the close |
+| Break a postbox holding one package | The package drops once | One `create:cardboard_package_12x12` item and one postbox item |
+| Settings edit (address, mode) and a close with nothing changed | The packet returns early when nothing changed | The three changes of `client_message` (unchanged returns, range 20, no spectators or adventure players) compile and pass Checks; the edit itself was not driven in game |
+
+Found: after the postbox's screen opens, the **client's** main inventory shows copies of the hotbar stacks, 18 slots further on (hotbar slot h appears at inventory slot h+18, seen in `sunrise-ctl inventory` and in the screenshot). The server's inventory is right (`/data get entity @s Inventory`, `clear` counts), and opening a chest resyncs the client. A toolbox (36 slots) and a filter (18 slots, the same `slots` value) opened in the same world did not do it. Not found in the port's glue; reported to the lead.
+
+Changes beyond the merge: the generated `package_port.json` from `create-data compile` (only that file of its output; the rest of what it writes differs from the committed data and was not committed); in `port_screen`, `client_message` returns when address and mode are unchanged, accepts within 20 blocks and refuses spectators and adventure players (`Player::game_mode` was readable), and `open` returns when the menu is refused.
+
+Not run: the open and close sounds (headless); two viewers at once (one client only); a disconnect with it open; a funnel or a train moving packages while the menu is open; a stone block refused by click and shift-click; the frogport head; the clipboard click; the edit persisting through reopen.
+
 ## Checked hand and inventory writes (#675) in game on Dev `ba1f24e` (branch `cs-integrator-checked-writes`)
 
 One run on 2026-12-02 of the Linux build of Dev `dev-2026-11-26-ba1f24e` (headless, driven by the control socket), Create 6.0.10's jar by its pinned sha512; the mod is `git archive` of `create/` of this branch (main merged). Survival, with the item set in the main hand by `/item replace`. The branch makes the callers of a hand or inventory write refuse their action when the write is refused, so most of its cases are refusals the engine tests cover; in game only the accepted paths were run, to see nothing regressed.
