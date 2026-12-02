@@ -155,7 +155,6 @@ impl Railway {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::network::Place;
     use crate::schedule::Runtime;
     use crate::track::TrackShape;

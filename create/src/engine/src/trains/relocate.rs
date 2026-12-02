@@ -82,7 +82,6 @@ impl Train {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::railway::Railway;
