@@ -37,6 +37,8 @@ pub(super) const ASSEMBLER_NORTH_SOUTH: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=north_south]";
 pub(super) const ASSEMBLER_EAST_WEST_BACKWARDS: &str =
     "create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]";
+/// A controller rail in its default state.
+pub(super) const CONTROLLER_RAIL: &str = "create:controller_rail";
 const ANCHOR: &str = "create:minecart_anchor[axis=x]";
 pub(in crate::glue) const BELT: &str = "create:belt[facing=south,part=start,slope=horizontal]";
 pub(in crate::glue) const BELT_END: &str = "create:belt[facing=south,part=end,slope=horizontal]";
@@ -94,7 +96,7 @@ pub(in crate::glue) const MAGNET: &str = "create:pulley_magnet[waterlogged=false
 /// A linear chassis along x.
 pub(in crate::glue) const LINEAR_CHASSIS_X: &str =
     "create:linear_chassis[axis=x,sticky_bottom=false,sticky_top=false]";
-const CART_STATES: [(&str, u16); 40] = [
+const CART_STATES: [(&str, u16); 41] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -103,6 +105,7 @@ const CART_STATES: [(&str, u16); 40] = [
     (ASSEMBLER_EAST_WEST, 1),
     (ASSEMBLER_NORTH_SOUTH, 2),
     (ASSEMBLER_EAST_WEST_BACKWARDS, 3),
+    (CONTROLLER_RAIL, 0),
     (ANCHOR, 0),
     (BELT, 0),
     (BELT_END, 1),

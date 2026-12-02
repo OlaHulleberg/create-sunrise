@@ -786,10 +786,11 @@ impl Subsystem for Carts {
     }
 }
 
-/// The controller rail at `pos` turned by the wrench (`create_engine::rail::wrenched`). A rail
-/// stands on whatever holds it now; a slope needs a block with collision on its high side
-/// (`BaseRailBlock.shouldBeRemoved`, its sturdy faces approximated by any collision).
+/// `ControllerRailBlock.onWrenched`: the controller rail at `pos` turned by the wrench
+/// (`create_engine::rail::wrenched`) to the first turn `isStableWith` accepts, then
+/// `placeAndNotify`.
 fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    use crate::platform::{BlockFace, NeighbourUpdate, SupportType};
     use create_engine::rail::{Rail, Shape, wrenched};
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -806,33 +807,38 @@ fn wrench_controller_rail(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         backwards: backwards == "true",
         power: 0,
     };
-    let solid = |p: [i32; 3]| {
-        let cell = [0, 1, 2, 3, 4, 5].map(|k| f64::from(p[k % 3] + i32::from(k >= 3)));
-        crate::glue::collision_boxes(lv.level, host, cell).is_some_and(|b| !b.is_empty())
+    let rigid = |p: [i32; 3]| {
+        lv.level
+            .block_face_sturdy(host, p, BlockFace::Up, SupportType::Rigid)
+            == Some(true)
     };
+    // `isStableWith`.
     let stable = |s: Shape| {
-        let high = match s {
-            Shape::AscendingEast => Some(Dir::East),
-            Shape::AscendingWest => Some(Dir::West),
-            Shape::AscendingNorth => Some(Dir::North),
-            Shape::AscendingSouth => Some(Dir::South),
-            _ => None,
-        };
-        high.is_none_or(|d| {
-            let o = d.offset();
-            solid([pos[0] + o[0], pos[1], pos[2] + o[2]])
-        })
+        let o = s.pointing().offset();
+        rigid([pos[0], pos[1] - 1, pos[2]])
+            && (!s.ascending() || rigid([pos[0] + o[0], pos[1], pos[2] + o[2]]))
     };
     let Some(next) = wrenched(rail, stable) else {
         return;
     };
     let backwards = if next.backwards { "true" } else { "false" };
-    if let Some(s) = super::with_props(
+    let Some(placed) = super::with_props(
         host,
         state,
         &[("shape", next.shape.name()), ("backwards", backwards)],
-    ) {
-        lv.set_state(pos, s, update_all());
+    ) else {
+        return;
+    };
+    // `placeAndNotify`.
+    if lv.set_state(pos, placed, update_all()) {
+        let above = [pos[0], pos[1] + 1, pos[2]];
+        let below = [pos[0], pos[1] - 1, pos[2]];
+        let ascending = next.shape.ascending().then_some(above);
+        for at in std::iter::once(below).chain(ascending) {
+            let _ =
+                lv.level
+                    .update_neighbors(&mut *lv.host, at, placed, NeighbourUpdate::Neighbours);
+        }
     }
 }
 
@@ -3205,7 +3211,8 @@ mod tests {
 
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
-        BARREL, BELT, COAL, MINECART, ROLLER, STONE, TestServer, isolated_assembly,
+        BARREL, BELT, COAL, CONTROLLER_RAIL, MINECART, ROLLER, STONE, TestServer,
+        isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4206,6 +4213,42 @@ mod tests {
                     assert_eq!(lv.block_state(ASSEMBLER_POS), Some(north_south));
                     wrench_assembler(&mut lv, player, ASSEMBLER_POS, false);
                     assert_eq!(lv.block_state(ASSEMBLER_POS), Some(backwards));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_wrench_turns_a_controller_rail_only_onto_a_rigid_support() {
+        isolated_assembly(
+            "glue::trains::carts::tests::the_wrench_turns_a_controller_rail_only_onto_a_rigid_support",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                let rail = s.state(CONTROLLER_RAIL);
+                s.place(ASSEMBLER_POS, CONTROLLER_RAIL);
+                with_test_world(world, || {
+                    let read = |lv: &ServerLevel<'_>, key: &str| {
+                        let state = lv.block_state(ASSEMBLER_POS).unwrap();
+                        super::super::property(&*lv.host, state, key).unwrap()
+                    };
+                    let mut lv = s.level();
+                    assert_eq!(read(&lv, "shape"), "north_south");
+                    assert_eq!(read(&lv, "backwards"), "false");
+                    // `isStableWith` needs a rigid block below: none of the turns is, so the
+                    // rail stays as it is.
+                    wrench_controller_rail(&mut lv, ASSEMBLER_POS);
+                    assert_eq!(lv.block_state(ASSEMBLER_POS), Some(rail));
+                    drop(lv);
+                    s.place(
+                        [ASSEMBLER_POS[0], ASSEMBLER_POS[1] - 1, ASSEMBLER_POS[2]],
+                        STONE,
+                    );
+                    let mut lv = s.level();
+                    // `rotate(CLOCKWISE_90)`: east-west, pointing west along x, so `backwards`
+                    // is cycled.
+                    wrench_controller_rail(&mut lv, ASSEMBLER_POS);
+                    assert_eq!(read(&lv, "shape"), "east_west");
+                    assert_eq!(read(&lv, "backwards"), "true");
                 });
             },
         );
