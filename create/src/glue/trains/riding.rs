@@ -6,12 +6,18 @@
 //! off puts the rider where Create does (`ContraptionDismountLocation`); a stand-in with no
 //! rider, or whose train went, goes. Stand-ins are not saved as Create's: one that comes back
 //! with its chunk or a player's file is discarded (`visuals::sweep`), its rider let off.
+//!
+//! A player whose seat a portal's cutoff takes out of the level they ride in, or whose carriage
+//! has left it, is let off and taken to where the carriage is in the other level
+//! (`Carriage.DimensionalCarriageEntity.dismountPlayer`), and sits down again on the same seat
+//! once they are there and the carriage shows it. Mobs on seats are not taken across.
 
 use super::super::server::ServerLevel;
-use super::super::world::with_world;
+use super::super::world::{level_id, with_world};
 use crate::glue::owned::LevelLists as _;
-use crate::platform::{Compound, EntityRef, ServerHost, Tag};
+use crate::platform::{Compound, EntityRef, PlayerRef, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
+use create_engine::trains::block_coord;
 use std::cell::RefCell;
 
 /// The tag on the stand-ins.
@@ -32,21 +38,33 @@ thread_local! {
     /// Riders saved with a train that came back (`Contraption.seatMapping`), by level, seat and
     /// UUID, sat down again once they are found near their seat (a player when they join).
     static PENDING: RefCell<Vec<(usize, Target, u128)>> = const { RefCell::new(Vec::new()) };
+    /// Players let off a seat to cross into the other level, by seat and UUID, waiting to sit down
+    /// again there (`Carriage.serialisedPassengers`).
+    static CROSSING: RefCell<Vec<(Target, u128)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn forget() {
     SEATED.with_borrow_mut(Vec::clear);
     PENDING.with_borrow_mut(Vec::clear);
+    CROSSING.with_borrow_mut(Vec::clear);
 }
 
 /// The riders of train `train`, in whichever level, to save with it: carriage, seat and UUID.
 pub fn riders_of(train: u32) -> Vec<(u16, [i32; 3], u128)> {
-    SEATED.with_borrow(|s| {
+    let mut riders: Vec<_> = SEATED.with_borrow(|s| {
         s.iter()
             .filter(|s| s.at.train == train)
             .map(|s| (s.at.car, s.at.local, s.rider))
             .collect()
-    })
+    });
+    CROSSING.with_borrow(|c| {
+        riders.extend(
+            c.iter()
+                .filter(|(at, _)| at.train == train)
+                .map(|(at, uuid)| (at.car, at.local, *uuid)),
+        )
+    });
+    riders
 }
 
 /// Riders of a train loaded as `train` in level `dim`, to sit down again.
@@ -104,6 +122,73 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
         PENDING.with_borrow_mut(|p| p.retain(|p| !(p.0 == dim && p.1 == at)));
         sit_entity(lv.host, dim, rider, at);
     }
+}
+
+/// `DimensionalCarriageEntity.updatePassengerLoadout`, the half that seats the players let off in
+/// the other level: each sits down once they are in this level and the carriage shows their seat
+/// here. Create runs it when the range changes; the game moves a player after the tick, so it
+/// runs every tick for the players waiting.
+fn seat_crossing(lv: &mut ServerLevel<'_>) {
+    if CROSSING.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let dim = lv.dim;
+    for (at, uuid) in CROSSING.with_borrow(Clone::clone) {
+        let c = usize::from(at.car);
+        let Some((heading, here, range)) = with_world(|w| {
+            let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
+            Some((
+                t.heading,
+                t.train
+                    .presence
+                    .get(c)
+                    .is_some_and(|l| l.iter().any(|d| d.dim == dim)),
+                t.train.level_range(c, dim),
+            ))
+        })
+        .flatten() else {
+            CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
+            continue;
+        };
+        if !here || !range.contains(block_coord(heading, at.local)) {
+            continue;
+        }
+        let Some(player) = lv.host.player(uuid) else {
+            CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
+            continue;
+        };
+        let rider = player.entity();
+        if rider.level(&*lv.host) != Some(lv.level) {
+            continue;
+        }
+        CROSSING.with_borrow_mut(|v| v.retain(|v| *v != (at, uuid)));
+        sit_entity(lv.host, dim, rider, at);
+    }
+}
+
+/// `Carriage.DimensionalCarriageEntity.dismountPlayer` (capturing): the rider gets off their seat
+/// and is taken to where the carriage is in the other level, `to`, and awarded `train_portal`;
+/// their seat is kept for them until they sit down there. The player's portal cooldown is not
+/// set (`API_GAPS.md`).
+fn dismount_player(
+    lv: &mut ServerLevel<'_>,
+    seated: Seated,
+    player: PlayerRef,
+    to: Option<(usize, [f64; 3])>,
+) {
+    SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != seated.stand));
+    CROSSING.with_borrow_mut(|v| v.push((seated.at, seated.rider)));
+    player.entity().stop_riding(lv.host);
+    if let Some(stand) = lv.host.entity(seated.stand) {
+        stand.discard(lv.host);
+    }
+    let Some((dim, at)) = to else {
+        return;
+    };
+    if let Some(id) = level_id(dim) {
+        player.entity().teleport_to_level(lv.host, &id, at, None);
+    }
+    crate::glue::advancements::award(lv.host, player, "train_portal");
 }
 
 /// The players seated on each train (`countPlayerPassengers`).
@@ -236,6 +321,7 @@ pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
         *s = kept;
         gone
     });
+    CROSSING.with_borrow_mut(|c| c.retain(|(at, _)| at.train != train));
     for s in gone {
         if let Some(e) = lv.host.entity(s.stand) {
             e.eject_passengers(lv.host);
@@ -248,6 +334,7 @@ pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
 /// moves to its seat, and goes when it has no rider or its train is gone.
 pub fn tick(lv: &mut ServerLevel<'_>) {
     seat_pending(lv);
+    seat_crossing(lv);
     let dim = lv.dim;
     let seated: Vec<Seated> =
         SEATED.with_borrow(|s| s.iter().filter(|s| s.dim == dim).copied().collect());
@@ -257,12 +344,30 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             .and_then(|e| crate::glue::passengers(e, &*lv.host))
             .is_some_and(|p| !p.is_empty());
         let f = frame(dim, s.at);
-        match (stand, f) {
-            (Some(e), Some(f)) if ridden => {
+        let player = lv.host.player(s.rider);
+        let (leaves, across) = match player {
+            Some(_) => with_world(|w| {
+                let t = w.railway.trains.iter().find(|t| t.id == s.at.train)?;
+                let c = usize::from(s.at.car);
+                Some((
+                    t.train
+                        .rider_leaves(c, dim, block_coord(t.heading, s.at.local)),
+                    t.train.across_to(c, dim),
+                ))
+            })
+            .flatten()
+            .unwrap_or((false, None)),
+            None => (false, None),
+        };
+        match (stand, f, player) {
+            (Some(e), Some(f), _) if ridden && !leaves => {
                 let to = f.seat(s.at.local);
                 if e.position(&*lv.host) != Some(to) {
                     e.teleport_to(lv.host, to, None);
                 }
+            }
+            (Some(_), f, Some(player)) if ridden && (f.is_some() || across.is_some()) => {
+                dismount_player(lv, s, player, across);
             }
             _ => {
                 if let Some(e) = stand {
@@ -272,5 +377,72 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                 SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::{TestServer, isolated_assembly};
+    use super::*;
+    use crate::glue::world::with_test_world;
+
+    const SEAT: Target = Target {
+        train: 3,
+        car: 0,
+        local: [0, 0, 1],
+    };
+
+    fn on_seat() -> Seated {
+        Seated {
+            dim: 0,
+            at: SEAT,
+            stand: 99,
+            rider: 7,
+        }
+    }
+
+    #[test]
+    fn a_rider_let_off_across_a_portal_is_taken_to_the_other_level_and_awarded() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_rider_let_off_across_a_portal_is_taken_to_the_other_level_and_awarded",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.join(7);
+                let player = s.level().host.player(7).unwrap();
+                let rider = player.entity();
+                with_test_world(world, || {
+                    SEATED.with_borrow_mut(|v| v.push(on_seat()));
+                    let to = [41.0, 64.0, 0.5];
+                    dismount_player(&mut s.level(), on_seat(), player, Some((1, to)));
+                    assert_eq!(
+                        s.level_teleports,
+                        [(rider, "minecraft:the_nether".to_owned(), to)]
+                    );
+                    assert_eq!(s.criteria, [(7, "create:train_portal_builtin".to_owned())]);
+                    assert!(SEATED.with_borrow(Vec::is_empty));
+                    assert_eq!(riders_of(3), [(0, [0, 0, 1], 7)]);
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_rider_let_off_with_no_carriage_in_the_other_level_stays_where_they_are() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_rider_let_off_with_no_carriage_in_the_other_level_stays_where_they_are",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.join(7);
+                let player = s.level().host.player(7).unwrap();
+                with_test_world(world, || {
+                    SEATED.with_borrow_mut(|v| v.push(on_seat()));
+                    dismount_player(&mut s.level(), on_seat(), player, None);
+                    assert!(s.level_teleports.is_empty() && s.criteria.is_empty());
+                    assert_eq!(riders_of(3), [(0, [0, 0, 1], 7)]);
+                    forget();
+                });
+            },
+        );
     }
 }

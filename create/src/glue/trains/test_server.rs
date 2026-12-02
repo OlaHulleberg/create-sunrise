@@ -251,6 +251,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
     pub(super) teleports: Vec<EntityRef>,
+    /// The entities sent to another level: which, the level's id and where.
+    pub(super) level_teleports: Vec<(EntityRef, String, [f64; 3])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
@@ -312,6 +314,7 @@ impl TestServer {
             mounted: None,
             removed: Vec::new(),
             teleports: Vec::new(),
+            level_teleports: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             held_notices: None,
@@ -1246,6 +1249,18 @@ impl EntityPositionBackendMut for TestServer {
             .find(|cart| cart.entity == entity)
             .unwrap()
             .pos = pos;
+        true
+    }
+
+    fn entity_teleport_to_level(
+        &mut self,
+        entity: EntityRef,
+        dimension: &str,
+        pos: [f64; 3],
+        _: Option<[f32; 2]>,
+    ) -> bool {
+        self.level_teleports
+            .push((entity, dimension.to_owned(), pos));
         true
     }
 }

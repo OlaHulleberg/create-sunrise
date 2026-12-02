@@ -184,6 +184,9 @@ pub struct Dimensional {
     /// Ticks since no point of the carriage was in this level (`discardTicks`).
     pub discard_ticks: i32,
     pub cutoff: f32,
+    /// The range of the carriage that shows here changed in this tick's moves, which is when
+    /// `updatePassengerLoadout` runs.
+    pub range_changed: bool,
     /// The display for this level exists (`entity != null`); the glue sets it once it has made
     /// the display group and clears it when the group goes.
     pub shown: bool,
@@ -198,6 +201,7 @@ impl Dimensional {
             pivot: None,
             discard_ticks: 0,
             cutoff: 0.0,
+            range_changed: false,
             shown: false,
         }
     }
@@ -309,6 +313,12 @@ impl LocalRange {
         min: i32::MIN,
         max: i32::MAX,
     };
+
+    /// `CarriageContraptionEntity.isLocalCoordWithin`: the coordinate is in the range, its ends included
+    /// (`hides` takes them for the seam).
+    pub fn contains(self, coord: i32) -> bool {
+        coord >= self.min && coord <= self.max
+    }
 
     /// `CarriageContraption.isHiddenInPortal(int)`: outside the range or on its edge (`atSeam`).
     pub fn hides(self, coord: i32) -> bool {
@@ -1272,6 +1282,34 @@ impl Train {
             })
     }
 
+    /// Whether a player on carriage `c`'s seat at local coordinate `coord` is let off in level `dim`
+    /// (`updatePassengerLoadout`: the range there changed this tick and no longer holds the seat;
+    /// `removeAndSaveEntity`: the carriage has left the level).
+    pub fn rider_leaves(&self, c: usize, dim: usize, coord: i32) -> bool {
+        match self
+            .presence
+            .get(c)
+            .and_then(|l| l.iter().find(|d| d.dim == dim))
+        {
+            Some(d) => d.range_changed && !d.range(self.carriages[c].bogey_spacing).contains(coord),
+            None => true,
+        }
+    }
+
+    /// `dismountPlayer`: where a player let off carriage `c` in level `dim` is taken: the first
+    /// other level the carriage is in, at its pivot there, else its position anchor. A carriage is in
+    /// two levels at most, so Create's loop over them is one step.
+    pub fn across_to(&self, c: usize, dim: usize) -> Option<(usize, Vec3)> {
+        self.presence
+            .get(c)?
+            .iter()
+            .filter(|d| d.dim != dim)
+            .find_map(|d| {
+                let at = d.pivot.map_or(d.position_anchor, |p| Some(p.at))?;
+                Some((d.dim, at))
+            })
+    }
+
     /// `CarriageBogey.getStress`: the wheel spacing less how far apart the wheels are, none while
     /// the bogey is in no one level.
     fn bogey_stress(&self, g: &Graph, b: usize) -> f64 {
@@ -1408,8 +1446,10 @@ impl Train {
             let (dim, other_dim) = (self.points[own].dim(g), self.points[other].dim(g));
             if dim == other_dim && leading {
                 let d = self.dimensional(c, dim);
+                let before = d.range(shape.bogey_spacing);
                 d.cutoff = 0.0;
                 d.pivot = None;
+                d.range_changed |= d.range(shape.bogey_spacing) != before;
                 continue;
             }
             let (near, far) = if leading {
@@ -1451,7 +1491,9 @@ impl Train {
             let d = self.dimensional(c, dim);
             d.position_anchor = position;
             d.rotation_anchors = rotation;
+            let before = d.range(shape.bogey_spacing);
             d.update_cutoff(leading, shape.two, shape.bogey_spacing);
+            d.range_changed |= d.range(shape.bogey_spacing) != before;
         }
     }
 
@@ -1875,6 +1917,9 @@ impl Train {
     /// toward the destination, else coasting to a stop; then the move. Arrived when its leading
     /// point passes the station.
     pub fn tick(&mut self, net: &Network, occ: &mut Occupancy, me: u32) -> Run {
+        for d in self.presence.iter_mut().flatten() {
+            d.range_changed = false;
+        }
         if !self.bound || self.derailed {
             return Run::Still;
         }
@@ -4755,6 +4800,68 @@ mod tests {
             max: i32::MAX,
         };
         assert!(none.hides(0) && none.hides(i32::MIN));
+    }
+
+    #[test]
+    fn a_range_holds_its_ends_which_a_cutoff_hides() {
+        let beyond = LocalRange {
+            min: -2,
+            max: i32::MAX,
+        };
+        assert_eq!(
+            [-3, -2, 0, i32::MAX].map(|c| beyond.contains(c)),
+            [false, true, true, true]
+        );
+        assert!(LocalRange::WHOLE.contains(i32::MIN));
+    }
+
+    #[test]
+    fn a_rider_leaves_a_level_whose_range_no_longer_holds_its_seat_for_the_other_level() {
+        let r = portal_railway();
+        let g = &r.net.graph;
+        let mut t = straddling_train(&r.net);
+        t.travel(g, 12.25, &mut Control::Steer(0), false);
+        // The second level shows from -2 on, the first up to -1.
+        assert_eq!(
+            [-3, -2, 0].map(|c| t.rider_leaves(0, 1, c)),
+            [true, false, false]
+        );
+        assert_eq!(
+            [-2, -1, 0].map(|c| t.rider_leaves(0, 0, c)),
+            [false, false, true]
+        );
+        // Taken to the portal's node in the other level.
+        assert_eq!(t.across_to(0, 0), Some((1, [100.0, 64.0, 0.5])));
+        assert_eq!(t.across_to(0, 1), Some((0, [41.0, 64.0, 0.5])));
+        // A level the carriage is not in lets every rider off.
+        assert!(t.rider_leaves(0, 2, 0));
+    }
+
+    #[test]
+    fn a_range_that_changed_is_told_only_for_the_tick_it_changed_in() {
+        let mut r = portal_railway();
+        let i = push(&mut r, straddling_train(&r.net));
+        r.trains[i].train.speed = 0.9;
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            r.tick(&mut events);
+            if r.trains[i].train.present_in_multiple_dimensions(0) {
+                break;
+            }
+        }
+        assert!(r.trains[i].train.present_in_multiple_dimensions(0));
+        assert!(
+            r.trains[i].train.presence[0]
+                .iter()
+                .any(|d| d.range_changed)
+        );
+        r.trains[i].train.speed = 0.0;
+        r.tick(&mut events);
+        assert!(
+            r.trains[i].train.presence[0]
+                .iter()
+                .all(|d| !d.range_changed)
+        );
     }
 
     #[test]
