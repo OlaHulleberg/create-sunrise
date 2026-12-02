@@ -111,6 +111,16 @@ API, and remove it once the API has it and the port uses it.
 - **A client re-asking a block's light emission once the data it reads arrives**: a copycat shows a new material's
   light only after its chunk is sent again. Create uses: NeoForge `AuxiliaryLightManager.setLightAt` ([`CopycatBlockEntity.java:124`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatBlockEntity.java#L124)). Not
   filed.
+- **A draw's borrowed arguments kept past the call** (`BlockEntityDrawContext::cube` takes `[Option<CubeFace<'_>>; 6]`
+  and `terrain_model` takes `TerrainModelOptions<'_>`, each borrowing its sprite names from the caller; the refs and the
+  glue's uses show only `CubeFace::new(&str).with_uv(..)` and `TerrainModelOptions::default().with_uv_shift(
+  TerrainUvShift::new(&str, &str, ..)).with_color(..)`, no way to read them back or own them): an entity renderer's
+  `submit` has no `ClientHost`, so a moving carriage's or cart's carried block entities (`Subsystem::draw_carried`,
+  which read the host) could only be drawn from a draw recorded in a client hook and replayed in `submit`, and a
+  recording cannot keep a belt's dye and casing (`terrain_model`) or a tea or potion tank's fluid (`cube`). So a
+  carriage or cart is still drawn by block displays (`trains/visuals.rs`) with one `create:train_contents` entity for
+  what they cannot show. Create uses: `ContraptionEntityRenderer.render` drawing the contraption's block entities
+  through `BlockEntityRenderHelper.renderBlockEntities` ([`ContraptionEntityRenderer.java:138`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/render/ContraptionEntityRenderer.java#L138), [`BlockEntityRenderHelper.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/render/BlockEntityRenderHelper.java#L37)). Not filed.
 - **Client-only `item_uses_block_light` for server-side item displays**: item displays on moving contraptions
   (`trains/contents.rs`, `DisplayItemLayout`) still approximate `gui3d` through `is_block_item`. Client renderers
   (placards, belts, depots, links, smart pipes, gauges) all use `item_uses_block_light`.
