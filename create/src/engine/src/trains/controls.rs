@@ -1,0 +1,377 @@
+//! A player's hold on a train (`CarriageContraptionEntity.control`, `ControlsServerHandler`,
+//! `manualTrainSpeedModifier`).
+
+use super::railway::{DEFAULT_STATION_NAME, Railway};
+use super::train::{ACCELERATION, TOP_SPEED, TURN_TOP_SPEED, Train};
+use crate::graph::Graph;
+use crate::network::Place;
+
+/// `manualTrainSpeedModifier`: a train driven by hand runs at 75% of a scheduled one's speed.
+pub const MANUAL_SPEED: f64 = 0.75;
+
+/// A player's hold on a train's controls (`CarriageContraptionEntity.control`): the throttle
+/// (the forward or back key, scaled by the train's throttle; 0 lets go), the steering at
+/// junctions (1 left, -1 right), and whether the controls face the train's back (`inverted`:
+/// driven toward its back at full speed, toward its front at a quarter).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Manual {
+    pub throttle: f64,
+    pub steer: i8,
+    pub inverted: bool,
+}
+
+impl Train {
+    /// The controls held (`CarriageContraptionEntity.control`): toward the throttle's way at
+    /// 75% of top speed scaled by the throttle and the train's (`cappedTopSpeed`), the turning
+    /// speed on a curve, a quarter of it backwards, braking twice as hard against the way it
+    /// runs; it leaves the station.
+    pub(super) fn drive(&mut self, g: &Graph, m: Manual) {
+        let way = m.throttle.signum();
+        let mut top = TOP_SPEED * MANUAL_SPEED;
+        let capped = top * m.throttle.abs().min(1.0) * self.throttle;
+        let (lead, trail) = (self.points[0], self.points[self.points.len() - 1]);
+        if g.edges[lead.edge].turn.is_some() || g.edges[trail.edge].turn.is_some() {
+            top = TURN_TOP_SPEED;
+        }
+        // `slow`: driven against the way the controls face.
+        if m.inverted ^ (way < 0.0) {
+            top /= 4.0;
+        }
+        let target = top.min(capped) * way;
+        let countering = (way - self.speed.signum()).abs() > 1.5;
+        if (m.inverted ^ (way < 0.0)) && !countering {
+            self.backwards = true;
+        }
+        self.at_station = None;
+        let rate = if countering { 2.0 } else { 1.0 } * ACCELERATION;
+        if (target - self.speed).abs() >= 1.0e-5 {
+            self.speed = if self.speed < target {
+                (self.speed + rate).min(target)
+            } else {
+                (self.speed - rate).max(target)
+            };
+        }
+    }
+}
+
+impl Railway {
+    /// The controls held on train `id` (`/create_debug drive`, standing in for a player riding
+    /// it): None when there is no such train.
+    pub fn drive(&mut self, id: u32, manual: Manual) -> Option<()> {
+        let t = self.trains.iter_mut().find(|t| t.id == id)?;
+        t.train.manual = Some(manual);
+        if manual.throttle != 0.0 && t.train.nav.is_some() {
+            t.train.nav = None;
+            t.runtime.interrupted();
+        }
+        Some(())
+    }
+
+    /// `CarriageContraptionEntity.startControlling`: a player takes train `id`'s controls; its
+    /// schedule pauses (`manualControls`) and its navigation is cancelled. False when there is
+    /// no such train on the graph (Create's `carriage == null`) or it is derailed.
+    pub fn start_controlling(&mut self, id: u32) -> bool {
+        let Some(t) = self
+            .trains
+            .iter_mut()
+            .find(|t| t.id == id && t.train.bound && !t.train.derailed)
+        else {
+            return false;
+        };
+        t.train.nav = None;
+        t.train.reserved.clear();
+        t.runtime.paused = true;
+        true
+    }
+
+    /// The controls of train `id` let go (`ControlsServerHandler` dropped its keys): it runs
+    /// on by itself again, coasting or navigating.
+    pub fn release(&mut self, id: u32) {
+        if let Some(t) = self.trains.iter_mut().find(|t| t.id == id) {
+            t.train.manual = None;
+        }
+    }
+
+    /// `CarriageContraptionEntity.control` for train `id`, after the player's checks: the keys
+    /// held (`train_controls` bits) on controls facing its back or not. Space at a station
+    /// tells its name; driving off it, the station departed; without a station, space follows
+    /// the navigation to the station ahead (`findNearestApproachable`, started by space and
+    /// kept only while space is held) with its progress, else the station ahead is offered;
+    /// then the throttle and steering by hand. None when there is no such train (the controls
+    /// are let go).
+    pub fn control(
+        &mut self,
+        id: u32,
+        held: u8,
+        inverted: bool,
+        driving: &mut crate::train_controls::Driving,
+    ) -> Option<crate::train_controls::Prompt> {
+        use crate::train_controls::{BACK, FORWARD, JUMP, LEFT, Prompt, RIGHT};
+        let i = self
+            .trains
+            .iter()
+            .position(|t| t.id == id && t.train.bound && !t.train.derailed)?;
+        let has = |k: u8| held & (1 << k) != 0;
+        let mut speed = i32::from(has(FORWARD)) - i32::from(has(BACK));
+        let mut steer = i8::from(has(LEFT)) - i8::from(has(RIGHT));
+        if inverted {
+            speed = -speed;
+            steer = -steer;
+        }
+        let space = has(JUMP);
+        let name = |r: &Railway, p: Place| {
+            r.stations
+                .get(&p)
+                .cloned()
+                .unwrap_or_else(|| DEFAULT_STATION_NAME.to_owned())
+        };
+        let station = self.trains[i].train.at_station;
+        if let Some(p) = station
+            && space
+        {
+            return Some(Prompt::Arrived(name(self, p)));
+        }
+        let mut prompt = Prompt::None;
+        if let Some(p) = station
+            && speed != 0
+        {
+            driving.station_message = false;
+            prompt = Prompt::Departing(name(self, p));
+        }
+        if station.is_none() {
+            if let Some(nav) = &self.trains[i].train.nav {
+                if space {
+                    let f = nav.distance / driving.nav_total.max(1.0e-9);
+                    let progress = ((1.0 - (1.0 - f) * (1.0 - f)).clamp(0.0, 1.0) * 30.0) as u8;
+                    self.trains[i].train.manual = None;
+                    return Some(Prompt::Progress(progress));
+                }
+                self.trains[i].train.nav = None;
+            }
+            let t = &self.trains[i].train;
+            let directed = if speed != 0 {
+                f64::from(speed)
+            } else {
+                t.speed
+            };
+            let forward = !t.double_ended
+                || if directed != 0.0 {
+                    directed > 0.0
+                } else {
+                    !inverted
+                };
+            match self.nearest_approachable(i, forward) {
+                Some(s) if space => {
+                    self.trains[i].train.manual = None;
+                    if self.navigate(i, &[s]) {
+                        driving.nav_total = self.trains[i]
+                            .train
+                            .nav
+                            .as_ref()
+                            .map_or(0.0, |n| n.distance);
+                    }
+                    return Some(Prompt::None);
+                }
+                Some(s) => {
+                    driving.station_message = true;
+                    prompt = Prompt::Approach(name(self, self.net.stations[s].0));
+                }
+                None if driving.station_message => {
+                    driving.station_message = false;
+                    prompt = Prompt::Clear;
+                }
+                None => {}
+            }
+        }
+        let t = &mut self.trains[i];
+        t.train.manual = Some(Manual {
+            throttle: f64::from(speed),
+            steer,
+            inverted,
+        });
+        if speed != 0 {
+            t.train.nav = None;
+            t.train.reserved.clear();
+        }
+        Some(prompt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::Schedule;
+    use crate::track::TrackShape;
+    use crate::track_curves::Curves;
+    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, straight};
+    use std::collections::HashMap;
+
+    #[test]
+    fn controls_drive_and_steer_a_train_by_hand() {
+        // The junction: the x straight on east past the turn, the turn to the south (right).
+        for (steer, south) in [(0, false), (-1, true)] {
+            let mut r = l_shape();
+            let mut t = HashMap::new();
+            line(&mut t, [3, 64, 0], [1, 0, 0], 38, TrackShape::Xo);
+            for (p, s) in t {
+                r.set_track(at(p), s);
+            }
+            r.ensure(std::iter::once((0, &l_curves())));
+            let a = assemble(&mut r, &[[-20, 64, 0]], [1.0, 0.0, 0.0]);
+            let id = r.trains[a].id;
+            r.drive(
+                id,
+                Manual {
+                    throttle: 1.0,
+                    steer,
+                    inverted: false,
+                },
+            )
+            .unwrap();
+            let mut events = Vec::new();
+            let mut top = 0.0f64;
+            for _ in 0..70 {
+                r.tick(&mut events);
+                top = top.max(r.trains[a].train.speed);
+            }
+            assert!(top <= TOP_SPEED * MANUAL_SPEED + 1e-9, "{top}");
+            assert!(top > 0.4, "{top}");
+            // Let go: it coasts to a stop.
+            r.drive(
+                id,
+                Manual {
+                    throttle: 0.0,
+                    steer,
+                    inverted: false,
+                },
+            )
+            .unwrap();
+            for _ in 0..400 {
+                r.tick(&mut events);
+            }
+            let t = &r.trains[a].train;
+            assert_eq!(t.speed, 0.0);
+            let front = t.points[0].at(&r.net.graph);
+            if south {
+                assert!(
+                    front[2] > 8.0 && (front[0] - 10.5).abs() < 1e-6,
+                    "{front:?}"
+                );
+            } else {
+                assert!(front[0] > 12.0 && front[2] == 0.5, "{front:?}");
+            }
+        }
+        assert!(Railway::default().drive(9, Manual::default()).is_none());
+    }
+
+    #[test]
+    fn the_hud_s_throttle_caps_the_speed_by_hand() {
+        use crate::train_controls::{Driving, FORWARD};
+        let mut r = straight(600);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let a = assemble(&mut r, &[[8, 64, 0]], [1.0, 0.0, 0.0]);
+        let id = r.trains[a].id;
+        assert!(r.start_controlling(id));
+        // 9/18 (`TrainHUD.onScroll` steps): half the speed by hand (`cappedTopSpeed`).
+        r.trains[a].train.throttle = crate::train_hud::throttle(9);
+        let (mut d, mut events) = (Driving::default(), Vec::new());
+        for _ in 0..200 {
+            r.control(id, 1 << FORWARD, false, &mut d);
+            r.tick(&mut events);
+        }
+        let top = TOP_SPEED * MANUAL_SPEED;
+        assert!((r.trains[a].train.speed - top / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_player_s_keys_drive_the_train_as_create_s_controls() {
+        use crate::train_controls::{BACK, Driving, FORWARD, JUMP, Prompt};
+        let w = 1 << FORWARD;
+        // A straight line, a station at x 10 (where the train stands) and one at x 500.
+        let mut r = straight(600);
+        r.add_station(at([10, 64, 1]));
+        r.add_station(at([500, 64, 1]));
+        r.stations.insert(at([10, 64, 1]), "Home".into());
+        r.stations.insert(at([500, 64, 1]), "Far".into());
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let a = assemble(&mut r, &[[8, 64, 0]], [1.0, 0.0, 0.0]);
+        let id = r.trains[a].id;
+        r.trains[a].train.at_station = Some(at([10, 64, 1]));
+        r.trains[a].schedule = Some(Schedule {
+            entries: Vec::new(),
+            cyclic: false,
+            saved_progress: 0,
+        });
+        assert!(r.start_controlling(id));
+        assert!(r.trains[a].runtime.paused, "the schedule pauses");
+        let mut d = Driving::default();
+        // Space at the station names it; W departs from it.
+        assert_eq!(
+            r.control(id, 1 << JUMP, false, &mut d),
+            Some(Prompt::Arrived("Home".into()))
+        );
+        assert_eq!(
+            r.control(id, w, false, &mut d),
+            Some(Prompt::Departing("Home".into()))
+        );
+        // Held: it speeds up at 3 m/s² to 75% of top speed.
+        let mut events = Vec::new();
+        let mut speeds = Vec::new();
+        for _ in 0..200 {
+            r.control(id, w, false, &mut d);
+            r.tick(&mut events);
+            speeds.push(r.trains[a].train.speed);
+        }
+        assert!(
+            (speeds[9] - 10.0 * ACCELERATION).abs() < 1e-9,
+            "{}",
+            speeds[9]
+        );
+        assert!((speeds[199] - TOP_SPEED * MANUAL_SPEED).abs() < 1e-9);
+        // Controls facing its back: W drives it backwards, braking twice as hard against its
+        // motion first; S forward at a quarter of the speed.
+        let top = TOP_SPEED * MANUAL_SPEED;
+        r.control(id, w, true, &mut d);
+        r.tick(&mut events);
+        assert!((r.trains[a].train.speed - (top - 2.0 * ACCELERATION)).abs() < 1e-9);
+        for _ in 0..200 {
+            r.control(id, 1 << BACK, true, &mut d);
+            r.tick(&mut events);
+        }
+        assert!((r.trains[a].train.speed - top / 4.0).abs() < 1e-9);
+        // Let go: it coasts to a stop.
+        r.release(id);
+        for _ in 0..200 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.trains[a].train.speed, 0.0);
+        // Within one and a half braking distances of the far station (to the end of its edge),
+        // it is offered; space then drives there by itself while space is held, telling the
+        // progress, and stops at it.
+        while r.trains[a].train.points[0].at(&r.net.graph)[0] < 410.0 {
+            r.control(id, w, false, &mut d);
+            r.tick(&mut events);
+        }
+        assert_eq!(
+            r.control(id, 0, false, &mut d),
+            Some(Prompt::Approach("Far".into()))
+        );
+        r.tick(&mut events);
+        assert_eq!(r.control(id, 1 << JUMP, false, &mut d), Some(Prompt::None));
+        assert!(r.trains[a].train.nav.is_some());
+        let mut progress = Vec::new();
+        for _ in 0..1000 {
+            if let Some(Prompt::Progress(p)) = r.control(id, 1 << JUMP, false, &mut d) {
+                progress.push(p);
+            }
+            r.tick(&mut events);
+            if r.trains[a].train.at_station.is_some() {
+                break;
+            }
+        }
+        assert_eq!(r.trains[a].train.at_station, Some(at([500, 64, 1])));
+        assert!(progress.windows(2).all(|p| p[1] <= p[0]), "{progress:?}");
+        // A train that is gone lets the controls go.
+        assert!(r.control(9, 0, false, &mut d).is_none(), "no such train");
+    }
+}
