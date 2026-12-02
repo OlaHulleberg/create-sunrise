@@ -3928,8 +3928,7 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     }
     if b.name == "belt" {
         // BeltBlock.getCollisionShape: BeltShapes.getCollisionShape (cut at 19 px) for what is
-        // not yet riding the belt. Create gives its passengers the whole outline; a content shape
-        // can't tell a passenger, so every entity has the cut one.
+        // not riding the belt; the glue answers the whole outline to no entity and passengers.
         doc.insert("collision_shapes".into(), crate::shapes::belt_shapes().1);
     }
     if b.name == "factory_gauge" {
