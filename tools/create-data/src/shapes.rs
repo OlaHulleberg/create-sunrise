@@ -6,7 +6,8 @@ use create_engine::kinetics::Dir;
 use create_engine::shapes::belt_shape;
 use serde_json::{Value, json};
 
-/// A box in Create's pixels: `[x0, y0, z0, x1, y1, z1]`.
+/// A box `[x0, y0, z0, x1, y1, z1]`: in Create's pixels in this file's `AllShapes` tables
+/// (`units` turns them to block units), in block units in the belt's, which `belt_shape` gives.
 pub type Px = [f64; 6];
 
 /// `AllShapes.SIX_VOXEL_POLE`, for the Y axis.

@@ -1731,9 +1731,9 @@ fn client_segment(
     level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> Option<belt::Segment> {
-    let id = states::id(level.block_state(host, pos)?)?;
-    super::super::client_table(host, |table| table.get(id).and_then(|(_, info)| info.belt))
-        .flatten()
+    super::super::client_state(host, level.block_state(host, pos)?)?
+        .1
+        .belt
 }
 
 /// A belt face at the player's exact foot-centre contact. A client cannot read its

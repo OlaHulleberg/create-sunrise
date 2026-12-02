@@ -38,14 +38,8 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
     let level = host.level(host.dimension())?;
     let shaft = level
         .block_state(&*host, event.pos)
-        .and_then(states::id)
-        .and_then(|id| {
-            super::super::client_table(
-                &*host,
-                |t| matches!(t.get(id), Some((Block::Shaft, i)) if i.axis.is_some()),
-            )
-        })
-        .unwrap_or(false);
+        .and_then(|state| super::super::client_state(&*host, state))
+        .is_some_and(|(block, info)| block == Block::Shaft && info.axis.is_some());
     Some(if shaft {
         InteractionResult::Success
     } else {

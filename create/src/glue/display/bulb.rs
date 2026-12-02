@@ -56,10 +56,8 @@ pub(super) fn submit_custom_geometry(
             let still = host
                 .level(host.dimension())
                 .and_then(|l| l.block_state(host, *pos))
-                .and_then(super::super::states::id)
-                .and_then(|id| {
-                    super::super::client_table(host, |t| t.get(id).map(|(b, _)| b)).flatten()
-                })
+                .and_then(|state| super::super::client_state(host, state))
+                .map(|(block, _)| block)
                 == Some(Block::DisplayLink);
             let glow = glow_at((now - *t0) as f32 + partial);
             if !still || glow < 0.125 {
@@ -126,11 +124,8 @@ impl BlockEntityPart for BulbDraw {
             DONE.with_borrow_mut(|d| d.insert(event.pos, t0));
             return;
         }
-        let Some(id) = states::id(event.state) else {
-            return;
-        };
-        let face = super::super::client_table(host, |t| t.get(id).and_then(|(_, i)| i.facing))
-            .flatten()
+        let face = super::super::client_state(host, event.state)
+            .and_then(|(_, info)| info.facing)
             .unwrap_or(Dir::Up);
         let Some(tube) = states::partial("part_display_link_tube") else {
             return;

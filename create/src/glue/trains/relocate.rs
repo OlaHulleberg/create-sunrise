@@ -61,12 +61,8 @@ pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
         .is_some_and(|s| s.item().name(&*host) == "create:wrench");
     let track = match host.crosshair_target() {
         Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) if wrench => {
-            let id = super::super::states::id(state);
-            let is_track = id
-                .and_then(|id| {
-                    super::super::client_table(&*host, |t| t.get(id).map(|(b, _)| b)).flatten()
-                })
-                .is_some_and(|b| b == create_engine::Block::Track);
+            let is_track = super::super::client_state(&*host, state)
+                .is_some_and(|(b, _)| b == create_engine::Block::Track);
             is_track.then_some([pos.x, pos.y, pos.z])
         }
         _ => None,

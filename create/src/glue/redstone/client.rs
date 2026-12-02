@@ -6,14 +6,15 @@
 
 use super::pose;
 use super::ticks::CUCKOO_CHANNEL;
-use crate::glue::{client_table, kinetics, models, states};
+use crate::glue::{client_state, kinetics, models, states};
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
-    ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
+    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult,
+    ItemDisplayContext, ParticleKey, ParticleOptions, Registrar, SoundPlay, Tag,
 };
 use create_engine::Block;
 use create_engine::cuckoo::{self, Animation};
 use create_engine::kinetics::{Axis, Dir};
+use create_engine::parts::StateInfo;
 use create_engine::steam::Face;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,8 +48,6 @@ struct Client {
     links: HashMap<[i32; 3], (Dir, create_engine::link::Key)>,
     /// Each lever's state, face and facing.
     levers: HashMap<[i32; 3], (u8, Face, Dir)>,
-    /// Levers to puff red dust from this tick, with the dust's alpha.
-    lever_puffs: Vec<([i32; 3], Face, Dir, f32)>,
     /// The levers' random source (the client level's `random` in Create).
     lever_rng: Option<create_engine::processing::Rng>,
     /// Each lever's `clientState` (`LerpedFloat`): this tick's value and the last.
@@ -93,14 +92,7 @@ pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[
         CLIENT.with_borrow_mut(|c| {
             for (pos, state, face, facing) in levers {
                 match state {
-                    Some(s) => {
-                        // A lever turned by a click puffs (`AnalogLeverBlock.useWithoutItem` on
-                        // the client: `addParticles(.., 1)`).
-                        if c.levers.get(&pos).is_some_and(|l| l.0 != s) {
-                            c.lever_puffs.push((pos, face, facing, 1.0));
-                        }
-                        c.levers.insert(pos, (s, face, facing))
-                    }
+                    Some(s) => c.levers.insert(pos, (s, face, facing)),
                     None => c.levers.remove(&pos),
                 };
             }
@@ -130,13 +122,6 @@ fn cuckoo_from_server(data: &[u8]) {
     });
 }
 
-/// The engine's block and facing at `pos` in the client's level, for Create's blocks.
-fn client_block(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Block, Option<Dir>)> {
-    let level = host.local_player()?.level(host)?;
-    let id = states::id(level.block_state(host, pos)?)?;
-    client_table(host, |t| t.get(id).map(|(b, i)| (b, i.facing))).flatten()
-}
-
 /// `tick` on the client while an animation runs: its sounds at the clock (`playLocalSound`) and
 /// the surprise's smoke after 30; it ends past 100. Nothing runs without one.
 /// `AnalogLeverBlock.addParticles`: red dust off the lever's handle side, `alpha` its scale.
@@ -160,26 +145,36 @@ fn lever_dust(host: &mut dyn ClientHost, pos: [i32; 3], face: Face, facing: Dir,
     );
 }
 
-/// The analog levers' dust: a clicked one's puff, and `animateTick`'s on a lever giving a
-/// signal (a quarter of the times the game asks a block near the player, about once in 44
-/// ticks: `ClientLevel.animateTick`), at half alpha.
+/// `AnalogLeverBlock.useWithoutItem` on a client: the dust at full alpha, then `SUCCESS`. None
+/// for a state that is not an analog lever.
+pub(crate) fn lever_clicked(
+    host: &mut dyn ClientHost,
+    pos: [i32; 3],
+    info: &StateInfo,
+) -> Option<InteractionResult> {
+    lever_dust(host, pos, info.face?, info.facing?, 1.0);
+    Some(InteractionResult::Success)
+}
+
+/// `AnalogLeverBlock.animateTick`'s dust on a lever giving a signal (a quarter of the times the
+/// game asks a block near the player, about once in 44 ticks: `ClientLevel.animateTick`), at
+/// half alpha.
 fn tick_lever_dust(host: &mut dyn ClientHost) {
     const ASKED: f32 = 667.0 / 32768.0 + 667.0 / 262_144.0;
-    let mut puffs = CLIENT.with_borrow_mut(|c| std::mem::take(&mut c.lever_puffs));
-    CLIENT.with_borrow_mut(|c| {
+    let puffs = CLIENT.with_borrow_mut(|c| {
         let rng = c
             .lever_rng
             .get_or_insert_with(|| create_engine::processing::Rng::new(0x1e7e_5eed));
         let mut lit = Vec::new();
         for (pos, (state, face, facing)) in &c.levers {
             if *state > 0 && rng.next_float() < ASKED && rng.next_float() < 0.25 {
-                lit.push((*pos, *face, *facing, 0.5));
+                lit.push((*pos, *face, *facing));
             }
         }
-        puffs.extend(lit);
+        lit
     });
-    for (pos, face, facing, alpha) in puffs {
-        lever_dust(host, pos, face, facing, alpha);
+    for (pos, face, facing) in puffs {
+        lever_dust(host, pos, face, facing, 0.5);
     }
 }
 
@@ -193,7 +188,11 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
     }
     let mut running = CLIENT.with_borrow_mut(|c| std::mem::take(&mut c.cuckoos));
     running.retain_mut(|(pos, kind, value)| {
-        let clock = client_block(&*host, *pos)
+        let clock = host
+            .local_player()
+            .and_then(|p| p.level(&*host))
+            .and_then(|level| level.block_state(&*host, *pos))
+            .and_then(|state| client_state(&*host, state))
             .is_some_and(|(b, _)| matches!(b, Block::CuckooClock | Block::MysteriousCuckooClock));
         if !clock {
             // The clock is gone (the surprise broke it).
@@ -301,10 +300,7 @@ impl BlockEntityPart for RedstoneEntity {
             return;
         };
         let host = event.subject.host();
-        let Some(id) = states::id(state) else {
-            return;
-        };
-        let block = client_table(&*host, |t| t.get(id).map(|(b, _)| b)).flatten();
+        let block = client_state(&*host, state).map(|(block, _)| block);
         match block {
             Some(Block::CuckooClock | Block::MysteriousCuckooClock) => {
                 tick_clock(host, pos, speed != 0.0);
@@ -328,14 +324,10 @@ impl BlockEntityPart for RedstoneEntity {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let Some(id) = states::id(event.state) else {
+        let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
-        let Some((block, facing)) =
-            client_table(host, |t| t.get(id).map(|(b, i)| (b, i.facing))).flatten()
-        else {
-            return;
-        };
+        let facing = info.facing;
         let pos = event.pos;
         match block {
             Block::RedstoneLink => draw_link(host, event.draw, pos),
