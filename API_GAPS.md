@@ -138,6 +138,10 @@ API, and remove it once the API has it and the port uses it.
   block's middle, where Create scatters them a quarter block each way. Create uses: calls vanilla
   `Block.popResource` ([`BasinBlockEntity.java:228`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlockEntity.java#L228)). Not filed.
 
+- **A tank-only fluid's flowing form** (`declare_fluid` gives no flowing id, and `declare_world_fluid` always adds a
+  liquid block): Create's `c:tea` fluid tag requires `create:flowing_tea`, so it can't bind. Create uses: Registrate
+  `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
+  ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)). Not filed.
 - **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
   dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
   update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a
@@ -157,11 +161,6 @@ API, and remove it once the API has it and the port uses it.
   with `BrassTunnelItemHandler` passing to the belt below. Create #562 / sunrise-org/sunrise#985
 
 ## Client
-
-- **Client-side structure capture with saved block and entity data**: Java Create saves the quill's ordinary
-  export in the client instance (`SchematicAndQuillHandler.saveSchematic` / `SchematicExport.saveSchematic`).
-  The client API sees synced block-entity data and cannot save entity NBT. For now both actions use one
-  scoped server save; local preview can see it only for the integrated world's owner. Create #378 / sunrise-org/sunrise#6232
 
 - **Setting the clipboard when a server reply to the player's own command arrives**: `/create debuginfo` can't copy
   its report. Create uses: a Catnip clientbound payload whose handler calls vanilla `KeyboardHandler.setClipboard`
