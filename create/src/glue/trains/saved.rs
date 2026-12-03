@@ -103,6 +103,9 @@ pub fn trains_to_nbt(
                 // `Derailed`.
                 if t.train.derailed {
                     c.insert("derailed".into(), Tag::Byte(1));
+                    // `Train.write` saves the graph (`Graph` null once crashed); the port saves
+                    // whether it crashed.
+                    c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
                 }
                 if !t.name.is_empty() {
                     c.insert("name".into(), Tag::String(t.name.as_str().into()));
@@ -644,10 +647,10 @@ pub fn trains_from_nbt(
                     stalled: false,
                     speed_before_stall: None,
                     derailed,
-                    // Create saves `derailed` and not the graph: a loaded train finds its graph
-                    // again by migration, so a train that crashed keeps its station on load
-                    // wherever its track still is (and has none where it is not).
-                    crashed: false,
+                    // `Train.read` loads the graph if it was saved: a crashed train comes back
+                    // graphless. A derailed train saved without the key crashed, as every
+                    // derailment did before stress derailments.
+                    crashed: derailed && !matches!(c.get(&"crashed".into()), Some(Tag::Byte(0))),
                     backwards: false,
                     presence: Vec::new(),
                 },
@@ -1148,6 +1151,46 @@ mod tests {
                             pos: [3, 64, 1]
                         })
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_crashed_train_reads_back_crashed_and_one_derailed_by_stress_does_not() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_crashed_train_reads_back_crashed_and_one_derailed_by_stress_does_not",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let station = Place {
+                        dim: 0,
+                        pos: [3, 64, 1],
+                    };
+                    let mut crashed = train([0, 0], Some(station));
+                    crashed.train.derailed = true;
+                    crashed.train.crashed = true;
+                    let mut stressed = train([0, 0], Some(station));
+                    stressed.train.derailed = true;
+                    let mut data = saved(&crashed, &*lv.host);
+                    let read = &trains_from_nbt(&*lv.host, 0, &data)[0].0.train;
+                    assert!(read.derailed && read.crashed);
+                    assert_eq!(read.at_station, Some(station));
+                    let read = &trains_from_nbt(&*lv.host, 0, &saved(&stressed, &*lv.host))[0]
+                        .0
+                        .train;
+                    assert!(read.derailed && !read.crashed);
+                    assert_eq!(read.at_station, Some(station));
+                    // A save from before stress derailments has no key: it crashed.
+                    let Some(Tag::List(list)) = data.get_mut(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &mut list[0] else {
+                        panic!("not a train");
+                    };
+                    c.remove(&"crashed".into());
+                    assert!(trains_from_nbt(&*lv.host, 0, &data)[0].0.train.crashed);
                 });
             },
         );
