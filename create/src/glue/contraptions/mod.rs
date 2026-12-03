@@ -22,8 +22,7 @@
 //! turn (`colliders`, `ContraptionCollider.collideEntities`).
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
-//! - A turning structure moving into an entity doesn't push it, and its blocks' contact effects
-//!   are missing (`colliders`).
+//! - A moving structure's blocks' contact effects are missing (`colliders`).
 //! - A moving block cannot be clicked, and riders cannot sit on a moving structure's seats
 //!   (`Contraption.seats`): there is no moving entity to pick or ride. Contraption controls on a
 //!   structure an anchor draws (piston, gantry, pulley, bearing, windmill, elevator) are clicked
