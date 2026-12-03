@@ -63,10 +63,10 @@ use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey,
     BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockShapeKind, BlockState, BlockUpdateFlags,
-    ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction, Flow,
-    Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource, ItemStack, MenuPart,
-    MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef, Registrar, RegistrationContext,
-    ServerHost, SoundSource, Tag,
+    ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction,
+    EntityRef, Flow, Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource,
+    ItemStack, LevelRef, MenuPart, MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef,
+    Registrar, RegistrationContext, ServerHost, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::pos::{checked_add, saturating_add};
@@ -1848,26 +1848,79 @@ fn nbt_file(name: &str) -> String {
     }
 }
 
-/// `SchematicExport.saveSchematic` of the box between two corners: the blocks and the entities
-/// in it (`fillFromWorld` with entities: each block entity's data with its `id`, as
-/// `saveWithId`, including item frames and paintings).
+/// The box between two corners, both included.
+fn span(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
+    (
+        [0, 1, 2].map(|i| a[i].min(b[i])),
+        [0, 1, 2].map(|i| a[i].max(b[i])),
+    )
+}
+
+/// `SchematicExport.saveSchematic` on the server of the box between two corners: the blocks and
+/// the entities in it, each block entity's data and entity's data processed as `access` allows.
 fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], access: Access) -> Option<Structure> {
-    let min = [0, 1, 2].map(|i| a[i].min(b[i]));
-    let max = [0, 1, 2].map(|i| a[i].max(b[i]));
+    let (min, max) = span(a, b);
+    let host: &dyn Host = &*lv.host;
+    let mut structure =
+        export_blocks(host, lv.level, min, max, |state, kind, data| match access {
+            Access::GameMaster => Some(data),
+            Access::Ordinary => saved_data::prepare_block(host, state.block(), kind, data),
+        })?;
+    let mut entities = Vec::new();
+    for (e, kind, at) in box_entities(host, lv.level, min, max) {
+        let Some(mut nbt) = e.nbt(&mut *lv.host) else {
+            continue;
+        };
+        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
+        if access.entities(&*lv.host, &mut nbt).is_none() {
+            continue;
+        }
+        entities.extend(entity_info(min, &kind, at, nbt));
+    }
+    structure.entities = entities;
+    Some(structure)
+}
+
+/// `SchematicExport.saveSchematic` on the client's level (`SchematicAndQuillHandler.saveSchematic`):
+/// the blocks, and the block entity data and entities this client holds, saved as they are.
+fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
+    let level = host.level(host.dimension())?;
+    let (min, max) = span(a, b);
+    let mut structure = export_blocks(host, level, min, max, |_, _, data| Some(data))?;
+    let mut entities = Vec::new();
+    for (e, kind, at) in box_entities(host, level, min, max) {
+        let Some(mut nbt) = e.client_nbt(host) else {
+            continue;
+        };
+        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
+        entities.extend(entity_info(min, &kind, at, nbt));
+    }
+    structure.entities = entities;
+    Some(structure)
+}
+
+/// `StructureTemplate.fillFromWorld`'s blocks: each one's state and, for a block entity, its
+/// data with its `id` (`saveWithId`) as `keep` leaves it.
+fn export_blocks(
+    host: &dyn Host,
+    level: LevelRef,
+    min: [i32; 3],
+    max: [i32; 3],
+    keep: impl Fn(BlockState, &str, Compound) -> Option<Compound>,
+) -> Option<Structure> {
     let [Some(x), Some(y), Some(z)] =
         [0, 1, 2].map(|i| max[i].checked_sub(min[i]).and_then(|d| d.checked_add(1)))
     else {
         return None;
     };
     let size = [x, y, z];
-    let host: &dyn Host = &*lv.host;
     let facts = host.block_states();
     let mut cells = Vec::new();
     for y in min[1]..=max[1] {
         for x in min[0]..=max[0] {
             for z in min[2]..=max[2] {
                 let pos = [x, y, z];
-                let Some(state) = lv.block_state(pos) else {
+                let Some(state) = level.block_state(host, pos) else {
                     continue;
                 };
                 let Some(text) = host.block_state_string(state) else {
@@ -1898,78 +1951,67 @@ fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], access: Access) ->
     let mut structure = Structure::capture(size, cells);
     for b in &mut structure.blocks {
         let at = [0, 1, 2].map(|i| b.pos[i] + min[i]);
-        let host: &dyn Host = &*lv.host;
-        let Some(be) = host.block_entity(lv.level, at) else {
+        let Some(be) = host.block_entity(level, at) else {
             continue;
         };
-        let (Some(data), Some(kind)) = (be.data(host), be.kind(host).and_then(|k| k.id(host)))
-        else {
+        let (Some(data), Some(kind), Some(state)) = (
+            be.data(host),
+            be.kind(host).and_then(|k| k.id(host)),
+            level.block_state(host, at),
+        ) else {
             continue;
         };
-        let mut data = if access == Access::GameMaster {
-            data
-        } else {
-            let Some(state) = lv.block_state(at) else {
-                continue;
-            };
-            let Some(data) = saved_data::prepare_block(host, state.block(), kind, data) else {
-                continue;
-            };
-            data
+        let Some(mut data) = keep(state, kind, data) else {
+            continue;
         };
         data.insert("id".into(), Tag::String(kind.into()));
         b.nbt = Some(body::to_engine(&Tag::Compound(data)));
     }
-    structure.entities = export_entities(lv, min, max, access);
     Some(structure)
 }
 
-/// `StructureTemplate.fillEntityList`: the entities in the box but players and passengers
-/// (`Entity.save` writes none for a passenger), each at its offset from the box's corner, its
-/// block a painting's own (`getPos`) else the one it stands in, and its data with its `id`.
-fn export_entities(
-    lv: &mut ServerLevel<'_>,
+/// The entities `StructureTemplate.fillEntityList` takes from the box: all but players and
+/// passengers (`Entity.save` writes none for a passenger), with their type and position.
+fn box_entities(
+    host: &dyn Host,
+    level: LevelRef,
     min: [i32; 3],
     max: [i32; 3],
-    access: Access,
-) -> Vec<sch::EntityInfo> {
+) -> Vec<(EntityRef, String, [f64; 3])> {
     let lo = min.map(f64::from);
     let hi = max.map(|v| f64::from(v) + 1.0);
-    let found = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
-    let mut out = Vec::new();
-    for e in found {
-        let host: &dyn Host = &*lv.host;
-        let Some(kind) = e.kind(host).map(|k| k.name(host)) else {
-            continue;
+    level
+        .entities_in(host, lo, hi)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let kind = e.kind(host).map(|k| k.name(host))?;
+            if kind == "minecraft:player" || e.is_passenger(host) == Some(true) {
+                return None;
+            }
+            Some((e, kind, e.position(host)?))
+        })
+        .collect()
+}
+
+/// `StructureTemplate.fillEntityList`'s entry for an entity: at its offset from the box's
+/// corner, its block a painting's own (`getPos`) else the one it stands in.
+fn entity_info(min: [i32; 3], kind: &str, at: [f64; 3], nbt: Compound) -> Option<sch::EntityInfo> {
+    let pos = [0, 1, 2].map(|i| at[i] - f64::from(min[i]));
+    let tile = ints(nbt.get(&"block_pos".into()));
+    let block_pos = if kind == "minecraft:painting" && tile.len() == 3 {
+        let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| tile[i].checked_sub(min[i])) else {
+            return None;
         };
-        if kind == "minecraft:player" || e.is_passenger(host) == Some(true) {
-            continue;
-        }
-        let Some(at) = e.position(host) else { continue };
-        let Some(mut nbt) = e.nbt(&mut *lv.host) else {
-            continue;
-        };
-        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
-        if access.entities(&*lv.host, &mut nbt).is_none() {
-            continue;
-        }
-        let pos = [0, 1, 2].map(|i| at[i] - f64::from(min[i]));
-        let tile = ints(nbt.get(&"block_pos".into()));
-        let block_pos = if kind == "minecraft:painting" && tile.len() == 3 {
-            let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| tile[i].checked_sub(min[i])) else {
-                continue;
-            };
-            [x, y, z]
-        } else {
-            pos.map(|v| v.floor() as i32)
-        };
-        out.push(sch::EntityInfo {
-            pos,
-            block_pos,
-            nbt: body::to_engine(&Tag::Compound(nbt)),
-        });
-    }
-    out
+        [x, y, z]
+    } else {
+        pos.map(|v| v.floor() as i32)
+    };
+    Some(sch::EntityInfo {
+        pos,
+        block_pos,
+        nbt: body::to_engine(&Tag::Compound(nbt)),
+    })
 }
 
 /// A text component as its NBT is written (`text`, a colour, children).
@@ -2197,15 +2239,15 @@ fn held(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<(u32, ItemStack)> {
     Some((slot, stack))
 }
 
-/// The quill packet has an authenticated emitter. Both actions require its real selected quill;
-/// only Convert produces a receipt item, in that same slot and after publication.
+/// `ServerSchematicLoader.handleInstantSchematic`: the instant conversion the client asks for
+/// after saving locally. It requires the player's real selected quill and produces the receipt
+/// item in that same slot after publication.
 fn save_quill(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     a: [i32; 3],
     b: [i32; 3],
     file: &str,
-    convert: bool,
 ) -> Vec<String> {
     let host: &dyn Host = &*lv.host;
     let Some(owner) = player.name(host).map(str::to_owned) else {
@@ -2214,13 +2256,8 @@ fn save_quill(
     let selected = held(lv, player)
         .filter(|(_, stack)| item_is(host, stack, QUILL))
         .map(|(slot, _)| slot);
-    let item = if convert {
-        let Some(item) = packages::body::new_stack(host, SCHEMATIC, 1) else {
-            return vec!["No schematic item".into()];
-        };
-        Some(item)
-    } else {
-        None
+    let Some(mut item) = packages::body::new_stack(host, SCHEMATIC, 1) else {
+        return vec!["No schematic item".into()];
     };
     let instance = host.instance_dir();
     let access = Access::for_player(player.can_use_game_master_blocks(host));
@@ -2240,17 +2277,15 @@ fn save_quill(
         };
     let file = receipt.file;
     let mut lines = vec![format!("Saved as {file}")];
-    if let Some(mut item) = item {
-        body::set_schematic_data(
-            &mut item,
-            &SchematicData::written(&file, &owner, receipt.size),
-        );
-        if player
-            .set_inventory_slot(&mut *lv.host, receipt.slot, Some(item))
-            .is_ok()
-        {
-            lines.push(format!("{file} written to the held schematic"));
-        }
+    body::set_schematic_data(
+        &mut item,
+        &SchematicData::written(&file, &owner, receipt.size),
+    );
+    if player
+        .set_inventory_slot(&mut *lv.host, receipt.slot, Some(item))
+        .is_ok()
+    {
+        lines.push(format!("{file} written to the held schematic"));
     }
     lines
 }
@@ -2267,7 +2302,7 @@ fn debug_save(
 ) -> Vec<String> {
     if instant {
         return match player {
-            Some(player) => save_quill(lv, player, a, b, name, true),
+            Some(player) => save_quill(lv, player, a, b, name),
             None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
         };
     }
@@ -2277,7 +2312,7 @@ fn debug_save(
     else {
         return vec!["Failed to encode schematic".into()];
     };
-    match body::write_export(&*lv.host, name, &bytes) {
+    match body::write_export(&lv.host.instance_dir(), name, &bytes) {
         Ok(file) => vec![format!("Saved as {file}")],
         Err(e) => {
             crate::create_log!("[create] An error occurred while saving schematic [{name}]: {e}");
@@ -2944,6 +2979,34 @@ mod menu_tests {
 mod hardening_tests {
     use super::*;
     use crate::platform::testing::FakeHost;
+
+    #[test]
+    fn an_exported_entity_sits_at_its_offset_from_the_boxs_corner() {
+        let nbt = |tile: Option<[i32; 3]>| {
+            let mut c = Compound::new();
+            if let Some(t) = tile {
+                c.insert("block_pos".into(), Tag::IntArray(t.to_vec()));
+            }
+            c
+        };
+        let stand = entity_info(
+            [10, 64, -5],
+            "minecraft:armor_stand",
+            [12.5, 65.0, -3.5],
+            nbt(None),
+        )
+        .unwrap();
+        assert_eq!(stand.pos, [2.5, 1.0, 1.5]);
+        assert_eq!(stand.block_pos, [2, 1, 1]);
+        let painting = entity_info(
+            [10, 64, -5],
+            "minecraft:painting",
+            [12.0, 66.0, -4.5],
+            nbt(Some([11, 66, -5])),
+        )
+        .unwrap();
+        assert_eq!(painting.block_pos, [1, 2, 0]);
+    }
 
     #[test]
     fn aim_data_decodes_only_its_five_numbers_and_a_finite_yaw() {
