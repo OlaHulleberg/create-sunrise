@@ -33,6 +33,20 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## Stress derails need a real coupling stress (#750 follow-up, branch `cs-integrator-derail-kinds`)
+
+In game on Dev `814d486`: a track of 21 blocks, the tightest curve the game accepts (radius 8, from (620,500) to (628,508)), an S-bend (4 across, 10 along), a slope (3 up over 12), and two stations (`shots/derail-kinds/`). The train is three two-bogey carriages. The coupling stress was logged from a temporary line in `Train::travel`, not committed.
+
+| Case | Result |
+|---|---|
+| Station A to station B through the curve, the S-bend and the slope at top speed | Arrived on the slope at B. The largest coupling stress was 0.31 (0.34 for a second train over the same track). No stress derail. |
+| Return trip B to A, and two or more laps | Not run: after arriving at B the train did not start the next trip (`create_debug ... go A` returned true and nothing moved). Not checked whether main behaves the same. |
+| Portal crossing both ways at top speed | A round trip through the nether link ended with the train back at its station; I did not see it in transit. The engine test for the portal run passes. |
+| Two trains crash (the second runs into the first standing at B) | Both derailed and crashed. |
+| Save, quit, reload (twice) | Both trains read back derailed and crashed, with no station reported while crashed. |
+| Wrench relocation of a crashed train | Not run: the carriage cannot be picked with the control tool. A crashed train keeps its crash speed (0.5), and the relocator refused a train with any speed, so a crashed train could not be picked; that now ignores the speed of a derailed train. |
+| Stress derail with three carriages across a junction | Not run (covered by the engine test). |
+
 ## An uploaded schematic keeps the area's full data (#757, branch `cs-integrator-quill-upload`)
 
 In game on Dev `814d486`: host client plus a second client as a survival non-host guest; a 3 by 2 by 3 area holding planks, a chest with 5 diamonds and more planks, converted with "Convert and upload".
