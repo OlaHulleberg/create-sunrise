@@ -286,32 +286,17 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
     } else {
         0
     };
-    let can_disassemble = assembly::can_disassemble(dim, pos);
     let train = with_world(|w| {
         let r = &w.railway;
-        // `getImminentTrain`: the train standing here, else the nearest bound here.
-        let t = r
-            .trains
-            .iter()
-            .find(|t| t.train.bound && t.train.at_station == Some(place))
-            .or_else(|| {
-                r.trains
-                    .iter()
-                    .filter(|t| t.train.nav.as_ref().is_some_and(|n| n.station == place))
-                    .min_by(|a, b| {
-                        let d = |t: &&create_engine::trains::TrainOnTrack| {
-                            t.train.nav.as_ref().map_or(f64::MAX, |n| n.distance)
-                        };
-                        d(a).total_cmp(&d(b))
-                    })
-            })?;
-        let present = t.train.at_station == Some(place);
+        let t = r.imminent_train(place)?;
+        let present = t.train.current_station() == Some(place);
+        let can_disassemble = present && t.train.can_disassemble(&r.net.graph, t.heading);
         Some(TrainView {
             id: t.id,
             name: t.name.clone(),
             icon: t.icon,
             present,
-            can_disassemble: present && can_disassemble,
+            can_disassemble,
             has_schedule: present && t.schedule.is_some(),
             spacings: t.train.carriages.iter().map(|c| c.bogey_spacing).collect(),
             double_ended: t.train.double_ended,

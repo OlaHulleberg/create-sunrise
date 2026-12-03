@@ -612,18 +612,9 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         if w.ensure_railway() {
             railway_data::mark_unsaved_now();
         }
-        // The stations a train stands at, before and after: a station's comparators read
-        // `trainPresent`, a signal's whether it is red.
-        let at = |r: &create_engine::trains::Railway| -> Vec<Place> {
-            r.trains.iter().filter_map(|t| t.train.at_station).collect()
-        };
-        let before = at(&w.railway);
         w.railway.tick(&mut events);
-        let after = at(&w.railway);
-        for p in before.iter().filter(|p| !after.contains(p)) {
-            w.dims[p.dim].analog_checks.push(p.pos);
-        }
-        for p in after.iter().filter(|p| !before.contains(p)) {
+        // A station's comparators read `trainPresent`.
+        for p in w.railway.present_changes() {
             w.dims[p.dim].analog_checks.push(p.pos);
         }
         crashes = std::mem::take(&mut w.railway.crashes);

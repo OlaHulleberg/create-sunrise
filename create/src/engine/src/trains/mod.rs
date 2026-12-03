@@ -22,6 +22,7 @@ mod railway;
 mod relocate;
 mod saved;
 mod signals;
+mod station;
 #[cfg(test)]
 mod test_support;
 mod train;

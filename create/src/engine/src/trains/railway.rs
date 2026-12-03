@@ -66,6 +66,8 @@ pub struct Railway {
     pub(super) observers_active: bool,
     pub(super) dirty: bool,
     pub(super) signals_dirty: bool,
+    /// The stations whose train was present as of `present_changes` last asked.
+    pub(super) present_seen: std::collections::HashSet<Place>,
     /// The revision of each level's curves the graph was built from, by level index.
     curves_seen: Vec<u64>,
 }
@@ -426,6 +428,60 @@ mod tests {
         assert_eq!(visits[0], at([11, 64, 40]));
         assert_eq!(visits[1], at([-30, 64, 1]));
         assert_eq!(visits[2], at([11, 64, 40]));
+    }
+
+    #[test]
+    fn a_train_that_crossed_a_portal_stays_the_stations_train_and_departs_by_schedule() {
+        let mut r = portal_railway();
+        let (home, far) = (
+            at([5, 64, 1]),
+            Place {
+                dim: 1,
+                pos: [130, 64, 1],
+            },
+        );
+        r.add_station(home);
+        r.add_station(far);
+        r.stations.insert(home, "Home".into());
+        r.stations.insert(far, "Far".into());
+        let curves = Curves::default();
+        r.ensure([(0, &curves), (1, &curves)].into_iter());
+        let i = assemble(&mut r, &[[30, 64, 0]], [1.0, 0.0, 0.0]);
+        let delay = || {
+            vec![vec![Condition::Delay {
+                value: 2,
+                unit: TimeUnit::Seconds,
+            }]]
+        };
+        r.trains[i].schedule = Some(Schedule {
+            entries: vec![
+                Entry::station("Far", delay()),
+                Entry::station("Home", delay()),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        });
+        let mut events = Vec::new();
+        let mut visits = Vec::new();
+        for _ in 0..4000 {
+            r.tick(&mut events);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                visits.push(r.trains[i].train.at_station.unwrap());
+                if visits.len() == 1 {
+                    // Track laid elsewhere: the graph is built again with the train across it.
+                    r.set_track(at([-60, 64, 30]), TrackShape::Xo);
+                    assert!(r.ensure([(0, &curves), (1, &curves)].into_iter()));
+                    assert!(r.trains[i].train.bound);
+                    assert_eq!(r.present_train(far).map(|p| p.id), Some(r.trains[i].id));
+                }
+            }
+            if visits.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(visits, [far, home]);
+        assert_eq!(r.present_train(home).map(|p| p.id), Some(r.trains[i].id));
+        assert!(r.present_train(far).is_none());
     }
 
     #[test]
