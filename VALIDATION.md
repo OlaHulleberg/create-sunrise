@@ -33,6 +33,16 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## A train straddling a portal, seen from each level (#727) in game on Dev `ba1f24e` (branch `cs-integrator-straddling-draw`)
+
+| Case | Create | Port |
+|---|---|---|
+| A player who walks through the portal (or `tp`s between levels) while a train stands straddling it | the carriage is drawn on both sides (every client knows every train, `GlobalRailwayManager.playerLogin`, `AddTrainPacket`) | Before the fix: an empty carriage in the new level, both ways, though the server had a pose for it in both (temp log: client `carriage_now` returned None right after arriving in the Nether). It was sent only on join and on train events. After `31e6ff0d` (the level's trains go whole to a player who comes into the level): the Nether shows the front blocks after the walk through the portal, the overworld the rear ones |
+| A 7 block carriage (bogeys 6 apart, wool of a colour per block, a tank, controls, a seat) stopped straddling at N5, then one block further at N7 | each level draws its side | Overworld 4 then 3 blocks, Nether 3 then 4: 7 together, none twice, none missing, the carriage a block further each time |
+| The seam | a purple stained glass block (`CarriageClientContraption.getRenderedBlocks`) | A temp log showed the seam block made (`glass=true`, offset 3,1,0) on loading into the Nether. In the screenshots I could not see it against the portal and its frame, so the glass is not confirmed by eye |
+
+Not run: the train facing the other way (a train that came back from a station further on faced the other way and sat whole in the Nether, so it did not straddle); a train driving through with the camera on it (the captures missed it); a player in the Nether when the train arrives (the capture showed a train that was already there); the overworld-side seam. After a quit and load, routes across the portal were gone until the portal track was laid again (the link was dropped by my own edit of the Nether frame, not tried again). Test `a_player_who_changes_level_is_sent_that_levels_trains_once`.
+
 ## Tank level easing (#721) in game on Dev `ba1f24e` (branch `cs-integrator-tank-easing`)
 
 | Case | Create | Port |
