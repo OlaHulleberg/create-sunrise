@@ -23,8 +23,8 @@ API, and remove it once the API has it and the port uses it.
   policy to each entity and passenger. Unprivileged printing and capture omit modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
 
-- **The local player's raw position write is available, the belt slope lift is not ported** (`EntityRef::set_pos` works on
-  the client on `814d486`): no raw lift past the top of an upward belt slope yet. Create uses: calls vanilla `Entity.setPos` ([`BeltMovementHandler.java:196`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L196)). sunrise-org/sunrise#5072
+- **A raw position write for the local player** (`Entity.setPos` on the client): no raw lift past the top of an upward
+  belt slope. Create uses: calls vanilla `Entity.setPos` ([`BeltMovementHandler.java:196`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L196)). sunrise-org/sunrise#5072
 - **`entity_inside` for the local player's own block sweep**: the local belt carry can't see a predicted swept entry.
   Create uses: overrides vanilla `Block.entityInside` ([`BeltBlock.java:184`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltBlock.java#L184)). sunrise-org/sunrise#5076
 - **Moving a server player by a SELF move without a relative teleport**: the server's copy of a belt rider isn't moved
@@ -40,9 +40,9 @@ API, and remove it once the API has it and the port uses it.
   structure's seats. Create uses: overrides vanilla `Entity.positionRider` ([`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). sunrise-org/sunrise#5276
 - **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
   entity. Create uses: extends vanilla `LivingEntity` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#1340
-- **A general entity position update that isn't a teleport, with the shared impact path**: potato cannon shots fly by
-  teleport (the projectile's block clip uses its own collision context, `CollisionContext::Entity`, on `814d486`) and can miss
-  an impact. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#1340
+- **A projectile-context block clip, and a general entity position update that isn't a teleport, with the shared impact
+  path**: potato cannon shots fly by teleport and can miss an impact. Create uses: extends vanilla
+  `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5083, sunrise-org/sunrise#1340
 - **Damage to a general entity**: potato cannon shots don't hit other shots. Create uses: overrides vanilla
   `Entity.hurt` on the shot ([`PotatoProjectileEntity.java:302`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L302)). sunrise-org/sunrise#5084
 - **Fire immunity of entities that aren't living** (`Entity.fireImmune` on boats and projectiles): an open lava pipe
@@ -99,12 +99,12 @@ API, and remove it once the API has it and the port uses it.
   corner models by hand from their elements and repeating vanilla's face shading. Create uses: `TableClothModel`
   adding the corner partials' quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
   `Block.shouldRenderFace` in `gatherModelData` ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
-- **A crack drawn on a block the port draws: the API exists, the port doesn't use it**: `set_client_break_progress` has
-  no radius cap, so a belt's whole chain, the large wheel a mined frame cell holds and the tracks a curve joins are given
-  the crack of the part mined (`LevelRendererMixin`), and a track's is seen. A belt's or the wheel's is not, because the
-  port's block entity draws don't ask for it. `814d486` has what is needed: the client hook `break_progress_positions`
-  supplies extra positions at the cracked stage, and `BlockEntityDrawContext::crumbling_stage` / `crumbling` gives a block
-  entity's draw the stage to apply. Not ported yet.
+- **A crack drawn on a block the port draws**: `set_client_break_progress` has no radius cap, so a belt's whole
+  chain, the large wheel a mined frame cell holds and the tracks a curve joins are given the crack of the part
+  mined (`LevelRendererMixin`), and a track's is seen. A belt's or the wheel's is not: the game draws a crack
+  from the models of a block whose render shape is `Model`, or for its own block entities, and on Dev `ba1f24e`
+  a block entity's draw has no way to ask for it (`BlockEntityDrawContext::crumbling` comes with
+  sunrise-org/sunrise#5079, merged after that build).
   Create uses: Create mixin `LevelRendererMixin` on `LevelRenderer.destroyBlockProgress`, reading NeoForge
   `IClientBlockExtensions` ([`LevelRendererMixin.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/LevelRendererMixin.java#L37)). sunrise-org/sunrise#5079
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
@@ -144,13 +144,15 @@ API, and remove it once the API has it and the port uses it.
   running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
   `level.tickRateManager().isFrozen()`. sunrise#7478.
 
-- **Mod-owned stores joining a host transaction: the API exists on `814d486`, the port doesn't use it yet**
-  (`SnapshotJournal` / `RootCommitJournal`, `updateSnapshots(tx)` and a root-commit callback):
-  [`BeltItems`](create/src/glue/logistics/handlers.rs#L327) `insert_at` and `extract_at` ignore `TransactionContext` and
-  write directly to the engine's belt inventory. `TunnelItems` has the same gap when it delegates to the belt below (some
-  inserts and all extracts). An aborted or simulated host transaction cannot roll back those writes until the belt's
-  inventory is a journal: staged inserts and extracts are applied to the engine's belt on the root commit and reverted
-  on an abort. Create uses: `ItemHandlerBeltSegment`
+- **Mod-owned stores joining a host transaction** (`SnapshotJournal` / `RootCommitJournal`,
+  `updateSnapshots(tx)` and a root-commit callback): [`BeltItems`](create/src/glue/logistics/handlers.rs#L327)
+  `insert_at` and `extract_at` ignore `TransactionContext` and write directly to the engine's belt inventory.
+  `TunnelItems` has the same gap when it delegates to the belt below (some inserts and all extracts).
+  An aborted or simulated host transaction cannot roll back those writes. Missing: a callback when the outermost
+  transaction commits or a nested one aborts (`TransactionContext` only has `depth()`; `transaction_lifecycle` is a
+  pull-only observation), so staged
+  inserts and extracts in journaled slots cannot be applied to the engine's belt after the commit, and the engine's
+  other belt readers (funnels, arms, processing) would not see them meanwhile. Create uses: `ItemHandlerBeltSegment`
   `insertItem` / `extractItem` ([`ItemHandlerBeltSegment.java:34`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/ItemHandlerBeltSegment.java#L34)),
   with `BrassTunnelItemHandler` passing to the belt below. Create #562 / sunrise-org/sunrise#985
 
