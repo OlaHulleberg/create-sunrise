@@ -33,6 +33,25 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software Vulkan, driven by the control socket), the mod built by `cargo sunrise-mod run` with the tool of `sdk-814d486…` and Create 6.0.10's jar by its pinned sha512. A new creative world on a stone platform at y 99.
+
+| Case | Result |
+|---|---|
+| A world loads | Loads; first frame after 4.8 s. The log has `couldn't bind fluid tag c:tea: missing required member` twice, which I did not check against the old pin. No panic |
+| A kinetic network turns | Creative motor, three shafts and a cogwheel: speed 16 on the cogwheel, network of 5 |
+| A fan pushes the player | Motor onto an encased fan facing east, the player at the fan's front: pushed east once, smoothly (velocity 0.038 falling to 0.007 over two seconds, 22.68 to 23.42 in 1.7 s), the same on two tries. Not compared with the old pin or a second push: no build of main on this SDK |
+| A belt carries the player | An 8-long belt at 64 rpm: the player standing on it is carried to the end of the belt (x 2.97 to 0.03 in about 1 s) and stops there |
+| A turntable carries the player | At 16 rpm: standing at its middle the player's yaw turns 37° every 0.3 s; standing at its edge (x 33.04) the player is carried round (z 17.5 to 17.13, x 33.04 to 32.95) until its middle is on the turntable |
+| An ejector launches the player | Weighted ejector facing east with a motor at 16 rpm, a redstone block beside it: the player goes from x 40.5 to 41.78 and lands. The launch is short (the ejector's default range); the arc and the set position were not recorded |
+| A potato cannon hits | A zombie with no AI 8 blocks away, three shots: health 19 to 13.1 to 7.2 to 0.2 (the cannon's damage per hit) |
+| A train runs A to B | A 7-block carriage assembled at a station, sent to a second station 18 blocks along: the second station reports the train present (`p: 1b`). Screenshot `shots/pin-814d486/train_at_b.png` |
+
+The tool of the old pin staged the game without the built-in packages the new executable exports (`sunrise_controllers`, `sunrise_video_plus`, `geckolib`) and the game refused to start; the tool of `sdk-814d486…` did the same, and I copied `runtime/sunrise-native-mods/*` from the SDK cache into the run's `app/sunrise-native-mods` by hand before starting the staged game. A `cargo sunrise-mod run` that does not do this cannot start the game on this build.
+
+Not run: a fan pushing a player on the old pin to compare, a second player, an arm, a press, a deployer, drills or saws throwing a player, a train running a mob over, the crusher, the nozzle on a fan, the chorus potato, the cardboard sword, the worldshaper, a seat or a cart on fire.
+
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 
 | Case | Create | Port |
