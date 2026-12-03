@@ -121,11 +121,9 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
                 w.railway.lights.get(&Place { dim, pos })
                     == Some(&create_engine::trains::SignalState::Red),
             )),
+            // `StationBlock.getAnalogOutputSignal`: `trainPresent`.
             Block::TrackStation => Typed::Level(cmp::full(
-                w.railway
-                    .trains
-                    .iter()
-                    .any(|t| t.train.at_station == Some(Place { dim, pos })),
+                w.railway.present_train(Place { dim, pos }).is_some(),
             )),
             // `LecternControllerBlock.getAnalogOutputSignal`: always 15.
             Block::LecternController => Typed::Level(15),
@@ -352,5 +350,80 @@ fn tick_comparators(lv: &mut ServerLevel<'_>) {
         if tell {
             lv.update_output_signal(pos);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::world::with_test_world;
+    use create_engine::schedule::Runtime;
+    use create_engine::trains::{BogeySize, CarriageShape, Train, TrainOnTrack};
+    use create_engine::world::{CreateWorld, StateTable};
+
+    fn train_at(station: Place) -> TrainOnTrack {
+        TrainOnTrack {
+            id: 1,
+            train: Train {
+                points: Vec::new(),
+                bogeys: vec![BogeySize::Small],
+                carriages: vec![CarriageShape {
+                    first: 0,
+                    two: false,
+                    bogey_spacing: 0,
+                }],
+                spacing: Vec::new(),
+                double_ended: false,
+                speed: 0.0,
+                nav: None,
+                at_station: Some(station),
+                manual: None,
+                throttle: 1.0,
+                reserved: Vec::new(),
+                placed: Vec::new(),
+                bound: true,
+                stalled: false,
+                speed_before_stall: None,
+                derailed: false,
+                backwards: false,
+                presence: Vec::new(),
+            },
+            cars: vec![Vec::new()],
+            heading: [1, 0],
+            schedule: None,
+            runtime: Runtime::new(),
+            idle: 0,
+            sent_tick: 0,
+            sent_edge: usize::MAX,
+            fresh: false,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_station_in_the_nether_reads_fifteen_with_a_train_present() {
+        let table = StateTable::new(
+            0,
+            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+        );
+        let mut world = CreateWorld::new(table);
+        let station = Place {
+            dim: 1,
+            pos: [3, 64, 1],
+        };
+        world.railway.trains.push(train_at(station));
+        with_test_world(world, || {
+            let read = |dim, pos| match typed(dim, pos, Block::TrackStation, &StateInfo::default())
+            {
+                Some(Typed::Level(l)) => l,
+                _ => panic!("a station's output is its level"),
+            };
+            assert_eq!(read(1, station.pos), 15);
+            assert_eq!(read(0, station.pos), 0);
+            assert_eq!(read(1, [4, 64, 1]), 0);
+        });
     }
 }

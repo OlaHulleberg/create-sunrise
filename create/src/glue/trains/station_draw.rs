@@ -252,7 +252,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
             .map(|p| {
                 let target = create_engine::network::target_track(&r.tracks, *p)
                     .map(|t| (t.pos, r.tracks[&t]));
-                let present = r.trains.iter().any(|t| t.train.at_station == Some(*p));
+                let present = r.present_train(*p).is_some();
                 (p.pos, target, present, r.assembling.get(p).copied())
             })
             .collect()

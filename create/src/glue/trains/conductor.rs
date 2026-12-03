@@ -237,10 +237,8 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
         if s.entries.is_empty() {
             return None;
         }
-        let t = r
-            .trains
-            .iter_mut()
-            .find(|t| t.train.bound && t.train.at_station == Some(place))?;
+        let id = r.present_train(place)?.id;
+        let t = r.trains.iter_mut().find(|t| t.id == id)?;
         t.runtime = Runtime::for_schedule(&s, true);
         t.train.nav = None;
         t.schedule = Some(s);
@@ -259,11 +257,12 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
 pub fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let now: std::collections::HashSet<[i32; 3]> = with_world(|w| {
-        w.railway
-            .trains
+        let r = &w.railway;
+        r.trains
             .iter()
-            .filter(|t| t.train.bound)
-            .filter_map(|t| t.train.at_station.filter(|p| p.dim == dim).map(|p| p.pos))
+            .filter_map(|t| t.train.current_station().filter(|p| p.dim == dim))
+            .filter(|p| r.present_train(*p).is_some())
+            .map(|p| p.pos)
             .collect()
     })
     .unwrap_or_default();

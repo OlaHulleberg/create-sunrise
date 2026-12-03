@@ -235,34 +235,17 @@ pub fn has_track(dim: usize, pos: [i32; 3]) -> bool {
     station_track(dim, pos).is_some()
 }
 
-/// The train standing still at the station, if any (`getPresentTrain`).
-fn stopped_at(r: &create_engine::trains::Railway, at: Place) -> Option<usize> {
-    r.trains.iter().position(|t| {
-        t.train.bound
-            && t.train.nav.is_none()
-            && t.train.speed == 0.0
-            && t.train.at_station == Some(at)
-    })
-}
-
-/// The id of the train standing at the station (`getPresentTrain`).
+/// The id of the train at the station (`GlobalStation.getPresentTrain`).
 pub fn present_train(dim: usize, pos: [i32; 3]) -> Option<u32> {
-    with_world(|w| {
-        let r = &w.railway;
-        r.trains
-            .iter()
-            .find(|t| t.train.bound && t.train.at_station == Some(Place { dim, pos }))
-            .map(|t| t.id)
-    })
-    .flatten()
+    with_world(|w| w.railway.present_train(Place { dim, pos }).map(|t| t.id)).flatten()
 }
 
-/// `Train.canDisassemble` for the train standing still at the station: each carriage level and
-/// square to the grid.
+/// `Train.canDisassemble` for the train at the station: each carriage level and square to the
+/// grid.
 pub fn can_disassemble(dim: usize, pos: [i32; 3]) -> bool {
     with_world(|w| {
         let r = &w.railway;
-        let t = &r.trains[stopped_at(r, Place { dim, pos })?];
+        let t = r.present_train(Place { dim, pos })?;
         let g = &r.net.graph;
         Some(t.train.can_disassemble(g, t.heading))
     })
@@ -296,7 +279,8 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     let stopped = with_world(|w| {
         let r = &mut w.railway;
         let place = Place { dim, pos };
-        let i = stopped_at(r, place)?;
+        let id = r.present_train(place)?.id;
+        let i = r.trains.iter().position(|t| t.id == id)?;
         let g = &r.net.graph;
         let poses: Vec<_> = (0..r.trains[i].train.carriages.len())
             .map(|c| r.trains[i].train.carriage_pose(g, c))
@@ -376,7 +360,7 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     if assembling(dim, pos) {
         return false;
     }
-    if with_world(|w| stopped_at(&w.railway, Place { dim, pos }).is_some()) == Some(true)
+    if with_world(|w| w.railway.present_train(Place { dim, pos }).is_some()) == Some(true)
         && !disassemble(lv, pos, player)
     {
         return false;

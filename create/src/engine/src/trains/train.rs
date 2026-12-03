@@ -213,6 +213,16 @@ impl Train {
         }
     }
 
+    /// `Train.getCurrentStation`: the station it stands at, none once it is off the graph
+    /// (`graph` null: not found on it, or crashed).
+    pub fn current_station(&self) -> Option<Place> {
+        if self.bound && !self.derailed {
+            self.at_station
+        } else {
+            None
+        }
+    }
+
     /// `Train.crash`: it stops navigating; not derailed yet, it bounces back at up to half a
     /// block a tick and leaves the track.
     pub fn crash(&mut self) {

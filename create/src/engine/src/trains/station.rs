@@ -1,0 +1,140 @@
+//! The train at a station (`GlobalStation.getPresentTrain`, `getImminentTrain`), asked of the
+//! railway by everything that shows or acts on it: the station's screen, comparator and
+//! drawing, assembly and conductors.
+
+use super::railway::Railway;
+use super::train::TrainOnTrack;
+use crate::network::Place;
+
+/// `getImminentTrain`: a train this far (blocks) from its destination is not yet imminent.
+const IMMINENT_DISTANCE: f64 = 30.0;
+
+impl Railway {
+    /// `GlobalStation.getNearestTrain`: the train `reserveFor` kept, of those standing at the
+    /// station (`Train.arriveAt`, `Train.read`) or navigating to it (`Navigation.tick`), the one
+    /// least `distanceToDestination` from where it is going (0 without a destination); the first
+    /// on a tie, as `reserveFor` keeps the first to reserve.
+    fn nearest_train(&self, station: Place) -> Option<&TrainOnTrack> {
+        let mut nearest: Option<(&TrainOnTrack, f64)> = None;
+        for t in &self.trains {
+            let bound_for = t.train.nav.as_ref().is_some_and(|n| n.station == station);
+            if !bound_for && t.train.current_station() != Some(station) {
+                continue;
+            }
+            let distance = t.train.nav.as_ref().map_or(0.0, |n| n.distance);
+            if nearest.is_none_or(|(_, best)| best > distance) {
+                nearest = Some((t, distance));
+            }
+        }
+        nearest.map(|(t, _)| t)
+    }
+
+    /// `GlobalStation.getPresentTrain`: the nearest train, if its current station is this one.
+    pub fn present_train(&self, station: Place) -> Option<&TrainOnTrack> {
+        self.nearest_train(station)
+            .filter(|t| t.train.current_station() == Some(station))
+    }
+
+    /// `GlobalStation.getImminentTrain`: the nearest train, if it stands at the station or is
+    /// navigating and within 30 blocks of it.
+    pub fn imminent_train(&self, station: Place) -> Option<&TrainOnTrack> {
+        let nearest = self.nearest_train(station)?;
+        if nearest.train.current_station() == Some(station) {
+            return Some(nearest);
+        }
+        let nav = nearest.train.nav.as_ref()?;
+        (nav.distance <= IMMINENT_DISTANCE).then_some(nearest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track_curves::Curves;
+    use crate::trains::navigation::Nav;
+    use crate::trains::test_support::{assemble, at, straight};
+
+    fn railway_with_train() -> (Railway, Place) {
+        let mut r = straight(20);
+        let station = at([10, 64, 1]);
+        r.add_station(station);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        assemble(&mut r, &[[5, 64, 0]], [1.0, 0.0, 0.0]);
+        (r, station)
+    }
+
+    fn heading_for(station: Place, distance: f64) -> Nav {
+        Nav {
+            station,
+            distance,
+            started_at: distance,
+            path: Vec::new(),
+            behind: false,
+            signal: None,
+            ticks_waiting: 0,
+        }
+    }
+
+    #[test]
+    fn a_train_standing_at_a_station_is_present_and_imminent() {
+        let (mut r, station) = railway_with_train();
+        assert!(r.present_train(station).is_none() && r.imminent_train(station).is_none());
+        r.trains[0].train.at_station = Some(station);
+        assert_eq!(r.present_train(station).map(|t| t.id), Some(r.trains[0].id));
+        assert_eq!(
+            r.imminent_train(station).map(|t| t.id),
+            Some(r.trains[0].id)
+        );
+        assert!(r.present_train(at([11, 64, 1])).is_none());
+    }
+
+    #[test]
+    fn a_train_arriving_within_thirty_blocks_is_imminent_not_present() {
+        let (mut r, station) = railway_with_train();
+        r.trains[0].train.nav = Some(heading_for(station, 30.0));
+        assert!(r.present_train(station).is_none());
+        assert_eq!(
+            r.imminent_train(station).map(|t| t.id),
+            Some(r.trains[0].id)
+        );
+    }
+
+    #[test]
+    fn a_train_arriving_from_beyond_thirty_blocks_is_neither() {
+        let (mut r, station) = railway_with_train();
+        r.trains[0].train.nav = Some(heading_for(station, 30.5));
+        assert!(r.present_train(station).is_none());
+        assert!(r.imminent_train(station).is_none());
+    }
+
+    #[test]
+    fn a_train_that_departed_is_neither() {
+        let (mut r, station) = railway_with_train();
+        r.trains[0].train.nav = Some(heading_for(at([15, 64, 1]), 5.0));
+        assert!(r.present_train(station).is_none());
+        assert!(r.imminent_train(station).is_none());
+    }
+
+    #[test]
+    fn a_train_off_the_graph_or_derailed_is_not_present() {
+        let (mut r, station) = railway_with_train();
+        r.trains[0].train.at_station = Some(station);
+        r.trains[0].train.derailed = true;
+        assert!(r.present_train(station).is_none());
+        r.trains[0].train.derailed = false;
+        r.trains[0].train.bound = false;
+        assert!(r.present_train(station).is_none());
+    }
+
+    #[test]
+    fn the_nearer_of_two_trains_bound_for_a_station_is_its_imminent_train() {
+        let (mut r, station) = railway_with_train();
+        assemble(&mut r, &[[2, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[0].train.nav = Some(heading_for(station, 25.0));
+        r.trains[1].train.nav = Some(heading_for(station, 12.0));
+        assert_eq!(
+            r.imminent_train(station).map(|t| t.id),
+            Some(r.trains[1].id)
+        );
+    }
+}
