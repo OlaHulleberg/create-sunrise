@@ -194,6 +194,7 @@ impl Train {
             stalled: false,
             speed_before_stall: None,
             derailed: false,
+            crashed: false,
             backwards: false,
             presence: Vec::new(),
         };

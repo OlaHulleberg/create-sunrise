@@ -60,9 +60,12 @@ pub struct Train {
     /// tick), and the speed it had when it stalled (`speedBeforeStall`).
     pub stalled: bool,
     pub speed_before_stall: Option<f64>,
-    /// Crashed into another train (`derailed` with its `graph` gone): it stands where it is
-    /// until a wrench puts it back on the track (`TrainRelocator`).
+    /// Off the track (`derailed`): it stands where it is until a wrench puts it back on the
+    /// track (`TrainRelocator`).
     pub derailed: bool,
+    /// Crashed into another train (`Train.crash`: `graph = null`), the one derailment that
+    /// leaves the graph; a train derailed by stress or a failed migration keeps it.
+    pub crashed: bool,
     /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
     pub backwards: bool,
     /// Where each carriage is in each level it is in (`Carriage.entities`), parallel to
@@ -134,6 +137,7 @@ impl Train {
             stalled: false,
             speed_before_stall: None,
             derailed: false,
+            crashed: false,
             backwards: false,
             presence: Vec::new(),
         };
@@ -214,9 +218,9 @@ impl Train {
     }
 
     /// `Train.getCurrentStation`: the station it stands at, none once it is off the graph
-    /// (`graph` null: not found on it, or crashed).
+    /// (`graph` null: not found on it, or crashed); a train derailed by stress keeps it.
     pub fn current_station(&self) -> Option<Place> {
-        if self.bound && !self.derailed {
+        if self.bound && !self.crashed {
             self.at_station
         } else {
             None
@@ -234,6 +238,7 @@ impl Train {
         }
         self.speed = -self.speed.clamp(-0.5, 0.5);
         self.derailed = true;
+        self.crashed = true;
     }
 
     /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to

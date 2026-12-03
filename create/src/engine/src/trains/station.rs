@@ -137,14 +137,23 @@ mod tests {
     }
 
     #[test]
-    fn a_train_off_the_graph_or_derailed_is_not_present() {
+    fn a_train_off_the_graph_or_crashed_is_not_present() {
+        let (mut r, station) = railway_with_train();
+        r.trains[0].train.at_station = Some(station);
+        r.trains[0].train.crash();
+        assert!(r.present_train(station).is_none());
+        r.trains[0].train.crashed = false;
+        r.trains[0].train.bound = false;
+        assert!(r.present_train(station).is_none());
+    }
+
+    #[test]
+    fn a_train_derailed_by_stress_keeps_its_station_and_is_still_present() {
         let (mut r, station) = railway_with_train();
         r.trains[0].train.at_station = Some(station);
         r.trains[0].train.derailed = true;
-        assert!(r.present_train(station).is_none());
-        r.trains[0].train.derailed = false;
-        r.trains[0].train.bound = false;
-        assert!(r.present_train(station).is_none());
+        assert_eq!(r.trains[0].train.current_station(), Some(station));
+        assert_eq!(r.present_train(station).map(|t| t.id), Some(r.trains[0].id));
     }
 
     #[test]
@@ -160,13 +169,13 @@ mod tests {
     }
 
     #[test]
-    fn a_station_is_changed_when_its_train_arrives_and_when_it_derails() {
+    fn a_station_is_changed_when_its_train_arrives_and_when_it_crashes() {
         let (mut r, station) = railway_with_train();
         assert!(r.present_changes().is_empty());
         r.trains[0].train.at_station = Some(station);
         assert_eq!(r.present_changes(), vec![station]);
         assert!(r.present_changes().is_empty());
-        r.trains[0].train.derailed = true;
+        r.trains[0].train.crash();
         assert_eq!(r.present_changes(), vec![station]);
         assert!(r.present_changes().is_empty());
     }

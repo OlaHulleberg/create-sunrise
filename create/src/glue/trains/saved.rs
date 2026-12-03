@@ -103,6 +103,7 @@ pub fn trains_to_nbt(
                 // `Derailed`.
                 if t.train.derailed {
                     c.insert("derailed".into(), Tag::Byte(1));
+                    c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
                 }
                 if !t.name.is_empty() {
                     c.insert("name".into(), Tag::String(t.name.as_str().into()));
@@ -612,6 +613,7 @@ pub fn trains_from_nbt(
                 signal: None,
                 ticks_waiting: 0,
             });
+            let derailed = matches!(c.get(&"derailed".into()), Some(Tag::Byte(1)));
             let train = TrainOnTrack {
                 id: 0,
                 train: Train {
@@ -642,7 +644,9 @@ pub fn trains_from_nbt(
                     bound: false,
                     stalled: false,
                     speed_before_stall: None,
-                    derailed: matches!(c.get(&"derailed".into()), Some(Tag::Byte(1))),
+                    derailed,
+                    // Saves from before stress derailments only derailed by crashing.
+                    crashed: derailed && !matches!(c.get(&"crashed".into()), Some(Tag::Byte(0))),
                     backwards: false,
                     presence: Vec::new(),
                 },
@@ -1074,6 +1078,7 @@ mod tests {
                 stalled: false,
                 speed_before_stall: None,
                 derailed: false,
+                crashed: false,
                 backwards: false,
                 presence: Vec::new(),
             },
