@@ -236,7 +236,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             if touching.contains(&e.id()) || e.on_ground(host) != Some(true) {
                 continue;
             }
-            let v = e.velocity(host).unwrap_or_default();
+            let v = e.delta_movement(host).unwrap_or_default();
             let diff: [f64; 3] = std::array::from_fn(|i| motion[i] - v[i]);
             let mut damage = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
             if damage <= 0.35 {
@@ -275,7 +275,8 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 0.25 * damage * 4.0,
                 motion[2] / h * damage * 4.0,
             ];
-            e.push(&mut *lv.host, push);
+            let _ = e.push(&mut *lv.host, push);
+            let _ = e.sync_velocity(&mut *lv.host);
             let dead = lv
                 .host
                 .living(e)
