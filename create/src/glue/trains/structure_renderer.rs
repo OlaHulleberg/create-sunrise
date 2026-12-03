@@ -79,11 +79,7 @@ const SAVED: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
 };
 
 const WIRE: AttachmentSyncCodec<Option<Arc<Shown>>> = AttachmentSyncCodec {
-    encode: |shown, _, _| {
-        Ok(Some(
-            shown.as_ref().ok_or(AttachmentError::Decode)?.data.clone(),
-        ))
-    },
+    encode: |shown, _, _| Ok(shown.as_ref().map(|s| s.data.clone())),
     decode: |data, _| Shown::decode(data).map(|s| Some(Arc::new(s))),
 };
 
@@ -150,7 +146,7 @@ const POSE_WIRE: AttachmentSyncCodec<Option<CartPose>> = AttachmentSyncCodec {
 };
 
 fn pose_to_nbt(pose: &Option<CartPose>) -> Result<Option<Compound>, AttachmentError> {
-    Ok(Some(pose.as_ref().ok_or(AttachmentError::Decode)?.encode()))
+    Ok(pose.as_ref().map(CartPose::encode))
 }
 
 impl CartPose {
