@@ -1434,7 +1434,7 @@ fn render(host: &dyn ClientHost, draw: &mut dyn DrawContext, o: &Open, mouse: [f
         };
         let entity = crate::platform::Identifier::parse(super::super::kinetics::TYPE)
             .ok()
-            .map(|id| crate::platform::SceneBlockEntity::new(id, fields));
+            .map(|id| crate::platform::SceneBlockEntity::new(id, state, fields));
         let (ex, ey) = (x - 35.0, y + l.h - 43.0);
         let _ = draw.draw_scene(
             [ex - 50.0, ey - 70.0, ex + 50.0, ey + 30.0],

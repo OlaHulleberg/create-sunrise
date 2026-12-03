@@ -1,13 +1,13 @@
 # Validation
 
-Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise
-Dev build at main `6a02076f89cd189d74d63492dda5b023fa85a38f` in `create/sunrise-mod.toml`. A Dev build is a test
-build with no stable mod API. `cargo sunrise-mod` used the release tool and SDK of
-`sdk-6a02076f89cd189d74d63492dda5b023fa85a38f` taken from the draft release (a local copy of the draft folder named by
-`SUNRISE_SDK_BASE`), not from the published one; the game of the in-game runs is the draft Dev release `dev-2026-11-25-6a02076`.
+Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 1.99.1), pinned in
+`create/sunrise-mod.toml` to the Sunrise Dev build at main `814d486a73389a36d02a4e5b1e04e43edd13a439`
+(`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
+tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
-In game on `6a02076`: see "Dev build `6a02076` in game" below. `tools/create-fuzz/` has not been run on `6a02076`.
-Earlier in-game results below are historical, from the builds named in their headings.
+In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+`814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
+the builds named in their headings.
 
 ## Checks
 
@@ -18,20 +18,60 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (124 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (923 engine tests) |
-| `create/` | `cargo sunrise-mod check` | Pass (draft `6a02076f89` SDK) |
+| `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
-| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 6a02076f89cd189d74d63492dda5b023fa85a38f` | Pass (`made for`) |
+| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/src/engine/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `cargo +1.99.1 fmt --check` | Pass |
 | `tools/create-data/` | `cargo +1.99.1 check --locked` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (56 tests) |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (60 tests) |
 | `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Not run on `6a02076` |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
-| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
+| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
+
+## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
+
+Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
+
+| Case | Result |
+|---|---|
+| Weighted ejector facing east, default range (target cell is the block one east), creative host | Landed at x 41.78, inside the target cell (41..42), on the floor of the target; the same as before the fix |
+| The same ejector, survival non-host | Landed at x 41.30, in the target cell; client and server positions agree, no snap-back |
+| Fan current (creative motor, `encased_fan`), survival non-host | Pushed east steadily, 47.7 to 48.55 in 40 ticks; server 48.59; no step against the current |
+| 8-long belt at 16 rpm, survival non-host | Carried the full length, every step in the belt's direction, stopped at the belt's end; no step against it |
+| Mechanical drill on a mechanical piston extending into the survival non-host | The drill hurt the player (20 to 17.5) and threw it; the client moved it 0.5 up and 0.6 aside and it settled at once, no snap-back |
+| Train at top speed (about 0.9 a tick) over a zombie (summoned on the track, slowness 100) | Killed: `create:run_over`, 16 times the speed difference, doubled for a monster |
+| Train at top speed over the survival non-host | Hurt by 14 (14.9 to 0.9 on one hit), thrown ahead and up in an arc, x rising every sample, no step back; it landed, the carriage caught it again and a second run-over killed it, as the Java does for an entity that is not in `collidingEntities` |
+| Train under 0.35 per tick (the player 12 blocks from the start): nothing happens | No run-over; the carriage pushed the player along and it took 1 point of `in_wall` damage twice (the game's collider, not Create's damage) |
+| Creative non-host in the train's path | Not hurt and not thrown (20 health); the carriage pushed it along, with one 2.5-block step back at the moment of contact (x 76.45 to 73.91 for 0.1 s) |
+| Potato shot at the edge of loaded chunks | Not run |
+
+The run-over never fired at first. The game's collider carries an entity out of the carriage's blocks and ahead of it, so the entity was never inside a block and `entities_in` over the carriage's box never returned it (Create looks in `bounds.inflate(2)`, `ContraptionCollider.collideEntities`); and by the time the check ran the entity's `on_ground` was false because the push had moved it. `run_over` now looks in the carriage's box inflated by 2, counts an entity that stood in a block one carriage move ago, and accepts one that stood on the ground last tick.
+
+A train reloaded from a save does not move until its stations' blocks are placed again (`go` returned true, the train stayed still): after loading the world the graph knew no path. Not looked into further.
+
+## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software Vulkan, driven by the control socket), the mod built by `cargo sunrise-mod run` with the tool of `sdk-814d486…` and Create 6.0.10's jar by its pinned sha512. A new creative world on a stone platform at y 99.
+
+| Case | Result |
+|---|---|
+| A world loads | Loads; first frame after 4.8 s. The log has `couldn't bind fluid tag c:tea: missing required member` twice, which I did not check against the old pin. No panic |
+| A kinetic network turns | Creative motor, three shafts and a cogwheel: speed 16 on the cogwheel, network of 5 |
+| A fan pushes the player | Motor onto an encased fan facing east, the player at the fan's front: pushed east once, smoothly (velocity 0.038 falling to 0.007 over two seconds, 22.68 to 23.42 in 1.7 s), the same on two tries. Not compared with the old pin or a second push: no build of main on this SDK |
+| A belt carries the player | An 8-long belt at 64 rpm: the player standing on it is carried to the end of the belt (x 2.97 to 0.03 in about 1 s) and stops there |
+| A turntable carries the player | At 16 rpm: standing at its middle the player's yaw turns 37° every 0.3 s; standing at its edge (x 33.04) the player is carried round (z 17.5 to 17.13, x 33.04 to 32.95) until its middle is on the turntable |
+| An ejector launches the player | Weighted ejector facing east with a motor at 16 rpm, a redstone block beside it: the player goes from x 40.5 to 41.78 and lands. The launch is short (the ejector's default range); the arc and the set position were not recorded |
+| A potato cannon hits | A zombie with no AI 8 blocks away, three shots: health 19 to 13.1 to 7.2 to 0.2 (the cannon's damage per hit) |
+| A train runs A to B | A 7-block carriage assembled at a station, sent to a second station 18 blocks along: the second station reports the train present (`p: 1b`). Screenshot `shots/pin-814d486/train_at_b.png` |
+
+The tool of the old pin staged the game without the built-in packages the new executable exports (`sunrise_controllers`, `sunrise_video_plus`, `geckolib`) and the game refused to start; the tool of `sdk-814d486…` did the same, and I copied `runtime/sunrise-native-mods/*` from the SDK cache into the run's `app/sunrise-native-mods` by hand before starting the staged game. A `cargo sunrise-mod run` that does not do this cannot start the game on this build.
+
+Not run: a fan pushing a player on the old pin to compare, a second player, an arm, a press, a deployer, drills or saws throwing a player, a train running a mob over, the crusher, the nozzle on a fan, the chorus potato, the cardboard sword, the worldshaper, a seat or a cart on fire.
 
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 

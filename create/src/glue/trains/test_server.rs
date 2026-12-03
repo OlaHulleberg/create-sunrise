@@ -1273,7 +1273,7 @@ impl LevelTimeBackend for TestServer {
 
 /// The fake level's carts stand still.
 impl EntityPhysicsBackend for TestServer {
-    fn entity_velocity(&self, _: EntityRef) -> Option<[f64; 3]> {
+    fn entity_delta_movement(&self, _: EntityRef) -> Option<[f64; 3]> {
         Some([0.0; 3])
     }
 }

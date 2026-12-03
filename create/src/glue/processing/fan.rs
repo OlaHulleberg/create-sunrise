@@ -304,6 +304,7 @@ struct Pushed {
     /// `isPlayerCreativeFlying` (and a spectator's flight).
     flying: bool,
     riding: bool,
+    player: bool,
 }
 
 /// The entities but items in `lo`..`hi`.
@@ -314,9 +315,9 @@ fn others_in(lv: &mut ServerLevel<'_>, lo: [f64; 3], hi: [f64; 3]) -> Vec<Pushed
         if lv.host.item_entity(entity).is_some() {
             continue;
         }
-        let flying = if entity.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref()
-            == Some("minecraft:player")
-        {
+        let player = entity.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref()
+            == Some("minecraft:player");
+        let flying = if player {
             entity
                 .uuid(&mut *lv.host)
                 .and_then(|u| lv.host.player(u))
@@ -333,12 +334,13 @@ fn others_in(lv: &mut ServerLevel<'_>, lo: [f64; 3], hi: [f64; 3]) -> Vec<Pushed
         out.push(Pushed {
             entity,
             at,
-            velocity: entity.velocity(host).unwrap_or_default(),
+            velocity: entity.delta_movement(host).unwrap_or_default(),
             min,
             max,
             sneaking: entity.is_shift_key_down(host).unwrap_or(false),
             flying,
             riding: entity.vehicle(host).is_some(),
+            player,
         });
     }
     out
@@ -446,11 +448,12 @@ fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir)) {
                     Push::Hold => {}
                     Push::Add(add) => {
                         let v = e.velocity;
-                        e.entity.set_velocity(
+                        stacks::set_velocity(
                             &mut *lv.host,
+                            e.entity,
                             [v[0] + add[0], v[1] + add[1], v[2] + add[2]],
                         );
-                        e.entity.reset_fall_distance(&mut *lv.host);
+                        let _ = e.entity.reset_fall_distance(&mut *lv.host);
                     }
                 }
             }
@@ -626,9 +629,12 @@ fn fan_on_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
             .map(|a| (e.at[a] - centre[a]).powi(2))
             .sum::<f64>()
             .sqrt();
-        let motion = fan::push(flow, speed, max, distance, e.velocity, e.sneaking);
-        e.entity.set_velocity(&mut *lv.host, motion);
-        e.entity.reset_fall_distance(&mut *lv.host);
+        // A player's motion is its client's: the server's copy is not written or synced.
+        if !e.player {
+            let motion = fan::push(flow, speed, max, distance, e.velocity, e.sneaking);
+            stacks::set_velocity(&mut *lv.host, e.entity, motion);
+        }
+        let _ = e.entity.reset_fall_distance(&mut *lv.host);
         // `getTypeAt(alignedDistanceToFace)`, then `affectEntity`.
         if let Some(kind) = current.type_at(fan::aligned_distance(e.at, pos, facing) as f32) {
             affect_entity(lv, e.entity, kind);
@@ -706,8 +712,12 @@ static HAUNTING: RwLock<Option<AttachmentKey<u32>>> = RwLock::new(None);
 pub(super) fn register(r: &mut dyn Registrar) {
     let descriptor =
         AttachmentDescriptor::<u32>::new("create:haunting", || 0).serialize(AttachmentCodec {
-            encode: |n| Ok([("CreateHaunting".into(), Tag::Int(*n as i32))].into()),
-            decode: |saved: &Compound| match saved.get(&"CreateHaunting".into()) {
+            encode: |n, _| {
+                Ok(Some(
+                    [("CreateHaunting".into(), Tag::Int(*n as i32))].into(),
+                ))
+            },
+            decode: |saved: &Compound, _| match saved.get(&"CreateHaunting".into()) {
                 Some(Tag::Int(n)) => Ok((*n).max(0) as u32),
                 _ => Err(AttachmentError::Decode),
             },

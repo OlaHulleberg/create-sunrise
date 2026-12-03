@@ -193,7 +193,7 @@ pub(super) fn push_player(host: &mut dyn ClientHost, player: crate::platform::Pl
     let h: &dyn crate::platform::Host = &*host;
     let e = player.entity();
     let (Some([lo, hi]), Some(at), Some(mut motion)) =
-        (e.bounding_box(h), e.position(h), e.velocity(h))
+        (e.bounding_box(h), e.position(h), e.delta_movement(h))
     else {
         return;
     };
@@ -236,8 +236,7 @@ pub(super) fn push_player(host: &mut dyn ClientHost, player: crate::platform::Pl
         enable_wind(&*host, motion, max_volume);
     }
     if motion != start {
-        let kick = [0, 1, 2].map(|a| (motion[a] - start[a]) as f32);
-        host.push_player(kick);
+        let _ = e.set_delta_movement(&mut *host, motion);
     }
 }
 

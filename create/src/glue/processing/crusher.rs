@@ -64,13 +64,13 @@ pub(super) fn register(r: &mut dyn Registrar) {
     let descriptor =
         AttachmentDescriptor::<Option<[i32; 3]>>::new("create:bypass_crushing_wheel", || None)
             .serialize(AttachmentCodec {
-                encode: |pos| {
-                    Ok(Compound::from([(
+                encode: |pos, _| {
+                    Ok(Some(Compound::from([(
                         "Pos".into(),
                         Tag::IntArray(pos.map_or_else(Vec::new, |p| p.to_vec())),
-                    )]))
+                    )])))
                 },
-                decode: |saved| match saved.get(&"Pos".into()) {
+                decode: |saved, _| match saved.get(&"Pos".into()) {
                     Some(Tag::IntArray(p)) => Ok(p.as_slice().try_into().ok()),
                     _ => Err(AttachmentError::Decode),
                 },
@@ -550,8 +550,8 @@ fn tick_entity(
     };
     let sneaking = entity.is_shift_key_down(&*lv.host) == Some(true);
     let (motion, taken) = crusher::hold(pos, facing, speed, at, sneaking);
-    entity.set_velocity(&mut *lv.host, motion);
     if let Some(item) = lv.host.item_entity(entity) {
+        let _ = entity.set_delta_movement(&mut *lv.host, motion);
         let _ = item.set_pickup_delay(&mut *lv.host, 20);
         if taken && let Some(stack) = item.stack(&*lv.host) {
             let item = stacks::id(&*lv.host, &stack);
@@ -564,6 +564,7 @@ fn tick_entity(
         }
         return;
     }
+    stacks::set_velocity(&mut *lv.host, entity, motion);
     crush_entity(lv, pos, facing, entity);
 }
 

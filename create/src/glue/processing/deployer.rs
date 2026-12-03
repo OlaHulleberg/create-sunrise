@@ -123,16 +123,18 @@ fn rolled(lv: &ServerLevel<'_>, at: [i32; 3], r: &deployer::Recipe) -> Vec<(Stri
 /// runs before a block's outline stops it (`level.clip`, no fluids): 1 when nothing does.
 fn start_ray_hit(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> f64 {
     let (from, to) = deployer::start_ray(pos, facing);
-    let at = lv
-        .level
-        .clip(
-            &*lv.host,
-            from,
-            to,
-            crate::platform::ClipBlock::Outline,
-            crate::platform::ClipFluid::None,
-        )
-        .map_or(to, |hit| hit.location);
+    let at = match lv.level.clip(
+        &*lv.host,
+        from,
+        to,
+        crate::platform::ClipBlock::Outline,
+        crate::platform::ClipFluid::None,
+        // Create clips with the deployer's fake player as the context; the port has no entity for it.
+        crate::platform::CollisionContext::Empty,
+    ) {
+        Ok(crate::platform::ClipOutcome::Hit(hit)) => hit.location,
+        _ => to,
+    };
     (0..3)
         .map(|i| (at[i] - from[i]).powi(2))
         .sum::<f64>()

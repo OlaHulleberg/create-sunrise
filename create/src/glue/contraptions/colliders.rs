@@ -87,19 +87,19 @@ fn carrying() -> Option<AttachmentKey<Option<Owner>>> {
 /// The saved form of the structure a stand-in carries.
 fn carrying_codec() -> AttachmentCodec<Option<Owner>> {
     AttachmentCodec {
-        encode: |owner| {
+        encode: |owner, _| {
             let (kind, at, n) = match owner {
                 Some(Owner::Anchor(p, n)) => (0, *p, i32::from(*n)),
                 Some(Owner::Gantry(p)) => (1, *p, 0),
                 Some(Owner::Carriage(..) | Owner::Cart(_)) | None => (-1, [0; 3], 0),
             };
-            Ok(Compound::from([
+            Ok(Some(Compound::from([
                 ("Kind".into(), Tag::Int(kind)),
                 ("At".into(), Tag::IntArray(at.to_vec())),
                 ("N".into(), Tag::Int(n)),
-            ]))
+            ])))
         },
-        decode: |saved| {
+        decode: |saved, _| {
             let int = |key: &str| match saved.get(&key.into()) {
                 Some(Tag::Int(v)) => Ok(*v),
                 _ => Err(AttachmentError::Decode),
@@ -171,6 +171,7 @@ impl Subsystem for Colliders {
                 GeneralSavePolicy::Save,
                 false,
                 false,
+                true,
                 Some(crate::platform::PushReaction::IgnoreEntity),
                 chunks,
                 1,

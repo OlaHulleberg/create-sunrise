@@ -18,12 +18,13 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
-    BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, Compound, EntityPart, EntityRef,
-    EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityTickEvent,
-    GeneralSavePolicy, Hand, Holder, Host, HostSide, HostTransaction, Identifier,
-    InteractionResult, ItemDisplayContext, ItemKey, ItemPart, ItemPlace, ItemStack, LevelRef,
-    ParticleKey, ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost,
-    SoundSource, SpawnBody, Tag, Text, TooltipEvent, UseItemEvent,
+    AttachmentSyncCodec, BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, ClipOutcome,
+    CodecContext, CollisionContext, Compound, EntityPart, EntityRef, EntityRenderState,
+    EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
+    Hand, Holder, Host, HostSide, HostTransaction, Identifier, InteractionResult,
+    ItemDisplayContext, ItemKey, ItemPart, ItemPlace, ItemStack, LevelRef, ParticleKey,
+    ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost, SoundSource, SpawnBody,
+    Tag, Text, TooltipEvent, UseItemEvent,
 };
 use create_engine::potato::{self, Type};
 use std::cell::RefCell;
@@ -72,39 +73,53 @@ fn no_ammo() -> Option<Arc<Ammo>> {
     None
 }
 
-/// Saved and sent to the clients, which draw the ammunition.
+fn encode_ammo(
+    ammo: &Option<Arc<Ammo>>,
+    _: &CodecContext,
+) -> Result<Option<Compound>, AttachmentError> {
+    Ok(ammo.as_ref().map(|ammo| ammo.saved.clone()))
+}
+
+fn decode_ammo(saved: &Compound, _: &CodecContext) -> Result<Option<Arc<Ammo>>, AttachmentError> {
+    let Some(Tag::String(id)) = saved.get(&"id".into()) else {
+        return Err(AttachmentError::Decode);
+    };
+    if !matches!(
+        saved.get(&"count".into()),
+        None | Some(Tag::Byte(1) | Tag::Short(1) | Tag::Int(1) | Tag::Long(1))
+    ) {
+        return Err(AttachmentError::Decode);
+    }
+    let id = id.to_string_lossy();
+    let item = AMMO_KEYS
+        .get()
+        .and_then(|keys| keys.get(id.as_str()))
+        .ok_or(AttachmentError::Decode)?;
+    let kind = potato::type_for(id.as_ref()).ok_or(AttachmentError::Decode)?;
+    let mut stack = ItemStack::of(*item);
+    match saved.get(&"components".into()) {
+        Some(Tag::Compound(patch)) => stack
+            .set_components(patch.clone())
+            .map_err(|_| AttachmentError::Decode)?,
+        None => {}
+        _ => return Err(AttachmentError::Decode),
+    }
+    Ok(Some(Arc::new(Ammo {
+        saved: saved.clone(),
+        stack,
+        kind,
+    })))
+}
+
+/// Saved, and sent to the clients, which draw the ammunition.
 const AMMO_CODEC: AttachmentCodec<Option<Arc<Ammo>>> = AttachmentCodec {
-    encode: |ammo| Ok(ammo.as_ref().ok_or(AttachmentError::Decode)?.saved.clone()),
-    decode: |saved| {
-        let Some(Tag::String(id)) = saved.get(&"id".into()) else {
-            return Err(AttachmentError::Decode);
-        };
-        if !matches!(
-            saved.get(&"count".into()),
-            None | Some(Tag::Byte(1) | Tag::Short(1) | Tag::Int(1) | Tag::Long(1))
-        ) {
-            return Err(AttachmentError::Decode);
-        }
-        let id = id.to_string_lossy();
-        let item = AMMO_KEYS
-            .get()
-            .and_then(|keys| keys.get(id.as_str()))
-            .ok_or(AttachmentError::Decode)?;
-        let kind = potato::type_for(id.as_ref()).ok_or(AttachmentError::Decode)?;
-        let mut stack = ItemStack::of(*item);
-        match saved.get(&"components".into()) {
-            Some(Tag::Compound(patch)) => stack
-                .set_components(patch.clone())
-                .map_err(|_| AttachmentError::Decode)?,
-            None => {}
-            _ => return Err(AttachmentError::Decode),
-        }
-        Ok(Some(Arc::new(Ammo {
-            saved: saved.clone(),
-            stack,
-            kind,
-        })))
-    },
+    encode: encode_ammo,
+    decode: decode_ammo,
+};
+
+const AMMO_SYNC_CODEC: AttachmentSyncCodec<Option<Arc<Ammo>>> = AttachmentSyncCodec {
+    encode: |ammo, ctx, _initial| encode_ammo(ammo, ctx),
+    decode: decode_ammo,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -129,13 +144,13 @@ fn no_stuck() -> Arc<Mutex<Option<Stuck>>> {
 
 /// Saved with the shot, not sent.
 const FLIGHT_CODEC: AttachmentCodec<Flight> = AttachmentCodec {
-    encode: |flight| {
-        Ok(Compound::from([
+    encode: |flight, _| {
+        Ok(Some(Compound::from([
             ("Recovery".into(), Tag::Float(flight.recovery.to_bits())),
             ("LeftOwner".into(), Tag::Byte(i8::from(flight.left_owner))),
-        ]))
+        ])))
     },
-    decode: |saved| {
+    decode: |saved, _| {
         let (Some(Tag::Float(recovery)), Some(Tag::Byte(left_owner))) = (
             saved.get(&"Recovery".into()),
             saved.get(&"LeftOwner".into()),
@@ -295,7 +310,7 @@ impl Subsystem for PotatoCannon {
             AMMO,
             AttachmentDescriptor::new("create:potato_ammo", no_ammo)
                 .serialize(AMMO_CODEC)
-                .sync(AMMO_CODEC)
+                .sync(AMMO_SYNC_CODEC)
         );
         declare!(
             r,
@@ -315,6 +330,7 @@ impl Subsystem for PotatoCannon {
             f64::from(potato::SIZE),
             None,
             GeneralSavePolicy::Save,
+            false,
             false,
             false,
             None,
@@ -781,7 +797,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         e.remove(host, crate::platform::RemovalReason::Discarded);
         return;
     };
-    let (Some(from), Some(velocity)) = (e.position(host), e.velocity(host)) else {
+    let (Some(from), Some(velocity)) = (e.position(host), e.delta_movement(host)) else {
         return;
     };
     if let Ok(Some(stuck)) = stuck_key.get_existing(host, holder, |value| value.cloned()) {
@@ -810,20 +826,29 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
 
     let motion = potato::fly(velocity, ammo.kind);
     let to = std::array::from_fn(|i| from[i] + motion[i]);
-    if let Some(block) = level.clip(
+    let reached = match level.clip(
         host,
         from,
         to,
         crate::platform::ClipBlock::Collider,
         crate::platform::ClipFluid::None,
+        CollisionContext::Entity(e),
     ) {
+        Ok(ClipOutcome::Hit(block)) => Some((block.location, Some(block))),
+        Ok(ClipOutcome::Miss) => Some((to, None)),
+        // The ray enters a column that isn't loaded: the loaded part of it still checks for
+        // entities, as a miss ending at that cell.
+        Ok(ClipOutcome::Unloaded { at }) => Some((at.map(f64::from), None)),
+        _ => None,
+    };
+    if let Some((end, block)) = reached {
         let owner = e.owner(host);
         let had_left = flight.left_owner;
         let candidate = ahead(
             host,
             level,
             e,
-            [from, block.location],
+            [from, end],
             motion,
             owner,
             &mut flight.left_owner,
@@ -840,13 +865,13 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
                 Impact::Stick(follow) => {
                     if let Ok(stuck) = stuck_key.get(host, holder, Clone::clone) {
                         *stuck.lock().unwrap_or_else(|err| err.into_inner()) = Some(follow);
-                        e.set_velocity(host, [0.0; 3]);
+                        let _ = e.set_delta_movement(host, [0.0; 3]);
                         return;
                     }
                 }
                 Impact::Continue => {}
             }
-        } else if !block.miss {
+        } else if let Some(block) = block {
             pop(host, level, &ammo, block.location);
             if !block_hit(host, level, &ammo, block) {
                 leave_item(host, level, e, &ammo, flight);
@@ -866,7 +891,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         ]
     });
     let _ = e.teleport_to(host, to, turn);
-    e.set_velocity(host, motion);
+    let _ = e.set_delta_movement(host, motion);
 }
 
 /// `AbstractHurtingProjectile.tick`'s entity hit, with the ray already clipped against blocks.
@@ -1194,7 +1219,8 @@ fn chorus(host: &mut dyn ServerHost, level: LevelRef, target: EntityRef, diamete
         ];
         if living.random_teleport(host, to, None) {
             level.play_sound(host, sound, at, SoundSource::Players, 1.0, 1.0, None);
-            target.set_velocity(host, [0.0; 3]);
+            let _ = target.set_delta_movement(host, [0.0; 3]);
+            let _ = target.sync_velocity(host);
             return true;
         }
     }
@@ -1288,16 +1314,21 @@ mod tests {
             left_owner: true,
         };
         let codec = &FLIGHT_CODEC;
-        let saved = (codec.encode)(&flight).unwrap();
-        let loaded = (codec.decode)(&saved).unwrap();
+        let ctx = CodecContext::empty();
+        let saved = (codec.encode)(&flight, &ctx).unwrap().unwrap();
+        let loaded = (codec.decode)(&saved, &ctx).unwrap();
         assert_eq!(loaded.recovery, 0.375);
         assert!(loaded.left_owner);
-        let spent = (codec.encode)(&Flight {
-            recovery: 0.0,
-            ..loaded
-        })
+        let spent = (codec.encode)(
+            &Flight {
+                recovery: 0.0,
+                ..loaded
+            },
+            &ctx,
+        )
+        .unwrap()
         .unwrap();
-        assert_eq!((codec.decode)(&spent).unwrap().recovery, 0.0);
+        assert_eq!((codec.decode)(&spent, &ctx).unwrap().recovery, 0.0);
     }
 
     #[test]
@@ -1308,11 +1339,15 @@ mod tests {
         let key = host.item_key(&id).unwrap();
         AMMO_KEYS.get_or_init(|| HashMap::from([("minecraft:potato", key)]));
         let codec = &AMMO_CODEC;
-        assert!((codec.decode)(&Compound::new()).is_err());
+        let ctx = CodecContext::empty();
+        assert!((codec.decode)(&Compound::new(), &ctx).is_err());
         let saved = ItemStack::of(key).to_nbt(&host).unwrap();
-        let decoded = (codec.decode)(&saved).unwrap().unwrap();
+        let decoded = (codec.decode)(&saved, &ctx).unwrap().unwrap();
         assert_eq!(decoded.stack, ItemStack::of(key));
-        assert_eq!((codec.encode)(&Some(decoded)).unwrap(), saved);
+        assert_eq!(
+            (codec.encode)(&Some(decoded), &ctx).unwrap(),
+            Some(saved.clone())
+        );
         for bad in [
             Tag::Int(0),
             Tag::Int(-1),
@@ -1321,25 +1356,26 @@ mod tests {
         ] {
             let mut invalid = saved.clone();
             invalid.insert("count".into(), bad);
-            assert!((codec.decode)(&invalid).is_err());
+            assert!((codec.decode)(&invalid, &ctx).is_err());
         }
         let mut unknown = saved;
         unknown.insert("id".into(), Tag::String("minecraft:stone".into()));
-        assert!((codec.decode)(&unknown).is_err());
+        assert!((codec.decode)(&unknown, &ctx).is_err());
     }
 
     #[test]
     fn saved_flight_refuses_bad_recovery_and_owner_exit() {
         let codec = &FLIGHT_CODEC;
+        let ctx = CodecContext::empty();
         for chance in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 1.1] {
-            let mut saved = (codec.encode)(&Flight::default()).unwrap();
+            let mut saved = (codec.encode)(&Flight::default(), &ctx).unwrap().unwrap();
             saved.insert("Recovery".into(), Tag::Float(chance.to_bits()));
-            assert!((codec.decode)(&saved).is_err());
+            assert!((codec.decode)(&saved, &ctx).is_err());
         }
         for invalid in [Tag::Byte(2), Tag::Byte(-1), Tag::Int(1)] {
-            let mut saved = (codec.encode)(&Flight::default()).unwrap();
+            let mut saved = (codec.encode)(&Flight::default(), &ctx).unwrap().unwrap();
             saved.insert("LeftOwner".into(), invalid);
-            assert!((codec.decode)(&saved).is_err());
+            assert!((codec.decode)(&saved, &ctx).is_err());
         }
     }
 

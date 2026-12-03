@@ -27,8 +27,9 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::client::{self, Standing};
 use crate::platform::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer, Holder, Registrar, Tag,
+    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
+    BlockEntityDrawContext, ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer,
+    Holder, Registrar, Tag,
 };
 use create_engine::mounted::{self, Orientation, StorageSync};
 use create_engine::trains::{BogeySize, LocalRange, Slice, block_coord};
@@ -73,13 +74,13 @@ pub struct Shown {
 /// A structure's blocks are sent, never saved: the owner of a cart's rider saves them already, and
 /// a carriage is made again from its train.
 const SAVED: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
-    encode: |_| Ok(Compound::new()),
-    decode: |_| Ok(None),
+    encode: |_, _| Ok(None),
+    decode: |_, _| Ok(None),
 };
 
-const WIRE: AttachmentCodec<Option<Arc<Shown>>> = AttachmentCodec {
-    encode: |shown| Ok(shown.as_ref().ok_or(AttachmentError::Decode)?.data.clone()),
-    decode: |data| Shown::decode(data).map(|s| Some(Arc::new(s))),
+const WIRE: AttachmentSyncCodec<Option<Arc<Shown>>> = AttachmentSyncCodec {
+    encode: |shown, _, _| Ok(shown.as_ref().map(|s| s.data.clone())),
+    decode: |data, _| Shown::decode(data).map(|s| Some(Arc::new(s))),
 };
 
 impl Shown {
@@ -135,9 +136,18 @@ pub struct CartPose {
 }
 
 const POSE_CODEC: AttachmentCodec<Option<CartPose>> = AttachmentCodec {
-    encode: |pose| Ok(pose.as_ref().ok_or(AttachmentError::Decode)?.encode()),
-    decode: |data| CartPose::decode(data).map(Some),
+    encode: |pose, _| pose_to_nbt(pose),
+    decode: |data, _| CartPose::decode(data).map(Some),
 };
+
+const POSE_WIRE: AttachmentSyncCodec<Option<CartPose>> = AttachmentSyncCodec {
+    encode: |pose, _, _| pose_to_nbt(pose),
+    decode: |data, _| CartPose::decode(data).map(Some),
+};
+
+fn pose_to_nbt(pose: &Option<CartPose>) -> Result<Option<Compound>, AttachmentError> {
+    Ok(pose.as_ref().map(CartPose::encode))
+}
 
 impl CartPose {
     fn encode(&self) -> Compound {
@@ -190,7 +200,7 @@ pub fn register(r: &mut dyn Registrar) {
     match r.register_attachment_type(
         AttachmentDescriptor::new("create:cart_pose", || None::<CartPose>)
             .serialize(POSE_CODEC)
-            .sync(POSE_CODEC),
+            .sync(POSE_WIRE),
     ) {
         Ok(key) => *POSED.write().unwrap_or_else(|e| e.into_inner()) = Some(key),
         Err(e) => crate::create_log!("[create] declaring a cart's pose: {e:?}"),
@@ -971,8 +981,13 @@ mod tests {
             )
         );
         assert_eq!(
-            (WIRE.encode)(&Some(Arc::new(shown))).ok(),
-            Some(data.clone())
+            (WIRE.encode)(
+                &Some(Arc::new(shown)),
+                &crate::platform::CodecContext::empty(),
+                true
+            )
+            .ok(),
+            Some(Some(data.clone()))
         );
         data.remove(&"Car".into());
         assert!(Shown::decode(&data).is_err());
@@ -996,8 +1011,14 @@ mod tests {
             initial: 90.0,
             motion: [0.25, 0.0, -0.5],
         };
-        let data = (POSE_CODEC.encode)(&Some(pose)).expect("encodes");
-        assert_eq!((POSE_CODEC.decode)(&data).expect("decodes"), Some(pose));
+        let ctx = crate::platform::CodecContext::empty();
+        let data = (POSE_CODEC.encode)(&Some(pose), &ctx)
+            .expect("encodes")
+            .expect("is saved");
+        assert_eq!(
+            (POSE_CODEC.decode)(&data, &ctx).expect("decodes"),
+            Some(pose)
+        );
     }
 
     #[test]

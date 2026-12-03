@@ -856,7 +856,13 @@ fn launch_local_player(host: &mut dyn ClientHost, s: &ejector::Shown) {
         return;
     };
     let m = ejector::Launcher::new(s.h, s.v).entity_motion(facing);
-    host.push_player([m[0] as f32, m[1] as f32, m[2] as f32]);
+    // `EjectorBlockEntity.tick`: the entity is taken off the ground, set to the middle of the
+    // ejector's top, then thrown.
+    let _ = player.entity().set_on_ground(&mut *host, false);
+    let _ = player
+        .entity()
+        .set_pos(&mut *host, [p[0] + 0.5, p[1] + 1.0, p[2] + 0.5]);
+    let _ = player.entity().set_delta_movement(&mut *host, m);
     super::super::advancements::ejector_launched(host, s.pos, s.h, s.v);
 }
 

@@ -64,8 +64,8 @@ static SAVED: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
 pub(super) fn register(r: &mut dyn Registrar) {
     let descriptor = AttachmentDescriptor::new("create:station_ports", Compound::new).serialize(
         AttachmentCodec {
-            encode: |data| Ok(data.clone()),
-            decode: |data| Ok(data.clone()),
+            encode: |data, _| Ok(Some(data.clone())),
+            decode: |data, _| Ok(data.clone()),
         },
     );
     if let Ok(key) = r.register_attachment_type(descriptor) {

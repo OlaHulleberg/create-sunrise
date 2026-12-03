@@ -176,7 +176,7 @@ fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     if !in_water || e.pose(h) == Some("swimming") || player.abilities(h).is_some_and(|a| a.flying) {
         return;
     }
-    let Some(mut v) = e.velocity(h) else {
+    let Some(mut v) = e.delta_movement(h) else {
         return;
     };
     // `verticalCollision` has no read: a block shape just over the box stands in for a ceiling.
@@ -199,8 +199,8 @@ fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
         v[0] *= f64::from(1.3f32);
         v[2] *= f64::from(1.3f32);
     }
-    host.set_local_player_on_ground(on_ground);
-    host.set_local_player_velocity(v);
+    let _ = e.set_on_ground(&mut *host, on_ground);
+    let _ = e.set_delta_movement(&mut *host, v);
 }
 
 impl Subsystem for Equipment {
@@ -1551,6 +1551,7 @@ impl crate::platform::SpecialModelRenderer for GripModel {
         &self,
         _host: &dyn crate::platform::ClientHost,
         _stack: &crate::platform::SpecialModelStack<'_>,
+        _context: &crate::platform::SpecialModelContext,
     ) {
     }
 
