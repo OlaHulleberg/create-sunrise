@@ -152,7 +152,6 @@ fn an_aborted_insert_leaves_each_store_as_it_was() {
         assert!(r.is_err());
         assert_eq!(held(), (vec![], vec![], None));
         assert_eq!(told(), (0, 0));
-        assert_eq!(super::saw::duration(0, SAW), None);
         with_world(|w| assert!(w.committed_saw(0, SAW).is_none()));
     });
 }
@@ -309,5 +308,41 @@ fn a_store_broken_inside_an_aborted_transaction_spills_only_what_it_held_before(
             assert!(d.removed_inventories[&CRUSHER].iter().all(Option::is_none));
             assert_eq!(d.removed_deployers[&DEPLOYER].held, None);
         });
+    });
+}
+
+#[test]
+fn an_abort_puts_back_the_saw_s_recipe_duration() {
+    with_test_world(world(), || {
+        let mut host = host();
+        super::saw::set_duration(0, SAW, Some(40.0));
+        let r = host.transaction(|host, tx| -> Tx<()> {
+            crate::glue::journal::StoreJournal::enlist(
+                host,
+                tx,
+                0,
+                create_engine::journal::Store::Saw,
+                SAW,
+            )?;
+            super::saw::set_duration(0, SAW, Some(100.0));
+            Err(TransactionError::Unavailable)
+        });
+        assert!(r.is_err());
+        assert_eq!(super::saw::duration(0, SAW), Some(40.0));
+
+        super::saw::set_duration(0, SAW, None);
+        let r = host.transaction(|host, tx| -> Tx<()> {
+            crate::glue::journal::StoreJournal::enlist(
+                host,
+                tx,
+                0,
+                create_engine::journal::Store::Saw,
+                SAW,
+            )?;
+            super::saw::set_duration(0, SAW, Some(100.0));
+            Err(TransactionError::Unavailable)
+        });
+        assert!(r.is_err());
+        assert_eq!(super::saw::duration(0, SAW), None);
     });
 }
