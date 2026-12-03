@@ -3,15 +3,14 @@
 //! at within 75 blocks, or, holding Ctrl, a point `range` blocks ahead), Ctrl and the wheel
 //! move the face looked at (or the reach before the second corner), sneaking discards; the
 //! selection is outlined in Create's blue with the face looked at shaded; a right click with both
-//! corners opens the prompt for the file's name, whose confirm saves it (and whose convert
-//! button also writes it to the held quill's schematic). The server saves (`super::save`) and
-//! tells the player, as Create's status messages, what happened.
-//!
-//! The client has no action bar of its own here: its status messages go by the server.
+//! corners opens the prompt for the file's name, whose confirm saves it to the local schematics
+//! folder with what this client holds (`SchematicAndQuillHandler.saveSchematic`), and whose
+//! convert button then asks the server to convert the area into the held quill's schematic.
 
 use super::super::net;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionKey,
     InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, PrepareRenderBuffersEvent,
@@ -22,7 +21,7 @@ use crate::platform::{
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 
-/// Client to server: `S` and a selection to save, `M` and a status message to show, `Y` a held
+/// Client to server: `S` and a selection to convert (`InstantSchematicPacket`), `Y` a held
 /// schematic's place (`SchematicSyncPacket`) and `P` its print (`SchematicPlacePacket`).
 pub(super) const CHANNEL: &str = "create:schematic_quill";
 const MOD: &str = "create";
@@ -221,15 +220,14 @@ fn crossed_face(bb: ([f64; 3], [f64; 3]), eye: [f64; 3], look: [f64; 3]) -> Opti
     if inside { far_face } else { near_face }
 }
 
-/// A status message, shown by the server in the player's action bar (`sendStatus`).
-fn status(host: &mut dyn ClientHost, key: &str, args: &[String]) {
-    let mut data = vec![b'M'];
-    data.extend_from_slice(key.as_bytes());
-    for a in args {
-        data.push(0);
-        data.extend_from_slice(a.as_bytes());
-    }
-    net::send_to_server(host, CHANNEL, &data);
+/// `sendStatus`: a message over the player's hotbar.
+fn status(host: &mut dyn ClientHost, line: Text) {
+    let _ = host.set_overlay_message(line, false);
+}
+
+fn status_key(host: &mut dyn ClientHost, key: &str, args: &[String]) {
+    let args = args.iter().cloned().map(Text::literal).collect();
+    status(host, Text::translate(key, args));
 }
 
 /// `onMouseInput` for the use key: Create's clicks of the quill.
@@ -249,7 +247,7 @@ pub(super) fn interaction_key(
             s.first = None;
             s.second = None;
         });
-        status(host, "create.schematicAndQuill.abort", &[]);
+        status_key(host, "create.schematicAndQuill.abort", &[]);
         return Flow::Cancel;
     }
     let (first, second, selected) = SELECTION.with_borrow(|s| (s.first, s.second, s.selected));
@@ -266,15 +264,15 @@ pub(super) fn interaction_key(
         return Flow::Cancel;
     }
     let Some(selected) = selected else {
-        status(host, "create.schematicAndQuill.noTarget", &[]);
+        status_key(host, "create.schematicAndQuill.noTarget", &[]);
         return Flow::Cancel;
     };
     if first.is_some() {
         SELECTION.with_borrow_mut(|s| s.second = Some(selected));
-        status(host, "create.schematicAndQuill.secondPos", &[]);
+        status_key(host, "create.schematicAndQuill.secondPos", &[]);
     } else {
         SELECTION.with_borrow_mut(|s| s.first = Some(selected));
-        status(host, "create.schematicAndQuill.firstPos", &[]);
+        status_key(host, "create.schematicAndQuill.firstPos", &[]);
     }
     Flow::Cancel
 }
@@ -327,7 +325,7 @@ pub(super) fn mouse_scrolling(host: &mut dyn ClientHost, event: &mut MouseScroll
     });
     if let Some(size) = resized {
         let args = size.map(|v| v.to_string());
-        status(host, "create.schematicAndQuill.dimensions", &args);
+        status_key(host, "create.schematicAndQuill.dimensions", &args);
     }
     Flow::Cancel
 }
@@ -624,7 +622,8 @@ pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEve
     }
 }
 
-/// `saveSchematic`: the selection and the name to the server, which saves and answers.
+/// `SchematicAndQuillHandler.saveSchematic`: the area saved to the local schematics folder,
+/// then, to convert, sent to the server.
 fn save(host: &mut dyn ClientHost, convert: bool) {
     let name = OPEN
         .with_borrow_mut(Option::take)
@@ -633,16 +632,44 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
     let Some((a, b)) = SELECTION.with_borrow(|s| Some((s.first?, s.second?))) else {
         return;
     };
-    let mut data = vec![b'S', u8::from(convert)];
-    for v in a.iter().chain(b.iter()) {
-        data.extend_from_slice(&v.to_le_bytes());
-    }
-    data.extend_from_slice(name.as_bytes());
-    net::send_to_server(host, CHANNEL, &data);
+    let saved = super::export_client(&*host, a, b)
+        .and_then(|structure| super::body::encode_structure(&structure))
+        .and_then(|bytes| {
+            let file = super::body::write_export(&host.instance_dir(), &name, &bytes).ok()?;
+            Some((file, bytes.len() as u64))
+        });
+    let Some((file, size)) = saved else {
+        let mut red = TextStyle::default();
+        red.color = Some("red".to_owned());
+        let failed = Text::translate("create.schematicAndQuill.failed", Vec::new());
+        status(host, failed.with_style(red));
+        return;
+    };
+    status_key(host, "create.schematicAndQuill.saved", &[file.clone()]);
     SELECTION.with_borrow_mut(|s| {
         s.first = None;
         s.second = None;
     });
+    if !convert {
+        return;
+    }
+    // `ClientSchematicLoader.validateSizeLimitation`: a single-player server takes any size.
+    let local = host
+        .client_session()
+        .client_server()
+        .is_some_and(|server| server.integrated_local);
+    if !local && !create_engine::schematic::size_allowed(size) {
+        let line = Text::translate("create.schematics.uploadTooLarge", Vec::new())
+            .append(Text::literal(format!(" ({} KB).", size / 1000)));
+        status(host, line);
+        return;
+    }
+    let mut data = vec![b'S'];
+    for v in a.iter().chain(b.iter()) {
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    data.extend_from_slice(file.as_bytes());
+    net::send_to_server(host, CHANNEL, &data);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -651,25 +678,16 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
 /// A selection to save, or a status message to show.
 pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     match data.split_first() {
-        Some((b'M', rest)) => {
-            let text = String::from_utf8_lossy(rest);
-            let mut parts = text.split('\0');
-            let key = parts.next().unwrap_or_default().to_owned();
-            let args: Vec<Text> = parts.map(|a| Text::literal(a.to_owned())).collect();
-            let _ = player.action_bar(host, Text::translate(key, args));
-        }
         Some((b'Y', rest)) => super::synced(host, player, rest),
         Some((b'P', rest)) => super::printed(host, player, rest),
-        Some((b'S', rest)) if rest.len() >= 25 => {
-            let convert = rest[0] != 0;
+        Some((b'S', rest)) if rest.len() >= 24 => {
             let int = |i: usize| {
-                let at = 1 + i * 4;
+                let at = i * 4;
                 i32::from_le_bytes([rest[at], rest[at + 1], rest[at + 2], rest[at + 3]])
             };
             let (a, b) = ([int(0), int(1), int(2)], [int(3), int(4), int(5)]);
-            let file = String::from_utf8_lossy(&rest[25..]).into_owned();
-            // `SchematicAndQuillHandler` saves on the client; here the server saves for it,
-            // as long as the selection is near the player (the 75 blocks it can pick in).
+            let file = String::from_utf8_lossy(&rest[24..]).into_owned();
+            // The area stays near the player (the 75 blocks it can pick in).
             let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
                 return;
             };
@@ -683,16 +701,13 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let Some(mut lv) = super::ServerLevel::new(host, &dimension) else {
                 return;
             };
-            let lines = super::save_quill(&mut lv, player, a, b, &file, convert);
-            // `schematicAndQuill.saved` (or `failed`), as the status Create shows.
-            let line = match lines.first() {
-                Some(l) if l.starts_with("Saved as ") => Text::translate(
-                    "create.schematicAndQuill.saved",
-                    vec![Text::literal(l.trim_start_matches("Saved as ").to_owned())],
-                ),
-                _ => Text::translate("create.schematicAndQuill.failed", Vec::new()),
-            };
-            let _ = player.action_bar(&mut *lv.host, line);
+            let lines = super::save_quill(&mut lv, player, a, b, &file);
+            if !lines.first().is_some_and(|l| l.starts_with("Saved as ")) {
+                let mut red = TextStyle::default();
+                red.color = Some("red".to_owned());
+                let failed = Text::translate("create.schematicAndQuill.instant_failed", Vec::new());
+                let _ = player.action_bar(&mut *lv.host, failed.with_style(red));
+            }
         }
         _ => {}
     }
