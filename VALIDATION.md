@@ -1,3 +1,13 @@
+## Tank level easing (#721) in game on Dev `ba1f24e` (branch `cs-integrator-tank-easing`)
+
+| Case | Create | Port |
+|---|---|---|
+| Window tank filled by a bucket (1000 mB), 14 screenshots about 0.07 s apart | the surface rises by halves each tick, no jump | the window goes from empty to a thin line of water over the frames, no jump (`shots/tank-easing/ease_00.png` to `ease_13.png`); the steps are too small to read per tick |
+| Tank formed (a second tank placed) | `ForceFluidLevel` is sent when a tank is formed | the tank data carries `ForceFluidLevel` (1 and 8 on two tanks formed in the world), seen in `data get` |
+| Tank replaced at the same spot and size | starts at its fill | unit test `a_tank_replaced_at_the_same_spot_and_size_starts_at_its_fill`; not tried in game |
+
+Not run: the boiler gauge, a tank on a parked cart filled through the interface, a bearing carrying a spout or an engine, a freshly loaded tank on join.
+
 ## Carried tank data sent as it changes (#717) in game on Dev `ba1f24e` (branch `cs-integrator-carried-data-sync`)
 
 | Case | Create | Port |
