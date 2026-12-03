@@ -832,7 +832,7 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
         to,
         crate::platform::ClipBlock::Collider,
         crate::platform::ClipFluid::None,
-        CollisionContext::Empty,
+        CollisionContext::Entity(e),
     ) {
         Ok(ClipOutcome::Hit(block)) => Some((block.location, Some(block))),
         Ok(ClipOutcome::Miss) => Some((to, None)),
