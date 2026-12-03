@@ -985,8 +985,13 @@ mod tests {
             )
         );
         assert_eq!(
-            (WIRE.encode)(&Some(Arc::new(shown))).ok(),
-            Some(data.clone())
+            (WIRE.encode)(
+                &Some(Arc::new(shown)),
+                &crate::platform::CodecContext::empty(),
+                true
+            )
+            .ok(),
+            Some(Some(data.clone()))
         );
         data.remove(&"Car".into());
         assert!(Shown::decode(&data).is_err());
@@ -1010,8 +1015,14 @@ mod tests {
             initial: 90.0,
             motion: [0.25, 0.0, -0.5],
         };
-        let data = (POSE_CODEC.encode)(&Some(pose)).expect("encodes");
-        assert_eq!((POSE_CODEC.decode)(&data).expect("decodes"), Some(pose));
+        let ctx = crate::platform::CodecContext::empty();
+        let data = (POSE_CODEC.encode)(&Some(pose), &ctx)
+            .expect("encodes")
+            .expect("is saved");
+        assert_eq!(
+            (POSE_CODEC.decode)(&data, &ctx).expect("decodes"),
+            Some(pose)
+        );
     }
 
     #[test]

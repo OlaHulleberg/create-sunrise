@@ -3941,13 +3941,16 @@ mod tests {
             Some(&Tag::String("WEST".into()))
         );
         assert!(!body.contains_key(&"Yaw".into()));
-        let encoded = encode_motion(&RiderMotion::Live(Arc::new(on.clone()))).unwrap();
+        let ctx = CodecContext::empty();
+        let encoded = encode_motion(&RiderMotion::Live(Arc::new(on.clone())), &ctx)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             encoded,
             Compound::from([("Yaw".into(), Tag::Float(47.5f32.to_bits()))])
         );
         assert!(matches!(
-            decode_motion(&encoded),
+            decode_motion(&encoded, &ctx),
             Ok(RiderMotion::Saved(47.5))
         ));
         let state = |name: &str| (name == "minecraft:oak_planks").then_some(63);
@@ -4015,8 +4018,9 @@ mod tests {
         };
         let left = unjoined_drops(&[vault, gold.clone()], |drop| drop.pos[0] == 3);
         assert_eq!(left, vec![gold.clone()]);
-        let saved = encode_drops(&left).unwrap();
-        let reopened = decode_drops(&saved).unwrap();
+        let ctx = CodecContext::empty();
+        let saved = encode_drops(&left, &ctx).unwrap().unwrap();
+        let reopened = decode_drops(&saved, &ctx).unwrap();
         assert_eq!(reopened, vec![gold]);
         assert!(unjoined_drops(&reopened, |_| true).is_empty());
     }
