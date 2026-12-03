@@ -553,6 +553,12 @@ impl MenuPart for FilterScreen {
             event.may_pickup = false;
         }
     }
+
+    /// `HeldItemGhostItemMenu.canTakeItemForPickAll`: the double click's gather leaves the
+    /// held filter where it is.
+    fn menu_pick_all(&self, host: &dyn Host, event: &mut crate::platform::MenuPickAllEvent<'_>) {
+        super::filters::pick_all_keeps_the_held(host, event);
+    }
 }
 
 /// What a button does on the client (`IconButton`'s callbacks).
