@@ -357,14 +357,13 @@ fn tick_comparators(lv: &mut ServerLevel<'_>) {
 mod tests {
     use super::*;
     use crate::glue::world::with_test_world;
-    use create_engine::schedule::Runtime;
     use create_engine::trains::{BogeySize, CarriageShape, Train, TrainOnTrack};
     use create_engine::world::{CreateWorld, StateTable};
 
     fn train_at(station: Place) -> TrainOnTrack {
-        TrainOnTrack {
-            id: 1,
-            train: Train {
+        TrainOnTrack::new(
+            1,
+            Train {
                 points: Vec::new(),
                 bogeys: vec![BogeySize::Small],
                 carriages: vec![CarriageShape {
@@ -388,19 +387,7 @@ mod tests {
                 backwards: false,
                 presence: Vec::new(),
             },
-            cars: vec![Vec::new()],
-            heading: [1, 0],
-            schedule: None,
-            runtime: Runtime::new(),
-            idle: 0,
-            sent_tick: 0,
-            sent_edge: usize::MAX,
-            fresh: false,
-            name: String::new(),
-            icon: 0,
-            players: 0,
-            probes: Default::default(),
-        }
+        )
     }
 
     #[test]

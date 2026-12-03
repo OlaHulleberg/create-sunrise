@@ -116,23 +116,7 @@ pub(super) fn three_carriage_layout() -> Layout {
 
 pub(super) fn push(r: &mut Railway, train: Train) -> usize {
     let id = r.next_id();
-    let cars = vec![Vec::new(); train.carriages.len()];
-    r.trains.push(TrainOnTrack {
-        id,
-        train,
-        cars,
-        heading: [1, 0],
-        schedule: None,
-        runtime: Runtime::new(),
-        idle: 0,
-        sent_tick: 0,
-        sent_edge: 0,
-        fresh: true,
-        name: String::new(),
-        icon: 0,
-        players: 0,
-        probes: Default::default(),
-    });
+    r.trains.push(TrainOnTrack::new(id, train));
     r.trains.len() - 1
 }
 

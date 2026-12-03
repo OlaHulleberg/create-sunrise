@@ -516,6 +516,27 @@ pub struct TrainOnTrack {
 }
 
 impl TrainOnTrack {
+    /// A train with no blocks, schedule or name, heading east, for the glue to fill in.
+    pub fn new(id: u32, train: Train) -> Self {
+        let cars = vec![Vec::new(); train.carriages.len()];
+        Self {
+            id,
+            train,
+            cars,
+            heading: [1, 0],
+            schedule: None,
+            runtime: Runtime::new(),
+            idle: 0,
+            sent_tick: 0,
+            sent_edge: 0,
+            fresh: true,
+            name: String::new(),
+            icon: 0,
+            players: 0,
+            probes: Default::default(),
+        }
+    }
+
     /// `Train.getNavigationPenalty`.
     pub fn navigation_penalty(&self) -> i32 {
         if self.schedule.is_none() || self.runtime.paused {

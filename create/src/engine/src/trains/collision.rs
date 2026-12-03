@@ -227,22 +227,7 @@ mod tests {
         )
         .expect("on the track");
         let id = r.next_id();
-        r.trains.push(TrainOnTrack {
-            id,
-            train,
-            cars: vec![Vec::new()],
-            heading: [1, 0],
-            schedule: None,
-            runtime: Runtime::new(),
-            idle: 0,
-            sent_tick: 0,
-            sent_edge: 0,
-            fresh: true,
-            name: String::new(),
-            icon: 0,
-            players: 0,
-            probes: Default::default(),
-        });
+        r.trains.push(TrainOnTrack::new(id, train));
         r.trains[a].train.speed = 0.5;
         r.trains[1].train.speed = 0.5;
         let mut events = Vec::new();
