@@ -51,7 +51,12 @@ impl Subsystem for Gauges {
         draws_itself(block, part)
     }
 
-    fn animated(&self, block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+    fn animated(
+        &self,
+        block: Block,
+        pos: [i32; 3],
+        entity: crate::platform::BlockEntityDataView<'_>,
+    ) -> bool {
         animated(block, pos, entity)
     }
 
@@ -188,7 +193,11 @@ pub fn draws_itself(block: Block, d: &Draw) -> bool {
 
 /// Whether the block entity of `block` at `pos` is animated this frame, so its drawing is not
 /// kept: a moving needle, wheel, valve pointer or hose.
-pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
     match block {
         // A needle still moving, or one whose target the server just changed (its client tick
         // sets it off after this drawing, which must not be kept).

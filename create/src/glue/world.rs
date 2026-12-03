@@ -17,6 +17,9 @@ thread_local! {
     /// The level handles seen for each index, for the hooks that are given a handle but no host
     /// to name its dimension with.
     static HANDLES: RefCell<Vec<(crate::platform::LevelRef, usize)>> = const { RefCell::new(Vec::new()) };
+    /// The game's key of each level index, for the hooks that are given a level view but no host
+    /// to name its dimension with (`LevelHost::dimension`).
+    static KEYS: RefCell<Vec<(crate::platform::DimensionKey, usize)>> = const { RefCell::new(Vec::new()) };
     /// Whether this server tick advances the world (`TickRateManager.runsNormally`): false
     /// under `/tick freeze`, except for a `/tick step`.
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -57,6 +60,7 @@ pub fn open(host: &dyn Host) -> bool {
             .map(String::from),
         );
     });
+    KEYS.with_borrow_mut(Vec::clear);
     true
 }
 
@@ -67,6 +71,7 @@ pub fn close() {
     WORLD.with_borrow_mut(|w| *w = None);
     LEVELS.with_borrow_mut(Vec::clear);
     HANDLES.with_borrow_mut(Vec::clear);
+    KEYS.with_borrow_mut(Vec::clear);
 }
 
 /// Remembers that `level` is the level of index `dim`.
@@ -127,14 +132,58 @@ pub fn level_id(dim: usize) -> Option<String> {
     LEVELS.with_borrow(|l| l.get(dim).cloned())
 }
 
+/// Remembers the game's key of level index `dim` (`LevelRef::dimension`), so a hook given a level
+/// view but no host can find the engine's level again.
+pub fn note_level_key(key: crate::platform::DimensionKey, dim: usize) {
+    KEYS.with_borrow_mut(|keys| match keys.iter_mut().find(|(_, d)| *d == dim) {
+        Some(entry) => entry.0 = key,
+        None => keys.push((key, dim)),
+    });
+}
+
+/// The index of the level whose game key is `key`, once a level has opened it.
+pub fn level_index_for_key(key: crate::platform::DimensionKey) -> Option<usize> {
+    KEYS.with_borrow(|keys| keys.iter().find(|(k, _)| *k == key).map(|(_, d)| *d))
+}
+
+/// The index of the level `dimension` names, opening it as [`level_index`] does only where the
+/// world is free to be written: a hook that runs inside one of the glue's own writes only reads,
+/// and answers `None` for a level not open yet.
+pub fn known_level_index(dimension: &str) -> Option<usize> {
+    let open = WORLD
+        .try_with(|w| w.try_borrow().ok().is_some_and(|w| w.is_some()))
+        .unwrap_or(false);
+    if !open {
+        return None;
+    }
+    if let Some(i) = dimension_index(dimension) {
+        return Some(i);
+    }
+    if let Some(i) = LEVELS.with_borrow(|l| l.iter().position(|d| d == dimension)) {
+        return Some(i);
+    }
+    if !WORLD
+        .try_with(|w| w.try_borrow_mut().is_ok())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    level_index(dimension)
+}
+
 #[cfg(test)]
 pub(crate) fn with_test_world<R>(world: CreateWorld, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<CreateWorld>, Vec<String>);
+    struct Restore(
+        Option<CreateWorld>,
+        Vec<String>,
+        Vec<(crate::platform::DimensionKey, usize)>,
+    );
 
     impl Drop for Restore {
         fn drop(&mut self) {
             WORLD.replace(self.0.take());
             LEVELS.replace(std::mem::take(&mut self.1));
+            KEYS.replace(std::mem::take(&mut self.2));
         }
     }
 
@@ -144,6 +193,78 @@ pub(crate) fn with_test_world<R>(world: CreateWorld, f: impl FnOnce() -> R) -> R
         "minecraft:the_end",
     ];
     let levels = LEVELS.replace(vanilla.map(String::from).to_vec());
-    let _restore = Restore(WORLD.replace(Some(world)), levels);
+    let keys = KEYS.replace(Vec::new());
+    let _restore = Restore(WORLD.replace(Some(world)), levels, keys);
     f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::world::StateTable;
+
+    fn empty_world() -> CreateWorld {
+        CreateWorld::new(StateTable::new(
+            10,
+            [(
+                "create:belt",
+                [
+                    ("facing", "east"),
+                    ("slope", "horizontal"),
+                    ("part", "start"),
+                ]
+                .into_iter(),
+            )]
+            .into_iter(),
+        ))
+    }
+
+    #[test]
+    fn a_level_key_names_the_index_of_its_level() {
+        with_test_world(empty_world(), || {
+            assert_eq!(
+                level_index_for_key(crate::platform::DimensionKey::NETHER),
+                None
+            );
+            note_level_key(crate::platform::DimensionKey::NETHER, 1);
+            note_level_key(crate::platform::DimensionKey::OVERWORLD, 0);
+            assert_eq!(
+                level_index_for_key(crate::platform::DimensionKey::NETHER),
+                Some(1)
+            );
+            assert_eq!(
+                level_index_for_key(crate::platform::DimensionKey::OVERWORLD),
+                Some(0)
+            );
+            assert_eq!(
+                level_index_for_key(crate::platform::DimensionKey::END),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn a_level_is_found_by_name_without_opening_a_second_copy() {
+        with_test_world(empty_world(), || {
+            assert_eq!(known_level_index("minecraft:the_nether"), Some(1));
+            assert_eq!(level_id(1).as_deref(), Some("minecraft:the_nether"));
+            assert_eq!(with_world(|w| w.dims.len()), Some(3));
+            // A level Create has not seen yet gets the next index, as `level_index` gives it.
+            assert_eq!(known_level_index("create:nowhere"), Some(3));
+            assert_eq!(level_id(3).as_deref(), Some("create:nowhere"));
+            assert_eq!(with_world(|w| w.dims.len()), Some(4));
+        });
+    }
+
+    /// A collision query may be made while the glue holds the world for a write: it must only
+    /// read then, not open a level through the write.
+    #[test]
+    fn a_level_named_inside_a_write_is_found_only_once_opened() {
+        with_test_world(empty_world(), || {
+            let seen = with_world(|_| known_level_index("create:elsewhere"));
+            assert_eq!(seen, Some(None));
+            assert_eq!(level_id(3), None);
+            assert_eq!(known_level_index("create:elsewhere"), Some(3));
+        });
+    }
 }

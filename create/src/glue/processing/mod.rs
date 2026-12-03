@@ -105,21 +105,43 @@ pub(crate) fn can_place_item(event: &crate::platform::CanPlaceItemEvent<'_>) -> 
     }
 }
 
+/// The deployer the engine kept at `pos` of level `dim` when it was removed
+/// (`DeployerBlockEntity.discardPlayer`).
+fn removed_deployer(
+    dim: Option<usize>,
+    pos: [i32; 3],
+) -> Option<create_engine::deployer::Deployer> {
+    let dim = dim?;
+    with_world(|w| w.dims.get_mut(dim)?.removed_deployers.remove(&pos))?
+}
+
+/// The slots the engine kept at `pos` of level `dim` for a crushing controller or a saw that went
+/// (`onRemove`, `SawBlockEntity.destroy`).
+fn removed_inventory(
+    dim: Option<usize>,
+    pos: [i32; 3],
+) -> Option<Vec<create_engine::processing::Slot>> {
+    let dim = dim?;
+    with_world(|w| w.dims.get_mut(dim)?.removed_inventories.remove(&pos))?
+}
+
 /// `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`
 /// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, popped at the
 /// basin's centre) and `DeployerBlockEntity.discardPlayer`: the removed block's inventory,
 /// waiting spout items or held stack, with its components and wear.
-pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>) {
+pub(crate) fn spill_removed(
+    level: &mut dyn crate::platform::LevelRandomHost,
+    event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
+) {
     let block = event.state.block();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
+    // One position exists in every level, so the engine's record of the removal is the one the
+    // block was removed in (`LevelRandomHost::dimension`).
+    let dim = level
+        .dimension()
+        .and_then(super::super::world::level_index_for_key);
     if block == super::states::key(Block::Deployer) {
-        let dp = with_world(|w| {
-            w.dims
-                .iter_mut()
-                .find_map(|d| d.removed_deployers.remove(&pos))
-        })
-        .flatten()
-        .unwrap_or_default();
+        let dp = removed_deployer(dim, pos).unwrap_or_default();
         let facing = super::states::id(event.state)
             .and_then(|id| with_world(|w| w.table.get(id).and_then(|(_, i)| i.facing)).flatten())
             .unwrap_or(Dir::Down);
@@ -162,13 +184,8 @@ pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEve
         return;
     }
     // The engine let go of it at the block change, earlier in this same write.
-    let slots = with_world(|w| {
-        w.dims
-            .iter_mut()
-            .find_map(|d| d.removed_inventories.remove(&pos))
-    })
-    .flatten()
-    .unwrap_or_else(|| vec![None; create_engine::processing::INVENTORY_SLOTS]);
+    let slots = removed_inventory(dim, pos)
+        .unwrap_or_else(|| vec![None; create_engine::processing::INVENTORY_SLOTS]);
     for slot in slots {
         let _ = event
             .effects
@@ -213,7 +230,7 @@ impl Subsystem for Processing {
         &self,
         block: create_engine::Block,
         _pos: [i32; 3],
-        entity: crate::glue::EntityData<'_>,
+        entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         client::animated(block, entity)
     }
@@ -1213,4 +1230,59 @@ pub(crate) fn takes_from_side(dim: usize, p: [i32; 3]) -> bool {
 pub(crate) fn step(pos: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
     let o = d.offset();
     [pos[0] + o[0] * n, pos[1] + o[1] * n, pos[2] + o[2] * n]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::world::{CreateWorld, StateTable};
+
+    fn empty_world() -> CreateWorld {
+        CreateWorld::new(StateTable::new(
+            10,
+            [("create:deployer", [("facing", "down")].into_iter())].into_iter(),
+        ))
+    }
+
+    /// One position exists in every level: what a block left behind is the record of its own
+    /// level, and the other level's record stays for its own removal.
+    #[test]
+    fn a_removal_reads_the_record_of_its_own_level() {
+        let pos = [0, 64, 0];
+        let mut world = empty_world();
+        let overworld = create_engine::deployer::Deployer {
+            held: Some(("minecraft:shears".to_owned(), 1)),
+            ..Default::default()
+        };
+        let nether = create_engine::deployer::Deployer {
+            held: Some(("minecraft:flint_and_steel".to_owned(), 1)),
+            ..Default::default()
+        };
+        world.dims[0]
+            .removed_deployers
+            .insert(pos, overworld.clone());
+        world.dims[1].removed_deployers.insert(pos, nether.clone());
+        world.dims[0]
+            .removed_inventories
+            .insert(pos, vec![Some(("minecraft:iron_ore".to_owned(), 2))]);
+        world.dims[1]
+            .removed_inventories
+            .insert(pos, vec![Some(("minecraft:gold_ore".to_owned(), 1))]);
+        crate::glue::world::with_test_world(world, || {
+            assert_eq!(removed_deployer(Some(1), pos), Some(nether));
+            assert_eq!(
+                removed_inventory(Some(1), pos),
+                Some(vec![Some(("minecraft:gold_ore".to_owned(), 1))])
+            );
+            // The overworld's own record is untouched.
+            assert_eq!(removed_deployer(Some(0), pos), Some(overworld));
+            assert_eq!(
+                removed_inventory(Some(0), pos),
+                Some(vec![Some(("minecraft:iron_ore".to_owned(), 2))])
+            );
+            // With no level named nothing is taken.
+            assert_eq!(removed_deployer(None, pos), None);
+            assert_eq!(removed_inventory(None, pos), None);
+        });
+    }
 }

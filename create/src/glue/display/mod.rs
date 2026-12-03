@@ -106,7 +106,12 @@ impl Subsystem for Display {
     /// it flashes (`bulb`), and nixie tubes as Create's renderer does: one on a train signal shows
     /// its lights (and an invalid one's blink) as the signal changes (`NixieTubeBlockEntity.tick`
     /// looks at it each tick).
-    fn animated(&self, block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+    fn animated(
+        &self,
+        block: Block,
+        pos: [i32; 3],
+        entity: crate::platform::BlockEntityDataView<'_>,
+    ) -> bool {
         display::is_nixie(block)
             || (block == Block::DisplayBoard && client::animated(pos, entity))
             || (block == Block::DisplayLink && bulb::animated(pos, entity))

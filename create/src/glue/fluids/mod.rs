@@ -239,6 +239,11 @@ impl Subsystem for Fluids {
         client::models_baked(&*host);
     }
 
+    /// The tea's and the potion's sprites in one model, so the block sprites hold them.
+    fn standalone_models(&self, models: &mut Vec<String>) {
+        models.push("create:block/fluid_sprites".to_owned());
+    }
+
     fn carry_out(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -780,7 +785,7 @@ pub(crate) fn tank_data(m: Option<&Multi>) -> Compound {
 }
 
 /// The tank a block entity shows its clients.
-fn shown_tank(entity: crate::glue::EntityData<'_>) -> Option<Multi> {
+fn shown_tank(entity: crate::platform::BlockEntityDataView<'_>) -> Option<Multi> {
     tank_in(entity.nbt())
 }
 

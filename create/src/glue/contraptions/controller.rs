@@ -232,7 +232,12 @@ impl Subsystem for Controller {
     }
 
     /// A lectern the local player uses is drawn each frame (its buttons move).
-    fn animated(&self, block: Block, pos: [i32; 3], _entity: crate::glue::EntityData<'_>) -> bool {
+    fn animated(
+        &self,
+        block: Block,
+        pos: [i32; 3],
+        _entity: crate::platform::BlockEntityDataView<'_>,
+    ) -> bool {
         block == Block::LecternController
             && ACTIVE.get()
             && CLIENT.with_borrow(|c| c.lectern == Some(pos))

@@ -22,8 +22,7 @@
 //! turn (`colliders`, `ContraptionCollider.collideEntities`).
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
-//! - A turning structure moving into an entity doesn't push it, and its blocks' contact effects
-//!   are missing (`colliders`).
+//! - A moving structure's blocks' contact effects are missing (`colliders`).
 //! - A moving block cannot be clicked, and riders cannot sit on a moving structure's seats
 //!   (`Contraption.seats`): there is no moving entity to pick or ride. Contraption controls on a
 //!   structure an anchor draws (piston, gantry, pulley, bearing, windmill, elevator) are clicked
@@ -55,9 +54,10 @@
 //! ejector's stacks, a basin's items and fluids, a tank's, spout's or drain's fluid, a crafter's
 //! item, a nixie tube's text, a display board's lines, a belt (its segments, casing and items:
 //! a belt moves whole, `moveBelt`), filter slots' items, a chute's stack, an arm at rest,
-//! copycats' materials, placards' items, brackets, vanilla chests, ender chests and shulker boxes
-//! (their item's special model), signs' text and banners (`vanilla_draw`; a bed and a sign's
-//! board are their block models). Blocks whose movement draws them (`disableBlockEntityRendering`:
+//! copycats' materials, placards' items, brackets. The game's and other mods' block entities
+//! (a chest, a sign's text, a banner's patterns, another mod's machine) are drawn by their own
+//! renderers (`draw::draw_block_entity`). Blocks whose movement draws them
+//! (`disableBlockEntityRendering`:
 //! deployers, whose held item Create does not draw riding either, drills, saws, harvesters,
 //! rollers, interfaces, burners) are left to it. A part a riding block entity turns stands at its
 //! phase. A crafter's grid mid-craft rides with it and goes on where it goes back.
@@ -108,7 +108,6 @@ mod lifts;
 pub(crate) mod recorded;
 pub mod seats;
 mod superglue;
-pub(crate) mod vanilla_draw;
 
 use super::server::ServerLevel;
 use super::states;

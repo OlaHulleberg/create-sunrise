@@ -176,7 +176,7 @@ fn shaft(host: &dyn ClientHost, pos: [i32; 3], info: &StateInfo) -> Option<(Dir,
 }
 
 /// Whether an engine moves this frame (its shaft turns).
-pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     shown_speed(entity.nbt()) != 0.0
 }
 

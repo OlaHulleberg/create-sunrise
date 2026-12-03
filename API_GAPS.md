@@ -23,12 +23,10 @@ API, and remove it once the API has it and the port uses it.
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
 
-- **A raw position write for the local player** (`Entity.setPos` on the client): no raw lift past the top of an upward
-  belt slope. Create uses: calls vanilla `Entity.setPos` ([`BeltMovementHandler.java:196`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L196)). sunrise-org/sunrise#5072
-- **`entity_inside` for the local player's own block sweep**: the local belt carry can't see a predicted swept entry.
+- **`entity_inside` for the local player's own block sweep**: the local belt carry finds the player's belt from its
+  feet cell, an exact support clip or, on a slope, its box's footprint; a flat belt only under the box's edge, or one
+  entered during the tick's move, doesn't carry the local player.
   Create uses: overrides vanilla `Block.entityInside` ([`BeltBlock.java:184`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltBlock.java#L184)). sunrise-org/sunrise#5076
-- **Moving a server player by a SELF move without a relative teleport**: the server's copy of a belt rider isn't moved
-  in Create's order. Create uses: calls vanilla `Entity.move(MoverType.SELF, …)` ([`BeltMovementHandler.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L176)). sunrise-org/sunrise#5073
 - **Editing a body's motion at each downward block contact before restitution** (`restituteMovementAfterCollisions`):
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
@@ -40,14 +38,19 @@ API, and remove it once the API has it and the port uses it.
   structure's seats. Create uses: overrides vanilla `Entity.positionRider` ([`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). sunrise-org/sunrise#5276
 - **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
   entity. Create uses: extends vanilla `LivingEntity` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#1340
-- **A projectile-context block clip, and a general entity position update that isn't a teleport, with the shared impact
-  path**: potato cannon shots fly by teleport and can miss an impact. Create uses: extends vanilla
-  `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5083, sunrise-org/sunrise#1340
-- **Damage to a general entity**: potato cannon shots don't hit other shots. Create uses: overrides vanilla
-  `Entity.hurt` on the shot ([`PotatoProjectileEntity.java:302`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L302)). sunrise-org/sunrise#5084
-- **Fire immunity of entities that aren't living** (`Entity.fireImmune` on boats and projectiles): an open lava pipe
-  can't ignite boats or projectiles as Create does. Create uses: calls vanilla `Entity.fireImmune` and
-  `Entity.igniteForSeconds` ([`LavaEffectHandler.java:19`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/impl/effect/LavaEffectHandler.java#L19)). sunrise-org/sunrise#5082
+- **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
+  shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
+  it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
+  longer finds it (`LevelRef::visit_all_entities` still lists it), and other shots can't hit it; with `teleport_to` it
+  stays findable (Dev `814d486`). The shots' hits aren't vanilla's `hitTargetOrDeflectSelf`: nothing deflects them,
+  other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
+  signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
+  Not filed.
+- **A general entity's render distance** (`Entity.shouldRenderAtSqrDistance`): `declare_general_entity` takes no
+  render distance, so clients draw a shot only within vanilla's plain-entity cutoff (box size times 64 times the view scale, about
+  20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
+  `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
+  ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
 - **A stack past its item's stack limit written back to an item entity** (`ItemEntity.setItem` takes any count; a mod's
   stack write past the limit is refused, `StackWriteError::CountExceeded`): an item summoned holding more than one
   stack keeps one stack once a machine took from it, and the rest lies beside it as further items, where Create keeps
@@ -60,9 +63,6 @@ API, and remove it once the API has it and the port uses it.
 
 ## Contraptions
 
-- **A turning collider pushing the bodies it moves into**: bearings, windmills and other turning structures pass
-  through entities in their way. Create uses: Create's own `ContraptionCollider.collideEntities` ([`ContraptionCollider.java:283`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L283)), run from
-  NeoForge `LevelTickEvent.Post` ([`CommonEvents.java:133`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/events/CommonEvents.java#L133)). sunrise-org/sunrise#4185
 - **Contact effects of collider boxes** (friction, bounce, climbing): no slime bounce, ice slide or ladder climb on a
   moving structure. Create uses: Create's own code in `collideEntities` ([`ContraptionCollider.java:207`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L207), [`ContraptionCollider.java:223`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L223)). sunrise-org/sunrise#1909
 - **Attachment codecs with Host access, run when the holder is saved**: a cart's contraption isn't encoded when its
@@ -110,23 +110,9 @@ API, and remove it once the API has it and the port uses it.
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
   ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078
-- **A `BlockEntityDataView` built from a `Compound`**: a carried block entity's data can't be lent to a draw as a view.
-  Create uses: builds a block entity with vanilla `EntityBlock.newBlockEntity` and fills it with
-  `BlockEntity.handleUpdateTag` ([`ClientContraption.java:151`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/render/ClientContraption.java#L151)). Not filed.
 - **A client re-asking a block's light emission once the data it reads arrives**: a copycat shows a new material's
   light only after its chunk is sent again. Create uses: NeoForge `AuxiliaryLightManager.setLightAt` ([`CopycatBlockEntity.java:124`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatBlockEntity.java#L124)). Not
   filed.
-- **A fluid look's sprite stitched without a block model**: a tank-only fluid (`declare_fluid`) with a look
-  (`data/create/sunrise/fluid/tea.json`, `"sprite": "create:fluid/tea_still"`) gets a key, but `fluid_box` draws
-  `minecraft:missingno` unless some block model names that sprite. Tried in game on Dev `814d486`: an atlas source line
-  for `create:fluid/tea_still` and `potion_still` in the mod's `assets/minecraft/atlases/blocks.json` (the file held
-  both lines while the game ran, regenerated by `create-data` through `BLOCK_ATLAS_SPRITES`) changed nothing, and the
-  tanks still drew missingno; two models naming the sprites fixed it at once. The port stitches them through two
-  never-drawn part models, `part_fluid_tea` and `part_fluid_potion`. Create uses: its jar's atlas lists
-  `create:fluid/tea_still`, `potion_still` and the flowing sprites (`assets/minecraft/atlases/blocks.json`), and
-  `AllFluids.TEA` ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)) and `PotionFluid`
-  ([`PotionFluid.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/potion/PotionFluid.java#L27)) are `VirtualFluid`s drawn from those
-  sprites. Not filed.
 
 ## Blocks and world
 

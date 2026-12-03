@@ -362,7 +362,7 @@ impl Subsystem for Trains {
         &self,
         block: create_engine::Block,
         pos: [i32; 3],
-        entity: crate::glue::EntityData<'_>,
+        entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         (block == create_engine::Block::TrackStation
             && super::station_draw::animating(pos, entity.nbt()))

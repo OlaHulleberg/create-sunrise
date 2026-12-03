@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
+
+The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the
+`pre_remove_side_effects` call and the `CollisionQuery` name (`create/src/glue/processing/mod.rs`,
+`create/src/glue/processing/crusher.rs`), keyed through `LevelRandomHost::dimension` and `CollisionQuery::dimension`.
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`, a new creative world (single player, cheats on) on the
+harness's headless Weston with the GPU renderer, the mod built and staged by `cargo-sunrise-mod-814d486 run`:
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (456 glue tests, including `a_removal_reads_the_record_of_its_own_level`, `a_controller_holds_the_entity_of_its_own_level`, `a_level_key_names_the_index_of_its_level`, `a_level_is_found_by_name_without_opening_a_second_copy`, `a_level_named_inside_a_write_is_found_only_once_opened`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+
+A stone platform at y 99 in the overworld and in the Nether, the two levels' blocks at the same coordinates. Each
+deployer was filled by right-clicking its front face (facing up), then broken at the same place; each crushing wheel
+pair (two wheels at x 44, y 100, z 44 and 46, `axis=x`, a creative motor on the outer face of each, the controller
+between) was fed a summoned item stack.
+
+| Case | Result |
+|---|---|
+| Deployer at (40, 100, 40) in the overworld, holding a diamond, broken | Its own diamond dropped: `drops {"minecraft:diamond":1}`, on the ground at (40.98, 100, 41.05) |
+| Deployer at (40, 100, 40) in the Nether, holding two emeralds, broken | Its own two emeralds dropped: `drops {"minecraft:emerald":2}`, on the ground at (39.61, 100, 40.92); the overworld's diamond was not touched |
+| Crusher at (44, 100, 44)-(44, 100, 46) in the Nether, controller at (44, 100, 45) `valid=true`, fed 2 cobblestone | 2 gravel out at (42.00, 100, 45.5) in the Nether; its own item |
+| The same crusher in the overworld, `valid=true`, fed 3 cobblestone | 3 gravel out at (42.43, 100, 45.5) in the overworld; the Nether's 2 gravel stayed in the Nether |
+| Back in the Nether after the overworld crush and the overworld deployer's break | Still 2 emeralds and 2 gravel, at the same coordinates, all in the Nether |
+
+Screenshots under `shots/cs-dimension-keyed-lookups/`: `overworld-deployer-held.png` and `nether-deployer-held.png`
+(each deployer holding its item), `overworld-deployer-drop.png` and `nether-deployer-drop.png` (the drops on the
+ground), `overworld-crusher-items.png` and `nether-crusher-items.png` (each crusher with its own results),
+`nether-keeps-its-own-items.png` and `nether-after-overworld-deployer.png` (the Nether's items after the overworld's
+crusher and deployer ran).
+
+Not done: a removal with side effects skipped (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`, which lets a record from one
+level survive into another level's call) was not staged; both removals in this run were their own level's.
+
 ## Checks
 
 In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `create/.sunrise/`, and the other
@@ -19,7 +58,7 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1275 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -80,6 +119,31 @@ In game on Dev `814d486`: two parallel belts under a pair of connected brass tun
 |---|---|
 | Hopper over the pair | The hopper emptied and all 8 cobblestone came out onto the two belts, 4 each, through the tunnels' distribution (`shots/tunnel-insert/tunnel_pair.png`). The same insert before the fix left the stack in the tunnel's slot. |
 
+## A filling hose drops the block it replaces (row T, branch `t3/fluid-filler-drop-resources`)
+
+Checks in `create/` at `05d6ba2f` with Rust 1.99.1:
+
+| Command | Result |
+|---|---|
+| `cargo +1.99.1 fmt --check` | Pass |
+| `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `cargo +1.99.1 test` | Pass (455 glue tests) |
+| `cargo +1.99.1 test -p create-engine` | Pass (1278 engine tests) |
+| `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+
+In game on Dev `814d486` (headless Weston, Intel BMG via `/dev/dri/renderD128`, single-player creative, driven by the control socket through `/root/hz/hz814.sh` with `HZ_ID=fluid-filler`). One rig: a hose pulley at (103, 113, 100) facing south, its hose down to (103, 111, 100); its pipe side east to a mechanical pump at (104, 113, 100) facing west and a creative fluid tank at (105, 113, 100) holding water; the pump turned at 200 rpm by a creative motor (`data merge block 102 114 100 {ScrollValue:200}`), the hose pulley at 16 rpm by another motor; the floor is stone at y 110. The hose's end is a whole block above the floor, so its root is the cell being tested.
+
+| Case | main `433f1006` | branch |
+|---|---|---|
+| One torch at the hose's end, the pump started from a dry area: the first bucket | the cell became `minecraft:water[level=0]` and no torch item existed (`entities 128 item`: none); the block vanished without its drop. Before `shots/fluid-filler/main_root_before.png`, after `shots/fluid-filler/main_root_after.png` | the cell became `minecraft:water[level=0]` and one `minecraft:torch` item appeared at the cell; before `shots/fluid-filler/branch_root2_before.png`, at the replacement `shots/fluid-filler/branch_root2_fill_10.png`, after `shots/fluid-filler/branch_root2_after.png` |
+| Break particles and break sound at that replacement | none: the filler wrote the fluid state straight over the block | none: `drop_resources` sends no break particles, sound or `block_destroy` event. `branch_root2_fill_10.png` shows the water source and the torch item with no particle burst. The filler's own bucket fill sound plays, as Create's `playEffect` does |
+| Torches and flowers around the end, pump at 16 rpm | all five blocks (two torches, a dandelion, a poppy, a cornflower) dropped, but only when the placed source's water reached them: their cells were left as `minecraft:water[level=8]` flowing water (`shots/fluid-filler/after_water_main.png`) | the filler's own replacements keep their drop; a cell the source's flow reaches first still breaks with the game's effect, as on main (`shots/fluid-filler/after_water_branch.png`) |
+
+The last case is the limit found: the port's placed source still flows, because the write is `UPDATE_ALL` and the port has no equivalent of Create's `serverTickList.clearArea` after it. Writing with Create's `CLIENTS | KNOWN_SHAPE` (`2 | 16`) alone did not stop it in game (tried on this branch: the target cells still became level-8 flow). That belongs to the fluid write, not to the replacement call, and is not changed here.
+
+Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torch replaced by the water state drops `minecraft:torch` at the block's centre, `destroy_block` is never called, and the cell holds the water state.
+
+
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
@@ -97,10 +161,39 @@ In game on Dev `814d486`, a tank of each in a stone-floored test area.
 |---|---|
 | Tank of tea | Draws `create:fluid/tea_still` (shot `shots/tea-fluid/model_three.png`). |
 | Tank of a swiftness potion | Draws `potion_still` tinted with the potion's colour (`shots/tea-fluid/model_potion.png`). |
-| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` did not stitch them, a block model naming the texture does (as milk's and honey's). `part_fluid_tea` and `part_fluid_potion` are generated beside `part_fluid_milk`. |
+| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` alone did not stitch them, while a model naming the texture does (as milk's and the other fluids' do). One standalone model, `fluid_sprites`, now names the tea's and potion's still and flowing sprites (#760). |
 | `c:tea` warning at load | Still logged (the flowing id, #748). |
 | Basin fills with tea | A tank of 3000 mB tea, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin (`shots/tea-fluid/basin_tea.png`). The basin's input tank held `create:tea` and rose 408, 448, 488, 528 mB while the tank fell 2616, 2576, 2528, 2488 (the pipes held the difference), and stopped at the basin's 1000 mB while the tank kept 2000: nothing lost. |
 | Basin empties | Not by pumping: the port's pipe code drains only a basin's output tanks (#754; Create's basin exposes both), so the pump reversed with the basin full moved nothing. The same pump and pipes fed a spout over a depot instead: three glass bottles on the depot became three `create:builders_tea` (250 mB each, the builders tea filling recipe) and I took them out by hand; the tank went from 2000 to 250 mB, the spout kept 1000 and the bottles took 750. |
+
+## Tea's and potion's sprites stitched by one standalone model (#760, branch `t3/fix-tea-potion-fluid-sprite`)
+
+On Dev `814d486`: a dedicated server (`hz_server_start`) with a client joined in survival (`hz_join`), on a stone
+platform at y 90; Vulkan on Intel BMG at 1280 by 720. The two hidden part blocks are gone; the standalone model
+`fluid_sprites` names the tea's and potion's still and flowing sprites, and the tanks, spouts, drains and basins
+draw with the sprites the fluid looks name.
+
+| Case | Result |
+|---|---|
+| Tank of tea | Draws `create:fluid/tea_still`, the tea's salmon colour (`shots/fix-tea-potion-fluid-sprite/tanks_row_clean.png`, zoom `tanks_tea_zoom.png`). |
+| Tank of a normal potion (`minecraft:potion|minecraft:swiftness`) | Draws `potion_still` tinted the swiftness cyan (`tanks_row_clean.png`, zoom `tanks_potion_zoom.png`). |
+| Tank of a splash potion (`minecraft:splash_potion|minecraft:swiftness`) | The same cyan (the third tank in `tanks_row_clean.png`). |
+| Tank of a custom colour | A red `custom_color` (16711680) draws red (`tanks_row_clean.png`, zoom `tanks_custom_zoom.png`). |
+| A drain of tea and one of the potion | Each draws its fluid through the drain's grate (`drains_basins_full.png`, zoom `drains_basins_zoom.png`). The drains' tanks were set with `/data merge block` (`DrainTank`). |
+| A basin of tea and one of the potion | Each shows its fluid at the basin's top (`drains_basins_full.png`, zooms `basin_tea_zoom.png` and `basin_potion_zoom.png`); `/data merge block` set `BasinTanks`, and `BasinFluids` to what the client draws. |
+| A spout filled with tea | The tea shows through the spout's window (`spout_zoom.png`); `/data merge block` set `SpoutTank`. |
+| A custom-colour potion through a real item | `/give Player40386 minecraft:potion[minecraft:potion_contents={potion:"minecraft:swiftness",custom_color:16711680}]`, right-clicked into a drain: the potion became a glass bottle and the drain held `minecraft:potion|minecraft:swiftness;16711680;;;` (250 mB), drawn red through the grate (`drain_custom_potion.png`, zoom `drain_custom_zoom.png`). |
+| Tanks after the part blocks were removed | Every one of the four tanks, both drains, both basins and the spout drew its fluid: no `missingno` and no missing-texture warning in the client or server log. The `c:tea` tag warning from #748 is still logged. |
+
+Not run: the flowing sprites (`tea_flow`, `potion_flow`; no tank-only fluid flows in this build, the model names them
+for the block sprites); a pump moving a potion between a tank and a drain, a spout or a basin (the fluids were put in
+the blocks' data, and the custom-colour potion went in as a real item through the drain).
+
+Checks on this branch: in `create/`, `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D
+warnings`, `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-engine` (1274 engine tests) and
+`cargo-sunrise-mod-814d486 check`; in `create/src/engine/`, `fmt --check`; in `tools/create-data/`, `fmt --check`,
+`clippy --locked --all-targets -- -D warnings`, `test --locked` (61, with the Create jar at hand) and `registry
+--out ../../create --check`; `cargo-sunrise-mod-814d486 build` made the `.smod` the run staged.
 
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
@@ -112,6 +205,65 @@ In game on Dev `814d486`: host client plus a second client (`--server`, its own 
 | Non-host survival guest: the same | The file was written in the guest's own game folder (`gq1.nbt`: the same size, block and entity) and nothing in the host's folder or the world's |
 | The "Convert and upload" button | Not run |
 | A selection one block high on the first try | Both clicks took the same block (my aim, not the code); aiming from above gave the 3 by 3 area |
+
+## Potato cannon shots on Dev `814d486`: damage, shot against shot, fire (branch `t3/potato-projectile-sunrise-port`)
+
+A dedicated server (`hz814.sh`, Intel BMG GPU through headless Weston) with two survival clients, Alpha and Bravo, on
+one server. The build was this branch's code with temporary DEBUG lines (`CREATE_DEBUG_LOG`) in the shot's tick,
+sweep, hit, hurt and draw, removed before the commit. Alpha fired apples, Bravo carrots from the off hand, 70 blocks
+apart and facing each other at pitch -14, so the two shots are at the top of their arcs where they meet.
+
+| Case | Result |
+|---|---|
+| Two cannons fire at each other | The shots meet at age 13-14 ticks: `hit` of one shot by the other, `hurt` with `create:potato_cannon`, both shots gone (no tick after). Both players get `create:potato_cannon_collide` ("Veggie Fireworks", `shots/potato-projectile-h/collide_bravo.png`). Done twice |
+| Shots under 10 ticks old | Not reached in a run: the shots met at 13-14 ticks. The rule has an engine test |
+| An apple into a zombie with no AI, 15 blocks away | Health 20 to 15.08 (5 damage, less its armour) |
+| `/damage` on a flying shot with `minecraft:in_fire`, then `minecraft:on_fire` | "Target is invulnerable to the given damage type", the hurt refused (`fire=true`); the shot flies on |
+| `/damage` on the shot with `minecraft:generic` | Applied; the shot pops and is gone |
+| A shot through a row of fire blocks (7 long, on netherrack) at a zombie behind it | Three ticks inside the fire, then it hits the zombie (15.08 to 10.16). No hurt reached the shot from the fire blocks (`shots/potato-projectile-h/fire_row_flight.png`) |
+| Bravo's client and Alpha's shot | Not drawn: it spawned 68 blocks away, beyond its 4-chunk tracking range, and it was gone before the next update |
+
+`set_pos` in place of `teleport_to` was tried for the flight and dropped: once the shot left the entity section it
+spawned in, `visit_entities_in` around it returned nothing, not even the shot itself, and the two shots flew through
+each other (`teleport_to` in the same run: both found every tick). See `API_GAPS.md`.
+
+### Follow-up: update interval 1, a hurt shot's effects, draw distance
+
+The same setup (server view distance 10; clients at render distance 12, entity distance 100%), on a stone platform at
+y 119. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged the server's flight, sweep, hurt, hit sound and crumbs, and
+each draw call on the clients; they were removed before the commit. Screenshots are in `/root/hz/shots/pp752/`.
+
+| Case | Result |
+|---|---|
+| Bravo, 12 blocks to the side, watches Alpha's potato (update interval 1) | Drawn at a new place every frame (age 2.08, 2.58, 3.08 ... 8.42; x 4.44, 4.83, 5.27 ... 14.94), about 2.5-3 ticks behind the server's position. With interval 20 (the run above) it stood still for 20 ticks at a time. `watch_bravo.png` |
+| The same flight, further out | The last draw was 18.9 blocks from Bravo's camera; nothing after. Vanilla's `Entity.shouldRenderAtSqrDistance` draws a box of 0.25 to 0.25 × 64 × the view scale (here `clamp(10 / 8)` = 1.25), so 20 blocks; Create's shot is an `AbstractHurtingProjectile`, which multiplies the box by 4 (80 blocks, so its 4-chunk tracking range ends it first) |
+| Bravo 39 blocks from the flight (teleported to y 120 off the platform, it fell during the flight) | No draw call (`far_bravo_40.png`) |
+| Two cannons: Alpha's potato, Bravo's carrot from the off hand, 70 blocks apart | The potato's sweep at age 13 found the carrot (age 14), the hurt was accepted, both shots were gone, and both players got "Veggie Fireworks". Of two earlier tries without the sweep logged, one crossed 1.2 blocks apart (a plain miss); the other crossed about 0.3 apart and also missed, and the cause wasn't established |
+| `/damage` on a flying shot with `minecraft:generic` | Hurt accepted, `create:potato_hit` played (`played=true`), no crumbs sent; the shot is gone. Create's `pop` sends its crumbs with `level().addParticle`, which does nothing on a server level, so Create plays only the sound for a hurt such as `/damage` (`damage_generic_bravo.png`) |
+| `/damage` with `minecraft:in_fire`, then `minecraft:on_fire` | "Target is invulnerable to the given damage type"; the shots flew on |
+| A shot into the floor | Crumbs sent and the hit sound played, as before |
+| Bravo's client: sound and particle hooks (`play_sound`, `client_particle_add`) | Neither reported the server's hit sound or crumbs, not even for the floor hit, so the client side was checked through the server's own results only |
+
+## The placing items' obstruction test in game on Dev `814d486` (branch `t3/use-sunrise-isobstructed`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`: a dedicated server (`hz_server_start`) whose engine is the
+staged branch build, and two clients, each on its own headless Weston (GPU, `--backend=headless --renderer=gl`),
+joined with `--server 127.0.0.1:<port>`. A stone platform sits at y 99 around `0 100 0`; the placing client is
+creative and holds `create:vertical_gearbox`, placed through the control socket's `place X Y Z`, which replies with
+the block after the click.
+
+| Case | Result |
+|---|---|
+| Zombie (`NoAI`) at `3.5 100 4.5`, target `3 100 4` | Refused: `changed: false`, the cell stays air (`shots/isunobstructed/mob_refused.png`) |
+| Survival player `Target` at `3.5 100 4.5` (`data get entity Target Pos`: `[3.5d, 100.0d, 4.5d]`), target `3 100 4` | Refused: `changed: false`, air (`shots/isunobstructed/player_refused.png`) |
+| The same player switched to spectator, unchanged position | Placed `create:gearbox[axis=z]` (`changed: true`); the player stayed at `[3.5, 100.0, 4.5]` before and after (`shots/isunobstructed/spectator_allowed.png`). A spectator is not drawn to a non-spectator, so only the placed block shows |
+| Oak boat at `0.5 100 1.5`, target `0 100 1`, placed with `--sneak` | Refused: air (`shots/isunobstructed/boat_refused.png`) |
+| The same cell after the boat was killed | Placed `create:gearbox[axis=x]`, then mined |
+| Empty cell `4 100 1` | Placed `create:gearbox[axis=z]`, then mined |
+
+The local player cannot be used for the player case: the control tool itself refuses to click a cell the ctl player
+stands in ("the player is standing in that cell"), so a second client stood in the target cell. Without `--sneak` the
+same click boards the boat instead of reaching the block, so the boat case sneaks past the entity interaction.
 
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
@@ -134,6 +286,41 @@ The run-over never fired at first. The game's collider carries an entity out of 
 
 A train reloaded from a save does not move until its stations' blocks are placed again (`go` returned true, the train stayed still): after loading the world the graph knew no path. Not looked into further.
 
+## A player on a belt, moved in Create's order (branch `cs-belt-slope-lift`) in game on Dev `814d486`
+
+Runs on 2026-12-03 on my own instance of the 814d486 harness (`HZ_ID=cs-belt-slope-lift`): the mod built and staged
+with the tool of `sdk-814d486…`, a dedicated server in survival running it, and a survival client that joined it on a
+headless Weston (GPU). Two rigs on a stone platform: a lone belt facing east rising 5 blocks at 45° (stone at the top,
+level with the belt's top end), and a chain of a 5-long flat belt, a belt rising 5 and a 5-long flat belt, each with
+its own creative motor. Positions were read from the client about every 50 ms; rates below are from those positions
+(blocks a tick along x, and up), not from the velocity. Every row "After" is from the final build of this branch.
+
+| Case | Before (base `cs-integrator-pin-814d486`) | After |
+|---|---|---|
+| Up the slope, 64 rpm (belt 0.133 a tick) | The old push: x 5.8 to 10 in 3.4 s (about 0.06 a tick), never off the ground | 0.19 a tick, never off the ground; onto the stone at the top with no stop |
+| Up the slope, 128 rpm (0.267) | Not run | 0.25 a tick; about 0.27 into the air off the top (the slope's motion, `BeltMovementHandler.java:198`), lands on the stone |
+| Down the slope, 64 and 128 rpm | Not run | 0.23 and 0.46 a tick, not lifted |
+| Up the chain (flat, slope, flat), 64 rpm | Not run | 0.13, 0.19, 0.13 a tick; one or two reads off the ground at each join; no stop |
+| Up the chain, 128 rpm | Not run | 0.25, 0.25, 0.27 a tick; lands on the flat belt after the hop off the slope |
+| Down the chain, 64 rpm | Not run | 0.13, 0.23, 0.14 a tick, through both joins to the end |
+| Slope onto a flat belt | Not run on base; on this branch before the contact fix, the player stopped on the flat belt's first block (a temporary debug log: no contact, as the slope's top end holds the player at 13/16 and the flat belt's start is lower there, so the exact support clip missed) | Carried on by the flat belt (`:80-86`: the belt in the player's own block carries) |
+| Walking against the belt, centred and off-centre | Not run | On a flat belt the player gets along against it at 0.06 to 0.08 a tick. Walking down a slope that runs up, the player is held near its top (the motion set each tick, `:198`, and the belt's move) |
+| The server's copy of the player | Not moved by the belt (only its client moved it) | Moved the same way (a temporary debug log on the server showed a carry up the slope each tick). Client and server positions read in pairs agree but for one tick of travel (the server is read just after the client); 0.3 off the middle standing, both pull the player to the middle together. Walking, the client does not pull the player to the middle and the server does (it does not read the player's input): 0.043 apart at 0.3 off, 0.26 apart at 0.65 off, and the client's position stands at its next packet. No line with "moved" in the server log over all the runs, and the client's positions never stepped back |
+| A second player watching (both clients on Xvfb) | Not run | The rider seen climbing in 68 reads with no step back (steps of 0.2 to 1 block between reads, as the server's tracking sends them), `final_watcher_midclimb.png` |
+
+0.65 off the middle with the feet over the stone beside the belt, the client finds no belt under its feet and does not
+carry the player while the server does: the narrowed `entity_inside` row in API_GAPS.md. The player's health stayed at
+20 over the final runs. Screenshots and position logs are in `/root/hz/shots/cs-belt-slope-lift/` (not committed):
+`base_climb.png`, `base_top.png` (before), `final_climb.png`, `final_top.png`, `final_slope_to_flat.png`,
+`final_watcher_midclimb.png`, `final_*.txt`, `pair_*.txt`, with the scripts that read them (`ride.sh`, `pair.sh`,
+`rate.py`, `pair.py`).
+
+Not run: Create itself for comparison (so the slope rates above the belt's speed, the hop at 128 rpm and the hold when
+walking down an up-running slope are what Create's code does by my reading of it, not measured against Create), a belt
+facing north or south, a cased belt, a mob on a belt, a player sneaking or in diving boots on a belt, and two clients
+on one GPU compositor (with a second client running, the first stopped ticking, its main thread waiting on its
+compositor, so the watched run used Xvfb for both).
+
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 
 One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software Vulkan, driven by the control socket), the mod built by `cargo sunrise-mod run` with the tool of `sdk-814d486…` and Create 6.0.10's jar by its pinned sha512. A new creative world on a stone platform at y 99.
@@ -152,6 +339,46 @@ One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software V
 The tool of the old pin staged the game without the built-in packages the new executable exports (`sunrise_controllers`, `sunrise_video_plus`, `geckolib`) and the game refused to start; the tool of `sdk-814d486…` did the same, and I copied `runtime/sunrise-native-mods/*` from the SDK cache into the run's `app/sunrise-native-mods` by hand before starting the staged game. A `cargo sunrise-mod run` that does not do this cannot start the game on this build.
 
 Not run: a fan pushing a player on the old pin to compare, a second player, an arm, a press, a deployer, drills or saws throwing a player, a train running a mob over, the crusher, the nozzle on a fan, the chorus potato, the cardboard sword, the worldshaper, a seat or a cart on fire.
+
+## Carried block entities drawn by their own renderers (#737, row 26) in game on Dev `814d486` (branch `cs-port-detached-be`)
+
+One run on 2026-12-03 of `dev-2026-12-02-814d486`: a dedicated server (`hz_server_start world`) with a survival player who is server op, joined through `/root/hz/hz814.sh` with `HZ_ID=cs-port-detached-be`, headless Weston on the GPU (Vulkan, Intel BMG G21, Mesa 25.0.7, 1280×720). The mod staged by `cargo-sunrise-mod-814d486` from the branch.
+
+The structure: a mechanical bearing facing north on a stone platform at y 102, its blocks super-glued, a creative motor at 16 rpm through one shaft turning it (`/create_debug speed 0 102 1` reads `-16 rpm`). It carries a vanilla chest (a diamond sword and a golden apple in slots 0 and 5), an oak sign (`/data merge block 0 101 -1 {front_text:{messages:["Hello Create","on a bearing","",""]}}`), a blue banner, a depot with an iron ingot, and a one-block window fluid tank with 1000 mB of water (a water bucket right-clicked on it).
+
+| Case | Create | Port |
+|---|---|---|
+| A bearing carrying a chest, turning | the chest is built from the block's own update tag and drawn closed by `ChestRenderer` (`ClientContraption.readBlockEntity`, `Contraption.getBlockEntityNBT`) | the chest draws closed in every frame (`shots/cs-port-detached-be/clean_01.png`, `final_00.png` to `final_15.png`) |
+| A sign with text, turning | `SignRenderer` draws both lines from the carried tag | both lines draw on the spinning sign (`shots/cs-port-detached-be/sheet_t2.png`, from a sign carried alone at 16 rpm) |
+| A banner, turning | `BannerRenderer` draws the pole and flag | the blue flag and pole draw (`clean_01.png`, `final_05.png`) |
+| A depot holding an ingot, turning | the depot's item is drawn from its carried slot | the depot and the iron ingot on it draw (`final_06.png`) |
+| A window tank, turning | the window shows the carried level | the copper tank and its water window draw (`final_00.png`); the drawn level is still the eased one (`draw_carried` returns `fluids::client::easing` unchanged), and a full tank shows no step over the frames (`sheet_ease.png`) |
+| The bearing stopped | the blocks go back turned by the quarter and are drawn by the world | the five blocks return to the cells a quarter turn away and draw in the world (`clean_stopped.png`); the sign keeps "Hello Create"/"on a bearing" and the chest its two stacks (menu slots 300 and 305) |
+
+Not drawn by the game's renderers: Create's own carried block entities (a depot's item, a tank's fluid, a belt) still go through the mod's own `Subsystem::draw_carried`; only blocks that are not Create's go to `BlockEntityDrawContext::block_entity`.
+
+An earlier take of this run set the sign's text with `sunrise-ctl signedit` and saw an empty sign carried; `/data merge block` writes the same data and the text then rides and comes back, so the blank sign was the harness's editor path, not the carry.
+
+Not run: another mod's block entity on a contraption (none is installed), a chest's lid animating while carried, a carried sign on a train carriage, a banner with patterns (the `/give` component list for `minecraft:banner_patterns` came back empty in this build, so the banner rode plain).
+
+## Fire on non-living bodies and the turning collider push (branch `cs-port-pin-fixed-entries`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` instanced as
+`HZ_ID=cs-port-pin-fixed-entries` (headless Weston on the GPU, 1280x720), the mod built by
+`cargo-sunrise-mod-814d486` and staged by `hz_stage`. The fire case ran in a creative single-player world; the two
+collider cases ran on a dedicated server (`hz_server_start`, `hz_join`) with a survival player. The rigs were stone
+platforms in the air (y 149 to 199), built and driven with `/setblock`, `/summon`, `/tp` and `/create_debug glue` from
+the control socket and the server console.
+
+| Case | Result |
+|---|---|
+| A boat and an arrow in front of an open lava pipe | A mechanical pump at 1 rpm, its back in a one-block lava well, its front an open end. Its tank held 164 of 1000 mB and no lava block was in front (`execute if block … lava` failed). The boat's `Fire` was 57 and the arrow's 60 after 0.35 s, then 58 and 56 after 1 s: the open pipe lit both, as Create's `LavaEffectHandler` ignites every entity that isn't fire immune. Both were made `Invulnerable` to keep them alive for the read; a boat and an arrow without it burned away within a few seconds, the boat leaving its item. Screenshots `shots/cs-port-pin-fixed-entries/fire-open-lava-pipe.png` and `fire-open-lava-pipe-clean.png` |
+| A turning mechanical bearing into a zombie and a survival player | A mechanical bearing at 16 rpm with a three-block arm held by super glue (plain stone did not join the structure; the glue did), on the dedicated server. A no-AI, invulnerable zombie 2.5 blocks from the axis: server position x -32.0 to -35.81, z -14.5 to -16.73 over 4 s. The survival player standing in the arm's path at x -32.0: -32.0 to -32.43 and z -14.5 to -16.61; an earlier spot at x -36.7 moved to -36.46. The zombie is moved by the server; the player move is the client's own prediction of the shove, which is what the API's `Collider` doc describes. Screenshots `push-bearing-1s.png`, `push-bearing-3s.png`, `push-player.png` |
+| An elevator pulley lifting a standing player | Elevator pulley at -16 rpm, a glued 3x3 platform with a redstone contact facing the column, one column contact at y 159, assembled by a right click with an empty hand. Powering the upper contact lifted the survival player from y 156.0 to 160.0 in steps of 0.43 to 0.62 a read and stopped at 160.0 with no overshoot: 156.0, 156.43, 156.94, 157.56, 158.06, 158.56, 159.06, 159.56, 160.01, 160.0, 160.0. Screenshot `elevator-lift.png` |
+
+Not run: the same cases on the old pin (no ba1f24e build of this branch), a projectile other than an arrow, a turning
+gantry or train carriage shoving a body (only the mechanical bearing), and a passenger or the down trip on the
+elevator.
 
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 

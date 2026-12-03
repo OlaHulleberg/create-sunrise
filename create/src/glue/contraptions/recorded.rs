@@ -11,10 +11,10 @@
 //! `keep`, which does nothing here, or `view`.
 
 use crate::platform::{
-    BlockEntityDrawContext, BlockState, ClientHost, CubeFace, FluidBoxOptions, FluidStack,
-    GroupError, InstanceGroupRef, ItemDisplayContext, ItemStack, ModelError, ModelPart, ModelRef,
-    PreparedItemRef, RenderTypeRef, TerrainMaterial, TerrainModelOptions, TerrainShade,
-    TerrainUvShift, Text, TextFormError,
+    BlockEntityDrawContext, BlockEntityDrawRefusal, BlockState, ClientHost, CubeFace,
+    FluidBoxOptions, FluidStack, GroupError, InstanceGroupRef, ItemDisplayContext, ItemStack,
+    ModelError, ModelPart, ModelRef, PreparedItemRef, RenderTypeRef, SceneBlockEntity,
+    TerrainMaterial, TerrainModelOptions, TerrainShade, TerrainUvShift, Text, TextFormError,
 };
 
 /// One face of a recorded box: the sprite and its UVs.
@@ -104,6 +104,7 @@ enum Command {
         bounds: [f32; 6],
         options: FluidBoxOptions,
     },
+    BlockEntity(SceneBlockEntity),
 }
 
 /// What a draw appended, in order.
@@ -218,6 +219,9 @@ impl Recording {
                     bounds,
                     options,
                 } => draw.fluid_box(stack, *bounds, *options),
+                Command::BlockEntity(entity) => {
+                    let _ = draw.block_entity(entity);
+                }
             }
         }
     }
@@ -432,6 +436,10 @@ impl BlockEntityDrawContext for Recorder<'_> {
             bounds,
             options,
         });
+    }
+    fn block_entity(&mut self, entity: &SceneBlockEntity) -> Result<(), BlockEntityDrawRefusal> {
+        self.commands.push(Command::BlockEntity(entity.clone()));
+        Ok(())
     }
 }
 

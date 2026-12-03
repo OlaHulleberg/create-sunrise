@@ -285,7 +285,7 @@ pub trait Subsystem: Sync {
         &self,
         _block: create_engine::Block,
         _pos: [i32; 3],
-        _entity: crate::glue::EntityData<'_>,
+        _entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         false
     }
