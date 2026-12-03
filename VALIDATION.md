@@ -57,6 +57,29 @@ In game on Dev `814d486`: host client plus a second client (`--server`, its own 
 | The "Convert and upload" button | Not run |
 | A selection one block high on the first try | Both clicks took the same block (my aim, not the code); aiming from above gave the 3 by 3 area |
 
+## Potato cannon shots on Dev `814d486`: damage, shot against shot, fire (branch `t3/potato-projectile-sunrise-port`)
+
+A dedicated server (`hz814.sh`, Intel BMG GPU through headless Weston) with two survival clients, Alpha and Bravo, on
+one server. The build was this branch's code with temporary DEBUG lines (`CREATE_DEBUG_LOG`) in the shot's tick,
+sweep, hit, hurt and draw, removed before the commit. Alpha fired apples, Bravo carrots from the off hand, 70 blocks
+apart and facing each other at pitch -14, so the two shots are at the top of their arcs where they meet.
+
+| Case | Result |
+|---|---|
+| Two cannons fire at each other | The shots meet at age 13-14 ticks: `hit` of one shot by the other, `hurt` with `create:potato_cannon`, both shots gone (no tick after). Both players get `create:potato_cannon_collide` ("Veggie Fireworks", `shots/potato-projectile-h/collide_bravo.png`). Done twice |
+| Shots under 10 ticks old | Not reached in a run: the shots met at 13-14 ticks. The rule has an engine test |
+| An apple into a zombie with no AI, 15 blocks away | Health 20 to 15.08 (5 damage, less its armour) |
+| `/damage` on a flying shot with `minecraft:in_fire`, then `minecraft:on_fire` | "Target is invulnerable to the given damage type", the hurt refused (`fire=true`); the shot flies on |
+| `/damage` on the shot with `minecraft:generic` | Applied; the shot pops and is gone |
+| A shot through a row of fire blocks (7 long, on netherrack) at a zombie behind it | Three ticks inside the fire, then it hits the zombie (15.08 to 10.16). No hurt reached the shot from the fire blocks (`shots/potato-projectile-h/fire_row_flight.png`) |
+| Bravo's client watches its own shot | The shot is drawn at one place, from its first tick until the hit at age 13; on a longer flight (pitch -40), at age 1, then 21.5, then 22.0: it steps once per 20 ticks, its update interval, and isn't moved between |
+| Bravo's client and Alpha's shot | Not drawn: it spawned 68 blocks away, beyond its 4-chunk tracking range, and it was gone before the next update |
+
+`set_pos` in place of `teleport_to` was tried for the flight and dropped: once the shot left the entity section it
+spawned in, `entities_in` around it returned nothing, not even the shot itself, and the two shots flew through each
+other (`teleport_to` in the same run: both found every tick). It stepped on the second client the same way as
+`teleport_to` (age 1.0, 21.2, 21.7). See `API_GAPS.md`.
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
