@@ -435,6 +435,20 @@ pub(crate) struct Drawn {
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
 }
 
+/// The block drawn where a carriage's portal cutoff has a seam (`CarriageClientContraption
+/// .getRenderedBlocks`: purple stained glass), at `at`; none where the game has no such block.
+pub(crate) fn seam_block(host: &dyn Host, at: [f32; 3]) -> Option<Drawn> {
+    let state = host.block_state_id("minecraft:purple_stained_glass")?;
+    Some(Drawn {
+        at,
+        state,
+        entity: None,
+        block: state.block(),
+        create: None,
+        props: Vec::new(),
+    })
+}
+
 pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<Drawn> {
     let offsets = ints(c, &format!("Blocks{suffix}"));
     let entities = match c.get(&format!("Entities{suffix}").as_str().into()) {

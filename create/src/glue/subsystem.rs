@@ -338,6 +338,10 @@ pub trait Subsystem: Sync {
     /// A player joined the server.
     fn player_joined(&self, _host: &mut dyn ServerHost, _player: PlayerRef) {}
 
+    /// A player came into another level (a portal, a teleport) or a new body in the world (a
+    /// respawn): what a client keeps for the level it is in is sent again.
+    fn player_entered_level(&self, _host: &mut dyn ServerHost, _player: PlayerRef) {}
+
     /// Bytes on one of Create's channels from a player's client. True when this subsystem owns
     /// `channel` (the others are not asked).
     fn client_message(

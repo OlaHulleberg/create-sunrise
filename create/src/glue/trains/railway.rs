@@ -434,21 +434,31 @@ impl Subsystem for Trains {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        let Some(dimension) = player
-            .level(&*host)
-            .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        else {
-            return;
-        };
-        let Some(lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        let dim = lv.dim;
-        let ids: Vec<u32> =
-            with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-        let mut lv = lv;
-        send_trains_to(&mut lv, &[player], &ids, true);
+        send_level_trains(host, player);
     }
+
+    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        send_level_trains(host, player);
+    }
+}
+
+/// The trains of the level `player` is in, sent whole (`GlobalRailwayManager.playerLogin` sends
+/// every train to a client, which then knows them in any level; here a client knows the trains
+/// of its level, so a player who comes into one is sent them).
+fn send_level_trains(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(dimension) = player
+        .level(&*host)
+        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
+    else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let dim = lv.dim;
+    let ids: Vec<u32> =
+        with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
+    send_trains_to(&mut lv, &[player], &ids, true);
 }
 
 /// Sends trains `ids` to the players in `lv` as they are (with their blocks when `full`, for
