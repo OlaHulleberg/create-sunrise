@@ -20,7 +20,7 @@ API, and remove it once the API has it and the port uses it.
 ## Entities and movement
 
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
-  policy to each entity and passenger. Unprivileged printing and capture omit modded entity data until the SDK
+  policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
 
 - **A raw position write for the local player** (`Entity.setPos` on the client): no raw lift past the top of an upward

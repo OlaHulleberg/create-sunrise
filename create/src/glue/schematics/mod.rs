@@ -1857,27 +1857,23 @@ fn span(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
 }
 
 /// `SchematicExport.saveSchematic` on the server of the box between two corners: the blocks and
-/// the entities in it, each block entity's data and entity's data processed as `access` allows.
-fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], access: Access) -> Option<Structure> {
+/// the entities in it, saved with all their data (printing filters it), and the glue boxes
+/// clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`).
+fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
     let (min, max) = span(a, b);
     let host: &dyn Host = &*lv.host;
-    let mut structure =
-        export_blocks(host, lv.level, min, max, |state, kind, data| match access {
-            Access::GameMaster => Some(data),
-            Access::Ordinary => saved_data::prepare_block(host, state.block(), kind, data),
-        })?;
+    let mut structure = export_blocks(host, lv.level, min, max)?;
     let mut entities = Vec::new();
     for (e, kind, at) in box_entities(host, lv.level, min, max) {
         let Some(mut nbt) = e.nbt(&mut *lv.host) else {
             continue;
         };
         nbt.insert("id".into(), Tag::String(kind.as_str().into()));
-        if access.entities(&*lv.host, &mut nbt).is_none() {
-            continue;
-        }
         entities.extend(entity_info(min, &kind, at, nbt));
     }
     structure.entities = entities;
+    let dim = lv.dim;
+    super::world::with_world(|w| structure.clamp_glue_boxes(min, max, &w.dims[dim].glue));
     Some(structure)
 }
 
@@ -1886,7 +1882,7 @@ fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], access: Access) ->
 fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
     let level = host.level(host.dimension())?;
     let (min, max) = span(a, b);
-    let mut structure = export_blocks(host, level, min, max, |_, _, data| Some(data))?;
+    let mut structure = export_blocks(host, level, min, max)?;
     let mut entities = Vec::new();
     for (e, kind, at) in box_entities(host, level, min, max) {
         let Some(mut nbt) = e.client_nbt(host) else {
@@ -1900,13 +1896,12 @@ fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Stru
 }
 
 /// `StructureTemplate.fillFromWorld`'s blocks: each one's state and, for a block entity, its
-/// data with its `id` (`saveWithId`) as `keep` leaves it.
+/// data with its `id` (`saveWithId`).
 fn export_blocks(
     host: &dyn Host,
     level: LevelRef,
     min: [i32; 3],
     max: [i32; 3],
-    keep: impl Fn(BlockState, &str, Compound) -> Option<Compound>,
 ) -> Option<Structure> {
     let [Some(x), Some(y), Some(z)] =
         [0, 1, 2].map(|i| max[i].checked_sub(min[i]).and_then(|d| d.checked_add(1)))
@@ -1954,14 +1949,8 @@ fn export_blocks(
         let Some(be) = host.block_entity(level, at) else {
             continue;
         };
-        let (Some(data), Some(kind), Some(state)) = (
-            be.data(host),
-            be.kind(host).and_then(|k| k.id(host)),
-            level.block_state(host, at),
-        ) else {
-            continue;
-        };
-        let Some(mut data) = keep(state, kind, data) else {
+        let (Some(mut data), Some(kind)) = (be.data(host), be.kind(host).and_then(|k| k.id(host)))
+        else {
             continue;
         };
         data.insert("id".into(), Tag::String(kind.into()));
@@ -2260,21 +2249,17 @@ fn save_quill(
         return vec!["No schematic item".into()];
     };
     let instance = host.instance_dir();
-    let access = Access::for_player(player.can_use_game_master_blocks(host));
-    let receipt =
-        match body::capture_to_upload(&instance, &owner, file, selected, access, |access| {
-            export(lv, a, b, access)
-        }) {
-            Ok(Some(receipt)) => receipt,
-            Ok(None) => return vec!["Hold a schematic and quill in the main hand".into()],
-            Err(body::UploadError::TooLarge(size)) => return vec![too_large(size)],
-            Err(body::UploadError::Io(e)) => {
-                crate::create_log!(
-                    "[create] An error occurred while saving schematic [{file}]: {e}"
-                );
-                return vec!["Failed to save schematic, check logs for details".into()];
-            }
-        };
+    let receipt = match body::capture_to_upload(&instance, &owner, file, selected, || {
+        export(lv, a, b)
+    }) {
+        Ok(Some(receipt)) => receipt,
+        Ok(None) => return vec!["Hold a schematic and quill in the main hand".into()],
+        Err(body::UploadError::TooLarge(size)) => return too_large(size).into(),
+        Err(body::UploadError::Io(e)) => {
+            crate::create_log!("[create] An error occurred while saving schematic [{file}]: {e}");
+            return vec!["Failed to save schematic, check logs for details".into()];
+        }
+    };
     let file = receipt.file;
     let mut lines = vec![format!("Saved as {file}")];
     body::set_schematic_data(
@@ -2306,9 +2291,7 @@ fn debug_save(
             None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
         };
     }
-    let access = Access::for_player(player.and_then(|p| p.can_use_game_master_blocks(&*lv.host)));
-    let Some(bytes) =
-        export(lv, a, b, access).and_then(|structure| body::encode_structure(&structure))
+    let Some(bytes) = export(lv, a, b).and_then(|structure| body::encode_structure(&structure))
     else {
         return vec!["Failed to encode schematic".into()];
     };
@@ -2321,12 +2304,18 @@ fn debug_save(
     }
 }
 
-fn too_large(size: u64) -> String {
-    format!(
-        "Your schematic exceeds limitations specified by the server. ({} KB). The maximum allowed schematic file size is: {} KB",
-        size / 1000,
-        sch::MAX_TOTAL_SCHEMATIC_SIZE_KB
-    )
+/// `ServerSchematicLoader.validateSchematicSizeOnServer`'s two lines.
+fn too_large(size: u64) -> [String; 2] {
+    [
+        format!(
+            "Your schematic exceeds limitations specified by the server. ({} KB).",
+            size / 1000
+        ),
+        format!(
+            "The maximum allowed schematic file size is: {} KB",
+            sch::MAX_TOTAL_SCHEMATIC_SIZE_KB
+        ),
+    ]
 }
 
 /// The table copies a root file to the player's upload folder or reuses their checked scoped
@@ -2362,7 +2351,7 @@ fn upload(
     };
     let bytes = match body::read_for_table(&host.instance_dir(), target, &source) {
         Ok(bytes) => bytes,
-        Err(body::UploadError::TooLarge(size)) => return vec![too_large(size)],
+        Err(body::UploadError::TooLarge(size)) => return too_large(size).into(),
         Err(body::UploadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return vec![format!("no schematic {file} in schematics/")];
         }
