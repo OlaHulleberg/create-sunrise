@@ -63,8 +63,9 @@ pub struct Train {
     /// Off the track (`derailed`): it stands where it is until a wrench puts it back on the
     /// track (`TrainRelocator`).
     pub derailed: bool,
-    /// Crashed into another train (`Train.crash`: `graph = null`), the one derailment that
-    /// leaves the graph; a train derailed by stress or a failed migration keeps it.
+    /// Crashed into another train (`Train.crash`: `graph = null`), the one derailment here that
+    /// leaves the graph; a train derailed by stress keeps it. Not saved: a loaded train finds
+    /// its graph again by migration.
     pub crashed: bool,
     /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
     pub backwards: bool,
@@ -227,6 +228,19 @@ impl Train {
         }
     }
 
+    /// `Train.tick`'s `maxStress > 4`: the train stops, drops its navigation and derails, keeping
+    /// its graph (and so its station, unlike `crash`). Whether it did.
+    pub(super) fn derail_by_stress(&mut self, stress: f64) -> bool {
+        if stress <= 4.0 {
+            return false;
+        }
+        self.speed = 0.0;
+        self.nav = None;
+        self.reserved.clear();
+        self.derailed = true;
+        true
+    }
+
     /// `Train.crash`: it stops navigating; not derailed yet, it bounces back at up to half a
     /// block a tick and leaves the track.
     pub fn crash(&mut self) {
@@ -258,17 +272,18 @@ impl Train {
     /// back when running backwards) moves the distance the first moved, plus the coupling
     /// stress to the carriages beside it (spacing less how far apart their facing anchors
     /// are), halved toward the front and an eighth toward the back (three quarters and none when
-    /// `approaching` a station). The distance moved and whether the track ended.
+    /// `approaching` a station). The distance moved, whether the track ended, and the most stress
+    /// any carriage or bogey is under (`maxStress`).
     pub fn travel(
         &mut self,
         g: &Graph,
         distance: f64,
         control: &mut Control,
         approaching: bool,
-    ) -> (f64, bool) {
+    ) -> (f64, bool, f64) {
         let n = self.carriages.len();
         if self.points.is_empty() || n == 0 || distance == 0.0 {
-            return (0.0, false);
+            return (0.0, false, 0.0);
         }
         let stress: Vec<f64> = (1..n)
             .map(|i| {
@@ -296,6 +311,7 @@ impl Train {
         let mut distance = distance;
         let mut blocked = false;
         let mut first_moved = 0.0;
+        let mut max_stress = 0.0_f64;
         for index in 0..n {
             let i = if from_back { n - 1 - index } else { index };
             let leading_stress = if i == 0 {
@@ -319,12 +335,13 @@ impl Train {
                 control,
             );
             blocked |= stopped;
+            max_stress = max_stress.max(self.carriage_stress(g, i));
             if index == 0 {
                 distance = moved;
                 first_moved = moved;
             }
         }
-        (first_moved, blocked)
+        (first_moved, blocked, max_stress)
     }
 
     /// `frontSignalListener`: a signal the front passed reserves the section beyond for it.
@@ -375,11 +392,15 @@ impl Train {
             self.reserved.clear();
             self.drive(g, m);
             let before = self.leading(g, self.speed >= 0.0);
-            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            let (_, blocked, stress) =
+                self.travel(g, self.speed, &mut Control::Steer(steer), false);
             Self::passed(net, occ, before, self.leading(g, self.speed >= 0.0));
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
+            }
+            if self.derail_by_stress(stress) {
+                return Run::Still;
             }
             return if self.speed == 0.0 {
                 Run::Still
@@ -398,10 +419,14 @@ impl Train {
             } else {
                 (self.speed + ACCELERATION).min(0.0)
             };
-            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            let (_, blocked, stress) =
+                self.travel(g, self.speed, &mut Control::Steer(steer), false);
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
+            }
+            if self.derail_by_stress(stress) {
+                return Run::Still;
             }
             return Run::Moving;
         };
@@ -466,7 +491,7 @@ impl Train {
         }
         let approaching = nav.distance < 5.0;
         let before = self.leading(g, !nav.behind);
-        let (moved, blocked) = self.travel(
+        let (moved, blocked, stress) = self.travel(
             g,
             self.speed,
             &mut Control::Path(&mut nav.path),
@@ -484,6 +509,9 @@ impl Train {
             self.speed = 0.0;
             self.reserved.clear();
             return Run::Blocked;
+        }
+        if self.derail_by_stress(stress) {
+            return Run::Still;
         }
         self.nav = Some(nav);
         Run::Moving

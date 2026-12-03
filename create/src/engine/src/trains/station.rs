@@ -151,7 +151,13 @@ mod tests {
     fn a_train_derailed_by_stress_keeps_its_station_and_is_still_present() {
         let (mut r, station) = railway_with_train();
         r.trains[0].train.at_station = Some(station);
-        r.trains[0].train.derailed = true;
+        r.trains[0].train.speed = 0.3;
+        // `Train.tick`: a carriage or bogey under no more than 4 stress does not derail.
+        assert!(!r.trains[0].train.derail_by_stress(4.0));
+        assert!(!r.trains[0].train.derailed);
+        assert!(r.trains[0].train.derail_by_stress(4.5));
+        assert!(r.trains[0].train.derailed && !r.trains[0].train.crashed);
+        assert_eq!(r.trains[0].train.speed, 0.0);
         assert_eq!(r.trains[0].train.current_station(), Some(station));
         assert_eq!(r.present_train(station).map(|t| t.id), Some(r.trains[0].id));
     }

@@ -103,7 +103,6 @@ pub fn trains_to_nbt(
                 // `Derailed`.
                 if t.train.derailed {
                     c.insert("derailed".into(), Tag::Byte(1));
-                    c.insert("crashed".into(), Tag::Byte(i8::from(t.train.crashed)));
                 }
                 if !t.name.is_empty() {
                     c.insert("name".into(), Tag::String(t.name.as_str().into()));
@@ -645,8 +644,10 @@ pub fn trains_from_nbt(
                     stalled: false,
                     speed_before_stall: None,
                     derailed,
-                    // Saves from before stress derailments only derailed by crashing.
-                    crashed: derailed && !matches!(c.get(&"crashed".into()), Some(Tag::Byte(0))),
+                    // Create saves `derailed` and not the graph: a loaded train finds its graph
+                    // again by migration, so a train that crashed keeps its station on load
+                    // wherever its track still is (and has none where it is not).
+                    crashed: false,
                     backwards: false,
                     presence: Vec::new(),
                 },
