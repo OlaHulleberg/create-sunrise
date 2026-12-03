@@ -57,6 +57,43 @@ impl ExpChase {
     }
 }
 
+/// A tank's drawn level on a client (`FluidTankBlockEntity.fluidLevel`, chasing its fill at 0.5):
+/// it starts at the fill when first seen, when the tank's size changes, and when the server says
+/// the level is forced again (`ForceFluidLevel`: `forced` is a number it has not drawn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TankLevel {
+    size: (u8, u8),
+    forced: i32,
+    chase: ExpChase,
+}
+
+impl TankLevel {
+    /// A tank first seen at tick time `now`, at its fill.
+    pub fn new(size: (u8, u8), forced: i32, fill: f32, now: f64) -> Self {
+        TankLevel {
+            size,
+            forced,
+            chase: ExpChase::starting_at(fill, now),
+        }
+    }
+
+    /// The level at `now` for a tank of `size` and `forced` whose fill is `fill`, and whether it
+    /// has arrived.
+    pub fn at(&mut self, size: (u8, u8), forced: i32, fill: f32, now: f64) -> (f32, bool) {
+        if (self.size, self.forced) != (size, forced) {
+            *self = TankLevel::new(size, forced, fill, now);
+        }
+        self.chase.chase(fill, 0.5, now);
+        let shown = self.chase.shown(now);
+        (shown, self.chase.settled())
+    }
+
+    /// Whether the last [`at`](Self::at) had arrived.
+    pub fn settled(&self) -> bool {
+        self.chase.settled()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +143,19 @@ mod tests {
         level.chase(1.0, 0.5, 0.0);
         level.chase(1.0, 0.5, 3.0);
         assert_eq!(level.shown(3.0), 0.875);
+    }
+
+    #[test]
+    fn a_tank_first_seen_resized_or_forced_starts_at_its_fill() {
+        let mut level = TankLevel::new((1, 1), 0, 0.75, 100.0);
+        assert_eq!(level.at((1, 1), 0, 0.75, 100.0), (0.75, true));
+        // A new fill is eased to by halves.
+        assert_eq!(level.at((1, 1), 0, 0.25, 200.0), (0.75, false));
+        assert_eq!(level.at((1, 1), 0, 0.25, 201.0), (0.5, false));
+        // A new size, or a new number, starts over at the fill.
+        assert_eq!(level.at((2, 3), 0, 0.125, 202.0), (0.125, true));
+        assert_eq!(level.at((2, 3), 0, 1.0, 203.0), (0.125, false));
+        assert_eq!(level.at((2, 3), 1, 0.5, 204.0), (0.5, true));
+        assert!(level.settled());
     }
 }

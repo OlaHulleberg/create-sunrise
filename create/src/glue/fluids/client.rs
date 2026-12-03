@@ -10,7 +10,7 @@ use crate::platform::{
     ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
-use create_engine::chase::ExpChase;
+use create_engine::chase::{ExpChase, TankLevel};
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
 use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
@@ -56,22 +56,13 @@ struct Valve {
     speed: f32,
 }
 
-/// A tank's drawn level on a client (`FluidTankBlockEntity.fluidLevel`) and the size of the tank
-/// it was for.
-struct Level {
-    size: (u8, u8),
-    /// The number of the last forcing of the level it has taken up (`super::FORCE_LEVEL_KEY`).
-    forced: i32,
-    chase: ExpChase,
-}
-
 thread_local! {
     static VALVES: RefCell<HashMap<[i32; 3], Valve>> = RefCell::new(HashMap::new());
     /// Boilers' gauges (`BoilerData.gauge`) by the position their draw is given.
     static GAUGES: RefCell<HashMap<[i32; 3], ExpChase>> = RefCell::new(HashMap::new());
     /// Tanks' levels by the position their draw is given: a carried tank's is its own, within its
     /// structure's.
-    static LEVELS: RefCell<HashMap<[i32; 3], Level>> = RefCell::new(HashMap::new());
+    static LEVELS: RefCell<HashMap<[i32; 3], TankLevel>> = RefCell::new(HashMap::new());
 }
 
 /// The tanks and boilers drawn at `positions` (a structure's carried blocks) are no longer drawn.
@@ -103,6 +94,12 @@ fn shown_hose(entity: crate::glue::EntityData<'_>) -> Option<(f32, f32, i64)> {
     }
 }
 
+/// Whether the tank or boiler drawn at `pos` is still easing to its level or gauge.
+pub(crate) fn easing(pos: [i32; 3]) -> bool {
+    GAUGES.with_borrow(|g| g.get(&pos).is_some_and(|g| !g.settled()))
+        || LEVELS.with_borrow(|l| l.get(&pos).is_some_and(|l| !l.settled()))
+}
+
 /// Whether the block entity of `block` at `pos` moves this frame: a valve's pointer turning, a
 /// hose going up or down.
 pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
@@ -116,10 +113,7 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
         Block::SteamEngine => super::engine::animated(entity),
         Block::Spout => super::spouted::animated(entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
-        Block::FluidTank => {
-            GAUGES.with_borrow(|g| g.get(&pos).is_some_and(|g| !g.settled()))
-                || LEVELS.with_borrow(|l| l.get(&pos).is_some_and(|l| !l.chase.settled()))
-        }
+        Block::FluidTank => easing(pos),
         Block::GlassFluidPipe => super::flows::animated(entity),
         _ => false,
     }
@@ -306,26 +300,13 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
 }
 
 /// `FluidTankBlockEntity.fluidLevel` of the tank drawn at `pos` at animation time `now`, and
-/// whether it has arrived: it chases the fill state at 0.5 (`read`, `FluidTankMountedStorage
-/// .afterSync`). A tank first seen, of a new size, or told to restart (`ForceFluidLevel`: `forced`
-/// is a number it has not drawn), starts at its fill.
+/// whether it has arrived (`create_engine::chase::TankLevel`).
 fn tank_level(pos: [i32; 3], size: (u8, u8), forced: i32, fill: f32, now: f64) -> (f32, bool) {
     LEVELS.with_borrow_mut(|levels| {
-        let level = levels.entry(pos).or_insert_with(|| Level {
-            size,
-            forced,
-            chase: ExpChase::starting_at(fill, now),
-        });
-        if (level.size, level.forced) != (size, forced) {
-            *level = Level {
-                size,
-                forced,
-                chase: ExpChase::starting_at(fill, now),
-            };
-        }
-        level.chase.chase(fill, 0.5, now);
-        let shown = level.chase.shown(now);
-        (shown, level.chase.settled())
+        levels
+            .entry(pos)
+            .or_insert_with(|| TankLevel::new(size, forced, fill, now))
+            .at(size, forced, fill, now)
     })
 }
 
@@ -680,42 +661,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tank_first_seen_starts_at_its_fill() {
-        assert_eq!(tank_level([7, 0, 0], (1, 1), 0, 0.75, 100.0), (0.75, true));
-        assert!(!LEVELS.with_borrow(|l| l.get(&[7, 0, 0]).is_some_and(|l| !l.chase.settled())));
-    }
-
-    #[test]
-    fn a_tank_whose_fill_changes_eases_to_it_by_halves() {
-        tank_level([8, 0, 0], (1, 1), 0, 0.75, 100.0);
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 200.0), (0.75, false));
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 201.0), (0.5, false));
-        assert_eq!(
-            tank_level([8, 0, 0], (1, 1), 0, 0.25, 202.0),
-            (0.375, false)
-        );
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 220.0), (0.25, true));
-    }
-
-    #[test]
-    fn a_tank_of_a_new_size_starts_at_its_fill() {
-        tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
-        assert_eq!(tank_level([9, 0, 0], (2, 3), 0, 0.25, 101.0), (0.25, true));
-    }
-
-    #[test]
-    fn a_tank_replaced_at_the_same_spot_and_size_starts_at_its_fill() {
-        tank_level([10, 0, 0], (1, 1), 1, 1.0, 100.0);
-        // The same data again keeps easing.
-        assert_eq!(tank_level([10, 0, 0], (1, 1), 1, 0.5, 101.0), (1.0, false));
-        // Formed again (a new number): at its fill at once.
-        assert_eq!(tank_level([10, 0, 0], (1, 1), 2, 0.25, 102.0), (0.25, true));
-    }
-
-    #[test]
     fn a_carried_tank_has_a_level_of_its_own() {
         let carried = [9, 1 << 20, 0];
         tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
         assert_eq!(tank_level(carried, (1, 1), 0, 0.5, 100.0), (0.5, true));
+    }
+
+    #[test]
+    fn a_carried_block_is_easing_only_while_its_tank_is() {
+        // A flywheel or an engine has no level: it never counts as easing.
+        assert!(!easing([5, 1 << 20, 0]));
+        let at = [6, 1 << 20, 0];
+        tank_level(at, (1, 1), 0, 0.75, 100.0);
+        assert!(!easing(at));
+        tank_level(at, (1, 1), 0, 0.25, 200.0);
+        assert!(easing(at));
+        tank_level(at, (1, 1), 0, 0.25, 220.0);
+        assert!(!easing(at));
     }
 }

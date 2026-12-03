@@ -523,7 +523,8 @@ pub fn client_tick(host: &dyn ClientHost) {
         for id in stale {
             if let Some(p) = parsed.remove(&id) {
                 actor_draw::client_forget(p.anchor);
-                draw::forget_carried(p.anchor, &p.blocks);
+                // Every block, the portal's cutoff too: it hid some after they were drawn.
+                draw::forget_carried(p.anchor, &draw::drawn_blocks(host, &p.shown.data, ""));
             }
         }
         for (id, shown) in queued {

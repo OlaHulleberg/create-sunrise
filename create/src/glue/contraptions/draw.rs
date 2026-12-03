@@ -782,8 +782,8 @@ fn is_controls(b: &Drawn) -> bool {
 }
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
-/// Whether a block entity in it still animates (`Subsystem::animated`: a tank easing to its
-/// level), so that what is drawn is not kept.
+/// Whether a tank or boiler in it is still easing to its level, so that what is drawn is not
+/// kept (the other block entities draw the same each frame, or say so themselves).
 pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -945,7 +945,7 @@ fn drawn_by_movement(block: create_engine::Block) -> bool {
 /// `BlockEntityRenderHelper.renderBlockEntities` for one block of a structure: what its block
 /// entity held, drawn by each subsystem as its renderer draws it (`Subsystem::draw_carried`),
 /// for a position of its own far from the world's blocks (`anchor`, the block's offset, and
-/// far up), with the structure keeping what it draws. Whether the block entity still animates.
+/// far up), with the structure keeping what it draws. Whether a tank or boiler in it is still easing.
 fn draw_carried(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -970,9 +970,7 @@ fn draw_carried(
     for s in super::super::SUBSYSTEMS {
         s.draw_carried(host, block, &mut event);
     }
-    super::super::SUBSYSTEMS
-        .iter()
-        .any(|s| s.animated(block, pos, entity))
+    super::super::fluids::client::easing(pos)
 }
 
 /// The position block `b` of the structure at `anchor` is drawn at, as a block entity.
