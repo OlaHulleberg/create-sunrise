@@ -663,9 +663,16 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
         .client_server()
         .is_some_and(|server| server.integrated_local);
     if !local && !create_engine::schematic::size_allowed(size) {
-        let line = Text::translate("create.schematics.uploadTooLarge", Vec::new())
+        let too_large = Text::translate("create.schematics.uploadTooLarge", Vec::new())
             .append(Text::literal(format!(" ({} KB).", size / 1000)));
-        status(host, line);
+        let max = Text::translate("create.schematics.maxAllowedSize", Vec::new()).append(
+            Text::literal(format!(
+                " {} KB",
+                create_engine::schematic::MAX_TOTAL_SCHEMATIC_SIZE_KB
+            )),
+        );
+        let _ = host.chat_line(too_large);
+        let _ = host.chat_line(max);
         return;
     }
     let mut data = vec![b'S'];

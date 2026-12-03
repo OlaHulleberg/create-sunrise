@@ -34,6 +34,16 @@ impl Glue {
         f64::from(edges) / 3.0 > 1.01
     }
 
+    /// `SuperGlueEntity.collectCropped`: the part of the area inside the blocks `min..=max`,
+    /// none when it has no volume there or is a single block.
+    pub fn cropped(&self, min: [i32; 3], max: [i32; 3]) -> Option<Glue> {
+        let part = Glue {
+            min: [0, 1, 2].map(|i| self.min[i].max(min[i])),
+            max: [0, 1, 2].map(|i| self.max[i].min(max[i])),
+        };
+        ((0..3).all(|i| part.min[i] <= part.max[i]) && part.more_than_one()).then_some(part)
+    }
+
     /// The column whose chunk holds the entity (`resetPositionToBB`: the box's centre in x and
     /// z, its floor in y), which saves and loads it.
     pub fn column(&self) -> (i32, i32) {
@@ -206,6 +216,19 @@ mod tests {
         assert!(!Glue::span([0, 0, 0], [0, 0, 0]).more_than_one());
         assert!(Glue::span([0, 0, 0], [1, 0, 0]).more_than_one());
         assert_eq!(Glue::span([-3, 0, 0], [-1, 0, 0]).column(), (-1, 0));
+    }
+
+    #[test]
+    fn glue_is_cropped_to_the_area_and_dropped_when_one_block_or_outside() {
+        let g = Glue::span([-2, 0, 0], [3, 1, 0]);
+        assert_eq!(
+            g.cropped([0, 0, 0], [5, 5, 5]),
+            Some(Glue::span([0, 0, 0], [3, 1, 0]))
+        );
+        assert_eq!(g.cropped([3, 1, 0], [9, 9, 9]), None);
+        assert_eq!(g.cropped([4, 0, 0], [9, 9, 9]), None);
+        assert_eq!(g.cropped([0, 2, 0], [9, 9, 9]), None);
+        assert_eq!(g.cropped([-9, -9, -9], [9, 9, 9]), Some(g));
     }
 
     #[test]
