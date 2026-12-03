@@ -75,7 +75,12 @@ pub(super) fn register(renderers: &mut dyn SpecialModelRenderers) {
 impl SpecialModelRenderer for Spinning {
     type Argument = f64;
 
-    fn extract_argument(&self, host: &dyn ClientHost, _stack: &SpecialModelStack<'_>) -> f64 {
+    fn extract_argument(
+        &self,
+        host: &dyn ClientHost,
+        _stack: &SpecialModelStack<'_>,
+        _context: &SpecialModelContext,
+    ) -> f64 {
         host.millis() as f64 / 1000.0
     }
 

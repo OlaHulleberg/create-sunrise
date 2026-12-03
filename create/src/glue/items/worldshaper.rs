@@ -16,10 +16,10 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::pipelines::Textured;
 use crate::platform::{
-    BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, Hand, Host, HostBlockStates, HostSide,
-    InteractionResult, ItemPart, ItemStack, LevelRef, PipelineQuad, PlayerRef, ServerHost,
-    SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, UseItemEvent, UseOnEvent, WorldDepth,
-    WorldLine,
+    BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext, Hand,
+    Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LevelRef,
+    PipelineQuad, PlayerRef, ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag,
+    UseItemEvent, UseOnEvent, WorldDepth, WorldLine,
 };
 use create_engine::kinetics::Dir;
 use create_engine::worldshaper as ws;
@@ -158,16 +158,18 @@ fn aimed(lv: &ServerLevel<'_>, player: PlayerRef) -> Option<([i32; 3], Dir)> {
     let entity = player.entity();
     let eye = entity.eye_position(&*lv.host)?;
     let look = entity.view_vector(&*lv.host)?;
-    let hit = clip_far(&*lv.host, lv.level, eye, look)?;
+    let hit = clip_far(&*lv.host, lv.level, entity, eye, look)?;
     Some((hit.block, dir_of(hit.face)?))
 }
 
-/// `Level.clip` from `eye` along `look` for `ws::RANGE` blocks (`Block.OUTLINE`, no fluids), in
-/// steps: the API's clip answers None for a ray entering a column the level doesn't hold, which
-/// vanilla's reads as air, so the ray stops there as a miss.
+/// `Level.clip` from `eye` along `look` for `ws::RANGE` blocks (`Block.OUTLINE`, no fluids, the
+/// player's collision context: `ZapperItem.use`, `ZapperInteractionHandler.trySelect`), in
+/// steps: the API's clip answers `Unloaded` for a ray entering a column the level doesn't hold,
+/// which vanilla's reads as air, so the ray stops there as a miss.
 fn clip_far(
     host: &dyn Host,
     level: crate::platform::LevelRef,
+    entity: crate::platform::EntityRef,
     eye: [f64; 3],
     look: [f64; 3],
 ) -> Option<crate::platform::ClipHit> {
@@ -177,9 +179,17 @@ fn clip_far(
         let to = (from + STEP).min(ws::RANGE);
         let a = [0, 1, 2].map(|i| eye[i] + look[i] * from);
         let b = [0, 1, 2].map(|i| eye[i] + look[i] * to);
-        let hit = level.clip(host, a, b, ClipBlock::Outline, ClipFluid::None)?;
-        if !hit.miss {
-            return Some(hit);
+        match level.clip(
+            host,
+            a,
+            b,
+            ClipBlock::Outline,
+            ClipFluid::None,
+            CollisionContext::Entity(entity),
+        ) {
+            Ok(ClipOutcome::Hit(hit)) => return Some(hit),
+            Ok(ClipOutcome::Miss) => {}
+            _ => return None,
         }
         from = to;
     }
