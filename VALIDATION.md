@@ -33,6 +33,22 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
+
+Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
+
+| Case | Result |
+|---|---|
+| Weighted ejector facing east, default range (target cell is the block one east), creative host | Landed at x 41.78, inside the target cell (41..42), on the floor of the target; the same as before the fix |
+| The same ejector, survival non-host | Landed at x 41.30, in the target cell; client and server positions agree, no snap-back |
+| Fan current (creative motor, `encased_fan`), survival non-host | Pushed east steadily, 47.7 to 48.55 in 40 ticks; server 48.59; no step against the current |
+| 8-long belt at 16 rpm, survival non-host | Carried the full length, every step in the belt's direction, stopped at the belt's end; no step against it |
+| Mechanical piston pushing a casing into the player | Not concluded: the piston extended and retracted but I could not set up a push onto the player; a mechanical drill was not run |
+| Train at top speed over a no-AI zombie and the player (push at most about 3) | Not run: on a 140-block track the train moved only about 8 blocks from its station before I stopped looking, and it hit neither a zombie nor the player, so no run-over happened |
+| Train under 0.35 per tick does nothing | Not run (same rig) |
+| Creative player isn't thrown by a train | Not run (same rig) |
+| Potato shot at the edge of loaded chunks | Not run |
+
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 
 One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software Vulkan, driven by the control socket), the mod built by `cargo sunrise-mod run` with the tool of `sdk-814d486…` and Create 6.0.10's jar by its pinned sha512. A new creative world on a stone platform at y 99.
