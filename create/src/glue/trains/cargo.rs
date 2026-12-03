@@ -305,9 +305,6 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
             let Some(s) = d.psis.get_mut(&p) else {
                 return;
             };
-            if s.powered {
-                return;
-            }
             let was = *s;
             if s.connected.is_none() {
                 s.start_transferring_to(k, distance);
@@ -329,7 +326,8 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
 
 /// `getStationaryInterfaceAt` over `findStationaryInterface`: the first of the two blocks ahead
 /// of a carried interface (centred at `centre`, facing `facing`) that is the same interface
-/// block facing back at it, and the distance between their faces along the facing.
+/// block facing back at it and not powered (a powered one is passed over), and the distance
+/// between their faces along the facing.
 fn stationary_interface(
     lv: &ServerLevel<'_>,
     centre: [f64; 3],
@@ -344,6 +342,9 @@ fn stationary_interface(
         let p = saturating_add(ahead, f.map(|c| c * i));
         let (found, info) = create_info(lv.block(p))?;
         if found != block || info.facing != Some(facing.opposite()) {
+            return None;
+        }
+        if !with_world(|w| w.dims[lv.dim].psis.get(&p).is_some_and(|s| !s.powered))? {
             return None;
         }
         // `findInterface`: the distance between their faces along the facing.
@@ -660,13 +661,18 @@ mod tests {
         isolated_assembly(
             "glue::trains::cargo::tests::a_carried_interface_finds_the_stationary_one_of_its_own_block",
             || {
-                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
                 // A carried interface facing south, with a stationary one in the block it
                 // looks at, facing back north.
                 let centre = [9.5, 64.5, 9.5];
                 let fluid = [9, 64, 11];
                 let item = [9, 64, 12];
                 s.place(fluid, PORTABLE_FLUID_INTERFACE);
+                for p in [fluid, item] {
+                    world.dims[0]
+                        .psis
+                        .insert(p, create_engine::psi::Stationary::default());
+                }
                 with_test_world(world, || {
                     {
                         let lv = s.level();
@@ -711,6 +717,42 @@ mod tests {
                         )
                         .map(|f| f.0),
                         Some(item)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_powered_stationary_interface_is_passed_over_for_the_next_one() {
+        use super::super::test_server::{PORTABLE_FLUID_INTERFACE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::trains::cargo::tests::a_powered_stationary_interface_is_passed_over_for_the_next_one",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let centre = [9.5, 64.5, 9.5];
+                let (near, far) = ([9, 64, 11], [9, 64, 12]);
+                for p in [near, far] {
+                    s.place(p, PORTABLE_FLUID_INTERFACE);
+                    world.dims[0]
+                        .psis
+                        .insert(p, create_engine::psi::Stationary::default());
+                }
+                world.dims[0].psis.get_mut(&near).unwrap().powered = true;
+                with_test_world(world, || {
+                    let lv = s.level();
+                    // `getStationaryInterfaceAt` returns null for a powered one: the search goes on.
+                    assert_eq!(
+                        stationary_interface(
+                            &lv,
+                            centre,
+                            Dir::South,
+                            Block::PortableFluidInterface
+                        )
+                        .map(|f| f.0),
+                        Some(far)
                     );
                 });
             },
