@@ -174,10 +174,10 @@ pub(super) fn encode_structure(structure: &Structure) -> Option<Vec<u8>> {
 }
 
 /// `SchematicExport`: choose a free filename and reserve it without opening an existing inode.
-pub(super) fn write_export(host: &dyn Host, name: &str, bytes: &[u8]) -> io::Result<String> {
-    let dir = folder(&host.instance_dir(), true)?;
+pub(super) fn write_export(instance: &Path, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let dir = folder(instance, true)?;
     loop {
-        let file = free_name(&[&dir], name)?;
+        let file = free_name(&dir, name)?;
         match dir.write_new(file_leaf(&file)?, bytes) {
             Ok(()) => return Ok(file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
@@ -186,17 +186,10 @@ pub(super) fn write_export(host: &dyn Host, name: &str, bytes: &[u8]) -> io::Res
     }
 }
 
-fn free_name(dirs: &[&DataDir], name: &str) -> io::Result<String> {
+fn free_name(dir: &DataDir, name: &str) -> io::Result<String> {
     let error = std::cell::OnceCell::new();
     let file = sch::export_name(name, false, |candidate| {
-        match file_leaf(candidate).and_then(|leaf| {
-            for dir in dirs {
-                if dir.occupied(leaf)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }) {
+        match file_leaf(candidate).and_then(|leaf| dir.occupied(leaf)) {
             Ok(exists) => exists,
             Err(e) => {
                 let _ = error.set(e);
@@ -418,8 +411,9 @@ pub(super) struct QuillReceipt {
     pub size: [i32; 3],
 }
 
-/// Both quill actions use one per-owner destination. Nothing is captured before slot and
-/// destination admission; nothing is written or retired before the actual gzip byte check.
+/// `ServerSchematicLoader.handleInstantSchematic`: the file the client named, replaced in the
+/// owner's upload folder. Nothing is captured before slot and destination admission; nothing is
+/// written or retired before the actual gzip byte check.
 pub(super) fn capture_to_upload(
     instance: &Path,
     owner: &str,
@@ -432,10 +426,8 @@ pub(super) fn capture_to_upload(
         return Ok(None);
     };
     let owner = owner_leaf(owner)?;
-    let root = folder(instance, true)?;
-    let dir = owner_folder(&root, owner, true)?;
-    // Preserve independent local files, including those with the same requested slug.
-    let file = free_name(&[&dir, &root], name)?;
+    let dir = owner_folder(&folder(instance, true)?, owner, true)?;
+    let file = sch::export_name(name, true, |_| false);
     let plan = UploadPlan::new(&dir, file_leaf(&file)?, SchematicUpload::Instant)?;
     let (size, bytes) = capture(access)
         .and_then(|structure| Some((structure.size, encode_structure(&structure)?)))
@@ -674,7 +666,7 @@ mod tests {
         );
         assert!(matches!(too_big, Err(UploadError::TooLarge(n)) if n > UPLOAD_BYTES));
         assert_eq!(read_bounded(&dir, oldest).unwrap(), b"existing");
-        assert!(!dir.occupied(file_leaf("build_1.nbt").unwrap()).unwrap());
+        assert!(!dir.occupied(file_leaf("build.nbt").unwrap()).unwrap());
         assert_eq!(
             dir.regular_files(sch::valid_file).unwrap().len(),
             sch::MAX_SCHEMATICS
@@ -703,7 +695,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (receipt.slot, receipt.file.as_str(), receipt.size),
-            (3, "build_1.nbt", [20; 3])
+            (3, "build.nbt", [20; 3])
         );
         assert!(!dir.occupied(oldest).unwrap());
         assert_eq!(
@@ -718,6 +710,43 @@ mod tests {
         assert_eq!(
             read_bounded(&root, file_leaf("build.nbt").unwrap()).unwrap(),
             b"independent"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_save_keeps_blocks_and_entities_in_the_local_folder_only() {
+        let instance = TempDir::new("create-local-save");
+        let stone = sch::PaletteState::new("minecraft:stone".into(), BTreeMap::new()).unwrap();
+        let mut structure = Structure::capture([1; 3], [([0; 3], stone, sch::Class::Full)]);
+        structure.entities = vec![sch::EntityInfo {
+            pos: [0.5; 3],
+            block_pos: [0; 3],
+            nbt: Nbt::Compound(BTreeMap::from([
+                ("id".into(), Nbt::String("minecraft:armor_stand".into())),
+                ("Invisible".into(), Nbt::Byte(1)),
+            ])),
+        }];
+        let bytes = encode_structure(&structure).unwrap();
+        assert_eq!(
+            write_export(instance.path(), "build", &bytes).unwrap(),
+            "build.nbt"
+        );
+        assert_eq!(
+            write_export(instance.path(), "build", &bytes).unwrap(),
+            "build_1.nbt"
+        );
+        let root = folder(instance.path(), false).unwrap();
+        for file in ["build.nbt", "build_1.nbt"] {
+            assert_eq!(
+                read_structure(&root, file_leaf(file).unwrap()),
+                Some(structure.clone())
+            );
+        }
+        assert!(
+            !instance
+                .path()
+                .join("sunrise-mod-data/create/schematics/uploaded")
+                .exists()
         );
     }
 

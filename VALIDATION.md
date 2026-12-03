@@ -33,6 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
+
+In game on Dev `814d486`: host client plus a second client (`--server`, its own `--game-dir`), a 3 by 1 by 3 area holding an oak planks block and an armor stand.
+
+| Case | Result |
+|---|---|
+| Host: two corner clicks, a third click, a typed name, Enter | `sunrise-mod-data/create/schematics/<name>.nbt` written in the host's game folder: size 3, 1, 3, one `oak_planks` and one `armor_stand` in `entities`. Nothing else was written under the game folder |
+| Non-host survival guest: the same | The file was written in the guest's own game folder (`gq1.nbt`: the same size, block and entity) and nothing in the host's folder or the world's |
+| The "Convert and upload" button | Not run |
+| A selection one block high on the first try | Both clicks took the same block (my aim, not the code); aiming from above gave the 3 by 3 area |
+
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
