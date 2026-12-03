@@ -305,6 +305,9 @@ pub struct Dimension {
     creative_tank_saved: HashMap<[i32; 3], crate::tank::Multi>,
     /// Tank blocks clients must see again (a controller's fluid, or none).
     pub tank_changes: Vec<[i32; 3]>,
+    /// Tank blocks whose clients restart their drawn level at the fill
+    /// (`FluidTankBlockEntity.forceFluidLevelUpdate`): a tank formed, split or loaded.
+    pub tank_forced: Vec<[i32; 3]>,
     /// Tank blocks whose `top`, `bottom` and `shape` follow their tank again.
     pub tank_states: Vec<[i32; 3]>,
     /// Windmill bearings whose sails are assembled, by bearing; loaded ones wait for their
@@ -5919,6 +5922,7 @@ impl CreateWorld {
         }
         for p in d.tanks.touched.drain(..) {
             d.tank_changes.push(p);
+            d.tank_forced.push(p);
             d.tank_states.push(p);
             d.boiler_checks.push(p);
             if save {

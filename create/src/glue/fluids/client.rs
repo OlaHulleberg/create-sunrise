@@ -10,6 +10,7 @@ use crate::platform::{
     ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
 };
 use create_engine::Block;
+use create_engine::chase::{ExpChase, TankLevel};
 use create_engine::fluids::{Pointer, pointer_offset, valve_pipe_axis};
 use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
@@ -55,32 +56,25 @@ struct Valve {
     speed: f32,
 }
 
-/// A boiler's gauge on a client (`BoilerData.gauge`, chased at 0.125 a tick, `Chaser.EXP`): where
-/// it set off from and when, the level it chases, and whether it is there.
-#[derive(Clone, Copy)]
-struct Gauge {
-    from: f32,
-    since: f64,
-    target: f32,
-    settled: bool,
-}
-
-impl Gauge {
-    /// Where the dial is at animation time `now`: each tick it moves an eighth of the way left.
-    fn at(&self, now: f64) -> f32 {
-        let ticks = (now - self.since).max(0.0);
-        self.target + (self.from - self.target) * 0.875f64.powf(ticks) as f32
-    }
-}
-
 thread_local! {
     static VALVES: RefCell<HashMap<[i32; 3], Valve>> = RefCell::new(HashMap::new());
-    static GAUGES: RefCell<HashMap<[i32; 3], Gauge>> = RefCell::new(HashMap::new());
+    /// Boilers' gauges (`BoilerData.gauge`) by the position their draw is given.
+    static GAUGES: RefCell<HashMap<[i32; 3], ExpChase>> = RefCell::new(HashMap::new());
+    /// Tanks' levels by the position their draw is given: a carried tank's is its own, within its
+    /// structure's.
+    static LEVELS: RefCell<HashMap<[i32; 3], TankLevel>> = RefCell::new(HashMap::new());
+}
+
+/// The tanks and boilers drawn at `positions` (a structure's carried blocks) are no longer drawn.
+pub(crate) fn forget_drawn(positions: &[[i32; 3]]) {
+    LEVELS.with_borrow_mut(|l| l.retain(|k, _| !positions.contains(k)));
+    GAUGES.with_borrow_mut(|g| g.retain(|k, _| !positions.contains(k)));
 }
 
 pub(super) fn reset() {
     VALVES.with_borrow_mut(HashMap::clear);
     GAUGES.with_borrow_mut(HashMap::clear);
+    LEVELS.with_borrow_mut(HashMap::clear);
     super::engine::reset_client();
 }
 
@@ -100,6 +94,12 @@ fn shown_hose(entity: crate::glue::EntityData<'_>) -> Option<(f32, f32, i64)> {
     }
 }
 
+/// Whether the tank or boiler drawn at `pos` is still easing to its level or gauge.
+pub(crate) fn easing(pos: [i32; 3]) -> bool {
+    GAUGES.with_borrow(|g| g.get(&pos).is_some_and(|g| !g.settled()))
+        || LEVELS.with_borrow(|l| l.get(&pos).is_some_and(|l| !l.settled()))
+}
+
 /// Whether the block entity of `block` at `pos` moves this frame: a valve's pointer turning, a
 /// hose going up or down.
 pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
@@ -113,7 +113,7 @@ pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>
         Block::SteamEngine => super::engine::animated(entity),
         Block::Spout => super::spouted::animated(entity),
         Block::SteamWhistle => whistle_blows(entity.nbt()).is_some_and(|(on, _)| on),
-        Block::FluidTank => GAUGES.with_borrow(|g| g.get(&pos).is_some_and(|g| !g.settled)),
+        Block::FluidTank => easing(pos),
         Block::GlassFluidPipe => super::flows::animated(entity),
         _ => false,
     }
@@ -270,9 +270,9 @@ impl FluidEntity {
     }
 }
 
-/// `FluidTankRenderer`: the fluid's box over the whole tank from its controller. Water and lava
-/// are drawn as the game draws a still fluid (water in its default colour); Create's own as their
-/// fluid's still texture on a block model stretched to the box.
+/// `FluidTankRenderer`: the fluid's box over the whole tank from its controller, up to its eased
+/// level. Water and lava are drawn as the game draws a still fluid (water in its default colour);
+/// Create's own as their fluid's still texture on a block model stretched to the box.
 fn draw_tank(event: &mut crate::glue::Submit<'_>) {
     let Some(m) = shown_tank(event.entity) else {
         return;
@@ -283,14 +283,41 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
         }
         return;
     }
-    if draw_tank_fluid(&mut *event.draw, &m) {
+    let forced = match event.entity.nbt().get(&super::FORCE_LEVEL_KEY.into()) {
+        Some(Tag::Int(n)) => *n,
+        _ => 0,
+    };
+    let (level, settled) = tank_level(
+        event.pos,
+        (m.width, m.height),
+        forced,
+        create_engine::tank::fill_state(&m),
+        event.draw.animation_time(),
+    );
+    if draw_tank_fluid(&mut *event.draw, &m, level) && settled {
         event.draw.keep();
     }
 }
 
-/// `FluidTankRenderer.renderFluid`: the fluid's box over the whole tank `m`. Whether it drew.
-fn draw_tank_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext, m: &Multi) -> bool {
-    let Some((min, max)) = create_engine::tank::fluid_box(m) else {
+/// `FluidTankBlockEntity.fluidLevel` of the tank drawn at `pos` at animation time `now`, and
+/// whether it has arrived (`create_engine::chase::TankLevel`).
+fn tank_level(pos: [i32; 3], size: (u8, u8), forced: i32, fill: f32, now: f64) -> (f32, bool) {
+    LEVELS.with_borrow_mut(|levels| {
+        levels
+            .entry(pos)
+            .or_insert_with(|| TankLevel::new(size, forced, fill, now))
+            .at(size, forced, fill, now)
+    })
+}
+
+/// `FluidTankRenderer.renderFluid`: the fluid's box over the whole tank `m` up to `level`. Whether
+/// it drew.
+fn draw_tank_fluid(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    m: &Multi,
+    level: f32,
+) -> bool {
+    let Some((min, max)) = create_engine::tank::fluid_box(m, level) else {
         return false;
     };
     let Some(fluid) = m.tank.fluid else {
@@ -538,11 +565,8 @@ fn draw_whistle(event: &mut crate::glue::Submit<'_>, info: &StateInfo) {
 
 /// `FluidTankRenderer.renderAsBoiler`: on each side its gauge is not hidden on, the gauge and its
 /// dial at the middle of the bottom layer, the dial turned by the boiler's level (a passive
-/// boiler an eighth, else its heat over the most its size allows). The dial is drawn at that
-/// level, without `gauge`'s chase to it.
-/// `BoilerRenderer` for a controller without windows: its gauges and their dials, each dial
-/// swinging to the boiler's level (`gauge.chase(target, .125, EXP)` as the boiler's data comes).
-/// Whether it stands still (it may be kept).
+/// boiler an eighth, else its heat over the most its size allows), swinging to it as the data
+/// comes (`gauge.chase(target, .125, EXP)`). Whether it stands still (it may be kept).
 fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Multi) -> bool {
     let Some(Tag::IntArray(v)) = event.entity.nbt().get(&super::BOILER.into()) else {
         GAUGES.with_borrow_mut(|g| g.remove(&event.pos));
@@ -581,23 +605,11 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
     let now = event.draw.animation_time();
     let (progress, settled) = GAUGES.with_borrow_mut(|g| {
         // A gauge first seen sets off from empty (`LerpedFloat` starts at 0).
-        let gauge = g.entry(event.pos).or_insert(Gauge {
-            from: 0.0,
-            since: now,
-            target: progress,
-            settled: false,
-        });
-        if gauge.target != progress {
-            *gauge = Gauge {
-                from: gauge.at(now),
-                since: now,
-                target: progress,
-                settled: false,
-            };
-        }
-        let at = gauge.at(now);
-        gauge.settled = (at - gauge.target).abs() < 1.0 / 512.0;
-        (if gauge.settled { gauge.target } else { at }, gauge.settled)
+        let gauge = g
+            .entry(event.pos)
+            .or_insert_with(|| ExpChase::starting_at(0.0, now));
+        gauge.chase(progress, 0.125, now);
+        (gauge.shown(now), gauge.settled())
     });
     let w = f32::from(m.width);
     let draw = &mut *event.draw;
@@ -641,5 +653,30 @@ pub(crate) fn draw_carried(
             | Block::SmartFluidPipe
     ) {
         FluidEntity.submit(host, event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_carried_tank_has_a_level_of_its_own() {
+        let carried = [9, 1 << 20, 0];
+        tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
+        assert_eq!(tank_level(carried, (1, 1), 0, 0.5, 100.0), (0.5, true));
+    }
+
+    #[test]
+    fn a_carried_block_is_easing_only_while_its_tank_is() {
+        // A flywheel or an engine has no level: it never counts as easing.
+        assert!(!easing([5, 1 << 20, 0]));
+        let at = [6, 1 << 20, 0];
+        tank_level(at, (1, 1), 0, 0.75, 100.0);
+        assert!(!easing(at));
+        tank_level(at, (1, 1), 0, 0.25, 200.0);
+        assert!(easing(at));
+        tank_level(at, (1, 1), 0, 0.25, 220.0);
+        assert!(!easing(at));
     }
 }

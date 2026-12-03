@@ -782,6 +782,8 @@ fn is_controls(b: &Drawn) -> bool {
 }
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
+/// Whether a tank or boiler in it is still easing to its level, so that what is drawn is not
+/// kept (the other block entities draw the same each frame, or say so themselves).
 pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -789,7 +791,8 @@ pub(crate) fn draw_blocks(
     blocks: &[Drawn],
     actors: Option<&Frame<'_>>,
     lighting: Lighting,
-) {
+) -> bool {
+    let mut animated = false;
     let own = draw.light();
     // The level once for the whole structure: each block reads its light from it.
     let level = matches!(lighting, Lighting::Sampled(_))
@@ -812,7 +815,7 @@ pub(crate) fn draw_blocks(
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity) {
-            draw_carried(host, draw, anchor, b, block, EntityData::new(entity));
+            animated |= draw_carried(host, draw, anchor, b, block, EntityData::new(entity));
         }
         draw.block(b.state);
         if let Some((block, info)) = b.create {
@@ -867,6 +870,7 @@ pub(crate) fn draw_blocks(
         draw.pop();
     }
     draw.set_light(own);
+    animated
 }
 
 /// A vanilla block whose block entity draws all of it (`RenderShape.ENTITYBLOCK_ANIMATED`: a
@@ -941,7 +945,7 @@ fn drawn_by_movement(block: create_engine::Block) -> bool {
 /// `BlockEntityRenderHelper.renderBlockEntities` for one block of a structure: what its block
 /// entity held, drawn by each subsystem as its renderer draws it (`Subsystem::draw_carried`),
 /// for a position of its own far from the world's blocks (`anchor`, the block's offset, and
-/// far up), with the structure keeping what it draws.
+/// far up), with the structure keeping what it draws. Whether a tank or boiler in it is still easing.
 fn draw_carried(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -949,15 +953,11 @@ fn draw_carried(
     b: &Drawn,
     block: create_engine::Block,
     entity: crate::glue::EntityData<'_>,
-) {
+) -> bool {
     if drawn_by_movement(block) {
-        return;
+        return false;
     }
-    let pos = [
-        anchor[0] + b.at[0] as i32,
-        anchor[1] + b.at[1] as i32 + CARRIED_UP,
-        anchor[2] + b.at[2] as i32,
-    ];
+    let pos = carried_pos(anchor, b);
     let name = format!("create:{}", block.name());
     let mut inner = Unkept(draw, false);
     let mut event = crate::glue::Submit {
@@ -970,6 +970,23 @@ fn draw_carried(
     for s in super::super::SUBSYSTEMS {
         s.draw_carried(host, block, &mut event);
     }
+    super::super::fluids::client::easing(pos)
+}
+
+/// The position block `b` of the structure at `anchor` is drawn at, as a block entity.
+fn carried_pos(anchor: [i32; 3], b: &Drawn) -> [i32; 3] {
+    [
+        anchor[0] + b.at[0] as i32,
+        anchor[1] + b.at[1] as i32 + CARRIED_UP,
+        anchor[2] + b.at[2] as i32,
+    ]
+}
+
+/// The structure of `anchor` with `blocks` is no longer drawn: what the fluid renderer kept for
+/// its tanks goes.
+pub(crate) fn forget_carried<'a>(anchor: [i32; 3], blocks: impl IntoIterator<Item = &'a Drawn>) {
+    let positions: Vec<[i32; 3]> = blocks.into_iter().map(|b| carried_pos(anchor, b)).collect();
+    super::super::fluids::client::forget_drawn(&positions);
 }
 
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level.
@@ -1291,9 +1308,11 @@ fn submit(
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
-                    draw.keep();
+                    if !animated {
+                        draw.keep();
+                    }
                 }
             }
             Shape::Clock {
@@ -1304,6 +1323,7 @@ fn submit(
                 speeds,
                 since,
             } => {
+                let mut animated = false;
                 for (is_hour, blocks, angle, rate) in [
                     (true, hour, angles.0, speeds.0),
                     (false, minute, angles.1, speeds.1),
@@ -1314,10 +1334,12 @@ fn submit(
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
-                    draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                 }
-                draw.keep();
+                if !animated {
+                    draw.keep();
+                }
             }
             Shape::Glide {
                 blocks,
@@ -1853,8 +1875,9 @@ impl BlockEntityPart for StructurePart {
         let Some(Tag::Compound(structure)) = super::super::kinetics::synced(entity.nbt(), KEY)
         else {
             draw_bearing_top(host, event.draw, top);
-            if SHOWN.with_borrow_mut(|s| s.remove(&event.pos).is_some()) {
+            if let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&event.pos)) {
                 actor_draw::client_forget(event.pos);
+                forget_carried(event.pos, shape_blocks(&gone.shape));
             } else {
                 draw_resting(host, event);
             }

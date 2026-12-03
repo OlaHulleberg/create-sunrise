@@ -8,7 +8,8 @@
 //! `sync_cart`: the same rows a bearing's structure sends, `draw::blocks_tags`) when its blocks
 //! change, and again when a tank it carries changed, on `MountedStorageManager`'s cooldown. A
 //! client tick records what they draw (`client_tick`, `draw::draw_blocks` into a `Recorder`:
-//! `renderBlockEntities` reads the level, which `submit` cannot), and `submit` replays the
+//! `renderBlockEntities` reads the level, which `submit` cannot; a carried tank still easing to its
+//! level is recorded again each tick), and `submit` replays the
 //! recording under the pose the structure has. A carriage's comes from the client's train store
 //! (`client::carriage_now`) with the portal's cutoff (`isHiddenInPortal`: the blocks it hides are
 //! left out of the recording, a bogey over the seam is not drawn); a cart's is synced beside its
@@ -478,6 +479,9 @@ struct Parsed {
     /// Whether anything in them moves: actors, controls, a blaze burner. Other block entities draw the
     /// same each tick, so their recording is made once.
     animated: bool,
+    /// Whether a tank or boiler in them was still easing to its level when they were recorded,
+    /// so that the next tick records them again.
+    easing: bool,
     /// The cutoff the blocks were taken for; none until recorded.
     range: Option<LocalRange>,
 }
@@ -519,6 +523,8 @@ pub fn client_tick(host: &dyn ClientHost) {
         for id in stale {
             if let Some(p) = parsed.remove(&id) {
                 actor_draw::client_forget(p.anchor);
+                // Every block, the portal's cutoff too: it hid some after they were drawn.
+                draw::forget_carried(p.anchor, &draw::drawn_blocks(host, &p.shown.data, ""));
             }
         }
         for (id, shown) in queued {
@@ -529,6 +535,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                     shown,
                     blocks: Vec::new(),
                     animated: false,
+                    easing: false,
                     range: None,
                 },
             );
@@ -576,6 +583,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 });
                 p.range = Some(range);
             } else if !p.animated
+                && !p.easing
                 && shared()
                     .entries
                     .get(id)
@@ -596,7 +604,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 camera,
                 elevator: None,
             };
-            draw::draw_blocks(
+            p.easing = draw::draw_blocks(
                 host,
                 &mut recorder,
                 p.anchor,

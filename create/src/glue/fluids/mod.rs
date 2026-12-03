@@ -73,7 +73,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::parts::StateInfo;
 use create_engine::tank::{Codes, Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 pub use client::animated;
@@ -715,17 +715,36 @@ fn send_tank_changes(lv: &mut ServerLevel<'_>) {
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
+    let forced = with_world(|w| std::mem::take(&mut w.dims[dim].tank_forced)).unwrap_or_default();
     for (pos, m) in changed {
-        set_shown_tank(lv, pos, m.as_ref());
+        let force = forced.contains(&pos).then(|| {
+            FORCE_LEVEL.set(FORCE_LEVEL.get() + 1);
+            FORCE_LEVEL.get()
+        });
+        set_shown_tank(lv, pos, m.as_ref(), force);
     }
 }
 
-/// Puts tank `m` (none: no tank) in the data of the block entity at `pos`, for its clients.
-fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>) {
+thread_local! {
+    /// The last `FORCE_LEVEL_KEY` number given, so that each forcing has one of its own.
+    static FORCE_LEVEL: Cell<i32> = const { Cell::new(0) };
+}
+
+/// The key of the number of the last time a tank's clients were told to restart its level at the
+/// fill (`ForceFluidLevel`): a client that sees a number it has not drawn restarts.
+pub const FORCE_LEVEL_KEY: &str = "ForceFluidLevel";
+
+/// Puts tank `m` (none: no tank) in the data of the block entity at `pos`, for its clients, with
+/// the number of this forcing of its level when it is formed or re-formed.
+fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>, force: Option<i32>) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let _ = entity.merge_data(&mut *lv.host, tank_data(m));
+    let mut data = tank_data(m);
+    if let Some(n) = force {
+        data.insert(FORCE_LEVEL_KEY.into(), Tag::Int(n));
+    }
+    let _ = entity.merge_data(&mut *lv.host, data);
 }
 
 /// The data a block entity shows its clients of tank `m` (none: no tank).

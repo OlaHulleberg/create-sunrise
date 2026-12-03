@@ -425,7 +425,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
                 },
                 ..m
             });
-        super::set_shown_tank(lv, pos, m.as_ref());
+        super::set_shown_tank(lv, pos, m.as_ref(), None);
     }
     let now = lv.game_time();
     for pos in hoses {

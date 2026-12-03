@@ -33,6 +33,21 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## Tank level easing (#721) in game on Dev `ba1f24e` (branch `cs-integrator-tank-easing`)
+
+| Case | Create | Port |
+|---|---|---|
+| Window tank filled by a bucket (1000 mB), 14 screenshots about 0.07 s apart | the surface rises by halves each tick, no jump | the window goes from empty to a thin line of water over the frames, no jump (`shots/tank-easing/ease_00.png` to `ease_13.png`); the steps are too small to read per tick |
+| Tank formed (a second tank placed) | `ForceFluidLevel` is sent when a tank is formed | the tank data carries `ForceFluidLevel` (1 and 8 on two tanks formed in the world), seen in `data get` |
+| A full tank broken and an empty one placed at the same spot | starts at its fill | empty in the first frame and stays so (`shots/tank-easing/replaced_00.png` to `replaced_05.png`); unit test `a_tank_replaced_at_the_same_spot_and_size_starts_at_its_fill` |
+| A second tank placed on a full one | forming does not ease | shows its half fill in the first frame (`merge_00.png`, `merge_05.png`) |
+| Mechanical bearing (motor below, redstone block) carrying a window tank, assembled and turning | the tank draws and turns with the structure | draws and turns, window not blank or frozen (`bearing_00.png`, `bearing_03.png`); the bucket fill before assembling was not confirmed by `data get`, so how much water it carried was not read |
+| Filled tank (8000 mB) in the world loaded again | shows its fill at once | shows water in its window after the load (`join_full.png`, taken about 20 s after join, so the first frame was not caught) |
+| A structure carrying a tank is kept again once the tank settles | the contraption is not redrawn every tick | bearing carrying a window tank, assembled and turning: the keep decision logged once, `easing=false`, then no more draws (the tank was full before assembling, so it was never easing). Unit test `a_carried_block_is_easing_only_while_its_tank_is` (a flywheel or engine never counts as easing, a tank only until it settles). A bearing's carried tank cannot be changed in game (no interface engages it), so that path is covered by the unit test only |
+| Cart carrying a window tank, a flywheel and a portable fluid interface, parked at a stationary interface fed by a pump from a source tank (8000 mB, drains about 330 mB a second) | the carried tank's level eases after each sync and then settles | with a temporary log of `p.easing` at each recording of the structure: `easing=true` for 3 recordings after each sync, then `easing=false` until the next one (cooldown), repeated each time; the flywheel never made it true. The structure is still recorded every tick, because the carried interface is an actor, so "kept again" shows in the flag, not in the recording count |
+
+Not run: the boiler gauge (the shared chase is unit tested), a bearing carrying a spout or an engine.
+
 ## A powered interface on a train carriage (#724) on Dev `ba1f24e` (branch `cs-integrator-powered-interface`)
 
 | Case | Create | Port |
