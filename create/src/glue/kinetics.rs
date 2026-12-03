@@ -1177,10 +1177,10 @@ impl BlockEntityPart for KineticEntity {
 
     fn pre_remove_side_effects(
         &self,
-        _level: &mut dyn crate::platform::LevelRandomHost,
+        level: &mut dyn crate::platform::LevelRandomHost,
         event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
     ) {
-        super::processing::spill_removed(event);
+        super::processing::spill_removed(level, event);
     }
 
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {

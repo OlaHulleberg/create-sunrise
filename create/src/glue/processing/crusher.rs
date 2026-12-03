@@ -8,7 +8,7 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::{LevelLists as _, OwnedStack as _};
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::states;
-use crate::glue::world::{level_index, try_with_world, with_world};
+use crate::glue::world::{known_level_index, level_index, try_with_world, with_world};
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockPart, BlockState,
     CollisionShapeEvent, Compound, EntityInsideEvent, EntityJoinLevelEvent, EntityRef, Holder,
@@ -171,13 +171,13 @@ impl BlockPart for Passage {
             *event.shape = Some(crate::platform::VoxelShape::empty());
             return;
         }
-        if try_with_world(|w| {
-            w.dims.iter().any(|dim| {
-                dim.crushers
-                    .get(&pos)
-                    .is_some_and(|(c, _)| c.entity == Some(entity))
-            })
-        }) == Some(true)
+        // One position exists in every level: only the controller of the level the query is in
+        // takes the entity (`CollisionQuery::dimension`).
+        if event
+            .query
+            .dimension()
+            .and_then(known_level_index)
+            .is_some_and(|dim| holds_entity(dim, pos, entity) == Some(true))
         {
             *event.shape = Some(crate::platform::VoxelShape::empty());
         }
@@ -192,19 +192,23 @@ impl BlockPart for Passage {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
-        if try_with_world(|w| {
-            w.dims[dim]
-                .crushers
-                .get(&pos)
-                .is_some_and(|(c, _)| c.entity == Some(event.entity as u32))
-        }) == Some(true)
-        {
+        if holds_entity(dim, pos, event.entity as u32) == Some(true) {
             let multiplier = crusher::stuck_multiplier(facing);
             event.run_before(InsideEffect::Freeze, move |view| {
                 view.make_stuck_in_block(multiplier);
             });
         }
     }
+}
+
+/// Whether the controller at `pos` of level `dim` holds `entity`.
+fn holds_entity(dim: usize, pos: [i32; 3], entity: u32) -> Option<bool> {
+    try_with_world(|w| {
+        w.dims[dim]
+            .crushers
+            .get(&pos)
+            .is_some_and(|(c, _)| c.entity == Some(entity))
+    })
 }
 
 /// `updateControllers` for the wheel (or the place a wheel left) at `pos`.
@@ -582,5 +586,55 @@ fn crush_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, entity: En
     let _ = entity.hurt(&mut *lv.host, CRUSH, CRUSHING_DAMAGE, None, None);
     if living.is_some_and(|l| l.alive(&*lv.host) != Some(true)) {
         entity.teleport_to(&mut *lv.host, out, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::world::{CreateWorld, StateTable};
+
+    fn empty_world() -> CreateWorld {
+        CreateWorld::new(StateTable::new(
+            10,
+            [(
+                "create:crushing_wheel_controller",
+                [("facing", "down")].into_iter(),
+            )]
+            .into_iter(),
+        ))
+    }
+
+    /// One position exists in every level: a controller holds only the entity of its own level.
+    #[test]
+    fn a_controller_holds_the_entity_of_its_own_level() {
+        let pos = [0, 64, 0];
+        let mut world = empty_world();
+        world.dims[0].crushers.insert(
+            pos,
+            (
+                crusher::Crusher {
+                    entity: Some(7),
+                    ..crusher::Crusher::default()
+                },
+                64.0,
+            ),
+        );
+        world.dims[1].crushers.insert(
+            pos,
+            (
+                crusher::Crusher {
+                    entity: Some(8),
+                    ..crusher::Crusher::default()
+                },
+                64.0,
+            ),
+        );
+        crate::glue::world::with_test_world(world, || {
+            assert_eq!(holds_entity(0, pos, 7), Some(true));
+            assert_eq!(holds_entity(1, pos, 7), Some(false));
+            assert_eq!(holds_entity(1, pos, 8), Some(true));
+            assert_eq!(holds_entity(2, pos, 7), Some(false));
+        });
     }
 }

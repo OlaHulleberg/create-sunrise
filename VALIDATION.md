@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
+
+The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the
+`pre_remove_side_effects` call and the `CollisionQuery` name (`create/src/glue/processing/mod.rs`,
+`create/src/glue/processing/crusher.rs`), keyed through `LevelRandomHost::dimension` and `CollisionQuery::dimension`.
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`, a new creative world (single player, cheats on) on the
+harness's headless Weston with the GPU renderer, the mod built and staged by `cargo-sunrise-mod-814d486 run`:
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (456 glue tests, including `a_removal_reads_the_record_of_its_own_level`, `a_controller_holds_the_entity_of_its_own_level`, `a_level_key_names_the_index_of_its_level`, `a_level_is_found_by_name_without_opening_a_second_copy`, `a_level_named_inside_a_write_is_found_only_once_opened`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+
+A stone platform at y 99 in the overworld and in the Nether, the two levels' blocks at the same coordinates. Each
+deployer was filled by right-clicking its front face (facing up), then broken at the same place; each crushing wheel
+pair (two wheels at x 44, y 100, z 44 and 46, `axis=x`, a creative motor on the outer face of each, the controller
+between) was fed a summoned item stack.
+
+| Case | Result |
+|---|---|
+| Deployer at (40, 100, 40) in the overworld, holding a diamond, broken | Its own diamond dropped: `drops {"minecraft:diamond":1}`, on the ground at (40.98, 100, 41.05) |
+| Deployer at (40, 100, 40) in the Nether, holding two emeralds, broken | Its own two emeralds dropped: `drops {"minecraft:emerald":2}`, on the ground at (39.61, 100, 40.92); the overworld's diamond was not touched |
+| Crusher at (44, 100, 44)-(44, 100, 46) in the Nether, controller at (44, 100, 45) `valid=true`, fed 2 cobblestone | 2 gravel out at (42.00, 100, 45.5) in the Nether; its own item |
+| The same crusher in the overworld, `valid=true`, fed 3 cobblestone | 3 gravel out at (42.43, 100, 45.5) in the overworld; the Nether's 2 gravel stayed in the Nether |
+| Back in the Nether after the overworld crush and the overworld deployer's break | Still 2 emeralds and 2 gravel, at the same coordinates, all in the Nether |
+
+Screenshots under `shots/cs-dimension-keyed-lookups/`: `overworld-deployer-held.png` and `nether-deployer-held.png`
+(each deployer holding its item), `overworld-deployer-drop.png` and `nether-deployer-drop.png` (the drops on the
+ground), `overworld-crusher-items.png` and `nether-crusher-items.png` (each crusher with its own results),
+`nether-keeps-its-own-items.png` and `nether-after-overworld-deployer.png` (the Nether's items after the overworld's
+crusher and deployer ran).
+
+Not done: a removal with side effects skipped (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`, which lets a record from one
+level survive into another level's call) was not staged; both removals in this run were their own level's.
+
 ## Checks
 
 In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `create/.sunrise/`, and the other
