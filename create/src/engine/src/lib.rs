@@ -33,6 +33,7 @@ pub mod crafter;
 pub mod crafter_input;
 pub mod crusher;
 pub mod cuckoo;
+pub mod debug_info;
 pub mod decor;
 pub mod deployer;
 pub mod depot;

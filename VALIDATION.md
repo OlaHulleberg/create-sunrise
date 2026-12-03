@@ -5,7 +5,7 @@ Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 
 (`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
 tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
-In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+In game on `814d486`: see "The pin moved to Dev `814d486`" and "`/create debuginfo`" below. `tools/create-fuzz/`'s Rust checks were run on
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
@@ -365,6 +365,36 @@ the control socket and the server console.
 Not run: the same cases on the old pin (no ba1f24e build of this branch), a projectile other than an arrow, a turning
 gantry or train carriage shoving a body (only the mechanical bearing), and a passenger or the down trip on the
 elevator.
+
+## `/create debuginfo` (row 35, PR L) in game on Dev `814d486` (branch `cs-port-debuginfo`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`, the mod built with `cargo-sunrise-mod-814d486` and staged by
+`hz_stage`, Create 6.0.10's jar by its pinned sha512, driven by the control socket. Single player: a creative world
+under the instance's headless Weston (Intel BMG, GPU). Dedicated server: `hz_server_start hz_debuginfo_srv` with the
+staged app as engine, and a client joined with `--server` as a survival player.
+
+| Case | Result |
+|---|---|
+| `/create debuginfo` in single player | The chat shows "Collecting debug information..." and "Debug information has been copied to your clipboard." (the second in lime); `shots/cs-port-debuginfo/singleplayer_weston.png`, `singleplayer_x11.png` |
+| The report on the clipboard, single player | `Client Info` and `Server Info`, each with Create 6.0.11-0.1.0, Minecraft 26.3, Sunrise 0.1.0 and Other Mods: Sunrise Controllers 0.1.0, Video+ 0.1.0, GeckoLib 5.0.0; saved as `shots/cs-port-debuginfo/singleplayer_report.txt` |
+| `/create debuginfo` as a survival player on the dedicated server | The same two chat lines; `shots/cs-port-debuginfo/dedicated_survival_x11.png` |
+| The report on the clipboard, dedicated server | The same `Client Info`; `Server Info` lists only GeckoLib, because the other two packages are the client's (the API's package list for each side); `shots/cs-port-debuginfo/dedicated_report.txt` |
+| `/create debuginfo` from the dedicated server's console | "create debuginfo copies a player's report; run it as a player", nothing sent |
+
+How the clipboard was read: the harness's Weston is headless and has no seat, so `wl-paste` refuses it ("the
+compositor does not seem to implement seat"), and the game's clipboard backend (arboard) falls back from Wayland
+data-control to X11, where the session has no `DISPLAY`; the copy cannot be checked there, and Create's chat line does
+not look at the result. For the readback the same staged client ran under Xvfb (`DISPLAY=:77`, llvmpipe) and
+`DISPLAY=:77 xclip -selection clipboard -o` printed the report. The chat there shows "copied" above "Collecting";
+Create shows the server's line first, because here the server's chat line is delivered after the payload.
+
+Checks on this branch: `cargo-sunrise-mod-814d486 check` and `build` pass, the built `.smod` reads `made for`
+`814d486a73`; `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` and `test` pass in `create/`
+(453 glue tests) and in `create/src/engine/` (1276 engine tests); `tools/create-data`'s fmt, check, clippy, tests
+(60) and `registry --check` pass.
+
+Not run: a second player running the command at once, and `/create debuginfo` on a server whose client has no Create
+(the payload is simply missed).
 
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 

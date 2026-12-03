@@ -159,9 +159,6 @@ API, and remove it once the API has it and the port uses it.
 
 ## Client
 
-- **Setting the clipboard when a server reply to the player's own command arrives**: `/create debuginfo` can't copy
-  its report. Create uses: a Catnip clientbound payload whose handler calls vanilla `KeyboardHandler.setClipboard`
-  ([`ServerDebugInfoPacket.java:41`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/ServerDebugInfoPacket.java#L41)). sunrise-org/sunrise#5088
 
 ## Testing
 
