@@ -31,12 +31,12 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
-    BlockPart, BlockState, ClientHost, Compound, EntityInteractEvent, EntityJoinLevelEvent,
-    EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow, GeneralEntityCategory,
-    GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide, HostTransaction,
-    InteractionResult, ItemPart, ItemStack, MinecartPassEvent, Registrar, RegistrationContext,
-    RemovalReason, ServerHost, SoundSource, SpawnBody, SubmitCustomGeometryEvent, Tag, Text,
-    UseItemOnEvent, UseOnEvent,
+    BlockPart, BlockState, ClientHost, CodecContext, Compound, EntityInteractEvent,
+    EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow,
+    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
+    HostTransaction, InteractionResult, ItemPart, ItemStack, MinecartPassEvent, Registrar,
+    RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
+    SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::cart::{self, Assembler, RailType};
@@ -71,8 +71,8 @@ fn keys() -> Option<Keys> {
 }
 
 const COMPOUND_CODEC: AttachmentCodec<Compound> = AttachmentCodec {
-    encode: |data| Ok(data.clone()),
-    decode: |data| Ok(data.clone()),
+    encode: |data, _| Ok(Some(data.clone())),
+    decode: |data, _| Ok(data.clone()),
 };
 
 #[derive(Clone)]
@@ -81,15 +81,24 @@ enum RiderMotion {
     Live(Arc<OnCart>),
 }
 
-fn encode_motion(motion: &RiderMotion) -> Result<Compound, crate::platform::AttachmentError> {
+fn encode_motion(
+    motion: &RiderMotion,
+    _: &CodecContext,
+) -> Result<Option<Compound>, crate::platform::AttachmentError> {
     let yaw = match motion {
         RiderMotion::Saved(yaw) => *yaw,
         RiderMotion::Live(on) => on.m.turn.yaw,
     };
-    Ok(Compound::from([("Yaw".into(), Tag::Float(yaw.to_bits()))]))
+    Ok(Some(Compound::from([(
+        "Yaw".into(),
+        Tag::Float(yaw.to_bits()),
+    )])))
 }
 
-fn decode_motion(saved: &Compound) -> Result<RiderMotion, crate::platform::AttachmentError> {
+fn decode_motion(
+    saved: &Compound,
+    _: &CodecContext,
+) -> Result<RiderMotion, crate::platform::AttachmentError> {
     match get(saved, "Yaw") {
         Some(Tag::Float(bits)) => Ok(RiderMotion::Saved(crate::glue::finite_f32(f32::from_bits(
             *bits,
@@ -105,7 +114,10 @@ struct PendingDrop {
 }
 
 #[allow(clippy::ptr_arg)]
-fn encode_drops(drops: &Vec<PendingDrop>) -> Result<Compound, crate::platform::AttachmentError> {
+fn encode_drops(
+    drops: &Vec<PendingDrop>,
+    _: &CodecContext,
+) -> Result<Option<Compound>, crate::platform::AttachmentError> {
     let rows = drops
         .iter()
         .map(|drop| {
@@ -114,10 +126,13 @@ fn encode_drops(drops: &Vec<PendingDrop>) -> Result<Compound, crate::platform::A
             Tag::Compound(row)
         })
         .collect();
-    Ok(Compound::from([("Drops".into(), Tag::List(rows))]))
+    Ok(Some(Compound::from([("Drops".into(), Tag::List(rows))])))
 }
 
-fn decode_drops(saved: &Compound) -> Result<Vec<PendingDrop>, crate::platform::AttachmentError> {
+fn decode_drops(
+    saved: &Compound,
+    _: &CodecContext,
+) -> Result<Vec<PendingDrop>, crate::platform::AttachmentError> {
     let Some(Tag::List(rows)) = get(saved, "Drops") else {
         return Err(crate::platform::AttachmentError::Decode);
     };
@@ -251,7 +266,7 @@ impl Cart {
             entity,
             uuid: entity.uuid(host)?,
             pos: entity.position(host)?,
-            velocity: entity.velocity(host).unwrap_or_default(),
+            velocity: entity.delta_movement(host).unwrap_or_default(),
             push: minecart.push(host).unwrap_or_default(),
             fuel: minecart.fuel(host).unwrap_or(0),
             kind,
@@ -560,6 +575,7 @@ impl Subsystem for Carts {
             GeneralSavePolicy::Save,
             false,
             false,
+            true,
             Some(crate::platform::PushReaction::IgnoreEntity),
             5,
             3,
@@ -1358,7 +1374,7 @@ fn tick_stations(lv: &mut ServerLevel<'_>) {
             },
             centre,
         ) {
-            nc.entity.set_velocity(lv.host, motion);
+            let _ = nc.entity.set_delta_movement(lv.host, motion);
         }
     }
 }
@@ -2878,8 +2894,9 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
         return None;
     }
     if cart.fuel > 1 && rail_under(lv, cart.pos).is_some() {
-        cart.entity
-            .set_velocity(lv.host, mounted::normalize(cart.velocity));
+        let _ = cart
+            .entity
+            .set_delta_movement(lv.host, mounted::normalize(cart.velocity));
     }
     if cart.fuel >= 5 {
         return None;
@@ -2935,7 +2952,7 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
             // `internalStall`: the loaded cart stops while the other is missing.
             for u in [a, b] {
                 if let Some(nc) = carts.get(&u) {
-                    nc.entity.set_velocity(lv.host, [0.0; 3]);
+                    let _ = nc.entity.set_delta_movement(lv.host, [0.0; 3]);
                 }
             }
             continue;
@@ -2953,8 +2970,8 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
         let bodies = [body(ca), body(cb)];
         let mut motion = [ca.velocity, cb.velocity];
         if let Some(m) = coupling::soft_step(bodies, f64::from(length)) {
-            ca.entity.set_velocity(lv.host, m[0]);
-            cb.entity.set_velocity(lv.host, m[1]);
+            let _ = ca.entity.set_delta_movement(lv.host, m[0]);
+            let _ = cb.entity.set_delta_movement(lv.host, m[1]);
             motion = m;
         }
         let hard = |nc: &Cart| coupling::Hard {
@@ -2989,7 +3006,7 @@ impl coupling::HardMoves for CouplingMoves<'_, '_> {
     fn put(&mut self, i: usize, pos: [f64; 3]) {
         let entity = self.carts[i].entity;
         entity.teleport_to(self.lv.host, pos, None);
-        entity.set_velocity(self.lv.host, self.motion[i]);
+        let _ = entity.set_delta_movement(self.lv.host, self.motion[i]);
     }
 
     fn move_off_rail(&mut self, i: usize, correction: [f64; 3]) -> [f64; 3] {
@@ -2997,7 +3014,7 @@ impl coupling::HardMoves for CouplingMoves<'_, '_> {
         let host = &mut *self.lv.host;
         let _ = entity.move_by(host, correction, crate::platform::MoveCause::SelfMovement);
         self.motion[i] = self.motion[i].map(|v| v * f64::from(0.95f32));
-        entity.set_velocity(host, self.motion[i]);
+        let _ = entity.set_delta_movement(host, self.motion[i]);
         entity.position(&*host).unwrap_or(self.carts[i].pos)
     }
 }
