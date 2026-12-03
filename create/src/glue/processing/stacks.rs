@@ -7,7 +7,7 @@ use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
     Compound, EntityRef, Hand, Host, HostTransaction, Identifier, ItemEntityRef, ItemKey,
-    ItemStack, PlayerRef, Tag,
+    ItemStack, PlayerRef, ServerHost, Tag,
 };
 use create_engine::processing::Slot;
 
@@ -78,6 +78,14 @@ pub fn limit(host: &dyn Host, id: &str) -> u8 {
     key(host, id)
         .and_then(|k| host.max_stack_size(k))
         .map_or(64, |n| n.clamp(1, 64) as u8)
+}
+
+/// `Entity.setDeltaMovement` on an entity that may be a player, whose own client is told too
+/// (`Entity.syncVelocity`): `set_delta_movement` alone leaves it out.
+pub fn set_velocity(host: &mut dyn ServerHost, entity: EntityRef, velocity: [f64; 3]) {
+    if entity.set_delta_movement(&mut *host, velocity).is_ok() {
+        let _ = entity.sync_velocity(host);
+    }
 }
 
 /// A slot as the processing rules see it.
@@ -302,7 +310,7 @@ impl ServerLevel<'_> {
             item,
             stack: item.stack(host)?,
             at: entity.position(host)?,
-            velocity: entity.velocity(host).unwrap_or_default(),
+            velocity: entity.delta_movement(host).unwrap_or_default(),
         })
     }
 
@@ -326,7 +334,7 @@ impl ServerLevel<'_> {
             }
         }
         if motion != d.velocity {
-            d.entity.set_velocity(&mut *self.host, motion);
+            let _ = d.entity.set_delta_movement(&mut *self.host, motion);
         }
     }
 
@@ -347,7 +355,7 @@ impl ServerLevel<'_> {
         let motion = self
             .host
             .entity(entity)
-            .and_then(|e| e.velocity(&*self.host))
+            .and_then(|e| e.delta_movement(&*self.host))
             .unwrap_or_default();
         let rest = Remainder::of(&*self.host, stack.take());
         for p in rest.past {

@@ -132,11 +132,11 @@ pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEve
         at[1] -= create_engine::deployer::DROP_BELOW_EYES;
         for st in create_engine::deployer::discarded(&dp, Vec::new()) {
             if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
-                let _ = event.effects.spawn_item(stack, at);
+                let _ = event.effects.spawn_item(stack, at, None);
             }
         }
         for stack in overflow {
-            let _ = event.effects.spawn_item(stack, at);
+            let _ = event.effects.spawn_item(stack, at, None);
         }
         return;
     }
@@ -150,6 +150,7 @@ pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEve
                         f64::from(pos[1]) + 0.5,
                         f64::from(pos[2]) + 0.5,
                     ],
+                    None,
                 );
             }
         }
