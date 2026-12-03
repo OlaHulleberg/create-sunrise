@@ -379,7 +379,7 @@ staged app as engine, and a client joined with `--server` as a survival player.
 | The report on the clipboard, single player | `Client Info` and `Server Info`, each with Create 6.0.11-0.1.0, Minecraft 26.3, Sunrise 0.1.0 and Other Mods: Sunrise Controllers 0.1.0, Video+ 0.1.0, GeckoLib 5.0.0; saved as `shots/cs-port-debuginfo/singleplayer_report.txt` |
 | `/create debuginfo` as a survival player on the dedicated server | The same two chat lines; `shots/cs-port-debuginfo/dedicated_survival_x11.png` |
 | The report on the clipboard, dedicated server | The same `Client Info`; `Server Info` lists only GeckoLib, because the other two packages are the client's (the API's package list for each side); `shots/cs-port-debuginfo/dedicated_report.txt` |
-| `/create debuginfo` from the dedicated server's console | "create debuginfo copies a player's report; run it as a player", nothing sent |
+| `/create debuginfo` from the dedicated server's console | vanilla's "A player is required to run this command here" (`permissions.requires.player`), nothing sent; the review replaced the earlier line, not re-run in game |
 
 How the clipboard was read: the harness's Weston is headless and has no seat, so `wl-paste` refuses it ("the
 compositor does not seem to implement seat"), and the game's clipboard backend (arboard) falls back from Wayland
@@ -390,7 +390,7 @@ Create shows the server's line first, because here the server's chat line is del
 
 Checks on this branch: `cargo-sunrise-mod-814d486 check` and `build` pass, the built `.smod` reads `made for`
 `814d486a73`; `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` and `test` pass in `create/`
-(453 glue tests) and in `create/src/engine/` (1276 engine tests); `tools/create-data`'s fmt, check, clippy, tests
+(462 glue tests) and in `create/src/engine/` (1282 engine tests); `tools/create-data`'s fmt, check, clippy, tests
 (60) and `registry --check` pass.
 
 Not run: a second player running the command at once, and `/create debuginfo` on a server whose client has no Create

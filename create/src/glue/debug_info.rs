@@ -26,10 +26,9 @@ impl Subsystem for DebugInfo {
             return Flow::Continue;
         }
         let Some(player) = player_of(event.source) else {
-            let _ = host.commands().feedback(
-                Text::literal("create debuginfo copies a player's report; run it as a player"),
-                false,
-            );
+            let _ = host
+                .commands()
+                .failure(Text::translate("permissions.requires.player", Vec::new()));
             return Flow::Cancel;
         };
         let _ = player.tell(
