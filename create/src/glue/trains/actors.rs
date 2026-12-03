@@ -267,15 +267,10 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 0.75,
                 None,
             );
-            let h = (motion[0] * motion[0] + motion[2] * motion[2])
-                .sqrt()
-                .max(1.0e-9);
-            let push = [
-                motion[0] / h * damage * 4.0,
-                0.25 * damage * 4.0,
-                motion[2] / h * damage * 4.0,
-            ];
-            let _ = e.push(&mut *lv.host, push);
+            // `entity.setDeltaMovement(entityMotion)` and `hurtMarked`: the motion is set, no longer
+            // than 3.
+            let thrown = create_engine::trains::run_over_motion(v, motion, damage);
+            let _ = e.set_delta_movement(&mut *lv.host, thrown);
             let _ = e.sync_velocity(&mut *lv.host);
             let dead = lv
                 .host

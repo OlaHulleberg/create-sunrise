@@ -1,9 +1,35 @@
-//! Trains meeting (`Train.collideWithOtherTrains`, `Train.findCollidingTrain`, `VecHelper`).
+//! Trains meeting (`Train.collideWithOtherTrains`, `Train.findCollidingTrain`, `VecHelper`), and what
+//! a carriage's run-over does to the entity (`ContraptionCollider.handleDamageFromTrain`).
 
 use super::assembly::MAX_ASSEMBLY_LENGTH;
 use super::geometry::{distance, length, sub, unit};
 use super::railway::Railway;
 use crate::bezier::Vec3;
+
+/// `ContraptionCollider.handleDamageFromTrain`'s ending: the motion of an entity a carriage runs
+/// over. `entity` is its motion, `carriage` the carriage's, `damage` the damage done (the length
+/// of the difference of the two, doubled for a monster): the entity's motion, plus the carriage's
+/// direction along the ground and a quarter up, scaled by four times the damage, plus the
+/// difference, and `VecHelper.clamp(.., 3)`: no longer than 3.
+pub fn run_over_motion(entity: Vec3, carriage: Vec3, damage: f64) -> Vec3 {
+    let flat = length([carriage[0], 0.0, carriage[2]]);
+    // `Vec3.normalize`: zero for a vector with no length.
+    let along: Vec3 = if flat < 1.0e-5 {
+        [0.0; 3]
+    } else {
+        [carriage[0] / flat, 0.0, carriage[2] / flat]
+    };
+    let added: Vec3 = std::array::from_fn(|i| {
+        let up = if i == 1 { 0.25 } else { 0.0 };
+        entity[i] + (along[i] + up) * damage * 4.0 + (carriage[i] - entity[i])
+    });
+    let long = length(added);
+    if long > 3.0 {
+        added.map(|v| v / long * 3.0)
+    } else {
+        added
+    }
+}
 
 /// `VecHelper.intersect` in the plane across `Axis.Y`: how far along `r` from `p1` and along
 /// `s` from `p2` the two lines meet; None when parallel.
@@ -160,6 +186,22 @@ mod tests {
     use crate::track_curves::Curves;
     use crate::trains::test_support::{assemble, portal_railway, push, straight};
     use crate::trains::train::{Train, TrainOnTrack};
+
+    #[test]
+    fn a_run_over_pushes_by_the_damage_and_no_more_than_three() {
+        // A carriage at 0.5 a tick over an entity at rest: damage 0.5, so (1, .25, 0) * 2 + (.5, 0, 0).
+        let slow = super::run_over_motion([0.0; 3], [0.5, 0.0, 0.0], 0.5);
+        assert_eq!(slow, [2.5, 0.5, 0.0]);
+        // At 1 a tick it would be (5, 1, 0): cut to 3 along the same line.
+        let fast = super::run_over_motion([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        let long = 26.0_f64.sqrt();
+        assert!((fast[0] - 3.0 * 5.0 / long).abs() < 1e-12);
+        assert!((fast[1] - 3.0 / long).abs() < 1e-12);
+        assert_eq!(fast[2], 0.0);
+        // The entity's own motion and the difference are in it: (0, .5, 0) + (0, .5, 2) + (0, -.5, .5).
+        let moving = super::run_over_motion([0.0, 0.5, 0.0], [0.0, 0.0, 0.5], 0.5);
+        assert_eq!(moving, [0.0, 0.5, 2.5]);
+    }
 
     #[test]
     fn trains_meeting_head_on_crash_and_stop() {
