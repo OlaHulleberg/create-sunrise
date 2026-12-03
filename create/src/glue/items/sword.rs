@@ -167,8 +167,10 @@ fn knock_back(
             [f64::from(yaw.sin()), f64::from(-yaw.cos())],
         );
     }
-    if let Some(v) = attacker.velocity(&*host) {
-        attacker.set_velocity(host, [v[0] * 0.6, v[1], v[2] * 0.6]);
+    if let Some(v) = attacker.delta_movement(&*host) {
+        let _ = attacker.set_delta_movement(host, [v[0] * 0.6, v[1], v[2] * 0.6]);
+        // The attacker is a player, whose own client takes the cut motion only from a sync.
+        let _ = attacker.sync_velocity(host);
     }
     attacker.set_sprinting(host, false);
 }
