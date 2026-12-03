@@ -536,8 +536,8 @@ impl Subsystem for Stock {
         shop::register(r);
         let networks = AttachmentDescriptor::new("create:logistics_networks", Compound::new)
             .serialize(AttachmentCodec {
-                encode: |data| Ok(data.clone()),
-                decode: |data| Ok(data.clone()),
+                encode: |data, _| Ok(Some(data.clone())),
+                decode: |data, _| Ok(data.clone()),
             });
         match r.register_attachment_type(networks) {
             Ok(key) => {

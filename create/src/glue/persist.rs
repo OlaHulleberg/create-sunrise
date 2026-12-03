@@ -25,8 +25,8 @@ static COLUMN: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
 pub fn register(r: &mut dyn Registrar) {
     let descriptor =
         AttachmentDescriptor::new("create:column", Compound::new).serialize(AttachmentCodec {
-            encode: |data| Ok(data.clone()),
-            decode: |data| Ok(data.clone()),
+            encode: |data, _| Ok(Some(data.clone())),
+            decode: |data, _| Ok(data.clone()),
         });
     match r.register_attachment_type(descriptor) {
         Ok(key) => {

@@ -216,7 +216,8 @@ impl BlockPart for RedstoneBlock {
             return;
         };
         let cart = event.entity;
-        let (Some(at), Some(velocity)) = (cart.position(&*host), cart.velocity(&*host)) else {
+        let (Some(at), Some(velocity)) = (cart.position(&*host), cart.delta_movement(&*host))
+        else {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
@@ -227,7 +228,7 @@ impl BlockPart for RedstoneBlock {
             velocity,
             create_engine::cart::RAIL_MAX_SPEED,
         );
-        cart.set_velocity(host, motion);
+        let _ = cart.set_delta_movement(host, motion);
         if let Some(m) = host.minecart(cart)
             && m.kind(&*host) == Some(crate::platform::MinecartKind::Furnace)
         {

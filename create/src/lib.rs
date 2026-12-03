@@ -466,11 +466,13 @@ impl Hooks for Create {
 
     fn entity_leave_level(
         &self,
-        host: &mut dyn ServerHost,
+        host: HostSide,
         event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
-        for s in SUBSYSTEMS {
-            s.entity_leave_level(host, event);
+        if let HostSide::Server(host) = host {
+            for s in SUBSYSTEMS {
+                s.entity_leave_level(&mut *host, event);
+            }
         }
     }
 
@@ -748,50 +750,50 @@ impl Hooks for Create {
 
     fn screen_mouse_button_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_mouse_pressed(host, event))
+        until_cancel(|s| s.screen_mouse_pressed(&*host, event))
     }
 
     fn screen_mouse_button_released_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_mouse_released(host, event))
+        until_cancel(|s| s.screen_mouse_released(&*host, event))
     }
 
     fn screen_mouse_scrolled_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_mouse_scrolled(host, event))
+        until_cancel(|s| s.screen_mouse_scrolled(&*host, event))
     }
 
     fn screen_key_pressed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_key_pressed(host, event))
+        until_cancel(|s| s.screen_key_pressed(&*host, event))
     }
 
     fn screen_key_released_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut crate::platform::ScreenKeyReleasedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_key_released(host, event))
+        until_cancel(|s| s.screen_key_released(&*host, event))
     }
 
     fn screen_char_typed_pre(
         &self,
-        host: &dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.screen_char_typed(host, event))
+        until_cancel(|s| s.screen_char_typed(&*host, event))
     }
 
     fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
