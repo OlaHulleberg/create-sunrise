@@ -275,6 +275,10 @@ pub struct Brass {
     pub connected_right: bool,
     /// `distributionTargets`.
     pub targets: Targets,
+    /// An item handler (`BrassTunnelItemHandler.insertItem`) put a stack in the tunnel's slot,
+    /// which the engine takes as `setStackToDistribute(stack, null)` at the tunnel's next turn,
+    /// once the transaction that wrote it committed (not saved).
+    pub slot_written: bool,
 }
 
 /// `BrassTunnelBlockEntity.distributionTargets`: Java hands out to the outputs found at the
@@ -343,22 +347,23 @@ impl Brass {
             connected_left: saved.connected_left,
             connected_right: saved.connected_right,
             targets: saved.targets,
+            slot_written: false,
         }
     }
 
     /// Whether the tunnel needs ticking (`stackToDistribute` held or `syncedOutputActive`).
     pub fn is_running(&self) -> bool {
-        self.stack.is_some() || self.synced
+        self.stack.is_some() || self.synced || self.slot_written
     }
     /// `BrassTunnelBlockEntity.canInsert`: whether an item entering from `side` is accepted by
     /// the tunnel's own filter and (when distributing) its held slot; false means `stuckAtTunnel`.
     pub fn can_insert(&self, distributing: bool, filter_passes: bool) -> bool {
-        filter_passes && (!distributing || self.stack.is_none())
+        filter_passes && (!distributing || self.holds_nothing())
     }
 
-    /// `getStackToDistribute().isEmpty()`.
+    /// `getStackToDistribute().isEmpty()`, a stack an item handler just put in included.
     pub fn holds_nothing(&self) -> bool {
-        self.stack.is_none()
+        self.stack.is_none() && !self.slot_written
     }
 
     /// `BrassTunnelBlockEntity.canTakeItems`: holds no stack and is not handing out with a
@@ -1026,6 +1031,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_put_in_by_a_handler_gets_the_tunnel_its_turn_and_is_not_overwritten() {
+        // A hopper's insert from above writes the slot without telling the engine: until the
+        // tunnel's turn takes it, the tunnel must still run (or the stack is never handed out)
+        // and refuse a belt's item (`canInsert`, else `setStackToDistribute` overwrites it).
+        let mut b = Brass::default();
+        assert!(!b.is_running());
+        assert!(b.can_insert(true, true));
+        b.slot_written = true;
+        assert!(b.is_running());
+        assert!(!b.holds_nothing());
+        assert!(!b.can_insert(true, true));
+        assert_eq!(b.handler_target(true), HandlerTarget::Busy);
+        assert!(b.can_insert(false, true));
+    }
+
+    #[test]
     fn saved_brass_preserves_index_progress_and_synced_across_reload() {
         // Observed in t8-brass-reload-index: a RoundRobin brass tunnel between two depots hands
         // 1 iron ingot to depot 0 (previous_output becomes 1). After a save and reload, a gold
@@ -1099,6 +1120,7 @@ mod tests {
             mode: Mode::Synchronize,
             stack_progress: None,
             synced: true,
+            slot_written: false,
             connected_left: true,
             connected_right: false,
             targets: Targets {
