@@ -154,8 +154,7 @@ pub fn set_stack(
 
 /// The stack a brass tunnel's slot holds changed by a hopper, a funnel or another mod (its
 /// `BrassTunnelItemHandler`): its state takes it as `setStackToDistribute(stack, null)`; a
-/// write of the tunnel's own is no change. Reached by `contents_changed` and, for the tunnel's
-/// own handler (which gives none), at the tunnel's next turn.
+/// write of the tunnel's own is no change.
 pub fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let now = super::items::slot(lv, pos, 0).map(|s| {
@@ -167,7 +166,6 @@ pub fn slot_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
         let Some(b) = d.brass.get_mut(&pos) else {
             return;
         };
-        b.slot_written = false;
         let held = now.as_ref().map(|(n, c, _)| (n.clone(), *c));
         if held == b.stack {
             return;
@@ -767,9 +765,6 @@ fn insert_into_tunnel(
 /// one of their group holds a stack.
 pub(super) fn tick_brass(lv: &mut ServerLevel<'_>, t: [i32; 3]) {
     let dim = lv.dim;
-    if with_world(|w| w.dims[dim].brass.get(&t).is_some_and(|b| b.slot_written)) == Some(true) {
-        slot_changed(lv, t);
-    }
     let Some(mut b) = with_world(|w| w.dims[dim].brass.get(&t).cloned()).flatten() else {
         return;
     };
