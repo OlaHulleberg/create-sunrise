@@ -300,8 +300,8 @@ pub fn send_presses(
     }
 }
 
-/// A player joined: the running presses of their level.
-pub fn player_joined(host: &mut dyn ServerHost, player: PlayerRef) {
+/// The running presses of the level `player` is in, sent on joining and on coming into it.
+pub fn send_level_presses(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(dim) = player
         .level(&*host)
         .and_then(|l| l.dimension().id(&*host).map(str::to_owned))

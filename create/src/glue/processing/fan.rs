@@ -19,7 +19,7 @@ use crate::glue::world::with_world;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     Compound, EntityPart, EntityPartState, EntityRef, ItemStack, ParticleOptions, PlayerRef,
-    Registrar, SoundSource, Tag,
+    Registrar, ServerHost, SoundSource, Tag,
 };
 use create_engine::fan::{self, Catalyst, Current, Heat, Kind, Way};
 use create_engine::kinetics::{Axis, Dir};
@@ -28,26 +28,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-/// What a level's clients were last told of its fans: the message, and the players told.
-type Told = (Vec<u8>, Vec<u128>);
-
 thread_local! {
-    /// Per level: the turning fans' currents last told its clients, and to whom.
-    static TOLD: RefCell<HashMap<usize, Told>> = RefCell::new(HashMap::new());
+    /// Per level: the turning fans' currents last sent to its players.
+    static LAST_SENT: RefCell<HashMap<usize, Vec<u8>>> = RefCell::new(HashMap::new());
     static PARTICLE_RNG: RefCell<processing::Rng> = RefCell::new(processing::Rng::new(0xFA2));
 }
 
-/// A player (back) in the world: their client knows no fans yet.
-pub(super) fn player_joined(player: PlayerRef) {
-    let uuid = player.uuid();
-    TOLD.with_borrow_mut(|t| t.values_mut().for_each(|(_, to)| to.retain(|u| *u != uuid)));
-}
-
 /// The level's turning fans and their currents (`AirCurrent`, which Create keeps on both sides
-/// in its block entity), told to its players when they change and to a player new to the
-/// level: their clients push their own players and draw the air flow (`super::air`).
-fn tell_currents(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
+/// in its block entity), as their clients push their own players and draw the air flow
+/// (`super::air`).
+fn currents(dim: usize) -> Vec<u8> {
     let seen = with_world(|w| {
         let mut fans: Vec<fan::Seen> = w.dims[dim]
             .fans
@@ -66,23 +56,38 @@ fn tell_currents(lv: &mut ServerLevel<'_>) {
         fans
     })
     .unwrap_or_default();
-    let data = fan::encode_seen(&seen);
-    let players = lv.players();
-    let to: Vec<PlayerRef> = TOLD.with_borrow_mut(|t| {
-        let (told, had) = t.entry(dim).or_default();
+    fan::encode_seen(&seen)
+}
+
+/// The currents told to the level's players when they change.
+fn tell_currents(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let data = currents(dim);
+    let changed = LAST_SENT.with_borrow_mut(|t| {
+        let told = t.entry(dim).or_default();
         let changed = *told != data;
-        let to = players
-            .iter()
-            .filter(|p| changed || !had.contains(&p.uuid()))
-            .copied()
-            .collect();
-        *told = data.clone();
-        *had = players.iter().map(|p| p.uuid()).collect();
-        to
+        if changed {
+            told.clone_from(&data);
+        }
+        changed
     });
-    if !to.is_empty() {
-        net::send_to_players(&mut *lv.host, &to, super::air::CHANNEL, &data);
+    let players = lv.players();
+    if changed && !players.is_empty() {
+        net::send_to_players(&mut *lv.host, &players, super::air::CHANNEL, &data);
     }
+}
+
+/// The currents of the level `player` is in, sent on joining and on coming into it: their client
+/// knows the fans of the level it left, or none.
+pub(super) fn send_level_currents(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(dim) = player
+        .level(&*host)
+        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
+        .and_then(|d| crate::glue::world::level_index(&d))
+    else {
+        return;
+    };
+    net::send_to_players(host, &[player], super::air::CHANNEL, &currents(dim));
 }
 
 fn particle_random() -> f32 {

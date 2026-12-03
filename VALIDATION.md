@@ -33,6 +33,24 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
+
+| Case | Create | Port |
+|---|---|---|
+| A player comes into a level (a portal, a teleport, a respawn) | block entities sync with the chunk, so the client has them in any level | Arms and ejectors, display tubes and boards, running presses, deployers, depots, belts, fans and redstone links and levers are each sent through `player_entered_level`, the same function as on join. Nixie tubes beside a powered block in the Nether show their number after a walk through the portal from the overworld (`shots/entered-level/after_nether.png`) |
+
+A creative motor on an encased fan facing east in the Nether, an apple held in place (`NoGravity`) at the fan's front, read for its position after 4 seconds:
+
+| Where | Apple |
+|---|---|
+| Nether, after walking in through the portal | pushed east, 58.5 to about 61.1; the air-flow particles show (`shots/entered-level/fan_nether.png`) |
+| Overworld (no fan), after walking back | stays at 58.5 |
+| Nether again, after walking in through the portal | pushed again, 58.5 to about 61.1 |
+
+The apple was pushed by the fan after each entry; I did not test the player being pushed by the air.
+
+Not run: an arm, press, deployer, belt with an item, or a powered redstone link (none was set up, kinetics take long on this rig); a respawn in another level; and a before and after of the nixie tubes (the build without this change was not run, so I cannot say they were missing before). The depot had no item. Only the nixie tubes were seen.
+
 ## A train straddling a portal, seen from each level (#727) in game on Dev `ba1f24e` (branch `cs-integrator-straddling-draw`)
 
 | Case | Create | Port |
