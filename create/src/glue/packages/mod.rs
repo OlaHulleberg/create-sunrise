@@ -19,6 +19,10 @@
 //! Other blocks' automation (hoppers, funnels, chutes) reaches a packager's box and a port's
 //! packages through block entity slots mirroring them (`automation`).
 //!
+//! Players hanging from a chain conveyor are posed (`skyhook`) from the list the server sends on
+//! `create:skyhook`; riding a chain conveyor itself (`ChainConveyorRidingHandler`,
+//! `ServerChainConveyorHandler`) is not ported, so nothing sends that list yet.
+//!
 //! Left out, for want of API:
 //! - A dropped package is an item, not Create's package entity (`PackageEntity`, API_GAPS.md).
 
@@ -29,6 +33,7 @@ mod frog_draw;
 mod frog_target;
 mod inv;
 pub(crate) mod port_screen;
+mod skyhook;
 mod station_ports;
 
 use super::server::{ServerLevel, UPDATE_CLIENTS};
@@ -42,9 +47,9 @@ use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     AnalogOutputEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost,
     Command, CommandArgumentValue, CommandSource, Compound, Direction, Flow, Hand,
-    HasAnalogOutputEvent, InteractionResult, ItemDisplayContext, ItemKey, ItemStack, LevelHost,
-    NeighbourUpdate, PlayerRef, Registrar, RegistrationContext, ResourceHandler as _, ServerHost,
-    SoundSource, Tag, Text, UseItemOnEvent,
+    HasAnalogOutputEvent, HumanoidSetupAnimEvent, InteractionResult, ItemDisplayContext, ItemKey,
+    ItemStack, LevelHost, LivingModelPosedEvent, NeighbourUpdate, PlayerRef, Registrar,
+    RegistrationContext, ResourceHandler as _, ServerHost, SoundSource, Tag, Text, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::chain_conveyor::{self as chain, Drawn, Parcel};
@@ -523,7 +528,9 @@ impl Subsystem for Packages {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        if port_screen::server_message(host, channel, data) || frog_target::server_message(channel)
+        if port_screen::server_message(host, channel, data)
+            || frog_target::server_message(channel)
+            || skyhook::server_message(channel, data)
         {
             return true;
         }
@@ -667,6 +674,15 @@ impl Subsystem for Packages {
         CLEARED.with_borrow_mut(Vec::clear);
         SYNCED.set(false);
         box_draw::client_reset();
+        skyhook::reset();
+    }
+
+    fn humanoid_setup_anim(&self, host: &dyn ClientHost, event: &HumanoidSetupAnimEvent<'_>) {
+        skyhook::humanoid_setup_anim(host, event);
+    }
+
+    fn living_model_posed(&self, event: &mut LivingModelPosedEvent<'_>) {
+        skyhook::living_model_posed(event);
     }
 
     /// Our debug commands, standing in for the clipboard (`address`; signs are read), the frogport

@@ -802,6 +802,28 @@ impl Hooks for Create {
         }
     }
 
+    /// `HumanoidModelMixin`: after head, walk and riding setup.
+    fn humanoid_setup_anim(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::HumanoidSetupAnimEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.humanoid_setup_anim(host, event);
+        }
+    }
+
+    /// `HumanoidModelMixin` at the return of `setupAnim`.
+    fn living_model_posed(
+        &self,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::LivingModelPosedEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.living_model_posed(event);
+        }
+    }
+
     fn client_level_unload(
         &self,
         host: &mut dyn ClientHost,

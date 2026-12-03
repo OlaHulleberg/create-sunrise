@@ -14,13 +14,14 @@
 use super::server::ServerLevel;
 use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
-    EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
+    EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, HumanoidSetupAnimEvent, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent, PlayerRef,
-    PlayerTickPostEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
-    RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost,
+    LeftClickBlockEvent, LevelSaveEvent, LivingModelPosedEvent, ModContainerViewersEvent,
+    MouseScrollingEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
+    RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent,
+    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ServerHost,
 };
 use std::cell::RefCell;
 
@@ -369,6 +370,12 @@ pub trait Subsystem: Sync {
 
     /// The client left its world: drop what it kept.
     fn client_reset(&self) {}
+
+    /// `HumanoidModel.setupAnim` ran for a humanoid draw (`humanoid_setup_anim`).
+    fn humanoid_setup_anim(&self, _host: &dyn ClientHost, _event: &HumanoidSetupAnimEvent<'_>) {}
+
+    /// A living model was posed, before it draws (`living_model_posed`).
+    fn living_model_posed(&self, _event: &mut LivingModelPosedEvent<'_>) {}
 
     /// `MultiPosDestructionHandler.getExtraPositions`: the other parts of the multiblock the
     /// Create block `block` in state `info` at `pos` of a client's level `level` belongs to,

@@ -100,6 +100,7 @@ pub mod seat;
 pub mod sequenced;
 pub mod sequencer;
 pub mod shapes;
+pub mod skyhook;
 pub mod soul;
 pub mod spout;
 pub mod states;
