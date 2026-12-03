@@ -11,8 +11,9 @@
 //! `renderBlockEntities` reads the level, which `submit` cannot; a carried tank still easing to its
 //! level is recorded again each tick), and `submit` replays the
 //! recording under the pose the structure has. A carriage's comes from the client's train store
-//! (`client::carriage_now`) with the portal's cutoff (`isHiddenInPortal`: the blocks it hides are
-//! left out of the recording, a bogey over the seam is not drawn); a cart's is synced beside its
+//! (`client::carriage_now`) with the portal's cutoff (`getRenderedBlocks`: the blocks it hides are
+//! left out of the recording and those on its seam are drawn as purple stained glass, with no block
+//! entity or actor; a bogey over the seam is not drawn); a cart's is synced beside its
 //! blocks (`CartPose`) and turned as `OrientedContraptionEntity.applyLocalTransforms` does. A
 //! structure with nothing moving in it is recorded once; one with actors, controls, a burner or
 //! block entity data is recorded again each tick, so its actors advance by ticks, not by frames.
@@ -30,7 +31,7 @@ use crate::platform::{
     ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer, Holder, Registrar, Tag,
 };
 use create_engine::mounted::{self, Orientation, StorageSync};
-use create_engine::trains::{BogeySize, LocalRange, block_coord};
+use create_engine::trains::{BogeySize, LocalRange, Slice, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -571,9 +572,16 @@ pub fn client_tick(host: &dyn ClientHost) {
                 }
             };
             if p.range != Some(range) {
-                p.blocks = draw::drawn_blocks(host, &p.shown.data, "");
-                p.blocks
-                    .retain(|b| !range.hides(block_coord(heading, b.at.map(|v| v as i32))));
+                p.blocks = draw::drawn_blocks(host, &p.shown.data, "")
+                    .into_iter()
+                    .filter_map(|b| {
+                        match range.slice(block_coord(heading, b.at.map(|v| v as i32))) {
+                            Slice::Shown => Some(b),
+                            Slice::Seam => draw::seam_block(host, b.at),
+                            Slice::Hidden => None,
+                        }
+                    })
+                    .collect();
                 p.animated = p.blocks.iter().any(|b| {
                     b.create.is_some_and(|(block, _)| {
                         block == create_engine::Block::Controls
