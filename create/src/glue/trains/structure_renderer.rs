@@ -22,7 +22,6 @@ use super::super::contraptions::actors;
 use super::super::contraptions::colliders::{self, Owner};
 use super::super::contraptions::draw::{self, Drawn, Lighting, WorldPose};
 use super::super::contraptions::recorded::{Recorder, Recording};
-use super::super::fluids;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::client::{self, Standing};
@@ -606,8 +605,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                 camera,
                 elevator: None,
             };
-            let moving = fluids::client::moving_draws();
-            draw::draw_blocks(
+            p.easing = draw::draw_blocks(
                 host,
                 &mut recorder,
                 p.anchor,
@@ -615,7 +613,6 @@ pub fn client_tick(host: &dyn ClientHost) {
                 Some(&frame),
                 Lighting::Host,
             );
-            p.easing = fluids::client::moving_draws() != moving;
             if let Some(e) = shared().entries.get_mut(id) {
                 e.recording = Some(recorder.finish());
             }

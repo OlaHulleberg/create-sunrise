@@ -16,7 +16,7 @@ use create_engine::hose::Piece;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
 use create_engine::tank::{Fluid, Multi};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 thread_local! {
@@ -70,14 +70,6 @@ thread_local! {
     /// Tanks' levels by the position their draw is given: a carried tank's is its own, within its
     /// structure's.
     static LEVELS: RefCell<HashMap<[i32; 3], Level>> = RefCell::new(HashMap::new());
-    /// How many draws left a chase still moving.
-    static MOVING: Cell<u64> = const { Cell::new(0) };
-}
-
-/// How many draws of a tank or boiler left its chase still moving: a structure that draws them
-/// and keeps what it draws asks again after drawing, to see whether one did.
-pub(crate) fn moving_draws() -> u64 {
-    MOVING.get()
 }
 
 pub(super) fn reset() {
@@ -286,8 +278,6 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
     if !m.window {
         if draw_boiler(event, &m) {
             event.draw.keep();
-        } else {
-            MOVING.set(MOVING.get() + 1);
         }
         return;
     }
@@ -297,9 +287,6 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
         create_engine::tank::fill_state(&m),
         event.draw.animation_time(),
     );
-    if !settled {
-        MOVING.set(MOVING.get() + 1);
-    }
     if draw_tank_fluid(&mut *event.draw, &m, level) && settled {
         event.draw.keep();
     }
@@ -678,29 +665,32 @@ mod tests {
 
     #[test]
     fn a_tank_first_seen_starts_at_its_fill() {
-        assert_eq!(tank_level([7, 0, 0], (1, 1), 0.75, 100.0), (0.75, true));
+        assert_eq!(tank_level([7, 0, 0], (1, 1), 0, 0.75, 100.0), (0.75, true));
         assert!(!LEVELS.with_borrow(|l| l.get(&[7, 0, 0]).is_some_and(|l| !l.chase.settled())));
     }
 
     #[test]
     fn a_tank_whose_fill_changes_eases_to_it_by_halves() {
-        tank_level([8, 0, 0], (1, 1), 0.75, 100.0);
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0.25, 200.0), (0.75, false));
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0.25, 201.0), (0.5, false));
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0.25, 202.0), (0.375, false));
-        assert_eq!(tank_level([8, 0, 0], (1, 1), 0.25, 220.0), (0.25, true));
+        tank_level([8, 0, 0], (1, 1), 0, 0.75, 100.0);
+        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 200.0), (0.75, false));
+        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 201.0), (0.5, false));
+        assert_eq!(
+            tank_level([8, 0, 0], (1, 1), 0, 0.25, 202.0),
+            (0.375, false)
+        );
+        assert_eq!(tank_level([8, 0, 0], (1, 1), 0, 0.25, 220.0), (0.25, true));
     }
 
     #[test]
     fn a_tank_of_a_new_size_starts_at_its_fill() {
-        tank_level([9, 0, 0], (1, 1), 1.0, 100.0);
-        assert_eq!(tank_level([9, 0, 0], (2, 3), 0.25, 101.0), (0.25, true));
+        tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
+        assert_eq!(tank_level([9, 0, 0], (2, 3), 0, 0.25, 101.0), (0.25, true));
     }
 
     #[test]
     fn a_carried_tank_has_a_level_of_its_own() {
         let carried = [9, 1 << 20, 0];
-        tank_level([9, 0, 0], (1, 1), 1.0, 100.0);
+        tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
         assert_eq!(tank_level(carried, (1, 1), 0.5, 100.0), (0.5, true));
     }
 }
