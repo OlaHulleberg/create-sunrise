@@ -51,9 +51,6 @@ API, and remove it once the API has it and the port uses it.
   20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
   `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
   ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
-- **Fire immunity of entities that aren't living** (`Entity.fireImmune` on boats and projectiles): an open lava pipe
-  can't ignite boats or projectiles as Create does. Create uses: calls vanilla `Entity.fireImmune` and
-  `Entity.igniteForSeconds` ([`LavaEffectHandler.java:19`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/impl/effect/LavaEffectHandler.java#L19)). sunrise-org/sunrise#5082
 - **A stack past its item's stack limit written back to an item entity** (`ItemEntity.setItem` takes any count; a mod's
   stack write past the limit is refused, `StackWriteError::CountExceeded`): an item summoned holding more than one
   stack keeps one stack once a machine took from it, and the rest lies beside it as further items, where Create keeps
@@ -66,9 +63,6 @@ API, and remove it once the API has it and the port uses it.
 
 ## Contraptions
 
-- **A turning collider pushing the bodies it moves into**: bearings, windmills and other turning structures pass
-  through entities in their way. Create uses: Create's own `ContraptionCollider.collideEntities` ([`ContraptionCollider.java:283`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L283)), run from
-  NeoForge `LevelTickEvent.Post` ([`CommonEvents.java:133`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/events/CommonEvents.java#L133)). sunrise-org/sunrise#4185
 - **Contact effects of collider boxes** (friction, bounce, climbing): no slime bounce, ice slide or ladder climb on a
   moving structure. Create uses: Create's own code in `collideEntities` ([`ContraptionCollider.java:207`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L207), [`ContraptionCollider.java:223`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L223)). sunrise-org/sunrise#1909
 - **Attachment codecs with Host access, run when the holder is saved**: a cart's contraption isn't encoded when its

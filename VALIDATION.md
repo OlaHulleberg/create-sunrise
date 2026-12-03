@@ -326,6 +326,25 @@ An earlier take of this run set the sign's text with `sunrise-ctl signedit` and 
 
 Not run: another mod's block entity on a contraption (none is installed), a chest's lid animating while carried, a carried sign on a train carriage, a banner with patterns (the `/give` component list for `minecraft:banner_patterns` came back empty in this build, so the banner rode plain).
 
+## Fire on non-living bodies and the turning collider push (branch `cs-port-pin-fixed-entries`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` instanced as
+`HZ_ID=cs-port-pin-fixed-entries` (headless Weston on the GPU, 1280x720), the mod built by
+`cargo-sunrise-mod-814d486` and staged by `hz_stage`. The fire case ran in a creative single-player world; the two
+collider cases ran on a dedicated server (`hz_server_start`, `hz_join`) with a survival player. The rigs were stone
+platforms in the air (y 149 to 199), built and driven with `/setblock`, `/summon`, `/tp` and `/create_debug glue` from
+the control socket and the server console.
+
+| Case | Result |
+|---|---|
+| A boat and an arrow in front of an open lava pipe | A mechanical pump at 1 rpm, its back in a one-block lava well, its front an open end. Its tank held 164 of 1000 mB and no lava block was in front (`execute if block … lava` failed). The boat's `Fire` was 57 and the arrow's 60 after 0.35 s, then 58 and 56 after 1 s: the open pipe lit both, as Create's `LavaEffectHandler` ignites every entity that isn't fire immune. Both were made `Invulnerable` to keep them alive for the read; a boat and an arrow without it burned away within a few seconds, the boat leaving its item. Screenshots `shots/cs-port-pin-fixed-entries/fire-open-lava-pipe.png` and `fire-open-lava-pipe-clean.png` |
+| A turning mechanical bearing into a zombie and a survival player | A mechanical bearing at 16 rpm with a three-block arm held by super glue (plain stone did not join the structure; the glue did), on the dedicated server. A no-AI, invulnerable zombie 2.5 blocks from the axis: server position x -32.0 to -35.81, z -14.5 to -16.73 over 4 s. The survival player standing in the arm's path at x -32.0: -32.0 to -32.43 and z -14.5 to -16.61; an earlier spot at x -36.7 moved to -36.46. The zombie is moved by the server; the player move is the client's own prediction of the shove, which is what the API's `Collider` doc describes. Screenshots `push-bearing-1s.png`, `push-bearing-3s.png`, `push-player.png` |
+| An elevator pulley lifting a standing player | Elevator pulley at -16 rpm, a glued 3x3 platform with a redstone contact facing the column, one column contact at y 159, assembled by a right click with an empty hand. Powering the upper contact lifted the survival player from y 156.0 to 160.0 in steps of 0.43 to 0.62 a read and stopped at 160.0 with no overshoot: 156.0, 156.43, 156.94, 157.56, 158.06, 158.56, 159.06, 159.56, 160.01, 160.0, 160.0. Screenshot `elevator-lift.png` |
+
+Not run: the same cases on the old pin (no ba1f24e build of this branch), a projectile other than an arrow, a turning
+gantry or train carriage shoving a body (only the mechanical bearing), and a passenger or the down trip on the
+elevator.
+
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 
 | Case | Create | Port |

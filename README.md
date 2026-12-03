@@ -53,9 +53,9 @@ Every subsystem of Create is ported to the mod API. Highlights:
 - **Schematics.** Schematic tools, the schematic table and schematicannon.
 - **Advancements.** Create's advancement tree, awarded where Create awards them.
 
-Some things need API that the game doesn't have yet, so they are left out for now. Examples: turning
-contraptions pushing what they move into, an open lava pipe setting boats on fire, and culling between different
-glass kinds. The full list: **[API_GAPS.md](API_GAPS.md)**.
+Some things need API that the game doesn't have yet, so they are left out for now. Examples: a thrown
+package as Create's own entity, potato cannon shots seen from far away, and culling between different glass kinds.
+The full list: **[API_GAPS.md](API_GAPS.md)**.
 
 ## Install
 
