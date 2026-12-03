@@ -33,6 +33,15 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
+
+In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
+
+| Case | Result |
+|---|---|
+| Pump toward the basin | The basin's input tank filled with `create:tea` (512, 552, 584, 616 mB per 100 ticks) while the tank fell 2496, 2464, 2432, 2392. |
+| Pump reversed | The basin's input tank drained into the tank: 632, 592, 560, 520, 488, 448, 416, 376, 344, 304 mB while the tank rose from 2368 to 2680. The sum stays 3000 less what the pipes hold. Before the fix the same rig moved nothing (#736 check). Shot `shots/tea-fluid/basin_drained.png`. |
+
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
 In game on Dev `814d486`: host client plus a second client (`--server`, its own `--game-dir`), a 3 by 1 by 3 area holding an oak planks block and an armor stand.
