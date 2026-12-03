@@ -48,6 +48,11 @@ API, and remove it once the API has it and the port uses it.
   other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
   signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
   Not filed.
+- **A general entity's render distance** (`Entity.shouldRenderAtSqrDistance`): `declare_general_entity` takes no
+  render distance, so clients draw a shot only within vanilla's plain-entity cutoff (box size times 64 times the view scale, about
+  20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
+  `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
+  ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
 - **Fire immunity of entities that aren't living** (`Entity.fireImmune` on boats and projectiles): an open lava pipe
   can't ignite boats or projectiles as Create does. Create uses: calls vanilla `Entity.fireImmune` and
   `Entity.igniteForSeconds` ([`LavaEffectHandler.java:19`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/impl/effect/LavaEffectHandler.java#L19)). sunrise-org/sunrise#5082
