@@ -14,10 +14,11 @@ use crate::platform::{
     EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
     InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
     LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent,
-    MouseScrollingEvent, NeighborChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
-    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
+    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
     ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
 };
@@ -26,6 +27,19 @@ use glue::{SUBSYSTEMS, persist, states, world};
 
 #[derive(Default)]
 struct Create;
+
+/// Each subsystem is told a player came into a level.
+fn entered_level(host: &mut dyn ServerHost, player: u128) {
+    if !world::is_open() {
+        return;
+    }
+    let Some(player) = host.player(player) else {
+        return;
+    };
+    for s in SUBSYSTEMS {
+        s.player_entered_level(host, player);
+    }
+}
 
 #[crate::platform::sunrise_mod]
 impl Hooks for Create {
@@ -252,6 +266,20 @@ impl Hooks for Create {
         for s in SUBSYSTEMS {
             s.player_joined(host, player);
         }
+    }
+
+    /// `PlayerChangedDimensionEvent`: a portal or a teleport landed the player in another level.
+    fn player_changed_dimension(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerChangedDimensionEvent<'_>,
+    ) {
+        entered_level(host, event.player);
+    }
+
+    /// `PlayerRespawnEvent`: the player's new body is in the world, perhaps in another level.
+    fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
+        entered_level(host, event.player);
     }
 
     fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {

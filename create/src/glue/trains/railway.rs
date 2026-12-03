@@ -44,28 +44,6 @@ thread_local! {
     /// a level it entered the whole train.
     static SENT: RefCell<std::collections::HashMap<u32, Vec<usize>>> =
         RefCell::new(std::collections::HashMap::new());
-    /// The players each level last sent its trains to, so that a player new to a level (through
-    /// a portal, a teleport or a respawn) is sent them whole: a client knows only the trains of
-    /// the level it is in.
-    static TOLD: RefCell<std::collections::HashMap<usize, Vec<u128>>> =
-        RefCell::new(std::collections::HashMap::new());
-}
-
-/// The players in level `dim` that it has not sent its trains to, noting them as sent and those
-/// that left as forgotten.
-fn newcomers(
-    told: &mut std::collections::HashMap<usize, Vec<u128>>,
-    dim: usize,
-    players: &[u128],
-) -> Vec<u128> {
-    let had = told.entry(dim).or_default();
-    let new = players
-        .iter()
-        .copied()
-        .filter(|p| !had.contains(p))
-        .collect();
-    *had = players.to_vec();
-    new
 }
 
 impl Subsystem for Trains {
@@ -105,7 +83,6 @@ impl Subsystem for Trains {
         super::actors::forget();
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
-        TOLD.with_borrow_mut(std::collections::HashMap::clear);
     }
 
     /// A rider getting off a carriage's seat is let off where Create lets them off.
@@ -245,7 +222,6 @@ impl Subsystem for Trains {
         // The controls drive before the trains move; their HUD hears of the move after.
         super::controls::before_trains(lv);
         tick_trains(lv);
-        tell_newcomers(lv);
         super::actors::tick(lv);
         super::cargo::tick_interfaces(lv);
         super::carriage_draw::tick(lv);
@@ -458,47 +434,31 @@ impl Subsystem for Trains {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        let Some(dimension) = player
-            .level(&*host)
-            .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
-        else {
-            return;
-        };
-        let Some(lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        let dim = lv.dim;
-        let ids: Vec<u32> =
-            with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-        let mut lv = lv;
-        send_trains_to(&mut lv, &[player], &ids, true);
-        TOLD.with_borrow_mut(|t| {
-            let had = t.entry(dim).or_default();
-            if !had.contains(&player.uuid()) {
-                had.push(player.uuid());
-            }
-        });
+        send_level_trains(host, player);
+    }
+
+    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        send_level_trains(host, player);
     }
 }
 
-/// A player who came into the level (`GlobalRailwayManager.playerLogin` sends every train to a
-/// client, which then knows them in any level; here a client knows the trains of its level) is
-/// sent the level's trains whole.
-fn tell_newcomers(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let players = lv.players();
-    let uuids: Vec<u128> = players.iter().map(|p| p.uuid()).collect();
-    let new = TOLD.with_borrow_mut(|t| newcomers(t, dim, &uuids));
-    if new.is_empty() {
+/// The trains of the level `player` is in, sent whole (`GlobalRailwayManager.playerLogin` sends
+/// every train to a client, which then knows them in any level; here a client knows the trains
+/// of its level, so a player who comes into one is sent them).
+fn send_level_trains(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(dimension) = player
+        .level(&*host)
+        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
+    else {
         return;
-    }
-    let to: Vec<PlayerRef> = players
-        .into_iter()
-        .filter(|p| new.contains(&p.uuid()))
-        .collect();
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let dim = lv.dim;
     let ids: Vec<u32> =
         with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-    send_trains_to(lv, &to, &ids, true);
+    send_trains_to(&mut lv, &[player], &ids, true);
 }
 
 /// Sends trains `ids` to the players in `lv` as they are (with their blocks when `full`, for
@@ -1051,24 +1011,7 @@ fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Int
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_state_names, newcomers};
-    use std::collections::HashMap;
-
-    #[test]
-    fn a_player_who_changes_level_is_sent_that_levels_trains_once() {
-        let mut told = HashMap::new();
-        let (a, b) = (1u128, 2u128);
-        // Both in the overworld: each is new once.
-        assert_eq!(newcomers(&mut told, 0, &[a, b]), vec![a, b]);
-        assert!(newcomers(&mut told, 0, &[a, b]).is_empty());
-        // `a` goes through the portal: the Nether sees it new, once; the overworld forgets it.
-        assert!(newcomers(&mut told, 0, &[b]).is_empty());
-        assert_eq!(newcomers(&mut told, 1, &[a]), vec![a]);
-        assert!(newcomers(&mut told, 1, &[a]).is_empty());
-        // And back: new to the overworld again.
-        assert!(newcomers(&mut told, 1, &[]).is_empty());
-        assert_eq!(newcomers(&mut told, 0, &[a, b]), vec![a]);
-    }
+    use super::decode_state_names;
 
     #[test]
     fn state_names_read_back() {
