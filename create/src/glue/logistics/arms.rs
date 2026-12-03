@@ -1616,7 +1616,7 @@ fn entities_on_ejectors(lv: &mut ServerLevel<'_>) {
                 .map(|a| (centre[a] - at[a]).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            e.set_velocity(&mut *lv.host, [0.0, -0.125, 0.0]);
+            let _ = e.set_delta_movement(&mut *lv.host, [0.0, -0.125, 0.0]);
             if diff > 4.0 / 16.0 {
                 let mid = [0, 1, 2].map(|a| (centre[a] + at[a]) * 0.5);
                 e.teleport_to(&mut *lv.host, mid, None);
@@ -1711,7 +1711,7 @@ fn launch_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: [f64; 3]) {
             f64::from(pos[2]) + 0.5,
         ];
         e.teleport_to(&mut *lv.host, at, None);
-        e.set_velocity(&mut *lv.host, motion);
+        let _ = e.set_delta_movement(&mut *lv.host, motion);
     }
 }
 

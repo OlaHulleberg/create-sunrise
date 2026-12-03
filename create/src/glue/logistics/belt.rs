@@ -1527,8 +1527,8 @@ fn tick_passengers(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32, horizontal: 
 /// belt (`info`), the controller turning at `rpm`: it is moved as the belt runs
 /// (`passenger_motion`), toward the middle, up a slope by stepping up its stairs (`BeltShapes`)
 /// and down it at the belt's speed. The mod API moves an entity only by its motion
-/// (`EntityRef::set_velocity`), so a passenger is given the belt's motion each tick rather than
-/// moved by it. Mobs are slowed (slowness II for half a second) and take no fall damage while
+/// (`EntityRef::set_delta_movement`), so a passenger is given the belt's motion each tick rather
+/// than moved by it. Mobs are slowed (slowness II for half a second) and take no fall damage while
 /// carried. Players are carried by their own clients (`carry_local_player`); only whether
 /// another entity blocks them is worked out here. True when one blocks the passenger.
 fn transport_passenger(
@@ -1540,7 +1540,7 @@ fn transport_passenger(
     let Some(e) = lv.host.entity(id) else {
         return false;
     };
-    let (Some(feet), Some(v)) = (e.position(&*lv.host), e.velocity(&*lv.host)) else {
+    let (Some(feet), Some(v)) = (e.position(&*lv.host), e.delta_movement(&*lv.host)) else {
         return false;
     };
     let pos = info.last_collided_pos;
@@ -1573,14 +1573,14 @@ fn transport_passenger(
         && blocked_by_entity(&*lv.host, lv.level, e, m) == Some(true)
     {
         if !player {
-            e.set_velocity(&mut *lv.host, [0.0; 3]);
+            let _ = e.set_delta_movement(&mut *lv.host, [0.0; 3]);
         }
         return true;
     }
     if player {
         return false;
     }
-    e.reset_fall_distance(&mut *lv.host);
+    let _ = e.reset_fall_distance(&mut *lv.host);
     // Up a slope it climbs the belt's stairs as it is pushed along (gravity keeps it on
     // them); down one it sinks at the belt's speed against gravity (0.08 a tick).
     let vy = if m[1] < 0.0 {
@@ -1590,7 +1590,7 @@ fn transport_passenger(
     } else {
         v[1]
     };
-    e.set_velocity(&mut *lv.host, [m[0], vy, m[2]]);
+    let _ = e.set_delta_movement(&mut *lv.host, [m[0], vy, m[2]]);
     false
 }
 
@@ -1704,6 +1704,7 @@ fn player_belt_contact(
 /// Keep the pre-existing sloped-belt push until the pin exposes footprint contact on slopes.
 fn push_on_slope(
     host: &mut dyn crate::platform::ClientHost,
+    e: crate::platform::EntityRef,
     level: crate::platform::LevelRef,
     feet: [f64; 3],
     (pos, seg): BeltContact,
@@ -1715,15 +1716,14 @@ fn push_on_slope(
     let keep = 1.0 - GROUND_FRICTION;
     // Up a slope the player steps up the belt's stairs as it is pushed along; down one it is
     // pushed down at the belt's speed.
-    host.push_player([
-        (m[0] * keep) as f32,
-        if m[1] < 0.0 {
-            (m[1] * keep) as f32
-        } else {
-            0.0
-        },
-        (m[2] * keep) as f32,
-    ]);
+    let _ = e.push(
+        &mut *host,
+        [
+            m[0] * keep,
+            if m[1] < 0.0 { m[1] * keep } else { 0.0 },
+            m[2] * keep,
+        ],
+    );
 }
 
 fn client_segment(
@@ -1744,19 +1744,17 @@ fn belt_support(
     feet: [f64; 3],
 ) -> Option<BeltContact> {
     let [x, y, z] = feet;
-    let hit = level.clip(
+    let Ok(crate::platform::ClipOutcome::Hit(hit)) = level.clip(
         host,
         [x, y + 1.0, z],
         [x, y - 1.0, z],
         crate::platform::ClipBlock::Collider,
         crate::platform::ClipFluid::None,
-    )?;
-    if hit.miss
-        || hit.inside
-        || hit.world_border
-        || hit.face != BlockFace::Up
-        || hit.location[1] != y
-    {
+        crate::platform::CollisionContext::Empty,
+    ) else {
+        return None;
+    };
+    if hit.inside || hit.world_border || hit.face != BlockFace::Up || hit.location[1] != y {
         return None;
     }
     let segment = client_segment(host, level, hit.block)?;
@@ -1853,7 +1851,7 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
         return;
     }
     if seg.slope != belt::Slope::Horizontal {
-        push_on_slope(host, level, feet, contact);
+        push_on_slope(host, e, level, feet, contact);
         return;
     }
     let rpm = super::super::kinetics::shown_speeds(&*host, level, pos)[0];
@@ -1871,19 +1869,21 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
             // A body the client cannot read: neither move the player nor stop it.
             None => return,
             Some(true) => {
-                host.set_local_player_velocity([0.0; 3]);
+                let _ = e.set_delta_movement(&mut *host, [0.0; 3]);
                 return;
             }
             Some(false) => {}
         }
     }
-    if !matches!(host.move_local_player_by(motion), Ok(Some(_))) {
+    if e.move_by(&mut *host, motion, crate::platform::MoveCause::SelfMovement)
+        .is_err()
+    {
         return;
     }
     if e.position(&*host)
         .is_some_and(|after| belt_support(&*host, level, after).is_some())
     {
-        host.set_local_player_on_ground(true);
+        let _ = e.set_on_ground(&mut *host, true);
     }
 }
 
