@@ -239,6 +239,11 @@ impl Subsystem for Fluids {
         client::models_baked(&*host);
     }
 
+    /// The tea's and the potion's sprites in one model, so the block sprites hold them.
+    fn standalone_models(&self, models: &mut Vec<String>) {
+        models.push("create:block/fluid_sprites".to_owned());
+    }
+
     fn carry_out(
         &self,
         lv: &mut ServerLevel<'_>,

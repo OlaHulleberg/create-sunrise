@@ -115,10 +115,6 @@ pub const PARTIALS: &[&str] = &[
     "part_fluid_honey",
     "part_fluid_lava",
     "part_fluid_milk",
-    // Never drawn: these two exist only so the sprites their fluid looks name are stitched
-    // (see `API_GAPS.md`, a fluid look's sprite).
-    "part_fluid_potion",
-    "part_fluid_tea",
     "part_fluid_valve_pointer",
     "part_fluid_water",
     "part_gantry_cogs",
