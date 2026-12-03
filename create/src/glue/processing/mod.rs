@@ -40,6 +40,8 @@ mod crafter;
 mod crusher;
 mod deployer;
 mod fan;
+#[cfg(test)]
+mod journal_tests;
 pub(crate) use fan::flow_limit_from;
 mod filtering;
 mod fist;

@@ -7,16 +7,14 @@
 use super::super::states;
 use super::super::world::{level_index, with_world};
 use crate::glue::items::filters;
+use crate::glue::journal::StoreJournal;
 use crate::platform::{
     BlockEntityItemError, BlockEntityRef, BlockSide, ItemResource, ItemStack, LevelRef,
     Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
     TransactionContext, TransactionError,
 };
 use create_engine::Block;
-use create_engine::world::BeltTxSnapshot;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use create_engine::journal::Store;
 
 /// The engine's index of `level`.
 fn dim_of(host: &dyn crate::platform::Host, level: LevelRef) -> Option<usize> {
@@ -183,14 +181,14 @@ fn put(
 /// while it holds nothing (`canMergeItems` false), an ejector only while charged, merging onto
 /// what it holds up to its stack size (`enableMerging`, `getRemainingSpace`); out of every slot.
 /// The held stack's motion and what goes onto an ejector already holding a stack (`incoming`)
-/// are kept in the engine: a transaction that later aborts cannot take them back
-/// (`items::insert_room` answers ejectors from the engine).
+/// are the engine's, written at once under the depot's [`StoreJournal`]; the slots are the block
+/// entity's.
 struct DepotItems(At);
 
 impl DepotItems {
     /// `insertItem` on an ejector (`DepotBehaviour.insert` with merging): onto an empty one
-    /// into the held slot, journaled, arriving from above (`handler_motion`); onto a held stack
-    /// into `incoming` at once.
+    /// into the held slot, arriving from above (`handler_motion`); onto a held stack into
+    /// `incoming`.
     fn merge(
         &self,
         host: &mut dyn ServerHost,
@@ -216,33 +214,49 @@ impl DepotItems {
         let pos = self.0.pos;
         let motion = super::depot::handler_motion(&lv, pos, &key);
         let held = read(&*lv.host, Some(e), 0).is_some();
-        let left = super::depot::merge_insert(&mut lv, pos, &key, count, motion, !held);
-        let n = u32::from(count - left);
-        if held {
-            return Ok(n);
+        let left = super::depot::merge_insert(&mut lv, pos, &key, count, motion, true);
+        let n = count - left;
+        if n == 0 {
+            return Ok(0);
         }
-        let n = put(host, tx, e, 0, resource, n, n)?;
+        let dim = self.0.dim;
+        if held {
+            let i = create_engine::depot::Incoming {
+                item: key,
+                count: n,
+                motion,
+            };
+            slide_in_journaled(host, tx, dim, pos, i)?;
+            return Ok(u32::from(n));
+        }
+        let n = put(host, tx, e, 0, resource, u32::from(n), u32::from(n))?;
         if n > 0 {
-            with_world(|w| w.depot_put(self.0.dim, pos, Some(motion)));
+            hold_journaled(host, tx, dim, pos, Some(motion))?;
         }
         Ok(n)
     }
 
     /// `DepotBehaviour.insert` onto an empty depot: the stack put into its held slot is its held
     /// stack, arriving from above (`handler_motion`).
-    fn arrived(&self, host: &mut dyn ServerHost, e: BlockEntityRef) {
+    fn arrived(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        e: BlockEntityRef,
+    ) -> Result<(), TransactionError<Overanswered>> {
         let Some(dimension) = self.0.level.dimension().id(&*host).map(str::to_owned) else {
-            return;
+            return Ok(());
         };
-        let Some(lv) = super::super::server::ServerLevel::new(host, &dimension) else {
-            return;
+        let Some(motion) =
+            super::super::server::ServerLevel::new(host, &dimension).and_then(|lv| {
+                let stack = read(&*lv.host, Some(e), 0)?;
+                let key = super::items::key_of(&*lv.host, &stack);
+                Some(super::depot::handler_motion(&lv, self.0.pos, &key))
+            })
+        else {
+            return Ok(());
         };
-        let Some(stack) = read(&*lv.host, Some(e), 0) else {
-            return;
-        };
-        let key = super::items::key_of(&*lv.host, &stack);
-        let motion = super::depot::handler_motion(&lv, self.0.pos, &key);
-        with_world(|w| w.depot_put(self.0.dim, self.0.pos, Some(motion)));
+        hold_journaled(host, tx, self.0.dim, self.0.pos, Some(motion))
     }
 }
 
@@ -308,7 +322,7 @@ impl ResourceHandler<ItemResource> for DepotItems {
         let max = limit(&*host, resource);
         let n = put(host, tx, e, 0, resource, amount, max)?;
         if n > 0 {
-            self.arrived(host, e);
+            self.arrived(host, tx, e)?;
         }
         Ok(n)
     }
@@ -324,17 +338,43 @@ impl ResourceHandler<ItemResource> for DepotItems {
         let n = take(host, tx, e, index, resource, amount)?;
         // `extractItem`: a held stack taken whole is no longer held.
         if n > 0 && index == 0 && read(&*host, e, 0).is_none() {
-            with_world(|w| w.depot_put(self.0.dim, self.0.pos, None));
+            hold_journaled(host, tx, self.0.dim, self.0.pos, None)?;
         }
         Ok(n)
     }
+}
+
+/// `DepotBehaviour`'s `heldItem` set in `tx` (None: taken), the depot's journal enlisted first.
+fn hold_journaled(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    dim: usize,
+    pos: [i32; 3],
+    held: Option<create_engine::depot::Held>,
+) -> Result<(), TransactionError<Overanswered>> {
+    StoreJournal::enlist(host, tx, dim, Store::Depot, pos)?;
+    with_world(|w| w.tx_depot_put(dim, pos, held));
+    Ok(())
+}
+
+/// `incoming.add(i)` in `tx`, the depot's journal enlisted first.
+fn slide_in_journaled(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    dim: usize,
+    pos: [i32; 3],
+    i: create_engine::depot::Incoming,
+) -> Result<(), TransactionError<Overanswered>> {
+    StoreJournal::enlist(host, tx, dim, Store::Depot, pos)?;
+    with_world(|w| w.tx_depot_add_incoming(dim, pos, i));
+    Ok(())
 }
 
 /// `ItemHandlerBeltSegment` (registered by `BeltBlockEntity.registerCapabilities`): the belt
 /// segment's own slot. In: onto the segment while `canInsertAt` allows, limited to one stack,
 /// from the next tick (`addItem`); out: `getStackAtOffset`, split in place, one it empties only
 /// marked `toRemove`. Writes go straight to the engine's belt, as Create's do, under the belt's
-/// [`BeltJournal`]: an abort puts the belt back, and clients and saves hear of them at the
+/// [`StoreJournal`]: an abort puts the belt back, and clients and saves hear of them at the
 /// outermost commit.
 struct BeltItems(At);
 
@@ -357,60 +397,6 @@ impl BeltItems {
             b.items.stack_at(i).map(|s| (c, i, s.clone()))
         })
         .flatten()
-    }
-}
-
-/// A belt's inventory in the host's transactions (`SnapshotJournal`), one per belt so a
-/// transaction keeps one snapshot of it however many of its segments it writes.
-struct BeltJournal {
-    dim: usize,
-    controller: [i32; 3],
-}
-
-type BeltJournals = HashMap<(usize, [i32; 3]), Arc<BeltJournal>>;
-
-thread_local! {
-    static BELT_JOURNALS: RefCell<BeltJournals> =
-        RefCell::new(HashMap::new());
-}
-
-impl BeltJournal {
-    /// The journal of the belt at `controller`; those no transaction holds are dropped.
-    fn of(dim: usize, controller: [i32; 3]) -> Arc<BeltJournal> {
-        BELT_JOURNALS.with_borrow_mut(|m| {
-            m.retain(|_, j| Arc::strong_count(j) > 1);
-            Arc::clone(
-                m.entry((dim, controller))
-                    .or_insert_with(|| Arc::new(BeltJournal { dim, controller })),
-            )
-        })
-    }
-
-    /// Joins `tx` before a write to the belt.
-    fn enlist(
-        host: &mut dyn ServerHost,
-        tx: &TransactionContext,
-        dim: usize,
-        controller: [i32; 3],
-    ) -> Result<(), TransactionError<Overanswered>> {
-        Self::of(dim, controller).update_snapshots(host, tx)?;
-        Ok(())
-    }
-}
-
-impl SnapshotJournal for BeltJournal {
-    type Snapshot = BeltTxSnapshot;
-
-    fn create_snapshot(&self) -> BeltTxSnapshot {
-        with_world(|w| w.belt_tx_snapshot(self.dim, self.controller)).unwrap_or_default()
-    }
-
-    fn revert_to_snapshot(&self, snapshot: BeltTxSnapshot) {
-        with_world(|w| w.belt_tx_revert(self.dim, self.controller, snapshot));
-    }
-
-    fn on_root_commit(&self, original: BeltTxSnapshot, _host: &mut dyn ServerHost) {
-        with_world(|w| w.belt_tx_commit(self.dim, self.controller, original));
     }
 }
 
@@ -525,7 +511,7 @@ fn insert_journaled(
     dim: usize,
     put: super::belt::FromAbove,
 ) -> Result<u32, TransactionError<Overanswered>> {
-    BeltJournal::enlist(host, tx, dim, put.controller)?;
+    StoreJournal::enlist(host, tx, dim, Store::Belt, put.controller)?;
     let n = put.item.count;
     let put_on =
         with_world(|w| w.belt_tx_insert(dim, put.controller, put.index, put.movement, put.item));
@@ -545,7 +531,7 @@ fn extract_journaled(
     segment: i32,
     amount: u8,
 ) -> Result<u32, TransactionError<Overanswered>> {
-    BeltJournal::enlist(host, tx, dim, controller)?;
+    StoreJournal::enlist(host, tx, dim, Store::Belt, controller)?;
     Ok(
         with_world(|w| w.belt_tx_extract(dim, controller, segment, amount))
             .flatten()
@@ -835,6 +821,7 @@ mod tests {
     use create_engine::belt::{Inventory, Item};
     use create_engine::kinetics::Dir;
     use create_engine::world::{CreateWorld, StateTable};
+    use std::sync::Arc;
 
     const C: [i32; 3] = [0, 8, 0];
 
@@ -1061,9 +1048,194 @@ mod tests {
     #[test]
     fn one_journal_stands_for_the_whole_belt_while_a_transaction_holds_it() {
         with_test_world(belt_world(), || {
-            let held = BeltJournal::of(0, C);
-            assert!(Arc::ptr_eq(&held, &BeltJournal::of(0, C)));
-            assert!(!Arc::ptr_eq(&held, &BeltJournal::of(0, [9, 8, 0])));
+            let held = StoreJournal::of(0, Store::Belt, C);
+            assert!(Arc::ptr_eq(&held, &StoreJournal::of(0, Store::Belt, C)));
+            assert!(!Arc::ptr_eq(
+                &held,
+                &StoreJournal::of(0, Store::Belt, [9, 8, 0])
+            ));
+            assert!(!Arc::ptr_eq(&held, &StoreJournal::of(0, Store::Depot, C)));
+        });
+    }
+}
+
+#[cfg(test)]
+mod depot_tests {
+    use super::*;
+    use crate::glue::world::with_test_world;
+    use crate::platform::HostTransaction as _;
+    use crate::platform::testing::FakeHost;
+    use create_engine::depot::{Held, Incoming};
+    use create_engine::world::{CreateWorld, StateTable};
+
+    const DEPOT: [i32; 3] = [0, 8, 0];
+    const IRON: &str = "minecraft:iron_ingot";
+
+    type Tx<T> = Result<T, TransactionError<Overanswered>>;
+
+    /// A depot holding iron from above, nothing told yet.
+    fn world() -> CreateWorld {
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            [("create:depot", [("waterlogged", "false")].into_iter())].into_iter(),
+        ));
+        w.apply_block_change(0, DEPOT, 0, 10, false);
+        w.depot_put(0, DEPOT, Some(Held::new(180, false)));
+        w.dims[0].depot_changes.clear();
+        w
+    }
+
+    fn arriving(angle: i32) -> Held {
+        Held {
+            position: 0.0,
+            ..Held::new(angle, false)
+        }
+    }
+
+    fn incoming(count: u8) -> Incoming {
+        Incoming {
+            item: IRON.into(),
+            count,
+            motion: arriving(37),
+        }
+    }
+
+    /// The engine's held stack and the counts sliding in.
+    fn depot() -> (Option<Held>, Vec<u8>) {
+        with_world(|w| {
+            (
+                w.dims[0].depots[&DEPOT],
+                w.depot_incoming(0, DEPOT).iter().map(|i| i.count).collect(),
+            )
+        })
+        .unwrap()
+    }
+
+    fn saved() -> (Option<Held>, Vec<u8>) {
+        with_world(|w| {
+            let d = w.saved_depot(0, DEPOT).unwrap();
+            (d.held, d.incoming.iter().map(|i| i.count).collect())
+        })
+        .unwrap()
+    }
+
+    fn told() -> usize {
+        with_world(|w| std::mem::take(&mut w.dims[0].depot_changes).len()).unwrap()
+    }
+
+    #[test]
+    fn an_aborted_hold_or_slide_in_is_put_back_and_told_to_no_one() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let before = depot();
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                hold_journaled(host, tx, 0, DEPOT, None)?;
+                hold_journaled(host, tx, 0, DEPOT, Some(arriving(90)))?;
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(3))?;
+                assert_eq!(depot(), (Some(arriving(90)), vec![3]));
+                Err(TransactionError::Unavailable)
+            });
+            assert!(r.is_err());
+            assert_eq!(depot(), before, "the same held stack, motion and all");
+            assert_eq!(told(), 0);
+        });
+    }
+
+    #[test]
+    fn a_committed_hold_slides_in_and_is_told_once() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                hold_journaled(host, tx, 0, DEPOT, Some(arriving(90)))?;
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(3))?;
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(2))?;
+                assert_eq!(told(), 0);
+                Ok(())
+            });
+            assert!(r.is_ok());
+            assert_eq!(depot(), (Some(arriving(90)), vec![3, 2]));
+            assert_eq!(told(), 1);
+            with_world(|w| assert!(w.dims[0].sliding.contains(&DEPOT)));
+        });
+    }
+
+    #[test]
+    fn an_aborted_nested_slide_in_keeps_the_outer_one() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(3))?;
+                let inner = host.transaction(|host, tx| -> Tx<()> {
+                    slide_in_journaled(host, tx, 0, DEPOT, incoming(4))?;
+                    hold_journaled(host, tx, 0, DEPOT, None)?;
+                    Err(TransactionError::Unavailable)
+                });
+                assert!(inner.is_err());
+                Ok(())
+            });
+            assert!(r.is_ok());
+            assert_eq!(depot(), (Some(Held::new(180, false)), vec![3]));
+            assert_eq!(told(), 1);
+
+            let r = host.transaction(|host, _| {
+                host.transaction(|host, tx| slide_in_journaled(host, tx, 0, DEPOT, incoming(5)))
+                    .map_err(|_| ())?;
+                Err::<(), ()>(())
+            });
+            assert!(r.is_err());
+            assert_eq!(depot(), (Some(Held::new(180, false)), vec![3]));
+            assert_eq!(told(), 0);
+        });
+    }
+
+    #[test]
+    fn taken_then_put_back_in_one_root_tells_no_one() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let before = depot();
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                hold_journaled(host, tx, 0, DEPOT, None)?;
+                hold_journaled(host, tx, 0, DEPOT, before.0)
+            });
+            assert!(r.is_ok());
+            assert_eq!(depot(), before);
+            assert_eq!(told(), 0);
+        });
+    }
+
+    #[test]
+    fn a_save_inside_a_transaction_writes_what_was_committed() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let committed = saved();
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                hold_journaled(host, tx, 0, DEPOT, Some(arriving(90)))?;
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(3))?;
+                assert_eq!(saved(), committed);
+                Ok(())
+            });
+            assert!(r.is_ok());
+            assert_eq!(saved(), (Some(arriving(90)), vec![3]));
+        });
+    }
+
+    #[test]
+    fn a_depot_broken_inside_an_aborted_transaction_drops_only_what_slid_in_before() {
+        with_test_world(world(), || {
+            let mut host = FakeHost::new();
+            let r =
+                host.transaction(|host, tx| slide_in_journaled(host, tx, 0, DEPOT, incoming(2)));
+            assert!(r.is_ok());
+            let r = host.transaction(|host, tx| -> Tx<()> {
+                slide_in_journaled(host, tx, 0, DEPOT, incoming(4))?;
+                with_world(|w| w.apply_block_change(0, DEPOT, 10, 0, false));
+                Err(TransactionError::Unavailable)
+            });
+            assert!(r.is_err());
+            with_world(|w| {
+                assert!(!w.dims[0].depots.contains_key(&DEPOT));
+                assert_eq!(w.dims[0].depot_drops, [(DEPOT, IRON.to_owned(), 2)]);
+            });
         });
     }
 }

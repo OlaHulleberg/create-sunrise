@@ -319,7 +319,8 @@ impl ToolboxItems {
 
     /// Compartment `c` written as `stacks`, packed (`onContentsChanged` → `settle`); a
     /// compartment with no kind yet takes `moved`'s (`insertItem`, `setStackInSlot`). These
-    /// writes fire no `contents_changed`, so the kind is kept here.
+    /// writes fire no `contents_changed`, so the kind is kept here. They are the block entity's,
+    /// in a transaction nested in the caller's, so its abort puts them back.
     fn write(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -393,11 +394,14 @@ impl ResourceHandler<ItemResource> for ToolboxItems {
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &TransactionContext,
+        tx: &TransactionContext,
         index: usize,
         resource: &ItemResource,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
         let Some(mut lv) = self.level(host) else {
             return Ok(0);
         };
@@ -427,11 +431,14 @@ impl ResourceHandler<ItemResource> for ToolboxItems {
     fn extract_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &TransactionContext,
+        tx: &TransactionContext,
         index: usize,
         resource: &ItemResource,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
         let Some(mut lv) = self.level(host) else {
             return Ok(0);
         };
@@ -2078,5 +2085,34 @@ mod tests {
         slots[2] = None;
         assert!(!seed_kinds(&host, &mut kinds, &slots));
         assert_eq!(kinds, saved);
+    }
+
+    #[test]
+    fn a_write_with_an_enclosing_transactions_context_is_refused() {
+        let mut host = FakeHost::new();
+        let diamond = Identifier::parse("minecraft:diamond").unwrap();
+        host.registries.resolve_items([diamond.clone()]).unwrap();
+        let diamond = ItemResource::of(&ItemStack::of(host.item_key(&diamond).unwrap()));
+        let toolbox = ToolboxItems {
+            dimension: "minecraft:overworld".into(),
+            pos: [0, 8, 0],
+        };
+        let r = host.transaction(|host, outer| {
+            let inner = host.transaction(|host, _| {
+                let put = toolbox.insert_at(host, outer, 0, &diamond, 1);
+                let took = toolbox.extract_at(host, outer, 0, &diamond, 1);
+                assert_eq!(
+                    (put, took),
+                    (
+                        Err(TransactionError::InvalidContext),
+                        Err(TransactionError::InvalidContext)
+                    )
+                );
+                Ok::<_, ()>(())
+            });
+            assert!(inner.is_ok());
+            Ok::<_, ()>(())
+        });
+        assert!(r.is_ok());
     }
 }
