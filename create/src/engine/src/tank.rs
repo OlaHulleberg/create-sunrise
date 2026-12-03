@@ -138,6 +138,8 @@ pub fn potion_fluid(item: &str) -> Option<Fluid> {
 }
 
 impl Fluid {
+    /// The registry id of every potion fluid (`AllFluids.POTION`).
+    pub const POTION_ID: &'static str = "create:potion";
     /// The fluids with a fixed index (all but the potions).
     pub const ALL: [Fluid; 6] = [
         Fluid::Water,
@@ -182,7 +184,7 @@ impl Fluid {
             Fluid::Chocolate => "create:chocolate",
             Fluid::Milk => "minecraft:milk",
             Fluid::Tea => "create:tea",
-            Fluid::Potion(_) => "create:potion",
+            Fluid::Potion(_) => Fluid::POTION_ID,
         }
     }
     /// A recipe's fluid by id or by its tag (`c:honey`, `c:milk`, `minecraft:water`...).
@@ -1381,6 +1383,15 @@ mod tests {
         let (c, m) = t.get([2, 1, 0]).map(|(c, m)| (c, *m)).unwrap();
         assert_eq!(c, [2, 0, 0]);
         assert_eq!((m.height, m.tank.amount), (2, 5000));
+    }
+
+    #[test]
+    fn builders_tea_and_potions_have_registry_ids() {
+        assert_eq!(Fluid::Tea.id(), "create:tea");
+        assert_eq!(Fluid::of_id("create:tea"), Some(Fluid::Tea));
+        assert_eq!(Fluid::of_key("create:tea"), Some(Fluid::Tea));
+        let swift = Fluid::Potion(Potion::of("minecraft:swiftness", Bottle::Splash).unwrap());
+        assert_eq!(swift.id(), "create:potion");
     }
 
     #[test]
