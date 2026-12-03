@@ -41,7 +41,7 @@ fn ding_of(nbt: &Compound) -> Option<i64> {
 }
 
 /// Whether the bell at `pos` still rings: a ding not yet drawn to its end.
-pub(super) fn animated(pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     ding_of(entity.nbt()).is_some_and(|t| RUNG.with_borrow(|r| r.get(&pos) != Some(&t)))
 }
 

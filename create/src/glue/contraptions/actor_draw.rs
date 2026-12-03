@@ -567,7 +567,7 @@ fn interface_timer(nbt: &Compound, game_time: i64) -> Option<(i32, i32, f32)> {
 
 /// Whether the placed block draws something that moves each frame: an interface while its timer
 /// runs.
-pub fn animated(block: Block, entity: crate::glue::EntityData<'_>) -> bool {
+pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     matches!(
         block,
         Block::PortableStorageInterface | Block::PortableFluidInterface

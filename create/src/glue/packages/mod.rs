@@ -215,7 +215,12 @@ pub struct Packages;
 impl Subsystem for Packages {
     /// A chain conveyor carrying packages is drawn every frame, as they move along it (its
     /// drawing is otherwise kept, and drawn anew only when its data changes).
-    fn animated(&self, block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+    fn animated(
+        &self,
+        block: Block,
+        pos: [i32; 3],
+        entity: crate::platform::BlockEntityDataView<'_>,
+    ) -> bool {
         if block == Block::PackageFrogport {
             return frog_draw::animated(entity.nbt());
         }

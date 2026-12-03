@@ -178,6 +178,27 @@ The tool of the old pin staged the game without the built-in packages the new ex
 
 Not run: a fan pushing a player on the old pin to compare, a second player, an arm, a press, a deployer, drills or saws throwing a player, a train running a mob over, the crusher, the nozzle on a fan, the chorus potato, the cardboard sword, the worldshaper, a seat or a cart on fire.
 
+## Carried block entities drawn by their own renderers (#737, row 26) in game on Dev `814d486` (branch `cs-port-detached-be`)
+
+One run on 2026-12-03 of `dev-2026-12-02-814d486`: a dedicated server (`hz_server_start world`) with a survival player who is server op, joined through `/root/hz/hz814.sh` with `HZ_ID=cs-port-detached-be`, headless Weston on the GPU (Vulkan, Intel BMG G21, Mesa 25.0.7, 1280×720). The mod staged by `cargo-sunrise-mod-814d486` from the branch.
+
+The structure: a mechanical bearing facing north on a stone platform at y 102, its blocks super-glued, a creative motor at 16 rpm through one shaft turning it (`/create_debug speed 0 102 1` reads `-16 rpm`). It carries a vanilla chest (a diamond sword and a golden apple in slots 0 and 5), an oak sign (`/data merge block 0 101 -1 {front_text:{messages:["Hello Create","on a bearing","",""]}}`), a blue banner, a depot with an iron ingot, and a one-block window fluid tank with 1000 mB of water (a water bucket right-clicked on it).
+
+| Case | Create | Port |
+|---|---|---|
+| A bearing carrying a chest, turning | the chest is built from the block's own update tag and drawn closed by `ChestRenderer` (`ClientContraption.readBlockEntity`, `Contraption.getBlockEntityNBT`) | the chest draws closed in every frame (`shots/cs-port-detached-be/clean_01.png`, `final_00.png` to `final_15.png`) |
+| A sign with text, turning | `SignRenderer` draws both lines from the carried tag | both lines draw on the spinning sign (`shots/cs-port-detached-be/sheet_t2.png`, from a sign carried alone at 16 rpm) |
+| A banner, turning | `BannerRenderer` draws the pole and flag | the blue flag and pole draw (`clean_01.png`, `final_05.png`) |
+| A depot holding an ingot, turning | the depot's item is drawn from its carried slot | the depot and the iron ingot on it draw (`final_06.png`) |
+| A window tank, turning | the window shows the carried level | the copper tank and its water window draw (`final_00.png`); the drawn level is still the eased one (`draw_carried` returns `fluids::client::easing` unchanged), and a full tank shows no step over the frames (`sheet_ease.png`) |
+| The bearing stopped | the blocks go back turned by the quarter and are drawn by the world | the five blocks return to the cells a quarter turn away and draw in the world (`clean_stopped.png`); the sign keeps "Hello Create"/"on a bearing" and the chest its two stacks (menu slots 300 and 305) |
+
+Not drawn by the game's renderers: Create's own carried block entities (a depot's item, a tank's fluid, a belt) still go through the mod's own `Subsystem::draw_carried`; only blocks that are not Create's go to `BlockEntityDrawContext::block_entity`.
+
+An earlier take of this run set the sign's text with `sunrise-ctl signedit` and saw an empty sign carried; `/data merge block` writes the same data and the text then rides and comes back, so the blank sign was the harness's editor path, not the carry.
+
+Not run: another mod's block entity on a contraption (none is installed), a chest's lid animating while carried, a carried sign on a train carriage, a banner with patterns (the `/give` component list for `minecraft:banner_patterns` came back empty in this build, so the banner rode plain).
+
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 
 | Case | Create | Port |

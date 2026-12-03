@@ -436,7 +436,11 @@ fn package(id: &str) -> bool {
 /// ejector or arm (they move their own parts), a depot whose held stack slides, a belt's
 /// controller carrying items. The server touches the block entity (`SHOWN`) when what a kept
 /// drawing shows changes, so it is drawn once more from the contents it sent first.
-pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
     match block {
         Block::MechanicalArm | Block::WeightedEjector => true,
         // A windowed chute's stack moves (`chute::CHUTE_MOTION`).

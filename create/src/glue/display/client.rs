@@ -177,7 +177,7 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
 
 /// Whether the board at `pos` has flaps turning on a running board: drawn again every frame
 /// (`FlapDisplayRenderer` turns them by the render time), its last frame kept once they settle.
-pub(super) fn animated(pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     speed_of(entity.nbt()).abs() >= create_engine::gauge::MEDIUM_SPEED
         && DISPLAYS.with_borrow(|d| d.active.contains(&pos))
 }

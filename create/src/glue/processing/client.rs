@@ -77,7 +77,7 @@ pub fn register(r: &mut dyn Registrar) {
 
 /// Whether the client draws `block` moving each frame: its block entity's drawing is not kept.
 /// The press and deployer always; a mixer while it runs; a basin whose items bob on its fluid.
-pub fn animated(block: Block, entity: crate::glue::EntityData<'_>) -> bool {
+pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     match block {
         Block::MechanicalPress | Block::Deployer | Block::BlazeBurner => true,
         // A crafter's grid moves while it exports or crafts.

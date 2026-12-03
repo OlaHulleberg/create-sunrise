@@ -230,7 +230,7 @@ impl Subsystem for Processing {
         &self,
         block: create_engine::Block,
         _pos: [i32; 3],
-        entity: crate::glue::EntityData<'_>,
+        entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         client::animated(block, entity)
     }

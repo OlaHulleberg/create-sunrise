@@ -229,7 +229,7 @@ impl BlockPart for BellBlock {
 }
 
 /// Whether the bell at `pos` swings now.
-pub(super) fn animated(pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(pos: [i32; 3], entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     ring_of(entity.nbt()).is_some_and(|(t, _)| DONE.with_borrow(|d| d.get(&pos) != Some(&t)))
 }
 

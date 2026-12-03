@@ -1178,7 +1178,14 @@ pub(crate) fn carry_storage(
         // entity to carry (it would be emptied of what the storage take could not move).
         if let Some(taken) = take_storage(lv, p) {
             match taken {
-                Ok(s) => stored.push((*o, s)),
+                Ok(s) => {
+                    // What its own block entity shows while it rides (a chest's, a barrel's):
+                    // its saved data without the items the storage take keeps.
+                    if let Some(d) = take_shown_data(lv, p) {
+                        held.push((*o, d));
+                    }
+                    stored.push((*o, s));
+                }
                 Err(()) => {
                     failed.insert(p);
                 }
@@ -1198,7 +1205,8 @@ pub(crate) fn carry_storage(
 
 /// What the block entities of contraption `key` show its clients (`Contraption.updateTags`,
 /// the update tag of each block entity as it was taken): each block's offset and its block
-/// entity's data, its item slots (`Items`) and what the engine kept for it (`Carried`).
+/// entity's data, its item slots (`Items`) and what the engine kept for it (`Carried`), or
+/// another mod's whole saved data under its type id.
 pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i32; 3], Compound> {
     let host = &*lv.host;
     HELD.with_borrow(|m| {
@@ -1207,42 +1215,44 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
         };
         list.iter()
             .filter(|(_, d)| d.block.is_some() || d.data.is_some())
-            .map(|(o, d)| {
-                if d.block.is_none() {
-                    // A vanilla block entity: what its renderer reads (a sign's text, a
-                    // banner's patterns), where it has any.
-                    let data = d.data.as_ref();
-                    let c: Compound = super::vanilla_draw::SHOWN_KEYS
-                        .iter()
-                        .filter_map(|k| Some(((*k).into(), data?.get(&(*k).into())?.clone())))
-                        .collect();
-                    return (*o, c);
-                }
-                let mut c = d.own.clone().unwrap_or_default();
-                // The tank as it is now, not as it was taken (`FluidTankMountedStorage.afterSync`).
-                if let Some(tank) = &d.tank {
-                    c.extend(crate::glue::fluids::tank_data(Some(tank)));
-                }
-                let items: Vec<Tag> = d
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| {
-                        let mut c = s.as_ref()?.to_nbt(host)?;
-                        c.insert("Slot".into(), Tag::Byte(i as i8));
-                        Some(Tag::Compound(c))
-                    })
-                    .collect();
-                if !items.is_empty() {
-                    c.insert("Items".into(), Tag::List(items));
-                }
-                if let Some(e) = &d.engine {
-                    c.insert(SHOWN_CARRIED.into(), Tag::Compound(e.clone()));
-                }
-                (*o, c)
-            })
+            .map(|(o, d)| (*o, shown_data(host, d)))
             .collect()
     })
+}
+
+/// One carried block entity's shown data: a Create block's own fields, its slots (`Items`) and
+/// what the engine kept for it (`Carried`); another's whole saved data and the type its renderer
+/// is found by (`id`).
+fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
+    if d.block.is_none() {
+        let mut c = d.data.clone().unwrap_or_default();
+        if let Some(kind) = &d.entity_kind {
+            c.insert("id".into(), Tag::String(kind.as_str().into()));
+        }
+        return c;
+    }
+    let mut c = d.own.clone().unwrap_or_default();
+    // The tank as it is now, not as it was taken (`FluidTankMountedStorage.afterSync`).
+    if let Some(tank) = &d.tank {
+        c.extend(crate::glue::fluids::tank_data(Some(tank)));
+    }
+    let items: Vec<Tag> = d
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let mut c = s.as_ref()?.to_nbt(host)?;
+            c.insert("Slot".into(), Tag::Byte(i as i8));
+            Some(Tag::Compound(c))
+        })
+        .collect();
+    if !items.is_empty() {
+        c.insert("Items".into(), Tag::List(items));
+    }
+    if let Some(e) = &d.engine {
+        c.insert(SHOWN_CARRIED.into(), Tag::Compound(e.clone()));
+    }
+    c
 }
 
 /// [`shown_entities`] of what a contraption saved ([`storage_to_nbt`]): a cart's, kept as a tag
@@ -1366,6 +1376,23 @@ fn read_create_entity(
     if slots.iter().any(Option::is_some) {
         out.slots = slots;
     }
+}
+
+/// What a storage block's own block entity shows while it rides (a chest's, a barrel's): its
+/// saved data without the items the storage take keeps
+/// (`prepareBlockEntityData`'s item filter), and the type its renderer is found by.
+fn take_shown_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
+    let e = lv.host.block_entity(lv.level, pos)?;
+    if create_entity(lv, e) {
+        return None;
+    }
+    let mut data = e.data(&*lv.host).unwrap_or_default();
+    data.remove(&"Items".into());
+    Some(BlockData {
+        data: Some(data),
+        entity_kind: entity_kind(lv, e),
+        ..BlockData::default()
+    })
 }
 
 /// What the block entity at `pos` held, taken out of it and the engine's tables before its
@@ -4998,6 +5025,23 @@ mod tests {
     }
 
     #[test]
+    fn a_non_create_block_entity_shows_its_whole_saved_data_under_its_kind() {
+        let mut data = Compound::new();
+        data.insert("front_text".into(), Tag::Compound(Compound::new()));
+        let d = BlockData::<crate::platform::ItemStack> {
+            data: Some(data),
+            entity_kind: Some("minecraft:sign".into()),
+            ..BlockData::default()
+        };
+        let shown = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        assert_eq!(
+            shown.get(&"id".into()),
+            Some(&Tag::String("minecraft:sign".into()))
+        );
+        assert!(shown.get(&"front_text".into()).is_some());
+    }
+
+    #[test]
     fn saved_data_loads_into_a_block_entity_of_the_kind_it_came_from() {
         let mut world = Fake {
             entity: Some(false),
@@ -5931,11 +5975,37 @@ mod tests {
                     let (_, stored) = carried.pop().unwrap();
                     assert_eq!(stored.len(), STORAGE_SLOTS as usize);
                     assert_eq!(stored[0], Some(stack.clone()));
-                    assert!(!has_test_held(0, key));
                     assert_eq!(s.barrel_slot(pos), None, "the barrel is left empty");
                     let refused = restore_storage(&mut s.level(), pos, stored);
                     assert!(refused.is_empty());
                     assert_eq!(s.barrel_slot(pos), Some(&stack));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_carried_container_is_listed_for_its_renderer_without_its_items() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_carried_container_is_listed_for_its_renderer_without_its_items",
+            || {
+                let (key, pos) = ([5, 64, 5], [5, 64, 5]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.barrel(pos, 3);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    let shown = shown_entities(&lv, key);
+                    let data = shown
+                        .get(&[0, 0, 0])
+                        .expect("the barrel rides for its renderer");
+                    assert!(
+                        data.get(&"Items".into()).is_none(),
+                        "the storage take keeps the items"
+                    );
                 });
             },
         );

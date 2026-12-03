@@ -179,7 +179,7 @@ impl Subsystem for Redstone {
         &self,
         block: create_engine::Block,
         _pos: [i32; 3],
-        _entity: crate::glue::EntityData<'_>,
+        _entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         matches!(
             block,

@@ -780,7 +780,7 @@ pub(crate) fn tank_data(m: Option<&Multi>) -> Compound {
 }
 
 /// The tank a block entity shows its clients.
-fn shown_tank(entity: crate::glue::EntityData<'_>) -> Option<Multi> {
+fn shown_tank(entity: crate::platform::BlockEntityDataView<'_>) -> Option<Multi> {
     tank_in(entity.nbt())
 }
 
