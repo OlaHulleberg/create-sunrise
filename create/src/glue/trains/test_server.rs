@@ -1075,6 +1075,29 @@ impl LevelBlocksBackendMut for TestServer {
         Ok(Some(Vec::new()))
     }
 
+    /// `Block.dropResources`: the block stays, its resources drop as `destroy_block`'s would.
+    /// The fake drops the block's own id where it stands, with no break effect.
+    fn level_drop_resources(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        _: Option<&ItemStack>,
+        _: Option<EntityRef>,
+        _: bool,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+        let Some(state) = self.level_block_state(level, pos) else {
+            return Ok(None);
+        };
+        if self.block_state_id(AIR) == Some(state) || self.refuse.contains(&pos) {
+            return Ok(None);
+        }
+        if let Some(name) = self.block_state_string(state) {
+            let at = pos.map(|v| f64::from(v) + 0.5);
+            self.dropped_items.push((at, name));
+        }
+        Ok(Some(Vec::new()))
+    }
+
     fn level_set_block(
         &mut self,
         level: LevelRef,
