@@ -1,3 +1,50 @@
+# Validation
+
+Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise
+Dev build at main `6a02076f89cd189d74d63492dda5b023fa85a38f` in `create/sunrise-mod.toml`. A Dev build is a test
+build with no stable mod API. `cargo sunrise-mod` used the release tool and SDK of
+`sdk-6a02076f89cd189d74d63492dda5b023fa85a38f` taken from the draft release (a local copy of the draft folder named by
+`SUNRISE_SDK_BASE`), not from the published one; the game of the in-game runs is the draft Dev release `dev-2026-11-25-6a02076`.
+
+In game on `6a02076`: see "Dev build `6a02076` in game" below. `tools/create-fuzz/` has not been run on `6a02076`.
+Earlier in-game results below are historical, from the builds named in their headings.
+
+## Checks
+
+In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `create/.sunrise/`, and the other
+`create/` commands fail without it (`no matching package named sunrise-mod-api`).
+
+| Where | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (124 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (923 engine tests) |
+| `create/` | `cargo sunrise-mod check` | Pass (draft `6a02076f89` SDK) |
+| `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
+| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 6a02076f89cd189d74d63492dda5b023fa85a38f` | Pass (`made for`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 check --locked` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (56 tests) |
+| `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Not run on `6a02076` |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
+| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
+
+## A fluid interface on a train carriage (#719) in game on Dev `ba1f24e` (branch `cs-integrator-fluid-interface-carriage`)
+
+| Case | Create | Port |
+|---|---|---|
+| Train parked with a tank carriage and a portable fluid interface, a stationary interface with a pump and a source tank | the interface engages and the pump fills the carried tank | engages; the source went 2856 to 560 mB in about 16 s and then to 0, the drawn tank holds water (`shots/fluid-interface-carriage/train_drain_13.png`). Before the fix a carriage's fluid interface never connected |
+| Stationary interface placed next to the carriage's interface (no gap) | n/a | did not engage; it engaged with one block of gap (the lookup is `centre + 1.85 * facing`), as the item interface does |
+| Pump reversed (motor facing south) on the train | the carried tank drains into the source | not shown: the source stayed 0. A temporary log in `pfi_offer` was never hit during the run, so the pump never asked the interface for fluid: it is the pump or network side, not the engagement. The cart drain case was not re-run |
+| Item interface and fluid interface on a carriage | each meets its own kind | unit test `a_carried_interface_finds_the_stationary_one_of_its_own_block` |
+| Two stand-ins of one carriage (either side of a portal) after a tank changed | each sends the change once | unit tests `each_entity_showing_a_structure_sends_a_change_once` and the cooldown test; a carriage going away takes its per-stand-in state with it in `prune` (the shared mark dies with `retain_storage`). Not run across a real portal |
+
+Not run: the `can_transfer` log on the cart; drain on the parked cart; a real portal.
+
 ## Carried tank data sent as it changes (#717) in game on Dev `ba1f24e` (branch `cs-integrator-carried-data-sync`)
 
 | Case | Create | Port |
@@ -95,41 +142,6 @@ Not run: analog lever red dust at max and min and the wrench toggle (dust is not
 | Creative motor, shaft, speedometer, stressometer on a line | kinetic network forms, gauges read | shaft and gauges joined the network (source set); speedometer reads 16 rpm (`Gauge` 0.24 / 16), stressometer capacity 262144 |
 
 Not run: a value box and a valve handle on this build (the refactor is mechanical and Checks are green); gauge needle drawing was not screenshotted.
-
-# Validation
-
-Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise
-Dev build at main `6a02076f89cd189d74d63492dda5b023fa85a38f` in `create/sunrise-mod.toml`. A Dev build is a test
-build with no stable mod API. `cargo sunrise-mod` used the release tool and SDK of
-`sdk-6a02076f89cd189d74d63492dda5b023fa85a38f` taken from the draft release (a local copy of the draft folder named by
-`SUNRISE_SDK_BASE`), not from the published one; the game of the in-game runs is the draft Dev release `dev-2026-11-25-6a02076`.
-
-In game on `6a02076`: see "Dev build `6a02076` in game" below. `tools/create-fuzz/` has not been run on `6a02076`.
-Earlier in-game results below are historical, from the builds named in their headings.
-
-## Checks
-
-In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `create/.sunrise/`, and the other
-`create/` commands fail without it (`no matching package named sunrise-mod-api`).
-
-| Where | Command | Result |
-|---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check` | Pass |
-| `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (124 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (923 engine tests) |
-| `create/` | `cargo sunrise-mod check` | Pass (draft `6a02076f89` SDK) |
-| `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
-| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 6a02076f89cd189d74d63492dda5b023fa85a38f` | Pass (`made for`) |
-| `create/src/engine/` | `cargo +1.99.1 fmt --check` | Pass |
-| `create/src/engine/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `cargo +1.99.1 fmt --check` | Pass |
-| `tools/create-data/` | `cargo +1.99.1 check --locked` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (56 tests) |
-| `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Not run on `6a02076` |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
-| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
 ## Postbox menu (#294) in game on Dev `ba1f24e` (branch `cs-integrator-postbox`)
 

@@ -68,6 +68,8 @@ pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
 pub(in crate::glue) const PORTABLE_FLUID_INTERFACE: &str =
     "create:portable_fluid_interface[facing=north,powered=false]";
+pub(in crate::glue) const PORTABLE_STORAGE_INTERFACE: &str =
+    "create:portable_storage_interface[facing=north,powered=false]";
 pub(in crate::glue) const DEPLOYER: &str = "create:deployer[axis_along_first=false,facing=down]";
 pub(in crate::glue) const MOTOR: &str = "create:creative_motor[facing=east]";
 /// A motor under a mechanical bearing, both facing up at the block above them.
@@ -120,7 +122,7 @@ pub(super) const TRACK_TW_TURN: &str = "create:track[shape=tw,turn=true,waterlog
 /// A nether portal block in the plane of x, and in the plane of z.
 pub(super) const PORTAL_X: &str = "minecraft:nether_portal[axis=x]";
 pub(super) const PORTAL_Z: &str = "minecraft:nether_portal[axis=z]";
-const CART_STATES: [(&str, u16); 58] = [
+const CART_STATES: [(&str, u16); 59] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -139,6 +141,7 @@ const CART_STATES: [(&str, u16); 58] = [
     (ROLLER, 0),
     (FLUID_TANK, 0),
     (PORTABLE_FLUID_INTERFACE, 0),
+    (PORTABLE_STORAGE_INTERFACE, 0),
     (DEPLOYER, 0),
     (MOTOR, 0),
     (GANTRY_START, 0),

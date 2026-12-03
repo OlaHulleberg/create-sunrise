@@ -239,13 +239,14 @@ fn dir_of(v: [i32; 3]) -> Option<Dir> {
     Dir::ALL.into_iter().find(|d| d.offset() == v)
 }
 
-/// The item interfaces on slow carriages connect to the stationary ones facing them
-/// (`PortableStorageInterfaceMovement.visitNewPosition`, `findInterface`, `tick`).
+/// The item and fluid interfaces on slow carriages connect to the stationary ones of the same
+/// block facing them (`PortableStorageInterfaceMovement.visitNewPosition`, `findInterface`,
+/// `tick`).
 pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    // Each slow carriage's interfaces: carriage key, world position of the block's centre, and
-    // facing.
-    let found: Vec<([i32; 3], [f64; 3], Dir)> = with_world(|w| {
+    // Each slow carriage's interfaces: carriage key, world position of the block's centre,
+    // facing, and which interface block it is.
+    let found: Vec<([i32; 3], [f64; 3], Dir, Block)> = with_world(|w| {
         let r = &w.railway;
         let mut out = Vec::new();
         for t in r.present_in(dim) {
@@ -253,14 +254,17 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             for (c, car) in t.cars.iter().enumerate() {
-                let interfaces: Vec<([i32; 3], Dir)> = car
+                let interfaces: Vec<([i32; 3], Dir, Block)> = car
                     .iter()
                     .filter_map(|(o, s)| {
                         let (block, info) = w.table.get(*s)?;
-                        if block != Block::PortableStorageInterface {
+                        if !matches!(
+                            block,
+                            Block::PortableStorageInterface | Block::PortableFluidInterface
+                        ) {
                             return None;
                         }
-                        Some((*o, info.facing?))
+                        Some((*o, info.facing?, block))
                     })
                     .collect();
                 if interfaces.is_empty() {
@@ -272,7 +276,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                 };
                 let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
                 let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
-                for (o, facing) in interfaces {
+                for (o, facing, block) in interfaces {
                     let turned =
                         create_engine::contraption::rotate(facing.offset(), quarter, Axis::Y);
                     let Some(facing) = dir_of(turned) else {
@@ -285,58 +289,69 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
                         (pivot[1] + f64::from(o[1]) + 1.0).round() + 0.5,
                         (pivot[2] + f64::from(ro[2])).floor() + 0.5,
                     ];
-                    out.push((key(t.id, c), centre, facing));
+                    out.push((key(t.id, c), centre, facing, block));
                 }
             }
         }
         out
     })
     .unwrap_or_default();
-    for (k, centre, facing) in found {
-        let f = facing.offset();
-        let ahead: [i32; 3] = std::array::from_fn(|a| {
-            (centre[a] + f64::from(f[a]) * create_engine::psi::REACH).floor() as i32
-        });
-        for i in 0..2 {
-            let p = saturating_add(ahead, f.map(|c| c * i));
-            let Some((Block::PortableStorageInterface, info)) = create_info(lv.block(p)) else {
-                continue;
+    for (k, centre, facing, block) in found {
+        let Some((p, distance)) = stationary_interface(lv, centre, facing, block) else {
+            continue;
+        };
+        with_world(|w| {
+            let d = &mut w.dims[dim];
+            let Some(s) = d.psis.get_mut(&p) else {
+                return;
             };
-            if info.facing != Some(facing.opposite()) {
-                continue;
+            if s.powered {
+                return;
             }
-            // `findInterface`: the distance between their faces along the facing.
-            let along = (f64::from(p[0]) + 0.5 - centre[0]) * f64::from(f[0])
-                + (f64::from(p[1]) + 0.5 - centre[1]) * f64::from(f[1])
-                + (f64::from(p[2]) + 0.5 - centre[2]) * f64::from(f[2]);
-            let distance = (along.abs() + create_engine::psi::REACH - 1.0) as f32;
-            with_world(|w| {
-                let d = &mut w.dims[dim];
-                let Some(s) = d.psis.get_mut(&p) else {
-                    return;
-                };
-                if s.powered {
-                    return;
-                }
-                let was = *s;
-                if s.connected.is_none() {
-                    s.start_transferring_to(k, distance);
-                }
-                s.keep_alive = 2;
-                let now = *s;
-                if was.is_connected() != now.is_connected() {
-                    d.analog_checks.push(p);
-                }
-                if was.connected.is_none() && now.connected.is_some() {
-                    d.chute_pulls.wake(saturating_sub(p, [0, 1, 0]));
-                }
-                if !d.psi_running.contains(&p) {
-                    d.psi_running.push(p);
-                }
-            });
-            break;
-        }
+            let was = *s;
+            if s.connected.is_none() {
+                s.start_transferring_to(k, distance);
+            }
+            s.keep_alive = 2;
+            let now = *s;
+            if was.is_connected() != now.is_connected() {
+                d.analog_checks.push(p);
+            }
+            if was.connected.is_none() && now.connected.is_some() {
+                d.chute_pulls.wake(saturating_sub(p, [0, 1, 0]));
+            }
+            if !d.psi_running.contains(&p) {
+                d.psi_running.push(p);
+            }
+        });
     }
+}
+
+/// `getStationaryInterfaceAt` over `findStationaryInterface`: the first of the two blocks ahead
+/// of a carried interface (centred at `centre`, facing `facing`) that is the same interface
+/// block facing back at it, and the distance between their faces along the facing.
+fn stationary_interface(
+    lv: &ServerLevel<'_>,
+    centre: [f64; 3],
+    facing: Dir,
+    block: Block,
+) -> Option<([i32; 3], f32)> {
+    let f = facing.offset();
+    let ahead: [i32; 3] = std::array::from_fn(|a| {
+        (centre[a] + f64::from(f[a]) * create_engine::psi::REACH).floor() as i32
+    });
+    (0..2).find_map(|i| {
+        let p = saturating_add(ahead, f.map(|c| c * i));
+        let (found, info) = create_info(lv.block(p))?;
+        if found != block || info.facing != Some(facing.opposite()) {
+            return None;
+        }
+        // `findInterface`: the distance between their faces along the facing.
+        let along = (f64::from(p[0]) + 0.5 - centre[0]) * f64::from(f[0])
+            + (f64::from(p[1]) + 0.5 - centre[1]) * f64::from(f[1])
+            + (f64::from(p[2]) + 0.5 - centre[2]) * f64::from(f[2]);
+        Some((p, (along.abs() + create_engine::psi::REACH - 1.0) as f32))
+    })
 }
 
 #[cfg(test)]
@@ -631,6 +646,73 @@ mod tests {
                     assert!(EXTRAS.with_borrow(|m| !m.contains_key(&key(2, 0))));
                 });
                 forget();
+            },
+        );
+    }
+
+    #[test]
+    fn a_carried_interface_finds_the_stationary_one_of_its_own_block() {
+        use super::super::test_server::{
+            PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
+        };
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::trains::cargo::tests::a_carried_interface_finds_the_stationary_one_of_its_own_block",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                // A carried interface facing south, with a stationary one in the block it
+                // looks at, facing back north.
+                let centre = [9.5, 64.5, 9.5];
+                let fluid = [9, 64, 11];
+                let item = [9, 64, 12];
+                s.place(fluid, PORTABLE_FLUID_INTERFACE);
+                with_test_world(world, || {
+                    {
+                        let lv = s.level();
+                        let (p, distance) = stationary_interface(
+                            &lv,
+                            centre,
+                            Dir::South,
+                            Block::PortableFluidInterface,
+                        )
+                        .unwrap();
+                        assert_eq!(p, fluid);
+                        assert!(distance > 0.0);
+                        // An item interface does not meet a fluid one, and the other way round.
+                        assert_eq!(
+                            stationary_interface(
+                                &lv,
+                                centre,
+                                Dir::South,
+                                Block::PortableStorageInterface
+                            ),
+                            None
+                        );
+                    }
+                    s.place(fluid, "minecraft:air");
+                    s.place(item, PORTABLE_STORAGE_INTERFACE);
+                    let lv = s.level();
+                    assert_eq!(
+                        stationary_interface(
+                            &lv,
+                            centre,
+                            Dir::South,
+                            Block::PortableFluidInterface
+                        ),
+                        None
+                    );
+                    assert_eq!(
+                        stationary_interface(
+                            &lv,
+                            centre,
+                            Dir::South,
+                            Block::PortableStorageInterface
+                        )
+                        .map(|f| f.0),
+                        Some(item)
+                    );
+                });
             },
         );
     }

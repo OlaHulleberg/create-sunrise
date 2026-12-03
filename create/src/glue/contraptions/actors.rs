@@ -74,9 +74,11 @@ thread_local! {
     /// What the other block entities of moving contraptions held, by dimension and
     /// contraption, as `STORAGE`: each block's offset and its data.
     static HELD: RefCell<HashMap<Home, Carrying>> = RefCell::new(HashMap::new());
-    /// The contraptions whose carried tanks changed since their clients were last sent them
-    /// (`SyncedMountedStorage.isDirty`).
-    static DIRTY: RefCell<HashSet<Home>> = RefCell::new(HashSet::new());
+    /// When each contraption's carried tanks last changed (`SyncedMountedStorage.isDirty`), as a
+    /// number from [`DIRTY_SERIAL`]. Each entity that shows the contraption keeps the number it
+    /// last sent, so a train's stand-ins in two levels each send a change once.
+    static DIRTY: RefCell<HashMap<Home, u64>> = RefCell::new(HashMap::new());
+    static DIRTY_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What a carried block's block entity held besides mounted storage
@@ -176,7 +178,7 @@ pub(super) fn forget() {
     NEXT_BREAKER.set(0);
     ROLLERS_PLACED.with_borrow_mut(Vec::clear);
     HELD.with_borrow_mut(HashMap::clear);
-    DIRTY.with_borrow_mut(HashSet::clear);
+    DIRTY.with_borrow_mut(HashMap::clear);
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -2107,19 +2109,20 @@ pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {
     // A train's carriage has no level of its own: it is kept or forgotten by `keep` alone.
     STORAGE.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
     HELD.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
-    DIRTY.with_borrow_mut(|m| m.retain(|(d, k)| d.is_some_and(|d| d != dim) || keep(*k)));
+    DIRTY.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
 }
 
-/// `SyncedMountedStorage.isDirty` and `markClean` of contraption `key`'s carried tanks: whether
-/// one changed since this last said so.
-pub(crate) fn take_dirty(dim: usize, key: [i32; 3]) -> bool {
-    DIRTY.with_borrow_mut(|m| !m.is_empty() && m.remove(&home(dim, key)))
+/// A carried tank of contraption `key` changed (`SyncedMountedStorage.onChange`).
+fn mark_dirty(dim: usize, key: [i32; 3]) {
+    let serial = DIRTY_SERIAL.get() + 1;
+    DIRTY_SERIAL.set(serial);
+    DIRTY.with_borrow_mut(|m| m.insert(home(dim, key), serial));
 }
 
-/// Contraption `key` no longer has changes to send (its clients were given its blocks whole, or
-/// it is gone).
-pub(crate) fn forget_dirty(dim: usize, key: [i32; 3]) {
-    DIRTY.with_borrow_mut(|m| m.remove(&home(dim, key)));
+/// When contraption `key`'s carried tanks last changed, 0 if they have not: compared with what
+/// an entity last sent, it is `SyncedMountedStorage.isDirty` for that entity.
+pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
+    DIRTY.with_borrow(|m| m.get(&home(dim, key)).copied().unwrap_or(0))
 }
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
@@ -3675,7 +3678,7 @@ pub fn pfi_drain(
         }
     });
     if left < amount {
-        DIRTY.with_borrow_mut(|m| m.insert(home(lv.dim, key)));
+        mark_dirty(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
     amount - left
@@ -3723,7 +3726,7 @@ pub fn pfi_fill_action(
     })
     .unwrap_or(0);
     if execute && took > 0 {
-        DIRTY.with_borrow_mut(|m| m.insert(home(lv.dim, key)));
+        mark_dirty(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
     Some(took)
@@ -5701,26 +5704,27 @@ mod tests {
                     let water = Fluid::ALL.iter().position(|f| *f == Fluid::Water).unwrap() as i32;
 
                     // Nothing happened: nothing to send.
-                    assert!(!take_dirty(0, key));
+                    let mut seen = dirty_serial(0, key);
+                    assert_eq!(seen, 0);
                     // A simulated fill changes nothing.
                     assert_eq!(
                         pfi_fill_action(&lv, interface, Fluid::Water, 100, false),
                         Some(100)
                     );
-                    assert!(!take_dirty(0, key));
+                    assert_eq!(dirty_serial(0, key), seen);
 
                     assert_eq!(pfi_fill(&lv, interface, Fluid::Water, 500), Some(500));
                     assert_eq!(shown(), [water, 500, 1, 1, 0]);
-                    assert!(take_dirty(0, key));
-                    assert!(!take_dirty(0, key));
+                    assert!(dirty_serial(0, key) > seen);
+                    seen = dirty_serial(0, key);
 
                     // Lava does not mix with the water: nothing went in, nothing changed.
                     assert_eq!(pfi_fill(&lv, interface, Fluid::Lava, 100), Some(0));
-                    assert!(!take_dirty(0, key));
+                    assert_eq!(dirty_serial(0, key), seen);
 
                     assert_eq!(pfi_drain(&lv, interface, 200, Fluid::Water), 200);
                     assert_eq!(shown(), [water, 300, 1, 1, 0]);
-                    assert!(take_dirty(0, key));
+                    assert!(dirty_serial(0, key) > seen);
                 });
             },
         );
