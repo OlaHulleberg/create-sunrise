@@ -304,6 +304,7 @@ struct Pushed {
     /// `isPlayerCreativeFlying` (and a spectator's flight).
     flying: bool,
     riding: bool,
+    player: bool,
 }
 
 /// The entities but items in `lo`..`hi`.
@@ -314,9 +315,9 @@ fn others_in(lv: &mut ServerLevel<'_>, lo: [f64; 3], hi: [f64; 3]) -> Vec<Pushed
         if lv.host.item_entity(entity).is_some() {
             continue;
         }
-        let flying = if entity.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref()
-            == Some("minecraft:player")
-        {
+        let player = entity.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref()
+            == Some("minecraft:player");
+        let flying = if player {
             entity
                 .uuid(&mut *lv.host)
                 .and_then(|u| lv.host.player(u))
@@ -339,6 +340,7 @@ fn others_in(lv: &mut ServerLevel<'_>, lo: [f64; 3], hi: [f64; 3]) -> Vec<Pushed
             sneaking: entity.is_shift_key_down(host).unwrap_or(false),
             flying,
             riding: entity.vehicle(host).is_some(),
+            player,
         });
     }
     out
@@ -627,8 +629,11 @@ fn fan_on_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
             .map(|a| (e.at[a] - centre[a]).powi(2))
             .sum::<f64>()
             .sqrt();
-        let motion = fan::push(flow, speed, max, distance, e.velocity, e.sneaking);
-        stacks::set_velocity(&mut *lv.host, e.entity, motion);
+        // A player's motion is its client's: the server's copy is not written or synced.
+        if !e.player {
+            let motion = fan::push(flow, speed, max, distance, e.velocity, e.sneaking);
+            stacks::set_velocity(&mut *lv.host, e.entity, motion);
+        }
         let _ = e.entity.reset_fall_distance(&mut *lv.host);
         // `getTypeAt(alignedDistanceToFace)`, then `affectEntity`.
         if let Some(kind) = current.type_at(fan::aligned_distance(e.at, pos, facing) as f32) {
