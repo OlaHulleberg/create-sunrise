@@ -70,6 +70,9 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1267 engine tests) |
 
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+
+| `create/` | `cargo +1.99.1 test` | Pass (474 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1284 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -390,6 +393,21 @@ the block after the click.
 The local player cannot be used for the player case: the control tool itself refuses to click a cell the ctl player
 stands in ("the player is standing in that cell"), so a second client stood in the target cell. Without `--sneak` the
 same click boards the boat instead of reaching the block, so the boat case sneaks past the entity interaction.
+
+## The saw's, crushing wheel's, deployer's, depot's, ejector's and toolbox's handlers in the host's transactions (#740) in game on Dev `814d486` (branch `cs-store-journals`)
+
+Dedicated server (`sunrise-server`, survival world `stores740`) running the staged build of `9d2224fe`, a survival client joined over GPU Weston (`/root/hz/hz814.sh`, `HZ_ID=cs-store-journals`). Rigs built with `/setblock` on a stone floor at y 199, sources in hoppers facing down unless said. Counts read with `data get block`; `execute as @e[type=item,…]` over the rigs listed every loose item. Screenshots `/root/hz/shots/cs-store-journals/01-mid-flow.png`, `02-after-restart.png` (the survival HUD), `03-saw-holding.png` (the rigs, a log on the saw).
+
+| Case | Result |
+|---|---|
+| A hopper (16 oak logs) over a saw facing up at 16 rpm; its cuts land on hoppers into chests | **Pass.** 16 logs in, 16 stripped logs out; once more with 4 logs: 20 in all |
+| A hopper (16 cobblestone) over a crushing wheel controller (wheels at −16 and 16 rpm), a hopper under it into a chest | **Pass.** 16 gravel in the chest (milling's 1 gravel). Iron, which has no recipe, is destroyed, as `applyRecipe`'s `inventory.clear()` does in Create |
+| A hopper (64 iron) into a deployer facing down, a hopper under it pulling from its hand into a chest | **Pass.** 64 in the chest |
+| A hopper (64 iron) into a depot, a hopper under it into a chest; an extracting andesite funnel under a chest (32 copper) onto a second depot, a hopper under it into a chest | **Pass.** 64 iron and 32 copper in the chests |
+| A hopper (64 gold) into a charged weighted ejector (16 rpm, `incoming` while it holds a stack), launched onto a hopper into a chest | **Pass.** 64 gold in the chest |
+| A hopper (64 iron) into a brown toolbox, a hopper under it into a chest | **Pass.** 64 in the chest |
+| A 3-long belt (64 iron from a hopper, a hopper under its end into a chest), on the store journals now shared with the belt | **Pass.** 64 in the chest. A first try at +16 rpm ran the belt west and its iron fell off the far end, as Create does |
+| `save-all flush` and a server restart mid-flow on all eight rigs | **Pass.** At the save: saw 4 in the hopper, 1 in the saw, 11 out; crusher 10, 1 in the controller, 1 in its hopper, 3 + 1 falling; ejector 18, 1, 44 + 1 in flight; belt 21, 1 on the belt, 42. After the restart every rig ended with its full count in its chest and no loose items |
 
 ## A belt's handler in the host's transactions (#562) in game on Dev `814d486` (branch `cs-belt-journal`)
 
