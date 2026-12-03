@@ -71,6 +71,7 @@ impl<'a> ServerLevel<'a> {
         let dim = super::world::level_index(dimension)?;
         let level = host.level(dimension)?;
         super::world::note_level(level, dim);
+        super::world::note_level_key(level.dimension(), dim);
         Some(ServerLevel {
             host,
             level,
