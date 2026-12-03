@@ -511,7 +511,7 @@ pub fn passenger_motion(
         std::mem::swap(&mut down, &mut up);
     }
     if up {
-        m[1] = along.abs().max(0.13);
+        m[1] = along.abs();
     }
     if down {
         m[1] = -along.abs();
@@ -526,6 +526,21 @@ pub fn passenger_motion(
         }
     }
     Some(m)
+}
+
+/// The `Entity.move(SELF, ..)` calls of `BeltMovementHandler.transportEntity` (`:173-183`) for
+/// the `movement` of `passenger_motion`, in Create's order: up a slope the entity is first moved
+/// down by at least `.13f` and then along, down a slope along and then down, else in one move.
+pub fn passenger_moves(movement: [f64; 3]) -> [Option<[f64; 3]>; 2] {
+    let along = [movement[0], 0.0, movement[2]];
+    if movement[1] > 0.0 {
+        let y = -(movement[1].max(f64::from(0.13_f32)) as f32);
+        [Some([0.0, f64::from(y), 0.0]), Some(along)]
+    } else if movement[1] < 0.0 {
+        [Some(along), Some([0.0, movement[1], 0.0])]
+    } else {
+        [Some(movement), None]
+    }
 }
 
 /// Notes that an item stopped or started moving: clients draw it gliding, so they must hear when
@@ -2197,6 +2212,42 @@ mod tests {
         // Nothing for one inside the belt, or on a belt too slow.
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.1, 0.5], 48.0, false).is_none());
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.8, 0.5], 0.5, false).is_none());
+    }
+
+    #[test]
+    fn a_rider_is_moved_in_creates_order_up_down_and_along_a_belt() {
+        let speed = f64::from(0.1_f32);
+        let moves = |slope, facing, rpm, feet: [f64; 3]| {
+            let seg = Segment {
+                facing,
+                slope,
+                part: Part::Middle,
+            };
+            let m = passenger_motion(&seg, [0, 64, 0], feet, rpm, true).unwrap();
+            passenger_moves(m).into_iter().flatten().collect::<Vec<_>>()
+        };
+        // Level: one move along the belt.
+        assert_eq!(
+            moves(Slope::Horizontal, Dir::South, 48.0, [0.5, 64.8125, 0.5]),
+            vec![[0.0, 0.0, speed]]
+        );
+        // Up: down by the larger of the belt's speed and .13f first, then along.
+        let floor = -f64::from(0.13_f32);
+        assert_eq!(
+            moves(Slope::Upward, Dir::South, 48.0, [0.5, 64.8125, 0.5]),
+            vec![[0.0, floor, 0.0], [0.0, 0.0, speed]]
+        );
+        // Faster than .13 a tick the belt's own speed is the drop.
+        let fast = f64::from(0.2_f32);
+        assert_eq!(
+            moves(Slope::Upward, Dir::South, 96.0, [0.5, 64.8125, 0.5]),
+            vec![[0.0, -fast, 0.0], [0.0, 0.0, fast]]
+        );
+        // Down: along first, then down at the belt's speed.
+        assert_eq!(
+            moves(Slope::Downward, Dir::South, 48.0, [0.5, 64.8125, 0.5]),
+            vec![[0.0, 0.0, speed], [0.0, -speed, 0.0]]
+        );
     }
 
     #[test]

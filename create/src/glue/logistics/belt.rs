@@ -1472,10 +1472,8 @@ pub fn join_passengers(lv: &mut ServerLevel<'_>) {
         if !told.contains(&c) {
             told.push(c);
         }
-        // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`; a player's own client owns it.
-        if kind != "minecraft:player" {
-            let _ = e.set_on_ground(&mut *lv.host, true);
-        }
+        // `BeltBlock.entityInside`'s `entityIn.setOnGround(true)`.
+        let _ = e.set_on_ground(&mut *lv.host, true);
     }
     if !told.is_empty() {
         let players = lv.players();
@@ -1525,12 +1523,10 @@ fn tick_passengers(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32, horizontal: 
 
 /// `BeltMovementHandler.transportEntity` for the passenger `id`, from where it last touched the
 /// belt (`info`), the controller turning at `rpm`: it is moved as the belt runs
-/// (`passenger_motion`), toward the middle, up a slope by stepping up its stairs (`BeltShapes`)
-/// and down it at the belt's speed. The mod API moves an entity only by its motion
-/// (`EntityRef::set_delta_movement`), so a passenger is given the belt's motion each tick rather
-/// than moved by it. Mobs are slowed (slowness II for half a second) and take no fall damage while
-/// carried. Players are carried by their own clients (`carry_local_player`); only whether
-/// another entity blocks them is worked out here. True when one blocks the passenger.
+/// (`passenger_motion`), toward the middle, by the SELF moves of `passenger_moves` in Create's
+/// order, with its fall distance reset and its ground flag set. Mobs are slowed (slowness II for
+/// half a second) and given a step height of one block for the moves. True when another entity
+/// blocks the passenger.
 fn transport_passenger(
     lv: &mut ServerLevel<'_>,
     rpm: f32,
@@ -1540,7 +1536,7 @@ fn transport_passenger(
     let Some(e) = lv.host.entity(id) else {
         return false;
     };
-    let (Some(feet), Some(v)) = (e.position(&*lv.host), e.delta_movement(&*lv.host)) else {
+    let Some(feet) = e.position(&*lv.host) else {
         return false;
     };
     let pos = info.last_collided_pos;
@@ -1555,12 +1551,10 @@ fn transport_passenger(
     let player = e
         .kind(&*lv.host)
         .is_some_and(|k| k.name(&*lv.host) == "minecraft:player");
+    let mob = lv.host.living(e).filter(|_| !player);
     // Lock mobs in place: MOVEMENT_SLOWDOWN 10 ticks, amplifier 1, hidden. It comes before the
     // off-centre return, so a mob too far off the middle to be moved is slowed all the same.
-    if !player
-        && let (Some(living), Some(key)) =
-            (lv.host.living(e), lv.host.effect_key("minecraft:slowness"))
-    {
+    if let (Some(living), Some(key)) = (mob, lv.host.effect_key("minecraft:slowness")) {
         living.add_effect(
             &mut *lv.host,
             &crate::platform::ActiveEffect::new(key, 10, 1, false, false, false),
@@ -1569,30 +1563,35 @@ fn transport_passenger(
     let Some(m) = belt::passenger_motion(&info.last_collided_state, pos, feet, rpm, false) else {
         return false;
     };
+    // The step height is put back only after the moves, so a blocked mob keeps it (Create's
+    // early return at `:163` leaves it too).
+    let step = mob.and_then(|living| {
+        let base = living.attribute_base(&*lv.host, STEP_HEIGHT)?;
+        let _ = living.set_attribute_base(&mut *lv.host, STEP_HEIGHT, 1.0);
+        Some((living, base))
+    });
     if belt::movement_speed(rpm).abs() < 0.5
         && blocked_by_entity(&*lv.host, lv.level, e, m) == Some(true)
     {
-        if !player {
-            let _ = e.set_delta_movement(&mut *lv.host, [0.0; 3]);
-        }
+        let _ = e.set_delta_movement(&mut *lv.host, [0.0; 3]);
         return true;
     }
-    if player {
-        return false;
-    }
     let _ = e.reset_fall_distance(&mut *lv.host);
-    // Up a slope it climbs the belt's stairs as it is pushed along (gravity keeps it on
-    // them); down one it sinks at the belt's speed against gravity (0.08 a tick).
-    let vy = if m[1] < 0.0 {
-        m[1] + 0.08
-    } else if m[1] > 0.0 {
-        v[1].min(0.0)
-    } else {
-        v[1]
-    };
-    let _ = e.set_delta_movement(&mut *lv.host, [m[0], vy, m[2]]);
+    for delta in belt::passenger_moves(m).into_iter().flatten() {
+        let _ = e.move_by(
+            &mut *lv.host,
+            delta,
+            crate::platform::MoveCause::SelfMovement,
+        );
+    }
+    let _ = e.set_on_ground(&mut *lv.host, true);
+    if let Some((living, base)) = step {
+        let _ = living.set_attribute_base(&mut *lv.host, STEP_HEIGHT, base);
+    }
     false
 }
+
+const STEP_HEIGHT: &str = "minecraft:step_height";
 
 /// The player `e` is, among this level's.
 fn player_of(lv: &ServerLevel<'_>, e: crate::platform::EntityRef) -> Option<PlayerRef> {
