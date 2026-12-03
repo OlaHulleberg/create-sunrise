@@ -56,6 +56,35 @@ pub fn drain_matching(
     (out > 0).then_some((fluid, out))
 }
 
+impl Tanks {
+    /// A pipe's drain from the basin (`CombinedTankWrapper.drain` over `BasinBlockEntity`'s
+    /// `(outputTank, inputTank)`, each a pair of tanks): the fluid is `only`, else the first
+    /// non-empty of the output tanks then the input tanks, and it is taken from all four in that
+    /// order until `amount` is reached, summed.
+    pub fn drain_combined(&mut self, amount: u32, only: Option<Fluid>) -> Option<(Fluid, u32)> {
+        let fluid = only.or_else(|| {
+            self.output
+                .iter()
+                .chain(&self.input)
+                .find_map(|t| t.map(|(f, _)| f))
+        })?;
+        let mut total = 0;
+        for tank in self.output.iter_mut().chain(&mut self.input) {
+            if total == amount {
+                break;
+            }
+            if let Some((f, have)) = *tank
+                && f == fluid
+            {
+                let took = (amount - total).min(have);
+                *tank = (have > took).then_some((f, have - took));
+                total += took;
+            }
+        }
+        (total > 0).then_some((fluid, total))
+    }
+}
+
 pub const INPUTS: std::ops::Range<usize> = 0..9;
 pub const OUTPUTS: std::ops::Range<usize> = 9..18;
 pub const SLOTS: usize = 18;
@@ -1041,6 +1070,26 @@ mod flow_source_tests {
             outputs,
             [Some((Fluid::Water, 500)), Some((Fluid::Lava, 234))]
         );
+    }
+
+    #[test]
+    fn a_pipe_drains_one_fluid_across_all_four_tanks() {
+        let mut tanks = Tanks {
+            input: [Some((Fluid::Water, 400)), Some((Fluid::Lava, 50))],
+            output: [Some((Fluid::Water, 100)), None],
+        };
+        assert_eq!(tanks.drain_combined(250, None), Some((Fluid::Water, 250)));
+        assert_eq!(tanks.output, [None, None]);
+        assert_eq!(
+            tanks.input,
+            [Some((Fluid::Water, 250)), Some((Fluid::Lava, 50))]
+        );
+        assert_eq!(
+            tanks.drain_combined(1000, Some(Fluid::Lava)),
+            Some((Fluid::Lava, 50))
+        );
+        assert_eq!(tanks.drain_combined(1000, None), Some((Fluid::Water, 250)));
+        assert_eq!(tanks.drain_combined(1, None), None);
     }
 }
 
