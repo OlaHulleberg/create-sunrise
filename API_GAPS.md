@@ -138,6 +138,12 @@ API, and remove it once the API has it and the port uses it.
   block's middle, where Create scatters them a quarter block each way. Create uses: calls vanilla
   `Block.popResource` ([`BasinBlockEntity.java:228`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlockEntity.java#L228)). Not filed.
 
+- **A tank-only fluid in a fluid tag, with its look** (`declare_fluid` gives a fluid with no flowing form, a fluid tag
+  naming it or its `flowing_` id still doesn't bind, and the sprite its `sunrise/fluid` look names is not stitched):
+  builder's tea and potions are not registered fluids, so other mods can't see them in a tank, tanks draw them from
+  their textures themselves, and Create's `c:tea` fluid tag doesn't bind (a warning at world load). Create uses:
+  Registrate `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket, tagged `c:tea`
+  ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)). Not filed.
 - **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
   dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
   update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a
