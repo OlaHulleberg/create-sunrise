@@ -170,9 +170,9 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let dim = lv.dim;
     let key = (dim, train, car);
-    let (last, touching, grounded) = LAST
-        .with_borrow(|m| m.get(&key).cloned())
-        .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
+    let (last, touching, grounded) =
+        LAST.with_borrow(|m| m.get(&key).cloned())
+            .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
     let mut now_touching = Vec::new();
@@ -240,7 +240,9 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 })
             });
             let on_ground = e.on_ground(host) == Some(true);
-            if on_ground { now_grounded.push(e.id()); }
+            if on_ground {
+                now_grounded.push(e.id());
+            }
             if !meets {
                 continue;
             }
