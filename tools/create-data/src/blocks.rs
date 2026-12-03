@@ -2500,7 +2500,7 @@ pub fn blaze_burner_states() -> Value {
 /// Nobody can hold or place them (no item, invisible).
 /// The third value is the face the model points to as written (`shaft_half` points south, the
 /// crank handle north).
-pub const PARTIALS: [(&str, &str, &str); 209] = [
+pub const PARTIALS: [(&str, &str, &str); 207] = [
     // BlazeBurnerRenderer: the blaze's head by heat, its rods (`AllPartialModels.BLAZE_*`,
     // `BLAZE_BURNER_*RODS*`), unturned; the glue turns and lifts them.
     (
@@ -2781,8 +2781,6 @@ pub const PARTIALS: [(&str, &str, &str); 209] = [
         "up",
     ),
     ("part_fluid_milk", "create:block/part_fluid_milk", "up"),
-    ("part_fluid_tea", "create:block/part_fluid_tea", "up"),
-    ("part_fluid_potion", "create:block/part_fluid_potion", "up"),
     // A curved track's pieces (`TrackMaterial.TrackModelHolder`), placed by their own transforms
     // (`BezierConnection.SegmentAngles`): drawn as they are, from their south-facing state.
     ("part_track_tie", "create:block/track/tie", "south"),
@@ -3465,16 +3463,15 @@ pub const PARTIALS: [(&str, &str, &str); 209] = [
     ),
 ];
 
-/// The unit-cube models of `part_fluid_*`: every face the fluid's still texture, water's
-/// tinted (tint index 0).
 /// The sprites Create's renderers draw in place of a model's own (`AllSpriteShifts`'s targets:
 /// belts' scrolling textures, undyed and in each dye's colour, and the andesite belt casing's),
 /// in one model the native mod registers as a standalone model (`standalone_models`) so the
 /// block sprites hold them.
 /// Models that only name sprites a part is drawn with (Horizon stitches the textures models
-/// use): the belts' scrolling sprites, and the factory gauge's arrows (`FactoryPanelRenderer`:
-/// lines, dots and the scrolling `FACTORY_PANEL_CONNECTIONS` shift's target).
-pub fn sprite_models() -> [(&'static str, Value); 2] {
+/// use): the belts' scrolling sprites, the factory gauge's arrows (`FactoryPanelRenderer`:
+/// lines, dots and the scrolling `FACTORY_PANEL_CONNECTIONS` shift's target), and the tea's and
+/// potion's fluid sprites, which the game's fluid box draws from the look's sprite.
+pub fn sprite_models() -> [(&'static str, Value); 3] {
     const DYES: [&str; 16] = [
         "white",
         "orange",
@@ -3509,9 +3506,18 @@ pub fn sprite_models() -> [(&'static str, Value); 2] {
     ]
     .map(str::to_owned)
     .to_vec();
+    let fluid: Vec<String> = [
+        "create:fluid/tea_still",
+        "create:fluid/tea_flow",
+        "create:fluid/potion_still",
+        "create:fluid/potion_flow",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     [
         ("belt_scroll_sprites", sprite_model(&sprites)),
         ("factory_panel_sprites", sprite_model(&gauge)),
+        ("fluid_sprites", sprite_model(&fluid)),
     ]
 }
 
@@ -3535,7 +3541,9 @@ fn sprite_model(sprites: &[String]) -> Value {
     json!({ "textures": textures, "elements": elements })
 }
 
-pub fn fluid_models() -> [(&'static str, Value); 7] {
+/// The unit-cube models of `part_fluid_*`: every face the fluid's still texture, water's
+/// tinted (tint index 0).
+pub fn fluid_models() -> [(&'static str, Value); 5] {
     let cube = |texture: &str, tint: bool| {
         let face = |_: &str| {
             let mut f = json!({ "uv": [0, 0, 16, 16], "texture": "#fluid" });
@@ -3567,11 +3575,6 @@ pub fn fluid_models() -> [(&'static str, Value); 7] {
             cube("create:fluid/chocolate_still", false),
         ),
         ("part_fluid_milk", cube("create:fluid/milk_still", false)),
-        ("part_fluid_tea", cube("create:fluid/tea_still", false)),
-        (
-            "part_fluid_potion",
-            cube("create:fluid/potion_still", false),
-        ),
     ]
 }
 

@@ -360,7 +360,6 @@ pub(crate) fn fluid_box(
             Fluid::Milk => "part_fluid_milk",
             Fluid::Water => "part_fluid_water",
             Fluid::Lava => "part_fluid_lava",
-            // Never drawn here: their parts exist only to stitch their sprites (`states.rs`).
             Fluid::Tea | Fluid::Potion(_) => return,
         };
         if let Some(part) = states::partial(name) {

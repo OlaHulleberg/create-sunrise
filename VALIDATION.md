@@ -41,10 +41,39 @@ In game on Dev `814d486`, a tank of each in a stone-floored test area.
 |---|---|
 | Tank of tea | Draws `create:fluid/tea_still` (shot `shots/tea-fluid/model_three.png`). |
 | Tank of a swiftness potion | Draws `potion_still` tinted with the potion's colour (`shots/tea-fluid/model_potion.png`). |
-| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` did not stitch them, a block model naming the texture does (as milk's and honey's). `part_fluid_tea` and `part_fluid_potion` are generated beside `part_fluid_milk`. |
+| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` alone did not stitch them, while a model naming the texture does (as milk's and the other fluids' do). One standalone model, `fluid_sprites`, now names the tea's and potion's still and flowing sprites (#760). |
 | `c:tea` warning at load | Still logged (the flowing id, #748). |
 | Basin fills with tea | A tank of 3000 mB tea, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin (`shots/tea-fluid/basin_tea.png`). The basin's input tank held `create:tea` and rose 408, 448, 488, 528 mB while the tank fell 2616, 2576, 2528, 2488 (the pipes held the difference), and stopped at the basin's 1000 mB while the tank kept 2000: nothing lost. |
 | Basin empties | Not by pumping: the port's pipe code drains only a basin's output tanks (#754; Create's basin exposes both), so the pump reversed with the basin full moved nothing. The same pump and pipes fed a spout over a depot instead: three glass bottles on the depot became three `create:builders_tea` (250 mB each, the builders tea filling recipe) and I took them out by hand; the tank went from 2000 to 250 mB, the spout kept 1000 and the bottles took 750. |
+
+## Tea's and potion's sprites stitched by one standalone model (#760, branch `t3/fix-tea-potion-fluid-sprite`)
+
+On Dev `814d486`: a dedicated server (`hz_server_start`) with a client joined in survival (`hz_join`), on a stone
+platform at y 90; Vulkan on Intel BMG at 1280 by 720. The two hidden part blocks are gone; the standalone model
+`fluid_sprites` names the tea's and potion's still and flowing sprites, and the tanks, spouts, drains and basins
+draw with the sprites the fluid looks name.
+
+| Case | Result |
+|---|---|
+| Tank of tea | Draws `create:fluid/tea_still`, the tea's salmon colour (`shots/fix-tea-potion-fluid-sprite/tanks_row_clean.png`, zoom `tanks_tea_zoom.png`). |
+| Tank of a normal potion (`minecraft:potion|minecraft:swiftness`) | Draws `potion_still` tinted the swiftness cyan (`tanks_row_clean.png`, zoom `tanks_potion_zoom.png`). |
+| Tank of a splash potion (`minecraft:splash_potion|minecraft:swiftness`) | The same cyan (the third tank in `tanks_row_clean.png`). |
+| Tank of a custom colour | A red `custom_color` (16711680) draws red (`tanks_row_clean.png`, zoom `tanks_custom_zoom.png`). |
+| A drain of tea and one of the potion | Each draws its fluid through the drain's grate (`drains_basins_full.png`, zoom `drains_basins_zoom.png`). The drains' tanks were set with `/data merge block` (`DrainTank`). |
+| A basin of tea and one of the potion | Each shows its fluid at the basin's top (`drains_basins_full.png`, zooms `basin_tea_zoom.png` and `basin_potion_zoom.png`); `/data merge block` set `BasinTanks`, and `BasinFluids` to what the client draws. |
+| A spout filled with tea | The tea shows through the spout's window (`spout_zoom.png`); `/data merge block` set `SpoutTank`. |
+| A custom-colour potion through a real item | `/give Player40386 minecraft:potion[minecraft:potion_contents={potion:"minecraft:swiftness",custom_color:16711680}]`, right-clicked into a drain: the potion became a glass bottle and the drain held `minecraft:potion|minecraft:swiftness;16711680;;;` (250 mB), drawn red through the grate (`drain_custom_potion.png`, zoom `drain_custom_zoom.png`). |
+| Tanks after the part blocks were removed | Every one of the four tanks, both drains, both basins and the spout drew its fluid: no `missingno` and no missing-texture warning in the client or server log. The `c:tea` tag warning from #748 is still logged. |
+
+Not run: the flowing sprites (`tea_flow`, `potion_flow`; no tank-only fluid flows in this build, the model names them
+for the block sprites); a pump moving a potion between a tank and a drain, a spout or a basin (the fluids were put in
+the blocks' data, and the custom-colour potion went in as a real item through the drain).
+
+Checks on this branch: in `create/`, `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D
+warnings`, `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-engine` (1274 engine tests) and
+`cargo-sunrise-mod-814d486 check`; in `create/src/engine/`, `fmt --check`; in `tools/create-data/`, `fmt --check`,
+`clippy --locked --all-targets -- -D warnings`, `test --locked` (61, with the Create jar at hand) and `registry
+--out ../../create --check`; `cargo-sunrise-mod-814d486 build` made the `.smod` the run staged.
 
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
