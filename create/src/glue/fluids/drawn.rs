@@ -72,7 +72,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
 }
 
 /// The stack a drain's data shows: item, count, position, previous position, way.
-fn shown(entity: crate::glue::EntityData<'_>) -> Option<(String, u32, f32, f32, Dir)> {
+fn shown(entity: crate::platform::BlockEntityDataView<'_>) -> Option<(String, u32, f32, f32, Dir)> {
     let Some(Tag::List(l)) = entity.nbt().get(&DRAIN_ITEM.into()) else {
         return None;
     };
@@ -96,7 +96,7 @@ fn shown(entity: crate::glue::EntityData<'_>) -> Option<(String, u32, f32, f32, 
 }
 
 /// Whether a drain's stack moves this frame.
-pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     shown(entity).is_some_and(|(_, _, p, q, _)| p != q)
 }
 

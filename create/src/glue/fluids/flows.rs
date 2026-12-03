@@ -186,7 +186,7 @@ pub(super) fn client_tick(host: &dyn ClientHost) {
 }
 
 /// Whether a pipe's flows move this frame: one growing or yet to start or go.
-pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     let now = CLIENT_NOW.get() as f64;
     shown(entity.nbt()).iter().any(|s| {
         let grown = s.from + 1.0 / f64::from(s.speed);

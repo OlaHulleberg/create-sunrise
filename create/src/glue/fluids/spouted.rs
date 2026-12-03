@@ -18,7 +18,7 @@ fn start(nbt: &Compound) -> Option<i64> {
 }
 
 /// Whether a spout moves this frame (its cycle runs).
-pub(super) fn animated(entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     start(entity.nbt()).is_some()
 }
 

@@ -625,7 +625,7 @@ impl Subsystem for Entities {
         &self,
         block: create_engine::Block,
         pos: [i32; 3],
-        entity: crate::glue::EntityData<'_>,
+        entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         client::animated(block, pos, entity)
     }

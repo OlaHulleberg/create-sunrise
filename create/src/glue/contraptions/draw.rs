@@ -11,8 +11,6 @@ use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::actor_draw::{self, Frame, Motion};
 use super::state_text;
-use crate::glue::EntityData;
-use crate::glue::names::Named as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
@@ -67,7 +65,12 @@ impl Subsystem for Drawing {
         matches!(part.model, Model::BearingTop(_) | Model::BearingTopMetal(_))
     }
 
-    fn animated(&self, block: Block, _pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+    fn animated(
+        &self,
+        block: Block,
+        _pos: [i32; 3],
+        entity: crate::platform::BlockEntityDataView<'_>,
+    ) -> bool {
         redraws_each_frame(entity.nbt())
             || (holds_structure(entity.nbt()) && actor_draw::view(entity.nbt()).is_some())
             || actor_draw::animated(block, entity)
@@ -118,10 +121,6 @@ impl Subsystem for Drawing {
 
     fn client_reset(&self) {
         client_reset();
-    }
-
-    fn models_baked(&self, host: &mut dyn ClientHost) {
-        super::vanilla_draw::models_baked(host);
     }
 }
 
@@ -829,7 +828,7 @@ pub(crate) fn draw_blocks(
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity) {
-            animated |= draw_carried(host, draw, anchor, b, block, EntityData::new(entity));
+            animated |= draw_carried(host, draw, anchor, b, block, entity);
         }
         draw.block(b.state);
         if let Some((block, info)) = b.create {
@@ -852,14 +851,8 @@ pub(crate) fn draw_blocks(
                 }
                 None => {}
             }
-        } else {
-            draw_entity_block(host, draw, b.block, &props);
-            if let Some(entity) = &b.entity {
-                let id = b.block.name(host);
-                if super::vanilla_draw::draws(&id) {
-                    super::vanilla_draw::draw(host, draw, &id, &props, entity);
-                }
-            }
+        } else if let Some(entity) = &b.entity {
+            draw_block_entity(draw, b.state, entity);
         }
         // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
         if b.block == states::key(create_engine::Block::BlazeBurner) {
@@ -887,55 +880,22 @@ pub(crate) fn draw_blocks(
     animated
 }
 
-/// A vanilla block whose block entity draws all of it (`RenderShape.ENTITYBLOCK_ANIMATED`: a
-/// chest, an ender chest, a shulker box), as `renderBlockEntities` draws it riding: its item's
-/// model as authored (the same special renderer), turned to the block's facing as
-/// `ChestRenderer` turns it (`-facing.toYRot()` about its middle), closed.
-fn draw_entity_block(
-    host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    block: BlockKey,
-    props: &[(&str, &str)],
-) {
-    let id = block.name(host);
-    let drawn = matches!(
-        id.as_str(),
-        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:ender_chest"
-    ) || id.ends_with("shulker_box");
-    if !drawn {
-        return;
-    }
-    let Some(stack) = host
-        .block_item(block)
-        .and_then(|i| crate::platform::ItemStack::new(i, 1))
-    else {
+/// A carried block entity that is not Create's, drawn by the game's own renderer for its type
+/// from what the structure sent (`SceneBlockEntity`; a chest, a sign's text, a banner's
+/// patterns, another mod's machine).
+fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, nbt: &Compound) {
+    let Some(Tag::String(id)) = nbt.get(&"id".into()) else {
         return;
     };
-    let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
-    let y_rot = match prop("facing") {
-        Some("west") => 90.0,
-        Some("north") => 180.0,
-        Some("east") => 270.0,
-        _ => 0.0,
+    let Ok(id) = crate::platform::Identifier::parse(&id.to_string_lossy()) else {
+        return;
     };
-    draw.push();
-    if let Some(f) = prop("facing").filter(|_| id.ends_with("shulker_box")) {
-        // `ShulkerBoxRenderer`: the box turned from up to its facing.
-        let (axis, deg) = match f {
-            "down" => ([1.0, 0.0, 0.0], 180.0),
-            "north" => ([1.0, 0.0, 0.0], -90.0),
-            "south" => ([1.0, 0.0, 0.0], 90.0),
-            "west" => ([0.0, 0.0, 1.0], 90.0),
-            "east" => ([0.0, 0.0, 1.0], -90.0),
-            _ => ([1.0, 0.0, 0.0], 0.0),
-        };
-        draw.rotate_about(axis, deg, [0.5; 3]);
-    } else {
-        draw.rotate_about([0.0, 1.0, 0.0], -y_rot, [0.5; 3]);
-    }
-    draw.translate([0.5; 3]);
-    draw.item(&stack, crate::platform::ItemDisplayContext::None, None, 0);
-    draw.pop();
+    let fields = crate::platform::item::containers::ModBlockEntityFields {
+        nbt: nbt.clone(),
+        ..Default::default()
+    };
+    let entity = crate::platform::SceneBlockEntity::new(id, state, fields);
+    let _ = draw.block_entity(&entity);
 }
 
 /// Blocks whose block entity is not drawn while it rides (`MovementBehaviour
@@ -966,19 +926,20 @@ fn draw_carried(
     anchor: [i32; 3],
     b: &Drawn,
     block: create_engine::Block,
-    entity: crate::glue::EntityData<'_>,
+    nbt: &Compound,
 ) -> bool {
     if drawn_by_movement(block) {
         return false;
     }
     let pos = carried_pos(anchor, b);
     let name = format!("create:{}", block.name());
+    let data = crate::platform::DetachedBlockEntityData::new(&name, nbt);
     let mut inner = Unkept(draw, false);
     let mut event = crate::glue::Submit {
         pos,
         block: &name,
         state: b.state,
-        entity,
+        entity: data.view(),
         draw: &mut inner,
     };
     for s in super::super::SUBSYSTEMS {

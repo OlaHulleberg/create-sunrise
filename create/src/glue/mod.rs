@@ -246,37 +246,8 @@ pub struct Submit<'a> {
     pub pos: [i32; 3],
     pub block: &'a str,
     pub state: crate::platform::BlockState,
-    pub entity: EntityData<'a>,
+    pub entity: crate::platform::BlockEntityDataView<'a>,
     pub draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
-}
-
-/// The saved data of the block entity a draw reads: the event's borrowed view, or a structure's
-/// carried copy, which the API cannot lend as a view.
-#[derive(Clone, Copy)]
-pub enum EntityData<'a> {
-    /// The data the game lends a callback.
-    View(crate::platform::BlockEntityDataView<'a>),
-    /// A structure's carried copy.
-    Carried(&'a crate::platform::Compound),
-}
-
-impl<'a> EntityData<'a> {
-    pub fn new(nbt: &'a crate::platform::Compound) -> Self {
-        Self::Carried(nbt)
-    }
-
-    pub fn nbt(&self) -> &crate::platform::Compound {
-        match self {
-            Self::View(view) => view.nbt(),
-            Self::Carried(nbt) => nbt,
-        }
-    }
-}
-
-impl<'a> From<crate::platform::BlockEntityDataView<'a>> for EntityData<'a> {
-    fn from(view: crate::platform::BlockEntityDataView<'a>) -> Self {
-        Self::View(view)
-    }
 }
 
 impl<'a> Submit<'a> {
@@ -285,7 +256,7 @@ impl<'a> Submit<'a> {
             pos: event.pos,
             block: event.block,
             state: event.state,
-            entity: event.entity.into(),
+            entity: event.entity,
             draw: &mut *event.draw,
         }
     }

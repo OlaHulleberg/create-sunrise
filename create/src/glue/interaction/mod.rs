@@ -120,7 +120,7 @@ impl Subsystem for Interaction {
         &self,
         _block: create_engine::Block,
         pos: [i32; 3],
-        _entity: crate::glue::EntityData<'_>,
+        _entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         value_text::animated(pos)
     }

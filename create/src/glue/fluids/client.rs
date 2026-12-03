@@ -80,7 +80,7 @@ pub(super) fn reset() {
 
 /// A pulley's hose as its block entity shows it: offset, blocks a tick it moves, and the game
 /// time it was at.
-fn shown_hose(entity: crate::glue::EntityData<'_>) -> Option<(f32, f32, i64)> {
+fn shown_hose(entity: crate::platform::BlockEntityDataView<'_>) -> Option<(f32, f32, i64)> {
     let Some(Tag::List(l)) = entity.nbt().get(&HOSE.into()) else {
         return None;
     };
@@ -102,7 +102,11 @@ pub(crate) fn easing(pos: [i32; 3]) -> bool {
 
 /// Whether the block entity of `block` at `pos` moves this frame: a valve's pointer turning, a
 /// hose going up or down.
-pub fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
     match block {
         Block::FluidValve => VALVES.with_borrow(|v| {
             v.get(&pos)
@@ -215,13 +219,13 @@ impl BlockEntityPart for FluidEntity {
         };
         match block {
             Block::FluidTank | Block::CreativeFluidTank => {
-                if let Some(m) = shown_tank(event.entity.into()) {
+                if let Some(m) = shown_tank(event.entity) {
                     let (w, h) = (f32::from(m.width), f32::from(m.height));
                     *event.bounds = [-1.0, -1.0, -1.0, w + 1.0, h + 1.0, w + 1.0];
                 }
             }
             Block::HosePulley => {
-                if let Some((offset, _, _)) = shown_hose(event.entity.into()) {
+                if let Some((offset, _, _)) = shown_hose(event.entity) {
                     event.bounds[1] = event.bounds[1].min(-offset - 2.0);
                 }
             }

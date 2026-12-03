@@ -255,7 +255,11 @@ fn flag_of(nbt: &Compound) -> Option<Flag> {
 
 /// Whether a packager's tray or a postbox's flag at `pos` moves now: an animation not yet drawn
 /// to its end.
-pub(super) fn animated(block: Block, pos: [i32; 3], entity: crate::glue::EntityData<'_>) -> bool {
+pub(super) fn animated(
+    block: Block,
+    pos: [i32; 3],
+    entity: crate::platform::BlockEntityDataView<'_>,
+) -> bool {
     let key = if matches!(block, Block::Packager | Block::Repackager) {
         tray_of(entity.nbt()).map(|t| t.start)
     } else if create_engine::dye::is_postbox(block) {
