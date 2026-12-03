@@ -130,6 +130,35 @@ The last case is the limit found: the port's placed source still flows, because 
 Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torch replaced by the water state drops `minecraft:torch` at the block's centre, `destroy_block` is never called, and the cell holds the water state.
 
 
+
+## Netherite diving boots in lava (#737, branch `t3/netherite-diving-boots-lava`)
+
+Checks: `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D warnings` (in `create/` and
+`create/src/engine/`), `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-engine` (1277 engine tests, rebased on 433f1006),
+`cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486), `tools/create-data` (fmt, clippy, 61 tests,
+`registry --check`) and `tools/create-fuzz/rust` (fmt, clippy, 173 tests): all pass. `./run.sh fuzz check`: not run.
+
+In game on Dev `814d486` (Intel BMG, Vulkan, headless Weston): a dedicated server and a survival client joined to it,
+`hz814.sh` with its own `HZ_ID`. A pool of lava sources 3 deep (eyes under), one 1 deep (eyes out), both on glass, and a pool of water 7 deep.
+Fire Resistance, view along +x, `sunrise-ctl move forward 3` (`--sprint`, `--jump`). Per-tick positions came from a
+temporary `create_log!` DEBUG line in the client's player tick and in the hook (removed before the commit).
+
+| Case | Result |
+|---|---|
+| Lava, no boots | 2.31 blocks in 3 s; 0.0392 a tick once settled |
+| Lava, netherite diving boots | 8.31 blocks; 0.1567 a tick once settled, 4.0 times as far. Create's 1.75 after the move and vanilla's 0.5 after it give 8 × 0.0196 = 0.1568. On release it slowed by 0.875 (1.75 × 0.5) a tick |
+| Lava, boots, sprinting | 12.47–12.73 blocks, still rising at 0.259 a tick toward 0.2613 (1.85) |
+| Lava 3 deep, no boots, jumping (heights sampled about once a tick through `sunrise-ctl state`) | Swims up 0.04 a tick, 71.36 after 3 s |
+| Lava 3 deep, boots, jumping | Up 0.52 on the first airborne tick, peak 72.09, then back to the floor and again: 8.59 blocks forward. The hook saw grounded before the move, airborne after, jumping, eyes in lava: y velocity set to 1.0, 0.48 after vanilla's drag and gravity the next tick (Create's `(eyeInFluid ? 1 : 0.5) / yMotion`), then 1.3 while rising |
+| Lava 1 deep, jumping: no boots, then boots | Peak 69.97 without; with them hops repeating to 70.26 (9.21 blocks forward, 2.75 without). The eyes-out case (0.5) was not followed tick by tick |
+| The same build of `main` (8df0da76), lava with the boots | 2.31 blocks: the boots did nothing in lava before |
+| Water, boots: this branch and `main` | Both ended at x -18.95432843612021 on the floor (11.83 blocks): unchanged. Without boots the player floated, 5.68 blocks |
+| Server agrees | `data get entity … Pos` equal to the client's position; no "moved wrongly" in the server log. The server also fires the hook for the player (its own simulation) and reads its cache there |
+| Mobs wearing the boots | Not run |
+
+Shots in `/root/hz/shots/netherite-diving-boots-lava/` (each a view from inside the 3-deep pool, Fire Resistance on):
+`lava-noboots-start.png` (no armour bar), `lava-start.png` and `lava-boots-jump-walk.png` (one armour point, the boots, at
+the start and after a jumping walk), `lava-boots-walk-end.png` (the same run a moment later, the glass floor below).
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
