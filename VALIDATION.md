@@ -43,7 +43,8 @@ In game on Dev `814d486`, a tank of each in a stone-floored test area.
 | Tank of a swiftness potion | Draws `potion_still` tinted with the potion's colour (`shots/tea-fluid/model_potion.png`). |
 | Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` did not stitch them, a block model naming the texture does (as milk's and honey's). `part_fluid_tea` and `part_fluid_potion` are generated beside `part_fluid_milk`. |
 | `c:tea` warning at load | Still logged (the flowing id, #748). |
-| Basin tea filled and emptied | Not run: a pipe to a spout moved no fluid without a pump, and I did not build the pump. |
+| Basin fills with tea | A tank of 3000 mB tea, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin (`shots/tea-fluid/basin_tea.png`). The basin's input tank held `create:tea` and rose 408, 448, 488, 528 mB while the tank fell 2616, 2576, 2528, 2488 (the pipes held the difference), and stopped at the basin's 1000 mB while the tank kept 2000: nothing lost. |
+| Basin empties | Not by pumping: a basin's input tank cannot be drained by a pump (Create exposes only its output tanks), so the pump reversed with the basin full moved nothing. The same pump and pipes fed a spout over a depot instead: three glass bottles on the depot became three `create:builders_tea` (250 mB each, the builders tea filling recipe) and I took them out by hand; the tank went from 2000 to 250 mB, the spout kept 1000 and the bottles took 750. |
 
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
