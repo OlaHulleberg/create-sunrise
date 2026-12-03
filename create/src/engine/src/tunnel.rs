@@ -1120,6 +1120,7 @@ mod tests {
             mode: Mode::Synchronize,
             stack_progress: None,
             synced: true,
+            slot_written: false,
             connected_left: true,
             connected_right: false,
             targets: Targets {
