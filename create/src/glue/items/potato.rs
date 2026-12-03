@@ -836,6 +836,9 @@ fn fly(host: &mut dyn ServerHost, level: LevelRef, e: EntityRef) {
     ) {
         Ok(ClipOutcome::Hit(block)) => Some((block.location, Some(block))),
         Ok(ClipOutcome::Miss) => Some((to, None)),
+        // The ray enters a column that isn't loaded: the loaded part of it still checks for
+        // entities, as a miss ending at that cell.
+        Ok(ClipOutcome::Unloaded { at }) => Some((at.map(f64::from), None)),
         _ => None,
     };
     if let Some((end, block)) = reached {

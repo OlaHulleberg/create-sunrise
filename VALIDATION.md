@@ -1,13 +1,13 @@
 # Validation
 
-Checked on 2026-11-25 on branch `create-sunrise-glsl-6a02076` (Linux x86_64, Rust 1.99.1), pinned to the Sunrise
-Dev build at main `6a02076f89cd189d74d63492dda5b023fa85a38f` in `create/sunrise-mod.toml`. A Dev build is a test
-build with no stable mod API. `cargo sunrise-mod` used the release tool and SDK of
-`sdk-6a02076f89cd189d74d63492dda5b023fa85a38f` taken from the draft release (a local copy of the draft folder named by
-`SUNRISE_SDK_BASE`), not from the published one; the game of the in-game runs is the draft Dev release `dev-2026-11-25-6a02076`.
+Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 1.99.1), pinned in
+`create/sunrise-mod.toml` to the Sunrise Dev build at main `814d486a73389a36d02a4e5b1e04e43edd13a439`
+(`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
+tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
-In game on `6a02076`: see "Dev build `6a02076` in game" below. `tools/create-fuzz/` has not been run on `6a02076`.
-Earlier in-game results below are historical, from the builds named in their headings.
+In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+`814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
+the builds named in their headings.
 
 ## Checks
 
@@ -18,20 +18,20 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (124 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (923 engine tests) |
-| `create/` | `cargo sunrise-mod check` | Pass (draft `6a02076f89` SDK) |
+| `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
-| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 6a02076f89cd189d74d63492dda5b023fa85a38f` | Pass (`made for`) |
+| `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/src/engine/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `cargo +1.99.1 fmt --check` | Pass |
 | `tools/create-data/` | `cargo +1.99.1 check --locked` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (56 tests) |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (60 tests) |
 | `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Not run on `6a02076` |
-| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
-| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
+| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 
