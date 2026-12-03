@@ -164,8 +164,30 @@ impl LocalRange {
 
     /// `CarriageContraption.isHiddenInPortal(int)`: outside the range or on its edge (`atSeam`).
     pub fn hides(self, coord: i32) -> bool {
-        self != Self::WHOLE && (coord <= self.min || coord >= self.max)
+        self.slice(coord) != Slice::Shown
     }
+
+    /// How a block at `coord` is drawn (`CarriageClientContraption.getRenderedBlocks`): itself
+    /// within the range, the portal's seam on its edge, nothing outside.
+    pub fn slice(self, coord: i32) -> Slice {
+        if self == Self::WHOLE || (coord > self.min && coord < self.max) {
+            Slice::Shown
+        } else if coord == self.min || coord == self.max {
+            Slice::Seam
+        } else {
+            Slice::Hidden
+        }
+    }
+}
+
+/// What a carriage's block shows as in a level it is partly in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slice {
+    Shown,
+    /// Drawn as purple stained glass, `CarriageClientContraption.getRenderedBlocks`' mark of the
+    /// portal's plane (its block entity and actors are not drawn).
+    Seam,
+    Hidden,
 }
 
 /// The local coordinate along the carriage of the block at offset `o` in a train assembled
@@ -636,6 +658,68 @@ mod tests {
             max: i32::MAX,
         };
         assert!(none.hides(0) && none.hides(i32::MIN));
+    }
+
+    #[test]
+    fn a_cutoff_draws_its_edges_as_the_seam_and_nothing_beyond_them() {
+        let beyond = LocalRange {
+            min: -2,
+            max: i32::MAX,
+        };
+        assert_eq!(
+            [-3, -2, -1, 5].map(|c| beyond.slice(c)),
+            [Slice::Hidden, Slice::Seam, Slice::Shown, Slice::Shown]
+        );
+        let behind = LocalRange {
+            min: i32::MIN,
+            max: -1,
+        };
+        assert_eq!(
+            [-3, -2, -1, 0].map(|c| behind.slice(c)),
+            [Slice::Shown, Slice::Shown, Slice::Seam, Slice::Hidden]
+        );
+        assert_eq!(LocalRange::WHOLE.slice(0), Slice::Shown);
+    }
+
+    #[test]
+    fn each_level_of_a_straddling_carriage_keeps_the_blocks_on_its_side_of_the_portal_plane() {
+        // The leading anchor ends `travel - 11` past the second level's portal plane; a block `c`
+        // has its centre `c` blocks ahead of that anchor, so it is across the plane when `c` is
+        // more than minus that distance.
+        for (spacing, travel, beyond, behind) in [
+            (3, 12.25, vec![-1, 0, 1], vec![-4, -3, -2]),
+            (
+                7,
+                14.25,
+                (-3..=1).collect(),
+                (-8..=-4).collect::<Vec<i32>>(),
+            ),
+        ] {
+            let r = portal_railway();
+            let g = &r.net.graph;
+            let l =
+                layout(&[0, spacing], |_| structure(8, &[0, spacing], true)).expect("assembles");
+            let mut t = Train::assembled(
+                &r.net,
+                0,
+                [30.5, 64.0, 0.5],
+                [-1.0, 0.0, 0.0],
+                &l,
+                &[BogeySize::Small; 2],
+            )
+            .expect("on the track");
+            t.travel(g, travel, &mut Control::Steer(0), false);
+            assert!(t.present_in_multiple_dimensions(0));
+            let kept = |dim: usize| -> Vec<i32> {
+                (-spacing - 1..=1)
+                    .filter(|c| !t.level_range(0, dim).hides(*c))
+                    .collect()
+            };
+            let (first, second) = (kept(0), kept(1));
+            assert_eq!(first, behind, "spacing {spacing}");
+            assert_eq!(second, beyond, "spacing {spacing}");
+            assert!(first.iter().all(|c| !second.contains(c)));
+        }
     }
 
     #[test]
