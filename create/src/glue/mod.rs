@@ -397,7 +397,6 @@ pub(crate) fn click_result(
 pub fn client_reset(_host: &mut dyn ClientHost) {
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
-    cracks::forget();
     for s in SUBSYSTEMS {
         s.client_reset();
     }
