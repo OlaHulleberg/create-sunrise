@@ -626,7 +626,9 @@ fn accepts(host: &dyn crate::platform::Host, at: At, stack: &ItemStack) -> bool 
 /// `BrassTunnelItemHandler`: one slot, the stack the tunnel hands out. A distributing tunnel
 /// (`hasDistributionBehaviour`) takes a stack, up to its stack size, while it holds none and
 /// hands out with no synchronized group (`canTakeItems`); otherwise inserts pass to the belt
-/// below (`getBeltCapability`), and extraction always delegates to the belt below.
+/// below (`getBeltCapability`), and extraction always delegates to the belt below. A write to
+/// the slot gives no `contents_changed`, so the insert marks the tunnel (`slot_written`) and
+/// its next turn takes the slot as `setStackToDistribute` (`tunnel::slot_changed`).
 struct TunnelItems(At);
 
 impl TunnelItems {
@@ -690,7 +692,15 @@ impl ResourceHandler<ItemResource> for TunnelItems {
                     return Ok(0);
                 };
                 let room = limit(&*host, resource);
-                put(host, tx, e, 0, resource, amount, room)
+                let n = put(host, tx, e, 0, resource, amount, room)?;
+                if n > 0 {
+                    with_world(|w| {
+                        if let Some(b) = w.dims[self.0.dim].brass.get_mut(&self.0.pos) {
+                            b.slot_written = true;
+                        }
+                    });
+                }
+                Ok(n)
             }
             _ => Ok(0),
         }

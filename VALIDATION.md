@@ -44,6 +44,14 @@ In game on Dev `814d486`: host client plus a second client as a survival non-hos
 | Super glue cropped to the area | Not run in game: the port has no glue entity to print, so saved glue is file data only. |
 | An over-size upload's two chat lines | Not run. |
 
+## A hopper over a distributing brass tunnel pair hands its item out (#741, branch `cs-integrator-tunnel-insert`)
+
+In game on Dev `814d486`: two parallel belts under a pair of connected brass tunnels (`ConnectedRight`, two targets), a hopper above one tunnel holding 8 cobblestone.
+
+| Case | Result |
+|---|---|
+| Hopper over the pair | The hopper emptied and all 8 cobblestone came out onto the two belts, 4 each, through the tunnels' distribution (`shots/tunnel-insert/tunnel_pair.png`). The same insert before the fix left the stack in the tunnel's slot. |
+
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
