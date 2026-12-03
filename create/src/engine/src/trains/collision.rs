@@ -156,7 +156,6 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use crate::network::Place;
-    use crate::schedule::Runtime;
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::test_support::{assemble, portal_railway, push, straight};
