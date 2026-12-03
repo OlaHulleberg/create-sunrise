@@ -2500,7 +2500,7 @@ pub fn blaze_burner_states() -> Value {
 /// Nobody can hold or place them (no item, invisible).
 /// The third value is the face the model points to as written (`shaft_half` points south, the
 /// crank handle north).
-pub const PARTIALS: [(&str, &str, &str); 207] = [
+pub const PARTIALS: [(&str, &str, &str); 209] = [
     // BlazeBurnerRenderer: the blaze's head by heat, its rods (`AllPartialModels.BLAZE_*`,
     // `BLAZE_BURNER_*RODS*`), unturned; the glue turns and lifts them.
     (
@@ -2781,6 +2781,8 @@ pub const PARTIALS: [(&str, &str, &str); 207] = [
         "up",
     ),
     ("part_fluid_milk", "create:block/part_fluid_milk", "up"),
+    ("part_fluid_tea", "create:block/part_fluid_tea", "up"),
+    ("part_fluid_potion", "create:block/part_fluid_potion", "up"),
     // A curved track's pieces (`TrackMaterial.TrackModelHolder`), placed by their own transforms
     // (`BezierConnection.SegmentAngles`): drawn as they are, from their south-facing state.
     ("part_track_tie", "create:block/track/tie", "south"),
@@ -3533,7 +3535,7 @@ fn sprite_model(sprites: &[String]) -> Value {
     json!({ "textures": textures, "elements": elements })
 }
 
-pub fn fluid_models() -> [(&'static str, Value); 5] {
+pub fn fluid_models() -> [(&'static str, Value); 7] {
     let cube = |texture: &str, tint: bool| {
         let face = |_: &str| {
             let mut f = json!({ "uv": [0, 0, 16, 16], "texture": "#fluid" });
@@ -3565,6 +3567,8 @@ pub fn fluid_models() -> [(&'static str, Value); 5] {
             cube("create:fluid/chocolate_still", false),
         ),
         ("part_fluid_milk", cube("create:fluid/milk_still", false)),
+        ("part_fluid_tea", cube("create:fluid/tea_still", false)),
+        ("part_fluid_potion", cube("create:fluid/potion_still", false)),
     ]
 }
 

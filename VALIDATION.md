@@ -33,6 +33,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## Builder's tea and the potion draw in tanks (#736, branch `cs-integrator-tea-fluid`)
+
+In game on Dev `814d486`, a tank of each in a stone-floored test area.
+
+| Case | Result |
+|---|---|
+| Tank of tea | Draws `create:fluid/tea_still` (shot `shots/tea-fluid/model_three.png`). |
+| Tank of a swiftness potion | Draws `potion_still` tinted with the potion's colour (`shots/tea-fluid/model_potion.png`). |
+| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` did not stitch them, a block model naming the texture does (as milk's and honey's). `part_fluid_tea` and `part_fluid_potion` are generated beside `part_fluid_milk`. |
+| `c:tea` warning at load | Still logged (the flowing id, #748). |
+| Basin tea filled and emptied | Not run: a pipe to a spout moved no fluid without a pump, and I did not build the pump. |
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).

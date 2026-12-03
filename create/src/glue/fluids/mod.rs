@@ -261,6 +261,10 @@ impl Subsystem for Fluids {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        // Builder's tea and the potion exist only in tanks (`VirtualFluid`): their look files
+        // have no `world`, so they declare nothing themselves.
+        r.declare_fluid("create:tea");
+        r.declare_fluid("create:potion");
         lava::register(r);
         client::register(r);
         flows::register(r);
