@@ -87,13 +87,13 @@ pub(crate) fn custom_definition(name: &str) -> Option<Value> {
 }
 
 /// 26.3 looks up `assets/<namespace>/items/<id>.json`, which 1.21.1 did not use.
-/// A world fluid adds a bucket item; the hidden partial-block declarations add no items.
+/// A world fluid with a bucket adds a bucket item; a tank-only one adds none; the hidden partial-block declarations add no items.
 pub(crate) fn item_models(
     files: &BTreeMap<String, Vec<u8>>,
     has_asset: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, ItemModel> {
     let mut models = BTreeMap::new();
-    for path in files.keys() {
+    for (path, bytes) in files {
         let block_or_item = path
             .strip_prefix("data/create/sunrise/block/")
             .or_else(|| path.strip_prefix("data/create/sunrise/item/"));
@@ -105,6 +105,12 @@ pub(crate) fn item_models(
             continue;
         };
         if name.starts_with("part_") {
+            continue;
+        }
+        if fluid.is_some()
+            && !serde_json::from_slice::<Value>(bytes)
+                .is_ok_and(|doc| doc["world"]["bucket"] == json!(true))
+        {
             continue;
         }
         let name = if fluid.is_some() {
@@ -179,5 +185,26 @@ mod tests {
             "assets/create/models/item/extendo_grip.json"
         );
         assert!(custom_definition("wrench").is_none());
+    }
+
+    #[test]
+    fn only_a_fluid_with_a_bucket_gets_a_bucket_item() {
+        let files: BTreeMap<String, Vec<u8>> = crate::blocks::fluid_declarations()
+            .into_iter()
+            .map(|(name, doc)| {
+                (
+                    format!("data/create/sunrise/fluid/{name}.json"),
+                    doc.to_string().into_bytes(),
+                )
+            })
+            .collect();
+        let models = item_models(&files, |_| false);
+        assert_eq!(
+            models.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "assets/create/items/chocolate_bucket.json",
+                "assets/create/items/honey_bucket.json"
+            ]
+        );
     }
 }

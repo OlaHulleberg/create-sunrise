@@ -2391,26 +2391,38 @@ const BASIN: [[f64; 6]; 6] = [
 /// `BlazeBurnerBlock.HEAT_LEVEL` (`blaze`), in order.
 pub const HEATS: &[&str] = &["none", "smouldering", "fading", "kindled", "seething"];
 
-/// AllFluids' honey and chocolate as Horizon fluid declarations (`data/<id>/sunrise/fluid/`):
-/// in the world (`levelDecreasePerBlock(2)`, `tickRate(25)`, `slopeFindDistance(3)`, with their
-/// buckets), drawn with Create's still texture, untinted
-/// (`SolidRenderedPlaceableFluidType.getTintColor`). Create's flowing texture is the client's
-/// fluid model (`register_fluid_models`); its lava interactions (`registerFluidInteractions`:
-/// obsidian from a source, limestone or scoria from flowing lava) have no declaration here.
-pub fn fluid_declarations() -> [(&'static str, Value); 2] {
-    let fluid = |name: &str| {
+/// AllFluids' fluids as Horizon fluid declarations (`data/<id>/sunrise/fluid/`). Honey and
+/// chocolate are in the world (`levelDecreasePerBlock(2)`, `tickRate(25)`, `slopeFindDistance(3)`,
+/// with their buckets), drawn with Create's still texture, untinted
+/// (`SolidRenderedPlaceableFluidType.getTintColor`). Builder's tea and the potion are
+/// `virtualFluid`s (`VirtualFluid`: no bucket, no block, amount 0) and so tank-only, with no
+/// `world`; a potion's tint is its contents' (`PotionFluidType.getTintColor`), drawn by the glue.
+/// Create's flowing texture is the client's fluid model (`register_fluid_models`); its lava
+/// interactions (`registerFluidInteractions`: obsidian from a source, limestone or scoria from
+/// flowing lava) have no declaration here.
+pub fn fluid_declarations() -> [(&'static str, Value); 4] {
+    let look = |name: &str| {
         json!({
             "sprite": format!("create:fluid/{name}_still"),
             "tint": 0xFFFF_FFFF_u32,
-            "world": {
-                "tick_delay": 25,
-                "drop_off": 2,
-                "slope_find_distance": 3,
-                "bucket": true
-            }
         })
     };
-    [("honey", fluid("honey")), ("chocolate", fluid("chocolate"))]
+    let world = |name: &str| {
+        let mut fluid = look(name);
+        fluid["world"] = json!({
+            "tick_delay": 25,
+            "drop_off": 2,
+            "slope_find_distance": 3,
+            "bucket": true
+        });
+        fluid
+    };
+    [
+        ("honey", world("honey")),
+        ("chocolate", world("chocolate")),
+        ("tea", look("tea")),
+        ("potion", look("potion")),
+    ]
 }
 
 /// A model of our own that only names the sprites the blaze burner's flame scrolls over it
