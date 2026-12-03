@@ -401,8 +401,11 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
                 .filter_map(|t| {
                     // `GlobalStation.runMailTransfer` trades with `getPresentTrain` only.
                     let station = t.train.at_station?;
-                    (w.railway.present_train(station)?.id == t.id)
-                        .then_some((t.id, t.cars.len(), station.pos))
+                    (w.railway.present_train(station)?.id == t.id).then_some((
+                        t.id,
+                        t.cars.len(),
+                        station.pos,
+                    ))
                 })
                 .collect()
         })
