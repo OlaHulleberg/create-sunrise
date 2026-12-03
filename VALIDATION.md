@@ -58,7 +58,7 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1275 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -250,6 +250,41 @@ Host client in creative (single player, `publish` opened it to LAN) plus a secon
 The run-over never fired at first. The game's collider carries an entity out of the carriage's blocks and ahead of it, so the entity was never inside a block and `entities_in` over the carriage's box never returned it (Create looks in `bounds.inflate(2)`, `ContraptionCollider.collideEntities`); and by the time the check ran the entity's `on_ground` was false because the push had moved it. `run_over` now looks in the carriage's box inflated by 2, counts an entity that stood in a block one carriage move ago, and accepts one that stood on the ground last tick.
 
 A train reloaded from a save does not move until its stations' blocks are placed again (`go` returned true, the train stayed still): after loading the world the graph knew no path. Not looked into further.
+
+## A player on a belt, moved in Create's order (branch `cs-belt-slope-lift`) in game on Dev `814d486`
+
+Runs on 2026-12-03 on my own instance of the 814d486 harness (`HZ_ID=cs-belt-slope-lift`): the mod built and staged
+with the tool of `sdk-814d486…`, a dedicated server in survival running it, and a survival client that joined it on a
+headless Weston (GPU). Two rigs on a stone platform: a lone belt facing east rising 5 blocks at 45° (stone at the top,
+level with the belt's top end), and a chain of a 5-long flat belt, a belt rising 5 and a 5-long flat belt, each with
+its own creative motor. Positions were read from the client about every 50 ms; rates below are from those positions
+(blocks a tick along x, and up), not from the velocity. Every row "After" is from the final build of this branch.
+
+| Case | Before (base `cs-integrator-pin-814d486`) | After |
+|---|---|---|
+| Up the slope, 64 rpm (belt 0.133 a tick) | The old push: x 5.8 to 10 in 3.4 s (about 0.06 a tick), never off the ground | 0.19 a tick, never off the ground; onto the stone at the top with no stop |
+| Up the slope, 128 rpm (0.267) | Not run | 0.25 a tick; about 0.27 into the air off the top (the slope's motion, `BeltMovementHandler.java:198`), lands on the stone |
+| Down the slope, 64 and 128 rpm | Not run | 0.23 and 0.46 a tick, not lifted |
+| Up the chain (flat, slope, flat), 64 rpm | Not run | 0.13, 0.19, 0.13 a tick; one or two reads off the ground at each join; no stop |
+| Up the chain, 128 rpm | Not run | 0.25, 0.25, 0.27 a tick; lands on the flat belt after the hop off the slope |
+| Down the chain, 64 rpm | Not run | 0.13, 0.23, 0.14 a tick, through both joins to the end |
+| Slope onto a flat belt | Not run on base; on this branch before the contact fix, the player stopped on the flat belt's first block (a temporary debug log: no contact, as the slope's top end holds the player at 13/16 and the flat belt's start is lower there, so the exact support clip missed) | Carried on by the flat belt (`:80-86`: the belt in the player's own block carries) |
+| Walking against the belt, centred and off-centre | Not run | On a flat belt the player gets along against it at 0.06 to 0.08 a tick. Walking down a slope that runs up, the player is held near its top (the motion set each tick, `:198`, and the belt's move) |
+| The server's copy of the player | Not moved by the belt (only its client moved it) | Moved the same way (a temporary debug log on the server showed a carry up the slope each tick). Client and server positions read in pairs agree but for one tick of travel (the server is read just after the client); 0.3 off the middle standing, both pull the player to the middle together. Walking, the client does not pull the player to the middle and the server does (it does not read the player's input): 0.043 apart at 0.3 off, 0.26 apart at 0.65 off, and the client's position stands at its next packet. No line with "moved" in the server log over all the runs, and the client's positions never stepped back |
+| A second player watching (both clients on Xvfb) | Not run | The rider seen climbing in 68 reads with no step back (steps of 0.2 to 1 block between reads, as the server's tracking sends them), `final_watcher_midclimb.png` |
+
+0.65 off the middle with the feet over the stone beside the belt, the client finds no belt under its feet and does not
+carry the player while the server does: the narrowed `entity_inside` row in API_GAPS.md. The player's health stayed at
+20 over the final runs. Screenshots and position logs are in `/root/hz/shots/cs-belt-slope-lift/` (not committed):
+`base_climb.png`, `base_top.png` (before), `final_climb.png`, `final_top.png`, `final_slope_to_flat.png`,
+`final_watcher_midclimb.png`, `final_*.txt`, `pair_*.txt`, with the scripts that read them (`ride.sh`, `pair.sh`,
+`rate.py`, `pair.py`).
+
+Not run: Create itself for comparison (so the slope rates above the belt's speed, the hop at 128 rpm and the hold when
+walking down an up-running slope are what Create's code does by my reading of it, not measured against Create), a belt
+facing north or south, a cased belt, a mob on a belt, a player sneaking or in diving boots on a belt, and two clients
+on one GPU compositor (with a second client running, the first stopped ticking, its main thread waiting on its
+compositor, so the watched run used Xvfb for both).
 
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 

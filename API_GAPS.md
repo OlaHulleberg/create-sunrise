@@ -23,12 +23,10 @@ API, and remove it once the API has it and the port uses it.
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
 
-- **A raw position write for the local player** (`Entity.setPos` on the client): no raw lift past the top of an upward
-  belt slope. Create uses: calls vanilla `Entity.setPos` ([`BeltMovementHandler.java:196`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L196)). sunrise-org/sunrise#5072
-- **`entity_inside` for the local player's own block sweep**: the local belt carry can't see a predicted swept entry.
+- **`entity_inside` for the local player's own block sweep**: the local belt carry finds the player's belt from its
+  feet cell, an exact support clip or, on a slope, its box's footprint; a flat belt only under the box's edge, or one
+  entered during the tick's move, doesn't carry the local player.
   Create uses: overrides vanilla `Block.entityInside` ([`BeltBlock.java:184`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/BeltBlock.java#L184)). sunrise-org/sunrise#5076
-- **Moving a server player by a SELF move without a relative teleport**: the server's copy of a belt rider isn't moved
-  in Create's order. Create uses: calls vanilla `Entity.move(MoverType.SELF, …)` ([`BeltMovementHandler.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/BeltMovementHandler.java#L176)). sunrise-org/sunrise#5073
 - **Editing a body's motion at each downward block contact before restitution** (`restituteMovementAfterCollisions`):
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
