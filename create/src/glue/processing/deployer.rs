@@ -1655,8 +1655,8 @@ fn send_deployers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32;
     }
 }
 
-/// A player joined: every deployer of their level.
-pub fn player_joined(host: &mut dyn ServerHost, player: PlayerRef) {
+/// Every deployer of the level `player` is in, sent on joining and on coming into it.
+pub fn send_level_deployers(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(dimension) = player
         .level(&*host)
         .and_then(|l| l.dimension().id(&*host).map(str::to_owned))

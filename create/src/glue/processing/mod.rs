@@ -458,10 +458,14 @@ impl Subsystem for Processing {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        press::player_joined(host, player);
-        deployer::player_joined(host, player);
         toolbelt::player_joined(host, player);
-        fan::player_joined(player);
+        self.player_entered_level(host, player);
+    }
+
+    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        press::send_level_presses(host, player);
+        deployer::send_level_deployers(host, player);
+        fan::send_level_currents(host, player);
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {

@@ -251,16 +251,11 @@ impl Subsystem for Arms {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        let Some(level) = player.level(&*host) else {
-            return;
-        };
-        let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
-            return;
-        };
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        sync_arms(&mut lv, player);
+        sync_arms(host, player);
+    }
+
+    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        sync_arms(host, player);
     }
 
     fn server_message(
@@ -1752,8 +1747,19 @@ fn send_ejectors(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 
     }
 }
 
-/// A joining player sees every arm and ejector of its level.
-fn sync_arms(lv: &mut ServerLevel<'_>, player: PlayerRef) {
+/// A player in a level (joined, or came into it) sees every arm and ejector of it: the client
+/// keeps them per level, where Create's block entities sync with the chunk.
+fn sync_arms(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(dimension) = player
+        .level(&*host)
+        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
+    else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let lv = &mut lv;
     let dim = lv.dim;
     let arms: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].arms.arms.keys().copied().collect()).unwrap_or_default();

@@ -185,12 +185,11 @@ impl Subsystem for Display {
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
-        let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-            return;
-        };
-        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
-            sync_displays(&mut lv, player);
-        }
+        sync_displays(host, player);
+    }
+
+    fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
+        sync_displays(host, player);
     }
 
     fn client_message(
@@ -1610,8 +1609,15 @@ fn send_displays(
     }
 }
 
-/// A joining client gets every tube and every controller.
-fn sync_displays(lv: &mut ServerLevel<'_>, player: PlayerRef) {
+/// A client in a level (joined, or came into it) gets every tube and every controller.
+fn sync_displays(host: &mut dyn ServerHost, player: PlayerRef) {
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let lv = &mut lv;
     let dim = lv.dim;
     let list: Vec<[i32; 3]> = with_world(|w| {
         let d = &w.dims[dim].displays;
