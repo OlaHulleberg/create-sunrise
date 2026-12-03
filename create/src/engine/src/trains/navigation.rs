@@ -564,11 +564,14 @@ impl Railway {
         let me = self.trains[i].id;
         // Other trains weigh on the edges their ends stand on.
         let mut penalties: HashMap<usize, i32> = HashMap::new();
-        let mut present: HashMap<Place, u32> = HashMap::new();
+        // `GlobalStation.getPresentTrain` of each station.
+        let present: HashMap<Place, u32> = self
+            .net
+            .stations
+            .iter()
+            .filter_map(|(p, _)| Some((*p, self.present_train(*p)?.id)))
+            .collect();
         for t in &self.trains {
-            if let Some(s) = t.train.at_station {
-                present.insert(s, t.id);
-            }
             if t.id == me || !t.train.bound {
                 continue;
             }
@@ -611,11 +614,10 @@ impl Railway {
         let braking = t.train.speed * t.train.speed / (2.0 * ACCELERATION);
         let (min, max) = (0.75 * braking, (1.5 * braking).max(32.0));
         let start = t.train.leading(g, forward);
+        // `getPresentTrain` is another train.
         let other_at = |s: usize| {
-            let p = self.net.stations[s].0;
-            self.trains
-                .iter()
-                .any(|o| o.id != t.id && o.train.at_station == Some(p))
+            self.present_train(self.net.stations[s].0)
+                .is_some_and(|o| o.id != t.id)
         };
         let initial = start.edge;
         let to_end = g.length(initial) - start.position;
@@ -689,8 +691,27 @@ mod tests {
     use super::*;
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
-    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, portal_railway};
+    use crate::trains::test_support::{
+        assemble, at, l_curves, l_shape, line, portal_railway, straight,
+    };
     use crate::trains::train::Run;
+
+    #[test]
+    fn a_derailed_train_at_a_station_does_not_hold_it_against_another() {
+        let mut r = straight(30);
+        let station = at([20, 64, 1]);
+        r.add_station(station);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let standing = assemble(&mut r, &[[15, 64, 0]], [1.0, 0.0, 0.0]);
+        let other = assemble(&mut r, &[[2, 64, 0]], [1.0, 0.0, 0.0]);
+        let target = r.station_index(station).unwrap();
+        r.trains[standing].train.at_station = Some(station);
+        // `getPresentTrain` is the train standing there: the other one may not approach it.
+        assert_eq!(r.nearest_approachable(other, true), None);
+        r.trains[standing].train.derailed = true;
+        // A derailed train has no current station, so it is not the station's present train.
+        assert_eq!(r.nearest_approachable(other, true), Some(target));
+    }
 
     #[test]
     fn pathfinding_takes_the_branch_that_leads_to_the_station() {

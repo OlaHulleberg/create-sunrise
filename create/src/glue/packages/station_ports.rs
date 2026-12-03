@@ -398,7 +398,12 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
         let standing: Vec<(u32, usize, [i32; 3])> = with_world(|w| {
             w.railway
                 .homed_in(dim)
-                .filter_map(|t| Some((t.id, t.cars.len(), t.train.at_station?.pos)))
+                .filter_map(|t| {
+                    // `GlobalStation.runMailTransfer` trades with `getPresentTrain` only.
+                    let station = t.train.at_station?;
+                    (w.railway.present_train(station)?.id == t.id)
+                        .then_some((t.id, t.cars.len(), station.pos))
+                })
                 .collect()
         })
         .unwrap_or_default();
