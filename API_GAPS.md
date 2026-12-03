@@ -137,18 +137,6 @@ API, and remove it once the API has it and the port uses it.
   running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
   `level.tickRateManager().isFrozen()`. sunrise#7478.
 
-- **Mod-owned stores joining a host transaction** (`SnapshotJournal` / `RootCommitJournal`,
-  `updateSnapshots(tx)` and a root-commit callback): [`BeltItems`](create/src/glue/logistics/handlers.rs#L327)
-  `insert_at` and `extract_at` ignore `TransactionContext` and write directly to the engine's belt inventory.
-  `TunnelItems` has the same gap when it delegates to the belt below (some inserts and all extracts).
-  An aborted or simulated host transaction cannot roll back those writes. Missing: a callback when the outermost
-  transaction commits or a nested one aborts (`TransactionContext` only has `depth()`; `transaction_lifecycle` is a
-  pull-only observation), so staged
-  inserts and extracts in journaled slots cannot be applied to the engine's belt after the commit, and the engine's
-  other belt readers (funnels, arms, processing) would not see them meanwhile. Create uses: `ItemHandlerBeltSegment`
-  `insertItem` / `extractItem` ([`ItemHandlerBeltSegment.java:34`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/ItemHandlerBeltSegment.java#L34)),
-  with `BrassTunnelItemHandler` passing to the belt below. Create #562 / sunrise-org/sunrise#985
-
 ## Client
 
 - **A machine's own facts for a diagnostic report**: nothing in the API reads the operating system, Java or JVM

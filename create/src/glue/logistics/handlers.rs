@@ -13,6 +13,10 @@ use crate::platform::{
     TransactionContext, TransactionError,
 };
 use create_engine::Block;
+use create_engine::world::BeltTxSnapshot;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The engine's index of `level`.
 fn dim_of(host: &dyn crate::platform::Host, level: LevelRef) -> Option<usize> {
@@ -179,8 +183,8 @@ fn put(
 /// while it holds nothing (`canMergeItems` false), an ejector only while charged, merging onto
 /// what it holds up to its stack size (`enableMerging`, `getRemainingSpace`); out of every slot.
 /// The held stack's motion and what goes onto an ejector already holding a stack (`incoming`)
-/// are kept in the engine: a transaction that later aborts cannot take them back (as with a
-/// belt's handler; `items::insert_room` answers ejectors from the engine).
+/// are kept in the engine: a transaction that later aborts cannot take them back
+/// (`items::insert_room` answers ejectors from the engine).
 struct DepotItems(At);
 
 impl DepotItems {
@@ -329,9 +333,9 @@ impl ResourceHandler<ItemResource> for DepotItems {
 /// `ItemHandlerBeltSegment` (registered by `BeltBlockEntity.registerCapabilities`): the belt
 /// segment's own slot. In: onto the segment while `canInsertAt` allows, limited to one stack,
 /// from the next tick (`addItem`); out: `getStackAtOffset`, split in place, one it empties only
-/// marked `toRemove`. The stack lives in the engine, so an insert the host's transaction later
-/// aborts cannot be taken back (no caller of this mod does: `insert_room` answers belts from
-/// the engine, and the game's own moves commit).
+/// marked `toRemove`. Writes go straight to the engine's belt, as Create's do, under the belt's
+/// [`BeltJournal`]: an abort puts the belt back, and clients and saves hear of them at the
+/// outermost commit.
 struct BeltItems(At);
 
 impl BeltItems {
@@ -353,6 +357,60 @@ impl BeltItems {
             b.items.stack_at(i).map(|s| (c, i, s.clone()))
         })
         .flatten()
+    }
+}
+
+/// A belt's inventory in the host's transactions (`SnapshotJournal`), one per belt so a
+/// transaction keeps one snapshot of it however many of its segments it writes.
+struct BeltJournal {
+    dim: usize,
+    controller: [i32; 3],
+}
+
+type BeltJournals = HashMap<(usize, [i32; 3]), Arc<BeltJournal>>;
+
+thread_local! {
+    static BELT_JOURNALS: RefCell<BeltJournals> =
+        RefCell::new(HashMap::new());
+}
+
+impl BeltJournal {
+    /// The journal of the belt at `controller`; those no transaction holds are dropped.
+    fn of(dim: usize, controller: [i32; 3]) -> Arc<BeltJournal> {
+        BELT_JOURNALS.with_borrow_mut(|m| {
+            m.retain(|_, j| Arc::strong_count(j) > 1);
+            Arc::clone(
+                m.entry((dim, controller))
+                    .or_insert_with(|| Arc::new(BeltJournal { dim, controller })),
+            )
+        })
+    }
+
+    /// Joins `tx` before a write to the belt.
+    fn enlist(
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        dim: usize,
+        controller: [i32; 3],
+    ) -> Result<(), TransactionError<Overanswered>> {
+        Self::of(dim, controller).update_snapshots(host, tx)?;
+        Ok(())
+    }
+}
+
+impl SnapshotJournal for BeltJournal {
+    type Snapshot = BeltTxSnapshot;
+
+    fn create_snapshot(&self) -> BeltTxSnapshot {
+        with_world(|w| w.belt_tx_snapshot(self.dim, self.controller)).unwrap_or_default()
+    }
+
+    fn revert_to_snapshot(&self, snapshot: BeltTxSnapshot) {
+        with_world(|w| w.belt_tx_revert(self.dim, self.controller, snapshot));
+    }
+
+    fn on_root_commit(&self, original: BeltTxSnapshot, _host: &mut dyn ServerHost) {
+        with_world(|w| w.belt_tx_commit(self.dim, self.controller, original));
     }
 }
 
@@ -393,7 +451,7 @@ impl ResourceHandler<ItemResource> for BeltItems {
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &TransactionContext,
+        tx: &TransactionContext,
         index: usize,
         resource: &ItemResource,
         amount: u32,
@@ -413,17 +471,22 @@ impl ResourceHandler<ItemResource> for BeltItems {
         // `insertItem`: canInsertAt, the count limited to one stack, the rest refused.
         let (id, progress) = super::belt::belt_name(&*lv.host, &stack);
         let count = stack.count().min(u32::from(u8::MAX)) as u8;
-        Ok(
-            match super::belt::put_on_from_above(&mut lv, self.0.pos, &id, count, progress, false) {
-                Some(left) => u32::from(count - left),
-                None => 0,
-            },
-        )
+        let takes =
+            super::belt::put_on_from_above(&mut lv, self.0.pos, &id, count, progress.clone(), true)
+                .is_some_and(|left| left < count);
+        let Some(put) = takes
+            .then(|| super::belt::from_above(&lv, self.0.pos, &id, count, progress))
+            .flatten()
+        else {
+            return Ok(0);
+        };
+        let dim = lv.dim;
+        insert_journaled(host, tx, dim, put)
     }
     fn extract_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &TransactionContext,
+        tx: &TransactionContext,
         index: usize,
         resource: &ItemResource,
         amount: u32,
@@ -444,13 +507,52 @@ impl ResourceHandler<ItemResource> for BeltItems {
             return Ok(0);
         }
         let dim = lv.dim;
-        Ok(with_world(|w| {
-            w.extract_belt_item(dim, c, segment, amount.min(u32::from(u8::MAX)) as u8, false)
-        })
-        .flatten()
-        .map_or(0, |(_, n)| u32::from(n)))
+        let amount = amount.min(u32::from(u8::MAX)) as u8;
+        let takes = with_world(|w| w.extract_belt_item(dim, c, segment, amount, true))
+            .flatten()
+            .is_some_and(|(_, n)| n > 0);
+        if !takes {
+            return Ok(0);
+        }
+        extract_journaled(host, tx, dim, c, segment, amount)
     }
 }
+
+/// `insertItem` of `put` in `tx`, the belt's journal enlisted first.
+fn insert_journaled(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    dim: usize,
+    put: super::belt::FromAbove,
+) -> Result<u32, TransactionError<Overanswered>> {
+    BeltJournal::enlist(host, tx, dim, put.controller)?;
+    let n = put.item.count;
+    let put_on =
+        with_world(|w| w.belt_tx_insert(dim, put.controller, put.index, put.movement, put.item));
+    Ok(if put_on == Some(true) {
+        u32::from(n)
+    } else {
+        0
+    })
+}
+
+/// `extractItem` of up to `amount` at `segment` in `tx`, the belt's journal enlisted first.
+fn extract_journaled(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    dim: usize,
+    controller: [i32; 3],
+    segment: i32,
+    amount: u8,
+) -> Result<u32, TransactionError<Overanswered>> {
+    BeltJournal::enlist(host, tx, dim, controller)?;
+    Ok(
+        with_world(|w| w.belt_tx_extract(dim, controller, segment, amount))
+            .flatten()
+            .map_or(0, |(_, n)| u32::from(n)),
+    )
+}
+
 /// `ItemVaultBlockEntity`'s capability: the whole vault's stacks (`CombinedInvWrapper` of each
 /// block's `ItemStackHandler`, `vaultCapacity` stacks a block), in and out through any face.
 struct VaultItems {
@@ -721,5 +823,247 @@ impl ResourceHandler<ItemResource> for TunnelItems {
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
         self.belt().extract_at(host, tx, index, resource, amount)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::world::with_test_world;
+    use crate::platform::HostTransaction as _;
+    use crate::platform::testing::FakeHost;
+    use create_engine::belt::{Inventory, Item};
+    use create_engine::kinetics::Dir;
+    use create_engine::world::{CreateWorld, StateTable};
+
+    const C: [i32; 3] = [0, 8, 0];
+
+    /// A three-segment belt east of `C`, three iron ingots on its middle segment.
+    fn belt_world() -> CreateWorld {
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            ["start", "middle", "end"].into_iter().map(|part| {
+                (
+                    "create:belt",
+                    [("facing", "east"), ("slope", "horizontal"), ("part", part)].into_iter(),
+                )
+            }),
+        ));
+        w.block_loaded(0, C, 10);
+        w.block_loaded(0, [1, 8, 0], 11);
+        w.block_loaded(0, [2, 8, 0], 12);
+        let mut turns = w.block_entity_ticks(0, 0);
+        while turns.next(&mut w).is_some() {}
+        let mut iron = Item::new("minecraft:iron_ingot", 3, 0, false);
+        iron.position = 1.5;
+        w.read_belt_items(0, C, Inventory::fresh(vec![iron]));
+        w.dims[0].belt_changes.clear();
+        w.take_belt_saved_changes(0);
+        w
+    }
+
+    fn gold(segment: i32, count: u8) -> super::super::belt::FromAbove {
+        let mut item = Item::new("minecraft:gold_ingot", count, 0, false);
+        item.inserted_at = segment;
+        item.inserted_from = Some(Dir::Up);
+        item.position = segment as f32 + 0.5 + 1.0 / 16.0;
+        super::super::belt::FromAbove {
+            controller: C,
+            index: segment,
+            movement: Dir::East,
+            item,
+        }
+    }
+
+    /// Every item on the belt, waiting ones too, as (item, count); emptied ones left out.
+    fn on_belt() -> Vec<(String, u8)> {
+        let mut out: Vec<_> = with_world(|w| w.dims[0].belts[&C].items.to_save().items)
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.item, i.count))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn saved() -> Vec<(String, u8)> {
+        let mut out: Vec<_> = with_world(|w| w.column_belts(0, 0, 0)[0].1.items.clone())
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.item, i.count))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Client updates and save marks so far: (changes queued, controllers marked).
+    fn told() -> (usize, usize) {
+        with_world(|w| {
+            let changes = std::mem::take(&mut w.dims[0].belt_changes).len();
+            (changes, w.take_belt_saved_changes(0).len())
+        })
+        .unwrap()
+    }
+
+    fn iron(n: u8) -> (String, u8) {
+        ("minecraft:iron_ingot".to_owned(), n)
+    }
+
+    fn gold_n(n: u8) -> (String, u8) {
+        ("minecraft:gold_ingot".to_owned(), n)
+    }
+
+    #[test]
+    fn a_simulated_insert_and_extract_leave_the_belt_and_its_journals_alone() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let before = on_belt();
+            let r = host.transaction(|host, tx| {
+                assert_eq!(insert_journaled(host, tx, 0, gold(0, 5)), Ok(5));
+                assert_eq!(extract_journaled(host, tx, 0, C, 1, 2), Ok(2));
+                assert_eq!(on_belt(), [gold_n(5), iron(1)]);
+                Err::<(), _>(())
+            });
+            assert_eq!(r, Err(TransactionError::Aborted(())));
+            assert_eq!(on_belt(), before);
+            assert_eq!(told(), (0, 0));
+        });
+    }
+
+    #[test]
+    fn a_committed_insert_and_extract_reach_the_belt_once_with_the_world_told_once() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| {
+                insert_journaled(host, tx, 0, gold(0, 5))?;
+                insert_journaled(host, tx, 0, gold(2, 4))?;
+                extract_journaled(host, tx, 0, C, 1, 2)
+            });
+            assert_eq!(r, Ok(2));
+            assert_eq!(on_belt(), [gold_n(4), gold_n(5), iron(1)]);
+            assert_eq!(told(), (1, 1));
+            assert_eq!(saved(), [gold_n(4), gold_n(5), iron(1)]);
+        });
+    }
+
+    #[test]
+    fn two_inserts_on_one_segment_in_one_transaction_put_on_only_the_first() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| {
+                let a = insert_journaled(host, tx, 0, gold(0, 5))?;
+                let b = insert_journaled(host, tx, 0, gold(0, 5))?;
+                Ok::<_, TransactionError<Overanswered>>((a, b))
+            });
+            assert_eq!(r, Ok((5, 0)));
+            assert_eq!(on_belt(), [gold_n(5), iron(3)]);
+        });
+    }
+
+    #[test]
+    fn extract_then_insert_in_one_root_moves_the_count_without_making_or_losing_any() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| {
+                let out = extract_journaled(host, tx, 0, C, 1, 3)?;
+                let mut back = gold(0, 0);
+                back.item = Item::new("minecraft:iron_ingot", out as u8, 0, false);
+                back.item.inserted_at = 0;
+                back.item.inserted_from = Some(Dir::Up);
+                back.item.position = 0.5 + 1.0 / 16.0;
+                insert_journaled(host, tx, 0, back)
+            });
+            assert_eq!(r, Ok(3));
+            assert_eq!(on_belt(), [iron(3)]);
+            assert_eq!(told(), (1, 1));
+        });
+    }
+
+    #[test]
+    fn an_aborted_nested_transaction_takes_back_only_its_own_belt_writes() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| {
+                extract_journaled(host, tx, 0, C, 1, 1)?;
+                let inner = host.transaction(|host, tx| {
+                    insert_journaled(host, tx, 0, gold(0, 5))?;
+                    extract_journaled(host, tx, 0, C, 1, 1)?;
+                    Err::<(), TransactionError<Overanswered>>(TransactionError::Unavailable)
+                });
+                assert!(inner.is_err());
+                assert_eq!(on_belt(), [iron(2)]);
+                Ok::<_, TransactionError<Overanswered>>(())
+            });
+            assert_eq!(r, Ok(()));
+            assert_eq!(on_belt(), [iron(2)]);
+            assert_eq!(told(), (1, 1));
+        });
+    }
+
+    #[test]
+    fn a_root_abort_takes_back_what_a_committed_nested_transaction_wrote() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let before = on_belt();
+            let r = host.transaction(|host, _| {
+                host.transaction(|host, tx| {
+                    insert_journaled(host, tx, 0, gold(0, 5))?;
+                    extract_journaled(host, tx, 0, C, 1, 3)
+                })
+                .map_err(|_| ())?;
+                Err::<(), ()>(())
+            });
+            assert!(r.is_err());
+            assert_eq!(on_belt(), before);
+            assert_eq!(told(), (0, 0));
+        });
+    }
+
+    #[test]
+    fn a_save_while_a_transaction_holds_the_belt_writes_what_was_committed() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let r = host.transaction(|host, tx| {
+                extract_journaled(host, tx, 0, C, 1, 3)?;
+                insert_journaled(host, tx, 0, gold(0, 5))?;
+                assert_eq!(saved(), [iron(3)]);
+                Ok::<_, TransactionError<Overanswered>>(())
+            });
+            assert_eq!(r, Ok(()));
+            assert_eq!(saved(), [gold_n(5)]);
+
+            let r = host.transaction(|host, tx| {
+                extract_journaled(host, tx, 0, C, 0, 5)?;
+                assert_eq!(saved(), [gold_n(5)]);
+                Err::<(), _>(TransactionError::<Overanswered>::Unavailable)
+            });
+            assert!(r.is_err());
+            assert_eq!(saved(), [gold_n(5)]);
+        });
+    }
+
+    #[test]
+    fn a_write_with_an_enclosing_transactions_context_is_refused_and_writes_nothing() {
+        with_test_world(belt_world(), || {
+            let mut host = FakeHost::new();
+            let before = on_belt();
+            let r = host.transaction(|host, outer| {
+                let inner = host.transaction(|host, _| extract_journaled(host, outer, 0, C, 1, 3));
+                assert!(inner.is_err());
+                Ok::<_, ()>(())
+            });
+            assert_eq!(r, Ok(()));
+            assert_eq!(on_belt(), before);
+            assert_eq!(told(), (0, 0));
+        });
+    }
+
+    #[test]
+    fn one_journal_stands_for_the_whole_belt_while_a_transaction_holds_it() {
+        with_test_world(belt_world(), || {
+            let held = BeltJournal::of(0, C);
+            assert!(Arc::ptr_eq(&held, &BeltJournal::of(0, C)));
+            assert!(!Arc::ptr_eq(&held, &BeltJournal::of(0, [9, 8, 0])));
+        });
     }
 }
