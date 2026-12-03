@@ -1325,7 +1325,11 @@ pub(crate) fn pick_all_keeps_the_held(host: &dyn Host, event: &mut MenuPickAllEv
     let Some(player) = event.context.player.and_then(|uuid| host.player(uuid)) else {
         return;
     };
-    if player.selected_slot(host) == Some(event.slot) {
+    // `event.slot` is the inventory index in the player's container, as the engine's rule is.
+    if player
+        .selected_slot(host)
+        .is_some_and(|selected| ghost_menu::keeps_held(event.slot, selected))
+    {
         event.allowed = false;
     }
 }
