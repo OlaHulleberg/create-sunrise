@@ -66,6 +66,8 @@ pub struct Railway {
     pub(super) observers_active: bool,
     pub(super) dirty: bool,
     pub(super) signals_dirty: bool,
+    /// The stations whose train was present as of `present_changes` last asked.
+    pub(super) present_seen: std::collections::HashSet<Place>,
     /// The revision of each level's curves the graph was built from, by level index.
     curves_seen: Vec<u64>,
 }

@@ -47,6 +47,27 @@ impl Railway {
     }
 }
 
+impl Railway {
+    /// The stations whose `getPresentTrain` answer (present or not) changed since this was last
+    /// asked: a train arrived, left, derailed or was unbound, or another became the nearest
+    /// (`StationBlockEntity.tick` notifies on a change of `trainPresent`, which the comparator
+    /// reads).
+    pub fn present_changes(&mut self) -> Vec<Place> {
+        let now: std::collections::HashSet<Place> = self
+            .stations
+            .keys()
+            .copied()
+            .filter(|s| self.present_train(*s).is_some())
+            .collect();
+        let changed = now
+            .symmetric_difference(&self.present_seen)
+            .copied()
+            .collect();
+        self.present_seen = now;
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +157,17 @@ mod tests {
             r.imminent_train(station).map(|t| t.id),
             Some(r.trains[1].id)
         );
+    }
+
+    #[test]
+    fn a_station_is_changed_when_its_train_arrives_and_when_it_derails() {
+        let (mut r, station) = railway_with_train();
+        assert!(r.present_changes().is_empty());
+        r.trains[0].train.at_station = Some(station);
+        assert_eq!(r.present_changes(), vec![station]);
+        assert!(r.present_changes().is_empty());
+        r.trains[0].train.derailed = true;
+        assert_eq!(r.present_changes(), vec![station]);
+        assert!(r.present_changes().is_empty());
     }
 }
