@@ -984,6 +984,13 @@ fn carried_pos(anchor: [i32; 3], b: &Drawn) -> [i32; 3] {
     ]
 }
 
+/// The structure of `anchor` with `blocks` is no longer drawn: what the fluid renderer kept for
+/// its tanks goes.
+pub(crate) fn forget_carried<'a>(anchor: [i32; 3], blocks: impl IntoIterator<Item = &'a Drawn>) {
+    let positions: Vec<[i32; 3]> = blocks.into_iter().map(|b| carried_pos(anchor, b)).collect();
+    super::super::fluids::client::forget_drawn(&positions);
+}
+
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level.
 const CARRIED_UP: i32 = 1 << 20;
 
@@ -1870,8 +1877,9 @@ impl BlockEntityPart for StructurePart {
         let Some(Tag::Compound(structure)) = super::super::kinetics::synced(entity.nbt(), KEY)
         else {
             draw_bearing_top(host, event.draw, top);
-            if SHOWN.with_borrow_mut(|s| s.remove(&event.pos).is_some()) {
+            if let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&event.pos)) {
                 actor_draw::client_forget(event.pos);
+                forget_carried(event.pos, shape_blocks(&gone.shape));
             } else {
                 draw_resting(host, event);
             }

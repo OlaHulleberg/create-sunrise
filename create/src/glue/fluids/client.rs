@@ -60,6 +60,8 @@ struct Valve {
 /// it was for.
 struct Level {
     size: (u8, u8),
+    /// The number of the last forcing of the level it has taken up (`super::FORCE_LEVEL_KEY`).
+    forced: i32,
     chase: ExpChase,
 }
 
@@ -70,6 +72,12 @@ thread_local! {
     /// Tanks' levels by the position their draw is given: a carried tank's is its own, within its
     /// structure's.
     static LEVELS: RefCell<HashMap<[i32; 3], Level>> = RefCell::new(HashMap::new());
+}
+
+/// The tanks and boilers drawn at `positions` (a structure's carried blocks) are no longer drawn.
+pub(crate) fn forget_drawn(positions: &[[i32; 3]]) {
+    LEVELS.with_borrow_mut(|l| l.retain(|k, _| !positions.contains(k)));
+    GAUGES.with_borrow_mut(|g| g.retain(|k, _| !positions.contains(k)));
 }
 
 pub(super) fn reset() {
@@ -281,9 +289,14 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
         }
         return;
     }
+    let forced = match event.entity.nbt().get(&super::FORCE_LEVEL_KEY.into()) {
+        Some(Tag::Int(n)) => *n,
+        _ => 0,
+    };
     let (level, settled) = tank_level(
         event.pos,
         (m.width, m.height),
+        forced,
         create_engine::tank::fill_state(&m),
         event.draw.animation_time(),
     );
@@ -294,16 +307,19 @@ fn draw_tank(event: &mut crate::glue::Submit<'_>) {
 
 /// `FluidTankBlockEntity.fluidLevel` of the tank drawn at `pos` at animation time `now`, and
 /// whether it has arrived: it chases the fill state at 0.5 (`read`, `FluidTankMountedStorage
-/// .afterSync`). A tank first seen, or of a new size (`ForceFluidLevel`), starts at its fill.
-fn tank_level(pos: [i32; 3], size: (u8, u8), fill: f32, now: f64) -> (f32, bool) {
+/// .afterSync`). A tank first seen, of a new size, or told to restart (`ForceFluidLevel`: `forced`
+/// is a number it has not drawn), starts at its fill.
+fn tank_level(pos: [i32; 3], size: (u8, u8), forced: i32, fill: f32, now: f64) -> (f32, bool) {
     LEVELS.with_borrow_mut(|levels| {
         let level = levels.entry(pos).or_insert_with(|| Level {
             size,
+            forced,
             chase: ExpChase::starting_at(fill, now),
         });
-        if level.size != size {
+        if (level.size, level.forced) != (size, forced) {
             *level = Level {
                 size,
+                forced,
                 chase: ExpChase::starting_at(fill, now),
             };
         }
@@ -688,9 +704,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tank_replaced_at_the_same_spot_and_size_starts_at_its_fill() {
+        tank_level([10, 0, 0], (1, 1), 1, 1.0, 100.0);
+        // The same data again keeps easing.
+        assert_eq!(tank_level([10, 0, 0], (1, 1), 1, 0.5, 101.0), (1.0, false));
+        // Formed again (a new number): at its fill at once.
+        assert_eq!(tank_level([10, 0, 0], (1, 1), 2, 0.25, 102.0), (0.25, true));
+    }
+
+    #[test]
     fn a_carried_tank_has_a_level_of_its_own() {
         let carried = [9, 1 << 20, 0];
         tank_level([9, 0, 0], (1, 1), 0, 1.0, 100.0);
-        assert_eq!(tank_level(carried, (1, 1), 0.5, 100.0), (0.5, true));
+        assert_eq!(tank_level(carried, (1, 1), 0, 0.5, 100.0), (0.5, true));
     }
 }
