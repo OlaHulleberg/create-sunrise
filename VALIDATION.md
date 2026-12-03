@@ -33,6 +33,14 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## A hopper over a distributing brass tunnel pair hands its item out (#741, branch `cs-integrator-tunnel-insert`)
+
+In game on Dev `814d486`: two parallel belts under a pair of connected brass tunnels (`ConnectedRight`, two targets), a hopper above one tunnel holding 8 cobblestone.
+
+| Case | Result |
+|---|---|
+| Hopper over the pair | The hopper emptied and all 8 cobblestone came out onto the two belts, 4 each, through the tunnels' distribution (`shots/tunnel-insert/tunnel_pair.png`). The same insert before the fix left the stack in the tunnel's slot. |
+
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
