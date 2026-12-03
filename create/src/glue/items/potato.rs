@@ -7,8 +7,8 @@
 //! with Create's gravity, drag and hit margin. Hits apply damage, sticking, ammo actions,
 //! recovery or leftovers, and sound and crumbs. A shot is drawn as its type's render mode turns it:
 //! facing the camera's eye (`Billboard`, `Tumble`), or along the heading its flight tick gives its
-//! rotation (`TowardMotion`). See `API_GAPS.md` for missing native projectile movement, impact,
-//! and damage operations.
+//! rotation (`TowardMotion`). Damage pops a shot unless it is fire, so shots hit each other.
+//! See `API_GAPS.md` for the missing non-teleport move and shared projectile impact path.
 
 use super::super::equipment;
 use super::super::subsystem::Subsystem;
@@ -19,12 +19,12 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ActiveEffect, AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey,
     AttachmentSyncCodec, BlockEntityDrawContext, BlockFace, ClientHost, ClipHit, ClipOutcome,
-    CodecContext, CollisionContext, Compound, EntityPart, EntityRef, EntityRenderState,
-    EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
-    Hand, Holder, Host, HostSide, HostTransaction, Identifier, InteractionResult,
-    ItemDisplayContext, ItemKey, ItemPart, ItemPlace, ItemStack, LevelRef, ParticleKey,
-    ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost, SoundSource, SpawnBody,
-    Tag, Text, TooltipEvent, UseItemEvent,
+    CodecContext, CollisionContext, Compound, DamageTypeKey, EntityPart, EntityRef,
+    EntityRenderState, EntityRenderer, EntitySpawn, GeneralEntityCategory, GeneralEntityHurtEvent,
+    GeneralEntityTickEvent, GeneralSavePolicy, Hand, Holder, Host, HostSide, HostTransaction,
+    Identifier, InteractionResult, ItemDisplayContext, ItemKey, ItemPart, ItemPlace, ItemStack,
+    LevelRef, ParticleKey, ParticleOptions, PlayerRef, Registrar, RegistrationContext, ServerHost,
+    SoundSource, SpawnBody, Tag, TagKey, Text, TooltipEvent, UseItemEvent,
 };
 use create_engine::potato::{self, Type};
 use std::cell::RefCell;
@@ -39,6 +39,8 @@ const MAX_USES: i32 = potato::MAX_SHOTS;
 /// Load-resolved ammo keys for decoding the saved stack in the renderer, which has no Host.
 static AMMO_KEYS: OnceLock<HashMap<&'static str, ItemKey>> = OnceLock::new();
 static PICKABLE_TYPES: OnceLock<HashSet<crate::platform::EntityTypeKey>> = OnceLock::new();
+static SHOT_TYPE: OnceLock<crate::platform::EntityTypeKey> = OnceLock::new();
+static IS_FIRE: OnceLock<TagKey<DamageTypeKey>> = OnceLock::new();
 
 struct Ammo {
     saved: Compound,
@@ -277,8 +279,30 @@ impl Subsystem for PotatoCannon {
                 .map(|id| (id, r.item_key(id)))
                 .collect(),
         );
+        match r.declare_general_entity(
+            "potato_projectile",
+            GeneralEntityCategory::Misc,
+            f64::from(potato::SIZE),
+            f64::from(potato::SIZE),
+            None,
+            GeneralSavePolicy::Save,
+            false,
+            true,
+            false,
+            None,
+            4,
+            1,
+            1,
+            &[],
+        ) {
+            Ok(key) => {
+                let _ = SHOT_TYPE.set(key);
+            }
+            Err(e) => crate::create_log!("[create] potato projectile type was refused: {e:?}"),
+        }
+        let _ = IS_FIRE.set(r.tag_key("minecraft:is_fire").typed());
         // Nonliving, non-minecart targets of the sweep. Resolve names at registration,
-        // not for every nearby entity on every flying tick. General shots aren't damageable.
+        // not for every nearby entity on every flying tick.
         let _ = PICKABLE_TYPES.set(
             [
                 "acacia", "birch", "cherry", "dark_oak", "jungle", "mangrove", "oak", "pale_oak",
@@ -303,6 +327,7 @@ impl Subsystem for PotatoCannon {
                 .map(|id| format!("minecraft:{id}")),
             )
             .map(|id| r.entity_type_key(&id))
+            .chain(SHOT_TYPE.get().copied())
             .collect(),
         );
         declare!(
@@ -323,24 +348,6 @@ impl Subsystem for PotatoCannon {
             STUCK,
             AttachmentDescriptor::new("create:potato_stuck", no_stuck)
         );
-        if let Err(e) = r.declare_general_entity(
-            "potato_projectile",
-            GeneralEntityCategory::Misc,
-            f64::from(potato::SIZE),
-            f64::from(potato::SIZE),
-            None,
-            GeneralSavePolicy::Save,
-            false,
-            false,
-            false,
-            None,
-            4,
-            20,
-            1,
-            &[],
-        ) {
-            crate::create_log!("[create] potato projectile type was refused: {e:?}");
-        }
         r.entity_part(SHOT, Projectile);
     }
 
@@ -380,6 +387,29 @@ impl EntityPart for Projectile {
         if let Some(level) = e.level(host) {
             fly(host, level, e);
         }
+    }
+
+    /// `PotatoProjectileEntity.hurt`: fire is refused; anything else kills the shot with `POTATO_HIT`.
+    /// Its `pop` crumbs are `level().addParticle`, which shows nothing on a server level.
+    fn general_entity_hurt(&self, event: &mut GeneralEntityHurtEvent<'_>) {
+        let host = event.subject.host();
+        let fire = IS_FIRE.get().is_some_and(|tag| {
+            host.tags()
+                .damage_type_in_tag(event.source.damage_type, *tag)
+                == Some(true)
+        });
+        if !potato::shot_hurt_by(fire) {
+            return;
+        }
+        let Some(e) = event.subject.with_view(|v| v.handle()) else {
+            return;
+        };
+        let host = event.subject.host();
+        if let (Some(level), Some(at)) = (e.level(host), e.position(host)) {
+            hit_sound(host, level, at);
+        }
+        e.remove(host, crate::platform::RemovalReason::Killed);
+        event.accepted = true;
     }
 }
 
@@ -956,6 +986,11 @@ fn pop(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, at: [f64; 3]) {
         let options = ParticleOptions::item_stack(*key, ammo.stack.clone());
         level.send_particles(host, &options, None, at, [0.0; 3], 0.25, 7);
     }
+    hit_sound(host, level, at);
+}
+
+/// `playHitSound`.
+fn hit_sound(host: &mut dyn ServerHost, level: LevelRef, at: [f64; 3]) {
     level.play_sound(
         host,
         "create:potato_hit",
@@ -1015,6 +1050,26 @@ fn hit_entity(
     if !alive(host, target) {
         return Impact::Continue;
     }
+    if SHOT_TYPE.get().is_some() && target.kind(host) == SHOT_TYPE.get().copied() {
+        let age = |e: EntityRef| e.tick_count(host).unwrap_or(i32::MAX);
+        if !potato::shots_collide(age(projectile), age(target)) {
+            return Impact::Continue;
+        }
+        let other = issued(&AMMO)
+            .and_then(|key| {
+                key.get_existing(host, Holder::Entity(target.id()), |a| a.cloned())
+                    .ok()
+            })
+            .flatten()
+            .flatten();
+        if other.is_some_and(|other| potato::collide_awards(ammo.kind, other.kind)) {
+            for o in [owner, target.owner(host)] {
+                if let Some(player) = o.and_then(|o| o.uuid(host)).and_then(|u| host.player(u)) {
+                    super::super::advancements::award(host, player, "potato_cannon_collide");
+                }
+            }
+        }
+    }
     let kind = target.kind(host).map(|k| k.name(host));
     pop(host, level, ammo, at);
     // A powered wither (at half its health or less) takes nothing.
@@ -1039,6 +1094,9 @@ fn hit_entity(
         leave_item(host, level, projectile, ammo, flight);
     }
     let Some(living) = host.living(target) else {
+        if let Some(position) = projectile.position(host) {
+            hit_sound(host, level, position);
+        }
         return Impact::Gone;
     };
     if let Some(ticks) = invulnerable {

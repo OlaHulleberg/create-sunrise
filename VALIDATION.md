@@ -163,6 +163,44 @@ In game on Dev `814d486`: host client plus a second client (`--server`, its own 
 | The "Convert and upload" button | Not run |
 | A selection one block high on the first try | Both clicks took the same block (my aim, not the code); aiming from above gave the 3 by 3 area |
 
+## Potato cannon shots on Dev `814d486`: damage, shot against shot, fire (branch `t3/potato-projectile-sunrise-port`)
+
+A dedicated server (`hz814.sh`, Intel BMG GPU through headless Weston) with two survival clients, Alpha and Bravo, on
+one server. The build was this branch's code with temporary DEBUG lines (`CREATE_DEBUG_LOG`) in the shot's tick,
+sweep, hit, hurt and draw, removed before the commit. Alpha fired apples, Bravo carrots from the off hand, 70 blocks
+apart and facing each other at pitch -14, so the two shots are at the top of their arcs where they meet.
+
+| Case | Result |
+|---|---|
+| Two cannons fire at each other | The shots meet at age 13-14 ticks: `hit` of one shot by the other, `hurt` with `create:potato_cannon`, both shots gone (no tick after). Both players get `create:potato_cannon_collide` ("Veggie Fireworks", `shots/potato-projectile-h/collide_bravo.png`). Done twice |
+| Shots under 10 ticks old | Not reached in a run: the shots met at 13-14 ticks. The rule has an engine test |
+| An apple into a zombie with no AI, 15 blocks away | Health 20 to 15.08 (5 damage, less its armour) |
+| `/damage` on a flying shot with `minecraft:in_fire`, then `minecraft:on_fire` | "Target is invulnerable to the given damage type", the hurt refused (`fire=true`); the shot flies on |
+| `/damage` on the shot with `minecraft:generic` | Applied; the shot pops and is gone |
+| A shot through a row of fire blocks (7 long, on netherrack) at a zombie behind it | Three ticks inside the fire, then it hits the zombie (15.08 to 10.16). No hurt reached the shot from the fire blocks (`shots/potato-projectile-h/fire_row_flight.png`) |
+| Bravo's client and Alpha's shot | Not drawn: it spawned 68 blocks away, beyond its 4-chunk tracking range, and it was gone before the next update |
+
+`set_pos` in place of `teleport_to` was tried for the flight and dropped: once the shot left the entity section it
+spawned in, `visit_entities_in` around it returned nothing, not even the shot itself, and the two shots flew through
+each other (`teleport_to` in the same run: both found every tick). See `API_GAPS.md`.
+
+### Follow-up: update interval 1, a hurt shot's effects, draw distance
+
+The same setup (server view distance 10; clients at render distance 12, entity distance 100%), on a stone platform at
+y 119. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged the server's flight, sweep, hurt, hit sound and crumbs, and
+each draw call on the clients; they were removed before the commit. Screenshots are in `/root/hz/shots/pp752/`.
+
+| Case | Result |
+|---|---|
+| Bravo, 12 blocks to the side, watches Alpha's potato (update interval 1) | Drawn at a new place every frame (age 2.08, 2.58, 3.08 ... 8.42; x 4.44, 4.83, 5.27 ... 14.94), about 2.5-3 ticks behind the server's position. With interval 20 (the run above) it stood still for 20 ticks at a time. `watch_bravo.png` |
+| The same flight, further out | The last draw was 18.9 blocks from Bravo's camera; nothing after. Vanilla's `Entity.shouldRenderAtSqrDistance` draws a box of 0.25 to 0.25 × 64 × the view scale (here `clamp(10 / 8)` = 1.25), so 20 blocks; Create's shot is an `AbstractHurtingProjectile`, which multiplies the box by 4 (80 blocks, so its 4-chunk tracking range ends it first) |
+| Bravo 39 blocks from the flight (teleported to y 120 off the platform, it fell during the flight) | No draw call (`far_bravo_40.png`) |
+| Two cannons: Alpha's potato, Bravo's carrot from the off hand, 70 blocks apart | The potato's sweep at age 13 found the carrot (age 14), the hurt was accepted, both shots were gone, and both players got "Veggie Fireworks". Of two earlier tries without the sweep logged, one crossed 1.2 blocks apart (a plain miss); the other crossed about 0.3 apart and also missed, and the cause wasn't established |
+| `/damage` on a flying shot with `minecraft:generic` | Hurt accepted, `create:potato_hit` played (`played=true`), no crumbs sent; the shot is gone. Create's `pop` sends its crumbs with `level().addParticle`, which does nothing on a server level, so Create plays only the sound for a hurt such as `/damage` (`damage_generic_bravo.png`) |
+| `/damage` with `minecraft:in_fire`, then `minecraft:on_fire` | "Target is invulnerable to the given damage type"; the shots flew on |
+| A shot into the floor | Crumbs sent and the hit sound played, as before |
+| Bravo's client: sound and particle hooks (`play_sound`, `client_particle_add`) | Neither reported the server's hit sound or crumbs, not even for the floor hit, so the client side was checked through the server's own results only |
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).

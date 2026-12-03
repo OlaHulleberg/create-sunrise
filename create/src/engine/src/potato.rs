@@ -358,9 +358,38 @@ pub fn cooldown(t: &Type, gun_in_other_hand: bool) -> i32 {
     }
 }
 
+/// `PotatoProjectileEntity.hurt`: fire (`#is_fire`) leaves a shot alone; any other damage
+/// pops it.
+pub fn shot_hurt_by(fire: bool) -> bool {
+    !fire
+}
+
+/// `onHitEntity` on another shot: two shots both under 10 ticks old pass through each other.
+pub fn shots_collide(own_age: i32, other_age: i32) -> bool {
+    own_age >= 10 || other_age >= 10
+}
+
+/// `onHitEntity`: shots of different types meeting earn their owners `potato_cannon_collide`.
+pub fn collide_awards(own: &Type, other: &Type) -> bool {
+    own.id != other.id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shots_meet_as_in_create() {
+        assert!(!shot_hurt_by(true));
+        assert!(shot_hurt_by(false));
+        assert!(!shots_collide(0, 9));
+        assert!(shots_collide(10, 0));
+        assert!(shots_collide(3, 10));
+        let potato = type_for("minecraft:potato").unwrap();
+        let carrot = type_for("minecraft:carrot").unwrap();
+        assert!(!collide_awards(potato, potato));
+        assert!(collide_awards(potato, carrot));
+    }
 
     #[test]
     fn ammunition_is_found_by_item() {
