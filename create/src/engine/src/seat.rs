@@ -10,7 +10,9 @@ pub const HEIGHT: f32 = 0.35;
 pub const PASSENGER_HEIGHT: f64 = HEIGHT as f64 + 1.0 / 16.0;
 
 /// `SeatEntity.getCustomEntitySeatOffset`: how much higher some mobs sit, by their type
-/// (`instanceof`: a cave spider is a spider, a magma cube a slime).
+/// (`instanceof`: a cave spider is a spider, a magma cube a slime's sibling but no slime, a
+/// stray or a wither skeleton no skeleton). A package has no entity here, so its 3/32 is
+/// left out.
 pub fn custom_offset(kind: &str) -> f64 {
     let k = kind.strip_prefix("minecraft:").unwrap_or(kind);
     match k {
@@ -20,6 +22,9 @@ pub fn custom_offset(kind: &str) -> f64 {
         "wolf" => f64::from(1.0f32 / 16.0),
         "frog" => f64::from(1.5f32 / 16.0),
         "spider" | "cave_spider" => 1.0 / 8.0,
+        "cod" => f64::from(1.0f32 / 8.0),
+        "tropical_fish" | "pufferfish" => f64::from(1.0f32 / 16.0),
+        "salmon" => f64::from(1.0f32 / 24.0),
         _ => 0.0,
     }
 }
@@ -120,6 +125,33 @@ mod tests {
         assert!((custom_offset("minecraft:frog") - 0.09375).abs() < 1e-9);
         // Getting off: the seat's half-height box top plus half a block.
         assert!((dismount_at([0, 10, 0])[1] - 10.675).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_mob_create_lifts_has_its_offset() {
+        // `SeatEntity.getCustomEntitySeatOffset` at b62e837, in its order; the floats are
+        // widened as Java widens them (the spider's is a double).
+        assert_eq!(custom_offset("minecraft:slime"), 0.0);
+        assert_eq!(custom_offset("minecraft:parrot"), f64::from(1.0f32 / 12.0));
+        assert_eq!(custom_offset("minecraft:skeleton"), 0.125);
+        assert_eq!(custom_offset("minecraft:cat"), f64::from(1.0f32 / 12.0));
+        assert_eq!(custom_offset("minecraft:wolf"), 0.0625);
+        assert_eq!(custom_offset("minecraft:frog"), f64::from(1.5f32 / 16.0));
+        assert_eq!(custom_offset("minecraft:spider"), 0.125);
+        assert_eq!(custom_offset("minecraft:cave_spider"), 0.125);
+        // A cod an eighth up, a tropical fish and a pufferfish a sixteenth, a salmon a 24th.
+        assert_eq!(custom_offset("cod"), 0.125);
+        assert_eq!(custom_offset("tropical_fish"), 0.0625);
+        assert_eq!(custom_offset("pufferfish"), 0.0625);
+        assert_eq!(custom_offset("salmon"), f64::from(1.0f32 / 24.0));
+        assert_eq!(custom_offset("minecraft:salmon"), f64::from(1.0f32 / 24.0));
+        // Kinds `instanceof` does not take, and the package's 3/32 (no entity here).
+        assert_eq!(custom_offset("minecraft:magma_cube"), 0.0);
+        assert_eq!(custom_offset("minecraft:stray"), 0.0);
+        assert_eq!(custom_offset("minecraft:wither_skeleton"), 0.0);
+        assert_eq!(custom_offset("minecraft:package"), 0.0);
+        // A cod's seat stands an eighth above its block.
+        assert_eq!(seat_anchor([0, 64, 0], "minecraft:cod")[1], 64.125);
     }
 
     #[test]
