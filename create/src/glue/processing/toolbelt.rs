@@ -35,8 +35,8 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityRef, BlockSide, ClientHost, Compound, DrawContext, Flow, Host, HostTransaction,
-    ItemResource, ItemStack, Overanswered, PlayerRef, ResourceHandler, ServerHost, Tag, Text,
-    TransactionContext, TransactionError,
+    ItemResource, ItemStack, Overanswered, PlayerRef, ResourceHandler, RootCommitJournal,
+    ServerHost, SnapshotJournal as _, Tag, Text, TransactionContext, TransactionError,
 };
 use create_engine::toolbox::{self as tb, STACKS_PER_COMPARTMENT};
 use create_engine::{Block, dye};
@@ -320,7 +320,8 @@ impl ToolboxItems {
     /// Compartment `c` written as `stacks`, packed (`onContentsChanged` → `settle`); a
     /// compartment with no kind yet takes `moved`'s (`insertItem`, `setStackInSlot`). These
     /// writes fire no `contents_changed`, so the kind is kept here. They are the block entity's,
-    /// in a transaction nested in the caller's, so its abort puts them back.
+    /// in a transaction nested in the caller's, so its abort puts them back; clients are sent
+    /// the toolbox when the outermost transaction commits.
     fn write(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -348,12 +349,19 @@ impl ToolboxItems {
                 }
                 if seed {
                     entity
-                        .merge_data(
+                        .merge_data_quiet(
                             host,
                             Compound::from([("Compartments".into(), write_kinds(&kinds))]),
                         )
                         .map_err(|_| ())?;
                 }
+                // `notifyUpdate` (`ToolboxInventory.onContentsChanged`), once the outermost
+                // transaction commits.
+                RootCommitJournal::new(move |host: &mut dyn ServerHost| {
+                    let _ = entity.sync(host);
+                })
+                .update_snapshots(host, tx)
+                .map_err(|_| ())?;
                 Ok::<(), ()>(())
             })
             .is_ok()

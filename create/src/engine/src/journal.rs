@@ -3,8 +3,8 @@
 //! and saves hear of a change only when the outermost transaction commits. Until then a save
 //! writes the store as it was last committed.
 
-use crate::world::CreateWorld;
 use crate::Block;
+use crate::world::CreateWorld;
 
 /// A store a host transaction writes through its handler, by the block it belongs to (a belt's
 /// controller).
@@ -24,7 +24,11 @@ pub enum Store {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Image {
-    Belt(crate::belt::Inventory),
+    Belt {
+        items: crate::belt::Inventory,
+        segment: crate::belt::Segment,
+        length: i32,
+    },
     Saw(Option<crate::saw::Saw>),
     Crusher(crate::crusher::Crusher),
     Deployer(crate::deployer::Deployer),
@@ -42,14 +46,19 @@ impl CreateWorld {
     fn tx_image(&self, dim: usize, store: Store, pos: [i32; 3]) -> Option<Image> {
         let d = &self.dims[dim];
         match store {
-            Store::Belt => d.belts.get(&pos).map(|b| Image::Belt(b.items.clone())),
+            Store::Belt => d.belts.get(&pos).map(|b| Image::Belt {
+                items: b.items.clone(),
+                segment: b.segment,
+                length: b.chain.len() as i32,
+            }),
             Store::Saw => (self.block_at(dim, pos) == Some(Block::MechanicalSaw))
                 .then(|| Image::Saw(d.saws.get(&pos).cloned())),
             Store::Crusher => d.crushers.get(&pos).map(|c| Image::Crusher(c.0.clone())),
             Store::Deployer => d.deployers.get(&pos).cloned().map(Image::Deployer),
-            Store::Depot => d.depots.get(&pos).map(|h| {
-                Image::Depot(*h, d.depot_incoming.get(&pos).cloned().unwrap_or_default())
-            }),
+            Store::Depot => d
+                .depots
+                .get(&pos)
+                .map(|h| Image::Depot(*h, d.depot_incoming.get(&pos).cloned().unwrap_or_default())),
         }
     }
 
@@ -87,11 +96,27 @@ impl CreateWorld {
         let saw_here = store == Store::Saw && self.block_at(dim, pos) == Some(Block::MechanicalSaw);
         let d = &mut self.dims[dim];
         match image {
-            Image::Belt(items) => {
-                if let Some(b) = d.belts.get_mut(&pos) {
-                    b.items = items;
+            Image::Belt {
+                items,
+                segment,
+                length,
+            } => match d.belts.get_mut(&pos) {
+                Some(b) => b.items = items,
+                None => {
+                    let rpm = d
+                        .belt_drops
+                        .iter()
+                        .find(|e| e.0 == pos)
+                        .map_or(0.0, |e| e.4);
+                    d.belt_drops.retain(|e| e.0 != pos);
+                    d.belt_drops.extend(
+                        items
+                            .items
+                            .into_iter()
+                            .map(|item| (pos, segment, length, item, rpm)),
+                    );
                 }
-            }
+            },
             Image::Saw(saw) if saw_here => match saw {
                 Some(s) => {
                     d.saws.insert(pos, s);
@@ -144,7 +169,13 @@ impl CreateWorld {
     /// The outermost transaction committed its writes to `store` at `pos`, which held
     /// `original` before them: clients and saves are told of a change, as `setChanged` and
     /// `sendData` do. Whether it changed.
-    pub fn tx_commit(&mut self, dim: usize, store: Store, pos: [i32; 3], original: Snapshot) -> bool {
+    pub fn tx_commit(
+        &mut self,
+        dim: usize,
+        store: Store,
+        pos: [i32; 3],
+        original: Snapshot,
+    ) -> bool {
         self.dims[dim].tx_committed.remove(&(store, pos));
         let Some(now) = self.tx_image(dim, store, pos) else {
             return false;
@@ -184,7 +215,11 @@ impl CreateWorld {
     }
 
     /// A handler's write to the crushing wheel controller at `pos` in a host transaction.
-    pub fn tx_crusher_mut(&mut self, dim: usize, pos: [i32; 3]) -> Option<&mut crate::crusher::Crusher> {
+    pub fn tx_crusher_mut(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+    ) -> Option<&mut crate::crusher::Crusher> {
         self.dims[dim].crushers.get_mut(&pos).map(|c| &mut c.0)
     }
 
@@ -237,8 +272,8 @@ fn respill(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::depot::{Held, Incoming};
     use crate::deployer::Stack;
+    use crate::depot::{Held, Incoming};
     use crate::world::StateTable;
 
     const SAW: [i32; 3] = [0, 8, 0];
@@ -480,11 +515,17 @@ mod tests {
         for ((store, pos), tx) in STORES.into_iter().zip(txs) {
             assert!(w.tx_commit(0, store, pos, tx));
         }
-        assert_eq!(w.committed_saw(0, SAW).unwrap().slots[0].0, "minecraft:oak_log");
+        assert_eq!(
+            w.committed_saw(0, SAW).unwrap().slots[0].0,
+            "minecraft:oak_log"
+        );
         assert_eq!(w.column_crushers(0, 0, 0)[0].1.slots[0].1, 8);
         assert_eq!(w.column_deployers(0, 0, 0)[0].1.held.as_ref().unwrap().1, 3);
         let saved = w.saved_depot(0, DEPOT).unwrap();
-        assert_eq!((saved.held, saved.incoming), (Some(arriving()), vec![incoming(2)]));
+        assert_eq!(
+            (saved.held, saved.incoming),
+            (Some(arriving()), vec![incoming(2)])
+        );
     }
 
     #[test]
@@ -504,7 +545,14 @@ mod tests {
         for (state, (_, pos)) in (10..).zip(STORES) {
             w.block_changed(0, pos, state, 0);
         }
-        assert_eq!(w.dims[0].removed_deployers[&DEPLOYER].held.as_ref().unwrap().1, 7);
+        assert_eq!(
+            w.dims[0].removed_deployers[&DEPLOYER]
+                .held
+                .as_ref()
+                .unwrap()
+                .1,
+            7
+        );
 
         for ((store, pos), tx) in STORES.into_iter().zip(txs) {
             w.tx_revert(0, store, pos, tx);
@@ -512,7 +560,10 @@ mod tests {
         let d = &w.dims[0];
         assert!(!d.saws.contains_key(&SAW) && !d.crushers.contains_key(&CRUSHER));
         assert!(!d.deployers.contains_key(&DEPLOYER) && !d.depots.contains_key(&DEPOT));
-        assert!(!d.removed_inventories.contains_key(&SAW), "the saw held nothing before");
+        assert!(
+            !d.removed_inventories.contains_key(&SAW),
+            "the saw held nothing before"
+        );
         assert!(d.removed_inventories[&CRUSHER].iter().all(Option::is_none));
         assert_eq!(d.removed_deployers[&DEPLOYER].held.as_ref().unwrap().1, 2);
         assert_eq!(

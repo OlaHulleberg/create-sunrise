@@ -72,7 +72,7 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
 
 | `create/` | `cargo +1.99.1 test` | Pass (474 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1284 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1287 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -407,6 +407,8 @@ Dedicated server (`sunrise-server`, survival world `stores740`) running the stag
 | A hopper (64 gold) into a charged weighted ejector (16 rpm, `incoming` while it holds a stack), launched onto a hopper into a chest | **Pass.** 64 gold in the chest |
 | A hopper (64 iron) into a brown toolbox, a hopper under it into a chest | **Pass.** 64 in the chest |
 | A 3-long belt (64 iron from a hopper, a hopper under its end into a chest), on the store journals now shared with the belt | **Pass.** 64 in the chest. A first try at +16 rpm ran the belt west and its iron fell off the far end, as Create does |
+| Re-run on the follow-up build (a belt broken mid-transaction drops what it held before; the toolbox's kind seed sent to clients at the outermost commit): a fresh brown toolbox fed 32 iron and 32 gold, `save-all flush` and a restart mid-flow | **Pass.** 32 iron and 32 gold in the chest; `Compartments` seeded with iron and gold, kept across the restart. Screenshot `04-toolbox-filling.png` |
+| The belt's end segment broken (`setblock … air`) while a hopper (24 iron) feeds it and its drain is blocked | **Pass.** Before: 22 in the hopper, 2 on the belt; after: 22 and 2 loose iron, nothing else. Screenshot `05-belt-broken.png` |
 | `save-all flush` and a server restart mid-flow on all eight rigs | **Pass.** At the save: saw 4 in the hopper, 1 in the saw, 11 out; crusher 10, 1 in the controller, 1 in its hopper, 3 + 1 falling; ejector 18, 1, 44 + 1 in flight; belt 21, 1 on the belt, 42. After the restart every rig ended with its full count in its chest and no loose items |
 
 ## A belt's handler in the host's transactions (#562) in game on Dev `814d486` (branch `cs-belt-journal`)

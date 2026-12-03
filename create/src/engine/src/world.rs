@@ -5161,7 +5161,7 @@ impl CreateWorld {
             .filter(|(c, _)| inside(c))
             .map(|(c, b)| {
                 let items = match self.tx_committed(dim, crate::journal::Store::Belt, *c) {
-                    Some(crate::journal::Image::Belt(items)) => items,
+                    Some(crate::journal::Image::Belt { items, .. }) => items,
                     _ => &b.items,
                 };
                 (*c, items.to_save())
@@ -5506,10 +5506,12 @@ impl CreateWorld {
             .deployers
             .iter()
             .filter(|(p, _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
-            .map(|(p, d)| match self.tx_committed(dim, crate::journal::Store::Deployer, *p) {
-                Some(crate::journal::Image::Deployer(d)) => (*p, d.clone()),
-                _ => (*p, d.clone()),
-            })
+            .map(
+                |(p, d)| match self.tx_committed(dim, crate::journal::Store::Deployer, *p) {
+                    Some(crate::journal::Image::Deployer(d)) => (*p, d.clone()),
+                    _ => (*p, d.clone()),
+                },
+            )
             .collect();
         out.sort_by_key(|e| e.0);
         out
@@ -5771,10 +5773,12 @@ impl CreateWorld {
             .crushers
             .iter()
             .filter(|(p, _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
-            .map(|(p, c)| match self.tx_committed(dim, crate::journal::Store::Crusher, *p) {
-                Some(crate::journal::Image::Crusher(c)) => (*p, c.clone()),
-                _ => (*p, c.0.clone()),
-            })
+            .map(
+                |(p, c)| match self.tx_committed(dim, crate::journal::Store::Crusher, *p) {
+                    Some(crate::journal::Image::Crusher(c)) => (*p, c.clone()),
+                    _ => (*p, c.0.clone()),
+                },
+            )
             .filter(|(_, c)| !c.slots.is_empty())
             .collect();
         out.sort_by_key(|(p, _)| *p);
@@ -8150,6 +8154,7 @@ mod tests {
         w.dims[0].belts.remove(&SPLIT_CONTROLLER);
         w.tx_revert(0, crate::journal::Store::Belt, SPLIT_CONTROLLER, snapshot);
         assert!(!w.dims[0].belts.contains_key(&SPLIT_CONTROLLER));
+        assert_eq!(dropped(&w), [("minecraft:iron_ingot".to_owned(), 3)]);
         assert!(w.dims[0].tx_committed.is_empty());
 
         let (mut w, _) = quiet_split_belt();
@@ -8157,6 +8162,60 @@ mod tests {
         w.dims[0].belts.remove(&SPLIT_CONTROLLER);
         w.tx_commit(0, crate::journal::Store::Belt, SPLIT_CONTROLLER, snapshot);
         assert!(w.dims[0].belt_changes.is_empty());
+        assert!(w.dims[0].tx_committed.is_empty());
+    }
+
+    /// What a broken belt drops, as (item, count); a stack emptied in place drops nothing.
+    fn dropped(w: &CreateWorld) -> Vec<(String, u8)> {
+        let mut out: Vec<_> = w.dims[0]
+            .belt_drops
+            .iter()
+            .filter(|e| e.3.count > 0)
+            .map(|e| (e.3.item.clone(), e.3.count))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_belt_broken_inside_an_aborted_transaction_drops_only_what_it_held_before() {
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.tx_snapshot(0, crate::journal::Store::Belt, SPLIT_CONTROLLER);
+        assert!(w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 1);
+        w.block_changed(0, SPLIT_END, 11, 0);
+        assert!(!w.dims[0].belts.contains_key(&SPLIT_CONTROLLER));
+        w.tx_revert(0, crate::journal::Store::Belt, SPLIT_CONTROLLER, snapshot);
+        assert_eq!(dropped(&w), [("minecraft:iron_ingot".to_owned(), 3)]);
+        let (_, segment, length, _, _) = &w.dims[0].belt_drops[0];
+        assert_eq!((*length, segment.facing), (2, EAST));
+        assert!(w.dims[0].tx_committed.is_empty());
+    }
+
+    #[test]
+    fn a_belt_emptied_then_broken_inside_an_aborted_transaction_still_drops_what_it_held() {
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.tx_snapshot(0, crate::journal::Store::Belt, SPLIT_CONTROLLER);
+        assert_eq!(
+            w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 3),
+            Some(("minecraft:iron_ingot".to_owned(), 3))
+        );
+        w.block_changed(0, SPLIT_END, 11, 0);
+        assert!(dropped(&w).is_empty());
+        w.tx_revert(0, crate::journal::Store::Belt, SPLIT_CONTROLLER, snapshot);
+        assert_eq!(dropped(&w), [("minecraft:iron_ingot".to_owned(), 3)]);
+    }
+
+    /// `BeltInventory.ejectAll` ejects `items` only: what waits in `toInsert` is lost with the
+    /// belt, committed or not.
+    #[test]
+    fn a_belt_broken_after_a_committed_insert_drops_what_was_on_it() {
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.tx_snapshot(0, crate::journal::Store::Belt, SPLIT_CONTROLLER);
+        assert!(w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        w.block_changed(0, SPLIT_END, 11, 0);
+        assert!(!w.tx_commit(0, crate::journal::Store::Belt, SPLIT_CONTROLLER, snapshot));
+        assert_eq!(dropped(&w), [("minecraft:iron_ingot".to_owned(), 3)]);
         assert!(w.dims[0].tx_committed.is_empty());
     }
 
