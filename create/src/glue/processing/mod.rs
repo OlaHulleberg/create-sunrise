@@ -106,10 +106,14 @@ pub(crate) fn can_place_item(event: &crate::platform::CanPlaceItemEvent<'_>) -> 
 }
 
 /// `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`
-/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, popped at the
-/// basin's centre) and `DeployerBlockEntity.discardPlayer`: the removed block's inventory,
-/// waiting spout items or held stack, with its components and wear.
-pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>) {
+/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, each stack
+/// `Block.popResource`d) and `DeployerBlockEntity.discardPlayer` (each stack `Player.drop`ped
+/// by the fake player): the removed block's inventory, waiting spout items or held stack, with
+/// its components and wear. The throws and pops draw from the level's random in vanilla's order.
+pub(crate) fn spill_removed(
+    level: &mut dyn crate::platform::LevelRandomHost,
+    event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
+) {
     let block = event.state.block();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     if block == super::states::key(Block::Deployer) {
@@ -128,30 +132,28 @@ pub(crate) fn spill_removed(event: &mut crate::platform::PreRemoveSideEffectsEve
         let overflow = (0..event.entity.item_slots() as u32)
             .filter_map(|i| event.entity.copy_item_slot(i))
             .collect::<Vec<_>>();
-        let mut at = create_engine::deployer::fake_position(pos, facing, dp.activated);
-        at[1] -= create_engine::deployer::DROP_BELOW_EYES;
-        for st in create_engine::deployer::discarded(&dp, Vec::new()) {
-            if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
-                let _ = event.effects.spawn_item(stack, at, None);
-            }
-        }
-        for stack in overflow {
-            let _ = event.effects.spawn_item(stack, at, None);
+        let eyes = create_engine::deployer::fake_position(pos, facing, dp.activated);
+        let held = create_engine::deployer::discarded(&dp, Vec::new())
+            .into_iter()
+            .filter_map(|st| deployer::item_stack(&st, stacks::known_stack));
+        for stack in held.chain(overflow) {
+            let Some((at, motion)) = level.with_random(|r| {
+                let (power, direction) = (r.next_float(), r.next_float());
+                create_engine::deployer::thrown(eyes, power, direction)
+            }) else {
+                continue;
+            };
+            let _ = event.effects.spawn_item(stack, at, Some(motion));
         }
         return;
     }
     if block == super::states::key(Block::Basin) {
         for (item, count) in spoutput::overflow_items(event.entity.nbt()) {
-            if let Some(stack) = stacks::known_stack(&item, u32::from(count)) {
-                let _ = event.effects.spawn_item(
-                    stack,
-                    [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]) + 0.5,
-                        f64::from(pos[2]) + 0.5,
-                    ],
-                    None,
-                );
+            if let Some(stack) = stacks::known_stack(&item, u32::from(count))
+                && let Some(at) =
+                    level.with_random(|r| create_engine::basin::popped_at(pos, || r.next_double()))
+            {
+                let _ = event.effects.spawn_item(stack, at, None);
             }
         }
         return;

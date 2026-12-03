@@ -619,9 +619,28 @@ pub fn head_offset(running: bool, ticks: i32, partial: f32) -> f32 {
     offset + 7.0 / 16.0
 }
 
+/// Where `Block.popResource` puts a stack popped from `pos` (`BasinBlockEntity.destroy`): the
+/// block's middle, each axis moved by `Mth.nextDouble(random, -0.25, 0.25)` drawn in x, y, z
+/// order, and the item's half height (`EntityType.ITEM.getHeight() / 2`) lower on y.
+pub fn popped_at(pos: [i32; 3], mut next_double: impl FnMut() -> f64) -> [f64; 3] {
+    let mut jitter = || next_double() * 0.5 - 0.25;
+    let x = f64::from(pos[0]) + 0.5 + jitter();
+    let y = f64::from(pos[1]) + 0.5 + jitter() - f64::from(0.25_f32 / 2.0);
+    let z = f64::from(pos[2]) + 0.5 + jitter();
+    [x, y, z]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popped_stack_takes_three_draws_in_x_y_z_order_and_sits_an_eighth_low() {
+        let mut draws = [0.0, 0.5, 1.0].into_iter();
+        let at = popped_at([10, 64, -3], || draws.next().unwrap());
+        assert_eq!(at, [10.25, 64.5 - 0.125, -3.0 + 0.5 + 0.25]);
+        assert!(draws.next().is_none());
+    }
 
     #[test]
     fn the_shown_head_goes_down_waits_and_comes_up() {

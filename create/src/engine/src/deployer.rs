@@ -644,8 +644,7 @@ pub fn fake_position(pos: [i32; 3], facing: Dir, activated: bool) -> [f64; 3] {
 }
 
 /// `DeployerBlockEntity.discardPlayer` of a removed deployer: what its fake player drops, its
-/// inventory (`dropAll`: the hand, then each slot) and then its overflow, each from 0.3 below its
-/// eyes (`Player.drop`).
+/// inventory (`dropAll`: the hand, then each slot) and then its overflow.
 pub fn discarded(d: &Deployer, overflow: Vec<Stack>) -> Vec<Stack> {
     let mut out: Vec<Stack> = d.held_stack().into_iter().collect();
     out.extend(d.inventory.iter().map(|(_, s)| s.clone()));
@@ -653,8 +652,20 @@ pub fn discarded(d: &Deployer, overflow: Vec<Stack>) -> Vec<Stack> {
     out
 }
 
-/// How far below the fake player's eyes a stack it drops starts (`Player.drop`).
-pub const DROP_BELOW_EYES: f64 = 0.3;
+/// Where and how fast `Player.drop(stack, true, false)` throws a stack from a player whose eyes
+/// are at `eyes` (`createItemStackToDrop`): from 0.3 below them, `power` then `direction` being
+/// the two `nextFloat` draws, in that order.
+pub fn thrown(eyes: [f64; 3], power: f32, direction: f32) -> ([f64; 3], [f64; 3]) {
+    let power = power * 0.5;
+    let direction = direction * std::f32::consts::TAU;
+    let at = [eyes[0], eyes[1] - f64::from(0.3_f32), eyes[2]];
+    let motion = [
+        f64::from(-crate::place::mth_sin(direction) * power),
+        f64::from(0.2_f32),
+        f64::from(crate::place::mth_cos(direction) * power),
+    ];
+    (at, motion)
+}
 
 /// The block the fake player reaches (`activate`'s `clickedPos`): two ahead of the deployer.
 pub fn clicked(pos: [i32; 3], facing: Dir) -> [i32; 3] {
@@ -942,6 +953,16 @@ mod tests {
         }
         fn trigger_fist_bump(&mut self, _: &mut Deployer) {}
         fn activate(&mut self, _: &mut Deployer) {}
+    }
+
+    #[test]
+    fn a_thrown_stack_starts_below_the_eyes_with_a_fixed_rise() {
+        let (at, motion) = thrown([1.5, 64.0, 2.5], 0.0, 0.0);
+        assert_eq!(at, [1.5, 64.0 - f64::from(0.3_f32), 2.5]);
+        assert_eq!(motion, [0.0, f64::from(0.2_f32), 0.0]);
+        // A quarter turn (draw 0.25) throws along -x at the full half-block power.
+        let (_, motion) = thrown([0.0; 3], 1.0, 0.25);
+        assert!((motion[0] + 0.5).abs() < 1e-6 && motion[2].abs() < 1e-3);
     }
 
     #[test]

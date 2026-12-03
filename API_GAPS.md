@@ -130,13 +130,10 @@ API, and remove it once the API has it and the port uses it.
   ([`StationBlock.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationBlock.java#L112),
   [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
   [`StationMarker.java:96`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
-- **Throwing a stack from a block entity's removal** (`BlockRemovalEffects` can only spawn a still stack): a broken
-  deployer's stacks drop from where its fake player stands but are not thrown about, with the default pickup delay.
-  Create uses: calls vanilla `Player.drop(stack, true, false)` on its fake player ([`DeployerBlockEntity.java:466`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerBlockEntity.java#L466)). Not filed.
-- **Popping a stack from a block entity's removal** (`BlockRemovalEffects` scatters as `Containers.dropItemStack`
-  does, over a wider box, or places a still stack): a broken basin's items waiting at its spout appear at the
-  block's middle, where Create scatters them a quarter block each way. Create uses: calls vanilla
-  `Block.popResource` ([`BasinBlockEntity.java:228`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlockEntity.java#L228)). Not filed.
+- **A pickup delay for a stack spawned from a block entity's removal** (`BlockRemovalEffects::spawn_item` always sets
+  10 ticks): a broken deployer's thrown stacks can be picked up after 10 ticks, where vanilla's `Player.drop` sets 40
+  (`setPickUpDelay(40)`; a popped stack's 10 is vanilla's own). Create uses: calls vanilla `Player.drop(stack, true, false)`
+  on its fake player ([`DeployerBlockEntity.java:466`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerBlockEntity.java#L466)). Not filed.
 
 - **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
   dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
