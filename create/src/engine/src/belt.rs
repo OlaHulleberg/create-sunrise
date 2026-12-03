@@ -446,10 +446,108 @@ pub fn passenger_locked(seg: &Segment, pos: [i32; 3], feet: [f64; 3], rpm: f32) 
     seg.transports() && rpm.abs() >= 1.0 && feet[1] - 0.25 >= f64::from(pos[1])
 }
 
-/// `BeltMovementHandler.transportEntity`: how far an entity standing on the belt segment `seg`
-/// at `pos` (feet at `feet`) moves this tick, the belt turning at `rpm`; None when the belt
-/// leaves it be (too slow, the entity not on top or off to the side). `steering`: a living
-/// entity walking itself, which is not pulled to the middle.
+/// `BeltMovementHandler.transportEntity` for an entity standing on the belt segment `seg` at
+/// `pos` (feet at `feet`), the belt turning at `rpm`: its `movement` and whether it goes up or
+/// down the slope. None when the belt leaves it be (too slow, the entity not on top or off to
+/// the side). `steering`: a living entity walking itself, which is not pulled to the middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carry {
+    /// `movement`: along the belt at its speed, up or down by as much on a slope, and toward
+    /// the middle across it.
+    pub movement: [f64; 3],
+    /// `onSlope`.
+    pub on_slope: bool,
+    /// `movingUp`.
+    pub up: bool,
+    /// `movingDown`.
+    pub down: bool,
+}
+
+/// What follows the moves (`:192-200`) once a belt is in or under the entity's block: it is set
+/// `lift` straight up with no collision, and its motion becomes `velocity`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PastSlope {
+    pub lift: f64,
+    pub velocity: [f64; 3],
+}
+
+impl Carry {
+    pub fn new(
+        seg: &Segment,
+        pos: [i32; 3],
+        feet: [f64; 3],
+        rpm: f32,
+        steering: bool,
+    ) -> Option<Self> {
+        if !passenger_locked(seg, pos, feet, rpm) {
+            return None;
+        }
+        let axis = seg.facing.axis();
+        let speed = f64::from(movement_speed(rpm));
+        // `movementDirection`: negative along x, positive along z.
+        let along = if axis == Axis::X { -speed } else { speed };
+        let mut m = if axis == Axis::X {
+            [along, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, along]
+        };
+        let diff_center = if axis == Axis::Z {
+            f64::from(pos[0] as f32 + 0.5) - feet[0]
+        } else {
+            f64::from(pos[2] as f32 + 0.5) - feet[2]
+        };
+        if diff_center.abs() > 48.0 / 64.0 {
+            return None;
+        }
+        let (on_slope, up, down) = slope_travel(seg, pos, feet, rpm);
+        if up {
+            m[1] = along.abs();
+        }
+        if down {
+            m[1] = -along.abs();
+        }
+        if !steering {
+            // `centering`: toward the middle across the belt.
+            let pull = diff_center * speed.abs().min(f64::from(0.1_f32)) * 4.0;
+            if axis == Axis::Z {
+                m[0] += pull;
+            } else {
+                m[2] += pull;
+            }
+        }
+        Some(Self {
+            movement: m,
+            on_slope,
+            up,
+            down,
+        })
+    }
+
+    /// The entity's own (SELF) moves, in order (`:168-180`): up a slope it is first pressed down
+    /// by at least 0.13, then moved across; down one it is moved across, then down.
+    pub fn moves(&self) -> Vec<[f64; 3]> {
+        let [x, y, z] = self.movement;
+        if self.up {
+            vec![[0.0, -y.abs().max(f64::from(0.13_f32)), 0.0], [x, 0.0, z]]
+        } else if self.down {
+            vec![[x, 0.0, z], [0.0, y, 0.0]]
+        } else {
+            vec![self.movement]
+        }
+    }
+
+    /// After the moves, set on the ground (`:182`): `movedPastEndingSlope` on a slope while a
+    /// belt is in the block of the entity's feet or the one below (`belt_under`). Not lifted
+    /// going down.
+    pub fn past_slope(&self, belt_under: bool) -> Option<PastSlope> {
+        (self.on_slope && belt_under).then(|| PastSlope {
+            lift: if self.down { 0.0 } else { self.movement[1] },
+            velocity: self.movement,
+        })
+    }
+}
+
+/// [`Carry`]'s `movement`.
 pub fn passenger_motion(
     seg: &Segment,
     pos: [i32; 3],
@@ -457,27 +555,14 @@ pub fn passenger_motion(
     rpm: f32,
     steering: bool,
 ) -> Option<[f64; 3]> {
-    if !passenger_locked(seg, pos, feet, rpm) {
-        return None;
-    }
+    Carry::new(seg, pos, feet, rpm, steering).map(|c| c.movement)
+}
+
+/// Whether an entity with its feet at `feet` on the segment `seg` at `pos`, the belt turning at
+/// `rpm`, is on its slope (the end's top half and the start's bottom half count as on it), and
+/// whether it goes up or down it.
+fn slope_travel(seg: &Segment, pos: [i32; 3], feet: [f64; 3], rpm: f32) -> (bool, bool, bool) {
     let axis = seg.facing.axis();
-    let speed = f64::from(movement_speed(rpm));
-    // `movementDirection`: negative along x, positive along z.
-    let along = if axis == Axis::X { -speed } else { speed };
-    let mut m = if axis == Axis::X {
-        [along, 0.0, 0.0]
-    } else {
-        [0.0, 0.0, along]
-    };
-    let diff_center = if axis == Axis::Z {
-        f64::from(pos[0] as f32 + 0.5) - feet[0]
-    } else {
-        f64::from(pos[2] as f32 + 0.5) - feet[2]
-    };
-    if diff_center.abs() > 48.0 / 64.0 {
-        return None;
-    }
-    // Up or down a slope (the end's top half and the start's bottom half count as on it).
     let rel = feet[1] - f64::from(pos[1]);
     let top = 13.0 / 16.0;
     let sloped = seg.slope != Slope::Horizontal;
@@ -510,22 +595,7 @@ pub fn passenger_motion(
     if axis == Axis::Z {
         std::mem::swap(&mut down, &mut up);
     }
-    if up {
-        m[1] = along.abs().max(0.13);
-    }
-    if down {
-        m[1] = -along.abs();
-    }
-    if !steering {
-        // `centering`: toward the middle across the belt.
-        let pull = diff_center * speed.abs().min(f64::from(0.1_f32)) * 4.0;
-        if axis == Axis::Z {
-            m[0] += pull;
-        } else {
-            m[2] += pull;
-        }
-    }
-    Some(m)
+    (on_slope, up, down)
 }
 
 /// Notes that an item stopped or started moving: clients draw it gliding, so they must hear when
@@ -2197,6 +2267,81 @@ mod tests {
         // Nothing for one inside the belt, or on a belt too slow.
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.1, 0.5], 48.0, false).is_none());
         assert!(passenger_motion(&seg, [0, 64, 0], [0.5, 64.8, 0.5], 0.5, false).is_none());
+    }
+
+    #[test]
+    fn a_rider_up_a_slope_is_pressed_down_moved_across_then_lifted_by_the_belt_speed() {
+        let up = Segment {
+            facing: Dir::South,
+            slope: Slope::Upward,
+            part: Part::Middle,
+        };
+        let pos = [0, 64, 0];
+        let feet = [0.5, 64.5, 0.5];
+        // At 32 rpm the belt moves 1/15 a block a tick: the press down is the 0.13 floor.
+        let speed = f64::from(movement_speed(32.0));
+        let press = f64::from(0.13_f32);
+        let c = Carry::new(&up, pos, feet, 32.0, false).unwrap();
+        assert!(c.on_slope && c.up && !c.down);
+        assert_eq!(c.movement, [0.0, speed, speed]);
+        assert_eq!(c.moves(), vec![[0.0, -press, 0.0], [0.0, 0.0, speed]]);
+        assert_eq!(
+            c.past_slope(true),
+            Some(PastSlope {
+                lift: speed,
+                velocity: [0.0, speed, speed]
+            })
+        );
+        // No belt in or under its feet block after the move: neither lifted nor given motion.
+        assert_eq!(c.past_slope(false), None);
+        // Faster than 0.13 a tick, the press down is the belt's speed.
+        let fast = f64::from(movement_speed(128.0));
+        let c = Carry::new(&up, pos, feet, 128.0, false).unwrap();
+        assert_eq!(c.moves()[0], [0.0, -fast, 0.0]);
+        // Above 13/16 on the high end it is off the slope: one move, nothing after it.
+        let end = Segment {
+            part: Part::End,
+            ..up
+        };
+        let c = Carry::new(&end, pos, [0.5, 64.9, 0.5], 32.0, false).unwrap();
+        assert!(!c.on_slope);
+        assert_eq!(c.moves(), vec![[0.0, 0.0, speed]]);
+        assert_eq!(c.past_slope(true), None);
+    }
+
+    #[test]
+    fn a_rider_down_a_slope_is_moved_across_then_down_and_not_lifted() {
+        let up = Segment {
+            facing: Dir::South,
+            slope: Slope::Upward,
+            part: Part::Middle,
+        };
+        let speed = f64::from(movement_speed(32.0));
+        let c = Carry::new(&up, [0, 64, 0], [0.5, 64.5, 0.5], -32.0, false).unwrap();
+        assert!(c.on_slope && c.down && !c.up);
+        assert_eq!(c.movement, [0.0, -speed, -speed]);
+        assert_eq!(c.moves(), vec![[0.0, 0.0, -speed], [0.0, -speed, 0.0]]);
+        assert_eq!(
+            c.past_slope(true),
+            Some(PastSlope {
+                lift: 0.0,
+                velocity: [0.0, -speed, -speed]
+            })
+        );
+    }
+
+    #[test]
+    fn a_rider_on_a_flat_belt_moves_once_and_off_centre_is_pulled_in() {
+        let flat = Segment {
+            facing: Dir::East,
+            slope: Slope::Horizontal,
+            part: Part::Middle,
+        };
+        let speed = f64::from(movement_speed(32.0));
+        let c = Carry::new(&flat, [0, 64, 0], [0.5, 64.8125, 0.75], 32.0, false).unwrap();
+        let pull = -0.25 * speed.min(f64::from(0.1_f32)) * 4.0;
+        assert_eq!(c.moves(), vec![[-speed, 0.0, pull]]);
+        assert_eq!(c.past_slope(true), None);
     }
 
     #[test]

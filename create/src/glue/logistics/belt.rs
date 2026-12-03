@@ -1529,8 +1529,8 @@ fn tick_passengers(lv: &mut ServerLevel<'_>, c: [i32; 3], rpm: f32, horizontal: 
 /// and down it at the belt's speed. The mod API moves an entity only by its motion
 /// (`EntityRef::set_delta_movement`), so a passenger is given the belt's motion each tick rather
 /// than moved by it. Mobs are slowed (slowness II for half a second) and take no fall damage while
-/// carried. Players are carried by their own clients (`carry_local_player`); only whether
-/// another entity blocks them is worked out here. True when one blocks the passenger.
+/// carried. A player is moved by its own client (`carry_local_player`) and its server copy the
+/// same way (`carry_server_player`). True when another entity blocks the passenger.
 fn transport_passenger(
     lv: &mut ServerLevel<'_>,
     rpm: f32,
@@ -1578,6 +1578,7 @@ fn transport_passenger(
         return true;
     }
     if player {
+        carry_server_player(lv, e, &info.last_collided_state, pos, feet, rpm);
         return false;
     }
     let _ = e.reset_fall_distance(&mut *lv.host);
@@ -1592,6 +1593,43 @@ fn transport_passenger(
     };
     let _ = e.set_delta_movement(&mut *lv.host, [m[0], vy, m[2]]);
     false
+}
+
+/// `BeltMovementHandler.transportEntity` for a player's server copy, in Create's order. A
+/// server player's input is not read: it is pulled to the middle as Create's server does.
+fn carry_server_player(
+    lv: &mut ServerLevel<'_>,
+    e: crate::platform::EntityRef,
+    seg: &belt::Segment,
+    pos: [i32; 3],
+    feet: [f64; 3],
+    rpm: f32,
+) {
+    let Some(carry) = belt::Carry::new(seg, pos, feet, rpm, false) else {
+        return;
+    };
+    let _ = e.reset_fall_distance(&mut *lv.host);
+    for m in carry.moves() {
+        if e.move_by(&mut *lv.host, m, crate::platform::MoveCause::SelfMovement)
+            .is_err()
+        {
+            return;
+        }
+    }
+    let _ = e.set_on_ground(&mut *lv.host, true);
+    let Some(after) = e.position(&*lv.host) else {
+        return;
+    };
+    let at = after.map(|v| v.floor() as i32);
+    let belt_under =
+        segment_at(lv, at).is_some() || segment_at(lv, [at[0], at[1] - 1, at[2]]).is_some();
+    if let Some(past) = carry.past_slope(belt_under) {
+        if past.lift != 0.0 {
+            let _ = e.set_pos(&mut *lv.host, [after[0], after[1] + past.lift, after[2]]);
+        }
+        let _ = e.set_delta_movement(&mut *lv.host, past.velocity);
+        let _ = e.sync_velocity(&mut *lv.host);
+    }
 }
 
 /// The player `e` is, among this level's.
@@ -1652,13 +1690,10 @@ pub fn send_passengers(lv: &mut ServerLevel<'_>, players: &[PlayerRef], controll
     }
 }
 
-/// Ground friction a walking entity's motion keeps each tick (a block's 0.6 times 0.91).
-const GROUND_FRICTION: f64 = 0.6 * 0.91;
-
 type BeltContact = ([i32; 3], belt::Segment);
 
-/// The legacy slope path looks first in the feet cell and below it, then at the footprint edge.
-fn legacy_belt_contact(
+/// A sloped belt's contact: the feet cell and below it first, then the footprint edge.
+fn slope_belt_contact(
     host: &dyn crate::platform::Host,
     level: crate::platform::LevelRef,
     entity: crate::platform::EntityRef,
@@ -1690,40 +1725,16 @@ fn legacy_belt_contact(
 }
 
 /// One contact owns the whole tick: prefer confirmed flat support, unless a separate belt in
-/// the feet cell owns the handoff. The footprint fallback never moves a player on a flat belt.
+/// the feet cell owns the handoff. Otherwise a flat belt carries only from the feet cell (a
+/// player standing on a slope's top end over a flat belt's start, `BeltMovementHandler.java:80`).
 fn player_belt_contact(
     at: [i32; 3],
     flat: Option<BeltContact>,
     belt_in_feet_cell: bool,
-    legacy: impl FnOnce() -> Option<BeltContact>,
+    slope: impl FnOnce() -> Option<BeltContact>,
 ) -> Option<BeltContact> {
     flat.filter(|(pos, _)| *pos == at || !belt_in_feet_cell)
-        .or_else(|| legacy().filter(|(_, seg)| seg.slope != belt::Slope::Horizontal))
-}
-
-/// Keep the pre-existing sloped-belt push until the pin exposes footprint contact on slopes.
-fn push_on_slope(
-    host: &mut dyn crate::platform::ClientHost,
-    e: crate::platform::EntityRef,
-    level: crate::platform::LevelRef,
-    feet: [f64; 3],
-    (pos, seg): BeltContact,
-) {
-    let rpm = super::super::kinetics::shown_speeds(&*host, level, pos)[0];
-    let Some(m) = belt::passenger_motion(&seg, pos, feet, rpm, false) else {
-        return;
-    };
-    let keep = 1.0 - GROUND_FRICTION;
-    // Up a slope the player steps up the belt's stairs as it is pushed along; down one it is
-    // pushed down at the belt's speed.
-    let _ = e.push(
-        &mut *host,
-        [
-            m[0] * keep,
-            if m[1] < 0.0 { m[1] * keep } else { 0.0 },
-            m[2] * keep,
-        ],
-    );
+        .or_else(|| slope().filter(|(pos, seg)| seg.slope != belt::Slope::Horizontal || *pos == at))
 }
 
 fn client_segment(
@@ -1810,7 +1821,7 @@ fn blocked_by_entity(
 }
 
 /// `BeltMovementHandler.transportEntity` for the local player after travel, before its position
-/// report. Use one contact for either flat SELF movement or the legacy slope push.
+/// report: one contact, then Create's moves, and past a slope its lift and motion.
 pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     if host.local_player() != Some(player) {
         return;
@@ -1830,8 +1841,8 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
         && level
             .block_state(&*host, at)
             .is_some_and(|state| state.block() == states::key(create_engine::Block::Belt));
-    let Some(contact @ (pos, seg)) = player_belt_contact(at, flat, belt_in_feet_cell, || {
-        legacy_belt_contact(&*host, level, e, at)
+    let Some((pos, seg)) = player_belt_contact(at, flat, belt_in_feet_cell, || {
+        slope_belt_contact(&*host, level, e, at)
     }) else {
         return;
     };
@@ -1850,12 +1861,8 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
     {
         return;
     }
-    if seg.slope != belt::Slope::Horizontal {
-        push_on_slope(host, e, level, feet, contact);
-        return;
-    }
     let rpm = super::super::kinetics::shown_speeds(&*host, level, pos)[0];
-    let Some(motion) = belt::passenger_motion(
+    let Some(carry) = belt::Carry::new(
         &seg,
         pos,
         feet,
@@ -1865,7 +1872,7 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
         return;
     };
     if belt::movement_speed(rpm).abs() < 0.5 {
-        match blocked_by_entity(&*host, level, e, motion) {
+        match blocked_by_entity(&*host, level, e, carry.movement) {
             // A body the client cannot read: neither move the player nor stop it.
             None => return,
             Some(true) => {
@@ -1875,15 +1882,34 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
             Some(false) => {}
         }
     }
-    if e.move_by(&mut *host, motion, crate::platform::MoveCause::SelfMovement)
-        .is_err()
-    {
+    for m in carry.moves() {
+        if e.move_by(&mut *host, m, crate::platform::MoveCause::SelfMovement)
+            .is_err()
+        {
+            return;
+        }
+    }
+    let Some(after) = e.position(&*host) else {
+        return;
+    };
+    if seg.slope == belt::Slope::Horizontal {
+        if belt_support(&*host, level, after).is_some() {
+            let _ = e.set_on_ground(&mut *host, true);
+        }
         return;
     }
-    if e.position(&*host)
-        .is_some_and(|after| belt_support(&*host, level, after).is_some())
-    {
-        let _ = e.set_on_ground(&mut *host, true);
+    let _ = e.set_on_ground(&mut *host, true);
+    let at = after.map(|v| v.floor() as i32);
+    let belt_under = [at, [at[0], at[1] - 1, at[2]]].into_iter().any(|p| {
+        level
+            .block_state(&*host, p)
+            .is_some_and(|state| state.block() == states::key(create_engine::Block::Belt))
+    });
+    if let Some(past) = carry.past_slope(belt_under) {
+        if past.lift != 0.0 {
+            let _ = e.set_pos(&mut *host, [after[0], after[1] + past.lift, after[2]]);
+        }
+        let _ = e.set_delta_movement(&mut *host, past.velocity);
     }
 }
 
@@ -1917,12 +1943,18 @@ mod tests {
             player_belt_contact(at, Some(flat), true, || Some((at, slope))),
             Some((at, slope)),
         );
-        // Keep the legacy slope fallback, but never use its coarse footprint to carry on a flat.
+        // Keep the slope fallback, but never use its coarse footprint to carry on a flat.
         assert_eq!(
             player_belt_contact(at, None, false, || Some(([1, 1, 0], slope))),
             Some(([1, 1, 0], slope)),
         );
         assert_eq!(player_belt_contact(at, None, false, || Some(flat)), None);
+        // Off a slope's top end onto a flat belt's start, the flat belt in the feet cell carries.
+        let start = (at, horizontal);
+        assert_eq!(
+            player_belt_contact(at, None, false, || Some(start)),
+            Some(start)
+        );
     }
 
     #[test]
