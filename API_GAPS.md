@@ -160,10 +160,9 @@ API, and remove it once the API has it and the port uses it.
 ## Client
 
 - **A machine's own facts for a diagnostic report**: nothing in the API reads the operating system, Java or JVM
-  version, memory, CPU, graphics card or OpenGL renderer and version, and a mod cannot read its own build's git
-  commit. `/create debuginfo` leaves out Create's Graphics, System Information and `Mod Git Commit` lines. Create
-  uses: `SystemReport` and its entries, `Runtime`'s memory, `GlUtil.getRenderer` / `getOpenGLVersion`, the graphics
-  mode option, and `CreateBuildInfo.GIT_COMMIT`
+  version, memory, CPU, graphics card or OpenGL renderer and version. `/create debuginfo` leaves out Create's
+  Graphics and System Information lines. Create uses: `SystemReport` and its entries, `Runtime`'s memory,
+  `GlUtil.getRenderer` / `getOpenGLVersion` and the graphics mode option
   ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109)). Not filed.
 
 ## Testing
