@@ -44,7 +44,16 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | Mechanical bearing (motor below, redstone block) carrying a window tank, assembled and turning | the tank draws and turns with the structure | draws and turns, window not blank or frozen (`bearing_00.png`, `bearing_03.png`); the bucket fill before assembling was not confirmed by `data get`, so how much water it carried was not read |
 | Filled tank (8000 mB) in the world loaded again | shows its fill at once | shows water in its window after the load (`join_full.png`, taken about 20 s after join, so the first frame was not caught) |
 
+| A structure carrying a tank is kept again once the tank settles | the contraption is not redrawn every tick | bearing carrying a window tank, assembled and turning: the keep decision logged once, `easing=false`, then no more draws (the tank was full before assembling, so it was never easing). Unit test `a_carried_block_is_easing_only_while_its_tank_is` (a flywheel or engine never counts as easing, a tank only until it settles). A tank changing while carried was not tried in game |
+
 Not run: the boiler gauge (the shared chase is unit tested), a cart tank filled through the interface (#720 and #722 showed the sync; the easing is the same recorded path), a bearing carrying a spout or an engine.
+## A powered interface on a train carriage (#724) on Dev `ba1f24e` (branch `cs-integrator-powered-interface`)
+
+| Case | Create | Port |
+|---|---|---|
+| Powered stationary interface in the first block ahead of a carried one, an unpowered one in the second | `getStationaryInterfaceAt` returns null for a powered one, so `findStationaryInterface` goes on to the second | unit test `a_powered_stationary_interface_is_passed_over_for_the_next_one`: the carried interface pairs with the second. The cart path (`interface_at` in `actors.rs`) already passes over a powered one, so only the train search changed |
+
+Not run: in game (the unit test and Checks only).
 
 ## A fluid interface on a train carriage (#719) in game on Dev `ba1f24e` (branch `cs-integrator-fluid-interface-carriage`)
 
