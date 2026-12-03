@@ -248,16 +248,20 @@ impl create_engine::hose::Level for HoseLevel<'_, '_> {
 
     fn fill(&mut self, p: [i32; 3], fluid: Fluid) {
         let lv = &mut *self.0;
-        let to = if property(lv, p, "waterlogged").is_some() && fluid == Fluid::Water {
+        if property(lv, p, "waterlogged").is_some() && fluid == Fluid::Water {
             let meta = lv.host.block_states();
-            lv.block_state(p)
-                .and_then(|s| s.with(&meta, "waterlogged", "true").ok())
-        } else {
-            state_with(lv, fluid.id(), &[("level", "0")])
-        };
-        if let Some(to) = to {
-            lv.set_state(p, to, all());
+            let to = lv
+                .block_state(p)
+                .and_then(|s| s.with(&meta, "waterlogged", "true").ok());
+            if let Some(to) = to {
+                lv.set_state(p, to, all());
+            }
+            return;
         }
+        let Some(to) = state_with(lv, fluid.id(), &[("level", "0")]) else {
+            return;
+        };
+        replace_block(lv, p, to);
     }
 
     fn effect(&mut self, p: [i32; 3], fluid: Fluid, fill: bool, fizz: bool) {
@@ -292,6 +296,14 @@ impl create_engine::hose::Level for HoseLevel<'_, '_> {
             );
         }
     }
+}
+
+/// `FluidFillingBehaviour.replaceBlock` (`Block.dropResources`): what the block held drops as
+/// the fluid takes its place, without the break particles, sound or `block_destroy` event
+/// `destroy_block` would add.
+fn replace_block(lv: &mut ServerLevel<'_>, p: [i32; 3], to: crate::platform::BlockState) {
+    let _ = lv.level.drop_resources(&mut *lv.host, p, None, None, false);
+    lv.set_state(p, to, all());
 }
 
 /// After the pipes: all valves (`FluidValveBlockEntity.tick`), hose pulleys
@@ -895,4 +907,28 @@ pub(super) fn grow_whistle_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Bl
         None,
     );
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::TestServer;
+
+    #[test]
+    fn a_filled_over_block_drops_its_resources_without_breaking() {
+        let mut server =
+            TestServer::with_states(&[("minecraft:torch", 1), ("minecraft:water[level=0]", 0)]);
+        server.place([0, 1, 0], "minecraft:torch");
+        let water = server.state("minecraft:water[level=0]");
+        {
+            let mut lv = server.level();
+            replace_block(&mut lv, [0, 1, 0], water);
+        }
+        assert_eq!(
+            server.dropped_items,
+            [([0.5, 1.5, 0.5], "minecraft:torch".to_owned())]
+        );
+        assert!(server.destroyed.is_empty(), "not destroy_block");
+        assert_eq!(server.blocks.get(&[0, 1, 0]), Some(&water));
+    }
 }

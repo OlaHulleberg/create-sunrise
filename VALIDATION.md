@@ -52,6 +52,31 @@ In game on Dev `814d486`: two parallel belts under a pair of connected brass tun
 |---|---|
 | Hopper over the pair | The hopper emptied and all 8 cobblestone came out onto the two belts, 4 each, through the tunnels' distribution (`shots/tunnel-insert/tunnel_pair.png`). The same insert before the fix left the stack in the tunnel's slot. |
 
+## A filling hose drops the block it replaces (row T, branch `t3/fluid-filler-drop-resources`)
+
+Checks in `create/` at `05d6ba2f` with Rust 1.99.1:
+
+| Command | Result |
+|---|---|
+| `cargo +1.99.1 fmt --check` | Pass |
+| `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `cargo +1.99.1 test` | Pass (455 glue tests) |
+| `cargo +1.99.1 test -p create-engine` | Pass (1278 engine tests) |
+| `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+
+In game on Dev `814d486` (headless Weston, Intel BMG via `/dev/dri/renderD128`, single-player creative, driven by the control socket through `/root/hz/hz814.sh` with `HZ_ID=fluid-filler`). One rig: a hose pulley at (103, 113, 100) facing south, its hose down to (103, 111, 100); its pipe side east to a mechanical pump at (104, 113, 100) facing west and a creative fluid tank at (105, 113, 100) holding water; the pump turned at 200 rpm by a creative motor (`data merge block 102 114 100 {ScrollValue:200}`), the hose pulley at 16 rpm by another motor; the floor is stone at y 110. The hose's end is a whole block above the floor, so its root is the cell being tested.
+
+| Case | main `433f1006` | branch |
+|---|---|---|
+| One torch at the hose's end, the pump started from a dry area: the first bucket | the cell became `minecraft:water[level=0]` and no torch item existed (`entities 128 item`: none); the block vanished without its drop. Before `shots/fluid-filler/main_root_before.png`, after `shots/fluid-filler/main_root_after.png` | the cell became `minecraft:water[level=0]` and one `minecraft:torch` item appeared at the cell; before `shots/fluid-filler/branch_root2_before.png`, at the replacement `shots/fluid-filler/branch_root2_fill_10.png`, after `shots/fluid-filler/branch_root2_after.png` |
+| Break particles and break sound at that replacement | none: the filler wrote the fluid state straight over the block | none: `drop_resources` sends no break particles, sound or `block_destroy` event. `branch_root2_fill_10.png` shows the water source and the torch item with no particle burst. The filler's own bucket fill sound plays, as Create's `playEffect` does |
+| Torches and flowers around the end, pump at 16 rpm | all five blocks (two torches, a dandelion, a poppy, a cornflower) dropped, but only when the placed source's water reached them: their cells were left as `minecraft:water[level=8]` flowing water (`shots/fluid-filler/after_water_main.png`) | the filler's own replacements keep their drop; a cell the source's flow reaches first still breaks with the game's effect, as on main (`shots/fluid-filler/after_water_branch.png`) |
+
+The last case is the limit found: the port's placed source still flows, because the write is `UPDATE_ALL` and the port has no equivalent of Create's `serverTickList.clearArea` after it. Writing with Create's `CLIENTS | KNOWN_SHAPE` (`2 | 16`) alone did not stop it in game (tried on this branch: the target cells still became level-8 flow). That belongs to the fluid write, not to the replacement call, and is not changed here.
+
+Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torch replaced by the water state drops `minecraft:torch` at the block's centre, `destroy_block` is never called, and the cell holds the water state.
+
+
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
