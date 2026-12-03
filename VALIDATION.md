@@ -47,6 +47,17 @@ In game on Dev `814d486`: two parallel belts under a connected brass tunnel pair
 | Quit with one item held in the tunnel, reload | The held item went out after the reload: all 8 present, 4 per belt. |
 | Belt-end funnel or arm into the tunnel | Not run: a funnel beside a tunnel over a belt is a belt funnel, and no arm was set up. |
 
+## An uploaded schematic keeps the area's full data (#757, branch `cs-integrator-quill-upload`)
+
+In game on Dev `814d486`: host client plus a second client as a survival non-host guest; a 3 by 2 by 3 area holding planks, a chest with 5 diamonds and more planks, converted with "Convert and upload".
+
+| Case | Result |
+|---|---|
+| Guest converts and uploads | The quill became `create:schematic` (`File: up757.nbt`, `Owner: Guest`, `Bounds: [3,2,3]`). The server's `uploaded/Guest/up757.nbt` holds the chest's diamond; the guest's own local file (the one the quill saves) does not. |
+| Printing that guest's upload still filters | Not run in game (covered by the engine tests). |
+| Super glue cropped to the area | Not run in game: the port has no glue entity to print, so saved glue is file data only. |
+| An over-size upload's two chat lines | Not run. |
+
 ## A hopper over a distributing brass tunnel pair hands its item out (#741, branch `cs-integrator-tunnel-insert`)
 
 In game on Dev `814d486`: two parallel belts under a pair of connected brass tunnels (`ConnectedRight`, two targets), a hopper above one tunnel holding 8 cobblestone.

@@ -7,7 +7,6 @@
 //! API reaches a mod's own folders only, not the game folder's `schematics/` where Create keeps
 //! them.
 
-use super::saved_data::Access;
 use crate::glue::data_dir::{DataDir, Leaf};
 use crate::glue::names::Named as _;
 use crate::glue::packages::body::{CustomData, set_custom};
@@ -419,8 +418,7 @@ pub(super) fn capture_to_upload(
     owner: &str,
     name: &str,
     selected_quill: Option<u32>,
-    access: Access,
-    capture: impl FnOnce(Access) -> Option<Structure>,
+    capture: impl FnOnce() -> Option<Structure>,
 ) -> Result<Option<QuillReceipt>, UploadError> {
     let Some(slot) = selected_quill else {
         return Ok(None);
@@ -429,7 +427,7 @@ pub(super) fn capture_to_upload(
     let dir = owner_folder(&folder(instance, true)?, owner, true)?;
     let file = sch::export_name(name, true, |_| false);
     let plan = UploadPlan::new(&dir, file_leaf(&file)?, SchematicUpload::Instant)?;
-    let (size, bytes) = capture(access)
+    let (size, bytes) = capture()
         .and_then(|structure| Some((structure.size, encode_structure(&structure)?)))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "schematic cannot be encoded"))?;
     let compressed_size = bytes.len() as u64;
@@ -592,26 +590,16 @@ mod tests {
     fn quill_refusal_does_not_capture_or_create_directories() {
         let instance = TempDir::new("create-quill-admission");
         assert!(
-            capture_to_upload(
-                instance.path(),
-                "Alex",
-                "test",
-                None,
-                Access::Ordinary,
-                |_| { panic!("wrong held item must not capture") }
-            )
+            capture_to_upload(instance.path(), "Alex", "test", None, || {
+                panic!("wrong held item must not capture")
+            })
             .unwrap()
             .is_none()
         );
         assert!(
-            capture_to_upload(
-                instance.path(),
-                "../outside",
-                "test",
-                Some(1),
-                Access::Ordinary,
-                |_| { panic!("invalid owner must not capture") }
-            )
+            capture_to_upload(instance.path(), "../outside", "test", Some(1), || {
+                panic!("invalid owner must not capture")
+            })
             .is_err()
         );
         assert!(!instance.path().join("sunrise-mod-data").exists());
@@ -653,17 +641,8 @@ mod tests {
             }],
             ..Structure::default()
         };
-        let too_big = capture_to_upload(
-            instance.path(),
-            "Alex",
-            "build",
-            Some(3),
-            Access::for_player(None),
-            |access| {
-                assert!(access == Access::Ordinary);
-                Some(fixture)
-            },
-        );
+        let too_big =
+            capture_to_upload(instance.path(), "Alex", "build", Some(3), || Some(fixture));
         assert!(matches!(too_big, Err(UploadError::TooLarge(n)) if n > UPLOAD_BYTES));
         assert_eq!(read_bounded(&dir, oldest).unwrap(), b"existing");
         assert!(!dir.occupied(file_leaf("build.nbt").unwrap()).unwrap());
@@ -680,17 +659,9 @@ mod tests {
             coords.map(|pos| (pos, stone.clone(), sch::Class::Full)),
         );
         assert_eq!(cube.blocks.len(), 8_000);
-        let receipt = capture_to_upload(
-            instance.path(),
-            "Alex",
-            "build",
-            Some(3),
-            Access::for_player(Some(true)),
-            |access| {
-                assert!(access == Access::GameMaster);
-                Some(cube.clone())
-            },
-        )
+        let receipt = capture_to_upload(instance.path(), "Alex", "build", Some(3), || {
+            Some(cube.clone())
+        })
         .unwrap()
         .unwrap();
         assert_eq!(
@@ -711,6 +682,34 @@ mod tests {
             read_bounded(&root, file_leaf("build.nbt").unwrap()).unwrap(),
             b"independent"
         );
+    }
+
+    #[test]
+    fn a_quill_upload_keeps_the_captured_block_entity_data() {
+        let instance = TempDir::new("create-quill-data");
+        let chest = sch::PaletteState::new("minecraft:chest".into(), BTreeMap::new()).unwrap();
+        let mut structure = Structure::capture([1; 3], [([0; 3], chest, sch::Class::WithEntity)]);
+        let items = Nbt::List(vec![Nbt::compound([
+            ("id", Nbt::String("minecraft:diamond".into())),
+            ("count", Nbt::Int(3)),
+        ])]);
+        structure.blocks[0].nbt = Some(Nbt::compound([
+            ("id", Nbt::String("minecraft:chest".into())),
+            ("Items", items),
+        ]));
+        let receipt = capture_to_upload(instance.path(), "Alex", "chest", Some(0), || {
+            Some(structure.clone())
+        })
+        .unwrap()
+        .unwrap();
+        let dir = owner_folder(
+            &folder(instance.path(), false).unwrap(),
+            owner_leaf("Alex").unwrap(),
+            false,
+        )
+        .unwrap();
+        let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap()).unwrap();
+        assert_eq!(decode_structure(&receipt.file, &saved), Some(structure));
     }
 
     #[test]

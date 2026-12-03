@@ -7,6 +7,7 @@
 //! `crate::gzip` handles schematic file framing and compression. The glue converts this NBT
 //! tree to and from the Sunrise mod API's `Tag` for binary serialization.
 
+use crate::glue::Glue;
 use std::collections::BTreeMap;
 
 /// An NBT tag (`net.minecraft.nbt.Tag`); floats keep their bit patterns.
@@ -210,6 +211,7 @@ pub struct Structure {
 
 pub const AIR: &str = "minecraft:air";
 pub const STRUCTURE_VOID: &str = "minecraft:structure_void";
+pub const SUPER_GLUE: &str = "create:super_glue";
 
 /// How `StructureTemplate.fillFromWorld`'s `buildInfoList` orders a captured block: full blocks
 /// first, then the others, then those with a block entity.
@@ -384,6 +386,32 @@ impl Structure {
             ("blocks", Nbt::List(blocks)),
             ("entities", Nbt::List(entities)),
         ])
+    }
+
+    /// `SchematicAndQuillItem.clampGlueBoxes` for the area `min..=max` this structure was captured
+    /// from: its glue entities replaced by each of `glue` cropped to the area. A glue entity is
+    /// saved at its world position (the box's centre in x and z, its floor in y) with its box
+    /// (`From`, `To`) relative to that.
+    pub fn clamp_glue_boxes(&mut self, min: [i32; 3], max: [i32; 3], glue: &[Glue]) {
+        let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
+        self.entities
+            .retain(|e| e.nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE));
+        for area in glue.iter().filter_map(|g| g.cropped(min, max)) {
+            let lo = area.min.map(f64::from);
+            let hi = area.max.map(|v| f64::from(v) + 1.0);
+            let at = [(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0];
+            let pos = [0, 1, 2].map(|i| at[i] - f64::from(min[i]));
+            self.entities.push(EntityInfo {
+                pos,
+                block_pos: pos.map(|v| v.floor() as i32),
+                nbt: Nbt::compound([
+                    ("id", Nbt::String(SUPER_GLUE.into())),
+                    ("Pos", doubles(at)),
+                    ("From", doubles([0, 1, 2].map(|i| lo[i] - at[i]))),
+                    ("To", doubles([0, 1, 2].map(|i| hi[i] - at[i]))),
+                ]),
+            });
+        }
     }
 
     /// `SchematicExport.saveSchematic`'s template: `fillFromWorld(level, origin, bounds, true,
@@ -1442,6 +1470,57 @@ mod tests {
         // Structure voids become air in the palette (`replaceStructureVoidWithAir`).
         assert_eq!(s.palette, vec![stone, PaletteState::air(), torch]);
         assert_eq!(s.blocks[2].state, 1);
+    }
+
+    #[test]
+    fn clamping_glue_boxes_saves_each_box_cropped_to_the_area() {
+        let mut s = Structure {
+            size: [4, 2, 2],
+            entities: vec![
+                EntityInfo {
+                    pos: [0.0; 3],
+                    block_pos: [0; 3],
+                    nbt: Nbt::compound([("id", Nbt::String(SUPER_GLUE.into()))]),
+                },
+                EntityInfo {
+                    pos: [1.0; 3],
+                    block_pos: [1; 3],
+                    nbt: Nbt::compound([("id", Nbt::String("minecraft:armor_stand".into()))]),
+                },
+            ],
+            ..Structure::default()
+        };
+        s.clamp_glue_boxes(
+            [10, 64, 20],
+            [13, 65, 21],
+            &[
+                Glue::span([8, 64, 20], [11, 64, 20]),
+                Glue::span([13, 65, 21], [20, 65, 21]),
+                Glue::span([0, 0, 0], [3, 3, 3]),
+            ],
+        );
+        assert_eq!(s.entities.len(), 2);
+        assert_eq!(
+            s.entities[0].nbt.get("id").and_then(Nbt::text),
+            Some("minecraft:armor_stand")
+        );
+        let glue = &s.entities[1];
+        // Blocks 10..=11 at y 64, z 20: its centre x is 11, so 1 from the corner.
+        assert_eq!(glue.pos, [1.0, 0.0, 0.5]);
+        assert_eq!(glue.block_pos, [1, 0, 0]);
+        let doubles = |key: &str| match glue.nbt.get(key) {
+            Some(Nbt::List(l)) => l
+                .iter()
+                .map(|d| match d {
+                    Nbt::Double(bits) => f64::from_bits(*bits),
+                    _ => panic!("not a double"),
+                })
+                .collect::<Vec<_>>(),
+            _ => panic!("no {key}"),
+        };
+        assert_eq!(doubles("Pos"), [11.0, 64.0, 20.5]);
+        assert_eq!(doubles("From"), [-1.0, 0.0, -0.5]);
+        assert_eq!(doubles("To"), [1.0, 1.0, 0.5]);
     }
 
     #[test]
