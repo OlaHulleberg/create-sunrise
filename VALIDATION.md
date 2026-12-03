@@ -230,6 +230,27 @@ each draw call on the clients; they were removed before the commit. Screenshots 
 | A shot into the floor | Crumbs sent and the hit sound played, as before |
 | Bravo's client: sound and particle hooks (`play_sound`, `client_particle_add`) | Neither reported the server's hit sound or crumbs, not even for the floor hit, so the client side was checked through the server's own results only |
 
+## The placing items' obstruction test in game on Dev `814d486` (branch `t3/use-sunrise-isobstructed`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`: a dedicated server (`hz_server_start`) whose engine is the
+staged branch build, and two clients, each on its own headless Weston (GPU, `--backend=headless --renderer=gl`),
+joined with `--server 127.0.0.1:<port>`. A stone platform sits at y 99 around `0 100 0`; the placing client is
+creative and holds `create:vertical_gearbox`, placed through the control socket's `place X Y Z`, which replies with
+the block after the click.
+
+| Case | Result |
+|---|---|
+| Zombie (`NoAI`) at `3.5 100 4.5`, target `3 100 4` | Refused: `changed: false`, the cell stays air (`shots/isunobstructed/mob_refused.png`) |
+| Survival player `Target` at `3.5 100 4.5` (`data get entity Target Pos`: `[3.5d, 100.0d, 4.5d]`), target `3 100 4` | Refused: `changed: false`, air (`shots/isunobstructed/player_refused.png`) |
+| The same player switched to spectator, unchanged position | Placed `create:gearbox[axis=z]` (`changed: true`); the player stayed at `[3.5, 100.0, 4.5]` before and after (`shots/isunobstructed/spectator_allowed.png`). A spectator is not drawn to a non-spectator, so only the placed block shows |
+| Oak boat at `0.5 100 1.5`, target `0 100 1`, placed with `--sneak` | Refused: air (`shots/isunobstructed/boat_refused.png`) |
+| The same cell after the boat was killed | Placed `create:gearbox[axis=x]`, then mined |
+| Empty cell `4 100 1` | Placed `create:gearbox[axis=z]`, then mined |
+
+The local player cannot be used for the player case: the control tool itself refuses to click a cell the ctl player
+stands in ("the player is standing in that cell"), so a second client stood in the target cell. Without `--sneak` the
+same click boards the boat instead of reaching the block, so the boat case sneaks past the entity interaction.
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
