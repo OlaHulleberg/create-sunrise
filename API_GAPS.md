@@ -41,11 +41,13 @@ API, and remove it once the API has it and the port uses it.
 - **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
   entity. Create uses: extends vanilla `LivingEntity` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#1340
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
-  shots fly by teleport. `EntityRef::set_pos` on the shot moves it, but leaves it in the entity section it was in, so
-  once it has left that section `LevelRef::entities_in` no longer finds it, and other shots can't hit it (Dev
-  `814d486`). Their hits aren't vanilla's `hitTargetOrDeflectSelf`: nothing deflects them, other mods'
-  projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's signal, a bell's
-  ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083
+  shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
+  it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
+  longer finds it (`LevelRef::visit_all_entities` still lists it), and other shots can't hit it; with `teleport_to` it
+  stays findable (Dev `814d486`). The shots' hits aren't vanilla's `hitTargetOrDeflectSelf`: nothing deflects them,
+  other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
+  signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
+  Not filed.
 - **Fire immunity of entities that aren't living** (`Entity.fireImmune` on boats and projectiles): an open lava pipe
   can't ignite boats or projectiles as Create does. Create uses: calls vanilla `Entity.fireImmune` and
   `Entity.igniteForSeconds` ([`LavaEffectHandler.java:19`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/impl/effect/LavaEffectHandler.java#L19)). sunrise-org/sunrise#5082

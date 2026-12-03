@@ -291,7 +291,7 @@ impl Subsystem for PotatoCannon {
             false,
             None,
             4,
-            20,
+            1,
             1,
             &[],
         ) {
@@ -389,7 +389,8 @@ impl EntityPart for Projectile {
         }
     }
 
-    /// `PotatoProjectileEntity.hurt`: fire is refused; anything else pops the shot and kills it.
+    /// `PotatoProjectileEntity.hurt`: fire is refused; anything else kills the shot with `POTATO_HIT`.
+    /// Its `pop` crumbs are `level().addParticle`, which shows nothing on a server level.
     fn general_entity_hurt(&self, event: &mut GeneralEntityHurtEvent<'_>) {
         let host = event.subject.host();
         let fire = IS_FIRE.get().is_some_and(|tag| {
@@ -404,15 +405,8 @@ impl EntityPart for Projectile {
             return;
         };
         let host = event.subject.host();
-        let ammo = issued(&AMMO)
-            .and_then(|key| {
-                key.get_existing(host, Holder::Entity(e.id()), |a| a.cloned())
-                    .ok()
-            })
-            .flatten()
-            .flatten();
-        if let (Some(ammo), Some(level), Some(at)) = (ammo, e.level(host), e.position(host)) {
-            pop(host, level, &ammo, at);
+        if let (Some(level), Some(at)) = (e.level(host), e.position(host)) {
+            hit_sound(host, level, at);
         }
         e.remove(host, crate::platform::RemovalReason::Killed);
         event.accepted = true;
@@ -992,6 +986,11 @@ fn pop(host: &mut dyn ServerHost, level: LevelRef, ammo: &Ammo, at: [f64; 3]) {
         let options = ParticleOptions::item_stack(*key, ammo.stack.clone());
         level.send_particles(host, &options, None, at, [0.0; 3], 0.25, 7);
     }
+    hit_sound(host, level, at);
+}
+
+/// `playHitSound`.
+fn hit_sound(host: &mut dyn ServerHost, level: LevelRef, at: [f64; 3]) {
     level.play_sound(
         host,
         "create:potato_hit",
@@ -1096,15 +1095,7 @@ fn hit_entity(
     }
     let Some(living) = host.living(target) else {
         if let Some(position) = projectile.position(host) {
-            level.play_sound(
-                host,
-                "create:potato_hit",
-                position,
-                SoundSource::Neutral,
-                1.0,
-                1.0,
-                None,
-            );
+            hit_sound(host, level, position);
         }
         return Impact::Gone;
     };
