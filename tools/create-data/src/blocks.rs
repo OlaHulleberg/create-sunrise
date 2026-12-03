@@ -3568,7 +3568,10 @@ pub fn fluid_models() -> [(&'static str, Value); 7] {
         ),
         ("part_fluid_milk", cube("create:fluid/milk_still", false)),
         ("part_fluid_tea", cube("create:fluid/tea_still", false)),
-        ("part_fluid_potion", cube("create:fluid/potion_still", false)),
+        (
+            "part_fluid_potion",
+            cube("create:fluid/potion_still", false),
+        ),
     ]
 }
 
