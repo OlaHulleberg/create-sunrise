@@ -1,6 +1,6 @@
 # Validation
 
-Checks below were run on branch `cs-crumbling` (Linux x86_64, Rust 1.99.1), pinned in
+Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 1.99.1), pinned in
 `create/sunrise-mod.toml` to the Sunrise Dev build at main `814d486a73389a36d02a4e5b1e04e43edd13a439`
 (`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
 tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
@@ -8,6 +8,8 @@ tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 In game on `814d486`: see "The pin moved to Dev `814d486`" and "`/create debuginfo`" below. `tools/create-fuzz/`'s Rust checks were run on
 
 In game on `814d486`: see "A crack on one part of a belt, wheel or curve" and "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+
+In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
@@ -66,6 +68,8 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1277 engine tests) |
 
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1267 engine tests) |
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
