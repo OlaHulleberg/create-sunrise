@@ -21,7 +21,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::network::Place;
-use create_engine::trains::{CURVE_UPDATE_TICKS, Event, Run};
+use create_engine::trains::{CURVE_UPDATE_TICKS, Event};
 use std::cell::RefCell;
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
@@ -119,7 +119,7 @@ impl Subsystem for Trains {
         for (id, c) in held {
             super::cargo::from_nbt(lv, id, c.as_ref());
         }
-        railway_data::mark_unsaved_now();
+        railway_data::mark_unsaved();
     }
 
     /// `TrackBlockEntity.write`'s `Connections`: the curves whose primary end is the track, and
@@ -217,6 +217,10 @@ impl Subsystem for Trains {
         true
     }
 
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        railway_data::flush(overworld);
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         railway_data::open(lv);
         // The controls drive before the trains move; their HUD hears of the move after.
@@ -242,7 +246,6 @@ impl Subsystem for Trains {
         super::conductor::tick(lv);
         super::station_screen::tick(lv);
         super::relocate::preview(lv);
-        railway_data::flush(lv);
     }
 
     fn entity_interact(
@@ -609,8 +612,8 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
     let (due, fresh, left, lights) = with_world(|w| {
-        if w.ensure_railway() {
-            railway_data::mark_unsaved_now();
+        if w.ensure_railway() || !w.railway.trains.is_empty() {
+            railway_data::mark_unsaved();
         }
         w.railway.tick(&mut events);
         // A station's comparators read `trainPresent`.
@@ -670,13 +673,6 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         (due, fresh, left, lights)
     })
     .unwrap_or_default();
-    if !events.is_empty() {
-        if events.iter().any(|e| e.started || e.run == Run::Arrived) {
-            railway_data::mark_unsaved_now();
-        } else {
-            railway_data::mark_unsaved();
-        }
-    }
     events.clear();
     EVENTS.set(events);
     if observed.is_empty()

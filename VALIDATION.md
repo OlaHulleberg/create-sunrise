@@ -181,6 +181,31 @@ warnings`, `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-
 `clippy --locked --all-targets -- -D warnings`, `test --locked` (61, with the Create jar at hand) and `registry
 --out ../../create --check`; `cargo-sunrise-mod-814d486 build` made the `.smod` the run staged.
 
+## The railway and logistics networks written when the world starts saving (#737, branch `railway-save-start`)
+
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=railway-save-start`): a dedicated server (staged app, client resources) and a
+survival client on the GPU (Intel BMG, Vulkan, headless Weston). Rig from the server console: 250 blocks of track along x
+at y 101, stations A (170,101,171) and B (390,101,171), a two-bogey carriage with controls at both ends, assembled at A,
+driven with `create_debug station … go A|B`; area forceloaded. A temporary DEBUG build logged each `world_save_start`
+(`wait`), the trains' first wheel point and speed as written and as read back, and the networks' saved data written and
+read (`CREATE_DEBUG_LOG`; the logs are `run*.log` beside the screenshots); it was removed before the commit. "Kill" is `kill -9` of the server's engine process; the
+supervisor restarts it.
+
+| Case | Result |
+|---|---|
+| The hook | Fires on the server's main thread: the initial save on open (`wait=true`, before the railway is read: nothing written), every `/save-all` (`wait=true`), every autosave (`wait=false`), the stop's final save |
+| `/save-all` with the train moving, kill after it stopped at A | Written: front x 319.683, speed 0.9825. Killed at x≈162 (standing at A). Read back: x 319.683, speed 0.9825; the train went on from there (x 294, 230, 185…) |
+| `/save-all` with the train standing at B, `go A`, kill once it stood at A | Written and read: front x 384.522, speed 0. After the restart the train stands at B and A's track is empty (`/root/hz/shots/railway-save-start/01a-at-B-saved.png`, `01b-at-A-before-kill.png`, `01c-reloaded-at-B.png`, `01d-reloaded-A-empty.png`) |
+| An autosave with the train moving, then `go A` and kill while it ran (x≈275, heading for A) | Autosave (`wait=false`) wrote front x 360.985, speed −0.6. Read back: x 360.985, speed −0.6; the train went on to B, not A (`02-autosave-kill-reload.png`) |
+| Clean stop with the train moving | The stop's final save wrote front x 233.365, speed −0.9675; read back identical on the next start, and the train went on |
+| Logistics networks: a stock link set at (200,101,165), `create_debug network 200 101 165 testnet`, `/save-all`, kill | The save wrote `LogisticsNetworks` (one network, the link at 200 101 165, unlocked); read back on restart byte-identical. Without a change, saves write nothing (`dirty=false`) |
+| `world_save_start callback refused` in the server log | None in the last engine run's `latest.log` (earlier runs' logs were overwritten) |
+| Head (`tick_trains` marks the railway changed on every tick with a train, as `Train.tick`'s `markTracksDirty`; no DEBUG logs; rebased on main): `/save-all` with the train standing at B, `go A`, kill once it stood at A | After the restart the train stands at B (`03-head-reloaded-at-B.png`) |
+| A single-player world quit and reopened | Not run |
+
+The server pauses after 60 s with no player (`Server empty for 60 seconds, pausing`); trains then stand still until a
+player joins. Seen on main too (no save involved), so the runs kept a client connected.
+
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
 In game on Dev `814d486`: host client plus a second client (`--server`, its own `--game-dir`), a 3 by 1 by 3 area holding an oak planks block and an armor stand.

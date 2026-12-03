@@ -371,7 +371,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     match moved {
         Some(Some(())) => {
             PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
-            super::railway_data::mark_unsaved_now();
+            super::railway_data::mark_unsaved();
             say(
                 lv.host,
                 player,

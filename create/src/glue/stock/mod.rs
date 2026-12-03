@@ -918,16 +918,17 @@ impl Subsystem for Stock {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         shop::level_tick(lv);
         keeper::advertise_clipboards(lv);
-        if lv.dimension == "minecraft:overworld" {
-            if !LOADED.get() {
-                LOADED.set(true);
-                level_load(lv);
-            }
-            if DIRTY.get() {
-                level_save(lv);
-            }
+        if lv.dimension == "minecraft:overworld" && !LOADED.get() {
+            LOADED.set(true);
+            level_load(lv);
         }
         level_tick(lv);
+    }
+
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        if LOADED.get() && DIRTY.get() {
+            level_save(overworld);
+        }
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
