@@ -332,7 +332,7 @@ impl TrainOnTrack {
             .iter()
             .any(|p| g.edges.get(p.edge).is_some_and(|e| e.turn.is_some()));
         event.started
-            || matches!(event.run, Run::Arrived | Run::Blocked)
+            || matches!(event.run, Run::Arrived | Run::Blocked | Run::Derailed)
             || self.train.speed == 0.0
             || (on_turn && tick >= self.sent_tick + CURVE_UPDATE_TICKS)
             || lead != self.sent_edge
