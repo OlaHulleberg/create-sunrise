@@ -132,8 +132,10 @@ Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torc
 ## A double click's gather leaves the ghost-item menus alone (#737 row U, branch `ghost-menu-pick-all-guard`)
 
 Checks in `create/` on 814d486: `cargo sunrise-mod check` pass, `cargo +1.99.1 fmt --check` pass,
-`cargo +1.99.1 clippy --all-targets -- -D warnings` pass, `cargo +1.99.1 test` pass (453),
-`cargo +1.99.1 test -p create-engine` pass (1274), `cargo-sunrise-mod-814d486 build` pass.
+`cargo +1.99.1 clippy --locked --all-targets -- -D warnings` pass, `cargo +1.99.1 test --locked`
+pass (460 glue tests), `cargo +1.99.1 test --locked -p create-engine` pass (1282 engine tests,
+including `a_hotbar_slot_holds_the_menu_only_while_it_is_the_selected_one`),
+`cargo-sunrise-mod-814d486 build` pass.
 
 In game on Dev `814d486`, a headless Xvfb client (llvmpipe, 1280x720, GUI scale 3) in a creative world.
 A double click needs two window mouse presses within 250 ms, and `sunrise-ctl click-slot`/`click-at`
@@ -171,8 +173,9 @@ refuses it, `ghost_menu::Menu::pickup_all`) corrects the menu. `create:linked_co
 never asks.
 
 The change: `menu_pick_all` on the filter and attribute filter menus (`FilterScreen`) and on the schedule
-(`ScheduleMenu`) refuses the gather from the player slot the player's hotbar holds, through
-`items::filters::pick_all_keeps_the_held`.
+(`ScheduleMenu`) refuses the gather from the player slot the player's hotbar holds. Both it and the server's
+own click ask the engine's `ghost_menu::keeps_held` (`HeldItemGhostItemMenu.isInSlot`), so the prediction and
+the server decide the held slot with one rule.
 
 | Case | Result |
 |---|---|
@@ -196,7 +199,6 @@ In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a crea
 |---|---|
 | Pump toward the basin | The basin's input tank filled with `create:tea` (512, 552, 584, 616 mB per 100 ticks) while the tank fell 2496, 2464, 2432, 2392. |
 | Pump reversed | The basin's input tank drained into the tank: 632, 592, 560, 520, 488, 448, 416, 376, 344, 304 mB while the tank rose from 2368 to 2680. The sum stays 3000 less what the pipes hold. Before the fix the same rig moved nothing (#736 check). Shot `shots/tea-fluid/basin_drained.png`. |
-
 
 ## Builder's tea and the potion draw in tanks (#736, branch `cs-integrator-tea-fluid`)
 
