@@ -3071,7 +3071,7 @@ fn drawing_entity(kind: &str) -> bool {
 /// `BlockBreakingMovementBehaviour.damageEntities` at block `pos`: every entity in it but items
 /// and the structure's own (its drawing, what rides it, its cart) is hurt by `damage` (Create's
 /// drill, saw and roller damage types) and
-/// thrown by `boost`; a player's own client throws it (`push_player`). A plough throwing an
+/// thrown by `boost`; a player's own client throws it (`thrown`). A plough throwing an
 /// anvil hard enough gives `ANVIL_PLOUGH` to the players within 32 blocks.
 fn hit_entities(
     lv: &mut ServerLevel<'_>,
@@ -3122,8 +3122,8 @@ fn hit_entities(
             }
             continue;
         }
-        let before = e.velocity(&*lv.host).unwrap_or_default();
-        e.push(&mut *lv.host, boost);
+        let before = e.delta_movement(&*lv.host).unwrap_or_default();
+        let _ = e.push(&mut *lv.host, boost);
         // `PloughMovementBehaviour.throwEntity`: an anvil falling at 0.25 or more.
         if a.kind == Kind::Plough && kind == "minecraft:falling_block" {
             let v = [0, 1, 2].map(|i| before[i] + boost[i]);
@@ -3182,8 +3182,10 @@ fn throw_kick(data: &[u8]) -> Option<[f32; 3]> {
 
 /// A thrown player's client: the push the structure gave it (`throwEntity` on the client).
 pub fn thrown(host: &mut dyn crate::platform::ClientHost, data: &[u8]) {
-    if let Some(kick) = throw_kick(data) {
-        host.push_player(kick);
+    if let Some(kick) = throw_kick(data)
+        && let Some(player) = host.local_player()
+    {
+        let _ = player.entity().push(host, kick.map(f64::from));
     }
 }
 

@@ -66,6 +66,7 @@ impl Subsystem for Seats {
             GeneralSavePolicy::Save,
             true,
             false,
+            true,
             None,
             5,
             i32::MAX,
@@ -387,7 +388,7 @@ fn turntable_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef) {
     }
     let host = &*lv.host;
     let (Some(feet), Some(v), Some([yaw, pitch])) =
-        (e.position(host), e.velocity(host), e.rotation(host))
+        (e.position(host), e.delta_movement(host), e.rotation(host))
     else {
         return;
     };
@@ -409,7 +410,8 @@ fn turntable_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef) {
     let middle = feet.map(|v| v.floor() as i32);
     if stands && lv.block_state(middle) != lv.block_state(pos) {
         let m = turntable::carry(pos, feet, speed);
-        e.set_velocity(&mut *lv.host, [v[0] + m[0], v[1] + m[1], v[2] + m[2]]);
+        let _ = e.set_delta_movement(&mut *lv.host, [v[0] + m[0], v[1] + m[1], v[2] + m[2]]);
+        let _ = e.sync_velocity(&mut *lv.host);
     }
 }
 
