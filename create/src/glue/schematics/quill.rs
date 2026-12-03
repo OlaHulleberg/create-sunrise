@@ -645,7 +645,11 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
         status(host, failed.with_style(red));
         return;
     };
-    status_key(host, "create.schematicAndQuill.saved", std::slice::from_ref(&file));
+    status_key(
+        host,
+        "create.schematicAndQuill.saved",
+        std::slice::from_ref(&file),
+    );
     SELECTION.with_borrow_mut(|s| {
         s.first = None;
         s.second = None;
