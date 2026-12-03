@@ -43,6 +43,17 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 
 Not run: the train facing the other way (a train that came back from a station further on faced the other way and sat whole in the Nether, so it did not straddle); a train driving through with the camera on it (the captures missed it); a player in the Nether when the train arrives (the capture showed a train that was already there); the overworld-side seam. After a quit and load, routes across the portal were gone until the portal track was laid again (the link was dropped by my own edit of the Nether frame, not tried again). No unit test: the hooks have no seam in the glue's tests, the walk through the portal is the check.
 
+## A station's train for its comparator (#729) in game on Dev `ba1f24e` (branch `cs-integrator-present-train`)
+
+| Case | Create | Port |
+|---|---|---|
+| A comparator reading a station, a train arrives and leaves | `StationBlock.getAnalogOutputSignal` reads `trainPresent`; the block entity notifies when it changes | Overworld, two stations on one track: 15 when the train arrives, 0 when it leaves, at each station. Nether, two stations: 15 on arrival at the second, 0 when it left again |
+| The change is noticed without the train reaching or leaving a station | `StationBlockEntity.tick` compares `trainPresent` every tick | `Railway::present_changes` compares each station's answer to the last one each tick, so a derail, an unbind or a nearer train also update the comparator (engine test only) |
+
+An earlier note said a comparator beside N5 read 0 with the train stopped there. That comparator faced the wrong way: a comparator reads the block it faces, not the one behind it. Faced right, the Nether reads as the overworld does. A freshly placed comparator reads 0 until its input changes, as in vanilla.
+
+Not run: the station screen showing an arriving train as imminent, and disassembling at a station after a portal crossing. The rig world's trains were derailed after the world was copied and loaded (all three read `derailed`), so the checks used trains assembled in the session.
+
 ## Tank level easing (#721) in game on Dev `ba1f24e` (branch `cs-integrator-tank-easing`)
 
 | Case | Create | Port |
