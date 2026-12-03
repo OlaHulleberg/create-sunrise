@@ -33,6 +33,14 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Not run on `6a02076` |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `6a02076` |
 
+## A powered interface on a train carriage (#724) on Dev `ba1f24e` (branch `cs-integrator-powered-interface`)
+
+| Case | Create | Port |
+|---|---|---|
+| Powered stationary interface in the first block ahead of a carried one, an unpowered one in the second | `getStationaryInterfaceAt` returns null for a powered one, so `findStationaryInterface` goes on to the second | unit test `a_powered_stationary_interface_is_passed_over_for_the_next_one`: the carried interface pairs with the second. The cart path (`interface_at` in `actors.rs`) already passes over a powered one, so only the train search changed |
+
+Not run: in game (the unit test and Checks only).
+
 ## A fluid interface on a train carriage (#719) in game on Dev `ba1f24e` (branch `cs-integrator-fluid-interface-carriage`)
 
 | Case | Create | Port |
