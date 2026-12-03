@@ -42,6 +42,19 @@ In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a crea
 | Pump toward the basin | The basin's input tank filled with `create:tea` (512, 552, 584, 616 mB per 100 ticks) while the tank fell 2496, 2464, 2432, 2392. |
 | Pump reversed | The basin's input tank drained into the tank: 632, 592, 560, 520, 488, 448, 416, 376, 344, 304 mB while the tank rose from 2368 to 2680. The sum stays 3000 less what the pipes hold. Before the fix the same rig moved nothing (#736 check). Shot `shots/tea-fluid/basin_drained.png`. |
 
+## Builder's tea and the potion draw in tanks (#736, branch `cs-integrator-tea-fluid`)
+
+In game on Dev `814d486`, a tank of each in a stone-floored test area.
+
+| Case | Result |
+|---|---|
+| Tank of tea | Draws `create:fluid/tea_still` (shot `shots/tea-fluid/model_three.png`). |
+| Tank of a swiftness potion | Draws `potion_still` tinted with the potion's colour (`shots/tea-fluid/model_potion.png`). |
+| Cause of the earlier missing texture | `declare_fluid` gave the keys and the looks matched, but the sprites were never stitched into the block atlas: an atlas line in the mod's `blocks.json` did not stitch them, a block model naming the texture does (as milk's and honey's). `part_fluid_tea` and `part_fluid_potion` are generated beside `part_fluid_milk`. |
+| `c:tea` warning at load | Still logged (the flowing id, #748). |
+| Basin fills with tea | A tank of 3000 mB tea, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin (`shots/tea-fluid/basin_tea.png`). The basin's input tank held `create:tea` and rose 408, 448, 488, 528 mB while the tank fell 2616, 2576, 2528, 2488 (the pipes held the difference), and stopped at the basin's 1000 mB while the tank kept 2000: nothing lost. |
+| Basin empties | Not by pumping: the port's pipe code drains only a basin's output tanks (#754; Create's basin exposes both), so the pump reversed with the basin full moved nothing. The same pump and pipes fed a spout over a depot instead: three glass bottles on the depot became three `create:builders_tea` (250 mB each, the builders tea filling recipe) and I took them out by hand; the tank went from 2000 to 250 mB, the spout kept 1000 and the bottles took 750. |
+
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
 In game on Dev `814d486`: host client plus a second client (`--server`, its own `--game-dir`), a 3 by 1 by 3 area holding an oak planks block and an armor stand.
@@ -52,7 +65,6 @@ In game on Dev `814d486`: host client plus a second client (`--server`, its own 
 | Non-host survival guest: the same | The file was written in the guest's own game folder (`gq1.nbt`: the same size, block and entity) and nothing in the host's folder or the world's |
 | The "Convert and upload" button | Not run |
 | A selection one block high on the first try | Both clicks took the same block (my aim, not the code); aiming from above gave the 3 by 3 area |
-
 
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 

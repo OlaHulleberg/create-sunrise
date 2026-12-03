@@ -20,8 +20,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 thread_local! {
-    /// The registry keys of the fluids the game has (`Fluid::id`), resolved when models are
-    /// baked: a fluid's box is drawn where no host is at hand (`fluid_box`).
+    /// The registry keys of the fluids the game has (`Fluid::id`, potions under
+    /// `Fluid::POTION_ID`), resolved when models are baked: a fluid's box is drawn where no host
+    /// is at hand (`fluid_box`).
     static KEYS: RefCell<HashMap<&'static str, FluidKey>> = RefCell::new(HashMap::new());
 }
 
@@ -30,7 +31,9 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
     KEYS.with_borrow_mut(|keys| {
         *keys = Fluid::ALL
             .iter()
-            .filter_map(|f| host.fluid_key(f.id()).map(|key| (f.id(), key)))
+            .map(|f| f.id())
+            .chain([Fluid::POTION_ID])
+            .filter_map(|id| host.fluid_key(id).map(|key| (id, key)))
             .collect();
     });
 }
@@ -329,7 +332,7 @@ fn draw_tank_fluid(
 
 /// A fluid's box from `min` to `max` (in blocks from the block's corner), as `FluidRenderer`
 /// draws one: as the game draws a still fluid (water in its default colour), else (a fluid the
-/// game has no key for) the fluid's still texture on a block model stretched to the box. Tanks,
+/// game has no key for) the fluid's block model stretched to the box. Tanks,
 /// spouts, drains and basins draw theirs with it.
 pub(crate) fn fluid_box(
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
@@ -341,33 +344,13 @@ pub(crate) fn fluid_box(
     let bounds = [min[0], min[1], min[2], max[0], max[1], max[2]];
     if let Some(key) = KEYS.with_borrow(|keys| keys.get(fluid.id()).cloned()) {
         let options = FluidBoxOptions::new(true, 0.0);
-        let options = if fluid == Fluid::Water {
-            options.with_argb(0xFF3F_76E4)
-        } else {
-            options
+        // `PotionFluidType.getTintColor`: the potion's colour, opaque.
+        let options = match fluid {
+            Fluid::Water => options.with_argb(0xFF3F_76E4),
+            Fluid::Potion(p) => options.with_argb(0xFF00_0000 | p.color()),
+            _ => options,
         };
         draw.fluid_box(&FluidStack::new(key, amount.max(1)), bounds, options);
-        return;
-    }
-    // Create's virtual fluids: their still texture tinted, builder's tea as it is and a potion
-    // in its colour (`PotionFluidType.getTintColor`).
-    let tinted = match fluid {
-        Fluid::Tea => Some(("create:fluid/tea_still", 0xFF_FFFF)),
-        Fluid::Potion(p) => Some(("create:fluid/potion_still", p.color())),
-        _ => None,
-    };
-    if let Some((sprite, tint)) = tinted {
-        let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-        // Up to a block, a face shows the part of the texture its place covers; a bigger box
-        // stretches the texture over each face, as the other fluids' models do.
-        let face = if size.iter().all(|s| *s <= 1.0) {
-            crate::platform::CubeFace::new(sprite)
-        } else {
-            crate::platform::CubeFace::new(sprite).with_uv([0.0, 0.0, 16.0, 16.0])
-        };
-        let from = min.map(|v| v * 16.0);
-        let to = max.map(|v| v * 16.0);
-        draw.cube(from, to, [Some(face); 6], tint);
         return;
     }
     {
@@ -377,6 +360,7 @@ pub(crate) fn fluid_box(
             Fluid::Milk => "part_fluid_milk",
             Fluid::Water => "part_fluid_water",
             Fluid::Lava => "part_fluid_lava",
+            // Never drawn here: their parts exist only to stitch their sprites (`states.rs`).
             Fluid::Tea | Fluid::Potion(_) => return,
         };
         if let Some(part) = states::partial(name) {

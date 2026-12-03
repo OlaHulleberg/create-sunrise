@@ -7,7 +7,8 @@
 //! state, a hose pulley's hose, a pipe's rims, a drain's stack, an engine's shaft speed and a
 //! spout's cycle; a valve's pointer follows the valve's own state and speed on the client.
 //!
-//! Potions and builder's tea are fluids too (`tank::Fluid::Potion`, `Tea`): drains, tanks and
+//! Potions and builder's tea are fluids too (`tank::Fluid::Potion`, `Tea`), registered as
+//! tank-only fluids (`create:potion`, `create:tea`; `AllFluids.POTION`, `TEA`): drains, tanks and
 //! basins take potions as their potion fluid (a regular water bottle as water), spouts fill
 //! bottles with it; the engine names a potion item with its contents (`tank::potion_item`). A
 //! potion fluid carries its whole `potion_contents` (custom effects, colour and name:
@@ -260,6 +261,10 @@ impl Subsystem for Fluids {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        // Builder's tea and the potion exist only in tanks (`VirtualFluid`): their look files
+        // have no `world`, so they declare nothing themselves.
+        r.declare_fluid("create:tea");
+        r.declare_fluid("create:potion");
         lava::register(r);
         client::register(r);
         flows::register(r);
