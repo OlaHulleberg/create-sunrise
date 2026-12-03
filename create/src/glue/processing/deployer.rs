@@ -129,6 +129,7 @@ fn start_ray_hit(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> f64 {
         to,
         crate::platform::ClipBlock::Outline,
         crate::platform::ClipFluid::None,
+        // Create clips with the deployer's fake player as the context; the port has no entity for it.
         crate::platform::CollisionContext::Empty,
     ) {
         Ok(crate::platform::ClipOutcome::Hit(hit)) => hit.location,
