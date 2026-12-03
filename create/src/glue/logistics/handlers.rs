@@ -9,7 +9,8 @@ use super::super::world::{level_index, with_world};
 use crate::glue::items::filters;
 use crate::platform::{
     BlockEntityItemError, BlockEntityRef, BlockSide, ItemResource, ItemStack, LevelRef,
-    Overanswered, ResourceHandler, ServerHost, TransactionContext, TransactionError,
+    Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
+    TransactionContext, TransactionError,
 };
 use create_engine::Block;
 
@@ -627,8 +628,8 @@ fn accepts(host: &dyn crate::platform::Host, at: At, stack: &ItemStack) -> bool 
 /// (`hasDistributionBehaviour`) takes a stack, up to its stack size, while it holds none and
 /// hands out with no synchronized group (`canTakeItems`); otherwise inserts pass to the belt
 /// below (`getBeltCapability`), and extraction always delegates to the belt below. A write to
-/// the slot gives no `contents_changed`, so the insert marks the tunnel (`slot_written`) and
-/// its next turn takes the slot as `setStackToDistribute` (`tunnel::slot_changed`).
+/// the slot gives no `contents_changed`, so a real insert has the outermost commit take the slot
+/// as `setStackToDistribute` (`tunnel::slot_changed`); an aborted or simulated one gives none.
 struct TunnelItems(At);
 
 impl TunnelItems {
@@ -694,11 +695,17 @@ impl ResourceHandler<ItemResource> for TunnelItems {
                 let room = limit(&*host, resource);
                 let n = put(host, tx, e, 0, resource, amount, room)?;
                 if n > 0 {
-                    with_world(|w| {
-                        if let Some(b) = w.dims[self.0.dim].brass.get_mut(&self.0.pos) {
-                            b.slot_written = true;
+                    let dimension = self.0.level.dimension().id(&*host).map(str::to_owned);
+                    let pos = self.0.pos;
+                    RootCommitJournal::new(move |host: &mut dyn ServerHost| {
+                        if let Some(lv) = dimension
+                            .as_deref()
+                            .and_then(|d| super::super::server::ServerLevel::new(host, d))
+                        {
+                            super::tunnel::slot_changed(&lv, pos);
                         }
-                    });
+                    })
+                    .update_snapshots(host, tx)?;
                 }
                 Ok(n)
             }

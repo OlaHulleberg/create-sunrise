@@ -47,6 +47,20 @@ In game on Dev `814d486`: a track of 21 blocks, the tightest curve the game acce
 | Wrench relocation of a crashed train | Not run: the carriage cannot be picked with the control tool. A crashed train keeps its crash speed (0.5), and the relocator refused a train with any speed, so a crashed train could not be picked; that now ignores the speed of a derailed train. |
 | Stress derail with three carriages across a junction | Not run (covered by the engine test). |
 
+## A handler insert takes the tunnel's slot at the outermost commit (#741 follow-up, branch `cs-integrator-tunnel-commit`)
+
+In game on Dev `814d486`: two parallel belts under a connected brass tunnel pair, a hopper (or a chute fed by a hopper) above one tunnel.
+
+| Case | Result |
+|---|---|
+| Hopper with 8 cobblestone over the pair | All 8 came out, 4 on each belt. |
+| Hopper into a chute over the tunnel | All 8 delivered; the chute no longer stays Busy (7 and 1 on the two belts: single items go to the first target). |
+| Belt carries 4 cobblestone through the tunnel, hopper above empty | All 4 pass. |
+| Same, hopper holding 8 stone | All 4 cobblestone pass and the 8 stone come out too. |
+| Same, hopper holding 8 cobblestone | All 12 come out. |
+| Quit with one item held in the tunnel, reload | The held item went out after the reload: all 8 present, 4 per belt. |
+| Belt-end funnel or arm into the tunnel | Not run: a funnel beside a tunnel over a belt is a belt funnel, and no arm was set up. |
+
 ## An uploaded schematic keeps the area's full data (#757, branch `cs-integrator-quill-upload`)
 
 In game on Dev `814d486`: host client plus a second client as a survival non-host guest; a 3 by 2 by 3 area holding planks, a chest with 5 diamonds and more planks, converted with "Convert and upload".
