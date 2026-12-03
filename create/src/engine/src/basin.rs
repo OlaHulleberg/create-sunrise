@@ -56,6 +56,15 @@ pub fn drain_matching(
     (out > 0).then_some((fluid, out))
 }
 
+impl Tanks {
+    /// A pipe's drain from the basin: `BasinBlockEntity`'s `CombinedTankWrapper(outputTank,
+    /// inputTank)` takes from the output tanks first, then the input tanks.
+    pub fn drain_combined(&mut self, amount: u32, only: Option<Fluid>) -> Option<(Fluid, u32)> {
+        drain_matching(&mut self.output, amount, only)
+            .or_else(|| drain_matching(&mut self.input, amount, only))
+    }
+}
+
 pub const INPUTS: std::ops::Range<usize> = 0..9;
 pub const OUTPUTS: std::ops::Range<usize> = 9..18;
 pub const SLOTS: usize = 18;
@@ -1041,6 +1050,18 @@ mod flow_source_tests {
             outputs,
             [Some((Fluid::Water, 500)), Some((Fluid::Lava, 234))]
         );
+    }
+
+    #[test]
+    fn a_pipe_drains_the_outputs_then_the_inputs() {
+        let mut tanks = Tanks {
+            input: [Some((Fluid::Water, 400)), None],
+            output: [Some((Fluid::Lava, 100)), None],
+        };
+        assert_eq!(tanks.drain_combined(250, None), Some((Fluid::Lava, 100)));
+        assert_eq!(tanks.drain_combined(250, None), Some((Fluid::Water, 250)));
+        assert_eq!(tanks.input, [Some((Fluid::Water, 150)), None]);
+        assert_eq!(tanks.output, [None, None]);
     }
 }
 

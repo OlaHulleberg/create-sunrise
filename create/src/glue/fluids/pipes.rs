@@ -290,7 +290,7 @@ impl Host for TransportHost<'_, '_> {
             offer
         } else if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
             let mut t = processing::basin_tanks(dim, pos);
-            create_engine::basin::drain_matching(&mut t.output, n, fluid)
+            t.drain_combined(n, fluid)
         } else {
             with_world(|w| {
                 if w.is_boiler(dim, pos) {
@@ -333,8 +333,7 @@ impl Host for TransportHost<'_, '_> {
         }
         if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
             let mut t = processing::basin_tanks(dim, pos);
-            let took = create_engine::basin::drain_matching(&mut t.output, n, Some(fluid))
-                .map_or(0, |(_, n)| n);
+            let took = t.drain_combined(n, Some(fluid)).map_or(0, |(_, n)| n);
             with_world(|w| w.set_basin_fluids(dim, pos, t));
             return took;
         }
