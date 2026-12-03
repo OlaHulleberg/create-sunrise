@@ -43,11 +43,16 @@ Host client in creative (single player, `publish` opened it to LAN) plus a secon
 | The same ejector, survival non-host | Landed at x 41.30, in the target cell; client and server positions agree, no snap-back |
 | Fan current (creative motor, `encased_fan`), survival non-host | Pushed east steadily, 47.7 to 48.55 in 40 ticks; server 48.59; no step against the current |
 | 8-long belt at 16 rpm, survival non-host | Carried the full length, every step in the belt's direction, stopped at the belt's end; no step against it |
-| Mechanical piston pushing a casing into the player | Not concluded: the piston extended and retracted but I could not set up a push onto the player; a mechanical drill was not run |
-| Train at top speed over a no-AI zombie and the player (push at most about 3) | Not run: on a 140-block track the train moved only about 8 blocks from its station before I stopped looking, and it hit neither a zombie nor the player, so no run-over happened |
-| Train under 0.35 per tick does nothing | Not run (same rig) |
-| Creative player isn't thrown by a train | Not run (same rig) |
+| Mechanical drill on a mechanical piston extending into the survival non-host | The drill hurt the player (20 to 17.5) and threw it; the client moved it 0.5 up and 0.6 aside and it settled at once, no snap-back |
+| Train at top speed (about 0.9 a tick) over a zombie (summoned on the track, slowness 100) | Killed: `create:run_over`, 16 times the speed difference, doubled for a monster |
+| Train at top speed over the survival non-host | Hurt by 14 (14.9 to 0.9 on one hit), thrown ahead and up in an arc, x rising every sample, no step back; it landed, the carriage caught it again and a second run-over killed it, as the Java does for an entity that is not in `collidingEntities` |
+| Train under 0.35 per tick (the player 12 blocks from the start): nothing happens | No run-over; the carriage pushed the player along and it took 1 point of `in_wall` damage twice (the game's collider, not Create's damage) |
+| Creative non-host in the train's path | Not hurt and not thrown (20 health); the carriage pushed it along, with one 2.5-block step back at the moment of contact (x 76.45 to 73.91 for 0.1 s) |
 | Potato shot at the edge of loaded chunks | Not run |
+
+The run-over never fired at first. The game's collider carries an entity out of the carriage's blocks and ahead of it, so the entity was never inside a block and `entities_in` over the carriage's box never returned it (Create looks in `bounds.inflate(2)`, `ContraptionCollider.collideEntities`); and by the time the check ran the entity's `on_ground` was false because the push had moved it. `run_over` now looks in the carriage's box inflated by 2, counts an entity that stood in a block one carriage move ago, and accepts one that stood on the ground last tick.
+
+A train reloaded from a save does not move until its stations' blocks are placed again (`go` returned true, the train stayed still): after loading the world the graph knew no path. Not looked into further.
 
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 

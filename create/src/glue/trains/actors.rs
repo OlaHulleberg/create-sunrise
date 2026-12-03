@@ -17,13 +17,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// A carriage's pivot last tick and the entities its blocks met then.
-type Touching = ([f64; 3], Vec<u32>);
+type Touching = ([f64; 3], Vec<u32>, Vec<u32>);
 
 thread_local! {
     /// Each carriage's actors (`MovementContext`s), by level, train and carriage.
     static CARRIED: RefCell<HashMap<(usize, u32, usize), Carried>> = RefCell::new(HashMap::new());
-    /// Each carriage's pivot last tick and the entities touching it then
-    /// (`collidingEntities`), for its motion and its run-over damage.
+    /// Each carriage's pivot last tick, the entities touching it then (`collidingEntities`) and
+    /// those near it that stood on the ground then, for its motion and its run-over damage.
     static LAST: RefCell<HashMap<(usize, u32, usize), Touching>> = RefCell::new(HashMap::new());
 }
 
@@ -170,12 +170,13 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let dim = lv.dim;
     let key = (dim, train, car);
-    let (last, touching) = LAST
-        .with_borrow(|m| m.get(&key).cloned())
-        .unwrap_or((frame.pivot, Vec::new()));
+    let (last, touching, grounded) =
+        LAST.with_borrow(|m| m.get(&key).cloned())
+            .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
     let mut now_touching = Vec::new();
+    let mut now_grounded = Vec::new();
     if speed > 0.35 {
         let blocks = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
@@ -204,7 +205,11 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
         let found = if solid.is_empty() {
             Vec::new()
         } else {
-            lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default()
+            // `bounds.inflate(2)`: the game's collider carries an entity out of the
+            // carriage's blocks, so it is flush against them, not inside their box.
+            lv.level
+                .entities_in(&*lv.host, lo.map(|v| v - 2.0), hi.map(|v| v + 2.0))
+                .unwrap_or_default()
         };
         let drivers = super::controls::drivers(train);
         for e in found {
@@ -215,7 +220,10 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             let Some([emin, emax]) = e.bounding_box(host) else {
                 continue;
             };
-            // Any corner or the middle of its box inside one of the carriage's blocks.
+            // Any corner or the middle of its box, or where it stood a carriage's move ago,
+            // inside one of the carriage's blocks: the game's collider has already carried the
+            // entity out of them, ahead of the carriage, as `ContraptionCollider`'s collision
+            // response does before it calls `handleDamageFromTrain`.
             let meets = (0..9).any(|c| {
                 let p = if c == 8 {
                     std::array::from_fn(|i| (emin[i] + emax[i]) / 2.0)
@@ -226,14 +234,22 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                         if c & 4 == 0 { emin[2] } else { emax[2] },
                     ]
                 };
-                let l = frame.to_local(p);
-                solid.contains(&l.map(|v| v.floor() as i32))
+                [0.0, 0.5, 1.0].iter().any(|k| {
+                    let at = std::array::from_fn(|i| p[i] - motion[i] * k);
+                    solid.contains(&frame.to_local(at).map(|v| v.floor() as i32))
+                })
             });
+            let on_ground = e.on_ground(host) == Some(true);
+            if on_ground {
+                now_grounded.push(e.id());
+            }
             if !meets {
                 continue;
             }
             now_touching.push(e.id());
-            if touching.contains(&e.id()) || e.on_ground(host) != Some(true) {
+            // `entity.onGround()` is read before the collision pushes it: the game's collider has
+            // already moved it this tick, so it is on the ground now or was last tick.
+            if touching.contains(&e.id()) || !(on_ground || grounded.contains(&e.id())) {
                 continue;
             }
             let v = e.delta_movement(host).unwrap_or_default();
@@ -285,7 +301,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             }
         }
     }
-    LAST.with_borrow_mut(|m| m.insert(key, (frame.pivot, now_touching)));
+    LAST.with_borrow_mut(|m| m.insert(key, (frame.pivot, now_touching, now_grounded)));
 }
 
 #[cfg(test)]
