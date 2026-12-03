@@ -7,7 +7,8 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::level_index;
 use super::{
-    MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with, with_prop,
+    MATERIAL, RELIGHT, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with,
+    with_prop,
 };
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -548,6 +549,16 @@ const OVER: f32 = 1.0 / 512.0;
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for CopycatEntity {
+    /// `CopycatBlockEntity.onLoad`: the light is asked again with the material that arrived.
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        if let Some(pos) = event.subject.with_view(|v| v.position()) {
+            RELIGHT.with_borrow_mut(|r| r.insert(pos));
+        }
+    }
+
     fn block_entity_update_tag(
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,

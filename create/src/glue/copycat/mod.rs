@@ -15,8 +15,8 @@
 //!
 //! It glows and slides as its material (`CopycatBlock.getLightEmission`, `getFriction`), on
 //! either side: its light from what its block entity shows, its friction from what each side
-//! shows (`shown.rs`). A client asks a cell's light once, so it
-//! shows a new material's light only once it is sent the chunk again (`API_GAPS.md`).
+//! shows (`shown.rs`). A client asks its light again once the block entity's data arrives
+//! (`CopycatBlockEntity.onLoad`, `updateLight`).
 //!
 //! A copycat's block model is not drawn (`render_shape` `ENTITYBLOCK_ANIMATED` in its
 //! declaration): its block entity draws the material cut to its box, or the copycat base when it
@@ -45,7 +45,7 @@ use create_engine::Block;
 use create_engine::copycat::{self as cc, Shape, Special};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// The key of a column's copycats in its saved data.
@@ -60,6 +60,12 @@ const MATERIAL: &str = "Material";
 const SPECIAL: &str = "Special";
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+
+thread_local! {
+    /// A client's copycats whose block entity data arrived: their light is asked again on the
+    /// next client tick (the notice's host is read-only).
+    static RELIGHT: RefCell<HashSet<[i32; 3]>> = RefCell::new(HashSet::new());
+}
 
 /// A copycat's block entity (`CopycatBlockEntity`): its material (None: the copycat base) and
 /// the item it consumed for it (`consumedItem`, one, kept with its components).
@@ -257,7 +263,22 @@ impl Subsystem for Copycats {
         shown::reset_server();
     }
 
+    /// `CopycatBlockEntity.updateLight` for the data the client received.
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
+        let positions = RELIGHT.with_borrow_mut(std::mem::take);
+        if positions.is_empty() {
+            return;
+        }
+        let Some(level) = host.level(host.dimension()) else {
+            return;
+        };
+        for pos in positions {
+            let _ = level.check_light(&mut *host, pos);
+        }
+    }
+
     fn client_reset(&self) {
+        RELIGHT.with_borrow_mut(HashSet::clear);
         sound::reset_client();
         shown::reset_client();
     }
