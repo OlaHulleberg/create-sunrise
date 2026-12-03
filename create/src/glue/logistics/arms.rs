@@ -1759,14 +1759,13 @@ fn sync_arms(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    let lv = &mut lv;
     let dim = lv.dim;
     let arms: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].arms.arms.keys().copied().collect()).unwrap_or_default();
-    send_arms(lv, &[player], &arms);
+    send_arms(&mut lv, &[player], &arms);
     let ejectors: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].ejectors.keys().copied().collect()).unwrap_or_default();
-    send_ejectors(lv, &[player], &ejectors);
+    send_ejectors(&mut lv, &[player], &ejectors);
 }
 
 /// A carried arm's point `pt` rebased from the arm's old place `was` to its new one `pos`, its

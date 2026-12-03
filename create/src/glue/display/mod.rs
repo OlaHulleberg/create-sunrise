@@ -1617,7 +1617,6 @@ fn sync_displays(host: &mut dyn ServerHost, player: PlayerRef) {
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    let lv = &mut lv;
     let dim = lv.dim;
     let list: Vec<[i32; 3]> = with_world(|w| {
         let d = &w.dims[dim].displays;
@@ -1634,7 +1633,7 @@ fn sync_displays(host: &mut dyn ServerHost, player: PlayerRef) {
     })
     .unwrap_or_default();
     if !list.is_empty() {
-        send_displays(lv, &[player], &list, &[]);
+        send_displays(&mut lv, &[player], &list, &[]);
     }
 }
 
