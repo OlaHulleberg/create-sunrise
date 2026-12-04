@@ -103,6 +103,16 @@ To refresh it: start [create-fuzz](https://github.com/OlaHulleberg/create-fuzz)'
 writes `work/default-states.json` (each Create block's `defaultBlockState()`, property and value names as serialized),
 copy that file here, then regenerate with `create-data compile`.
 
+## Copper-sound blocks
+
+`tools/create-data/src/copper_sounds.json` lists the blocks whose base sound type is `SoundType.COPPER`, which a copper
+roof joins at its own height (`RoofBlockCTBehaviour.connects`). It is a runtime observation through the mod API
+(`BlockStates::sound`: every event `minecraft:block.copper.*`), not extracted implementation data. `registry` reads
+vanilla's ids from it and takes Create's from the port's declarations (a block's `sounds`, or else its `template`,
+among those ids); a test checks that both halves equal the file. To refresh it: in a world with the mod, run
+`/create_debug copper_sounds` as an operator, copy `sunrise-mod-data/create/copper_sounds.json` from the instance
+here, then regenerate with `create-data registry`.
+
 `pending_template_decisions.json` lists 975 runtime block/property pairs neither declared nor
 covered by main's partial template table, and nine inherited defaults differing from that
 table's known defaults. Each has a one-line reason and awaits the owner's decision about

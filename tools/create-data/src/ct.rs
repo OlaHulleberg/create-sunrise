@@ -432,184 +432,53 @@ fn end_face(axis: char, positive: bool) -> &'static str {
     }
 }
 
-/// The blocks whose sound type is `SoundType.COPPER`, which a roof joins at its own height
-/// (`RoofBlockCTBehaviour.connects`).
-const COPPER_SOUND: &[&str] = &[
-    "create:andesite_bars",
-    "create:andesite_ladder",
-    "create:andesite_scaffolding",
-    "create:black_valve_handle",
-    "create:blue_valve_handle",
-    "create:brass_bars",
-    "create:brass_ladder",
-    "create:brass_scaffolding",
-    "create:brown_valve_handle",
-    "create:copper_backtank",
-    "create:copper_bars",
-    "create:copper_casing",
-    "create:copper_ladder",
-    "create:copper_scaffolding",
-    "create:copper_shingle_slab",
-    "create:copper_shingle_stairs",
-    "create:copper_shingles",
-    "create:copper_table_cloth",
-    "create:copper_tile_slab",
-    "create:copper_tile_stairs",
-    "create:copper_tiles",
-    "create:copper_valve_handle",
-    "create:creative_fluid_tank",
-    "create:cyan_valve_handle",
-    "create:encased_fluid_pipe",
-    "create:exposed_copper_shingle_slab",
-    "create:exposed_copper_shingle_stairs",
-    "create:exposed_copper_shingles",
-    "create:exposed_copper_tile_slab",
-    "create:exposed_copper_tile_stairs",
-    "create:exposed_copper_tiles",
-    "create:factory_gauge",
-    "create:fluid_pipe",
-    "create:fluid_tank",
-    "create:fluid_valve",
-    "create:glass_fluid_pipe",
-    "create:gray_valve_handle",
-    "create:green_valve_handle",
-    "create:hose_pulley",
-    "create:item_drain",
-    "create:light_blue_valve_handle",
-    "create:light_gray_valve_handle",
-    "create:lime_valve_handle",
-    "create:magenta_valve_handle",
-    "create:mechanical_pump",
-    "create:orange_valve_handle",
-    "create:oxidized_copper_shingle_slab",
-    "create:oxidized_copper_shingle_stairs",
-    "create:oxidized_copper_shingles",
-    "create:oxidized_copper_tile_slab",
-    "create:oxidized_copper_tile_stairs",
-    "create:oxidized_copper_tiles",
-    "create:pink_valve_handle",
-    "create:placard",
-    "create:portable_fluid_interface",
-    "create:purple_valve_handle",
-    "create:red_valve_handle",
-    "create:smart_fluid_pipe",
-    "create:spout",
-    "create:steam_engine",
-    "create:steam_whistle",
-    "create:steam_whistle_extension",
-    "create:waxed_copper_shingle_slab",
-    "create:waxed_copper_shingle_stairs",
-    "create:waxed_copper_shingles",
-    "create:waxed_copper_tile_slab",
-    "create:waxed_copper_tile_stairs",
-    "create:waxed_copper_tiles",
-    "create:waxed_exposed_copper_shingle_slab",
-    "create:waxed_exposed_copper_shingle_stairs",
-    "create:waxed_exposed_copper_shingles",
-    "create:waxed_exposed_copper_tile_slab",
-    "create:waxed_exposed_copper_tile_stairs",
-    "create:waxed_exposed_copper_tiles",
-    "create:waxed_oxidized_copper_shingle_slab",
-    "create:waxed_oxidized_copper_shingle_stairs",
-    "create:waxed_oxidized_copper_shingles",
-    "create:waxed_oxidized_copper_tile_slab",
-    "create:waxed_oxidized_copper_tile_stairs",
-    "create:waxed_oxidized_copper_tiles",
-    "create:waxed_weathered_copper_shingle_slab",
-    "create:waxed_weathered_copper_shingle_stairs",
-    "create:waxed_weathered_copper_shingles",
-    "create:waxed_weathered_copper_tile_slab",
-    "create:waxed_weathered_copper_tile_stairs",
-    "create:waxed_weathered_copper_tiles",
-    "create:weathered_copper_shingle_slab",
-    "create:weathered_copper_shingle_stairs",
-    "create:weathered_copper_shingles",
-    "create:weathered_copper_tile_slab",
-    "create:weathered_copper_tile_stairs",
-    "create:weathered_copper_tiles",
-    "create:white_valve_handle",
-    "create:yellow_valve_handle",
-    "minecraft:chiseled_copper",
-    "minecraft:copper_bars",
-    "minecraft:copper_block",
-    "minecraft:copper_chest",
-    "minecraft:copper_door",
-    "minecraft:copper_trapdoor",
-    "minecraft:cut_copper",
-    "minecraft:cut_copper_slab",
-    "minecraft:cut_copper_stairs",
-    "minecraft:exposed_chiseled_copper",
-    "minecraft:exposed_copper",
-    "minecraft:exposed_copper_bars",
-    "minecraft:exposed_copper_chest",
-    "minecraft:exposed_copper_door",
-    "minecraft:exposed_copper_trapdoor",
-    "minecraft:exposed_cut_copper",
-    "minecraft:exposed_cut_copper_slab",
-    "minecraft:exposed_cut_copper_stairs",
-    "minecraft:exposed_lightning_rod",
-    "minecraft:lightning_rod",
-    "minecraft:oxidized_chiseled_copper",
-    "minecraft:oxidized_copper",
-    "minecraft:oxidized_copper_bars",
-    "minecraft:oxidized_copper_chest",
-    "minecraft:oxidized_copper_door",
-    "minecraft:oxidized_copper_trapdoor",
-    "minecraft:oxidized_cut_copper",
-    "minecraft:oxidized_cut_copper_slab",
-    "minecraft:oxidized_cut_copper_stairs",
-    "minecraft:oxidized_lightning_rod",
-    "minecraft:waxed_chiseled_copper",
-    "minecraft:waxed_copper_bars",
-    "minecraft:waxed_copper_block",
-    "minecraft:waxed_copper_chest",
-    "minecraft:waxed_copper_door",
-    "minecraft:waxed_copper_trapdoor",
-    "minecraft:waxed_cut_copper",
-    "minecraft:waxed_cut_copper_slab",
-    "minecraft:waxed_cut_copper_stairs",
-    "minecraft:waxed_exposed_chiseled_copper",
-    "minecraft:waxed_exposed_copper",
-    "minecraft:waxed_exposed_copper_bars",
-    "minecraft:waxed_exposed_copper_chest",
-    "minecraft:waxed_exposed_copper_door",
-    "minecraft:waxed_exposed_copper_trapdoor",
-    "minecraft:waxed_exposed_cut_copper",
-    "minecraft:waxed_exposed_cut_copper_slab",
-    "minecraft:waxed_exposed_cut_copper_stairs",
-    "minecraft:waxed_exposed_lightning_rod",
-    "minecraft:waxed_lightning_rod",
-    "minecraft:waxed_oxidized_chiseled_copper",
-    "minecraft:waxed_oxidized_copper",
-    "minecraft:waxed_oxidized_copper_bars",
-    "minecraft:waxed_oxidized_copper_chest",
-    "minecraft:waxed_oxidized_copper_door",
-    "minecraft:waxed_oxidized_copper_trapdoor",
-    "minecraft:waxed_oxidized_cut_copper",
-    "minecraft:waxed_oxidized_cut_copper_slab",
-    "minecraft:waxed_oxidized_cut_copper_stairs",
-    "minecraft:waxed_oxidized_lightning_rod",
-    "minecraft:waxed_weathered_chiseled_copper",
-    "minecraft:waxed_weathered_copper",
-    "minecraft:waxed_weathered_copper_bars",
-    "minecraft:waxed_weathered_copper_chest",
-    "minecraft:waxed_weathered_copper_door",
-    "minecraft:waxed_weathered_copper_trapdoor",
-    "minecraft:waxed_weathered_cut_copper",
-    "minecraft:waxed_weathered_cut_copper_slab",
-    "minecraft:waxed_weathered_cut_copper_stairs",
-    "minecraft:waxed_weathered_lightning_rod",
-    "minecraft:weathered_chiseled_copper",
-    "minecraft:weathered_copper",
-    "minecraft:weathered_copper_bars",
-    "minecraft:weathered_copper_chest",
-    "minecraft:weathered_copper_door",
-    "minecraft:weathered_copper_trapdoor",
-    "minecraft:weathered_cut_copper",
-    "minecraft:weathered_cut_copper_slab",
-    "minecraft:weathered_cut_copper_stairs",
-    "minecraft:weathered_lightning_rod",
-];
+/// The blocks whose base sound type is `SoundType.COPPER`, as `/create_debug copper_sounds`
+/// writes them (refreshed as `docs/architecture.md` says). Vanilla's are read from here; Create's
+/// are checked against the port's declarations (`copper_sound`).
+const PROBED_COPPER_SOUNDS: &str = include_str!("copper_sounds.json");
+
+/// The port's block declarations, as `compile` writes them.
+fn declarations() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create/data/create/sunrise/block")
+}
+
+/// The blocks a roof joins at its own height (`RoofBlockCTBehaviour.connects`, a neighbour
+/// whose sound type is `SoundType.COPPER`): vanilla's as probed, and the port's blocks whose
+/// declaration sounds as one of those (its `sounds`, or else its `template`).
+fn copper_sound() -> &'static [String] {
+    static ONCE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(read_copper_sound)
+}
+
+fn read_copper_sound() -> Vec<String> {
+    let probed: Vec<String> = serde_json::from_str(PROBED_COPPER_SOUNDS).unwrap();
+    let vanilla: BTreeSet<String> = probed
+        .into_iter()
+        .filter(|id| id.starts_with("minecraft:"))
+        .collect();
+    let mut out = vanilla.clone();
+    let dir = declarations();
+    let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let sounds = doc["properties"]["sounds"]
+            .as_str()
+            .or_else(|| doc["template"].as_str());
+        if sounds.is_some_and(|s| vanilla.contains(s)) {
+            out.insert(format!("create:{name}"));
+        }
+    }
+    out.into_iter().collect()
+}
 
 /// Every block given connected textures, as Create registers them.
 fn plans() -> Vec<Plan> {
@@ -1139,7 +1008,7 @@ pub(super) fn native_assets() -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
             Join::State | Join::Group { state: true } => json!("state"),
             Join::Roof { bottom_slab } => {
                 let high = if bottom_slab { "higher" } else { "above" };
-                let mut height = json!({ "same": true, "side": true, "of": COPPER_SOUND });
+                let mut height = json!({ "same": true, "side": true, "of": copper_sound() });
                 height[high] = json!(true);
                 json!({ "height": height })
             }
@@ -1428,5 +1297,11 @@ mod tests {
         assert_eq!(roof_stair("inner_left", "north"), 12);
         assert_eq!(roof_stair("outer_right", "west"), 10);
         assert_eq!(roof_stair("outer_left", "south"), 0);
+    }
+
+    #[test]
+    fn copper_sounds_are_the_probe_s() {
+        let probed: Vec<String> = serde_json::from_str(PROBED_COPPER_SOUNDS).unwrap();
+        assert_eq!(copper_sound(), probed.as_slice());
     }
 }

@@ -384,7 +384,8 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let main = super::super::items::held(host, player, crate::platform::Hand::Main)
         .map(|s| s.item().name(host))
         .unwrap_or_default();
-    let holding = main == "create:package_frogport" || rideable;
+    let holding =
+        main == "create:package_frogport" || rideable || create_engine::package::is_package(&main);
     let dismantling = wrench && player.entity().is_shift_key_down(host).unwrap_or(false);
     // Conveyors no longer there are forgotten.
     let level = host.level(host.dimension());

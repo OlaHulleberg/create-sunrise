@@ -12,12 +12,15 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 
 /// The jar's textures the glue samples from the block atlas that its own atlas doesn't stitch:
 /// the outliner's faces, the value boxes' icons (`AllSpecialTextures`, `AllIcons`) and milk's
-/// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids).
+/// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids),
+/// and the cardboard of the chain packages' rigging (`PACKAGE_RIGGING`, item models drawn as a
+/// conveyor's terrain models; the item atlas is not the block atlas).
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
     "create:special/glue",
     "create:gui/icons",
     "create:fluid/milk_still",
+    "create:item/package/cardboard",
 ];
 
 pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [

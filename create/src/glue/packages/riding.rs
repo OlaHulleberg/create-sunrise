@@ -224,6 +224,10 @@ pub(super) fn interaction_key(
         }
         return Flow::Cancel;
     }
+    if super::hand::holds_package(&*host, player, Hand::Main) {
+        super::hand::hang(host, &point);
+        return Flow::Cancel;
+    }
     if frog_target::use_on_chain(host) {
         return Flow::Cancel;
     }

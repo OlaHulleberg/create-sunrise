@@ -1,5 +1,6 @@
 //! A package taken off a chain conveyor by hand (`ChainPackageInteractionHandler.onUse` on the
-//! client, `ChainPackageInteractionPacket` taking one on the server).
+//! client), or hung on one from the main hand (`ChainConveyorInteractionHandler.onUse`), and
+//! `ChainPackageInteractionPacket` doing either on the server.
 
 use super::super::items;
 use super::super::net;
@@ -13,7 +14,8 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::chain_conveyor::{clip_box, pick_box};
 
-/// The client's click on a package: the conveyor, the package's place on it and its chain.
+/// The client's click: the conveyor, the place on it and its chain, and whether a package is
+/// taken or hung.
 pub(super) const CHANNEL: &str = "create:chain_package";
 
 /// `InputEvents.onClickInput` after the chain point (`riding`) passed: a postbox chooses a
@@ -65,8 +67,39 @@ pub(super) fn interaction_key(
     let Some((conveyor, connection, chain_pos)) = hit else {
         return Flow::Continue;
     };
-    net::send_to_server(host, CHANNEL, &encode(conveyor, connection, chain_pos));
+    net::send_to_server(
+        host,
+        CHANNEL,
+        &encode(Click {
+            conveyor,
+            connection,
+            chain_pos,
+            take: true,
+        }),
+    );
     Flow::Cancel
+}
+
+/// `ChainConveyorInteractionHandler.onUse` with a package in the main hand: it is hung at the
+/// chain point under the crosshair.
+pub(super) fn hang(host: &mut dyn ClientHost, point: &super::frog_target::Point) {
+    let m = encode(Click {
+        conveyor: point.conveyor,
+        connection: point.connection,
+        chain_pos: point.chain_pos,
+        take: false,
+    });
+    net::send_to_server(host, CHANNEL, &m);
+}
+
+/// `PackageItem.isPackage` of what `player` holds in `hand`.
+pub(super) fn holds_package(
+    host: &dyn crate::platform::Host,
+    player: PlayerRef,
+    hand: Hand,
+) -> bool {
+    items::held(host, player, hand)
+        .is_some_and(|s| create_engine::package::is_package(&s.item().name(host)))
 }
 
 /// `PackagePortTargetSelectionHandler.onUse`: a postbox in the main hand on a station's block.
@@ -82,17 +115,31 @@ fn postbox_on_station(host: &dyn ClientHost, main: Option<&str>) -> bool {
         .is_some_and(|s| s.block() == super::states::key(Block::TrackStation))
 }
 
-fn encode(conveyor: [i32; 3], connection: Option<[i32; 3]>, chain_pos: f32) -> Vec<u8> {
-    let mut m = Vec::with_capacity(29);
-    for v in conveyor.into_iter().chain(connection.unwrap_or_default()) {
+/// `ChainPackageInteractionPacket`'s fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Click {
+    conveyor: [i32; 3],
+    connection: Option<[i32; 3]>,
+    chain_pos: f32,
+    take: bool,
+}
+
+fn encode(c: Click) -> Vec<u8> {
+    let mut m = Vec::with_capacity(30);
+    for v in c
+        .conveyor
+        .into_iter()
+        .chain(c.connection.unwrap_or_default())
+    {
         m.extend(v.to_le_bytes());
     }
-    m.extend(chain_pos.to_le_bytes());
-    m.push(u8::from(connection.is_some()));
+    m.extend(c.chain_pos.to_le_bytes());
+    m.push(u8::from(c.connection.is_some()));
+    m.push(u8::from(c.take));
     m
 }
 
-fn decode(data: &[u8]) -> Option<([i32; 3], Option<[i32; 3]>, f32)> {
+fn decode(data: &[u8]) -> Option<Click> {
     let (ints, rest) = data.split_first_chunk::<24>()?;
     let (pos, rest) = rest.split_first_chunk::<4>()?;
     let v = |i: usize| {
@@ -103,18 +150,29 @@ fn decode(data: &[u8]) -> Option<([i32; 3], Option<[i32; 3]>, f32)> {
             ints[i * 4 + 3],
         ])
     };
-    let connection = match rest.first()? {
-        0 => None,
-        _ => Some([v(3), v(4), v(5)]),
+    let [linked, take] = *rest else {
+        return None;
     };
-    Some(([v(0), v(1), v(2)], connection, f32::from_le_bytes(*pos)))
+    Some(Click {
+        conveyor: [v(0), v(1), v(2)],
+        connection: (linked != 0).then(|| [v(3), v(4), v(5)]),
+        chain_pos: f32::from_le_bytes(*pos),
+        take: take != 0,
+    })
 }
 
-/// `ChainPackageInteractionPacket.applySettings` taking a package, after
-/// `BlockEntityConfigurationPacket.handle`'s checks (`maxRange`: the longest chain and 16): the
-/// nearest package goes to an empty main hand, or else back into the inventory.
+/// `ChainPackageInteractionPacket.applySettings`, after `BlockEntityConfigurationPacket.handle`'s
+/// checks (`maxRange`: the longest chain and 16). Taking: the nearest package goes to an empty
+/// main hand, or else back into the inventory. Hanging: a copy of the main hand's package goes on
+/// when there is room, one used up unless creative; a main hand holding no package hangs nothing.
 pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
-    let Some((pos, connection, chain_pos)) = decode(data) else {
+    let Some(Click {
+        conveyor: pos,
+        connection,
+        chain_pos,
+        take,
+    }) = decode(data)
+    else {
         return;
     };
     let Some(dimension) = net::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) else {
@@ -129,6 +187,22 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         }
         lv.dim
     };
+    if !take {
+        let Some(stack) = items::held(&*host, player, Hand::Main)
+            .filter(|s| create_engine::package::is_package(&s.item().name(&*host)))
+        else {
+            return;
+        };
+        let hung = with(dim, |pk| {
+            pk.chains
+                .hang(pos, connection, chain_pos, super::parcel(stack))
+                .is_ok()
+        });
+        if hung {
+            let _ = items::use_one(host, player, Hand::Main);
+        }
+        return;
+    }
     let Some(parcel) = with(dim, |pk| pk.chains.take(pos, connection, chain_pos)) else {
         return;
     };
@@ -143,16 +217,20 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::{Click, decode, encode};
 
     #[test]
     fn a_click_keeps_its_conveyor_chain_and_place() {
-        for (k, p) in [(None, 12.5), (Some([-3, 1, 7]), 0.25)] {
-            assert_eq!(
-                decode(&encode([4, -60, 9], k, p)),
-                Some(([4, -60, 9], k, p))
-            );
+        for (connection, chain_pos, take) in [(None, 12.5, true), (Some([-3, 1, 7]), 0.25, false)] {
+            let c = Click {
+                conveyor: [4, -60, 9],
+                connection,
+                chain_pos,
+                take,
+            };
+            assert_eq!(decode(&encode(c)), Some(c));
         }
-        assert_eq!(decode(&[0; 28]), None);
+        assert_eq!(decode(&[0; 29]), None);
+        assert_eq!(decode(&[0; 31]), None);
     }
 }

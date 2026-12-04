@@ -110,6 +110,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:item/package/cardboard"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/andesite_casing_connected"
     },
     {

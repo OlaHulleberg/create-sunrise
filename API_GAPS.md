@@ -146,6 +146,17 @@ API, and remove it once the API has it and the port uses it.
   ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)),
   `BrassTunnelCTBehaviour.getDataType`.
   sunrise-org/sunrise#1106
+- **A connected-texture join that tests a neighbour's sound type**: a copper roof joins a neighbour level with it
+  only when the neighbour sounds as copper, so the rules name the vanilla and Create blocks that do
+  (`tools/create-data/src/copper_sounds.json`), and another mod's copper-sound block doesn't join. Checked: `connect`'s
+  `height` `of` takes block ids; it takes `#tag` too, but a mod's tag is refused at load (`unknown block tag
+  create:metal_scaffolding`), `#minecraft:mineable/pickaxe` likewise, and `#minecraft:stone_bricks` loads yet doesn't
+  join a stone-brick neighbour; a connection group is published per position by the glue, which would have to find
+  and keep every copper-sound block of every loaded chunk; an appearance is presented by the neighbour's own part,
+  which another mod's block hasn't. Create uses: `RoofBlockCTBehaviour.connects` reading `other.getSoundType() !=
+  SoundType.COPPER`
+  ([`RoofBlockCTBehaviour.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/RoofBlockCTBehaviour.java#L114)).
+  sunrise-org/sunrise#TBD
 - **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
   face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
   to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back

@@ -47,6 +47,7 @@ mod place;
 mod saved;
 mod scaffolding;
 mod souls;
+mod sounds;
 mod tick;
 
 /// The decor helpers' target for the placement indicator (cloths, sails, girders, metal
@@ -317,6 +318,22 @@ pub struct Decor;
 impl Subsystem for Decor {
     fn synced_keys(&self) -> &'static [&'static str] {
         &[BRACKET, bell::DING, bells::RINGING]
+    }
+
+    fn register_commands(
+        &self,
+        _host: &mut dyn ServerHost,
+        commands: &mut Vec<crate::platform::Command>,
+    ) {
+        sounds::register(commands);
+    }
+
+    fn run_mod_command(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut super::subsystem::CommandCall<'_>,
+    ) -> Flow {
+        sounds::run(host, event)
     }
 
     fn animated(

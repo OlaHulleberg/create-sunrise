@@ -662,6 +662,26 @@ impl<P: Clone> Chains<P> {
         Ok(())
     }
 
+    /// `ChainPackageInteractionPacket.applySettings` hanging a package by hand on the wheel
+    /// (`connection` None) or the chain toward `connection`, at `chain_pos`, when
+    /// `canAcceptPackagesFor`: the wheel's conveyor, or the one at the chain's far end, has room.
+    pub fn hang(
+        &mut self,
+        conveyor: [i32; 3],
+        connection: Option<[i32; 3]>,
+        chain_pos: f32,
+        parcel: Parcel<P>,
+    ) -> Result<(), Parcel<P>> {
+        let room = self
+            .conveyors
+            .get(&offset(conveyor, connection.unwrap_or_default()))
+            .is_some_and(Conveyor::can_accept_more);
+        if !room {
+            return Err(parcel);
+        }
+        self.insert(conveyor, chain_pos, connection, parcel)
+    }
+
     /// `ChainPackageInteractionPacket.applySettings` taking a package by hand: of the packages
     /// round the wheel (`connection` None, Create's `BlockPos.ZERO`) or along the chain toward
     /// `connection`, the one whose position is nearest `chain_pos`. The difference is a plain
@@ -1179,8 +1199,8 @@ impl Drawn {
     }
 }
 
-/// `ChainPackageInteractionHandler.onUse`'s box round a package's physics target: a block wide
-/// less a tenth, 1.4 high, its middle a quarter below the target.
+/// `ChainPackageInteractionHandler.onUse`'s box round a package's physics target: 0.9 wide and
+/// 1.4 high about the target (moved down a quarter, grown up a half, inflated by 0.45).
 pub fn pick_box(target: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     (
         [target[0] - 0.45, target[1] - 0.25 - 0.45, target[2] - 0.45],
@@ -1252,6 +1272,28 @@ mod tests {
         assert!(ch.take([0, 0, 0], Some([0, 0, 4]), 1.0).is_none());
         assert!(ch.take([8, 0, 0], None, 1.0).is_none());
         assert!(ch.take([9, 0, 0], None, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_hand_hangs_a_package_where_the_far_conveyor_has_room() {
+        let mut ch = line();
+        ch.hang([0, 0, 0], Some([4, 0, 0]), 1.5, parcel("a"))
+            .unwrap();
+        ch.hang([0, 0, 0], None, 45.0, parcel("b")).unwrap();
+        assert_eq!(ch.conveyors[&[0, 0, 0]].travelling[0].1[0].position, 1.5);
+        assert_eq!(ch.conveyors[&[0, 0, 0]].looping[0].position, 45.0);
+        for _ in 0..CAPACITY {
+            ch.insert([4, 0, 0], 0.0, None, parcel("full")).unwrap();
+        }
+        // The chain's far conveyor is full; the wheel's own still has room.
+        assert_eq!(
+            ch.hang([0, 0, 0], Some([4, 0, 0]), 2.0, parcel("c"))
+                .unwrap_err()
+                .address,
+            "c"
+        );
+        assert!(ch.hang([0, 0, 0], None, 90.0, parcel("d")).is_ok());
+        assert!(ch.hang([9, 0, 0], None, 0.0, parcel("e")).is_err());
     }
 
     #[test]
