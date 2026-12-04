@@ -310,14 +310,13 @@ impl BlockEntityPart for DisplayEntity {
             draw_nixie(host, event.draw, event.state, block, facing, pos);
         } else if block == Block::DisplayBoard {
             let speed = speed_of(event.entity.nbt());
-            let known = DISPLAYS.with_borrow_mut(|d| {
-                d.boards.get_mut(&pos).map(|b| {
+            // The text is drawn in the world (`submit_boards`), with its alpha.
+            DISPLAYS.with_borrow_mut(|d| {
+                if let Some(b) = d.boards.get_mut(&pos) {
                     b.speed = speed;
                     b.facing = facing;
-                })
+                }
             });
-            // The text is drawn in the world (`submit_boards`), with its alpha.
-            let _ = known;
         }
     }
 
@@ -761,10 +760,6 @@ pub(super) fn draw_carried(
     let Some(Tag::Compound(c)) = entity.nbt().get(&carried.into()) else {
         return;
     };
-    if block == Block::DisplayBoard {
-        draw_carried_board(host, event, c);
-        return;
-    }
     if !display::is_nixie(block) {
         return;
     }
@@ -787,27 +782,6 @@ pub(super) fn draw_carried(
         &text(0),
         &text(1),
     );
-}
-
-/// A controlling display board riding a moving structure: its lines as it showed them when the
-/// structure took it, settled (`FlapDisplayRenderer` in `renderBlockEntities`; a board on a
-/// structure has no speed, so its flaps stand still). Drawn by its block entity's context, opaque,
-/// on a cart or a train (a structure on a bearing, piston, pulley, gantry or elevator draws it in
-/// the world: `contraptions::draw::submit_carried_boards`).
-fn draw_carried_board(
-    host: &dyn ClientHost,
-    event: &mut crate::glue::Submit<'_>,
-    c: &crate::platform::Compound,
-) {
-    let draw = &mut *event.draw;
-    let ticks = draw.game_time();
-    let texts = {
-        let draw = &*draw;
-        carried_board_texts(host, event.state, c, ticks, |s| width(draw, s))
-    };
-    for t in texts.unwrap_or_default() {
-        draw_text(draw, &t.pose, &t.text, t.color, t.full_bright);
-    }
 }
 
 /// The text of a controlling board in `state` that rides a structure, from what it carried

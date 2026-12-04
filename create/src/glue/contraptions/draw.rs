@@ -434,6 +434,17 @@ pub(crate) struct Drawn {
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
 }
 
+/// The state of `b` and what it carried, when it is a display board.
+pub(crate) fn carried_board(b: &Drawn) -> Option<(BlockState, &Compound)> {
+    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
+        return None;
+    }
+    match b.entity.as_ref()?.get(&super::actors::SHOWN_CARRIED.into()) {
+        Some(Tag::Compound(c)) => Some((b.state, c)),
+        _ => None,
+    }
+}
+
 /// The block drawn where a carriage's portal cutoff has a seam (`CarriageClientContraption
 /// .getRenderedBlocks`: purple stained glass), at `at`; none where the game has no such block.
 pub(crate) fn seam_block(host: &dyn Host, at: [f32; 3]) -> Option<Drawn> {
@@ -707,6 +718,8 @@ struct Shown {
     /// last set to show (`syncControlDisplays`).
     floors: Vec<create_engine::elevator::Floor>,
     synced: Option<(i32, Vec<create_engine::elevator::Floor>)>,
+    /// It carries a display board, whose text [`submit_carried_boards`] draws.
+    carries_board: bool,
 }
 
 thread_local! {
@@ -797,9 +810,9 @@ fn is_controls(b: &Drawn) -> bool {
     )
 }
 
-/// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest);
-/// `boards_in_world`: its display boards' text is drawn in the world
-/// ([`submit_carried_boards`]), not here. Whether a tank or boiler in it is still easing to its
+/// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
+/// Its display boards' text is drawn in the world ([`submit_carried_boards`],
+/// `trains::structure_renderer::submit_carried_boards`), not here. Whether a tank or boiler in it is still easing to its
 /// level, so that what is drawn is not kept (the other block entities draw the same each frame,
 /// or say so themselves).
 pub(crate) fn draw_blocks(
@@ -809,7 +822,6 @@ pub(crate) fn draw_blocks(
     blocks: &[Drawn],
     actors: Option<&Frame<'_>>,
     lighting: Lighting,
-    boards_in_world: bool,
 ) -> bool {
     let mut animated = false;
     let own = draw.light();
@@ -834,7 +846,7 @@ pub(crate) fn draw_blocks(
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
-            && !(boards_in_world && block == create_engine::Block::DisplayBoard)
+            && block != create_engine::Block::DisplayBoard
         {
             animated |= draw_carried(host, draw, anchor, b, block, entity);
         }
@@ -1196,6 +1208,15 @@ fn draw_bearing_top(
     }
 }
 
+/// Whether the anchor at `anchor` draws its structure for a camera at `cam`: within
+/// `VIEW_DISTANCE` of the anchor's centre, as `block_entity_view_distance` sets it.
+fn within_view(cam: [f64; 3], anchor: [i32; 3]) -> bool {
+    let d2: f64 = (0..3)
+        .map(|i| (cam[i] - f64::from(anchor[i]) - 0.5).powi(2))
+        .sum();
+    d2 < VIEW_DISTANCE * VIEW_DISTANCE
+}
+
 /// A turning structure's turn since `since` at `now`, that turn held where a sequenced turn's
 /// `limit` runs out, and the angle it is at.
 fn turn_at(
@@ -1235,7 +1256,8 @@ fn elevator_at(e: &Elevator, prev_y: f64, pos: [i32; 3], partial: f32) -> (f64, 
 }
 
 /// `FlapDisplayRenderer` in `renderBlockEntities` for the display boards on the structures
-/// drawn here, within 64 blocks: their text as world text in its colour and alpha, placed where
+/// drawn here, as far as their structures are drawn (`VIEW_DISTANCE` from the anchor): their
+/// text as world text in its colour and alpha, placed where
 /// the structure is this frame (a kept turn where the game spins it: `phase + rate *
 /// animation_time`), lit by the world's light at the board or full bright when glowing.
 pub(crate) fn submit_carried_boards(
@@ -1249,31 +1271,24 @@ pub(crate) fn submit_carried_boards(
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let carried = super::actors::SHOWN_CARRIED;
     let mut boards: Vec<(WorldPose, BlockState, Compound, [f32; 3])> = Vec::new();
     SHOWN.with_borrow(|s| {
         for (anchor, shown) in s {
-            let carries_board = shape_blocks(&shown.shape)
-                .iter()
-                .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
+            if !shown.carries_board || !within_view(cam, *anchor) {
+                continue;
+            }
             // Its anchor no longer holding it (broken, or put down), its last drawing is stale.
-            let held = carries_board
-                && host
-                    .block_entity(level, *anchor)
-                    .and_then(|be| be.data(host))
-                    .is_some_and(|nbt| holds_structure(&nbt));
+            let held = host
+                .block_entity(level, *anchor)
+                .and_then(|be| be.data(host))
+                .is_some_and(|nbt| holds_structure(&nbt));
             if !held {
                 continue;
             }
             let mut add = |pose: WorldPose, blocks: &[Drawn]| {
                 for b in blocks {
-                    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
-                        continue;
-                    }
-                    if let Some(Tag::Compound(c)) =
-                        b.entity.as_ref().and_then(|e| e.get(&carried.into()))
-                    {
-                        boards.push((pose, b.state, c.clone(), b.at));
+                    if let Some((state, c)) = carried_board(b) {
+                        boards.push((pose, state, c.clone(), b.at));
                     }
                 }
             };
@@ -1340,12 +1355,6 @@ pub(crate) fn submit_carried_boards(
     });
     for (pose, state, c, at) in boards {
         let cell = pose.cell(at);
-        let d2: f64 = (0..3)
-            .map(|i| (cam[i] - f64::from(cell[i]) - 0.5).powi(2))
-            .sum();
-        if d2 > 4096.0 {
-            continue;
-        }
         let draw = &mut *event.draw;
         let texts = {
             let draw = &*draw;
@@ -1389,6 +1398,9 @@ fn submit(
             draw_bearing_top(host, draw, top);
             return;
         };
+        let carries_board = shape_blocks(&shape)
+            .iter()
+            .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
         SHOWN.with_borrow_mut(|s| {
             s.insert(
                 pos,
@@ -1400,6 +1412,7 @@ fn submit(
                     spun: Vec::new(),
                     floors: Vec::new(),
                     synced: None,
+                    carries_board,
                 },
             )
         });
@@ -1459,7 +1472,6 @@ fn submit(
                         blocks,
                         frame.as_ref(),
                         Lighting::Sampled(world_pose),
-                        true,
                     );
                     draw.pop();
                 } else {
@@ -1468,7 +1480,7 @@ fn submit(
                     shown.spun = vec![phase];
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host, true);
+                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                     if !animated {
                         draw.keep();
@@ -1496,7 +1508,7 @@ fn submit(
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
-                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host, true);
+                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                 }
                 if !animated {
@@ -1539,7 +1551,6 @@ fn submit(
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, shift)),
-                    true,
                 );
                 draw.pop();
                 // The magnet and rope down to it.
@@ -1588,7 +1599,6 @@ fn submit(
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, origin)),
-                    true,
                 );
                 draw.pop();
                 // The magnet a block over its anchor, and the belt up to the pulley.

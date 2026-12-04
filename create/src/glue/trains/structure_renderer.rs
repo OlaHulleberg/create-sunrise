@@ -17,6 +17,8 @@
 //! blocks (`CartPose`) and turned as `OrientedContraptionEntity.applyLocalTransforms` does. A
 //! structure with nothing moving in it is recorded once; one with actors, controls, a burner or
 //! block entity data is recorded again each tick, so its actors advance by ticks, not by frames.
+//! Their display boards' text is drawn in the world each frame, in its alpha
+//! (`submit_carried_boards`).
 
 use super::super::contraptions::actor_draw::{self, Drawing, Motion, Parts, View};
 use super::super::contraptions::actors;
@@ -31,6 +33,7 @@ use crate::platform::{
     BlockEntityDrawContext, ClientHost, Compound, EntityRef, EntityRenderState, EntityRenderer,
     Holder, Registrar, Tag,
 };
+use create_engine::math::{Mat4, Vec3};
 use create_engine::mounted::{self, Orientation, StorageSync};
 use create_engine::trains::{BogeySize, LocalRange, Slice, block_coord};
 use std::cell::RefCell;
@@ -458,9 +461,11 @@ struct Entry {
     /// The client tick it was last drawn in.
     seen: u64,
     recording: Option<Recording>,
-    /// A cart's structure as its last frame stood it: its pivot in the world and its pose.
-    stood: Option<([f64; 3], CartPose)>,
+    stood: Option<Stood>,
 }
+
+/// A cart's structure as its last frame stood it: its pivot in the world and its pose.
+type Stood = ([f64; 3], CartPose);
 
 /// `submit` may run off the hook thread, so what it reads is shared.
 struct Shared {
@@ -490,6 +495,8 @@ struct Parsed {
     /// Whether anything in them moves: actors, controls, a blaze burner. Other block entities draw the
     /// same each tick, so their recording is made once.
     animated: bool,
+    /// Whether a display board shows among them, whose text `submit_carried_boards` draws.
+    boards: bool,
     /// Whether a tank or boiler in them was still easing to its level when they were recorded,
     /// so that the next tick records them again.
     easing: bool,
@@ -546,6 +553,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                     shown,
                     blocks: Vec::new(),
                     animated: false,
+                    boards: false,
                     easing: false,
                     range: None,
                 },
@@ -599,6 +607,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                             || actor_draw::draws(block)
                     })
                 });
+                p.boards = p.blocks.iter().any(|b| draw::carried_board(b).is_some());
                 p.range = Some(range);
             } else if !p.animated
                 && !p.easing
@@ -629,13 +638,118 @@ pub fn client_tick(host: &dyn ClientHost) {
                 &p.blocks,
                 Some(&frame),
                 Lighting::Host,
-                false,
             );
             if let Some(e) = shared().entries.get_mut(id) {
                 e.recording = Some(recorder.finish());
             }
         }
     });
+}
+
+/// `FlapDisplayRenderer` in `renderBlockEntities` for the display boards on the carriages and
+/// carts drawn in the last tick: their text as world text in its colour and alpha, where the
+/// structure stands this frame (a carriage by [`client::carriage_now`], a cart about its rider's
+/// position at the frame's partial tick), lit by the world's light at the board or full bright
+/// when glowing.
+pub fn submit_carried_boards(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+) {
+    let partial = event.view.partial_tick;
+    let ticks = event.view.game_time;
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let seconds = client::clock() + f64::from(partial) * 0.05;
+    let drawn: Vec<(u32, Option<Stood>)> = {
+        let s = shared();
+        s.entries
+            .iter()
+            .filter(|(_, e)| s.tick.saturating_sub(e.seen) <= 1)
+            .map(|(id, e)| (*id, e.stood))
+            .collect()
+    };
+    PARSED.with_borrow(|parsed| {
+        for (id, stood) in drawn {
+            let Some(p) = parsed.get(&id) else {
+                continue;
+            };
+            if !p.boards {
+                continue;
+            }
+            let (origin, local) = match p.shown.subject {
+                Subject::Carriage { train, car } => {
+                    let Some(standing) = client::carriage_now(train, car, seconds, partial) else {
+                        continue;
+                    };
+                    (standing.frame.pivot, carriage_space(&standing.frame))
+                }
+                Subject::Cart => {
+                    let Some((last, pose)) = stood else {
+                        continue;
+                    };
+                    let pivot = host
+                        .entity(id)
+                        .and_then(|e| e.position_at(host, partial))
+                        .map_or(last, |at| {
+                            std::array::from_fn(|i| at[i] + f64::from(pose.offset[i]))
+                        });
+                    (pivot, cart_space(&pose, partial))
+                }
+            };
+            for b in &p.blocks {
+                let Some((state, c)) = draw::carried_board(b) else {
+                    continue;
+                };
+                let base = local * Mat4::from_translation(b.at.into());
+                let centre: [f32; 3] = base.transform_point3(Vec3::splat(0.5)).into();
+                let cell: [i32; 3] =
+                    std::array::from_fn(|i| (origin[i] + f64::from(centre[i])).floor() as i32);
+                let draw = &mut *event.draw;
+                let texts = {
+                    let draw = &*draw;
+                    crate::glue::display::client::carried_board_texts(host, state, c, ticks, |s| {
+                        draw.text_width(&crate::platform::Text::literal(s))
+                    })
+                };
+                let Some(texts) = texts else {
+                    continue;
+                };
+                let light = crate::glue::display::client::light_at(host, &level, cell);
+                crate::glue::display::client::draw_world_texts(draw, origin, &base, &texts, light);
+            }
+        }
+    });
+}
+
+/// [`draw_blocks`]' pose as a matrix from the carriage's block space to the world, less its
+/// pivot.
+fn carriage_space(f: &create_engine::train_controls::Frame) -> Mat4 {
+    let [hx, hz] = f.heading.map(|h| h as f32);
+    let pitch = (f.pitch as f32).to_radians();
+    let tilt = if f.heading[0] != 0 {
+        Mat4::from_rotation_z(hx * pitch)
+    } else {
+        Mat4::from_rotation_x(-hz * pitch)
+    };
+    Mat4::from_rotation_y((f.yaw as f32).to_radians())
+        * tilt
+        * Mat4::from_translation(Vec3::new(-0.5, 1.0, -0.5))
+}
+
+/// [`draw_cart`]'s pose as a matrix from the cart's block space to the world, less its pivot.
+fn cart_space(pose: &CartPose, partial: f32) -> Mat4 {
+    mounted::view_turns(pose.yaw, pose.pitch, pose.initial, partial)
+        .into_iter()
+        .fold(Mat4::IDENTITY, |m, (axis, degrees)| {
+            let a = degrees.to_radians();
+            m * if axis[1] != 0.0 {
+                Mat4::from_rotation_y(a)
+            } else {
+                Mat4::from_rotation_z(a)
+            }
+        })
+        * Mat4::from_translation(Vec3::splat(-0.5))
 }
 
 /// `Frame::to_world`'s turn, tilting about the side of the train's heading by the pitch
@@ -1055,5 +1169,108 @@ mod tests {
                 "pop",
             ]
         );
+    }
+
+    /// Follows a draw's pose as `Poses` does, noting it at each quad.
+    #[derive(Default)]
+    struct Posed(actor_draw::Poses);
+
+    impl BlockEntityDrawContext for Posed {
+        fn push(&mut self) {
+            self.0.push();
+        }
+        fn pop(&mut self) {
+            self.0.pop();
+        }
+        fn translate(&mut self, by: [f32; 3]) {
+            self.0.translate(by);
+        }
+        fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, pivot: [f32; 3]) {
+            self.0.rotate_about(axis, degrees, pivot);
+        }
+        fn level_light(&mut self) {}
+        fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+            self.0.part("quad", "up");
+            true
+        }
+    }
+
+    /// Where the recorded quad's block puts `p` (from its corner), relative to `position`.
+    fn replayed(posed: &Posed, p: [f64; 3]) -> [f64; 3] {
+        let pose = posed.0.out[0].2;
+        let v = actor_draw::quat_apply(pose.q, p);
+        std::array::from_fn(|i| pose.t[i] + v[i])
+    }
+
+    /// Where `space` with the block at `at` puts `p`, from `origin`, relative to `position`.
+    fn spaced(
+        space: Mat4,
+        at: [f32; 3],
+        origin: [f64; 3],
+        position: [f64; 3],
+        p: [f64; 3],
+    ) -> [f64; 3] {
+        let m = space * Mat4::from_translation(at.into());
+        let w: [f32; 3] = m.transform_point3(Vec3::from(p.map(|v| v as f32))).into();
+        std::array::from_fn(|i| origin[i] + f64::from(w[i]) - position[i])
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
+    }
+
+    #[test]
+    fn a_carriage_board_stands_where_its_block_is_replayed() {
+        let host = FakeHost::new();
+        let blocks = block_recording(&host);
+        let position = [10.0, 64.0, 20.0];
+        for (heading, yaw, pitch) in [([1, 0], 90.0, 10.0), ([0, -1], 30.0, -12.0)] {
+            let frame = Frame {
+                pivot: [13.0, 66.0, 20.0],
+                yaw,
+                pitch,
+                heading,
+            };
+            let mut posed = Posed::default();
+            draw_blocks(&mut posed, position, &standing(frame), &blocks);
+            let p = [0.3, 0.7, 0.2];
+            assert!(close(
+                replayed(&posed, p),
+                spaced(
+                    carriage_space(&frame),
+                    [1.0, 0.0, 0.0],
+                    frame.pivot,
+                    position,
+                    p
+                )
+            ));
+        }
+    }
+
+    #[test]
+    fn a_cart_board_stands_where_its_block_is_replayed() {
+        let host = FakeHost::new();
+        let blocks = block_recording(&host);
+        let pose = CartPose {
+            offset: [0.0, 0.8, 0.0],
+            yaw: [40.0, 50.0],
+            pitch: [-5.0, 15.0],
+            initial: 90.0,
+            motion: [0.0; 3],
+        };
+        let mut posed = Posed::default();
+        draw_cart(&mut posed, &pose, 0.25, &blocks);
+        let p = [0.3, 0.7, 0.2];
+        let origin = pose.offset.map(f64::from);
+        assert!(close(
+            replayed(&posed, p),
+            spaced(
+                cart_space(&pose, 0.25),
+                [1.0, 0.0, 0.0],
+                origin,
+                [0.0; 3],
+                p
+            )
+        ));
     }
 }
