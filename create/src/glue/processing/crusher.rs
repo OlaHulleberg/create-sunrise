@@ -379,8 +379,8 @@ pub fn crusher_put(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, count: u
 
 /// The controller's `ITEMS` handler (`CrushingWheelControllerBlockEntity.registerCapabilities`:
 /// its `ProcessingInventory` on every side): a stack into slot 0 while it holds nothing
-/// (`crusher::insert`), nothing out (`extractItem` gives nothing). The inventory lives in the
-/// engine, so an insert the host's transaction later aborts cannot be taken back.
+/// (`crusher::insert`), nothing out (`extractItem` gives nothing). The insert goes straight to
+/// the engine's controller under its [`StoreJournal`](crate::glue::journal::StoreJournal).
 pub struct CrusherItems {
     pub dim: usize,
     pub pos: [i32; 3],
@@ -445,14 +445,14 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
     fn insert_at(
         &self,
         host: &mut dyn crate::platform::ServerHost,
-        _tx: &crate::platform::TransactionContext,
+        tx: &crate::platform::TransactionContext,
         index: usize,
         resource: &crate::platform::ItemResource,
         amount: u32,
     ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         let stack = resource.as_stack();
         // The engine keeps items by id: a stack with components stays out.
-        if stack.components().is_some() || stack.damage() != 0 {
+        if stack.components().is_some() || stack.damage() != 0 || amount == 0 {
             return Ok(0);
         }
         let item = stacks::id(&*host, stack);
@@ -462,13 +462,27 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
                 .flatten();
         let count = amount.min(255) as u8;
         let (dim, pos) = (self.dim, self.pos);
+        let takes = with_world(|w| {
+            let mut c = w.dims[dim].crushers.get(&pos)?.0.clone();
+            Some(crusher::insert(&mut c, index, &item, count, max, time) > 0)
+        })
+        .flatten()
+        .unwrap_or(false);
+        if !takes {
+            return Ok(0);
+        }
+        crate::glue::journal::StoreJournal::enlist(
+            host,
+            tx,
+            dim,
+            create_engine::journal::Store::Crusher,
+            pos,
+        )?;
         Ok(with_world(|w| {
-            let (c, _) = w.dims[dim].crushers.get_mut(&pos)?;
-            let n = crusher::insert(c, index, &item, count, max, time);
-            if n > 0 {
-                w.mark_unsaved(dim, pos);
-            }
-            Some(u32::from(n))
+            let c = w.tx_crusher_mut(dim, pos)?;
+            Some(u32::from(crusher::insert(
+                c, index, &item, count, max, time,
+            )))
         })
         .flatten()
         .unwrap_or(0))
