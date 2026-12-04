@@ -61,12 +61,18 @@ Fluid tanks and creative fluid tanks answer `FLUIDS`, their contents journaled u
 outermost commit; a port learns at the root commit what automation wrote to its slots; a toolbox answers
 `can_place_item` per compartment from its saved kinds.
 
-Checks, `create/` (Rust 1.99.1): `cargo-sunrise-mod-814d486 check`, `cargo fmt --check`, `cargo clippy --all-targets --
--D warnings` and `cargo test` (496 glue tests, including `a_root_abort_takes_back_what_a_committed_nested_fill_and_drain_wrote`,
-`a_root_abort_gives_back_the_box_a_committed_nested_take_took`, `a_package_put_in_waits_for_the_commit_and_an_abort_forgets_it`,
-`the_hook_keeps_a_compartment_to_its_kept_kind_without_a_host`) pass; `create/src/engine/`: `cargo fmt --check`,
-`cargo clippy --all-targets -- -D warnings` and `cargo test -p create-engine` (1311 engine tests, including
-`an_aborted_tank_fill_and_drain_put_the_tank_back_and_tell_no_one`) pass. The other rows of the Checks table were not run.
+Checks, every row of the Checks table on the final head (Rust 1.99.1), all pass: in `create/`,
+`cargo-sunrise-mod-814d486 check`, `fmt --check`, `check`, `clippy --all-targets -- -D warnings`, `cargo test` (499 glue
+tests, including `a_root_abort_takes_back_what_a_committed_nested_fill_and_drain_wrote`,
+`a_creative_tank_takes_anything_and_gives_its_fluid_without_running_out`,
+`a_root_abort_gives_back_the_box_a_committed_nested_take_took`,
+`the_hook_lets_one_tool_s_damages_share_a_compartment_without_a_host`) and `cargo test -p create-engine` (1314 engine
+tests, including `an_aborted_tank_fill_and_drain_put_the_tank_back_and_tell_no_one`,
+`an_aborted_boiler_fill_takes_back_its_supply_and_a_boiler_gives_nothing`,
+`a_reverted_take_and_put_leave_the_packager_as_it_was_and_tell_no_one`); in `create/src/engine/`, `fmt --check`, `check`
+and `clippy`; `cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486); `tools/create-data` (fmt,
+check, clippy, 61 tests, `registry --check`); `tools/create-fuzz/rust` (fmt, clippy, 173 tests). `./run.sh fuzz check`:
+not run.
 
 One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, a new single-player world on the harness's headless Weston with the
 GPU renderer (`hz814.sh`, `HZ_ID=cs-capability-journal`), the world reloaded once. No vanilla block reaches a tank's
@@ -85,14 +91,20 @@ transaction that commits, inside a root that aborts, then a committed one.
 | The package into a hopper above the packager | unpacked at the commit: 5 cobblestone back in the chest behind, the hopper and the chest below empty |
 | Frogport, a package with no address | refused, as `PackagePortAutomationInventoryWrapper` (a blank filter matches a blank address) |
 | Frogport, a package for "Elsewhere" | into slot 0; at the commit the port's `Inventory` held it; kept after the reload |
+| `/loot insert` an iron pickaxe, compartment 2 holding pickaxes at damage 10, 0 and 50 | the hook read the item's limits `(1, 250)` (DEBUG log): slots 0 to 7 refused, 8 to 11 admitted; into slot 11, beside the others |
+| A world saved with a copy of the held box in a packager's slot 0 (staged with `/item replace`, reloaded) | slot 0 emptied, `HeldBox` kept |
+| An empty packager with a package of 7 oak planks in slot 1 (staged, reloaded) | both slots emptied, the 7 oak planks unpacked into the chest behind |
+| After the packager journal moved into the engine: a hopper below, then the package into a hopper above | the hopper took the held box into the chest under it; put back above, unpacked at the commit, 5 cobblestone in the chest behind |
 | `itemprobe` on the packager holding a box | nested take 1 (inside 0), after the root abort 1; the box still drawn |
 | `itemprobe` on the frogport | nested insert into slot 1 (inside `[1, 1, 0]`), after the root abort `[1, 0, 0]`, the port's `Inventory` unchanged |
 
 Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied from `shots/cs-capability-journal/`):
-`tank-fluids-probe.png`, `pump-into-tank.png`, `toolbox-hopper-dropper-loot.png`, `packager-frogport-probes.png`.
+`tank-fluids-probe.png`, `pump-into-tank.png`, `toolbox-hopper-dropper-loot.png`, `packager-frogport-probes.png`,
+`packager-reconcile-hoppers.png`.
 
-Not done: another mod's pipe or tank (none installed); a world saved by an older port with something in a packager's
-two slots (`automation::reconcile` empties slot 0 and unpacks slot 1) was not staged.
+Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
+host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
+spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
 
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
