@@ -477,6 +477,28 @@ pub fn adjacent_pos(pos: [i32; 3], axis: Axis, left: bool) -> [i32; 3] {
     [pos[0] + o[0], pos[1], pos[2] + o[2]]
 }
 
+/// The connected-texture group of the brass tunnel at `pos`, for `BrassTunnelCTBehaviour`: the
+/// tunnels of one connected row share the position of its last tunnel on the left; a tunnel
+/// connected to none has no group, so its top joins nothing.
+pub fn chain_group(
+    pos: [i32; 3],
+    axis: Axis,
+    tunnels: &std::collections::HashMap<[i32; 3], Brass>,
+) -> Option<[i32; 3]> {
+    let b = tunnels.get(&pos)?;
+    if !b.connected_left && !b.connected_right {
+        return None;
+    }
+    let mut end = pos;
+    for _ in 0..1024 {
+        if !tunnels.get(&end).is_some_and(|b| b.connected_left) {
+            break;
+        }
+        end = adjacent_pos(end, axis, true);
+    }
+    Some(end)
+}
+
 /// `BrassTunnelBlockEntity`'s `selectionMode.withCallback`: propagates `mode` across connected
 /// brass tunnels. Records every tunnel whose mode changed.
 pub fn set_group_mode(
@@ -685,6 +707,29 @@ pub fn distribute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connected_row_shares_its_left_end_as_its_group() {
+        let mut tunnels = std::collections::HashMap::new();
+        let row = [[0, 0, 0], [0, 0, 1], [0, 0, 2]];
+        for (i, p) in row.iter().enumerate() {
+            tunnels.insert(
+                *p,
+                Brass {
+                    // Along x, left is north (-z).
+                    connected_left: i > 0,
+                    connected_right: i < 2,
+                    ..Brass::default()
+                },
+            );
+        }
+        tunnels.insert([0, 0, 5], Brass::default());
+        for p in row {
+            assert_eq!(chain_group(p, Axis::X, &tunnels), Some([0, 0, 0]));
+        }
+        assert_eq!(chain_group([0, 0, 5], Axis::X, &tunnels), None);
+        assert_eq!(chain_group([9, 9, 9], Axis::X, &tunnels), None);
+    }
 
     #[test]
     fn tunnels_go_only_on_flat_belts() {

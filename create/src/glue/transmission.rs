@@ -11,8 +11,9 @@
 //! vertical gearbox (`getCloneItemStack`).
 //!
 //! A casing taken off shows its break particles and sound as `levelEvent(2001)` does (rebuilt
-//! from particles and the sound, `ServerLevel::destroy_effect`). Left out for want of API:
-//! connected casing textures (`CTModel`), see `API_GAPS.md`.
+//! from particles and the sound, `ServerLevel::destroy_effect`). Encased blocks' casings join
+//! only the same block in the same state, not the other blocks of their casing
+//! (`CasingConnectivity`), see `API_GAPS.md`.
 
 use super::items::sneaking;
 use super::server::{ServerLevel, update_all};

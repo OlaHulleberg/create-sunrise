@@ -1,7 +1,8 @@
 //! Nixie tubes and display boards on a client (`NixieTubeRenderer`, `FlapDisplayRenderer`,
 //! `FlapDisplayBlockEntity.tick`): what the server sent of each (`create:display`), the boards'
-//! flaps turning toward their text with their sounds, and the text drawn in the world through
-//! each block entity's draw context, every frame.
+//! flaps turning toward their text with their sounds, and the text drawn in the world: a tube's
+//! through its block entity's draw context, a board's as world text in its alpha
+//! (`submit_boards`).
 
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
@@ -315,11 +316,8 @@ impl BlockEntityPart for DisplayEntity {
                     b.facing = facing;
                 })
             });
-            if known.is_some()
-                && let Some(facing) = facing
-            {
-                draw_board(host, event.draw, pos, facing);
-            }
+            // The text is drawn in the world (`submit_boards`), with its alpha.
+            let _ = known;
         }
     }
 
@@ -654,32 +652,100 @@ fn draw_nixie_text(
     }
 }
 
-/// `FlapDisplayRenderer`: the board's lines laid out from its controller.
-fn draw_board(
+/// `FlapDisplayRenderer`: the lines of the boards within 64 blocks, laid out from their
+/// controllers, as world text in their colour and alpha (`.85`, `.975` glowing), lit as the
+/// controller is or full bright when glowing. A settled board's drawing is kept, so its text is
+/// drawn here each frame rather than by its block entity.
+pub(super) fn submit_boards(
     host: &dyn ClientHost,
-    draw: &mut dyn BlockEntityDrawContext,
-    pos: [i32; 3],
-    facing: Dir,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
 ) {
+    let cam = event.view.camera.position;
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
     let options = options(host);
-    let ticks = draw.game_time();
-    let texts = DISPLAYS.with_borrow(|d| {
-        let b = d.boards.get(&pos)?;
-        let draw = &*draw;
-        Some(display::board_texts(
-            facing,
-            b.x_size,
-            &b.lines,
-            &b.colour,
-            &b.glowing,
-            &options,
-            b.running,
-            ticks,
-            |s| width(draw, s),
-        ))
+    let ticks = event.view.game_time;
+    let boards: Vec<([i32; 3], Dir)> = DISPLAYS.with_borrow(|d| {
+        d.boards
+            .iter()
+            .filter_map(|(p, b)| Some((*p, b.facing?)))
+            .collect()
     });
-    for t in texts.unwrap_or_default() {
-        draw_text(draw, &t.pose, &t.text, t.color, t.full_bright);
+    for (pos, facing) in boards {
+        let d2: f64 = (0..3)
+            .map(|i| (cam[i] - f64::from(pos[i]) - 0.5).powi(2))
+            .sum();
+        if d2 > 4096.0 {
+            continue;
+        }
+        let here = level
+            .block_state(host, pos)
+            .and_then(|state| client_state(host, state))
+            .map(|(block, _)| block);
+        if here != Some(Block::DisplayBoard) {
+            continue;
+        }
+        let draw = &mut *event.draw;
+        let texts = DISPLAYS.with_borrow(|d| {
+            let b = d.boards.get(&pos)?;
+            let draw = &*draw;
+            Some(display::board_texts(
+                facing,
+                b.x_size,
+                &b.lines,
+                &b.colour,
+                &b.glowing,
+                &options,
+                b.running,
+                ticks,
+                |s| draw.text_width(&Text::literal(s)),
+            ))
+        });
+        let light = light_at(host, &level, pos);
+        let origin = pos.map(f64::from);
+        draw_world_texts(
+            draw,
+            origin,
+            &create_engine::math::Mat4::IDENTITY,
+            &texts.unwrap_or_default(),
+            light,
+        );
+    }
+}
+
+/// The light at `pos` as world text takes it: sky light in the high four bits, block light in
+/// the low four.
+pub(crate) fn light_at(
+    host: &dyn ClientHost,
+    level: &crate::platform::LevelRef,
+    pos: [i32; 3],
+) -> u8 {
+    level
+        .brightness(host, crate::platform::LightLayer::Sky, pos)
+        .zip(level.brightness(host, crate::platform::LightLayer::Block, pos))
+        .map_or(0xF0, |(sky, block)| {
+            ((sky & 0xF) << 4 | (block & 0xF)) as u8
+        })
+}
+
+/// Draws a board's `texts` at `origin` under `base` (block-local to the world, relative to
+/// `origin`): each in its `0xAARRGGBB` colour, in `light` or, glowing, full bright
+/// (`LightTexture.FULL_BRIGHT`).
+pub(crate) fn draw_world_texts(
+    draw: &mut dyn crate::platform::WorldDrawContext,
+    origin: [f64; 3],
+    base: &create_engine::math::Mat4,
+    texts: &[display::FlapText],
+    light: u8,
+) {
+    for t in texts {
+        let c = (*base * t.pose).to_cols_array_2d();
+        let pose: [f32; 12] = std::array::from_fn(|i| c[i % 4][i / 4]);
+        let options = crate::platform::WorldTextOptions::default()
+            .with_color(t.color)
+            .with_light(if t.full_bright { 0xFF } else { light });
+        let _ = draw.text(origin, pose, &Text::literal(&t.text), options);
     }
 }
 
@@ -725,18 +791,36 @@ pub(super) fn draw_carried(
 
 /// A controlling display board riding a moving structure: its lines as it showed them when the
 /// structure took it, settled (`FlapDisplayRenderer` in `renderBlockEntities`; a board on a
-/// structure has no speed, so its flaps stand still).
+/// structure has no speed, so its flaps stand still). Drawn by its block entity's context, opaque,
+/// on a cart or a train (a structure on a bearing, piston, pulley, gantry or elevator draws it in
+/// the world: `contraptions::draw::submit_carried_boards`).
 fn draw_carried_board(
     host: &dyn ClientHost,
     event: &mut crate::glue::Submit<'_>,
     c: &crate::platform::Compound,
 ) {
-    let Some(b) = super::carried::board_of(c) else {
-        return;
+    let draw = &mut *event.draw;
+    let ticks = draw.game_time();
+    let texts = {
+        let draw = &*draw;
+        carried_board_texts(host, event.state, c, ticks, |s| width(draw, s))
     };
-    let Some(facing) = client_state(host, event.state).and_then(|(_, info)| info.facing) else {
-        return;
-    };
+    for t in texts.unwrap_or_default() {
+        draw_text(draw, &t.pose, &t.text, t.color, t.full_bright);
+    }
+}
+
+/// The text of a controlling board in `state` that rides a structure, from what it carried
+/// (`c`), laid out as [`display::board_texts`] lays it out.
+pub(crate) fn carried_board_texts(
+    host: &dyn ClientHost,
+    state: crate::platform::BlockState,
+    c: &crate::platform::Compound,
+    ticks: i64,
+    width: impl Fn(&str) -> f32,
+) -> Option<Vec<display::FlapText>> {
+    let b = super::carried::board_of(c)?;
+    let facing = client_state(host, state).and_then(|(_, info)| info.facing)?;
     let options = options(host);
     let lines: Vec<(String, Vec<display::ShownSection>)> = b
         .lines
@@ -755,23 +839,7 @@ fn draw_carried_board(
             (l.key, sections)
         })
         .collect();
-    let draw = &mut *event.draw;
-    let ticks = draw.game_time();
-    let texts = {
-        let draw = &*draw;
-        display::board_texts(
-            facing,
-            b.x_size,
-            &lines,
-            &b.colour,
-            &b.glowing,
-            &options,
-            false,
-            ticks,
-            |s| width(draw, s),
-        )
-    };
-    for t in texts {
-        draw_text(draw, &t.pose, &t.text, t.color, t.full_bright);
-    }
+    Some(display::board_texts(
+        facing, b.x_size, &lines, &b.colour, &b.glowing, &options, false, ticks, width,
+    ))
 }

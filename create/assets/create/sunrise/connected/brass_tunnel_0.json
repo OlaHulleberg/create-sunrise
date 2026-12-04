@@ -1,0 +1,40 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:brass_tunnel",
+      "state": {
+        "shape": [
+          "t_left"
+        ]
+      }
+    },
+    {
+      "block": "create:brass_tunnel",
+      "state": {
+        "shape": [
+          "t_right"
+        ]
+      }
+    },
+    {
+      "block": "create:brass_tunnel",
+      "state": {
+        "shape": [
+          "cross"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/tunnel/brass_tunnel_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/tunnel/brass_tunnel_top_connected",
+  "table": "vertical_uncovered",
+  "connect_group": true,
+  "orient": "texture"
+}

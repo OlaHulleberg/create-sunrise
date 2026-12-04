@@ -78,16 +78,23 @@ API, and remove it once the API has it and the port uses it.
 ## Rendering
 
 - **A block's face-skip rule that reads a block entity or `blocksMotion`** (Dev 2's data rules, `skip_rendering` and
-  `hides_neighbor_face`, are static per block state): copycats aren't culled by their material, and the metal ladder
-  keeps its sides drawn beside blocks that don't block motion. Create uses: `hidesNeighborFace` reading the copycat's
-  material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
-  ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
-- **Connected-texture rules that read a neighbour's state per face, a rule that block-entity data turns off, and
-  position-seeded random sheets**: casings join only their own block, a brass tunnel without distribution still
-  connects, and the weathered iron window keeps its plain texture, as no rule picks its sheet per position; and one
-  rule cannot read a neighbour's state property, only its whole state.
-  Create uses: Create's own `ConnectedTextureBehaviour`, calling `BlockState.getAppearance` ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)).
-  sunrise-org/sunrise#5081, sunrise-org/sunrise#1106
+  `hides_neighbor_face`, are static per block state, and their facts are `is_air`, `can_occlude`, `is_solid_render` and
+  `liquid`): copycats aren't culled by their material, and the metal ladder keeps its sides drawn beside a block that
+  isn't air and doesn't block motion (a torch, a flower); beside air they are skipped. Create uses:
+  `hidesNeighborFace` reading the copycat's material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
+  ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
+- **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
+  against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
+  loader as not a `u16`; a `connect` entry's `same` compares a neighbour's property with the block's own, so none
+  asks for a value): a straight brass tunnel's top keeps its plain sprite, as a straight tunnel with distribution
+  (one connected to its row) would take the sheet where a lone one keeps its plain top, and a rule can't tell them
+  apart by position (the T and cross tunnels, whose open sides' flaps give them distribution, join their row); casings join only
+  their own block, as `CasingConnectivity` joins an encased neighbour only on the faces its state makes valid (a
+  plain casing testing its neighbour's `axis`). Create uses: Create's own `ConnectedTextureBehaviour`, calling
+  `BlockState.getAppearance`
+  ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)),
+  `BrassTunnelCTBehaviour.getDataType`.
+  sunrise-org/sunrise#1106
 - **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
   face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
   to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back

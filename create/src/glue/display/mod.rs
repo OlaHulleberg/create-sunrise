@@ -29,11 +29,6 @@
 //! Left out, the API having no way to do it:
 //! - The scoreboard and death count sources: the API reads scoreboard objectives only as
 //!   console text (`run_command_with_output`), with no typed read or write.
-//! - The display boards' text alpha (`.85`, `.975` when glowing): a block entity's text is
-//!   drawn opaque.
-//! - The glow over the link's bulb as it sends (`LinkBulbRenderer`, `bulb` draws its tube): a
-//!   block model drawn additively in a fading colour, and a block entity's model is drawn in its
-//!   own tints.
 
 mod bulb;
 pub(crate) mod carried;
@@ -248,7 +243,8 @@ impl Subsystem for Display {
         clipboard::screen_mouse_pressed(host, event)
     }
 
-    /// The display link bulbs' and the nixie signals' glows (additive world quads).
+    /// The display link bulbs' and the nixie signals' glows (additive world quads), and the
+    /// boards' text.
     fn submit_custom_geometry(
         &self,
         host: &dyn ClientHost,
@@ -256,6 +252,7 @@ impl Subsystem for Display {
     ) {
         bulb::submit_custom_geometry(host, event);
         client::render_signal_glows(host, event);
+        client::submit_boards(host, event);
     }
 
     fn input_handled(&self, host: &mut dyn ClientHost) {

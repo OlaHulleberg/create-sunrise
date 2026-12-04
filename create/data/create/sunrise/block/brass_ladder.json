@@ -3,7 +3,40 @@
   "properties": {
     "hardness": 0.4,
     "explosion_resistance": 0.4,
-    "sounds": "minecraft:copper_block"
+    "sounds": "minecraft:copper_block",
+    "skip_rendering": [
+      {
+        "faces": "horizontal",
+        "facts": {
+          "is_air": true
+        }
+      },
+      {
+        "neighbor": "minecraft:ladder",
+        "faces": [
+          "up"
+        ]
+      },
+      {
+        "neighbor": "create:andesite_ladder",
+        "faces": [
+          "up"
+        ]
+      },
+      {
+        "neighbor": "create:brass_ladder",
+        "faces": [
+          "up"
+        ]
+      },
+      {
+        "neighbor": "create:copper_ladder",
+        "faces": [
+          "up"
+        ]
+      }
+    ],
+    "supports_external_face_hiding": false
   },
   "item": true,
   "components": {
