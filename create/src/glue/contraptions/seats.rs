@@ -8,8 +8,9 @@
 //! sets the rider's height. A seat read back with its chunk or its player is claimed by the
 //! block it stands on.
 //!
-//! `entity_inside` runs inside the entity's move, where its position, ground and motion can't
-//! be read: the entity is noted there and seated or turned at the end of the level's tick.
+//! `entity_inside` and `fall_on` run inside the entity's move, where its position, ground and
+//! motion can't be read: the entity is noted there and seated or turned at the end of the
+//! level's tick.
 //! A player clicking a free seat while leading a mob seats the mob instead (`getLeashed`). A
 //! seat bounces what won't sit on it (`bounce_restitution`) and halves the fall it breaks
 //! (`SeatBlock.fallOn`).
@@ -51,6 +52,8 @@ thread_local! {
     static LOADED: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
     /// Entities inside a seat or turntable this tick (dimension, block, entity).
     static INSIDE: RefCell<Vec<(usize, [i32; 3], u32)>> = const { RefCell::new(Vec::new()) };
+    /// Entities that landed on a seat this tick (dimension, seat, entity).
+    static LANDED: RefCell<Vec<(usize, [i32; 3], u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct Seats;
@@ -86,6 +89,7 @@ impl Subsystem for Seats {
         SITS.with_borrow_mut(Vec::clear);
         LOADED.with_borrow_mut(Vec::clear);
         INSIDE.with_borrow_mut(Vec::clear);
+        LANDED.with_borrow_mut(Vec::clear);
     }
 
     /// A seat stand-in came back with its riders: taken back at the level's next tick.
@@ -311,6 +315,27 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             });
         }
     }
+    // `SeatBlock.updateEntityAfterFallOn` first: a mob that lands on a free seat sits down,
+    // even one that hops straight up again before the tick ends (a fish).
+    let landed: Vec<([i32; 3], u32)> = LANDED.with_borrow_mut(|i| {
+        let mut mine: Vec<_> = i
+            .iter()
+            .filter(|e| e.0 == dim)
+            .map(|e| (e.1, e.2))
+            .collect();
+        i.retain(|e| e.0 != dim);
+        mine.sort();
+        mine.dedup();
+        mine
+    });
+    for (pos, id) in landed {
+        let Some(e) = lv.host.entity(id) else {
+            continue;
+        };
+        if lv.create_block(pos).is_some_and(dye::is_seat) {
+            seat_inside(lv, pos, e, true);
+        }
+    }
     let inside: Vec<([i32; 3], u32)> = INSIDE.with_borrow_mut(|i| {
         let mut mine: Vec<_> = i
             .iter()
@@ -327,7 +352,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             continue;
         };
         match lv.create_block(pos) {
-            Some(b) if dye::is_seat(b) => seat_inside(lv, pos, e),
+            Some(b) if dye::is_seat(b) => seat_inside(lv, pos, e, false),
             Some(Block::Turntable) => turntable_inside(lv, pos, e),
             _ => {}
         }
@@ -360,14 +385,14 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
 
 /// `SeatBlock.updateEntityAfterFallOn`: a living mob that lands on a free seat, standing in its
 /// block, sits down.
-fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef) {
+fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef, landed: bool) {
     let kind = kind_of(lv, e);
     if e.vehicle(&*lv.host).is_some() || kind == "minecraft:player" {
         return;
     }
     let occupied = SEATS.with_borrow(|s| s.contains_key(&(lv.dim, pos)));
     let feet = e.position(&*lv.host).unwrap_or_default();
-    let on_ground = e.on_ground(&*lv.host).unwrap_or(false);
+    let on_ground = landed || e.on_ground(&*lv.host).unwrap_or(false);
     if !seat::sits_down(pos, &kind, feet, on_ground, false, occupied) || lv.host.mob(e).is_none() {
         return;
     }
@@ -560,9 +585,19 @@ impl BlockPart for SeatPart {
         }
     }
 
-    /// `SeatBlock.fallOn`: the fall counted at half its distance (the turntable's is whole).
+    /// `SeatBlock.fallOn`: the fall counted at half its distance (the turntable's is whole),
+    /// and the landing noted for `SeatBlock.updateEntityAfterFallOn`.
     fn fall_on(&self, _level: &mut dyn LevelRandomHost, event: &mut FallOnEvent<'_>) {
         if event.state.block() != key(Block::Turntable) {
+            if let Some(dim) = level_index(event.dimension) {
+                LANDED.with_borrow_mut(|l| {
+                    l.push((
+                        dim,
+                        [event.pos.x, event.pos.y, event.pos.z],
+                        event.entity as u32,
+                    ))
+                });
+            }
             event.distance = seat::fall_distance(event.distance);
         }
     }
