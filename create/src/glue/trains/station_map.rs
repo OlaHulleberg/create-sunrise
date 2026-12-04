@@ -1,7 +1,9 @@
 //! A station's marker on a filled map (`StationMapData`, `MapItemSavedDataMixin.addStationMarker`
 //! and `toggleStation`, `StationMarker`): the glue reads the map and the station's track, calls
 //! the engine's table (`create_engine::station_map`) and writes the toggle back, keeps the table
-//! in the railway's saved data and sends it to clients, which draw it through `map_decorations`.
+//! in the railway's saved data and sends clients each marker's place on its map, worked out on the
+//! server as `addStationMarker` does (a client's map knows no centre), which they draw through
+//! `map_decorations`.
 //! The marker's name label is left out: `MapDecoration` carries no text.
 
 use super::super::net;
@@ -13,16 +15,18 @@ use create_engine::station_map::Marker;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Server to client: every map id's markers (the target block of each station), sent whole on
-/// join, after a load and after a change.
+/// Server to client: every map id's markers (each one's decoration place), sent whole on join,
+/// after a load and after a change.
 pub(super) const CHANNEL: &str = "create:station_maps";
 
 /// The sprite Create's `AllMapDecorationTypes.STATION_MAP_DECORATION` draws, from the jar.
 const SPRITE: &str = "create:map/decorations/station";
 
 thread_local! {
-    /// The client's copy: each map id's target blocks.
-    static CLIENT: RefCell<HashMap<i32, Vec<[i32; 2]>>> = RefCell::new(HashMap::new());
+    /// The client's copy: each map id's decoration places.
+    static CLIENT: RefCell<HashMap<i32, Vec<[i8; 2]>>> = RefCell::new(HashMap::new());
+    /// The server's read of each marked map's centre and scale.
+    static FRAMES: RefCell<HashMap<i32, ([i32; 2], u8)>> = RefCell::new(HashMap::new());
 }
 
 /// The client left its world.
@@ -41,6 +45,7 @@ pub fn toggle(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::
     let Some((center, scale)) = map_of(lv, map) else {
         return false;
     };
+    FRAMES.with_borrow_mut(|f| f.insert(map, (center, scale)));
     let dim = lv.dim;
     let source = Place { dim, pos };
     let Some((target, name)) = with_world(|w| {
@@ -274,27 +279,40 @@ pub fn from_nbt(data: &Compound) {
     });
 }
 
-/// The marker table for a client: the map ids and their target blocks.
+/// The world opened: the maps are read again as their markers are sent.
+pub fn forget_maps() {
+    FRAMES.with_borrow_mut(HashMap::clear);
+}
+
+/// The marker table for a client: the map ids and each marker's decoration place on its map
+/// (`addStationMarker`), those off their map or on a map not yet read left out.
 fn encode() -> Vec<u8> {
-    let (ids, targets) = with_world(|w| {
-        let mut ids = Vec::new();
-        let mut targets = Vec::new();
-        for (id, markers) in w
-            .railway
-            .station_markers
-            .iter()
-            .filter(|(_, m)| !m.is_empty())
-        {
-            ids.push(*id);
-            targets.push(markers.len() as i32);
-            targets.extend(markers.iter().flat_map(|m| [m.target[0], m.target[2]]));
-        }
-        (ids, targets)
+    let (ids, places) = with_world(|w| {
+        FRAMES.with_borrow(|frames| {
+            let mut ids = Vec::new();
+            let mut places = Vec::new();
+            for (id, markers) in &w.railway.station_markers {
+                let Some(&(center, scale)) = frames.get(id) else {
+                    continue;
+                };
+                let shown: Vec<[i8; 2]> = markers
+                    .iter()
+                    .filter_map(|m| create_engine::station_map::decoration(center, scale, m.target))
+                    .collect();
+                if shown.is_empty() {
+                    continue;
+                }
+                ids.push(*id);
+                places.push(shown.len() as i32);
+                places.extend(shown.iter().flat_map(|p| p.map(i32::from)));
+            }
+            (ids, places)
+        })
     })
     .unwrap_or_default();
     let mut w = crate::platform::wire::Writer::new();
     w.put(&ids);
-    w.put(&targets);
+    w.put(&places);
     w.into_bytes()
 }
 
@@ -327,7 +345,7 @@ pub fn from_server(data: &[u8]) {
             rest.as_chunks::<2>()
                 .0
                 .iter()
-                .map(|p| [p[0], p[1]])
+                .map(|p| p.map(|v| v.clamp(i8::MIN.into(), i8::MAX.into()) as i8))
                 .collect(),
         );
     }
@@ -342,26 +360,36 @@ pub fn send_all(host: &mut dyn ServerHost, player: PlayerRef) {
     net::send_to_player(host, player, CHANNEL, &encode());
 }
 
-/// Sends the table to every player after a change or a load.
+/// Sends the table to every player after a change or a load, reading the centre and scale of
+/// each marked map not read yet.
 pub fn broadcast(lv: &mut ServerLevel<'_>) {
+    let unread: Vec<i32> = with_world(|w| {
+        FRAMES.with_borrow(|f| {
+            w.railway
+                .station_markers
+                .keys()
+                .filter(|id| !f.contains_key(id))
+                .copied()
+                .collect()
+        })
+    })
+    .unwrap_or_default();
+    for id in unread {
+        if let Some(frame) = map_of(lv, id) {
+            FRAMES.with_borrow_mut(|f| f.insert(id, frame));
+        }
+    }
     let players = lv.host.players().server_players();
     net::send_to_players(lv.host, &players, CHANNEL, &encode());
 }
 
-/// `addStationMarker`'s decoration, keyed by the map being drawn: each station's track.
+/// `addStationMarker`'s decorations on the map being drawn, placed by the server.
 pub fn decorations(map: &MapInfo<'_>, out: &mut Vec<MapDecoration>) {
     CLIENT.with_borrow(|c| {
-        let Some(markers) = c.get(&map.id) else {
+        let Some(places) = c.get(&map.id) else {
             return;
         };
-        for target in markers {
-            let Some([x, y]) = create_engine::station_map::decoration(
-                map.center,
-                map.scale,
-                [target[0], 0, target[1]],
-            ) else {
-                continue;
-            };
+        for &[x, y] in places {
             out.push(MapDecoration {
                 sprite: SPRITE.to_owned(),
                 x,
@@ -413,10 +441,12 @@ mod tests {
                     ],
                 );
             });
+            // A map centred away from 0, as a client's own copy can't tell.
+            FRAMES.with_borrow_mut(|f| f.insert(7, ([16, 0], 0)));
             client_reset();
             from_server(&encode());
             CLIENT.with_borrow(|c| {
-                assert_eq!(c.get(&7), Some(&vec![[12, -4], [20, 9]]));
+                assert_eq!(c.get(&7), Some(&vec![[-7, -7], [8, 18]]));
             });
         });
     }

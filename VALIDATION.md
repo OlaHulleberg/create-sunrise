@@ -21,6 +21,17 @@ fluid the engine has no name for was a world fluid `create:lane_test_oil` (water
 bucket), declared in a `data/create/sunrise/fluid/` file only for the run and not committed. Debug lines were used
 during the runs and removed before the commit.
 
+## Contraption put-back shape updates and station markers' map places (branch `t3/burn-down-train-curves-markers`) in game on Dev `814d486`
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player creative on the harness's headless Weston (GPU
+renderer), the mod staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=lane16-train-curves`). The rig is
+`/root/hz/a_train_setup.txt`'s track at y 101: a station at (170,101,171), two bogeys, a smooth stone deck at
+y 103 (x 170 to 176), controls, an oak door at (173,104) and an oak fence at (176,104), glued and assembled with
+`create_debug station`. Debug lines (`CREATE_DEBUG_LOG`) were used during the run and removed before the commit.
+The first marker run used a build that also carried station-name changes, since left to #798; the last row is the
+final head.
+Screenshots: `/root/hz/shots/t3-burn-down-train-curves-markers/`.
+
 | Check | Command | Result |
 |---|---|---|
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
@@ -55,6 +66,23 @@ are in `/root/hz/shots/t3/burn-down-lane-11-fluids/`. Not tried in game: a packa
 (engine tests for the abort and for the commit into a packager gone), a dedicated server or a second client, and another mod's `.smod` (the fluid came from this mod's data under an id the
 engine does not name). Particles of a fluid the engine does not name are not drawn
 (`API_GAPS.md`, a fluid's still sprite and tint).
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1385 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | fmt, clippy `--locked`, `test --locked` (63), `registry --out ../../create --check` | Pass |
+| `tools/create-fuzz/rust/` | fmt, `clippy --release --all-targets -D warnings`, `test --release` (173) | Pass |
+
+| Case | Result |
+|---|---|
+| After assembly, an oak fence set by `/setblock` at (177,104,170), beside the carried fence's cell | It stood with `west=false` |
+| Disassembly | Both door halves were back (`half=lower`, `half=upper`). The carried fence landed with `east=true`, fitted to the world fence before it was written. The world fence grew `west=true` from the write's own neighbour shape update. The deck and controls were back (`disassembled_top.png`) |
+| An observer at (171,103,169) facing the deck cell (171,103,170), a copper bulb behind it, and an observer at (174,103,169) facing west (its side to the deck), a bulb at its output | On disassembly the first bulb toggled (lit to unlit): the facing observer saw the cell come back, as `setBlock` without `UPDATE_KNOWN_SHAPE` does in Create. The sideways observer's bulb stayed lit, so nothing pulsed it |
+| A mechanical bearing on a creative motor carrying planks, oak stairs, an oak fence and a metal girder (glued), assembled by a click and landed by taking the motor away; a world fence set beside where the carried fence would land | It landed turned 180°, so the carried fence was carried with `east=false`. It landed with `east=true` beside the world fence, and the world fence grew `west=true`. The stairs, planks and girder (`axis=y,bottom=true,top=true`) came back, and nothing dropped (`bearing_landed.png`) |
+| A filled map (map 0, centre 128,128 on the server) and the station named A clicked with it | Before the fix the client's map read centre `[0, 0]` (logged from `map_decorations`), so the marker fell off the map and wasn't drawn. Now the server places it: the red marker sits on the track (`marker_a_drawn_crop.png`). |
+| The final head, the world reopened with a station's marker saved on map 0, a filled map 0 held | The marker is drawn on the track (`final_marker_held_crop.png`) |
+
+Not run in game: a framed map after this change (`decorations` draws held and framed maps alike).
 
 ## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
 

@@ -331,15 +331,8 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         // `Train.disassemble` -> `CarriageContraptionEntity.disassemble` -> `Contraption.
         // addBlocksToWorld` (`Train.java:757-777`, `Contraption.java:1104-1206`): sturdy blocks
         // first, one that can't be broken or won't be placed drops, the rest break what stands
-        // there. Without shape updates, as they were carried: a door's half put back before its
-        // other half stays.
-        let placed = crate::glue::contraptions::put_back_blocks_with_flags(
-            lv,
-            &blocks,
-            update_all()
-                | crate::platform::BlockUpdateFlags::KNOWN_SHAPE
-                | crate::platform::BlockUpdateFlags::MOVE_BY_PISTON,
-        );
+        // there.
+        let placed = crate::glue::contraptions::put_back_blocks(lv, &blocks);
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
     }

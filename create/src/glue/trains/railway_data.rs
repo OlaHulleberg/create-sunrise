@@ -99,6 +99,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
         put_trains(w, saved_trains)
     })
     .unwrap_or_default();
+    super::station_map::forget_maps();
     super::station_map::from_nbt(&data);
     for (id, c) in ids {
         cargo::from_nbt(lv, id, c.as_ref());

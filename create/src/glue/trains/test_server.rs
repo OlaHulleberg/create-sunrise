@@ -1041,6 +1041,16 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
+    /// The test level has no block shapes: every state already fits.
+    fn level_update_from_neighbour_shapes(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        state: BlockState,
+    ) -> Result<BlockState, LevelWriteError> {
+        Ok(state)
+    }
+
     /// Breaks what is at `pos` into air, as `Level.destroyBlock` does; nothing breaks where
     /// there is air or the write is refused.
     fn level_destroy_block(

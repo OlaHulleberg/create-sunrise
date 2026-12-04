@@ -803,7 +803,7 @@ pub(crate) fn unbreakable(host: &dyn Host, state: BlockState) -> bool {
 
 /// Puts `blocks` (world positions) back (`Contraption.addBlocksToWorld`) with the flags the
 /// moving structures use (`UPDATE_MOVE_BY_PISTON | UPDATE_ALL`); see [`put_back_blocks_with_flags`].
-fn put_back_blocks(
+pub(crate) fn put_back_blocks(
     lv: &mut ServerLevel<'_>,
     blocks: &[([i32; 3], u32)],
 ) -> std::collections::HashSet<[i32; 3]> {
@@ -812,7 +812,8 @@ fn put_back_blocks(
 }
 
 /// Puts `blocks` (world positions) back (`Contraption.addBlocksToWorld`): the sturdy ones first,
-/// then the brittle ones that hang on them. A passable cell takes a block without breaking anything; a block
+/// each fitted to the blocks around it (`Contraption.java:1123-1126`), then the brittle ones that
+/// hang on them. A passable cell takes a block without breaking anything; a block
 /// that can't be broken there, or a brittle block meeting something else, drops the moving
 /// block (`Contraption.java:1130-1141` emits particles and drops, then `continue`s with no `setBlock`); anything else there is broken
 /// (dropping) for it, and a refused break or placement drops the moving block instead of
@@ -837,6 +838,8 @@ trait Landing {
     /// Whether `state` is brittle (`BlockMovementChecks.isBrittle`).
     fn brittle(&self, state: u32) -> bool;
     fn cell(&self, p: [i32; 3]) -> Dest;
+    /// `state.updateShape` from each side, against the blocks around `p`.
+    fn fit(&mut self, p: [i32; 3], state: u32) -> u32;
     /// Set waterlogging from the destination snapshot without reading the world.
     fn with_waterlogged(&self, state: u32, water: bool) -> u32;
     /// `Level.destroyBlock(p, true)`; false when the block was not broken.
@@ -859,6 +862,7 @@ fn land_blocks(
             if world.brittle(state) != brittles {
                 continue;
             }
+            let state = if brittles { state } else { world.fit(p, state) };
             let dest = world.cell(p);
             if !dest.free && (brittles || dest.unbreakable || !world.destroy(p)) {
                 world.drop_block(p, state);
@@ -903,6 +907,16 @@ impl Landing for Cells<'_, '_> {
             unbreakable,
             water_source: super::server::is_water_source(&*self.lv.host, s),
         }
+    }
+
+    fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
+        let Some(s) = unnum(state) else {
+            return state;
+        };
+        self.lv
+            .level
+            .update_from_neighbour_shapes(&mut *self.lv.host, p, s)
+            .map_or(state, num)
     }
 
     fn with_waterlogged(&self, state: u32, water: bool) -> u32 {
@@ -1539,6 +1553,8 @@ mod tests {
         unbreakable: HashSet<[i32; 3]>,
         keeps: HashSet<[i32; 3]>,
         refuses: HashSet<[i32; 3]>,
+        fits: HashMap<u32, u32>,
+        fitted: Vec<[i32; 3]>,
         log: Vec<String>,
     }
 
@@ -1552,6 +1568,10 @@ mod tests {
                 unbreakable: self.unbreakable.contains(&p),
                 water_source: self.water_sources.contains(&p),
             }
+        }
+        fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
+            self.fitted.push(p);
+            self.fits.get(&state).copied().unwrap_or(state)
         }
         fn with_waterlogged(&self, state: u32, water: bool) -> u32 {
             match super::super::server::waterlogged_value(matches!(state, DRY | WET), water) {
@@ -1778,6 +1798,19 @@ mod tests {
         let written = land_blocks(&mut w, &[(A, 1), (B, 2)]);
         assert_eq!(w.log, vec![format!("set {B:?} 2"), format!("set {A:?} 1")]);
         assert_eq!(written, HashSet::from([A, B]));
+    }
+
+    #[test]
+    fn only_sturdy_blocks_are_fitted_to_their_neighbours() {
+        let mut w = Fake {
+            brittle: HashSet::from([1]),
+            free: HashSet::from([A, B]),
+            fits: HashMap::from([(2, 3), (1, 4)]),
+            ..Fake::default()
+        };
+        land_blocks(&mut w, &[(A, 1), (B, 2)]);
+        assert_eq!(w.fitted, [B]);
+        assert_eq!(w.log, vec![format!("set {B:?} 3"), format!("set {A:?} 1")]);
     }
 
     #[test]
