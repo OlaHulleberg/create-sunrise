@@ -77,6 +77,8 @@ struct Placed {
     shape: Arc<Shape>,
     /// Where its structure was at the end of the last tick.
     now: ([f64; 3], [f64; 4]),
+    /// Where its structure stands, as placed last.
+    pose: Pose,
     tick: i64,
 }
 
@@ -138,6 +140,22 @@ thread_local! {
 /// The carrier standing in for `owner` in level `dim` (a carriage's renderer draws through it).
 pub fn carrier(dim: usize, owner: Owner) -> Option<EntityRef> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.entity))
+}
+
+/// Where structure `owner` in level `dim` stands, as placed last in a level tick.
+pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
+    PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))
+}
+
+/// Whether the structure an anchor keeps as `owner` (not a cart's or a carriage's) has a block at
+/// offset `local`.
+pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
+    anchored_blocks(dim, owner).iter().any(|(o, _)| *o == local)
+}
+
+/// The structure the carrier `entity` (a stand-in, or a cart's rider) carries.
+pub fn owner_of(entity: u32) -> Option<(usize, Owner)> {
+    CARRIERS.with_borrow(|c| c.get(&entity).copied())
 }
 
 /// A structure's blocks (offsets and states), for telling whether its boxes must be made again.
@@ -216,6 +234,7 @@ impl Subsystem for Colliders {
         LOADED.with_borrow_mut(HashMap::clear);
         STRAYS.with_borrow_mut(Vec::clear);
         contacts::world_closed();
+        super::moving_seats::forget();
     }
 
     /// A stand-in came back from its chunk's save: its structure takes it again as it places its
@@ -289,6 +308,7 @@ impl Subsystem for Colliders {
         });
         contacts::publish_carriers(lv, placing.iter().map(|p| p.carrier.id()).collect());
         contacts::server_pass(lv, &placing);
+        super::moving_seats::tick(lv);
     }
 }
 
@@ -335,6 +355,11 @@ pub fn apply_to(host: &mut dyn ServerHost, entity: EntityRef) {
 /// `AbstractContraptionEntity.moveCollidedEntitiesOnDisassembly`: as structure `owner`'s blocks
 /// go back into the world at `placed`, the bodies standing on its boxes go onto them.
 pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
+    super::moving_seats::landed(lv, owner, |o| {
+        placed
+            .to_world(o.map(|v| f64::from(v) + 0.5))
+            .map(|v| v.floor() as i32)
+    });
     let Some((carrier, frame)) = PLACED.with_borrow(|m| {
         let p = m.get(&(lv.dim, owner))?;
         let frame = Frame {
@@ -612,6 +637,7 @@ pub fn place(
                 next: (to, unit(turn)),
                 shape,
                 now: reported,
+                pose,
                 tick: now,
             },
         )

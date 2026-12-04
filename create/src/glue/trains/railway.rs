@@ -96,6 +96,7 @@ impl Subsystem for Trains {
     ) -> crate::platform::Flow {
         if !event.mounting && event.vehicle_kind == "minecraft:item_display" {
             riding::dismounted(host, event.vehicle);
+            crate::glue::contraptions::moving_seats::dismounted(host, event.vehicle);
         }
         crate::platform::Flow::Continue
     }

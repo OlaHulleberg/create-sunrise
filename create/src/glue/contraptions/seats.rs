@@ -166,7 +166,7 @@ pub fn seated_mob(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef> {
 
 /// `SeatBlock.getLeashed`: a mob within 10 blocks of the player's box that the player holds on
 /// a leash and that may sit (`canBePickedUp`), which sits in the player's place.
-fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityRef> {
+pub(crate) fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityRef> {
     let host = &*lv.host;
     let [min, max] = player.bounding_box(host)?;
     let near = lv
@@ -178,6 +178,18 @@ fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityRef> {
             && seat::can_sit(&kind_of(lv, *e))
             && matches!(e.leash_holder(host), Some(LeashHolder::Entity(h)) if h.id() == player.id())
     })
+}
+
+/// `SeatBlock.isSeatOccupied`: a seat stand-in stands at the block.
+pub(crate) fn occupied(dim: usize, pos: [i32; 3]) -> bool {
+    SEATS.with_borrow(|s| s.contains_key(&(dim, pos)))
+}
+
+/// The rider of the seat stand-in at the block, if one sits there.
+pub(crate) fn rider_on(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef> {
+    let seat = SEATS.with_borrow(|s| s.get(&(lv.dim, pos)).copied())?;
+    let stand = lv.host.entity(seat.id)?;
+    crate::glue::passengers(stand, &*lv.host)?.first().copied()
 }
 
 pub(crate) fn is_seat(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
@@ -192,7 +204,7 @@ fn kind_of(lv: &ServerLevel<'_>, e: EntityRef) -> String {
 
 /// `SeatBlock.sitDown`: a seat at the block, `rider` on it (off what it rode first, as
 /// `startRiding` does). Whether it sat.
-fn sit_down(lv: &mut ServerLevel<'_>, pos: [i32; 3], rider: EntityRef) -> bool {
+pub(crate) fn sit_down(lv: &mut ServerLevel<'_>, pos: [i32; 3], rider: EntityRef) -> bool {
     if rider.vehicle(&*lv.host).is_some() {
         rider.stop_riding(&mut *lv.host);
     }

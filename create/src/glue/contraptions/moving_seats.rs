@@ -1,0 +1,358 @@
+//! Sitting on a moving structure's seats (`Contraption.seats`, `AbstractContraptionEntity`): a
+//! click on one of its seats seats the player, or the mob they lead (`handlePlayerInteraction`,
+//! `addSittingPassenger`), and a seat's rider rides along as the structure moves and turns
+//! (`positionRider`, `getPassengerPosition`). Create seats them on the contraption entity; here,
+//! as a carriage's seats do (`trains::riding`), on an empty item display tagged
+//! `create.contraption_seat` that the server puts at the seat each tick. Getting off puts the
+//! rider where Create does (`ContraptionDismountLocation`). As a structure assembles, whoever sits
+//! on one of its seats rides along on it (`Contraption.moveSeat`); as it is put back, its riders sit
+//! on the seats placed (`addPassengersToWorld`), the others getting off.
+//!
+//! Riders are not saved with the structure (`seatMapping`): a stand-in that comes back with its
+//! chunk or a player's file is discarded, its rider let off. A mob's own vehicle attachment can't
+//! be read, so a mob on a turned seat sits as one whose attachment is at its feet.
+
+use super::super::server::ServerLevel;
+use super::colliders::{self, Owner};
+use crate::glue::names::Named as _;
+use crate::platform::{Compound, EntityRef, PlayerRef, Tag};
+use create_engine::moving_use::{self as mu, SeatClick};
+use create_engine::seat::{self, Body};
+use std::cell::RefCell;
+
+/// The tag on the stand-ins.
+pub const TAG: &str = "create.contraption_seat";
+
+/// Ticks between sweeps for stand-ins that came back with their chunks.
+const SWEEP_TICKS: i64 = 40;
+
+/// Ticks a rider an assembly took waits for its structure to stand.
+const BOARDING_TICKS: i64 = 4;
+
+/// A rider on a moving seat: the structure, the seat's offset in it, the stand-in and who rides it.
+#[derive(Clone, Copy, Debug)]
+struct Seated {
+    dim: usize,
+    owner: Owner,
+    local: [i32; 3],
+    stand: u32,
+    rider: EntityRef,
+    body: Body,
+    player: Option<u128>,
+}
+
+/// The structure a seat taken along by an assembly is found on: by the key its anchor keeps it
+/// under (a clock's either hand), or its owner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Boarding {
+    Key([i32; 3]),
+    Owner(Owner),
+}
+
+/// A rider of a world seat an assembly took: its level, the structure, the seat's offset, and
+/// the tick it was taken.
+#[derive(Clone, Copy, Debug)]
+struct Board {
+    dim: usize,
+    on: Boarding,
+    local: [i32; 3],
+    rider: EntityRef,
+    at: i64,
+}
+
+thread_local! {
+    static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
+    static BOARDING: RefCell<Vec<Board>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn forget() {
+    SEATED.with_borrow_mut(Vec::clear);
+    BOARDING.with_borrow_mut(Vec::clear);
+}
+
+/// The stand-in's compound: tagged as ours, gliding between moves.
+fn stand_nbt() -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("teleport_duration".into(), Tag::Int(2));
+    nbt.insert(
+        "Tags".into(),
+        Tag::List(vec![
+            Tag::String(TAG.into()),
+            Tag::String(crate::glue::trains::riding::session_tag().as_str().into()),
+        ]),
+    );
+    nbt
+}
+
+/// The body `rider` sits with: its box's height, a player's vehicle attachment, Create's offset
+/// for its kind.
+fn body(lv: &ServerLevel<'_>, rider: EntityRef) -> Body {
+    let host = &*lv.host;
+    let kind = rider.kind(host).map(|k| k.name(host)).unwrap_or_default();
+    let y_size = rider
+        .bounding_box(host)
+        .map_or(1.8, |[min, max]| max[1] - min[1]);
+    let attach = if kind == "minecraft:player" {
+        create_engine::train_controls::PLAYER_ATTACHMENT
+    } else {
+        0.0
+    };
+    Body {
+        y_size,
+        attach,
+        custom: seat::custom_offset(&kind),
+    }
+}
+
+/// Where the stand-in goes for a rider with `body` on the seat at `local` of a structure at
+/// `pose`: the game puts the rider's feet its vehicle attachment under it.
+fn stand_at(pose: &create_engine::collider::Pose, local: [i32; 3], body: Body) -> [f64; 3] {
+    let feet = seat::moving_feet(pose, local, body);
+    [feet[0], feet[1] + body.attach, feet[2]]
+}
+
+/// The structure a player clicked owns the seat at `local`: the clocks' hand holding it, a gantry's
+/// by its start, a cart's by its rider.
+pub(super) fn owner_at(dim: usize, key: [i32; 3], local: [i32; 3]) -> Option<Owner> {
+    [
+        Owner::Anchor(key, 0),
+        Owner::Anchor(key, 1),
+        Owner::Gantry(key),
+    ]
+    .into_iter()
+    .find(|o| colliders::pose(dim, *o).is_some() && colliders::anchored_has(dim, *o, local))
+}
+
+/// `handlePlayerInteraction`'s seat branch: a player clicked the seat at `local` of structure
+/// `owner`. Whether the click was taken.
+pub(super) fn click(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    owner: Owner,
+    local: [i32; 3],
+) -> bool {
+    let dim = lv.dim;
+    let me = player.entity();
+    let rides = me.vehicle(&*lv.host).is_some();
+    let occupant = SEATED.with_borrow(|s| {
+        s.iter()
+            .find(|s| s.dim == dim && s.owner == owner && s.local == local)
+            .map(|s| s.player.is_some())
+    });
+    match mu::seat_click(rides, occupant) {
+        SeatClick::Refused => return false,
+        SeatClick::EjectThenSit => {
+            let taken = SEATED.with_borrow_mut(|s| {
+                let i = s
+                    .iter()
+                    .position(|s| s.dim == dim && s.owner == owner && s.local == local)?;
+                Some(s.remove(i))
+            });
+            if let Some(s) = taken {
+                let_off(lv, s);
+            }
+        }
+        SeatClick::Sit => {}
+    }
+    let rider = super::seats::leashed(lv, me).unwrap_or(me);
+    sit(lv, owner, local, rider);
+    true
+}
+
+/// `addSittingPassenger`: `rider` sits on the seat at `local` of structure `owner`. Whether it sat.
+fn sit(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3], rider: EntityRef) -> bool {
+    let dim = lv.dim;
+    let Some(pose) = colliders::pose(dim, owner) else {
+        return false;
+    };
+    if rider.vehicle(&*lv.host).is_some() {
+        rider.stop_riding(&mut *lv.host);
+    }
+    let body = body(lv, rider);
+    let Ok(Some(stand)) = lv.level.summon(
+        &mut *lv.host,
+        "minecraft:item_display",
+        stand_at(&pose, local, body),
+        stand_nbt(),
+    ) else {
+        return false;
+    };
+    if rider.start_riding(&mut *lv.host, stand, true).is_err() {
+        stand.discard(&mut *lv.host);
+        return false;
+    }
+    let player = rider
+        .uuid(&mut *lv.host)
+        .filter(|u| lv.host.player(*u).is_some());
+    if let Some(uuid) = player {
+        crate::glue::advancements::seated(&mut *lv.host, uuid);
+    }
+    SEATED.with_borrow_mut(|s| {
+        s.push(Seated {
+            dim,
+            owner,
+            local,
+            stand: stand.id(),
+            rider,
+            body,
+            player,
+        })
+    });
+    true
+}
+
+/// The rider of `s` gets off where Create lets them off (`ContraptionDismountLocation`), and its
+/// stand-in goes.
+fn let_off(lv: &mut ServerLevel<'_>, s: Seated) {
+    let Some(stand) = lv.host.entity(s.stand) else {
+        return;
+    };
+    if let Some(pose) = colliders::pose(s.dim, s.owner) {
+        let at = seat::moving_dismount(&pose, s.local, s.body);
+        stand.teleport_to(&mut *lv.host, at, None);
+        if let Some(uuid) = s.player {
+            crate::glue::advancements::let_off(&mut *lv.host, uuid, at);
+        }
+    }
+    stand.eject_passengers(&mut *lv.host);
+    stand.discard(&mut *lv.host);
+}
+
+/// A rider got off `vehicle`: if it is one of ours, it moves first to where Create lets them off,
+/// so the game puts them there.
+pub(crate) fn dismounted(host: &mut dyn crate::platform::ServerHost, vehicle: u32) {
+    let Some(s) = SEATED.with_borrow(|s| s.iter().find(|s| s.stand == vehicle).copied()) else {
+        return;
+    };
+    let Some(pose) = colliders::pose(s.dim, s.owner) else {
+        return;
+    };
+    let at = seat::moving_dismount(&pose, s.local, s.body);
+    if let Some(stand) = host.entity(vehicle) {
+        stand.teleport_to(host, at, None);
+    }
+    if let Some(uuid) = s.player {
+        crate::glue::advancements::let_off(host, uuid, at);
+    }
+}
+
+/// `Contraption.moveSeat`: an assembly takes the seats at `seats` (offsets, from `origin` in the
+/// world) along, and whoever sits on one rides on with the structure, seated once it stands.
+pub(crate) fn boarding(
+    lv: &ServerLevel<'_>,
+    on: Boarding,
+    origin: [i32; 3],
+    seats: impl IntoIterator<Item = [i32; 3]>,
+) {
+    let dim = lv.dim;
+    for o in seats {
+        let world = [0, 1, 2].map(|i| origin[i] + o[i]);
+        if let Some(rider) = super::seats::rider_on(lv, world) {
+            let at = lv.game_time();
+            BOARDING.with_borrow_mut(|b| {
+                b.push(Board {
+                    dim,
+                    on,
+                    local: o,
+                    rider,
+                    at,
+                })
+            });
+        }
+    }
+}
+
+/// The offsets of the seats among `blocks` (offsets and states).
+pub(crate) fn seats_among(
+    host: &dyn crate::platform::Host,
+    blocks: impl IntoIterator<Item = ([i32; 3], Option<crate::platform::BlockState>)>,
+) -> Vec<[i32; 3]> {
+    blocks
+        .into_iter()
+        .filter(|(_, s)| {
+            s.is_some_and(|s| {
+                host.block_state_string(s).is_some_and(|t| {
+                    let name = super::super::states::split(&t).0;
+                    name.starts_with("create:") && name.ends_with("_seat")
+                })
+            })
+        })
+        .map(|(o, _)| o)
+        .collect()
+}
+
+/// `addPassengersToWorld`: structure `owner` was put back, each of its blocks at `place(offset)`.
+/// A rider whose seat landed on a free seat block sits there; the others get off.
+pub(crate) fn landed(lv: &mut ServerLevel<'_>, owner: Owner, place: impl Fn([i32; 3]) -> [i32; 3]) {
+    let dim = lv.dim;
+    let riders: Vec<Seated> = SEATED.with_borrow_mut(|s| {
+        let (mine, rest) = std::mem::take(s)
+            .into_iter()
+            .partition(|s| s.dim == dim && s.owner == owner);
+        *s = rest;
+        mine
+    });
+    for s in riders {
+        let rider = s.rider;
+        let_off(lv, s);
+        let at = place(s.local);
+        if super::seats::is_seat(lv, at) && !super::seats::occupied(dim, at) {
+            super::seats::sit_down(lv, at, rider);
+        }
+    }
+}
+
+/// The level's tick, after its structures stood (`colliders`): those an assembly took a seat of
+/// take its rider, and each stand-in moves to its seat, going when it has no rider or its
+/// structure is gone.
+pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    if lv.game_time() % SWEEP_TICKS == 0 {
+        let now = crate::glue::trains::riding::session_tag();
+        lv.run_command(&format!(
+            "kill @e[type=minecraft:item_display,tag={TAG},tag=!{now}]"
+        ));
+    }
+    // A structure stands once its own tick placed it: a cart's from its next tick on.
+    let now = lv.game_time();
+    let boarding: Vec<Board> = BOARDING.with_borrow_mut(|b| {
+        let (mine, rest) = std::mem::take(b).into_iter().partition(|e| e.dim == dim);
+        *b = rest;
+        mine
+    });
+    for b in boarding {
+        let owner = match b.on {
+            Boarding::Owner(o) => colliders::pose(dim, o).map(|_| o),
+            Boarding::Key(key) => owner_at(dim, key, b.local),
+        };
+        match owner {
+            Some(owner) => {
+                sit(lv, owner, b.local, b.rider);
+            }
+            None if now - b.at < BOARDING_TICKS => BOARDING.with_borrow_mut(|v| v.push(b)),
+            None => {}
+        }
+    }
+    let mine: Vec<Seated> =
+        SEATED.with_borrow(|s| s.iter().filter(|s| s.dim == dim).copied().collect());
+    for s in mine {
+        let stand = lv.host.entity(s.stand);
+        let ridden = stand.is_some_and(|e| {
+            crate::glue::passengers(e, &*lv.host)
+                .is_some_and(|p| p.iter().any(|r| r.id() == s.rider.id()))
+        });
+        let pose = colliders::pose(dim, s.owner);
+        match (stand, pose) {
+            (Some(e), Some(pose)) if ridden => {
+                let to = stand_at(&pose, s.local, s.body);
+                if e.position(&*lv.host) != Some(to) {
+                    e.teleport_to(&mut *lv.host, to, None);
+                }
+            }
+            _ => {
+                SEATED.with_borrow_mut(|v| v.retain(|v| v.stand != s.stand));
+                let_off(lv, s);
+            }
+        }
+    }
+}

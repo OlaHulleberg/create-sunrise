@@ -66,6 +66,7 @@ pub(super) const COAL: &str = "minecraft:coal";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
+pub(in crate::glue) const BASIN: &str = "create:basin";
 pub(in crate::glue) const PORTABLE_FLUID_INTERFACE: &str =
     "create:portable_fluid_interface[facing=north,powered=false]";
 pub(in crate::glue) const PORTABLE_STORAGE_INTERFACE: &str =
@@ -122,7 +123,7 @@ pub(super) const TRACK_TW_TURN: &str = "create:track[shape=tw,turn=true,waterlog
 /// A nether portal block in the plane of x, and in the plane of z.
 pub(super) const PORTAL_X: &str = "minecraft:nether_portal[axis=x]";
 pub(super) const PORTAL_Z: &str = "minecraft:nether_portal[axis=z]";
-const CART_STATES: [(&str, u16); 59] = [
+const CART_STATES: [(&str, u16); 60] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -140,6 +141,7 @@ const CART_STATES: [(&str, u16); 59] = [
     (CONTROLS, 0),
     (ROLLER, 0),
     (FLUID_TANK, 0),
+    (BASIN, 0),
     (PORTABLE_FLUID_INTERFACE, 0),
     (PORTABLE_STORAGE_INTERFACE, 0),
     (DEPLOYER, 0),
@@ -1031,6 +1033,15 @@ impl LevelBlocksBackend for TestServer {
         self.blocks.get(&pos).copied().or(self.fill)
     }
 
+    fn level_block_property(&self, level: LevelRef, pos: [i32; 3], key: &str) -> Option<&str> {
+        let state = self.level_block_state(level, pos)?;
+        let text = self.states.iter().find(|(_, s)| *s == state)?.0;
+        states::split(text)
+            .1
+            .into_iter()
+            .find_map(|(k, v)| (k == key).then_some(v))
+    }
+
     fn level_with_capability_site(
         &self,
         at: BlockSide,
@@ -1125,6 +1136,16 @@ impl LevelBlocksBackendMut for TestServer {
             self.dropped_items.push((at, name));
         }
         Ok(Some(Vec::new()))
+    }
+
+    /// A tank's group joins its blocks' textures, which the fake does not draw.
+    fn level_set_connection_group(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: Option<u64>,
+    ) -> Result<bool, crate::platform::LevelWriteError> {
+        Ok(true)
     }
 
     fn level_set_block(

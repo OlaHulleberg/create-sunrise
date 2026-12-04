@@ -7,7 +7,8 @@
 //!
 //! The other behaviours Create registers on its own blocks are here too: contraption controls
 //! (`ContraptionControlsMovingInteraction`), a deployer's (`DeployerMovingInteraction`) and a
-//! depot's (`MountedDepotInteractionBehaviour`).
+//! depot's (`MountedDepotInteractionBehaviour`). A seat takes the click before any of them
+//! (`AbstractContraptionEntity.handlePlayerInteraction`), unless a wrench is in hand.
 
 /// A block of the structure as the rule reads it: its id and its state's properties.
 #[derive(Clone, Copy, Debug)]
@@ -545,5 +546,52 @@ mod tests {
     fn random_pitch_spans_point_nine_to_one() {
         assert_eq!(Pitch::Random.value(0.0), 0.9);
         assert!((Pitch::Random.value(1.0) - 1.0).abs() < 1e-6);
+    }
+}
+
+/// `handlePlayerInteraction`: a click on one of the structure's seats (`Contraption.seats`) is the
+/// seat's, unless the hand holds a wrench; then the block's behaviour and storage take it.
+pub fn seat_takes(seat: bool, wrench: bool) -> bool {
+    seat && !wrench
+}
+
+/// What a click on a moving seat does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatClick {
+    /// Nothing: the player rides something already, or a player sits there.
+    Refused,
+    /// The player (or the mob they lead) sits down.
+    Sit,
+    /// The mob sitting there is let off first (at its passenger position), then the player sits.
+    EjectThenSit,
+}
+
+/// `handlePlayerInteraction`'s seat branch for a player who `rides` something already, on a seat
+/// whose rider is `occupant` (`Some(true)` for a player).
+pub fn seat_click(rides: bool, occupant: Option<bool>) -> SeatClick {
+    match (rides, occupant) {
+        (true, _) | (_, Some(true)) => SeatClick::Refused,
+        (false, Some(false)) => SeatClick::EjectThenSit,
+        (false, None) => SeatClick::Sit,
+    }
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrench_passes_a_seat_click_on_to_the_block() {
+        assert!(seat_takes(true, false));
+        assert!(!seat_takes(true, true));
+        assert!(!seat_takes(false, false));
+    }
+
+    #[test]
+    fn a_rider_or_a_seated_player_refuses_and_a_seated_mob_gets_off() {
+        assert_eq!(seat_click(true, None), SeatClick::Refused);
+        assert_eq!(seat_click(false, Some(true)), SeatClick::Refused);
+        assert_eq!(seat_click(false, Some(false)), SeatClick::EjectThenSit);
+        assert_eq!(seat_click(false, None), SeatClick::Sit);
     }
 }

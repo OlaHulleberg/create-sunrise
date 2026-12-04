@@ -1781,13 +1781,14 @@ fn use_packager(
         unwrap(&mut lv, dim, pos, &stack, false);
         automation::sync(&mut lv);
         stock::stock_check(&mut lv, dim, pos);
+        let (sound, volume, pitch) = create_engine::moving_use::DEPOT_PLOP;
         let _ = lv.level.play_sound(
             &mut *lv.host,
-            "create:depot_plop",
+            sound,
             center(pos),
             SoundSource::Blocks,
-            1.0,
-            1.0,
+            volume,
+            pitch,
             None,
         );
         return Some(InteractionResult::Success);

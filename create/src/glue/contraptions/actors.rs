@@ -889,6 +889,11 @@ pub(super) fn carry(
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
     let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
+    let seats = super::moving_seats::seats_among(
+        &*lv.host,
+        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
+    );
+    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
     for (o, state) in blocks {
         if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             carried.actors.push(a);
@@ -1582,7 +1587,8 @@ trait HeldRelease<T> {
     /// A block entity found in the world.
     type Entity: Copy;
     /// The deployer that waited for its block at `p`, taken with what else waited there: the
-    /// tank parts staged at `tank_cells`.
+    /// tank parts staged at `tank_cells`. A deployer or tank block written there whose change
+    /// notice is still to come keeps what waits for it.
     fn staged_held(
         &mut self,
         p: [i32; 3],
@@ -1621,10 +1627,23 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         tank_cells: &[[i32; 3]],
     ) -> Option<create_engine::deployer::Deployer> {
         let dim = self.0.dim;
+        // A block written back whose change notice is still to come (it follows the level
+        // tick) takes what waited for it then, as `read` takes `deferredInventoryList`.
+        let waiting = |b: Block, c: [i32; 3]| self.0.create_block(c) == Some(b);
+        let tanks: Vec<bool> = tank_cells
+            .iter()
+            .map(|&c| waiting(Block::FluidTank, c))
+            .collect();
+        let deployer = waiting(Block::Deployer, p);
         with_world(|w| {
             let d = &mut w.dims[dim];
-            for cell in tank_cells {
-                d.tanks.arriving.remove(cell);
+            for (cell, tank) in tank_cells.iter().zip(tanks) {
+                if !tank || d.tanks.parts.contains_key(cell) {
+                    d.tanks.arriving.remove(cell);
+                }
+            }
+            if deployer && !d.deployers.contains_key(&p) {
+                return None;
             }
             d.deployer_saved_remove(p)
         })
@@ -1740,8 +1759,8 @@ fn held_list_drops(
 }
 
 /// The release of what block entities held, each entry `o` at `place(o)`. A deployer's hand
-/// left behind drops: what still waited for its block when staged by [`expect_back`] or
-/// [`expect_cart_held`], else what it carried. A vanilla block entity's saved data loads back
+/// left behind drops: what still waited for a cell no deployer was written to when staged by
+/// [`expect_back`] or [`expect_cart_held`], else what it carried. A vanilla block entity's saved data loads back
 /// into a non-Create block entity of the kind it came from where a block was written
 /// (`placed`) and takes it, else its `Items` drop (a block entity of another kind there, as a
 /// chest replaced by a furnace as the contraption landed, never has its data replaced). A
@@ -4438,6 +4457,20 @@ fn click_moving(
     };
     let (name, _) = states::split(&text);
     let block = create_info(super::num(state)).map(|(b, _)| b);
+    let seat = block.is_some_and(create_engine::dye::is_seat);
+    let wrench = crate::glue::items::held(&*lv.host, player, crate::platform::Hand::Main)
+        .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, &s) == "create:wrench");
+    if mu::seat_takes(seat, wrench) {
+        let owner = match clicked {
+            Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
+            Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
+        };
+        let handled = owner.is_some_and(|o| super::moving_seats::click(lv, player, o, local));
+        if handled && let Some(l) = lv.host.living(player.entity()) {
+            let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+        }
+        return;
+    }
     let tags = lv.host.tags();
     let kind = mu::interactor(name, block, |tag| {
         crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)

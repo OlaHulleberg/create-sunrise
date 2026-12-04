@@ -39,7 +39,7 @@ thread_local! {
 }
 
 /// The tag every stand-in made since the world opened carries.
-fn session_tag() -> String {
+pub(crate) fn session_tag() -> String {
     let n = SESSION.get();
     let n = if n == 0 {
         let t = std::time::SystemTime::now()

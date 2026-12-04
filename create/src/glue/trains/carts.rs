@@ -1795,6 +1795,15 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         &mut extras,
     );
     actors::return_refused_stored(lv, pos, &refused, &mut storage);
+    {
+        use crate::glue::contraptions::{colliders::Owner, moving_seats};
+        let seats = moving_seats::seats_among(
+            &*lv.host,
+            blocks.iter().map(|(o, s)| (*o, super::car_state(*s))),
+        );
+        let on = moving_seats::Boarding::Owner(Owner::Cart(nc.entity.id()));
+        moving_seats::boarding(lv, on, pos, seats);
+    }
     let held = actors::held_to_nbt(lv, key);
     if !refused.is_empty() && blocks.iter().all(|(o, s)| *o == [0, 0, 0] || is_anchor(*s)) {
         // Nothing left the world: its glue goes back and no contraption rides the cart.
@@ -2102,6 +2111,9 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
         }
     }
     actors::release_extras(lv, &mut carried, place, |p| placed.contains_key(&p));
+    if let Some((_, owner)) = crate::glue::contraptions::colliders::owner_of(rider.id()) {
+        crate::glue::contraptions::moving_seats::landed(lv, owner, place);
+    }
     let drops: Vec<_> = drops
         .into_iter()
         .filter_map(|(pos, stack)| {

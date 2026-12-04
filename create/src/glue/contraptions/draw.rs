@@ -1929,6 +1929,26 @@ pub fn use_key(
     };
     if !p.controls {
         event.swing_hand = false;
+        // `handlePlayerInteraction` on the client: a seat's click goes to the server unless the
+        // player rides something already.
+        let seat = p
+            .blocks
+            .iter()
+            .find(|(o, _)| *o == p.local)
+            .and_then(|(_, s)| super::super::client_state(&*host, *s))
+            .is_some_and(|(b, _)| create_engine::dye::is_seat(b));
+        let me = host.local_player().map(|me| me.entity());
+        let wrench = me
+            .and_then(|me| {
+                crate::glue::owned::OwnedEquipment::hand_item(host.living(me)?, &*host, Hand::Main)
+            })
+            .is_some_and(|s| crate::glue::processing::stacks::id(&*host, &s) == "create:wrench");
+        if create_engine::moving_use::seat_takes(seat, wrench) {
+            if me.is_some_and(|me| me.vehicle(&*host).is_none()) {
+                send(host, None);
+            }
+            return Flow::Cancel;
+        }
         match interactor_of(&*host, p.local, &p.blocks) {
             Some(Interactor::Simple(_)) => {
                 if let Some(o) = simple_click(&*host, p.local, &p.blocks) {
