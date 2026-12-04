@@ -380,8 +380,7 @@ pub fn crusher_put(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, count: u
 /// The controller's `ITEMS` handler (`CrushingWheelControllerBlockEntity.registerCapabilities`:
 /// its `ProcessingInventory` on every side): a stack into slot 0 while it holds nothing
 /// (`crusher::insert`), nothing out (`extractItem` gives nothing). The inventory lives in the
-/// engine, so an insert the host's transaction later aborts cannot be taken back, as with a
-/// belt segment's handler.
+/// engine, so an insert the host's transaction later aborts cannot be taken back.
 pub struct CrusherItems {
     pub dim: usize,
     pub pos: [i32; 3],

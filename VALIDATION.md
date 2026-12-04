@@ -59,6 +59,9 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1275 engine tests) |
+
+| `create/` | `cargo +1.99.1 test` | Pass (460 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1277 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -379,6 +382,19 @@ the block after the click.
 The local player cannot be used for the player case: the control tool itself refuses to click a cell the ctl player
 stands in ("the player is standing in that cell"), so a second client stood in the target cell. Without `--sneak` the
 same click boards the boat instead of reaching the block, so the boat case sneaks past the entity interaction.
+
+## A belt's handler in the host's transactions (#562) in game on Dev `814d486` (branch `cs-belt-journal`)
+
+Dedicated server (`sunrise-server`, survival world `belt562`) running the staged build of `9ced67f6` (the fix commit before a rebase that changed only VALIDATION.md; now `3039309d`), a survival client joined over GPU Weston (`/root/hz/hz814.sh`, `HZ_ID=cs-belt-journal`). Rigs built with `/setblock` on a stone floor at y 199: 5-long belts facing east at y 200, placed under `/tick freeze`, a creative motor at −16 rpm, stone past both ends, a hopper under the end segment into a chest or vault. Counts read with `data get block`; `execute if entity @e[type=item,…]` over the rigs found no loose items after each run. Screenshot `/root/hz/shots/cs-belt-journal/01-rigs-flowing.png`.
+
+| Case | Result |
+|---|---|
+| A hopper (64 iron, `ITEMS` insert), an andesite funnel facing down under a chest (16 copper) and a chute fed by a hopper (32 gold) over one belt, drained by a hopper (`ITEMS` extract) | **Pass.** 112 in, 112 in the chest: 64 iron, 32 gold, 16 copper; the belt empty |
+| Two belts under two connected brass tunnels, a hopper (64 iron) upstream on one belt | **Pass.** The tunnels split the iron 32 and 32 into the two belts' chests |
+| A lone brass tunnel (no distribution) with a hopper (64 gold) on it: inserts pass to the belt below | **Pass.** 64 gold in the end chest |
+| An item vault (64 copper) over a hopper into the belt's first segment; the end hopper into a second vault | **Pass.** 64 copper in the second vault; the first vault, the hoppers and the belt empty |
+| `save-all flush` and a server restart while two rigs move 64 iron each | **Pass.** After the restart, 55 in the source hopper, 1 in the drain hopper, 7 in the chest and 1 on the belt (64); on the split rig 55, 1, 3 + 3 and 1 + 1 on the belts (64) |
+| A hopper above a distributing brass tunnel (the pair above) | **Fails, also on the base `00c7f149`.** The tunnel's slot takes 1 iron and the tunnel never hands it out (`DistributionProgress: -1`); not caused by this change |
 
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
