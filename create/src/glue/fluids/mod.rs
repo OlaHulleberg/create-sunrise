@@ -108,9 +108,10 @@ pub(crate) fn pipe_inflows(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Fl
 
 /// The tanks of the fluid handler of Create's block at `pos` as a smart observer or threshold
 /// switch reads them (`IFluidHandler.getTanks`); None for a block with none. A tank (its whole
-/// multiblock) or a boiler (`BoilerFluidHandler`: one empty tank of `BOILER_CAPACITY` that gives nothing), a
-/// creative tank (always full), a basin's outputs then inputs (`CombinedTankWrapper`), a spout's,
-/// drain's and hose pulley's tank, a portable fluid interface's contraption's tanks.
+/// multiblock) or a boiler (`BoilerFluidHandler`: one empty tank of `BOILER_CAPACITY` that
+/// gives nothing), a creative tank (always full), a basin's outputs then inputs
+/// (`CombinedTankWrapper`), a spout's, drain's and hose pulley's tank, a portable fluid
+/// interface's contraption's tanks.
 pub(crate) fn fluid_handler_tanks(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],

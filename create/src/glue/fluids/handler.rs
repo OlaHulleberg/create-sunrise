@@ -193,7 +193,7 @@ impl ResourceHandler<FluidResource> for StoreFluids {
             .flatten()
             .unwrap_or(0))
     }
-    /// `fill` as the whole handler's: its tanks are one handler's.
+    /// `fill` through tank `index`: a basin's inputs as their own handler, never its outputs.
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
@@ -205,10 +205,23 @@ impl ResourceHandler<FluidResource> for StoreFluids {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        if index != 0 {
+        let (Some(fluid), Some(reached)) = (fluid_of(&*host, resource), self.reach()) else {
+            return Ok(0);
+        };
+        if amount == 0 || {
+            let mut r = reached;
+            r.fill_at(index, fluid, amount)
+        } == 0
+        {
             return Ok(0);
         }
-        self.insert(host, tx, resource, amount)
+        enlist(host, tx, self.dim, self.pos, reached)?;
+        let (dim, pos) = (self.dim, self.pos);
+        Ok(
+            with_world(|w| w.fill_fluids_at(dim, pos, Some(index), fluid, amount, true))
+                .flatten()
+                .unwrap_or(0),
+        )
     }
     /// `drain(resource)`: none of a fluid it does not hold.
     fn extract(

@@ -165,10 +165,7 @@ pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)]) -> Tick {
 
 /// Drained by a pump: up to `amount`.
 pub fn drain(d: &mut Drain, amount: u32) -> Option<(Fluid, u32)> {
-    let (fluid, have) = d.fluid?;
-    let out = amount.min(have);
-    d.fluid = (have > out).then_some((fluid, have - out));
-    (out > 0).then_some((fluid, out))
+    crate::fluid_handler::drain_tank(&mut d.fluid, None, amount)
 }
 
 /// Whether the drain's stack moves this tick (clients draw it each frame).

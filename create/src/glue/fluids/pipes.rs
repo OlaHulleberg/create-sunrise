@@ -19,8 +19,8 @@ pub(super) fn pipe_cell(lv: &mut ServerLevel<'_>, p: [i32; 3]) -> Cell {
 }
 
 /// [`pipe_cell`] of the block at `p` entered by way `toward` from a pipe: open space is an open
-/// end only as `FluidPropagator.isOpenEnd` says, by its face toward the pipe. Another block
-/// whose block entity's `FLUIDS` answers on that face is a fluid handler.
+/// end only as `FluidPropagator.isOpenEnd` says, by its face toward the pipe. A block whose
+/// `FLUIDS` answers on that face is a fluid handler (`FluidPropagator.hasFluidCapability`).
 pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> Cell {
     if !lv.is_loaded(p) {
         return Cell::Solid;
@@ -29,7 +29,14 @@ pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Op
         return match block {
             Block::FluidPipe => Cell::Pipe(pipe_sides_at(lv, p)),
             Block::MechanicalPump => info.facing.map_or(Cell::Solid, Cell::Pump),
-            Block::FluidTank | Block::Spout | Block::ItemDrain | Block::Basin => Cell::Tank,
+            Block::FluidTank | Block::Spout | Block::ItemDrain | Block::Basin => {
+                let side = toward.map(Dir::opposite);
+                if create_engine::fluid_handler::answers(block, side, None) {
+                    Cell::Tank
+                } else {
+                    Cell::Solid
+                }
+            }
             b => plumbing::plumbing_cell(lv, b, &info, p).unwrap_or(Cell::Solid),
         };
     }
@@ -113,7 +120,7 @@ pub(super) fn connect_pipe(lv: &mut ServerLevel<'_>, pos: [i32; 3], preferred: O
         return;
     };
     let previous = pipe_sides_of(lv, state);
-    let cells = Dir::ALL.map(|d| pipe_cell(lv, super::offset(pos, d)));
+    let cells = Dir::ALL.map(|d| pipe_cell_toward(lv, super::offset(pos, d), Some(d)));
     let sides = fluids::pipe_sides(
         previous,
         |d| cells[d as usize],

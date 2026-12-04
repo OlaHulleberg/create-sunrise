@@ -36,7 +36,12 @@ pub fn answers(block: Block, side: Option<Dir>, pipe: Option<Dir>) -> bool {
 }
 
 /// `FluidTank.fill` of one tank of `capacity`: none of another fluid.
-fn fill_tank(tank: &mut Option<(Fluid, u32)>, capacity: u32, fluid: Fluid, amount: u32) -> u32 {
+pub(crate) fn fill_tank(
+    tank: &mut Option<(Fluid, u32)>,
+    capacity: u32,
+    fluid: Fluid,
+    amount: u32,
+) -> u32 {
     if tank.is_some_and(|(f, _)| f != fluid) {
         return 0;
     }
@@ -49,7 +54,7 @@ fn fill_tank(tank: &mut Option<(Fluid, u32)>, capacity: u32, fluid: Fluid, amoun
 }
 
 /// `FluidTank.drain`: up to `amount` of `only` (any when None) from one tank.
-fn drain_tank(
+pub(crate) fn drain_tank(
     tank: &mut Option<(Fluid, u32)>,
     only: Option<Fluid>,
     amount: u32,
@@ -189,6 +194,19 @@ impl Reached {
         }
     }
 
+    /// [`Reached::fill`] through tank `index` alone: a basin's outputs (0, 1) take nothing, its
+    /// inputs (2, 3) fill as their own `CombinedTankWrapper`; another store has only tank 0.
+    pub fn fill_at(&mut self, index: usize, fluid: Fluid, amount: u32) -> u32 {
+        match self {
+            Reached::Basin(t) if (2..4).contains(&index) => {
+                fill_variety(&mut t.input, fluid, amount)
+            }
+            Reached::Basin(_) => 0,
+            _ if index == 0 => self.fill(fluid, amount),
+            _ => 0,
+        }
+    }
+
     /// The handler's `drain`, of `only` (any when None), on this copy: what comes out.
     pub fn drain(&mut self, only: Option<Fluid>, amount: u32) -> Option<(Fluid, u32)> {
         match self {
@@ -299,11 +317,27 @@ impl CreateWorld {
         amount: u32,
         execute: bool,
     ) -> Option<u32> {
+        self.fill_fluids_at(dim, pos, None, fluid, amount, execute)
+    }
+
+    /// [`CreateWorld::fill_fluids`] through tank `index` alone when given.
+    pub fn fill_fluids_at(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        index: Option<usize>,
+        fluid: Fluid,
+        amount: u32,
+        execute: bool,
+    ) -> Option<u32> {
         let mut store = self.reach_fluids(dim, pos)?;
-        if let (Reached::Boiler(_), true) = (store, execute) {
+        if let (Reached::Boiler(_), true, None | Some(0)) = (store, execute, index) {
             return self.fill_boiler(dim, pos, fluid, amount);
         }
-        let took = store.fill(fluid, amount);
+        let took = match index {
+            Some(i) => store.fill_at(i, fluid, amount),
+            None => store.fill(fluid, amount),
+        };
         if execute && took > 0 {
             self.put_fluids(dim, pos, store);
         }
@@ -459,6 +493,27 @@ mod tests {
         assert_eq!(b.drain_at(3, Some(A), 1000), None);
         assert_eq!(b.drain_at(9, None, 1000), None);
         assert_eq!(b.drain(Some(A), 1000), Some((A, 100)));
+    }
+
+    #[test]
+    fn a_basin_fills_through_an_input_index_and_never_an_output_one() {
+        let mut b = Reached::Basin(Tanks {
+            output: [Some((A, 100)), None],
+            input: [None, Some((B, 50))],
+        });
+        assert_eq!(b.fill_at(0, A, 500), 0);
+        assert_eq!(b.fill_at(1, A, 500), 0);
+        assert_eq!(b.fill_at(9, A, 500), 0);
+        assert_eq!(b.fill_at(3, A, 500), 500);
+        assert_eq!(
+            b,
+            Reached::Basin(Tanks {
+                output: [Some((A, 100)), None],
+                input: [Some((A, 500)), Some((B, 50))],
+            })
+        );
+        assert_eq!(Reached::Spout(None).fill_at(1, A, 10), 0);
+        assert_eq!(Reached::Spout(None).fill_at(0, A, 10), 10);
     }
 
     #[test]

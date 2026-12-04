@@ -54,8 +54,9 @@ Checks on the final head (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-m
 `check`, `clippy --all-targets -- -D warnings`, `cargo test` (504 glue tests, including
 `a_basin_fills_its_inputs_and_an_abort_empties_them_again`, `a_spout_takes_and_gives_and_an_item_drain_only_gives`,
 `a_pump_fills_and_drains_another_block_s_tank_through_its_handler`, `a_block_without_a_block_entity_is_no_handler`) and
-`cargo test -p create-engine` (1340 engine tests, including
-`a_hose_pulley_s_tank_goes_back_on_an_abort_and_a_save_meanwhile_writes_it_as_committed`); in `create/src/engine/`,
+`cargo test -p create-engine` (1341 engine tests, including
+`a_hose_pulley_s_tank_goes_back_on_an_abort_and_a_save_meanwhile_writes_it_as_committed` and
+`a_basin_fills_through_an_input_index_and_never_an_output_one`); in `create/src/engine/`,
 `fmt --check`, `check` and `clippy`; `cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486);
 `tools/create-data` (fmt, check, clippy, 63 tests, `registry --check`); `tools/create-fuzz/rust` (fmt, clippy, 173
 tests). `./run.sh fuzz check`: not run.
@@ -85,8 +86,16 @@ Over a water pool the sources seemed endless: DEBUG logs showed each bucket clea
 between sources over a source floor; lava, which doesn't, showed the count. The hose's tank can hold more than 1500
 after a pull, as `drainInternal`'s `setFluid`.
 
+After review, pipes meet Create's stores only on the sides their `FLUIDS` answers (`FluidPipeBlock.canConnectTo`,
+`PumpBlockEntity.hasReachedValidEndpoint`): rerun in the same world on the new head.
+
+| Case | Result |
+|---|---|
+| A pipe set under a spout, one beside it | under: `up=false`; beside: `west=true` |
+| A pipe set over an item drain, one beside it | over: `down=false`; beside: `west=true` |
+
 Screenshots under `/root/hz/shots/t3/create-fluids-capability-pumps/`: `hose-lava-pump-tank.png`,
-`rigs-basin-spout-drain-boiler.png`.
+`rigs-basin-spout-drain-boiler.png`, `spout-drain-pipe-sides.png`.
 
 Not done: another mod's tank or pipe (none installed; the foreign handler is covered by the `FakeHost` tests); fluids
 from other mods carried by the engine (a fluid id the engine doesn't know isn't moved; rendering them needs no new API);

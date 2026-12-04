@@ -296,7 +296,7 @@ impl crate::platform::ResourceHandler<crate::platform::FluidResource> for HoseFl
         let Some(fluid) = super::handler::fluid_of(&*host, resource) else {
             return Ok(0);
         };
-        if index != 0 || amount == 0 || !fluid.placeable() {
+        if index != 0 || amount == 0 {
             return Ok(0);
         }
         let pos = self.pos;

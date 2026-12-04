@@ -1051,6 +1051,8 @@ impl Hose {
         let available = BUCKET + self.tank.amount;
         let drained = max.min(available);
         if !simulate {
+            // Java sets only a non-empty leftover, so a full drain keeps the tank's old contents
+            // and gives them again; the port empties it.
             let left = available - drained;
             self.tank = Tank {
                 fluid: (left > 0).then_some(fluid),
