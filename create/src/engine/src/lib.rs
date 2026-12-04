@@ -76,6 +76,7 @@ pub mod nugget;
 pub mod observe;
 pub mod open_end;
 pub mod package;
+pub mod package_entity;
 pub mod packager;
 pub mod parts;
 pub mod piston;

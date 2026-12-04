@@ -51,7 +51,7 @@ pub(crate) mod carried;
 pub(crate) mod chute;
 pub(crate) mod client;
 pub(crate) mod depot;
-mod flaps;
+pub(crate) mod flaps;
 pub(crate) mod funnel;
 mod handlers;
 pub(crate) mod items;
@@ -660,7 +660,11 @@ impl Subsystem for Entities {
 /// `updateEntityAfterFallOn` of a belt or an ejector, from the server's `step_on` of the block
 /// under a grounded entity.
 fn step_on(event: &crate::platform::StepOnEvent<'_>) {
-    if event.kind == "minecraft:item" {
+    // A package lands as a stack does, from its own tick (`packages::entity`).
+    if matches!(
+        event.kind,
+        "minecraft:item" | crate::glue::packages::entity::KIND
+    ) {
         return;
     }
     let block = states::id(event.state)
@@ -904,10 +908,8 @@ impl BlockPart for LogisticsBlock {
         let Some(mut lv) = level_of(host, event.dimension) else {
             return Flow::Continue;
         };
-        let thrower = crate::glue::advancements::package_thrower(event.entity, event.stack);
         let before = event.stack.clone();
         item_landed(&mut lv, event.block_pos, event.item_pos, event.stack);
-        crate::glue::advancements::package_landed(&mut lv, thrower, event.block_pos, event.stack);
         lv.set_lent(event.entity, event.item_pos, &before, event.stack);
         Flow::Continue
     }
@@ -964,7 +966,7 @@ impl BlockPart for LogisticsBlock {
             return;
         }
         let belt = with_world(|w| w.table.get(id).map(|(b, _)| b == Block::Belt)).flatten();
-        if belt != Some(true) {
+        if belt != Some(true) || event.kind == crate::glue::packages::entity::KIND {
             return;
         }
         let Some(dim) = super::world::level_index(event.dimension) else {
@@ -1017,7 +1019,7 @@ fn contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
 
 /// An item entity landed at `at` on the block at `pos`: Create's belts, depots, ejectors,
 /// chutes and inserting funnels take what they take of `stack`.
-fn item_landed(
+pub(crate) fn item_landed(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     at: [f64; 3],

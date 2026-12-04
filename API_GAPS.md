@@ -33,14 +33,33 @@ API, and remove it once the API has it and the port uses it.
   more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
   placement subtracts it; a moving structure's seats have no rideable entity (`Contraption.seats`). Create uses: overrides
   vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
-- **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
-  entity. Create uses: extends vanilla `LivingEntity` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#1340
+- **`entity_size` for a general entity row**: the hook is asked for mobs but never for a package, on either side
+  (Dev `814d486`, checked in game), so every package keeps its type's declared 1×1 box whatever its style. It
+  stands, stacks and is picked a block tall, so a smaller box floats above the one under it. Create uses: overrides
+  vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
+- **A general entity's pick result** (`Entity.getPickedResult`): `pickable` gives no middle-click item and
+  `entity_pick_result` only reads, so picking a package doesn't give its box. Create uses: overrides NeoForge's
+  `IEntityExtension.getPickedResult` ([`PackageEntity.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L112)). Not filed.
+- **A spawn egg's entity type, spawned as the egg does** (`SpawnEggItem.getType`, `EntityType.spawn` with
+  `SPAWN_EGG`): a spawn egg in a package that is opened or broken comes out as the egg, not the mob. Create uses:
+  calls both ([`PackageEntity.java:377`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L377),
+  [`PackageItem.java:302`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageItem.java#L302)). Not filed.
+- **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
+  `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
+  but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
+  blocks don't act on it: a fire block doesn't set it burning, a magma block doesn't hurt it, a cobweb doesn't slow
+  it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
+  uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
+- **What another entity's `isPushable` says** (`Entity.isPushable`): a package pushes and is pushed by living
+  entities and other packages only, not by boats or minecarts. Create uses: vanilla `LivingEntity.pushEntities`
+  ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
   it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
   longer finds it (`LevelRef::visit_all_entities` still lists it), and other shots can't hit it; with `teleport_to` it
-  stays findable (Dev `814d486`). The shots' hits aren't vanilla's `hitTargetOrDeflectSelf`: nothing deflects them,
-  other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
+  stays findable (Dev `814d486`). A package moves by `move_by` for its collisions, so where it crosses into another
+  section it teleports to where it was and back; a teleport to the same spot doesn't file it. The shots' hits aren't
+  vanilla's `hitTargetOrDeflectSelf`: nothing deflects them, other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
   signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
   Not filed.
 - **A general entity's render distance** (`Entity.shouldRenderAtSqrDistance`): `declare_general_entity` takes no
@@ -77,6 +96,9 @@ API, and remove it once the API has it and the port uses it.
 
 ## Rendering
 
+- **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
+  sets no shadow, so a package casts none. Create uses: sets vanilla's `shadowRadius` to 0.5
+  ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
 - **A block's face-skip rule that reads a block entity or `blocksMotion`** (Dev 2's data rules, `skip_rendering` and
   `hides_neighbor_face`, are static per block state, and their facts are `is_air`, `can_occlude`, `is_solid_render` and
   `liquid`): copycats aren't culled by their material, and the metal ladder keeps its sides drawn beside a block that
@@ -147,6 +169,10 @@ API, and remove it once the API has it and the port uses it.
 
 ## Client
 
+- **The client's attack miss time** (`Minecraft.missTime`): after the local player punches a package, Create waits
+  10 ticks before the next swing, so a creative player's held click doesn't go on to break the block behind it;
+  nothing in the API writes it. Create uses: a mixin accessor on vanilla `Minecraft`
+  ([`PackageClientInteractionHandler.java:32`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageClientInteractionHandler.java#L32)). Not filed.
 - **A machine's own facts for a diagnostic report**: nothing in the API reads the operating system, Java or JVM
   version, memory, CPU, graphics card or OpenGL renderer and version. `/create debuginfo` leaves out Create's
   Graphics and System Information lines. Create uses: `SystemReport` and its entries, `Runtime`'s memory,

@@ -756,15 +756,6 @@ impl Hooks for Create {
         glue::items::add_reload_listeners(event.listeners);
     }
 
-    fn item_toss(
-        &self,
-        host: &mut dyn ServerHost,
-        event: &mut crate::platform::ItemTossEvent,
-    ) -> Flow {
-        glue::advancements::item_tossed(host, event);
-        Flow::Continue
-    }
-
     fn player_item_smithed(
         &self,
         host: &mut dyn ServerHost,

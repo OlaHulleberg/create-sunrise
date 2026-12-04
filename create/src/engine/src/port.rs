@@ -259,8 +259,10 @@ pub enum Out<P> {
     Recheck([i32; 3]),
     /// A packager's animation ended (its box is out, or its tray back in).
     PackagerDone([i32; 3]),
-    /// A package falls where it is.
+    /// A port lets a package go (`Block.popResource` at its centre).
     Drop([f64; 3], Parcel<P>),
+    /// A package falls off a chain where it is (`ChainConveyorBlockEntity.drop`).
+    Fell([f64; 3], Parcel<P>),
     /// A frogport caught a package off its chain (`startAnimation(box, false)`).
     Caught([i32; 3]),
 }
@@ -561,7 +563,7 @@ impl<P: Clone> Packaging<P> {
                         p.send_anticipate();
                     }
                 }
-                ChainEvent::Drop(v, parcel) => out.push(Out::Drop(v, parcel)),
+                ChainEvent::Drop(v, parcel) => out.push(Out::Fell(v, parcel)),
             }
         }
         let mut i = 0;

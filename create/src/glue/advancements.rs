@@ -16,7 +16,6 @@ use super::subsystem::Subsystem;
 use super::world::{level_index, try_with_world};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
-use crate::glue::owned::OwnedStack as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
     Compound, CriterionContext, CriterionTest, CriterionTestError, Flow, Identifier, PlayerRef,
@@ -66,8 +65,6 @@ thread_local! {
     static PLAYER_LATER: RefCell<Vec<(u128, &'static str)>> = const { RefCell::new(Vec::new()) };
     /// The section each train's front was in at the last tick, by level and train.
     static LEAD_SECTIONS: RefCell<HashMap<(usize, u32), usize>> = RefCell::new(HashMap::new());
-    /// Package item entities thrown by players: entity id, player.
-    static TOSSED: RefCell<HashMap<u32, u128>> = RefCell::new(HashMap::new());
     /// Players hiding in cardboard last tick.
     static HIDING: RefCell<std::collections::HashSet<u128>> =
         RefCell::new(std::collections::HashSet::new());
@@ -842,52 +839,6 @@ fn red_signals(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `ItemTossEvent`: a player throws a package (`PackageEntity.tossedBy`; a package here is an
-/// item): its entity is remembered with them, for [`package_landed`].
-pub(crate) fn item_tossed(host: &mut dyn ServerHost, event: &mut crate::platform::ItemTossEvent) {
-    let package = event
-        .item
-        .stack(&*host)
-        .is_some_and(|s| create_engine::package::is_package(&s.item().name(&*host)));
-    if package {
-        TOSSED.with_borrow_mut(|t| {
-            if t.len() >= 256 {
-                t.clear();
-            }
-            t.insert(event.item.entity().id(), event.player);
-        });
-    }
-}
-
-/// The player who threw the package item entity `entity`, when `stack` is still that package.
-pub(crate) fn package_thrower(
-    entity: u32,
-    stack: &Option<crate::platform::ItemStack>,
-) -> Option<u128> {
-    stack.as_ref()?;
-    TOSSED.with_borrow(|t| t.get(&entity).copied())
-}
-
-/// `AbstractChuteBlock.updateEntityAfterFallOn`: a thrown package all taken by the chute at
-/// `pos` gives its thrower `PACKAGE_CHUTE_THROW`.
-pub(crate) fn package_landed(
-    lv: &mut ServerLevel<'_>,
-    thrower: Option<u128>,
-    pos: [i32; 3],
-    left: &Option<crate::platform::ItemStack>,
-) {
-    let Some(uuid) = thrower.filter(|_| left.is_none()) else {
-        return;
-    };
-    let chute = matches!(
-        lv.block_name(pos).as_deref(),
-        Some("create:chute" | "create:smart_chute")
-    );
-    if chute && let Some(player) = lv.host.player(uuid) {
-        award(lv.host, player, "package_chute_throw");
-    }
-}
-
 fn set_owner(dim: usize, pos: [i32; 3], owner: Option<Owner>) {
     let changed = OWNERS.with_borrow_mut(|o| {
         let d = o.entry(dim).or_default();
@@ -922,7 +873,6 @@ impl Subsystem for Owners {
         FRESH.with_borrow_mut(Vec::clear);
         LATER.with_borrow_mut(Vec::clear);
         PLAYER_LATER.with_borrow_mut(Vec::clear);
-        TOSSED.with_borrow_mut(HashMap::clear);
         PUMP_SPEEDS.with_borrow_mut(HashMap::clear);
         BOILER_WHISTLES.with_borrow_mut(HashMap::clear);
         LEAD_SECTIONS.with_borrow_mut(HashMap::clear);

@@ -143,6 +143,64 @@ harness's headless Weston with the GPU renderer (Intel BMG G21, Vulkan, Discrete
 | The `in_enchanting_table` warning | The same DEBUG line read `in_enchanting_table -> Members([..., create:capacity, create:potato_recovery])` at `ServerDataLoad` and `ClientPacketReceived` on main and this head. The startup warning comes from the world-gen preload's early tag snapshot, before the datapack enchantment registry entries are attached; the authoritative snapshots have both Create enchantments and the table offers them. |
 | The multi-property shapes | The blocks loaded without a declaration warning. A sliding door's upper half answered the crosshair at `face: east`, `x = -47.8125` (the panel's sliding side, not the iron-door template's z-side); a fluid valve with `facing=up, axis_along_first=false` answered at `x = -43.0`, the full pole end of `FLUID_VALVE`; a wall nixie tube answered at `(-45.667, 101.895, 2.0)`, inside `NIXIE_TUBE_WALL`. |
 
+## Create's package entity (branch `t3/package-entity-port`, part of #294) in game on Dev `814d486`
+
+A dropped, thrown or placed package is now Create's package entity (`create:package`, a general entity row), not an
+item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glue/packages/entity.rs` its glue.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1322 engine tests, 13 in `package_entity`) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `check --locked`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (61 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 tests) |
+
+Runs on 2026-12-04 in a creative world (single player, cheats on; survival where noted) on the harness's headless
+Weston with the GPU renderer, the mod built and staged by `hz_build`/`hz_stage`. Some runs had temporary DEBUG logs
+(the package's position, box, velocity and whether `LevelRef::entities_in` finds it), which are removed.
+
+| Case | Result |
+|---|---|
+| Drop a 12×12 package (5 diamonds) | A package entity, not an item; drawn as its box; a second dropped onto it stands on it |
+| `/give` of a package | Stays in the inventory (no entity from the fake item) |
+| Right-click a package with an empty hand | The box goes to the hand and the entity goes |
+| Hold use and release (throw) | Flies an arc (`v` 1.0 up, 1.7 forward at full strength), drags and falls as a living entity; lands in water and pops, dropping its contents |
+| Use on a block | Placed at the clicked point (12×12 and 10×8) |
+| Sneak-use in survival | Opened: the box goes, 3 gold ingots given |
+| Punch (survival), an arrow from above, TNT two blocks off | Broken, the contents dropped |
+| `/damage` `in_fire`, then `on_fire` | Set burning; then 0.15 a hit, gone after about 30 hits counting the burning's own, the contents dropped |
+| Drop onto a depot | Drawn to its middle, then held by the depot (`HeldItem` the package) |
+| Drop onto a chute over a chest | In the chest |
+| Drop onto a floor funnel over a chest | In the chest |
+| Drop onto a running belt | Drawn in, onto the belt, carried to its end, and thrown off it as a package again |
+| Drop onto a seat | Seated, at 63.506 on a seat at y 63 (the seat's height and Create's 3/32) |
+| Survival throw (full strength, pitch 80) from a block beside a chute into it, on the rebased head | The package used up; in the chest; chat "Player52972 has reached the goal [Nothing but net]" and the toast (`10-chute-throw-advancement.png`) |
+| A package falling from section y 4 into y 3 | Before the fix, `entities_in` around it no longer found it; with a teleport out and back on a section change, it does |
+| The final build (no DEBUG logs): place, then right-click with an empty hand | Placed at (1.5, 63, 116.41); taken back into the hand |
+| Teleported into a lava source | Before the fix nothing happened; with `lavaHurt` ported it is gone within 20 waits and its contents dropped |
+| Placed on a stone block over a lava source's spot, the stone then set to lava | Stays standing on the lava (recorded in `API_GAPS.md`); with the stone set to air it falls |
+| Placed in a fire block | Not set burning after 20 waits (the fire's `entityInside` doesn't reach it) |
+| Placed on a magma block | Not hurt after 200 waits |
+| Dropped through two cobwebs | On the floor below within 12 waits; a pig in the same kind of webs stays stuck at y 65.8 |
+
+Screenshots under `shots/t3-package-entity-port/`: `01-dropped-stack.png`, `02-thrown.png`, `03-placed.png`,
+`04-punched-open.png`, `05-burning.png`, `06-depot.png`, `07-seat.png`, `08-belt.png`,
+`10-chute-throw-advancement.png`, `11-final-build.png`, `12-fire-block.png`, `13-lava.png`.
+
+Found in game and recorded in `API_GAPS.md`: `entity_size` is never asked for the package (a pig is), so every
+package has the type's 1×1 box; the blocks' `step_on`, `fall_on` and `entity_inside` don't fire for it (a pig on the
+same depot fires `step_on`), so fire blocks, magma and cobwebs leave it alone; `move_by` leaves it in its old entity
+section, and a teleport to the spot it is at doesn't move it to the new one.
+
+Not done: a chain conveyor's drop (`Out::Fell`; hanging a package on a chain isn't ported), an ejector with a package
+on its plate, and a dedicated server with a second player were not tried. Fans, crushing wheels, saws, drills and
+deployers were not audited for packages (Create's own entity paths there). `./run.sh fuzz check` was not run.
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the
