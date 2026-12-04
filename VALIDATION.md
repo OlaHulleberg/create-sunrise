@@ -410,6 +410,59 @@ Logs and shots under `shots/t3/copycat-contraption-port-gaps/`: `copycat_e7_debu
 Not tried: a sliding (train) door's double on a moving structure (unit-tested only), a dedicated server with a second
 player hearing the click sound.
 
+## Riding a chain conveyor (branch `t3/chain-conveyor-player-riding`) in game on Dev `814d486`
+
+A use on a chain conveyor's wheel or chain with a wrench in either hand gets on
+(`ChainConveyorInteractionHandler.onUse`, `ChainConveyorRidingHandler`); a sneaking use takes the chain off
+(`ChainConveyorConnectionPacket`). The rules are `create_engine::chain_riding` and `create_engine::server_speed`, the
+glue `create/src/glue/packages/riding.rs`. Each client picks the arm a rider hangs by in `humanoid_setup_anim`
+(`PlayerSkyhookRenderer.afterSetupAnim`) and moves both arms where `setHangingPose` puts them there, poses them
+with two registered arm poses (`get_arm_pose`, `arm_pose_transform`) so the items in both hands are drawn in them, and
+hangs the body from the hanging arm in `living_model_posed`. A dedicated
+server refuses the ride to a player who can't fly (see `API_GAPS.md`).
+
+Two rounds on 2026-12-04 with the harness (`HZ_ID=chain-riding`, headless Weston, GPU renderer): the mod staged by
+`cargo-sunrise-mod-814d486 run`, a dedicated server, two clients joined as survival players (the second with
+`HZ_ID=chain-riding-2` pointed at the first instance's server). Two conveyors 8 blocks apart at y 72 joined with
+`/create_debug chain`, a creative motor (16 rpm) under the first. Screenshots in
+`/root/hz/shots/chain-riding/`.
+
+Checks: in `create/`, `fmt --check`, `clippy --all-targets -D warnings`, `test` (509 glue tests, on the head rebased on `6d72305c`),
+`cargo-sunrise-mod-814d486 check`, `build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`,
+`fmt --check`, clippy, `test` (1366 engine tests, including the `chain_riding` and `server_speed` tests); `tools/create-data`
+fmt, clippy, 63 tests and `registry --check`; `tools/create-fuzz/rust` fmt, clippy and 173 tests. All pass.
+
+Round 1, the first build, with the server's `allow-flight = true` unless the row says otherwise:
+
+| Case | Result |
+|---|---|
+| Wrench in the main hand, use on the chain from the ground (`02-aim.png`) | Pass. The action bar reads "Press Left Shift to dismount" (`mount.onboard`); the player is pulled up under the chain (y 67 → 69.8) and moves along it at about 0.89 blocks a second (16 rpm / 360 × 20), then goes onto the far wheel (`04-riding.png`) |
+| The same ride with `allow-flight` off (the default) | Fail: the server kicks the rider a few seconds into the ride ("kicked for floating too long", "Flying is not enabled on this server"). Create's packet zeroes `aboveGroundTickCount`; no mod API write reaches it |
+| The second client watches, front view, rider still on the chain (`14-still-front.png`) | Pass for the body: the right (main) arm is raised to the chain, the body, head and legs hang below it and swing; a worn chestplate follows the pose. The wrench was drawn at the waist (fixed in round 2) |
+| Side views while moving (`10-side.png`, `13-still-side.png`) | The hanging pose is drawn |
+| Sneak while riding | Pass. The ride ends (the player drops to y 65) and the watcher draws them standing again (`15-dismounted.png`) |
+| Switch the hotbar off the wrench while riding | Pass. The ride ends and the player drops |
+| On the wheel, then the motor turned the other way (moved to the top, facing down) | Pass. The rider keeps going round the wheel the other way, then leaves along the chain on its other side (x −20.78, as the reversed connection's stats put it) |
+| Frogport held, use on the chain in mid-air (`16-frogport-target.png`) | Pass. The point is chosen through the use key now (no block under the crosshair needed); the dust line and "Too far away" show from the block looked at |
+
+Round 2, the build at this branch's head unless the row says otherwise, with `allow-flight` off (the default):
+
+| Case | Result |
+|---|---|
+| Probe build: `set_on_ground(true)` on the rider every server tick, survival | Fail: the write answered Ok on all 101 ticks of the log and the server kicked the rider anyway, about five seconds in. The probe was removed |
+| Probe build: singleplayer survival world (a copy of the server's) | Pass: rode the loop for over 70 seconds without a kick |
+| Singleplayer survival, no probe | Pass: rode for about 40 seconds before the world was opened to LAN, then on (next row) |
+| The same world opened to LAN (`/publish`), the second client joined as a survival guest, no probe | Pass: the guest rode for 65 seconds and the owner about four minutes in all, neither kicked |
+| Dedicated server, survival rider (`r3-refused-bar.png`) | Pass: the ride is refused on the client before it pulls the rider up: the action bar reads "Chain riding needs flight on a dedicated server", the player stays at y 67, takes no damage (no `hurt` event) and isn't kicked over 30 seconds. An earlier build that refused only on the server let the rider rise to y 70 before the answer came, and the drop hurt 2 to 5 |
+| Dedicated server, creative rider (build before the client-side refusal) | Pass: rode for 70 seconds without a kick; the watcher draws them hanging with the wrench raised (`r2-dedz-1.png`) |
+| Watcher on the LAN guest's client, the owner riding with the wrench in the main hand (`r2-cz-3.png`), then in the off hand (`r2-offz-2.png`) (build before the client-side refusal) | Pass: the hanging pose is drawn, so `humanoid_setup_anim` fires for remote players. The wrench is in the raised hand and nothing is drawn at the waist |
+| Dedicated server, creative rider with the wrench in the main hand and a frogport in the off hand, watched, on the build before the other arm's pose (`r3-twohand-3zz.png`) | Fail for the frogport: the wrench is in the raised hand, but the frogport is drawn between the legs, where vanilla's pose puts the off hand, not in the swung arm |
+| The same with the other arm's pose (`r4-farz-4.png` from the front, `r4-farz-1.png` from the side, the watcher on a block at the rider's height) | Pass: the frogport is in the swung arm's hand. A DEBUG log (removed) showed, per frame, `get_arm_pose` for both hands, then `arm_pose_transform` with the same player, then `humanoid_setup_anim` with the arms at their bind positions (±5, 2) |
+| The same ride in third person on the rider's own client (`r3-f5.png`) | The local rider is drawn hanging below the chain, seen from beneath |
+| Sneaking use with a wrench on the chain, survival, after a ride and a sneak dismount (build before the client-side refusal) | Pass: the chain comes off, on the server (`Chains: [I; 0]`) and on the client (`r2-unhooked.png`), and 3 iron chains come back, `getChainCost` of an 8-block chain |
+| The same with the break effect, watched (`r4-break-1.png` before, `r4-break-2.png` 0.3 s after) | Pass: the chain is gone and chain block particles fall along where both strands hung (`spawnDestroyParticles`) |
+| The same in creative | Pass: the chain comes off and no chains are given |
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the

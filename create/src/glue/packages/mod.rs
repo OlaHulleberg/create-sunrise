@@ -14,7 +14,7 @@
 //! camera moves) and are joined with
 //! chains (`ChainConveyorConnectionHandler`, the first conveyor kept on the server). A frogport is
 //! aimed at a chain point with its item (`frog_target`) and draws its body, head, tongue and
-//! catch (`frog_draw`).
+//! catch (`frog_draw`). A player with a wrench rides the chains (`riding`).
 //!
 //! Other blocks' automation (hoppers, funnels, chutes) reaches a packager's box and a port's
 //! packages through block entity slots mirroring them (`automation`).
@@ -29,6 +29,7 @@ mod frog_draw;
 mod frog_target;
 mod inv;
 pub(crate) mod port_screen;
+pub(crate) mod riding;
 mod station_ports;
 
 use super::server::{ServerLevel, UPDATE_CLIENTS};
@@ -327,17 +328,6 @@ impl Subsystem for Packages {
             }
             return Flow::Continue;
         }
-        if chains.as_deref() == Some("create:package_frogport") {
-            // `ChainConveyorInteractionHandler.onUse`: a chain point under the crosshair.
-            if let crate::platform::HostSide::Client(h) = host
-                && click.hand == Hand::Main
-                && frog_target::use_on_chain(h)
-            {
-                *event.cancellation_result = InteractionResult::Success;
-                return Flow::Cancel;
-            }
-            return Flow::Continue;
-        }
         if chains.as_deref() != Some("minecraft:iron_chain") {
             return Flow::Continue;
         }
@@ -392,6 +382,7 @@ impl Subsystem for Packages {
 
     fn world_closed(&self) {
         frog_target::reset_server();
+        riding::reset_server();
         automation::reset();
         station_ports::reset();
         frog_draw::reset();
@@ -526,6 +517,17 @@ impl Subsystem for Packages {
             frog_target::client_message(host, player, data);
             return true;
         }
+        if channel == riding::CHANNEL {
+            riding::client_message(host, player, data);
+            return true;
+        }
+        if channel == riding::UNHOOK {
+            chain_unhooked(host, player, data);
+            return true;
+        }
+        if channel == create_engine::client::CHANNEL && data == b"sync" {
+            riding::greet(host, player);
+        }
         if channel != create_engine::client::CHANNEL || data != b"sync" || !present() {
             return false;
         }
@@ -548,7 +550,9 @@ impl Subsystem for Packages {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        if port_screen::server_message(host, channel, data) || frog_target::server_message(channel)
+        if port_screen::server_message(host, channel, data)
+            || frog_target::server_message(channel)
+            || riding::server_message(host, channel, data)
         {
             return true;
         }
@@ -590,10 +594,19 @@ impl Subsystem for Packages {
     fn client_tick(&self, host: &mut dyn ClientHost) {
         port_screen::tick(host);
         frog_target::client_tick(host);
+        riding::client_tick(host);
         frog_draw::client_tick(host);
         if !SYNCED.get() && net::send_to_server(host, create_engine::client::CHANNEL, b"sync") {
             SYNCED.set(true);
         }
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        riding::interaction_key(host, event)
     }
 
     fn screen_mouse_pressed(
@@ -687,6 +700,7 @@ impl Subsystem for Packages {
 
     fn client_reset(&self) {
         frog_target::reset_client();
+        riding::reset_client();
         port_screen::reset();
         SHOWN.with_borrow_mut(HashMap::clear);
         CLEARED.with_borrow_mut(Vec::clear);
@@ -2310,6 +2324,79 @@ fn chain_command(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], on: bool) -
     }
 }
 
+/// `ChainConveyorConnectionPacket` with `connect` false: a chain taken off with a wrench, its
+/// chains handed back outside creative.
+fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
+    let Some(ints) = data.first_chunk::<24>() else {
+        return;
+    };
+    let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
+    let target = [pos[0] + k[0], pos[1] + k[1], pos[2] + k[2]];
+    let Some(dimension) = net::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) else {
+        return;
+    };
+    let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
+    if length >= (MAX_CHAIN_LENGTH + 1.0).powi(2) {
+        return;
+    }
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    if block_of(lv.block(pos)) != Some(Block::ChainConveyor)
+        || block_of(lv.block(target)) != Some(Block::ChainConveyor)
+    {
+        return;
+    }
+    let reversed = with(lv.dim, |pk| {
+        pk.chains.conveyors.get(&pos).map(|c| c.reversed)
+    });
+    if !chain_command(&mut lv, pos, target, false).starts_with("unchained ") {
+        return;
+    }
+    chain_break_effect(&mut lv, pos, k, reversed.unwrap_or(false));
+    if !super::items::creative(&*lv.host, player) {
+        let mut cost = chain::chain_cost(k).max(0) as u32;
+        while cost > 0 {
+            let n = cost.min(64);
+            if let Some(s) = body::new_stack(&*lv.host, "minecraft:iron_chain", n) {
+                super::items::give_back(&mut *lv.host, player, s);
+            }
+            cost -= n;
+        }
+    }
+    let Some(at) = player.entity().position(&*lv.host) else {
+        return;
+    };
+    let at = at.map(|c| c.floor() + 0.5);
+    let _ = lv.level.play_sound(
+        &mut *lv.host,
+        "minecraft:block.chain.break",
+        at,
+        SoundSource::Blocks,
+        1.0,
+        1.0,
+        None,
+    );
+}
+
+/// `spawnDestroyParticles` for `chainDestroyed`'s effect: chain block particles along the chains.
+fn chain_break_effect(lv: &mut ServerLevel<'_>, pos: [i32; 3], k: [i32; 3], reversed: bool) {
+    let (Some(&key), Some(chain)) = (
+        BLOCK_PARTICLE.get(),
+        lv.host.block_state_id("minecraft:iron_chain"),
+    ) else {
+        return;
+    };
+    let options = crate::platform::ParticleOptions::simple(key);
+    let stats = chain::connection_stats(pos, k, reversed);
+    for at in chain::points_along_chains(pos, &stats, chain::destroy_particles(k)) {
+        let _ = lv
+            .level
+            .send_particles(&mut *lv.host, &options, Some(chain), at, [0.0; 3], 0.0, 1);
+    }
+}
+
 /// A packager's, port's or conveyor's state, for tests.
 fn describe(lv: &ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> String {
     let id = |s: &ItemStack| body::item_id(&*lv.host, s);
@@ -2535,7 +2622,7 @@ fn draw_conveyor(
     let Some((&rev, rest)) = ints.split_first() else {
         return;
     };
-    let reversed = rev != 0;
+    let reversed = create_engine::chain_conveyor::reversed(speed, rev != 0);
     frog_target::seen(
         pos,
         reversed,

@@ -203,6 +203,40 @@ pub fn send_to_server(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> 
         .is_ok()
 }
 
+/// `BlockEntityConfigurationPacket.handle`'s checks on a client's message naming the block at
+/// `pos`: not a spectator or an adventure player, the block loaded, and its box within the
+/// player's block reach and `max_range` more of its eyes (`canInteractWithBlock`). The player's
+/// level.
+pub fn configurable(
+    host: &dyn ServerHost,
+    player: PlayerRef,
+    pos: [i32; 3],
+    max_range: f64,
+) -> Option<String> {
+    if player.is_spectator(host) != Some(false) || player.may_build(host) != Some(true) {
+        return None;
+    }
+    let dimension = player.dimension(host)?.to_string();
+    if !host.level(&dimension)?.is_loaded(host, pos) {
+        return None;
+    }
+    let entity = player.entity();
+    let range = host
+        .living(entity)
+        .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
+        .unwrap_or(4.5)
+        + max_range;
+    let eye = entity.eye_position(host)?;
+    let d: f64 = (0..3)
+        .map(|i| {
+            let lo = f64::from(pos[i]);
+            let c = eye[i].clamp(lo, lo + 1.0);
+            (eye[i] - c).powi(2)
+        })
+        .sum();
+    (d < range * range).then_some(dimension)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode, encode};

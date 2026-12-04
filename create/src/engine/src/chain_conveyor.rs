@@ -14,6 +14,20 @@ use std::collections::{HashMap, VecDeque};
 
 /// `chainConveyorCapacity`.
 pub const CAPACITY: usize = 20;
+/// The way a conveyor turns at `speed` (`onSpeedChanged`): it keeps `previous` while stopped.
+pub fn reversed(speed: f32, previous: bool) -> bool {
+    if speed == 0.0 { previous } else { speed < 0.0 }
+}
+
+/// `loopThresholdCrossed` on a wheel turning the `reversed` way: whether a position moving from
+/// `previous` to `position` passed `angle`.
+pub fn crossed(reversed: bool, position: f32, previous: f32, angle: f32) -> bool {
+    let s1 = sign(shortest_angle_diff(f64::from(angle), f64::from(previous)));
+    let s2 = sign(shortest_angle_diff(f64::from(angle), f64::from(position)));
+    let not_crossed = s1 >= s2 && !reversed || s1 <= s2 && reversed;
+    !not_crossed
+}
+
 /// `calculateConnectionStats`' `offBranchDistance`.
 const OFF_BRANCH: f32 = 35.0;
 /// The wheel's radius in `tick` (`radius`).
@@ -215,6 +229,39 @@ pub fn connection_stats(pos: [i32; 3], connection: [i32; 3], reversed: bool) -> 
     }
 }
 
+/// `forPointsAlongChains`: `positions` points spread along both chains of the conveyor at `pos`
+/// whose connection has `stats`, the first chain taking the odd one.
+pub fn points_along_chains(pos: [i32; 3], stats: &Stats, positions: usize) -> Vec<[f64; 3]> {
+    let start = stats.start;
+    let d = [0, 1, 2].map(|i| stats.end[i] - start[i]);
+    let origin = pos.map(|v| f64::from(v) + 0.5);
+    let cross = [-d[2], 0.0, d[0]];
+    let len = (cross[0] * cross[0] + cross[2] * cross[2]).sqrt();
+    let normal = if len < 1.0e-4 {
+        [0.0; 3]
+    } else {
+        cross.map(|v| v / len)
+    };
+    let offset = [0, 1, 2].map(|i| start[i] - origin[i]);
+    let dot: f64 = (0..3).map(|i| normal[i] * offset[i]).sum();
+    let start2 = [0, 1, 2].map(|i| origin[i] + offset[i] + normal[i] * (-2.0 * dot));
+    let mut out = Vec::with_capacity(positions);
+    for (first, from) in [(true, start), (false, start2)] {
+        let steps = positions / 2 + if first { positions % 2 } else { 0 };
+        for i in 0..steps {
+            let t = (0.5 + i as f64) / steps as f64;
+            out.push([0, 1, 2].map(|k| from[k] + d[k] * t));
+        }
+    }
+    out
+}
+
+/// `spawnDestroyParticles`' count: eight to a block of the connection.
+pub fn destroy_particles(connection: [i32; 3]) -> usize {
+    let l: f64 = connection.iter().map(|&c| f64::from(c).powi(2)).sum();
+    (l.sqrt() * 8.0).round() as usize
+}
+
 /// `getChainCost`: chains a connection takes.
 pub fn chain_cost(connection: [i32; 3]) -> i32 {
     let l = connection
@@ -249,10 +296,7 @@ impl<P> Conveyor<P> {
 
     /// `loopThresholdCrossed`.
     pub fn crossed(&self, position: f32, previous: f32, angle: f32) -> bool {
-        let s1 = sign(shortest_angle_diff(f64::from(angle), f64::from(previous)));
-        let s2 = sign(shortest_angle_diff(f64::from(angle), f64::from(position)));
-        let not_crossed = s1 >= s2 && !self.reversed || s1 <= s2 && self.reversed;
-        !not_crossed
+        crossed(self.reversed, position, previous, angle)
     }
 
     /// `getExitFor`: the connection of the nearest route whose port matches, zero for none (or
@@ -461,8 +505,8 @@ impl<P: Clone> Chains<P> {
             return;
         };
         c.speed = speed;
-        let reversed = speed < 0.0;
-        if speed != 0.0 && reversed != c.reversed {
+        let reversed = reversed(speed, c.reversed);
+        if reversed != c.reversed {
             c.reversed = reversed;
             Self::prepare(pos, c);
             // Packages travelling toward another conveyor now travel from it.
@@ -1115,6 +1159,14 @@ mod tests {
         let expect = 4.0 - 2.5 * 55f32.to_radians().sin();
         assert!((s.length - expect).abs() < 0.01, "{}", s.length);
         assert_eq!(chain_cost([4, 0, 0]), 2);
+        let stats = connection_stats([0, 0, 0], [0, 0, 8], false);
+        let points = points_along_chains([0, 0, 0], &stats, destroy_particles([0, 0, 8]));
+        assert_eq!(points.len(), 64);
+        let first = [0, 1, 2].map(|k| stats.start[k] + (stats.end[k] - stats.start[k]) / 64.0);
+        assert!((0..3).all(|k| (points[0][k] - first[k]).abs() < 1e-9));
+        assert!((points[32][1] - points[0][1]).abs() < 1e-9);
+        assert!((points[0][0] - 0.5) * (points[32][0] - 0.5) < 0.0);
+        assert!(points[..32].windows(2).all(|w| w[1][2] > w[0][2]));
         assert_eq!(chain_cost([1, 0, 0]), 1);
     }
 
