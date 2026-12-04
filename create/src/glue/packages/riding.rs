@@ -31,6 +31,8 @@ pub(super) const CHANNEL: &str = "create:chain_riding";
 pub(super) const UNHOOK: &str = "create:chain_unhook";
 /// Server to client: the ride is refused, as the server would kick the rider for floating.
 pub(super) const REFUSED: &str = "create:chain_riding_refused";
+/// Server to client, on joining: whether the server is a dedicated one.
+pub(super) const SERVER_KIND: &str = "create:chain_riding_server";
 /// Server to client: the server's tick beat (`ServerSpeedProvider.Packet`).
 pub(super) const BEAT: &str = "create:server_speed";
 
@@ -60,6 +62,7 @@ struct Client {
     speed: ServerSpeed,
     ticks: u64,
     paused: bool,
+    dedicated: bool,
     /// The hanging players by entity id, and whether each hangs by its left arm once drawn.
     hanging: HashMap<u32, Option<bool>>,
 }
@@ -161,6 +164,15 @@ fn embark(host: &mut dyn ClientHost, point: Point) {
     chain_hit(host, 1.0, 0.5);
 }
 
+/// A ride the server would kick the rider for.
+fn refused(host: &mut dyn ClientHost) {
+    let _ = host.set_overlay_message(
+        Text::literal("Chain riding needs flight on a dedicated server"),
+        false,
+    );
+    chain_hit(host, 0.75, 0.35);
+}
+
 /// `stopRiding`.
 fn stop(host: &mut dyn ClientHost) {
     if let Some(r) = CLIENT.with_borrow_mut(|c| c.riding.take()) {
@@ -187,7 +199,12 @@ pub(super) fn interaction_key(
     };
     if holds_rideable(host, player) {
         if !sneaking(host, player) {
-            embark(host, point);
+            let dedicated = CLIENT.with_borrow(|c| c.dedicated);
+            if rules::may_ride(dedicated, player.may_fly(&*host) == Some(true)) {
+                embark(host, point);
+            } else {
+                refused(host);
+            }
         } else if let Some(k) = point.connection {
             let mut m = Vec::with_capacity(24);
             for v in point.conveyor.into_iter().chain(k) {
@@ -280,13 +297,14 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
         CLIENT.with_borrow_mut(|c| c.speed.beat());
         return true;
     }
+    if channel == SERVER_KIND {
+        let dedicated = data.first().is_some_and(|b| *b != 0);
+        CLIENT.with_borrow_mut(|c| c.dedicated = dedicated);
+        return true;
+    }
     if channel == REFUSED {
         if CLIENT.with_borrow_mut(|c| c.riding.take()).is_some() {
-            let _ = host.set_overlay_message(
-                Text::literal("Chain riding needs flight on a dedicated server"),
-                false,
-            );
-            chain_hit(host, 0.75, 0.35);
+            refused(host);
         }
         return true;
     }
@@ -391,6 +409,13 @@ pub(crate) fn living_model_posed(event: &mut crate::platform::LivingModelPosedEv
         (pose.x_scale, pose.y_scale, pose.z_scale) = (p[6], p[7], p[8]);
         model.set_pose(i, pose);
     }
+}
+
+/// Tells a joining client whether the server is a dedicated one, so it refuses a ride before
+/// pulling itself up.
+pub(super) fn greet(host: &mut dyn ServerHost, player: PlayerRef) {
+    let dedicated = host.dist() == Dist::DedicatedServer;
+    net::send_to_player(host, player, SERVER_KIND, &[u8::from(dedicated)]);
 }
 
 /// `BlockEntityConfigurationPacket.handle`'s guards: a player who may build, with the block's

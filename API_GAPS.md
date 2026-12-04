@@ -105,6 +105,14 @@ API, and remove it once the API has it and the port uses it.
 
 ## Rendering
 
+- **The held-item layer reading a `living_model_posed` edit** (a Sunrise bug against its documented hook):
+  `Hooks::living_model_posed` says the layers read the edited pose through their `FrameModel`. On Dev `814d486` the
+  item in a hand is drawn where `setupAnim` left that arm, not where the hook moved it. A player hanging from a chain
+  holds the wrench in the raised arm because the port also raises that arm with a registered arm pose
+  (`get_arm_pose`, `arm_pose_transform`). The other arm swings out with the body in the hook, and an item in that hand
+  stays where vanilla's pose puts it: a frogport in the off hand is drawn between the legs (checked in game from a
+  second client). Create poses both arms at the end of `setupAnim`, before the layers draw
+  ([`PlayerSkyhookRenderer.java:84-86`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/render/PlayerSkyhookRenderer.java#L84-L86)). Not filed.
 - **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
   sets no shadow, so a package casts none. Create uses: sets vanilla's `shadowRadius` to 0.5
   ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.

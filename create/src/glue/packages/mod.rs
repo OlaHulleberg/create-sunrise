@@ -525,6 +525,9 @@ impl Subsystem for Packages {
             chain_unhooked(host, player, data);
             return true;
         }
+        if channel == create_engine::client::CHANNEL && data == b"sync" {
+            riding::greet(host, player);
+        }
         if channel != create_engine::client::CHANNEL || data != b"sync" || !present() {
             return false;
         }
