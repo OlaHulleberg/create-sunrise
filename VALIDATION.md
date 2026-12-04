@@ -52,6 +52,20 @@ crusher and deployer ran).
 Not done: a removal with side effects skipped (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`, which lets a record from one
 level survive into another level's call) was not staged; both removals in this run were their own level's.
 
+## `/create debuginfo` reports the build commit (#773, branch `cs-integrator-debuginfo-commit`)
+
+Commit `6753dd5a` (the patch applied unchanged), on Dev `814d486` (`dev-2026-12-02-814d486`), 2026-12-04, headless Xvfb with software Vulkan, driven by the control socket. The mod was built and staged by `cargo sunrise-mod run` with Create 6.0.10's jar by its pinned sha512. The report was read from the game's clipboard (`sunrise-ctl status`, `debug.clipboard`), and the chat showed "Collecting debug information..." and "Debug information has been copied to your clipboard." each time.
+
+| Case | Build | Create section of the report |
+|---|---|---|
+| Single player, creative with cheats | `CREATE_GIT_COMMIT=6753dd5a08c63d2da91c648dfd301a91b9feef3a` (`git rev-parse HEAD`) | `Client Info` and `Server Info` both read `Mod Version: 6.0.11-0.1.0`, `Mod Git Commit: 6753dd5a08c63d2da91c648dfd301a91b9feef3a`, `Minecraft Version: 26.3`: the line sits between the first and the last |
+| Single player, variable unset | the same source, rebuilt | both blocks read `Mod Git Commit: unknown`. Cargo recompiled `create` on each change of the variable (`Compiling create` in the build log), and `libcreate.so` holds the sha only in the first build |
+| Dedicated server as a survival player | server engine's `create` built with the variable set, client's with it unset | `Client Info`: `Mod Git Commit: unknown`; `Server Info`: `Mod Git Commit: 6753dd5a08c63d2da91c648dfd301a91b9feef3a`. The server block lists only GeckoLib as another mod, as in the `cs-port-debuginfo` run |
+
+Checks on this branch, `create/` (Rust 1.99.1): `cargo sunrise-mod check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` (489 glue tests) pass; `cargo test -p create-engine` passes (1309 engine tests). Only `create/debug_info.rs` changed in code, so the other rows of the Checks table were not run.
+
+Not run: the release workflow, which `cargo sunrise-mod release` writes and which sets nothing.
+
 ## Checks
 
 In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `create/.sunrise/`, and the other
