@@ -518,6 +518,15 @@ impl Hooks for Create {
         }
     }
 
+    fn entity_move(
+        &self,
+        context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::EntityMoveEvent<'_>,
+    ) -> Flow {
+        glue::contraptions::contacts::moved(context.side(), event);
+        Flow::Continue
+    }
+
     fn living_travel_moved(
         &self,
         context: &dyn crate::platform::LoopContext,

@@ -84,8 +84,9 @@ API, and remove it once the API has it and the port uses it.
 
 ## Contraptions
 
-- **Contact effects of collider boxes** (friction, bounce, climbing): no slime bounce, ice slide or ladder climb on a
-  moving structure. Create uses: Create's own code in `collideEntities` ([`ContraptionCollider.java:207`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L207), [`ContraptionCollider.java:223`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L223)). sunrise-org/sunrise#1909
+- **Step sounds and sprint particles of collider boxes**: walking or sprinting on a moving structure plays no block
+  step sound and kicks up no particles of its blocks. Create uses: a mixin into vanilla `Entity.move`, at its step
+  check, and `Entity.spawnSprintParticle` ([`EntityContraptionInteractionMixin.java:98`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L98), [`EntityContraptionInteractionMixin.java:147`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L147)). sunrise-org/sunrise#1909
 - **`Block.UPDATE_IMMEDIATE` on a block write** (`BlockUpdateFlags` has no `8`): a structure's blocks leave the world
   with every other flag of Create's write but this one. Create uses: vanilla `Level.setBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE | UPDATE_CLIENTS | UPDATE_IMMEDIATE` in

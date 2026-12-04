@@ -335,6 +335,45 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 
+## Contact effects of collider boxes (Part of #294, branch `t3/collider-box-contact-effects`)
+
+`ContraptionCollider.collideEntities`' own tick code at b62e837 (`:202-273`, `bounceEntity` `:486-501`), ported to
+`create_engine::contact` with `ContinuousOBBCollider.collideMany`. The glue runs it after a server level's tick for
+the bodies other than players, and after each client tick for the bodies the client sees but other players (its own
+player once). The SDK's collider still resolves solidity, so the pass's `setPos` push out of the boxes is not ported;
+the climb's `+0.1` is a `move_by`. A body's own move, noted in `entity_move` before the collider stops it, is the
+motion it hit with. Clients learn each structure's boxes, its bouncy, slippery and climbable blocks and its turn from
+synced attachments on its carrier, and find the carriers through a synced list on the level: a client's
+`visit_entities_in` does not visit the general-entity stand-ins (an armor stand summoned at a stand-in was visited, the
+stand-in was not).
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` with `HZ_ID=collider-contact`
+(headless Weston on the GPU, 1280x720). The server was dedicated (`hz_server_start`) and a survival client joined it
+(`hz_join`). The rigs were rope pulleys at 16 rpm (0.03125 b/t down) and mechanical bearings with a horizontal axis,
+built from the server console. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged each contact; they were removed
+before the commit. The logs and screenshots are in `/root/hz/shots/t3/collider-box-contact-effects/`. A final run on
+the committed build repeated the slime drop and the ladder.
+
+| Case | Result |
+|---|---|
+| Slime bounce: a 5x5 slime platform on a descending pulley; the player dropped from 6 blocks above it | It bounces. The player meets the platform at -0.84 b/t and leaves at +0.46 (`bounceEntity`: the motion against the contact point's, -0.81, mirrored with factor 0.8). The next read, after the tick's gravity, is +0.37. A second bounce goes -0.55 to +0.28, then the player settles. Health stays 20. The final build gives the same numbers (`slime-bounce-final.png`). |
+| Slime bounce on the server: a pig dropped onto the same kind of platform | It bounces on the server: -1.30 b/t in, +0.73 out, then -0.69 in, +0.36 out (`contact-run4.log`) |
+| Ladder climb: a pulley carrying a stone column with ladders facing south over a 3x3 stone platform, the player facing the ladder holding forward | At 1 rpm the player rises 0.8 blocks every 0.3 s (0.1 b/t, Create's lift) to the top of the column at y 206 (`ladder-climb.png`). At 16 rpm the rise is 0.55 every 0.3 s, which is 0.069 b/t in the world, 0.1 relative to the sinking column (`ladder-descending.png`). Standing in the ladder's cell without pressing into it, the player doesn't touch the ladder's box and only rides, as in Create. |
+| Slide: a packed ice plate and a stone plate (3x7) on mechanical bearings facing east at 1 rpm; the player on the side going down | On ice the player slides 1.15 blocks downhill in 2.6 s. The log shows `on_ground: false` and the velocity pushed along the slope (about 0.12 b/t) on every contact. On stone the player moves 0.22, with `on_ground: true` and no slide (`ice-slide-off.png`, `stone-stays.png`). On the rising side both players drift toward the axis, and only the ice one is slid (`ice-slide.png`). |
+| Riding down: a stone platform on a pulley at 64 rpm (0.125 b/t) | Over 27 blocks down, health 20, `on_ground` true and vertical speed pinned to -0.125. It stays 20 after the pulley stops (`ride-down-no-damage.png`). |
+| Falling onto a moving stone platform from 6.3 blocks | The player takes 3 damage. Create does too: `ClientMotionPacket.handle` calls `causeFallDamage(sender.fallDistance)` when the client reports it on the ground. |
+
+Not run: beds (bounce 0.528), sneaking to stop a bounce (unit tested), an item slowed on a platform, a train carriage
+or minecart contraption, and the slime sound, which the control socket can't hear.
+
+Two differences from Create remain:
+- **Mobs taking fall damage on a structure.** Create's game never treats a structure as ground, and its pass zeroes
+  `fallDistance` while a body touches one, so a mob never takes fall damage there. Here the collider box is ground to
+  the game, and vanilla's fall handling runs when a mob lands on it. A pig dropped about 20 blocks onto slime bounced
+  twice, then lost 4 health when it settled. `living_fall` gives no way to tell that a landing is on a collider box.
+- **Step sounds and sprint particles.** These come from Create's mixin into `Entity.move` and `spawnSprintParticle`
+  (sunrise#1909, still in API_GAPS.md).
+
 ## Rendering declarations: metal ladder face rules, weathered window sheets, CT schema findings (Part of #294, branch `t3/rendering-declarations-and-draws-port`)
 
 In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`; the boards' rows before the ghost fix on a build with the temporary DEBUG line, GPU Weston, single-player creative then spectator), shots in
