@@ -96,15 +96,18 @@ API, and remove it once the API has it and the port uses it.
   ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
   [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
   read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
-- **A model's baked quads, shaded like a block's own, in section geometry**: `add_section_geometry` takes raw quads (corners,
-  UVs, one colour, one light) with a block atlas sprite and runs on the meshing workers with no `Host`; there is no way
-  there to ask for a model's quads by id, nor for a block's directional face shading. So a table cloth's corners
-  can't be culled by their neighbours as the chunk is built: the server works out the culled sides when a cloth is
-  placed or a neighbour changes (`Cull` in the cloth's block entity data, its update tag) and the block entity draws the
-  corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`). Drawing them from the section would mean baking Create's
-  corner models by hand from their elements and repeating vanilla's face shading. Create uses: `TableClothModel`
-  adding the corner partials' quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
-  `Block.shouldRenderFace` in `gatherModelData` ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
+- **Whether a block's face is culled (`Block.shouldRenderFace`: a neighbour's face occlusion shape, `skipRendering`
+  and `hidesNeighborFace`)**: a table cloth's corners can't be culled by their neighbours as Create culls them. Each
+  corner is drawn unless its side or the next one clockwise is culled, so it needs that answer for two faces. At Dev
+  `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
+  tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
+  cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
+  cloth or a carpet, or a full sturdy face by `block_face_sturdy`), keeps them as `Cull` in the cloth's block entity
+  data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
+  Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
+  to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
+  cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
+  ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
   ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078
