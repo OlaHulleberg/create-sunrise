@@ -7,8 +7,8 @@ use super::{actors, num, put_back_blocks_with_flags, remove_cells};
 use crate::glue::server::update_all;
 use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{
-    AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE, DEPLOYER, FLUID_TANK, SHAFT_X,
-    TestServer, isolated_assembly,
+    AIR, BASIN, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE, DEPLOYER, FLUID_TANK,
+    SHAFT_X, TestServer, isolated_assembly,
 };
 use crate::glue::world::{with_test_world, with_world};
 use crate::platform::BlockUpdateFlags;
@@ -335,52 +335,75 @@ isolated!(
 
 // `DeployerMovementBehaviour.stopMoving` writes the fake player's inventory into the block's data
 // and `DeployerBlockEntity.read` takes it: a deployer put back keeps its hand and mode though the
-// notice of its block comes after the level tick; a tank its fluid.
+// notice of its block comes after the level tick; a tank its fluid, a basin its fluids. A
+// deployer whose cell was refused drops its hand once, and nothing waits on there.
 isolated!(
     a_deployer_and_a_tank_put_back_keep_what_they_held,
     |mut s: TestServer| {
+        use create_engine::basin::Tanks;
         use create_engine::deployer::Mode;
         use create_engine::tank::Fluid;
-        let (deployer, tank) = ([0, 64, 0], [0, 64, 1]);
-        place(&mut s, deployer, DEPLOYER);
-        place(&mut s, tank, FLUID_TANK);
+        let (deployer, tank, basin, refused) = ([0, 64, 0], [0, 64, 1], [0, 64, 2], [0, 64, 3]);
+        let cells = [
+            (deployer, DEPLOYER),
+            (tank, FLUID_TANK),
+            (basin, BASIN),
+            (refused, DEPLOYER),
+        ];
+        for (p, name) in cells {
+            place(&mut s, p, name);
+        }
         game_tick(&mut s);
+        let lava = Tanks {
+            input: [Some((Fluid::Lava, 250)), None],
+            output: [None, None],
+        };
         with_world(|w| {
             let d = &mut w.dims[0];
-            let dp = d.deployers.get_mut(&deployer).unwrap();
-            dp.held = Some(("minecraft:diamond".into(), 3));
-            dp.mode = Mode::Punch;
+            for p in [deployer, refused] {
+                let dp = d.deployers.get_mut(&p).unwrap();
+                dp.held = Some(("minecraft:diamond".into(), 3));
+                dp.mode = Mode::Punch;
+            }
             let (_, m) = d.tanks.get_mut(tank).unwrap();
             m.tank
                 .fill_amount(Fluid::Water, 500, create_engine::tank::CAPACITY);
+            d.basin_fluids.insert(basin, lava);
         });
         let east = |p: [i32; 3]| [p[0] + 1, p[1], p[2]];
         let kept = |name: &str| {
-            if name == DEPLOYER {
-                DEPLOYER
-            } else {
-                FLUID_TANK
-            }
+            [DEPLOYER, FLUID_TANK, BASIN]
+                .into_iter()
+                .find(|n| *n == name)
+                .unwrap()
         };
         s.held_notices = Some(Vec::new());
-        carry_and_land(
-            &mut s,
-            &[(deployer, DEPLOYER), (tank, FLUID_TANK)],
-            east,
-            kept,
-            &[],
-        );
+        let written = carry_and_land(&mut s, &cells, east, kept, &[east(refused)]);
+        assert!(!written.contains(&east(refused)));
         s.release_notices();
         game_tick(&mut s);
-        assert!(s.dropped_items.is_empty(), "{:?}", s.dropped_items);
-        let (dp, amount) = with_world(|w| {
-            let d = &w.dims[0];
+        let at = east(refused).map(|v| f64::from(v) + 0.5);
+        assert_eq!(s.dropped_items, [(at, "minecraft:diamond".to_owned())]);
+        let (dp, amount, fluids, waiting) = with_world(|w| {
+            let d = &mut w.dims[0];
+            let waiting = [deployer, refused]
+                .into_iter()
+                .filter_map(|p| d.deployer_saved_remove(east(p)))
+                .count()
+                + d.tanks.arriving.len();
             let dp = d.deployers[&east(deployer)].clone();
-            (dp, d.tanks.get(east(tank)).map(|(_, m)| m.tank.amount))
+            (
+                dp,
+                d.tanks.get(east(tank)).map(|(_, m)| m.tank.amount),
+                d.basin_fluids.get(&east(basin)).copied(),
+                waiting,
+            )
         })
         .unwrap();
         assert_eq!(dp.held, Some(("minecraft:diamond".into(), 3)));
         assert_eq!(dp.mode, Mode::Punch);
         assert_eq!(amount, Some(500));
+        assert_eq!(fluids, Some(lava));
+        assert_eq!(waiting, 0, "nothing waits for a block that won't come");
     }
 );

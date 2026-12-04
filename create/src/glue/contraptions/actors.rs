@@ -1582,7 +1582,8 @@ trait HeldRelease<T> {
     /// A block entity found in the world.
     type Entity: Copy;
     /// The deployer that waited for its block at `p`, taken with what else waited there: the
-    /// tank parts staged at `tank_cells`.
+    /// tank parts staged at `tank_cells`. A deployer or tank block written there whose change
+    /// notice is still to come keeps what waits for it.
     fn staged_held(
         &mut self,
         p: [i32; 3],
@@ -1753,8 +1754,8 @@ fn held_list_drops(
 }
 
 /// The release of what block entities held, each entry `o` at `place(o)`. A deployer's hand
-/// left behind drops: what still waited for its block when staged by [`expect_back`] or
-/// [`expect_cart_held`], else what it carried. A vanilla block entity's saved data loads back
+/// left behind drops: what still waited for a cell no deployer was written to when staged by
+/// [`expect_back`] or [`expect_cart_held`], else what it carried. A vanilla block entity's saved data loads back
 /// into a non-Create block entity of the kind it came from where a block was written
 /// (`placed`) and takes it, else its `Items` drop (a block entity of another kind there, as a
 /// chest replaced by a furnace as the contraption landed, never has its data replaced). A
