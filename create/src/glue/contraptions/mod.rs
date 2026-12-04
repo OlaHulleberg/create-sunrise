@@ -375,6 +375,10 @@ impl Subsystem for Contraptions {
         true
     }
 
+    fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
+        superglue::client_tick(host);
+    }
+
     fn client_reset(&self) {
         superglue::client_reset();
     }

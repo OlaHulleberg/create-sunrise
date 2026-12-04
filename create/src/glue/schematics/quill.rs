@@ -677,18 +677,36 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
 }
 
 /// The two lines of `ClientSchematicLoader.validateSizeLimitation` and
-/// `ServerSchematicLoader.validateSchematicSizeOnServer`.
-fn too_large_lines(size: u64) -> [Text; 2] {
+/// `ServerSchematicLoader.validateSchematicSizeOnServer`: each one's translation key, its
+/// English text (the plain lines of the debug command and the table, which have no language),
+/// and what follows it.
+fn too_large_parts(size: u64) -> [(&'static str, &'static str, String); 2] {
     [
-        Text::translate("create.schematics.uploadTooLarge", Vec::new())
-            .append(Text::literal(format!(" ({} KB).", size / 1000))),
-        Text::translate("create.schematics.maxAllowedSize", Vec::new()).append(Text::literal(
+        (
+            "create.schematics.uploadTooLarge",
+            "Your schematic exceeds limitations specified by the server.",
+            format!(" ({} KB).", size / 1000),
+        ),
+        (
+            "create.schematics.maxAllowedSize",
+            "The maximum allowed schematic file size is:",
             format!(
                 " {} KB",
                 create_engine::schematic::MAX_TOTAL_SCHEMATIC_SIZE_KB
             ),
-        )),
+        ),
     ]
+}
+
+/// The two lines as chat text, translated.
+fn too_large_lines(size: u64) -> [Text; 2] {
+    too_large_parts(size)
+        .map(|(key, _, rest)| Text::translate(key, Vec::new()).append(Text::literal(rest)))
+}
+
+/// The two lines as plain English, for the debug command and the table's reply.
+pub(super) fn too_large_plain(size: u64) -> [String; 2] {
+    too_large_parts(size).map(|(_, english, rest)| format!("{english}{rest}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -726,6 +744,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                         let _ = player.tell(&mut *lv.host, line);
                     }
                 }
+                super::QuillSave::NotHeld => {}
                 super::QuillSave::Lines(lines) => {
                     if !lines.first().is_some_and(|l| l.starts_with("Saved as ")) {
                         let mut red = TextStyle::default();
@@ -761,6 +780,28 @@ mod tests {
         );
         // Looking away: none.
         assert_eq!(crossed_face(bb, [1.5, 1.5, -5.0], [0.0, 0.0, -1.0]), None);
+    }
+
+    #[test]
+    fn the_plain_too_large_lines_say_what_the_chat_lines_do() {
+        assert_eq!(
+            too_large_plain(300_999),
+            [
+                "Your schematic exceeds limitations specified by the server. (300 KB).",
+                "The maximum allowed schematic file size is: 256 KB",
+            ]
+        );
+        for ((key, _, rest), line) in too_large_parts(300_999)
+            .into_iter()
+            .zip(too_large_lines(300_999))
+        {
+            let TextContent::Translatable { key: k, .. } = &line.content else {
+                panic!("not a translation");
+            };
+            assert_eq!(k, key);
+            assert_eq!(line.children.len(), 1);
+            assert_eq!(line.children[0].content, TextContent::Literal(rest));
+        }
     }
 
     #[test]

@@ -2354,9 +2354,7 @@ fn save_quill(
         export(lv, a, b)
     }) {
         Ok(Some(receipt)) => receipt,
-        Ok(None) => {
-            return QuillSave::Lines(vec!["Hold a schematic and quill in the main hand".into()]);
-        }
+        Ok(None) => return QuillSave::NotHeld,
         Err(body::UploadError::TooLarge(size)) => return QuillSave::TooLarge(size),
         Err(body::UploadError::Io(e)) => {
             crate::create_log!("[create] An error occurred while saving schematic [{file}]: {e}");
@@ -2380,9 +2378,12 @@ fn save_quill(
     QuillSave::Lines(lines)
 }
 
-/// What `save_quill` did: the lines it reports, or the refusal for a file over the size limit.
+/// What `save_quill` did: the lines it reports, the refusal for a file over the size limit, or
+/// nothing to say.
 enum QuillSave {
     Lines(Vec<String>),
+    /// The main hand holds no quill: `handleInstantSchematic` returns without a word.
+    NotHeld,
     TooLarge(u64),
 }
 
@@ -2400,7 +2401,8 @@ fn debug_save(
         return match player {
             Some(player) => match save_quill(lv, player, a, b, name) {
                 QuillSave::Lines(lines) => lines,
-                QuillSave::TooLarge(size) => too_large(size).into(),
+                QuillSave::NotHeld => vec!["Hold a schematic and quill in the main hand".into()],
+                QuillSave::TooLarge(size) => quill::too_large_plain(size).into(),
             },
             None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
         };
@@ -2416,20 +2418,6 @@ fn debug_save(
             vec!["Failed to save schematic, check logs for details".into()]
         }
     }
-}
-
-/// `ServerSchematicLoader.validateSchematicSizeOnServer`'s two lines.
-fn too_large(size: u64) -> [String; 2] {
-    [
-        format!(
-            "Your schematic exceeds limitations specified by the server. ({} KB).",
-            size / 1000
-        ),
-        format!(
-            "The maximum allowed schematic file size is: {} KB",
-            sch::MAX_TOTAL_SCHEMATIC_SIZE_KB
-        ),
-    ]
 }
 
 /// The table copies a root file to the player's upload folder or reuses their checked scoped
@@ -2465,7 +2453,7 @@ fn upload(
     };
     let bytes = match body::read_for_table(&host.instance_dir(), target, &source) {
         Ok(bytes) => bytes,
-        Err(body::UploadError::TooLarge(size)) => return too_large(size).into(),
+        Err(body::UploadError::TooLarge(size)) => return quill::too_large_plain(size).into(),
         Err(body::UploadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return vec![format!("no schematic {file} in schematics/")];
         }

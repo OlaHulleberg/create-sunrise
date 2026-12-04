@@ -55,6 +55,8 @@ thread_local! {
     static FIRST: RefCell<HashMap<u128, [i32; 3]>> = RefCell::new(HashMap::new());
     /// The client's: what the server last told it.
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
+    /// The level the client last looked from, to forget `SEEN` on a change.
+    static SEEN_IN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub(super) fn forget() {
@@ -63,6 +65,25 @@ pub(super) fn forget() {
 
 pub(super) fn client_reset() {
     SEEN.with_borrow_mut(|s| *s = None);
+    SEEN_IN.with_borrow_mut(|d| *d = None);
+}
+
+/// What the server told this client is of the level it told it in, for as long as the main hand
+/// holds the glue or the quill (the server sends only then): forgotten on a change of level and
+/// when the hand holds neither, so a save never crops with another level's glue or a stale list.
+pub(super) fn client_tick(host: &dyn crate::platform::ClientHost) {
+    let dimension = host.dimension().to_string();
+    let holding = host.local_player().is_some_and(|player| {
+        held(host, player, Hand::Main).is_some_and(|s| {
+            let name = s.item().name(host);
+            name == ITEM || name == crate::glue::schematics::QUILL
+        })
+    });
+    let moved =
+        SEEN_IN.with_borrow_mut(|d| d.replace(dimension.clone()).is_some_and(|d| d != dimension));
+    if moved || !holding {
+        SEEN.with_borrow_mut(|s| *s = None);
+    }
 }
 
 /// Each player of the level holding the glue or the schematic and quill is told of their first
