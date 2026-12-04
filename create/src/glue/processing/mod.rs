@@ -81,9 +81,9 @@ use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::platform::{
-    BlockEntityRef, BlockPart, ClientHost, Compound, HostBlockStates, HostSide,
-    ItemAfterVerticalCollisionEvent, PlayerRef, Registrar, RegistrationContext,
-    RightClickBlockEvent, ServerHost,
+    BlockEntityRef, BlockPart, ClientHost, Compound, EnchantedEntityLootEvent, HostBlockStates,
+    HostSide, ItemAfterVerticalCollisionEvent, LivingDropsEvent, PlayerRef, Registrar,
+    RegistrationContext, RightClickBlockEvent, ServerHost,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -337,6 +337,32 @@ impl Subsystem for Processing {
         event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
     ) {
         crusher::item_left(event.entity);
+    }
+
+    /// `CrushingWheelBlockEntity.handleCrushedMobDrops`: a mob crushed to death drops still.
+    fn living_drops(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut LivingDropsEvent<'_>,
+    ) -> crate::platform::Flow {
+        if create_engine::crusher::crushed(event.source.damage_type) {
+            for drop in event.drops.iter_mut() {
+                drop.velocity = [0.0; 3];
+            }
+        }
+        crate::platform::Flow::Continue
+    }
+
+    /// `EnchantedCountIncreaseFunctionMixin`: a crushed mob's count increase reads looting two
+    /// levels higher.
+    fn enchanted_entity_loot(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut EnchantedEntityLootEvent<'_>,
+    ) {
+        if create_engine::crusher::crushed(event.source.damage_type) {
+            event.level = create_engine::crusher::crushed_looting(event.level);
+        }
     }
 
     fn world_closed(&self) {

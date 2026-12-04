@@ -476,31 +476,12 @@ fn c_tag_files(files: &BTreeMap<String, Vec<u8>>, blocks: bool) -> Vec<(String, 
     out
 }
 
-/// The jar's tags the port ships itself: Create's fluid tags (with `create:flowing_tea` optional,
-/// as `declare_fluid` registers no flowing id for the tank-only tea), the item tag a backtank's
-/// Capacity enchantment supports, and the tags the game offers it by. `(path, contents)`.
-fn port_tags(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, Value)>, String> {
-    const COPIED: [&str; 8] = [
-        "data/c/tags/fluid/chocolate.json",
-        "data/c/tags/fluid/honey.json",
-        "data/create/tags/fluid/bottomless/allow.json",
-        "data/create/tags/fluid/fan_processing_catalysts/blasting.json",
-        "data/create/tags/fluid/fan_processing_catalysts/splashing.json",
-        "data/create/tags/item/pressurized_air_sources.json",
-        "data/minecraft/tags/enchantment/in_enchanting_table.json",
-        "data/minecraft/tags/enchantment/non_treasure.json",
-    ];
-    let mut out = Vec::new();
-    for path in COPIED {
-        if let Some(bytes) = files.get(path) {
-            let doc = serde_json::from_slice(bytes).map_err(|e| format!("{path}: {e}"))?;
-            out.push((path.to_owned(), doc));
-        }
-    }
-    // The jar's `c:tea` requires the flowing id Create's virtual fluid has in Java but
-    // `declare_fluid` cannot give a tank-only fluid here: replace it so the source alone binds.
-    out.retain(|(path, _)| path != "data/c/tags/fluid/tea.json");
-    out.push((
+/// The one jar tag the port changes: `c:tea` requires the flowing id Create's virtual fluid has in
+/// Java, but `declare_fluid` cannot give a tank-only fluid here, so the port replaces it and names
+/// `create:flowing_tea` optional, leaving the source `create:tea` to bind. The jar's other fluid,
+/// item and enchantment tags bind as they are. `(path, contents)`.
+fn port_tags() -> Vec<(String, Value)> {
+    vec![(
         "data/c/tags/fluid/tea.json".into(),
         json!({
             "replace": true,
@@ -509,8 +490,7 @@ fn port_tags(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<(String, Value)>, 
                 "create:tea"
             ]
         }),
-    ));
-    Ok(out)
+    )]
 }
 
 /// The mod's own file that keeps a data file of the jar layer from loading: a data map removes
@@ -747,7 +727,7 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
             out.insert(path, crate::pretty(&doc));
         }
     }
-    for (path, doc) in port_tags(files)? {
+    for (path, doc) in port_tags() {
         out.insert(path, crate::pretty(&doc));
     }
     Ok(out)
@@ -944,38 +924,20 @@ mod tests {
     }
 
     #[test]
-    fn ships_the_fluid_and_capacity_tags_with_the_flowing_tea_optional() {
-        let files = BTreeMap::from([
-            (
-                "data/c/tags/fluid/tea.json".into(),
-                br#"{"values": ["create:flowing_tea", "create:tea"]}"#.to_vec(),
-            ),
-            (
-                "data/c/tags/fluid/honey.json".into(),
-                br#"{"values": ["create:flowing_honey", "create:honey"]}"#.to_vec(),
-            ),
-            (
-                "data/create/tags/item/pressurized_air_sources.json".into(),
-                br#"{"values": ["create:copper_backtank"]}"#.to_vec(),
-            ),
-        ]);
-        let tags = port_tags(&files).unwrap();
-        let get = |path: &str| tags.iter().find(|(p, _)| p == path).map(|(_, d)| d.clone());
+    fn the_tea_tag_names_the_flowing_form_optional() {
         assert_eq!(
-            get("data/c/tags/fluid/tea.json").unwrap(),
-            json!({
-                "replace": true,
-                "values": [
-                    { "id": "create:flowing_tea", "required": false },
-                    "create:tea"
-                ]
-            })
+            port_tags(),
+            vec![(
+                "data/c/tags/fluid/tea.json".to_owned(),
+                json!({
+                    "replace": true,
+                    "values": [
+                        { "id": "create:flowing_tea", "required": false },
+                        "create:tea"
+                    ]
+                })
+            )]
         );
-        assert_eq!(
-            get("data/c/tags/fluid/honey.json").unwrap()["values"][1],
-            json!("create:honey")
-        );
-        assert!(get("data/create/tags/item/pressurized_air_sources.json").is_some());
     }
 
     #[test]

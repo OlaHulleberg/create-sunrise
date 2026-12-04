@@ -10,13 +10,13 @@ mod platform;
 use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
     ChunkLoadEvent, ChunkUnloadEvent, ClientHost, ClientLevelUnloadEvent, ClientTickPostEvent,
-    EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent, EntityPlaceEvent, Flow, Hooks,
-    HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent, InteractionResult,
-    KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent,
-    LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent, MouseScrollingEvent,
-    NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
+    EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
+    InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
+    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, ModContainerViewersEvent,
+    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
+    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
@@ -463,6 +463,20 @@ impl Hooks for Create {
             for s in SUBSYSTEMS {
                 s.entity_leave_level(&mut *host, event);
             }
+        }
+    }
+
+    fn living_drops(&self, host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
+        until_cancel(|s| s.living_drops(host, event))
+    }
+
+    fn enchanted_entity_loot(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut EnchantedEntityLootEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.enchanted_entity_loot(host, event);
         }
     }
 

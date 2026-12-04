@@ -6,6 +6,23 @@
 use crate::kinetics::{Axis, Dir};
 use crate::processing::{Book, Rng, roll};
 
+/// `AllDamageTypes.CRUSH`'s id. A kill by it stills the drops' motion
+/// (`CrushingWheelBlockEntity.handleCrushedMobDrops`) and reads two extra looting levels
+/// (`EnchantedCountIncreaseFunctionMixin`).
+pub const DAMAGE_TYPE: &str = "create:crush";
+/// The extra levels a crushed mob's `enchanted_count_increase` reads.
+pub const LOOTING_BONUS: u32 = 2;
+
+/// Whether a death's damage type is the crushing wheels' own.
+pub fn crushed(damage_type: &str) -> bool {
+    damage_type == DAMAGE_TYPE
+}
+
+/// The looting level a crushed mob's `enchanted_count_increase` uses.
+pub fn crushed_looting(level: u32) -> u32 {
+    level.saturating_add(LOOTING_BONUS)
+}
+
 /// `updateControllers` from the wheel at `pos`'s side `side`: what the controller between it and
 /// the wheel two blocks away should be. None: no controller (no wheel there, or one on another
 /// axis); `Some((false, Down))`: one that doesn't crush (the wheels don't turn against each other).
@@ -238,6 +255,15 @@ pub fn output(controller: [i32; 3], facing: Dir) -> ([f64; 3], [f64; 3]) {
 mod tests {
     use super::*;
     use crate::processing::{Output, Recipe};
+
+    #[test]
+    fn a_crushed_death_reads_looting_two_higher() {
+        assert!(crushed(DAMAGE_TYPE));
+        assert!(!crushed("minecraft:cramming"));
+        assert_eq!(crushed_looting(0), 2);
+        assert_eq!(crushed_looting(3), 5);
+        assert_eq!(crushed_looting(u32::MAX), u32::MAX);
+    }
 
     #[test]
     fn downward_intake_waits_until_the_item_crosses_the_threshold() {
