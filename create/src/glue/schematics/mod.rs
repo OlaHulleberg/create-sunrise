@@ -2239,27 +2239,31 @@ fn save_quill(
     a: [i32; 3],
     b: [i32; 3],
     file: &str,
-) -> Vec<String> {
+) -> QuillSave {
     let host: &dyn Host = &*lv.host;
     let Some(owner) = player.name(host).map(str::to_owned) else {
-        return vec!["No schematic owner".into()];
+        return QuillSave::Lines(vec!["No schematic owner".into()]);
     };
     let selected = held(lv, player)
         .filter(|(_, stack)| item_is(host, stack, QUILL))
         .map(|(slot, _)| slot);
     let Some(mut item) = packages::body::new_stack(host, SCHEMATIC, 1) else {
-        return vec!["No schematic item".into()];
+        return QuillSave::Lines(vec!["No schematic item".into()]);
     };
     let instance = host.instance_dir();
     let receipt = match body::capture_to_upload(&instance, &owner, file, selected, || {
         export(lv, a, b)
     }) {
         Ok(Some(receipt)) => receipt,
-        Ok(None) => return vec!["Hold a schematic and quill in the main hand".into()],
-        Err(body::UploadError::TooLarge(size)) => return too_large(size).into(),
+        Ok(None) => {
+            return QuillSave::Lines(vec!["Hold a schematic and quill in the main hand".into()]);
+        }
+        Err(body::UploadError::TooLarge(size)) => return QuillSave::TooLarge(size),
         Err(body::UploadError::Io(e)) => {
             crate::create_log!("[create] An error occurred while saving schematic [{file}]: {e}");
-            return vec!["Failed to save schematic, check logs for details".into()];
+            return QuillSave::Lines(vec![
+                "Failed to save schematic, check logs for details".into(),
+            ]);
         }
     };
     let file = receipt.file;
@@ -2274,7 +2278,13 @@ fn save_quill(
     {
         lines.push(format!("{file} written to the held schematic"));
     }
-    lines
+    QuillSave::Lines(lines)
+}
+
+/// What `save_quill` did: the lines it reports, or the refusal for a file over the size limit.
+enum QuillSave {
+    Lines(Vec<String>),
+    TooLarge(u64),
 }
 
 /// Operator export is independent of the quill packet. Keep the ordinary root export available
@@ -2289,7 +2299,10 @@ fn debug_save(
 ) -> Vec<String> {
     if instant {
         return match player {
-            Some(player) => save_quill(lv, player, a, b, name),
+            Some(player) => match save_quill(lv, player, a, b, name) {
+                QuillSave::Lines(lines) => lines,
+                QuillSave::TooLarge(size) => too_large(size).into(),
+            },
             None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
         };
     }
