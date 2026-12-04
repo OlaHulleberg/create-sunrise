@@ -534,6 +534,11 @@ impl Subsystem for Stock {
         let key = r.item_key("create:package_filter");
         r.item_part(key, package_filter::PackageFilterPart);
         shop::register(r);
+        if let Err(e) =
+            r.register_menu_screen(keeper::MENU, std::sync::Arc::new(keeper::open_screen))
+        {
+            crate::create_log!("[create] the stock keeper screen was refused: {e}");
+        }
         let networks = AttachmentDescriptor::new("create:logistics_networks", Compound::new)
             .serialize(AttachmentCodec {
                 encode: |data, _| Ok(Some(data.clone())),
@@ -682,7 +687,6 @@ impl Subsystem for Stock {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::ScreenRenderPostEvent<'_>,
     ) {
-        keeper::screen_render_post(host, event);
         categories::screen_render_post(host, event);
         package_filter::screen_render_post(host, event);
         requester::screen_render_post(host, event);
@@ -918,6 +922,7 @@ impl Subsystem for Stock {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         shop::level_tick(lv);
         keeper::advertise_clipboards(lv);
+        keeper::check_viewers(lv);
         if lv.dimension == "minecraft:overworld" && !LOADED.get() {
             LOADED.set(true);
             level_load(lv);

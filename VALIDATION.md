@@ -13,6 +13,74 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## The stock keeper's request screen as a mod menu (branch `t3/stock-keeper-mod-menu-jei`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged
+by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=skjei`): a dedicated server with two survival players, and
+a single-player world for the JEI runs. A chest (later a double chest, 54 kinds) behind a packager with a stock
+link, and a stock ticker beside a blaze burner, on one network (`/create_debug network`). Debug lines were used
+during the runs and removed before the commit.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (509 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1356 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+| `tools/create-data/` | `run --locked -- compile --create <Create at b62e837> --out ../..` | Only `create/data/create/sunrise/menu/stock_keeper_request.json` added |
+
+| Case | Result |
+|---|---|
+| Survival player clicks the blaze burner | The `create:stock_keeper_request` menu opens as a container screen, the world dimmed and blurred behind it; the stock follows and refreshes while open (`open-survival.png`) |
+| Clicks on oak log (twice) and iron, then `e` typed into the search | Order 2 oak log, 1 iron; the screen stayed open and `e` went into the search (`order-and-search.png`) |
+| Search `dia`, address `Storage`, Send | Only the diamond listed; the request went out: 2 oak log and 1 iron left the network's count, "Order Up!" (`search-address.png`, `sent.png`) |
+| Wheel up twice on an item | 2 on the order (`wheel.png`) |
+| Esc, then the burner again | Closed; reopened with the address `Storage` kept and the lock shown to the network's owner (`reopened.png`) |
+| `e` with nothing focused | Closed |
+| 54 kinds of stock, wheel down twice over the list | The list scrolled two rows, the bar moved (`long-list.png`, `scrolled.png`) |
+| A second survival player opens the same keeper | Each player kept their own order (flint, 2 oak log). The second player's Send reached the server: the order sat in the packager's `QueuedExitingPackages` behind the first package. The first player's screen kept refreshing (`second-player.png`, `first-player-after-second-sent.png`) |
+| The rebased head, same world | Opens, orders, closes (`rebased-open.png`) |
+| Four categories made in the ticker's editor (one a list filter of four logs), then the burner | The names came in the channel's `4` message after the menu opened, with the screen already up; `Logs3` grouped its logs above `Unsorted` (`categories.png`). Opening bytes 29, the categories' message 361 |
+| `Logs3` folded, Esc, the burner again | Still folded (`categories-folded-reopened.png`) |
+| A clipboard with two item entries in hand | The order filled from it, "Click 'Send' to request all available items from your checklist" (`clipboard-list.png`); opening bytes 124 |
+| The burner broken (`setblock … air destroy`) with the screen open | The screen closed |
+| Search `dia`, a click left of the window, `x` typed | The search lost focus, `x` went nowhere; `e` then closed (`final-search-outside.png`) |
+| Wheel inside the window after the input change | The list scrolled (`final-scrolled.png`) |
+| The server's close (`StockKeeperCategoryMenu.stillValid`), `/tp` along the ticker's row | Open at 7.8 blocks from the ticker's box, closed at 8.8 (block reach 4.5 + 4) |
+| A second player with the screen open, the ticker set to air, the burner left | Their screen closed (`ticker-broken-p2.png`) |
+| A redstone requester in hand, an oak log clicked, Configure | The screen closed and the requester held the order of one oak log (`encode-open.png`, `encode-sent.png`) |
+
+JEI, in throwaway builds with a required `jei` dependency that was not committed (without one the builtin JEI is
+off and not listed under Mods). The first five rows are from the first build, in a single-player world, with a
+probe calling `transfer_recipe_check` and a `menu_transfer` part on the menu; the last three from a second build of
+this head on the dedicated server:
+
+| Case | Result |
+|---|---|
+| JEI's ingredient list beside the open keeper screen | Shown to the right, clear of the window (`jei-beside-keeper.png`) |
+| A crafting recipe opened from JEI over the keeper menu | No "+" (`jei-recipe-over-keeper-no-plus.png`); over a crafting table the same recipe view has one (`spike-recipe-crafting-table.png`). JEI never asked the menu's `menu_transfer` part |
+| `transfer_recipe_check("minecraft:oak_planks")` called from Create's client tick with the menu open | The part was asked (`menu=create:stock_keeper_request pos=Some([2, 66, -7]) dry=true`) and its answer came back (`Missing`, `missing_cells: [0]`): the core path works, the builtin JEI just does not take it for a mod menu |
+| Typing `oak` into JEI's filter with the menu open | JEI filtered its list; a `panel_event` listener in Create heard nothing (no positive control was run for that listener) |
+| Esc from JEI's recipe view | Back to the world, as from a crafting table's |
+| A click on JEI's filter with the keeper open, `a` typed | `a` in JEI's filter, the keeper's search empty (`jei-filter-a.png`) |
+| `e` with JEI's filter focused | `is_input_captured` was true and the key was passed on; the screen closed, as a crafting table's does with JEI's filter focused (`jei-crafting-b.png`) |
+| Wheel over JEI's list with the keeper open | JEI paged its list; the keeper's list stayed put (`jei-wheel-before.png`, `jei-wheel-after.png`) |
+
+Not run: a window resize with the screen open, the lock toggle, and a redstone requester or table cloth in hand.
+
+Unlike Create's `mouseScrolled`, which scrolls the list on any unhovered spot of the screen, a wheel or click
+outside the window is passed on, so JEI's list beside it pages and its filter takes focus; keys go on while another
+widget has the keyboard (`is_input_captured`).
+
+A stock link lost its network after a dedicated-server restart and had to be placed and tuned again; not checked
+against `main`, and this branch does not touch the links' saving.
+
+Screenshots: `/root/hz/shots/t3-stock-keeper-mod-menu-jei/`.
+
 ## Ejector elytra, diving boots' swim hold, girder `updateShape` and watched chutes (branch `t3/port-small-movement-block-gaps`) in game on Dev `814d486`
 
 One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player on the harness's headless Weston (GPU renderer),
