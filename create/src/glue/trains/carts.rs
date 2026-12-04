@@ -520,28 +520,30 @@ pub(crate) fn take_cart_carried(
     Some((rider, on.carried.clone(), Box::new(place)))
 }
 
-/// Where the structure on the cart at `key` is and the offsets of its blocks.
+/// Where the cart carrying the structure of `rider` is and the offsets of its blocks.
 pub(crate) fn cart_blocks(
     lv: &mut ServerLevel<'_>,
-    key: [i32; 3],
+    rider: EntityRef,
 ) -> Option<([f64; 3], Vec<[i32; 3]>)> {
-    let (pos, rider) = CARTS.with_borrow(|c| {
-        c.known.values().find_map(|known| {
-            (known.dim == lv.dim && known.pos.map(|v| v.floor() as i32) == key)
-                .then_some(known.rider.map(|r| (known.pos, r)))
-                .flatten()
-        })
+    let pos = CARTS.with_borrow(|c| {
+        c.known
+            .values()
+            .find(|known| known.dim == lv.dim && known.rider == Some(rider))
+            .map(|known| known.pos)
     })?;
     let on = payload(lv.host, rider)?;
     Some((pos, on.m.blocks.iter().map(|(o, _)| *o).collect()))
 }
 
-/// The block of the cart whose contraption's rider is entity `rider` on this level.
-pub(crate) fn cart_key_of(lv: &ServerLevel<'_>, rider: u32) -> Option<[i32; 3]> {
+/// The block of the cart whose contraption's rider is entity `rider` on this level, and that
+/// rider.
+pub(crate) fn cart_key_of(lv: &ServerLevel<'_>, rider: u32) -> Option<([i32; 3], EntityRef)> {
     CARTS.with_borrow(|c| {
         c.known.values().find_map(|known| {
-            (known.dim == lv.dim && known.rider.is_some_and(|r| r.id() == rider))
-                .then(|| known.pos.map(|v| v.floor() as i32))
+            let r = known
+                .rider
+                .filter(|r| known.dim == lv.dim && r.id() == rider)?;
+            Some((known.pos.map(|v| v.floor() as i32), r))
         })
     })
 }
@@ -557,12 +559,11 @@ fn rider_at(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<EntityRef> {
     })
 }
 
-/// The blocks of the structure on the cart in block `key`, with their states, by offset.
+/// The blocks of the structure `rider` carries on a cart, with their states, by offset.
 pub(crate) fn cart_states(
     lv: &mut ServerLevel<'_>,
-    key: [i32; 3],
+    rider: EntityRef,
 ) -> Option<Vec<([i32; 3], BlockState)>> {
-    let rider = rider_at(lv, key)?;
     let on = payload(lv.host, rider)?;
     Some(
         on.m.blocks
@@ -572,16 +573,13 @@ pub(crate) fn cart_states(
     )
 }
 
-/// The blocks of the structure on the cart in block `key` at these offsets are now these states
-/// (`setContraptionBlockData`): its rider keeps them, and its clients get them.
+/// The blocks of the structure `rider` carries on a cart at these offsets are now these states
+/// (`setContraptionBlockData`): the rider keeps them, and its clients get them.
 pub(crate) fn set_cart_states(
     lv: &mut ServerLevel<'_>,
-    key: [i32; 3],
+    rider: EntityRef,
     changed: &[([i32; 3], BlockState)],
 ) {
-    let Some(rider) = rider_at(lv, key) else {
-        return;
-    };
     let Some(mut on) = payload(lv.host, rider) else {
         return;
     };
@@ -594,16 +592,15 @@ pub(crate) fn set_cart_states(
     save_rider(lv.host, rider, on);
 }
 
-/// `f` on what the block entities of the structure on the cart in block `key` hold, lent under
-/// the key it gives `f` as its actors' ticks lend it; kept by its rider again after, and sent
+/// `f` on what the block entities of the structure `rider` carries on a cart hold, lent under
+/// the key it gives `f` as its actors' ticks lend it; kept by the rider again after, and sent
 /// to its clients.
 pub(crate) fn with_cart_held<R>(
     lv: &mut ServerLevel<'_>,
-    key: [i32; 3],
+    rider: EntityRef,
     f: impl FnOnce(&mut ServerLevel<'_>, [i32; 3]) -> R,
 ) -> Option<R> {
     use crate::glue::contraptions::actors;
-    let rider = rider_at(lv, key)?;
     let mut on = payload(lv.host, rider)?;
     let (dim, lent) = (lv.dim, held_key(on.cart));
     actors::lend_storage(dim, lent, on.storage.clone());
@@ -3361,8 +3358,8 @@ mod tests {
 
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
-        BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, MINECART, ROLLER, STONE,
-        TestServer, isolated_assembly,
+        BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, DEPLOYER, MINECART, ROLLER,
+        STONE, TestServer, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4439,6 +4436,79 @@ mod tests {
                     // is cycled.
                     wrench_controller_rail(&mut lv, ASSEMBLER_POS);
                     assert_eq!(lv.block_state(ASSEMBLER_POS), Some(turned),);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_click_reaches_a_carts_deployer_by_its_rider_from_a_player_in_reach() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_click_reaches_a_carts_deployer_by_its_rider_from_a_player_in_reach",
+            || {
+                use create_engine::deployer::Deployer;
+                const PLAYER: u128 = 0xfeed;
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                let local = [0, 1, 0];
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], DEPLOYER);
+                s.join(PLAYER);
+                let player = s.player(PLAYER).unwrap();
+                let diamond = s
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                s.fake
+                    .join(PLAYER, 100)
+                    .slots
+                    .insert(0, ItemStack::new(diamond, 2).unwrap());
+                let in_hand =
+                    |s: &mut TestServer| s.fake.join(PLAYER, 100).main_hand().map(ItemStack::count);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    on.held = Some(Tag::List(vec![Tag::Compound(Compound::from([
+                        ("pos".into(), Tag::IntArray(local.to_vec())),
+                        ("size".into(), Tag::Int(0)),
+                        ("items".into(), Tag::List(Vec::new())),
+                        (
+                            "held".into(),
+                            Tag::Compound(Compound::from([(
+                                "deployer".into(),
+                                crate::glue::processing::deployers_to_nbt(&[(
+                                    [0; 3],
+                                    Deployer::default(),
+                                )]),
+                            )])),
+                        ),
+                    ]))]));
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    let click = |s: &mut TestServer, id: u32, at: [i32; 3]| {
+                        actors::click_cart(&mut s.level(), player, id, at);
+                        in_hand(s)
+                    };
+                    let near = (PLAYER, [2.5, 64.0, 0.5]);
+
+                    // Nowhere to measure the reach from.
+                    assert_eq!(click(&mut s, rider.id(), local), Some(2));
+                    // Past `ContraptionInteractionPacket`'s range + 10 + the structure's size.
+                    s.standing = vec![(PLAYER, [40.5, 64.0, 0.5])];
+                    assert_eq!(click(&mut s, rider.id(), local), Some(2));
+                    s.standing = vec![near];
+                    // A spectator's click is not trusted (`ContraptionHandlerClient` skips them).
+                    s.spectators.push(player.entity());
+                    assert_eq!(click(&mut s, rider.id(), local), Some(2));
+                    s.spectators.clear();
+                    // No contraption entity with that id; no block at that offset.
+                    assert_eq!(click(&mut s, rider.id() + 1000, local), Some(2));
+                    assert_eq!(click(&mut s, nc.entity.id(), local), Some(2));
+                    assert_eq!(click(&mut s, rider.id(), [5, 5, 5]), Some(2));
+                    // In reach, on the deployer: it takes the diamonds, and gives them back to
+                    // an empty hand.
+                    assert_eq!(click(&mut s, rider.id(), local), None);
+                    assert_eq!(click(&mut s, rider.id(), local), Some(2));
                 });
             },
         );

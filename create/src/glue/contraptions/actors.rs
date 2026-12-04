@@ -4352,17 +4352,24 @@ fn debug_controls(
 
 /// A moving structure a player clicked: one an anchor keeps and draws (a piston, rope pulley,
 /// bearing, windmill, clock or elevator, or the shaft a gantry carriage started on), by the
-/// anchor and the key its contraption is kept under, or a cart's, by the cart's block.
+/// anchor and the key its contraption is kept under, or a cart's, by its contraption entity
+/// (and the block the cart is in).
 #[derive(Clone, Copy, Debug)]
 enum Clicked {
-    Anchored { anchor: [i32; 3], key: [i32; 3] },
-    Cart { key: [i32; 3] },
+    Anchored {
+        anchor: [i32; 3],
+        key: [i32; 3],
+    },
+    Cart {
+        key: [i32; 3],
+        rider: crate::platform::EntityRef,
+    },
 }
 
 impl Clicked {
     fn key(self) -> [i32; 3] {
         match self {
-            Clicked::Anchored { key, .. } | Clicked::Cart { key } => key,
+            Clicked::Anchored { key, .. } | Clicked::Cart { key, .. } => key,
         }
     }
 }
@@ -4398,10 +4405,10 @@ pub(crate) fn click_cart(
     rider: u32,
     local: [i32; 3],
 ) {
-    let Some(key) = crate::glue::trains::cart_key_of(lv, rider) else {
+    let Some((key, rider)) = crate::glue::trains::cart_key_of(lv, rider) else {
         return;
     };
-    click_moving(lv, player, Clicked::Cart { key }, local, None);
+    click_moving(lv, player, Clicked::Cart { key, rider }, local, None);
 }
 
 /// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
@@ -4416,7 +4423,8 @@ fn click_moving(
 ) {
     use create_engine::moving_use::{self as mu, Interactor};
     let key = clicked.key();
-    if !in_click_reach(lv, player, key, local) {
+    if player.is_spectator(&*lv.host) != Some(false) || !in_click_reach(lv, player, clicked, local)
+    {
         return;
     }
     let Some(blocks) = clicked_blocks(lv, clicked) else {
@@ -4510,7 +4518,7 @@ fn clicked_blocks(
                     .collect(),
             )
         }
-        Clicked::Cart { key } => crate::glue::trains::cart_states(lv, key),
+        Clicked::Cart { rider, .. } => crate::glue::trains::cart_states(lv, rider),
     }
 }
 
@@ -4540,7 +4548,7 @@ fn set_clicked_blocks(
                 }
             }
         }
-        Clicked::Cart { key } => crate::glue::trains::set_cart_states(lv, key, changed),
+        Clicked::Cart { rider, .. } => crate::glue::trains::set_cart_states(lv, rider, changed),
     }
 }
 
@@ -4559,7 +4567,7 @@ fn with_clicked_held<R>(
             super::draw::reshow_entities(lv, anchor, key);
             Some(r)
         }
-        Clicked::Cart { key } => crate::glue::trains::with_cart_held(lv, key, f),
+        Clicked::Cart { rider, .. } => crate::glue::trains::with_cart_held(lv, rider, f),
     }
 }
 
@@ -4714,15 +4722,16 @@ fn click_depot(
 fn in_click_reach(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    key: [i32; 3],
+    clicked: Clicked,
     local: [i32; 3],
 ) -> bool {
-    let dim = lv.dim;
-    let turning = with_world(|w| {
-        let d = &w.dims[dim];
-        d.windmills.contains_key(&key) || d.lifts.clocks.contains_key(&key)
-    })
-    .unwrap_or(false);
+    let (dim, key) = (lv.dim, clicked.key());
+    let turning = matches!(clicked, Clicked::Anchored { .. })
+        && with_world(|w| {
+            let d = &w.dims[dim];
+            d.windmills.contains_key(&key) || d.lifts.clocks.contains_key(&key)
+        })
+        .unwrap_or(false);
     // A clock's hands are two structures (`ClockworkContraption`): the one clicked.
     let offsets = |lists: &mut [&mut Vec<([i32; 3], u32)>]| -> Vec<[i32; 3]> {
         let list = lists
@@ -4742,6 +4751,11 @@ fn in_click_reach(
         let step = facing.offset();
         let axis = (0..3).find(|&i| step[i] != 0).unwrap_or(1);
         (add(key, step).map(f64::from), blocks, Some((axis, step)))
+    } else if let Clicked::Cart { rider, .. } = clicked {
+        let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, rider) else {
+            return false;
+        };
+        (pos, blocks, Some((1, [0; 3])))
     } else if let Some(blocks) = with_structure_blocks(dim, key, offsets) {
         let Some((holder, carried, place)) = take_carried(lv, key) else {
             return false;
@@ -4749,8 +4763,6 @@ fn in_click_reach(
         let origin = place([0; 3]).map(f64::from);
         put_carried(lv, key, holder, carried);
         (origin, blocks, None)
-    } else if let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, key) {
-        (pos, blocks, Some((1, [0; 3])))
     } else {
         return false;
     };
