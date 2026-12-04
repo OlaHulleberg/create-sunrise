@@ -74,6 +74,11 @@ fn report(host: &dyn Host) -> di::Report {
     if let Some(create) = mods.get("create") {
         report.put("Mod Version", create.version());
     }
+    // Create's build asks git; released source has no `.git`, so the build passes the commit in.
+    report.put(
+        "Mod Git Commit",
+        option_env!("CREATE_GIT_COMMIT").unwrap_or("unknown"),
+    );
     report.put("Minecraft Version", host.game_version());
     report.put("Sunrise Version", host.sunrise_version());
     report.other_mods(mods.iter().map(|p| {
