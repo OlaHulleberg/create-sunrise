@@ -410,6 +410,35 @@ Logs and shots under `shots/t3/copycat-contraption-port-gaps/`: `copycat_e7_debu
 Not tried: a sliding (train) door's double on a moving structure (unit-tested only), a dedicated server with a second
 player hearing the click sound.
 
+## Riding a chain conveyor (branch `t3/chain-conveyor-player-riding`) in game on Dev `814d486`
+
+A use on a chain conveyor's wheel or chain with a wrench in either hand gets on
+(`ChainConveyorInteractionHandler.onUse`, `ChainConveyorRidingHandler`); the rules are
+`create_engine::chain_riding`, the glue `create/src/glue/packages/riding.rs`. Other players draw the rider
+hanging by one arm through `living_model_posed` (`PlayerSkyhookRenderer.afterSetupAnim`).
+
+Runs on 2026-12-04 with the harness (`HZ_ID=chain-riding`, headless Weston, GPU renderer): the mod staged by
+`cargo-sunrise-mod-814d486 run`, a dedicated server, two clients joined as survival players (the second with
+`HZ_ID=chain-riding-2` pointed at the first instance's server). Two conveyors 8 blocks apart at y 72 joined with
+`/create_debug chain`, a creative motor (16 rpm) under the first. Screenshots in
+`/root/hz/shots/chain-riding/`.
+
+Checks: in `create/`, `fmt --check`, `clippy --all-targets -D warnings`, `test` (489 glue tests),
+`cargo-sunrise-mod-814d486 check`, `build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`,
+`fmt --check`, clippy, `test` (1318 engine tests, including the nine `chain_riding` tests); `tools/create-data`
+fmt, clippy, 61 tests and `registry --check`; `tools/create-fuzz/rust` fmt, clippy and 173 tests. All pass.
+
+| Case | Result |
+|---|---|
+| Wrench in the main hand, use on the chain from the ground (`02-aim.png`) | Pass. The action bar reads "Press Left Shift to dismount" (`mount.onboard`); the player is pulled up under the chain (y 67 → 69.8) and moves along it at about 0.89 blocks a second (16 rpm / 360 × 20), then goes onto the far wheel (`04-riding.png`) |
+| The same ride with the server's `allow-flight` off (the default) | **Fail: the server kicks the rider** within 12 seconds of joining (a few seconds into the ride) ("kicked for floating too long", "Flying is not enabled on this server"). Create's packet zeroes `aboveGroundTickCount`; no mod API write reaches it. Every other row ran with `allow-flight = true` |
+| The second client watches, front view, rider still on the chain (`14-still-front.png`) | Pass for the body: the right (main) arm is raised to the chain, the body, head and legs hang below it and swing; a worn chestplate follows the pose. **The wrench is drawn at the waist**, where vanilla's pose puts the hand: the held item does not follow the `living_model_posed` edit |
+| Side views while moving (`10-side.png`, `13-still-side.png`) | The hanging pose is drawn |
+| Sneak while riding | Pass. The ride ends (the player drops to y 65) and the watcher draws them standing again (`15-dismounted.png`) |
+| Switch the hotbar off the wrench while riding | Pass. The ride ends and the player drops |
+| On the wheel, then the motor turned the other way (moved to the top, facing down) | Pass. The rider keeps going round the wheel the other way, then leaves along the chain on its other side (x −20.78, as the reversed connection's stats put it) |
+| Frogport held, use on the chain in mid-air (`16-frogport-target.png`) | Pass. The point is chosen through the use key now (no block under the crosshair needed); the dust line and "Too far away" show from the block looked at |
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the

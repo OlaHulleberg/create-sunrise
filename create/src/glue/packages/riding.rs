@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 /// Client to server: the conveyor ridden and whether the ride ended
 /// (`ServerboundChainConveyorRidingPacket`); server to client: the hanging players' entity ids
-/// (`ClientboundChainConveyorRidingPacket`).
+/// and arms (`ClientboundChainConveyorRidingPacket`).
 pub(super) const CHANNEL: &str = "create:chain_riding";
 /// Server to client: the server's tick beat (`ServerSpeedProvider.Packet`).
 pub(super) const BEAT: &str = "create:server_speed";
@@ -69,6 +69,17 @@ fn holds_rideable(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
     })
 }
 
+/// `afterSetupAnim`'s arm: the main arm, or the other one when the main hand holds no
+/// rideable item.
+fn hangs_left(host: &dyn crate::platform::Host, entity: crate::platform::EntityRef) -> bool {
+    let main_left = entity.main_arm(host) == Some(MainHand::Left);
+    let rideable = host
+        .living(entity)
+        .and_then(|l| l.hand_item(host, Hand::Main))
+        .is_some_and(|s| s.item().name(host) == RIDEABLE);
+    main_left ^ !rideable
+}
+
 fn sneaking(host: &dyn ClientHost, player: PlayerRef) -> bool {
     player.entity().is_shift_key_down(host).unwrap_or(false)
 }
@@ -98,7 +109,8 @@ fn view(host: &dyn ClientHost, pos: [i32; 3]) -> Option<View> {
     };
     Some(View {
         speed,
-        reversed,
+        // `onSpeedChanged` turns the client's conveyor too.
+        reversed: if speed == 0.0 { reversed } else { speed < 0.0 },
         connections,
     })
 }
@@ -187,21 +199,13 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             c.ticks += 1;
         }
     });
-    let ids: Vec<u32> = CLIENT.with_borrow(|c| c.hanging.keys().copied().collect());
-    for id in ids {
-        let left = host.entity(id).map(|e| {
-            let main_left = e.main_arm(&*host) == Some(MainHand::Left);
-            let rideable = host
-                .living(e)
-                .and_then(|l| l.hand_item(&*host, Hand::Main))
-                .is_some_and(|s| s.item().name(&*host) == RIDEABLE);
-            main_left ^ !rideable
-        });
-        CLIENT.with_borrow_mut(|c| {
-            if let (Some(l), Some(v)) = (left, c.hanging.get_mut(&id)) {
-                *v = l;
-            }
-        });
+    // A client reads only its own player's hand; the others' arms come from the server.
+    if let Some(me) = host.local_player()
+        && let id = me.entity().id()
+        && CLIENT.with_borrow(|c| c.hanging.contains_key(&id))
+    {
+        let left = hangs_left(&*host, me.entity());
+        CLIENT.with_borrow_mut(|c| c.hanging.insert(id, left));
     }
 
     let Some(mut riding) = CLIENT.with_borrow(|c| c.riding) else {
@@ -218,10 +222,10 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         return;
     }
     let entity = player.entity();
-    let (Some(position), Some(bounds), Some(look), Some(velocity)) = (
+    let (Some(position), Some(bounds), Some([yaw, pitch]), Some(velocity)) = (
         entity.position(&*host),
         entity.bounding_box(&*host),
-        entity.view_vector(&*host),
+        entity.rotation(&*host),
         entity.delta_movement(&*host),
     ) else {
         return;
@@ -230,6 +234,13 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         .living(entity)
         .and_then(|l| l.attribute_value(&*host, "minecraft:scale"))
         .unwrap_or(1.0) as f32;
+    // `getLookAngle` (`calculateViewVector`).
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    let look = [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ];
     let rider = Rider {
         position,
         height: bounds[1][1] - bounds[0][1],
@@ -267,17 +278,13 @@ pub(super) fn server_message(channel: &str, data: &[u8]) -> bool {
     if channel != CHANNEL {
         return false;
     }
-    let ids = data
-        .as_chunks::<4>()
+    let hanging = data
+        .as_chunks::<5>()
         .0
         .iter()
-        .map(|b| u32::from_le_bytes(*b));
-    CLIENT.with_borrow_mut(|c| {
-        let old = std::mem::take(&mut c.hanging);
-        c.hanging = ids
-            .map(|id| (id, old.get(&id).copied().unwrap_or(false)))
-            .collect();
-    });
+        .map(|b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]), b[4] != 0))
+        .collect();
+    CLIENT.with_borrow_mut(|c| c.hanging = hanging);
     true
 }
 
@@ -372,13 +379,15 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
 }
 
-/// `ClientboundChainConveyorRidingPacket` to every player: who hangs.
+/// `ClientboundChainConveyorRidingPacket` to every player: who hangs, and by which arm (a client
+/// can't read another player's hands).
 fn sync(host: &mut dyn ServerHost) {
     let uuids: Vec<u128> = SERVER.with_borrow(|s| s.hanging.players().collect());
-    let mut m = Vec::with_capacity(uuids.len() * 4);
+    let mut m = Vec::with_capacity(uuids.len() * 5);
     for u in uuids {
         if let Some(p) = host.player(u) {
             m.extend(p.entity().id().to_le_bytes());
+            m.push(u8::from(hangs_left(&*host, p.entity())));
         }
     }
     let players = host.players().server_players();
