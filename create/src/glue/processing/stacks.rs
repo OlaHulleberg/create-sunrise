@@ -349,11 +349,13 @@ impl ServerLevel<'_> {
         })
     }
 
-    /// Changes a dropped item: its stack (None: it is gone) and its motion. What a taker left
-    /// of its stack past its item's stack limit lies beside it ([`Remainder`]).
+    /// Changes a dropped item: its stack (None: it is gone) and its motion
+    /// (`ItemEntity.setItem`). What a taker left of the same stack stays in it, past its item's
+    /// stack limit too: what was taken comes out of the live stack. Any other stack past the
+    /// limit lies beside it ([`Remainder`]).
     pub fn set_dropped(&mut self, d: &Dropped, stack: Option<ItemStack>, motion: [f64; 3]) {
         // What it has, over the limit or not, is not written again.
-        if stack.as_ref() != Some(&d.stack) {
+        if stack.as_ref() != Some(&d.stack) && !self.take_from_dropped(d, stack.as_ref()) {
             let rest = Remainder::of(&*self.host, stack);
             for p in rest.past {
                 self.spawn_stack(d.at, p, motion);
@@ -371,6 +373,29 @@ impl ServerLevel<'_> {
         if motion != d.velocity {
             let _ = d.entity.set_delta_movement(&mut *self.host, motion);
         }
+    }
+
+    /// Takes what a taker took of a dropped item's stack out of the stack in place, when it
+    /// left some of the same stack; false when it left another stack, more or none.
+    fn take_from_dropped(&mut self, d: &Dropped, left: Option<&ItemStack>) -> bool {
+        use crate::platform::HostTransaction as _;
+        let Some(left) = left else {
+            return false;
+        };
+        let (had, kept) = (d.stack.count(), left.count());
+        let mut same = d.stack.clone();
+        if kept == 0 || kept >= had || same.set_count(kept).is_err() || same != *left {
+            return false;
+        }
+        let place = crate::platform::ItemPlace::ItemEntity { id: d.entity.id() };
+        let taken = had - kept;
+        let resource = crate::platform::ItemResource::of(&d.stack);
+        self.host
+            .transaction(|host, tx| match place.extract(host, tx, &resource, taken) {
+                Ok(n) if n == taken => Ok(()),
+                _ => Err(()),
+            })
+            .is_ok()
     }
 
     /// The stack a landing hook lends the item entity `entity` at `at`
@@ -400,11 +425,12 @@ impl ServerLevel<'_> {
     }
 }
 
-/// What an item entity keeps of the stack a taker left of it (`ItemEntity.setItem` with the
-/// rest). The game refuses a stack past its item's stack limit (`StackWriteError::CountExceeded`)
-/// and the item then keeps all it had, so what the taker took would be a copy. Only an item
-/// summoned holding more than one stack leaves such a rest: it keeps one stack, and the rest
-/// lies beside it as further items.
+/// What an item entity keeps of a new stack (`ItemEntity.setItem`) that isn't a part of the
+/// one it had, or that a landing hook lends. The game refuses a stack written past its item's
+/// stack limit (`StackWriteError::CountExceeded`), and a hook-lent stack is validated, so the
+/// item would keep all it had and what the taker took would be a copy. Only an item summoned
+/// holding more than one stack leaves such a rest: it keeps one stack, and the rest lies beside
+/// it as further items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remainder {
     /// What the item keeps: None when nothing is left.

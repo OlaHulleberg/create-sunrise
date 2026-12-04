@@ -71,6 +71,7 @@ pub mod link;
 pub mod math;
 pub mod mounted;
 pub mod movement_checks;
+pub mod moving_use;
 pub mod network;
 pub mod nozzle;
 pub mod nugget;

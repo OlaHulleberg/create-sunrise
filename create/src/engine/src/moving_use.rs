@@ -1,0 +1,382 @@
+//! A player's click on a block of a moving structure (`MovingInteractionBehaviour`) for the
+//! blocks `AllInteractionBehaviours` registers a `SimpleBlockMovingInteraction` on: a lever
+//! (`LeverMovingInteraction`), the wooden doors (`DoorMovingInteraction`: Create's sliding doors
+//! are in the tag), and the wooden trapdoors and fence gates (both `TrapdoorMovingInteraction`).
+//! The click cycles the block's `powered` or `open` in the structure and plays the sound at the
+//! player; doors and trapdoors change the structure's collision (`updateColliders`).
+
+/// A block of the structure as the rule reads it: its id and its state's properties.
+#[derive(Clone, Copy, Debug)]
+pub struct Moving<'a> {
+    pub name: &'a str,
+    pub props: &'a [(String, String)],
+}
+
+impl Moving<'_> {
+    fn prop(&self, key: &str) -> Option<&str> {
+        self.props
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn flag(&self, key: &str) -> Option<bool> {
+        self.prop(key).map(|v| v == "true")
+    }
+}
+
+/// The behaviour a block has (`MovingInteractionBehaviour.REGISTRY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Simple {
+    Lever,
+    Door,
+    Trapdoor,
+}
+
+/// `AllInteractionBehaviours.registerDefaults`: the lever by its block, then the
+/// `#minecraft:wooden_doors`, `#minecraft:wooden_trapdoors` and `#minecraft:fence_gates` tags.
+pub fn simple(name: &str, in_tag: impl Fn(&str) -> bool) -> Option<Simple> {
+    if name == "minecraft:lever" {
+        return Some(Simple::Lever);
+    }
+    if in_tag("minecraft:wooden_doors") {
+        return Some(Simple::Door);
+    }
+    if in_tag("minecraft:wooden_trapdoors") || in_tag("minecraft:fence_gates") {
+        return Some(Simple::Trapdoor);
+    }
+    None
+}
+
+/// A sound's pitch: as given, or `random.nextFloat() * 0.1 + 0.9`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pitch {
+    Fixed(f32),
+    Random,
+}
+
+impl Pitch {
+    /// The pitch with `roll` the side's `nextFloat()` (0 to 1).
+    pub fn value(self, roll: f32) -> f32 {
+        match self {
+            Pitch::Fixed(p) => p,
+            Pitch::Random => roll * 0.1 + 0.9,
+        }
+    }
+}
+
+/// `SimpleBlockMovingInteraction.playSound`'s volume, at the player's block.
+pub const VOLUME: f32 = 0.3;
+
+/// A block's flag set anew, by its offset in the structure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flip {
+    pub at: [i32; 3],
+    pub property: &'static str,
+    pub value: bool,
+}
+
+/// What a click does: the flags it sets, the sound it plays and whether the structure's
+/// collision changes. None when the block stays as it was (`handlePlayerInteraction` false).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub flips: Vec<Flip>,
+    pub sound: Option<(&'static str, Pitch)>,
+    pub colliders: bool,
+}
+
+/// Create's sliding doors (`SlidingDoorBlock`, which `DoorMovingInteraction` calls train doors).
+const SLIDING: [&str; 5] = [
+    "create:andesite_door",
+    "create:brass_door",
+    "create:copper_door",
+    "create:train_door",
+    "create:framed_glass_door",
+];
+
+fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// `SimpleBlockMovingInteraction.handlePlayerInteraction` for `kind` on the block at `at`,
+/// reading the structure's blocks with `block`.
+pub fn click<'a>(
+    kind: Simple,
+    at: [i32; 3],
+    block: &dyn Fn([i32; 3]) -> Option<Moving<'a>>,
+) -> Option<Outcome> {
+    let this = block(at)?;
+    match kind {
+        Simple::Lever => {
+            // `LeverMovingInteraction`.
+            let powered = this.flag("powered")?;
+            Some(Outcome {
+                flips: vec![Flip {
+                    at,
+                    property: "powered",
+                    value: !powered,
+                }],
+                sound: Some((
+                    "minecraft:block.lever.click",
+                    Pitch::Fixed(if powered { 0.5 } else { 0.6 }),
+                )),
+                colliders: false,
+            })
+        }
+        Simple::Trapdoor => {
+            // `TrapdoorMovingInteraction`.
+            let open = this.flag("open")?;
+            let sound = if open {
+                "minecraft:block.wooden_trapdoor.close"
+            } else {
+                "minecraft:block.wooden_trapdoor.open"
+            };
+            Some(Outcome {
+                flips: vec![Flip {
+                    at,
+                    property: "open",
+                    value: !open,
+                }],
+                sound: Some((sound, Pitch::Random)),
+                colliders: true,
+            })
+        }
+        Simple::Door => {
+            let mut flips = Vec::new();
+            let sound = door(at, true, block, &mut flips)?;
+            Some(Outcome {
+                flips,
+                sound: sound.map(|s| (s, Pitch::Random)),
+                colliders: true,
+            })
+        }
+    }
+}
+
+/// `DoorMovingInteraction.handle`: the door and its other half open or close; a sliding door's
+/// double door goes with it (`handlePlayerInteraction(null, ...)`: no sound, no further double).
+/// None for a block that isn't a door; else the sound, when the player's click plays one.
+fn door<'a>(
+    at: [i32; 3],
+    player: bool,
+    block: &dyn Fn([i32; 3]) -> Option<Moving<'a>>,
+    flips: &mut Vec<Flip>,
+) -> Option<Option<&'static str>> {
+    let this = block(at)?;
+    let open = this.flag("open")?;
+    let upper = this.prop("half")? == "upper";
+    let train = SLIDING.contains(&this.name);
+    let sound = match (open, train) {
+        (true, true) => None,
+        (true, false) => Some("minecraft:block.wooden_door.close"),
+        (false, true) => Some("minecraft:block.iron_door.open"),
+        (false, false) => Some("minecraft:block.wooden_door.open"),
+    };
+    let other = add(at, [0, if upper { -1 } else { 1 }, 0]);
+    if let Some(o) = block(other)
+        && let Some(v) = o.flag("open")
+    {
+        flips.push(Flip {
+            at: other,
+            property: "open",
+            value: !v,
+        });
+    }
+    flips.push(Flip {
+        at,
+        property: "open",
+        value: !open,
+    });
+    if !player {
+        return Some(None);
+    }
+    if train && let (Some(facing), Some(hinge)) = (this.prop("facing"), this.prop("hinge")) {
+        // `pos.relative(hinge == LEFT ? facing.getClockWise() : facing.getCounterClockWise())`.
+        let side = horizontal_turn(facing, hinge == "left");
+        let pair = side.map(|o| add(at, o));
+        if let Some(pair) = pair
+            && let Some(d) = block(pair)
+            && is_double(&this, !open, &d)
+        {
+            door(pair, false, block, flips);
+        }
+    }
+    Some(sound)
+}
+
+/// `SlidingDoorBlock.isDoubleDoor(state, hinge, facing, other)` with this door already turned to
+/// `open`: the same block, the other hinge, the same facing and half, and not as open.
+fn is_double(this: &Moving<'_>, open: bool, other: &Moving<'_>) -> bool {
+    other.name == this.name
+        && other.prop("hinge") != this.prop("hinge")
+        && other.prop("facing") == this.prop("facing")
+        && other.flag("open") != Some(open)
+        && other.prop("half") == this.prop("half")
+}
+
+/// The offset clockwise (or counterclockwise) of a horizontal facing, seen from above.
+fn horizontal_turn(facing: &str, clockwise: bool) -> Option<[i32; 3]> {
+    const ORDER: [(&str, [i32; 3]); 4] = [
+        ("north", [0, 0, -1]),
+        ("east", [1, 0, 0]),
+        ("south", [0, 0, 1]),
+        ("west", [-1, 0, 0]),
+    ];
+    let i = ORDER.iter().position(|(n, _)| *n == facing)?;
+    let j = (if clockwise { i + 1 } else { i + 3 }) % 4;
+    Some(ORDER[j].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    type Blocks = HashMap<[i32; 3], (&'static str, Vec<(String, String)>)>;
+
+    fn props(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn run(kind: Simple, at: [i32; 3], blocks: &Blocks) -> Option<Outcome> {
+        let read = |p: [i32; 3]| {
+            blocks.get(&p).map(|(n, pr)| Moving {
+                name: n,
+                props: pr.as_slice(),
+            })
+        };
+        click(kind, at, &read)
+    }
+
+    #[test]
+    fn registry_follows_all_interaction_behaviours() {
+        assert_eq!(simple("minecraft:lever", |_| false), Some(Simple::Lever));
+        assert_eq!(
+            simple("create:train_door", |t| t == "minecraft:wooden_doors"),
+            Some(Simple::Door)
+        );
+        assert_eq!(
+            simple("minecraft:oak_fence_gate", |t| t == "minecraft:fence_gates"),
+            Some(Simple::Trapdoor)
+        );
+        assert_eq!(simple("minecraft:iron_door", |_| false), None);
+    }
+
+    #[test]
+    fn a_lever_clicks_lower_when_powered() {
+        let mut b = HashMap::new();
+        b.insert(
+            [0, 0, 0],
+            ("minecraft:lever", props(&[("powered", "true")])),
+        );
+        let o = run(Simple::Lever, [0, 0, 0], &b).unwrap();
+        assert_eq!(
+            o.flips,
+            vec![Flip {
+                at: [0, 0, 0],
+                property: "powered",
+                value: false
+            }]
+        );
+        assert_eq!(
+            o.sound,
+            Some(("minecraft:block.lever.click", Pitch::Fixed(0.5)))
+        );
+        assert!(!o.colliders);
+        b.insert(
+            [0, 0, 0],
+            ("minecraft:lever", props(&[("powered", "false")])),
+        );
+        let o = run(Simple::Lever, [0, 0, 0], &b).unwrap();
+        assert_eq!(o.sound.unwrap().1, Pitch::Fixed(0.6));
+    }
+
+    #[test]
+    fn a_door_opens_with_its_other_half() {
+        let mut b = HashMap::new();
+        let door = |half: &str| {
+            props(&[
+                ("facing", "north"),
+                ("half", half),
+                ("hinge", "left"),
+                ("open", "false"),
+            ])
+        };
+        b.insert([0, 0, 0], ("minecraft:oak_door", door("lower")));
+        b.insert([0, 1, 0], ("minecraft:oak_door", door("upper")));
+        let o = run(Simple::Door, [0, 1, 0], &b).unwrap();
+        assert_eq!(o.flips.len(), 2);
+        assert!(o.flips.iter().all(|f| f.value && f.property == "open"));
+        assert_eq!(
+            o.sound,
+            Some(("minecraft:block.wooden_door.open", Pitch::Random))
+        );
+        assert!(o.colliders);
+    }
+
+    #[test]
+    fn a_sliding_door_takes_its_double_and_closes_silently() {
+        let mut b = HashMap::new();
+        let door = |half: &str, hinge: &str, open: &str| {
+            props(&[
+                ("facing", "north"),
+                ("half", half),
+                ("hinge", hinge),
+                ("open", open),
+            ])
+        };
+        // Facing north with a left hinge, the double stands clockwise: east.
+        for (x, hinge) in [(0, "left"), (1, "right")] {
+            b.insert(
+                [x, 0, 0],
+                ("create:train_door", door("lower", hinge, "false")),
+            );
+            b.insert(
+                [x, 1, 0],
+                ("create:train_door", door("upper", hinge, "false")),
+            );
+        }
+        let o = run(Simple::Door, [0, 0, 0], &b).unwrap();
+        let mut at: Vec<[i32; 3]> = o.flips.iter().map(|f| f.at).collect();
+        at.sort_unstable();
+        assert_eq!(at, vec![[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]]);
+        assert_eq!(
+            o.sound,
+            Some(("minecraft:block.iron_door.open", Pitch::Random))
+        );
+        for p in [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]] {
+            b.get_mut(&p).unwrap().1 = door(
+                if p[1] == 0 { "lower" } else { "upper" },
+                if p[0] == 0 { "left" } else { "right" },
+                "true",
+            );
+        }
+        let o = run(Simple::Door, [0, 0, 0], &b).unwrap();
+        assert_eq!(o.sound, None);
+        assert_eq!(o.flips.len(), 4);
+    }
+
+    #[test]
+    fn a_trapdoor_or_gate_cycles_open() {
+        let mut b = HashMap::new();
+        b.insert(
+            [0, 0, 0],
+            ("minecraft:oak_fence_gate", props(&[("open", "true")])),
+        );
+        let o = run(Simple::Trapdoor, [0, 0, 0], &b).unwrap();
+        assert!(!o.flips[0].value);
+        assert_eq!(
+            o.sound,
+            Some(("minecraft:block.wooden_trapdoor.close", Pitch::Random))
+        );
+        assert!(o.colliders);
+    }
+
+    #[test]
+    fn random_pitch_spans_point_nine_to_one() {
+        assert_eq!(Pitch::Random.value(0.0), 0.9);
+        assert!((Pitch::Random.value(1.0) - 1.0).abs() < 1e-6);
+    }
+}
