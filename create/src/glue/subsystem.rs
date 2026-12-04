@@ -475,7 +475,6 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
-    /// `Hooks::entity_mount`: an entity mounts or dismounts.
     /// A dying entity's whole drop list, after its loot tables and extra drops.
     fn living_drops(
         &self,
@@ -493,6 +492,7 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// `Hooks::entity_mount`: an entity mounts or dismounts.
     fn entity_mount(&self, _host: &mut dyn ServerHost, _event: &mut EntityMountEvent<'_>) -> Flow {
         Flow::Continue
     }
