@@ -276,12 +276,13 @@ impl Subsystem for Colliders {
         let placing: Vec<Placing> = PLACED.with_borrow(|m| {
             m.iter()
                 .filter(|(k, _)| k.0 == dim)
-                .map(|(_, p)| Placing {
+                .map(|(k, p)| Placing {
                     carrier: p.entity,
                     shape: p.shape.clone(),
                     at: p.at,
                     rotation: p.rotation,
                     before: p.before,
+                    mounted: matches!(k.1, Owner::Cart(_)),
                 })
                 .collect()
         });

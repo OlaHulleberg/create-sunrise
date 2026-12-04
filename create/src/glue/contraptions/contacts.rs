@@ -13,8 +13,8 @@ use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec, BlockState,
     ClientHost, CodecContext, Compound, EntityMoveEvent, EntityRef, Holder, Host,
-    HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, Registrar, ServerHost,
-    SoundPlay, SoundSource, Tag,
+    HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, PushReaction, Registrar,
+    ServerHost, SoundPlay, SoundSource, Tag,
 };
 use create_engine::collider::Aabb;
 use create_engine::contact::{self, Body, Contact, Structure, Surface};
@@ -328,10 +328,17 @@ pub struct Placing {
     pub at: [f64; 3],
     pub rotation: [f32; 4],
     pub before: ([f64; 3], [f32; 4]),
+    /// A cart's (`MountedContraption`): minecarts pass through it.
+    pub mounted: bool,
 }
 
 /// The bodies near `p`'s boxes, but its carrier.
-fn around(host: &dyn Host, level: LevelRef, p: &Placing) -> Vec<EntityRef> {
+fn around(
+    host: &dyn Host,
+    level: LevelRef,
+    p: &Placing,
+    projectile: &dyn Fn(EntityRef) -> bool,
+) -> Vec<EntityRef> {
     let reach = p
         .shape
         .boxes
@@ -344,8 +351,47 @@ fn around(host: &dyn Host, level: LevelRef, p: &Placing) -> Vec<EntityRef> {
     let lo = p.at.map(|v| v - reach);
     let hi = p.at.map(|v| v + reach);
     let mut found = level.entities_in(host, lo, hi).unwrap_or_default();
-    found.retain(|e| *e != p.carrier && e.is_passenger(host) != Some(true));
+    found.retain(|e| *e != p.carrier && collides(host, p, *e, projectile));
     found
+}
+
+const HANGING: [&str; 4] = [
+    "minecraft:item_frame",
+    "minecraft:glow_item_frame",
+    "minecraft:painting",
+    "minecraft:leash_knot",
+];
+
+/// `AbstractContraptionEntity.canCollideWith`.
+fn collides(
+    host: &dyn Host,
+    p: &Placing,
+    e: EntityRef,
+    projectile: &dyn Fn(EntityRef) -> bool,
+) -> bool {
+    let Some(kind) = e.kind(host).map(|k| k.name(host)) else {
+        return false;
+    };
+    if e.no_physics(host) == Some(true) || HANGING.contains(&kind.as_str()) {
+        return false;
+    }
+    if kind.ends_with("minecart") {
+        return !p.mounted;
+    }
+    if kind == super::seats::ENTITY_TYPE || projectile(e) || e.vehicle(host).is_some() {
+        return false;
+    }
+    let mut riding = p.carrier.vehicle(host);
+    while let Some(v) = riding {
+        if v == e {
+            return false;
+        }
+        riding = v.vehicle(host);
+    }
+    matches!(
+        e.piston_push_reaction(host),
+        Ok(Some(PushReaction::PushPull))
+    )
 }
 
 fn body(host: &dyn Host, e: EntityRef, client: bool, client_player: bool) -> Option<Body> {
@@ -394,7 +440,9 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         let surfaces = &p.shape.surfaces;
         let surface = |o: [i32; 3]| surfaces.get(&o).copied();
         let s = p.shape.structure(p.at, p.rotation, p.before, &surface);
-        for e in around(&*lv.host, lv.level, p) {
+        let projectile = |e| lv.host.projectile(e).is_some();
+        let near = around(&*lv.host, lv.level, p, &projectile);
+        for e in near {
             let kind = e.kind(&*lv.host).map(|k| k.name(&*lv.host));
             if kind.as_deref() == Some("minecraft:player") || e.is_alive(&*lv.host) != Some(true) {
                 continue;
@@ -434,6 +482,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         return;
     };
     let me = player.entity();
+    let spectating = player.is_spectator(&*host) == Some(true);
     let (Some(level), Some(feet)) = (player.level(&*host), me.position(&*host)) else {
         forget_moves(true);
         return;
@@ -478,16 +527,17 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             at,
             rotation,
             before: (was, turned.unwrap_or(rotation)),
+            mounted: carrier.vehicle(&*host).is_some(),
         };
         let surfaces = &shape.surfaces;
         let surface = |o: [i32; 3]| surfaces.get(&o).copied();
         let s = shape.structure(p.at, p.rotation, p.before, &surface);
         let mut skip_me = false;
-        for e in around(&*host, level, &p) {
+        for e in around(&*host, level, &p, &|_| false) {
             let kind = e.kind(&*host).map(|k| k.name(&*host));
             let mine = e == me;
             if (kind.as_deref() == Some("minecraft:player") && !mine)
-                || (mine && skip_me)
+                || (mine && (skip_me || spectating))
                 || e.is_alive(&*host) != Some(true)
             {
                 continue;
