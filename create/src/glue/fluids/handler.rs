@@ -130,9 +130,13 @@ fn canonical(tag: &Tag) -> Tag {
 /// Keeps what the game says of fluid `id` in the engine (`tank::learn`): its bucket, whether
 /// it has a block, and its water, lava and milk tags.
 pub(crate) fn learn(host: &dyn Host, id: &str) {
-    if Fluid::of_registry_id(id).is_some_and(|f| !matches!(f, Fluid::Other(_)))
-        || create_engine::tank::facts_of(id).is_some()
-    {
+    if create_engine::tank::facts_of(id).is_none() {
+        learn_again(host, id);
+    }
+}
+
+fn learn_again(host: &dyn Host, id: &str) {
+    if Fluid::of_registry_id(id).is_some_and(|f| !matches!(f, Fluid::Other(_))) {
         return;
     }
     let Some(key) = host.fluid_key(id) else {
@@ -142,7 +146,7 @@ pub(crate) fn learn(host: &dyn Host, id: &str) {
         .bucket(&host.block_states())
         .map(|b| b.name(host))
         .filter(|b| !b.is_empty());
-    let placeable = super::source_block(host, key, id).is_some();
+    let placeable = super::source_block(host, key).is_some();
     let tags = host.tags();
     let tagged = |tag: &str| {
         crate::platform::Identifier::parse(tag)
@@ -169,13 +173,26 @@ thread_local! {
 }
 
 /// Learns the facts of the other fluids the engine met without a host (a save loaded).
+/// Learns them all again with the next level tick: the server's data (tags, buckets) loaded
+/// again.
+pub(crate) fn relearn() {
+    RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static RELEARN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn learn_others(host: &dyn Host) {
+    let again = RELEARN.swap(false, std::sync::atomic::Ordering::Relaxed);
     let n = create_engine::tank::others_count();
-    if LEARNED.get() == n {
+    if !again && LEARNED.get() == n {
         return;
     }
     for id in create_engine::tank::other_ids() {
-        learn(host, id);
+        if again {
+            learn_again(host, id);
+        } else {
+            learn(host, id);
+        }
     }
     LEARNED.set(n);
 }

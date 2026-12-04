@@ -49,6 +49,16 @@ pub struct Facts {
     pub milk: bool,
 }
 
+/// How many fluids with components of their own are kept apart before more are refused
+/// (handlers then take none of them), so no stream of component patches grows memory without
+/// end. Plain ids are bounded by the registry.
+pub const MAX_PATCHED: usize = 4096;
+
+/// Whether a new key with component hex `hex` is kept, `patched` such keys being kept already.
+fn admits(patched: usize, hex: &str) -> bool {
+    hex.is_empty() || patched < MAX_PATCHED
+}
+
 fn others() -> std::sync::MutexGuard<'static, HashSet<&'static str>> {
     static ALL: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
         std::sync::OnceLock::new();
@@ -287,6 +297,7 @@ impl Fluid {
             || path.is_empty()
             || !ns.chars().all(valid_ns)
             || !path.chars().all(|c| valid_ns(c) || c == '/')
+            || (key.contains('#') && (hex.is_empty() || hex.len() % 2 != 0))
             || !hex.chars().all(|c| c.is_ascii_hexdigit())
             || id == Fluid::POTION_ID
             || id == "minecraft:empty"
@@ -297,6 +308,9 @@ impl Fluid {
         let key = match all.get(key) {
             Some(k) => *k,
             None => {
+                if !admits(all.iter().filter(|k| k.contains('#')).count(), hex) {
+                    return None;
+                }
                 let k: &'static str = Box::leak(key.to_owned().into_boxed_str());
                 all.insert(k);
                 k
@@ -393,8 +407,9 @@ impl Fluid {
             .or_else(|| {
                 let id = facts()
                     .iter()
-                    .find(|(_, f)| f.bucket.as_deref() == Some(item))
-                    .map(|(id, _)| id.clone())?;
+                    .filter(|(_, f)| f.bucket.as_deref() == Some(item))
+                    .map(|(id, _)| id.clone())
+                    .min()?;
                 Fluid::of_registry_id(&id)
             })
     }
@@ -1647,6 +1662,8 @@ mod tests {
             "minecraft:empty",
             "create:potion",
             "a:b#zz",
+            "a:b#",
+            "a:b#abc",
             "A:b",
         ] {
             assert_eq!(Fluid::of_key(bad), None, "{bad}");
@@ -1662,6 +1679,37 @@ mod tests {
         assert!(c >= FIRST_KEYED);
         assert_eq!(Codes::fluid(&codes.keys, c), Some(oil));
         assert_eq!(codes.code(Some(Fluid::Lava)), 1);
+    }
+
+    #[test]
+    fn fluids_with_components_of_their_own_are_kept_apart_up_to_a_bound() {
+        assert!(admits(MAX_PATCHED - 1, "0a00"));
+        assert!(!admits(MAX_PATCHED, "0a00"));
+        assert!(admits(MAX_PATCHED, ""));
+    }
+
+    #[test]
+    fn two_fluids_with_one_bucket_answer_the_first_by_id() {
+        let bucket = Some("lane_test:shared_bucket".to_owned());
+        for id in [
+            "lane_test:shared_b",
+            "lane_test:shared_a",
+            "lane_test:shared_c",
+        ] {
+            learn(
+                id,
+                Facts {
+                    bucket: bucket.clone(),
+                    ..Facts::default()
+                },
+            );
+        }
+        for _ in 0..8 {
+            assert_eq!(
+                Fluid::of_bucket("lane_test:shared_bucket"),
+                Fluid::of_key("lane_test:shared_a")
+            );
+        }
     }
 
     #[test]

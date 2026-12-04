@@ -108,6 +108,28 @@ pub fn with<R>(dim: usize, f: impl FnOnce(&mut Pk) -> R) -> R {
     })
 }
 
+/// Drops the boxes aborted transactions gave back to broken packagers (`Packaging::take_spilled`),
+/// at the end of the server tick they were given back in.
+pub(crate) fn drop_spilled(host: &mut dyn ServerHost) {
+    if !present() {
+        return;
+    }
+    let levels = PACKAGES.with_borrow(|p| p.as_ref().map_or(0, Vec::len));
+    for dim in 0..levels {
+        let spilled = with(dim, |pk| pk.take_spilled());
+        if spilled.is_empty() {
+            continue;
+        }
+        let dimension = crate::glue::world::level_id(dim).unwrap_or_default();
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            continue;
+        };
+        for (at, parcel) in spilled {
+            drop_stack(&mut lv, at, parcel.stack);
+        }
+    }
+}
+
 fn present() -> bool {
     PACKAGES.with_borrow(Option::is_some)
 }

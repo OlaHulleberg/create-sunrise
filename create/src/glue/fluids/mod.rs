@@ -192,6 +192,10 @@ pub const HOSE: &str = "Hose";
 pub struct Fluids;
 
 impl Subsystem for Fluids {
+    fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {
+        handler::relearn();
+    }
+
     /// The steam engines' and whistles' jets (`engine::render_jets`).
     fn submit_custom_geometry(
         &self,
@@ -867,29 +871,31 @@ fn fluid_block(lv: &ServerLevel<'_>, fluid: Fluid, level: &str) -> Option<BlockS
         return state_with(lv, fluid.id(), &[("level", level)]);
     }
     let host: &dyn crate::platform::Host = &*lv.host;
-    let block = source_block(host, host.fluid_key(fluid.id())?, fluid.id())?;
+    let block = source_block(host, host.fluid_key(fluid.id())?)?;
     block.with(&host.block_states(), "level", level).ok()
 }
 
-/// `fluid.defaultFluidState().createLegacyBlock()` for the fluid `key` named `id`. On Dev
-/// `814d486` a mod's world fluid reads as tank-only (`FluidStates::definition`), so its block is
-/// also looked for by its id, taken when its default state holds a source of the fluid.
+/// `fluid.defaultFluidState().createLegacyBlock()` for the fluid `key`.
 pub(crate) fn source_block(
     host: &dyn crate::platform::Host,
     key: crate::platform::FluidKey,
-    id: &str,
 ) -> Option<BlockState> {
-    use crate::platform::{HostBlockStates as _, HostFluidStates as _};
+    use crate::platform::HostFluidStates as _;
     let fs = host.fluid_states();
-    if let Some(crate::platform::FluidDefinition::World { default, .. }) = fs.definition(key)
-        && let Some(b) = fs.legacy_block(default)
-    {
-        return Some(b);
-    }
-    let states = host.block_states();
-    let block = BlockState::of(&states, host.block_key(id)?, &[]).ok()?;
-    let f = block.fluid_state(&states)?;
-    (f.fluid == key && f.is_source()).then_some(block)
+    // `FluidState` can't be built outside the API: water's source, made this fluid's.
+    let water = host.fluid_key("minecraft:water")?;
+    let Some(crate::platform::FluidDefinition::World {
+        default: mut source,
+        ..
+    }) = fs.definition(water)
+    else {
+        return None;
+    };
+    source.fluid = key;
+    source.amount = 8;
+    source.falling = false;
+    source.source = true;
+    fs.legacy_block(source)
 }
 
 fn offset(p: [i32; 3], d: create_engine::kinetics::Dir) -> [i32; 3] {

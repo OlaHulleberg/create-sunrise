@@ -230,6 +230,13 @@ pub struct Packaging<P> {
     spilled: Vec<([i32; 3], Parcel<P>)>,
 }
 
+/// What becomes of a package a transaction put into a packager, once it commits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Committed<P> {
+    Unpack(P),
+    Drop([f64; 3], P),
+}
+
 /// What a transaction may change of a packager through automation (`PackagerItemHandler`): its
 /// held box and the package put in.
 #[derive(Clone, Debug, PartialEq)]
@@ -352,8 +359,23 @@ impl<P: Clone> Packaging<P> {
 
     /// The outermost commit from `original`: a box taken is told as `setStackInSlot` does
     /// (`notifyUpdate`) and lets the queue go on; the package put in is given back, to unpack
-    /// (`unwrapBox`, `triggerStockCheck`).
-    pub fn tx_commit(&mut self, pos: [i32; 3], original: PackagerImage<P>) -> Option<P> {
+    /// (`unwrapBox`, `triggerStockCheck`) when the packager is still `here`, else to drop where
+    /// `destroy` drops what it holds.
+    pub fn tx_commit(
+        &mut self,
+        pos: [i32; 3],
+        original: PackagerImage<P>,
+        here: bool,
+    ) -> Option<Committed<P>> {
+        let put = self.tx_committed(pos, original)?;
+        Some(if here {
+            Committed::Unpack(put)
+        } else {
+            Committed::Drop(drop_at(pos), put)
+        })
+    }
+
+    fn tx_committed(&mut self, pos: [i32; 3], original: PackagerImage<P>) -> Option<P> {
         self.committed.remove(&pos);
         let taken =
             original.held.is_some() && self.packagers.get(&pos).is_some_and(|k| k.held.is_none());
@@ -552,9 +574,18 @@ impl<P: Clone> Packaging<P> {
 
     /// One tick: packagers, the chains (catching into frogports), then the frogports'
     /// animations (sending onto the chains, catching into their slots).
+    /// The boxes an aborted transaction gave back to packagers broken meanwhile, each with where
+    /// it drops; the glue drops them before the tick ends, so no save comes between.
+    pub fn take_spilled(&mut self) -> Vec<([f64; 3], Parcel<P>)> {
+        std::mem::take(&mut self.spilled)
+            .into_iter()
+            .map(|(pos, parcel)| (drop_at(pos), parcel))
+            .collect()
+    }
+
     pub fn tick(&mut self, out: &mut Vec<Out<P>>) {
-        for (pos, parcel) in std::mem::take(&mut self.spilled) {
-            out.push(Out::Drop(drop_at(pos), parcel));
+        for (at, parcel) in self.take_spilled() {
+            out.push(Out::Drop(at, parcel));
         }
         let mut i = 0;
         while i < self.active.len() {
@@ -836,7 +867,7 @@ mod tests {
         let before = pk.tx_image(AT);
         pk.tx_take(AT);
         pk.tx_put(AT, 7);
-        assert_eq!(pk.tx_commit(AT, before), Some(7));
+        assert_eq!(pk.tx_commit(AT, before, true), Some(Committed::Unpack(7)));
         assert!(pk.changed.contains(&AT) && pk.active.contains(&AT));
         // A queued box goes before another package comes in.
         assert!(!pk.takes_package(AT));
@@ -859,7 +890,7 @@ mod tests {
         assert_eq!(pk.saved_held(AT), Some(&parcel("a")));
         pk.tx_revert(AT, inner);
         assert_eq!(pk.saved_held(AT), Some(&parcel("a")));
-        assert_eq!(pk.tx_commit(AT, outer), None);
+        assert_eq!(pk.tx_commit(AT, outer, true), None);
         assert_eq!(pk.saved_held(AT), None);
     }
 
@@ -873,10 +904,24 @@ mod tests {
         // `destroy` drops what it holds now: nothing.
         assert_eq!(pk.packagers.remove(&AT).and_then(|k| k.held), None);
         pk.tx_revert(AT, before);
+        assert_eq!(pk.take_spilled(), vec![([1.5, 64.5, 1.5], parcel("a"))]);
         let mut out = Vec::new();
         pk.tick(&mut out);
-        assert_eq!(out, vec![Out::Drop([1.5, 64.5, 1.5], parcel("a"))]);
-        pk.tick(&mut out);
-        assert_eq!(out.len(), 1);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_package_put_into_a_packager_broken_before_the_commit_drops() {
+        const AT: [i32; 3] = [1, 64, 1];
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT);
+        let before = pk.tx_image(AT);
+        pk.tx_put(AT, 7);
+        pk.packagers.remove(&AT);
+        assert_eq!(
+            pk.tx_commit(AT, before, false),
+            Some(Committed::Drop([1.5, 64.5, 1.5], 7))
+        );
+        assert_eq!(pk.saved_held(AT), None);
     }
 }

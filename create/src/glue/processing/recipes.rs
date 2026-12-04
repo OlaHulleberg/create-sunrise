@@ -244,7 +244,11 @@ pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
             amount,
         ));
     }
-    Some((tank::Fluid::of_id(id)?, amount))
+    // A tag names one of the named fluids' (`c:honey`); an id names any fluid.
+    let by_id = json["tag"].as_str() != Some(id);
+    let fluid = tank::Fluid::of_id(id)
+        .or_else(|| by_id.then(|| tank::Fluid::of_registry_id(id)).flatten())?;
+    Some((fluid, amount))
 }
 
 fn read_book(host: &dyn ReloadContext, kind: &str) -> Book {
@@ -561,7 +565,7 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
                     Some(Step {
                         kind: step["type"].as_str()?.to_string(),
                         with,
-                        fluid: fluid.map(|(f, n)| (f.id().to_string(), n)),
+                        fluid: fluid.map(|(f, n)| (f.key(), n)),
                         keep_held: step["keep_held_item"].as_bool().unwrap_or(false),
                         time: step["processing_time"].as_i64().unwrap_or(0) as i32,
                     })
@@ -647,4 +651,26 @@ pub fn craft(lv: &ServerLevel<'_>, grid: &[Option<String>], size: usize) -> Opti
         super::stacks::id(host, &made.output),
         made.output.count().min(64) as u8,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recipe_names_any_fluid_by_id_and_the_named_ones_by_tag() {
+        let fluid = |j: crate::platform::serde_json::Value| recipe_fluid(&j);
+        assert_eq!(
+            fluid(crate::platform::serde_json::json!({"fluid": "othermod:oil", "amount": 250})),
+            Some((tank::Fluid::of_registry_id("othermod:oil").unwrap(), 250))
+        );
+        assert_eq!(
+            fluid(crate::platform::serde_json::json!({"tag": "c:honey", "amount": 100})),
+            Some((tank::Fluid::Honey, 100))
+        );
+        assert_eq!(
+            fluid(crate::platform::serde_json::json!({"tag": "c:oil", "amount": 100})),
+            None
+        );
+    }
 }

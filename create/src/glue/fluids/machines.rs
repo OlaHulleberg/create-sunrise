@@ -37,7 +37,7 @@ fn sequenced_filling(
 ) -> Option<(sequenced::Assembly, Fluid, u32)> {
     let (a, step) = processing::sequenced_for(item, progress, "create:filling", None)?;
     let (fluid, amount) = step.fluid?;
-    Some((a, Fluid::of_id(&fluid)?, amount))
+    Some((a, Fluid::of_key(&fluid)?, amount))
 }
 
 /// The step as the one filling recipe the spout may run: `item` with the step's fluid becomes
@@ -82,7 +82,7 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         .and_then(|_| processing::sequenced_on_depot(lv, depot, "create:filling", None))
         .and_then(|(a, progress, step)| {
             let (fluid, amount) = step.fluid?;
-            let fluid = Fluid::of_id(&fluid)?;
+            let fluid = Fluid::of_key(&fluid)?;
             (s.fluid.map(|f| f.0) == Some(fluid)).then_some((a, progress, fluid, amount))
         });
     let filled = recipes::with(|r| {
