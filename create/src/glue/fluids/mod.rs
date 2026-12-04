@@ -36,12 +36,9 @@
 //! beehives. Smart observers and threshold switches read the tanks of every fluid handler
 //! (`fluid_handler_tanks`) and an observer the flows in a pipe (`pipe_inflows`).
 //!
-//! Left out:
-//! - The `FLUIDS` capability on Create's tanks, so other mods' handlers and Create's pumps reach
-//!   each other: the tanks' contents live in the engine's world, outside the game's transaction
-//!   journal, and a handler cannot learn that a transaction it wrote in was aborted to roll the
-//!   engine back (no close callback on `Transaction`). Pumps reach Create's own blocks and open
-//!   ends.
+//! Fluid tanks and creative fluid tanks answer `FLUIDS` (`handler`), their contents journaled in
+//! the host's transactions. Pumps move fluid between Create's own blocks and open ends only:
+//! they reach no other block's `FLUIDS` handler (a cauldron's, another mod's tank).
 
 mod carried;
 pub(crate) mod clicks;
@@ -52,6 +49,7 @@ pub(crate) use engine::engine_sourced;
 mod connections;
 mod flows;
 mod goggles;
+mod handler;
 mod lava;
 pub(crate) mod machines;
 mod open_end;
@@ -270,6 +268,9 @@ impl Subsystem for Fluids {
         // have no `world`, so they declare nothing themselves.
         r.declare_fluid("create:tea");
         r.declare_fluid("create:potion");
+        // The tanks' `FLUIDS`, ahead of the game's (they are the kinetic type's).
+        let kind = r.block_entity_type_key(super::kinetics::TYPE);
+        r.block_entity_capability_before_game(&crate::platform::FLUIDS, &kind, handler::offer);
         lava::register(r);
         client::register(r);
         flows::register(r);
