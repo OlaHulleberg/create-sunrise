@@ -20,7 +20,9 @@
 //! .accelerateDescentUnderwater`, from its movement input and its velocity and ground flag);
 //! their hold on swimming (`HeavyBootsOnPlayerMixin`: `isUnderWater` false, so no
 //! sprint-swimming) is left out, and `verticalCollision` against a ceiling is a block shape just
-//! over the player's box.
+//! over the player's box. Netherite diving boots stride and jump through lava
+//! (`LavaSwimmingMixin`) wherever the body travels; that hook has no host, so the server keeps
+//! each wearer's sprint and eyes as its last tick left them, and the client the local player's.
 //!
 //! Left out, for want of the API: the Capacity
 //! enchantment is read from a stack's components, but the game's item enchantment table does not
@@ -116,6 +118,94 @@ thread_local! {
     static BREAKING: RefCell<HashMap<(usize, [i32; 3]), eq::Backtank>> = RefCell::new(HashMap::new());
     /// Players (entity ids) whose diving helmet gives them breath this tick.
     static BREATHING: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    /// Bodies the server moves wearing netherite diving boots, by entity id, as their last tick
+    /// left them: the lava travel hook has no host to read them.
+    static SERVER_LAVA_BOOTS: RefCell<HashMap<u32, LavaBoots>> = RefCell::new(HashMap::new());
+    /// The local player, if it wears netherite diving boots, as its last tick left it.
+    static CLIENT_LAVA_BOOTS: std::cell::Cell<Option<(u32, LavaBoots)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// What `DivingBootsItem.getMovementMultiplier` reads of a wearer beyond its travel.
+#[derive(Clone, Copy)]
+struct LavaBoots {
+    sprinting: bool,
+    eye_in_lava: bool,
+}
+
+fn lava_boots(host: &dyn crate::platform::Host, entity: EntityRef) -> LavaBoots {
+    LavaBoots {
+        sprinting: entity.is_sprinting(host) == Some(true),
+        eye_in_lava: entity.eye_fluid(host).flatten() == Some("minecraft:lava"),
+    }
+}
+
+/// `LavaSwimmingMixin.onLavaTravel`: after its move in lava, a wearer of netherite diving boots
+/// keeps more of its velocity (`DivingBootsItem.getMovementMultiplier`). `LavaGrounded` is
+/// whether it began this move on the ground; sprinting and the eyes in lava are as its last
+/// tick left them.
+pub(crate) fn lava_travel(
+    context: &dyn crate::platform::LoopContext,
+    event: &mut crate::platform::LivingTravelMovedEvent<'_>,
+) {
+    if event.mode != crate::platform::TravelMode::Lava {
+        return;
+    }
+    let boots = match context.side() {
+        crate::platform::LoopSide::Server => {
+            SERVER_LAVA_BOOTS.with_borrow(|m| m.get(&event.entity).copied())
+        }
+        crate::platform::LoopSide::Client => CLIENT_LAVA_BOOTS
+            .get()
+            .filter(|(id, _)| *id == event.entity)
+            .map(|(_, b)| b),
+        _ => None,
+    };
+    let Some(boots) = boots else {
+        return;
+    };
+    *event.velocity = eq::lava_travel(&eq::LavaWalker {
+        motion: *event.velocity,
+        on_ground: event.on_ground,
+        jumping: event.jumping,
+        was_grounded: event.on_ground_before,
+        eye_in_lava: boots.eye_in_lava,
+        sprinting: boots.sprinting,
+    });
+}
+
+/// A body's feet took netherite diving boots, or lost them, on the server.
+pub(crate) fn feet_changed(
+    host: &dyn crate::platform::Host,
+    event: &crate::platform::LivingEquipmentChangeEvent<'_>,
+) {
+    if event.slot != EquipmentSlot::Feet {
+        return;
+    }
+    let entity = event.entity.entity();
+    let netherite = event
+        .to
+        .as_ref()
+        .is_some_and(|s| Gear::of(&s.item().name(host)) == Gear::Boots(true));
+    SERVER_LAVA_BOOTS.with_borrow_mut(|m| {
+        if netherite {
+            m.insert(entity.id(), lava_boots(host, entity));
+        } else {
+            m.remove(&entity.id());
+        }
+    });
+}
+
+/// The end of a body's server tick: what its next lava travel reads.
+pub(crate) fn entity_ticked(host: &dyn crate::platform::Host, id: u32) {
+    if SERVER_LAVA_BOOTS.with_borrow(|m| !m.contains_key(&id)) {
+        return;
+    }
+    let Some(entity) = host.entity(id) else {
+        return;
+    };
+    let boots = lava_boots(host, entity);
+    SERVER_LAVA_BOOTS.with_borrow_mut(|m| m.insert(id, boots));
 }
 
 pub struct Equipment;
@@ -149,20 +239,22 @@ pub(crate) fn wears_diving_boots(host: &dyn crate::platform::Host, stack: &ItemS
 
 /// `DivingBootsItem.accelerateDescentUnderwater` for the local player, on its client (which
 /// moves it): in water, not swimming or flying, it sinks 0.05 a tick faster, jumps 0.5 off the
-/// ground, and walks 1.3 times as fast while slower than 0.145.
+/// ground, and walks 1.3 times as fast while slower than 0.145. Netherite ones are kept for its
+/// lava travel (`lava_travel`).
 fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     if host.local_player() != Some(player) {
         return;
     }
     let h: &dyn crate::platform::Host = &*host;
+    let e = player.entity();
     let boots = h
-        .living(player.entity())
+        .living(e)
         .and_then(|l| l.equipment(h, EquipmentSlot::Feet))
-        .is_some_and(|s| wears_diving_boots(h, &s));
-    if !boots {
+        .map(|s| gear_of(h, &s));
+    CLIENT_LAVA_BOOTS.set((boots == Some(Gear::Boots(true))).then(|| (e.id(), lava_boots(h, e))));
+    if !matches!(boots, Some(Gear::Boots(_))) {
         return;
     }
-    let e = player.entity();
     let mut in_water = false;
     let read = e.visit_fluid_heights(h, &mut |id, _| {
         in_water = id == "minecraft:water";
@@ -173,10 +265,12 @@ fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
         }
     });
     let in_water = read.is_ok() && in_water;
-    if !in_water || e.pose(h) == Some("swimming") || player.abilities(h).is_some_and(|a| a.flying) {
+    let swimming = e.pose(h) == Some("swimming");
+    let flying = player.abilities(h).is_some_and(|a| a.flying);
+    if !eq::boots_affect(true, in_water, swimming, flying) {
         return;
     }
-    let Some(mut v) = e.delta_movement(h) else {
+    let Some(motion) = e.delta_movement(h) else {
         return;
     };
     // `verticalCollision` has no read: a block shape just over the box stands in for a ceiling.
@@ -186,19 +280,16 @@ fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
             l.has_collisions(h, probe) == Some(true)
         })
     });
-    let on_ground = e.on_ground(h) == Some(true) || ceiling;
-    let (forward, strafe, jump, sneak) = INPUT.get();
-    let on_ground = if jump && on_ground {
-        v[1] += 0.5;
-        false
-    } else {
-        v[1] -= f64::from(0.05f32);
-        on_ground
-    };
-    if v[0].hypot(v[2]) < f64::from(0.145f32) && (forward > 0.0 || strafe != 0.0) && !sneak {
-        v[0] *= f64::from(1.3f32);
-        v[2] *= f64::from(1.3f32);
-    }
+    let (forward, strafe, jumping, shift) = INPUT.get();
+    let (v, on_ground) = eq::accelerate_descent(&eq::Diver {
+        motion,
+        jumping,
+        on_ground: e.on_ground(h) == Some(true),
+        vertical_collision: ceiling,
+        zza: forward,
+        xxa: strafe,
+        shift,
+    });
     let _ = e.set_on_ground(&mut *host, on_ground);
     let _ = e.set_delta_movement(&mut *host, v);
 }
@@ -289,6 +380,14 @@ impl Subsystem for Equipment {
         let _ = GRIP_ITEM.set(r.item_key("create:extendo_grip"));
     }
 
+    fn entity_leave_level(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
+    ) {
+        SERVER_LAVA_BOOTS.with_borrow_mut(|m| m.remove(&event.entity));
+    }
+
     fn world_closed(&self) {
         GEAR.with_borrow_mut(HashMap::clear);
         REACH.with_borrow_mut(Vec::clear);
@@ -296,6 +395,7 @@ impl Subsystem for Equipment {
         SERVER_FIRE_GRANTS.with_borrow_mut(HashMap::clear);
         BREAKING.with_borrow_mut(HashMap::clear);
         BREATHING.with_borrow_mut(Vec::clear);
+        SERVER_LAVA_BOOTS.with_borrow_mut(HashMap::clear);
     }
 
     /// A backtank's air (`BacktankBlockEntity.write`) rides with it.
@@ -459,6 +559,7 @@ impl Subsystem for Equipment {
     fn client_reset(&self) {
         GRIP_RENDER.set(GripRender::default());
         CLIENT_FIRE_GRANT.set(None);
+        CLIENT_LAVA_BOOTS.set(None);
     }
 
     /// The start of a player's tick: on the server the diving helmet's air, before this tick's
