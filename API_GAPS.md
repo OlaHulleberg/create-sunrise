@@ -26,8 +26,13 @@ API, and remove it once the API has it and the port uses it.
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
   `getOnPosLegacy` ([`EntityMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/EntityMixin.java#L33)). sunrise-org/sunrise#5076
-- **Placing each passenger at its own point on its vehicle** (`positionRider`): riders can't sit on a moving
-  structure's seats. Create uses: overrides vanilla `Entity.positionRider` ([`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). sunrise-org/sunrise#5276
+- **Each passenger at its own point on its vehicle** (`positionRider`): a `rider_position` part must return the
+  passenger's absolute position, so it cannot leave the subtraction of the passenger's own vehicle attachment point
+  (`Entity.getVehicleAttachmentPoint`) to vanilla. The API gives a vehicle's passenger point at registration
+  (`passenger_attachment`, which the seat uses), but nothing reads the point on the rider, so a part for a vehicle with
+  more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
+  placement subtracts it; a moving structure's seats have no rideable entity (`Contraption.seats`). Create uses: overrides
+  vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
 - **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
   entity. Create uses: extends vanilla `LivingEntity` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#1340
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon

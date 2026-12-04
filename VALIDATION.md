@@ -282,6 +282,36 @@ In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a crea
 | Pump toward the basin | The basin's input tank filled with `create:tea` (512, 552, 584, 616 mB per 100 ticks) while the tank fell 2496, 2464, 2432, 2392. |
 | Pump reversed | The basin's input tank drained into the tank: 632, 592, 560, 520, 488, 448, 416, 376, 344, 304 mB while the tank rose from 2368 to 2680. The sum stays 3000 less what the pipes hold. Before the fix the same rig moved nothing (#736 check). Shot `shots/tea-fluid/basin_drained.png`. |
 
+## Fish and Create's seat offsets (#737) in game on Dev `814d486` (branch `t3/create-seat-custom-offset`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Weston, Intel BMG, Vulkan), a dedicated server
+(survival, world `seatfish`) with the staged mod as its engine and a survival client joined to it. Five seats at y 100
+on a stone platform at y 99, 2 apart along x. Each fish was summoned 2.2 blocks above its free seat, without water, and
+read from the server's entity list 1.2 s later. `SeatEntity.positionRider` puts the feet at the seat's y + 1/16 + 0.35
++ `getCustomEntitySeatOffset` less the rider's vehicle attachment point (0 for a pig and each fish, 0.6 for a player).
+
+| Case | Create | Port |
+|---|---|---|
+| A cod | 100 + 1/16 + 0.35 + 1/8 = 100.5375 | 100.53749999403954 (`shots/cs-seat-fish-offsets/fish_row_04.png`) |
+| A salmon | the same + 1/24 = 100.45417 | 100.45416666194797 (`shots/cs-seat-fish-offsets/fish_row_03.png`) |
+| A tropical fish | the same + 1/16 = 100.475 | 100.47499999403954 (`fish_row_04.png`) |
+| A pufferfish | the same + 1/16 = 100.475 | 100.47499999403954 (`fish_row_04.png`) |
+| A pig, for a rider with no offset | the same + 0 = 100.4125 | 100.41249999403954 (`shots/cs-seat-fish-offsets/pig_seat_00.png`) |
+| A player clicking the seat | the same - 0.6 = 99.8125 | 99.81249999403954 (`shots/cs-seat-fish-offsets/player_and_cod_00.png`) |
+
+The port seated a mob only from `entity_inside` at the end of the level's tick. On the build before the `fall_on`
+landing note, a cod dropped onto a seat flopped between y 100.8 and 101.2 and never sat, while a pig did sit (a pig
+does not leave the ground on landing). `fall_on` now notes the landing, as `SeatBlock.updateEntityAfterFallOn` seats,
+and every fish sat on its first landing. The shots were taken within 2 s of the drops: fish die out of water after
+about 15 s, and a minute later the seats held raw fish items. Not run: the same drops on a build with the landing note
+but without the offsets (they would put every fish at 100.4125), a rider on a moving structure or a train, and fish
+under water.
+
+Rechecked on 2026-12-04 after rebasing onto `main`: the same rig gave cod 100.53749999403954, salmon
+100.45416666194797, tropical fish and pufferfish 100.47499999403954, the pig 100.41249999403954 and a player clicking
+the cyan seat 99.81249999403954 (`shots/cs-seat-fish-offsets/final_player_00.png`). The four fish landed and sat;
+`shots/cs-seat-fish-offsets/final_row_00.png` shows them on their seats.
+
 ## Builder's tea and the potion draw in tanks (#736, branch `cs-integrator-tea-fluid`)
 
 In game on Dev `814d486`, a tank of each in a stone-floored test area.

@@ -362,8 +362,8 @@ pub fn insert_room(
         return Some(room);
     }
     // A belt's handler (or a non-distributing brass tunnel delegating to the belt below)
-    // answers from the engine (`ItemHandlerBeltSegment`), whose insert is not a journaled write
-    // this aborting transaction could take back.
+    // answers from the engine's own simulated insert (`ItemHandlerBeltSegment.insertItem` with
+    // `simulate`), as Create does, rather than from a write to this transaction's journal.
     if super::belt::belt_segment(lv, pos).is_some_and(|(_, _, s)| s.transports()) {
         let (id, progress) = super::belt::belt_name(&*lv.host, stack);
         let count = stack.count().min(u32::from(u8::MAX)) as u8;
