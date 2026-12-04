@@ -76,12 +76,21 @@ API, and remove it once the API has it and the port uses it.
   keeps its sides drawn beside blocks that don't block motion. Create uses: `hidesNeighborFace` reading the copycat's
   material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
   ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
-- **Connected-texture rules that read a neighbour's state per face, a neighbour's appearance (`getAppearance`), a rule
-  that block-entity data turns off, and position-seeded random sheets**: casings join only their own block, a brass
-  tunnel without distribution still connects, and the weathered iron window keeps its plain texture, as no rule
-  picks its sheet per position.
+- **Connected-texture rules that read a neighbour's state per face, a rule that block-entity data turns off, and
+  position-seeded random sheets**: casings join only their own block, a brass tunnel without distribution still
+  connects, and the weathered iron window keeps its plain texture, as no rule picks its sheet per position; and one
+  rule cannot read a neighbour's state property, only its whole state.
   Create uses: Create's own `ConnectedTextureBehaviour`, calling `BlockState.getAppearance` ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)).
   sunrise-org/sunrise#5081, sunrise-org/sunrise#1106
+- **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
+  face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
+  to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back
+  (`facing.getOpposite()`), and to another panel by their facings and offset; a step only to another step. Any side
+  a mask can name also joins the drawn block's other faces there, such as the front of a wall the panel sits 13 px
+  behind. Create uses: `CopycatBlock.getAppearance` asking `isIgnoredConnectivitySide`
+  ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
+  [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
+  read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
 - **A model's baked quads, shaded like a block's own, in section geometry**: `add_section_geometry` takes raw quads (corners,
   UVs, one colour, one light) with a block atlas sprite and runs on the meshing workers with no `Host`; there is no way
   there to ask for a model's quads by id, nor for a block's directional face shading. So a table cloth's corners
@@ -102,9 +111,6 @@ API, and remove it once the API has it and the port uses it.
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
   ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078
-- **A client re-asking a block's light emission once the data it reads arrives**: a copycat shows a new material's
-  light only after its chunk is sent again. Create uses: NeoForge `AuxiliaryLightManager.setLightAt` ([`CopycatBlockEntity.java:124`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatBlockEntity.java#L124)). Not
-  filed.
 
 ## Blocks and world
 

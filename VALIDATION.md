@@ -436,6 +436,33 @@ facing north or south, a cased belt, a mob on a belt, a player sneaking or in di
 on one GPU compositor (with a second client running, the first stopped ticking, its main thread waiting on its
 compositor, so the watched run used Xvfb for both).
 
+## A copycat's new material lights at once (branch `cs-port-copycat-light-appearance`) in game on Dev `814d486`
+
+Two runs on 2026-12-03 of the Linux build of Dev `dev-2026-12-02-814d486` (GPU: headless Weston, `weston
+--backend=headless --renderer=gl`), each on a dedicated server (`hz_server_start`) with the client joined as a
+survival player (`hz_join`), driven by the control socket. The light rows are from the first run, on the branch's
+earlier build that also published an appearance, with the same light code; screenshots under
+`/root/hz/shots/cs-port-copycat-light-appearance/`.
+The connected-texture rows are from the second run, on this branch's head with no appearance published;
+screenshots under `/root/hz/shots/copycat-panel-faces/`.
+
+For the light rows, a sealed room of stone (11x7x11, air inside) so only block light was read; the copycat was
+set with `/setblock` and given its material by a survival right click with the block item in hand. Glowstone
+removes the material when wrenched, so each material was clicked onto an empty copycat. For the
+connected-texture rows, the wall stood in the open on a stone floor at noon, built with `/fill` and `/setblock`,
+and each side was shot from a few blocks away, looking at the panel's cell.
+
+| Case | Create | Port |
+|---|---|---|
+| Glowstone clicked into an empty copycat panel in a dark room (`mouse right click`, survival) | `CopycatBlockEntity.updateLight` sets the material's light at once (`CopycatBlockEntity.java:116-119`) | The copycat's cell read block light `0` before the click and `f` after it, on the client, with no rejoin; the room lights up (`light_before.png`, `light_after.png`). The client asks the light again at its next tick, so a read in the same instant as the click still shows the old value |
+| The wrench takes the material off again | `onWrenched` sets the base material, `updateLight` asks again | block light `0` again, no rejoin |
+| The same click on a build without the client re-ask (control) | — | The copycat held glowstone (read back by `create_debug copycat`) but its cell stayed at the room's other glowstone's `a`; only after the client rejoined and its chunk was sent again did it read `f`. So the server's light edit alone does not reach the client's stored light |
+| A 5x3 wall of framed glass at z=-9 with a copycat panel in the middle cell (`create:copycat_panel[facing=south]`), framed glass clicked in (`interact`, survival; `create_debug copycat` read it back), seen from the south | The glass draws its south faces, the side the panel's front is set back 13 px from; `CopycatPanelBlock.isIgnoredConnectivitySide` presents the material only to `facing.getOpposite()` (north) faces (`CopycatPanelBlock.java:100-101`), so the border around the panel's cell stays | The border around the panel's cell stays, as in Create (`south_glass.png`) |
+| The same wall seen from the north | The glass draws its north faces, flush with the panel's back, so the material joins them and the glass draws no border toward the panel's cell | The border around the panel's cell stays (`north_glass.png`): the appearance mask names the panel's sides that face the drawn block, not the drawn face, so any side that joined here would also join from the south. The port publishes no appearance (`API_GAPS.md`) |
+
+Not run: a copycat step's material (the port publishes none, as for a panel); a copycat beside a casing; a
+copycat on a moving structure; a second client.
+
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 
 One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` (headless Xvfb, software Vulkan, driven by the control socket), the mod built by `cargo sunrise-mod run` with the tool of `sdk-814d486…` and Create 6.0.10's jar by its pinned sha512. A new creative world on a stone platform at y 99.
