@@ -11,6 +11,7 @@ description = "Create for Sunrise: the native mod (game glue on the mod API)"
 sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
 # Create's rules as plain Rust with no game types.
 create-engine = { path = "src/engine" }
+log = { version = "0.4" }
 
 [dev-dependencies]
 sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api", features = ["testing"] }

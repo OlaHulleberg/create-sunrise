@@ -20,10 +20,18 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::copycat::{self as cc, Drawn, Shape, Special, Use};
-use create_engine::kinetics::Dir;
+use create_engine::kinetics::{Axis, Dir};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn dir(d: Direction) -> Dir {
-    Dir::ALL[d as usize]
+    match d {
+        Direction::Down => Dir::Down,
+        Direction::Up => Dir::Up,
+        Direction::North => Dir::North,
+        Direction::South => Dir::South,
+        Direction::West => Dir::West,
+        Direction::East => Dir::East,
+    }
 }
 
 /// One of `stack`, as a copycat keeps it (`consumedItem`).
@@ -645,10 +653,20 @@ impl CopycatEntity {
                 } else {
                     0
                 };
+                let bars = Bars {
+                    material,
+                    vertical: f.axis() == Axis::Y,
+                    hidden,
+                    pos: event.pos,
+                };
                 let drawn = states::resolve(key, &props)
-                    .is_some_and(|bars| draw_without(host, &mut *draw, bars, hidden, event.pos));
+                    .is_some_and(|state| draw_bars(host, &mut *draw, state, &bars));
                 if !drawn {
                     crate::glue::states::draw_block(&mut *draw, key, &props);
+                }
+                // Neighbours don't invalidate a kept draw, and the hidden sides follow them.
+                if in_world {
+                    return;
                 }
             }
             Drawn::Cut(boxes) => {
@@ -700,48 +718,102 @@ fn bars_beside(host: &dyn ClientHost, pos: [i32; 3]) -> [Option<Dir>; 6] {
     })
 }
 
-/// Draws `state`'s baked quads but those culled on a side in `hidden` (`1 << side`), each by
-/// the texture name `quad` takes (vanilla's without its namespace); false, with nothing drawn,
-/// when its model can't be read, a quad's texture doesn't run along its edges or no quad draws.
-fn draw_without(
+/// A bars copycat panel being drawn: its material, whether it faces up or down, the sides
+/// whose culled quads it leaves out (`create_engine::copycat::side_bit`) and its position.
+struct Bars {
+    material: BlockState,
+    vertical: bool,
+    hidden: u8,
+    pos: [i32; 3],
+}
+
+/// Whether a bars copycat has warned of a quad it couldn't draw.
+static BARS_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn warn_bars(what: std::fmt::Arguments<'_>) {
+    if !BARS_WARNED.swap(true, Ordering::Relaxed) {
+        log::warn!("create: a bars copycat panel left out a quad: {what}");
+    }
+}
+
+/// `CopycatBarsModel`: the `copycat_bars` state's baked quads but those culled on a hidden
+/// side, each on the material's sprite at the same place (`getCroppedQuads`): its particle
+/// sprite, or for a culled quad of a panel facing up or down or culled up or down, the sprite of
+/// the material's first unculled quad facing up. Each texture goes by the name `quad` takes
+/// (vanilla's without its namespace). False, with nothing drawn, when the state has no model or
+/// no quad, or none of its quads draws.
+fn draw_bars(
     host: &dyn ClientHost,
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
     state: BlockState,
-    hidden: u8,
-    pos: [i32; 3],
+    bars: &Bars,
 ) -> bool {
     let assets = host.render_assets();
     let Ok(keys) = assets.block_state_models(state) else {
         return false;
     };
-    let mut quads = Vec::new();
+    let (mut particle, mut up) = (None, None);
+    if let Ok(material) = assets.block_state_models(bars.material) {
+        for key in material {
+            let Ok(model) = assets.baked_model(key) else {
+                continue;
+            };
+            particle = particle.or(model.particle);
+            up = up.or_else(|| {
+                model
+                    .quads()
+                    .find(|q| q.cull.is_none() && q.facing == Direction::Up)
+                    .map(|q| q.sprite)
+            });
+        }
+    }
+    let (mut quads, mut total) = (Vec::new(), 0);
     for key in keys {
         let Ok(model) = assets.baked_model(key) else {
-            return false;
+            warn_bars(format_args!("no baked model for {key:?}"));
+            continue;
         };
         for q in model.quads() {
-            if q.cull.is_some_and(|c| hidden & 1 << c as u8 != 0) {
+            total += 1;
+            if q.cull
+                .is_some_and(|c| bars.hidden & cc::side_bit(dir(c)) != 0)
+            {
                 continue;
             }
             let Some((corners, uv)) = uv_rectangle(q.positions, q.uvs) else {
-                return false;
+                warn_bars(format_args!(
+                    "{}'s texture doesn't run along its edges",
+                    q.sprite
+                ));
+                continue;
+            };
+            let target = match q.cull {
+                Some(c) if bars.vertical || dir(c).axis() == Axis::Y => up.or(particle),
+                _ => particle,
             };
             let tint = if q.tint_index >= 0 {
-                host.block_tint_color(state, q.tint_index, pos)
+                host.block_tint_color(bars.material, q.tint_index, bars.pos)
                     .unwrap_or(0xFF_FFFF)
             } else {
                 0xFF_FFFF
             };
-            quads.push((q.sprite, corners, uv, tint & 0xFF_FFFF));
+            quads.push((target.unwrap_or(q.sprite), corners, uv, tint & 0xFF_FFFF));
         }
     }
-    let n = quads.len();
+    if total == 0 {
+        return false;
+    }
+    let tried = quads.len();
     let mut drawn = 0;
     for (sprite, corners, uv, tint) in quads {
         let sprite = sprite.strip_prefix("minecraft:").unwrap_or(sprite);
-        drawn += usize::from(draw.quad(sprite, corners, uv, tint));
+        if draw.quad(sprite, corners, uv, tint) {
+            drawn += 1;
+        } else {
+            warn_bars(format_args!("quad refused sprite {sprite}"));
+        }
     }
-    n == 0 || drawn > 0
+    tried == 0 || drawn > 0
 }
 
 /// A baked quad's corners and per-corner UVs (0 to 1) as `quad` takes them: corners starting

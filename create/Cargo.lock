@@ -80,6 +80,7 @@ name = "create"
 version = "6.0.11-0.1.0"
 dependencies = [
  "create-engine",
+ "log",
  "sunrise-mod-api",
 ]
 
