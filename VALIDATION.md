@@ -105,6 +105,41 @@ Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied 
 Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
 host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
 spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
+## Data and declarations the port did not ship (branch `t3/gaps-c-data-declarations`) in game on Dev `814d486`
+
+Create's fluid tags, damage types, the Capacity enchantment's item and enchantment tags, the rose quartz lamp's
+per-state light and the block shapes selected by two properties are now produced by `tools/create-data`
+(`data/c/tags/fluid`, `data/create/tags/fluid`, `data/create/damage_type`, `data/create/tags/item`,
+`data/minecraft/tags/enchantment`, the rose lamp's `state_light` and the sliding doors', stock link's, nixie tubes'
+and fluid valve's `shapes`). The cuckoo clock's blast carries `create:cuckoo_surprise`.
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, a new creative world (single player, cheats on) on the
+harness's headless Weston with the GPU renderer (Intel BMG G21, Vulkan, DiscreteGpu), the mod built and staged by
+`cargo-sunrise-mod-814d486 run`:
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1309 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+| `create/` | `cargo-sunrise-mod-814d486 build` | Pass (native library and `.smod`, staged into the game) |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (63 tests) |
+| `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass (3683 data overlays) |
+
+| Case | Result |
+|---|---|
+| Rose quartz lamp light | A lamp enclosed in stone read block light 0 with `powering=false`; a redstone block beside it set `powered=true,powering=true` and the same cell read block light 15 (`f`). Screenshot `rose-quartz-lamp-powered.png`. |
+| Capacity in an enchanting table | A backtank in a table with 15 bookshelves: its clues were `minecraft:protection 1`, `minecraft:protection 2`, `create:capacity 2` at costs 3/13/30. With no bookshelves the same backtank only got vanilla armour enchantments, as Capacity's `min_cost` of 15 needs the table's power. Screenshot `enchant-table-capacity.png`. |
+| Death message from a Create damage type | `/damage @s 100 create:crush` in survival killed the player: the death screen and chat said "Player07776 was processed by Crushing Wheels" (jar's `death.attack.create.crush`), and the death event's cause was `create:crush`. `/damage @s 1 create:mechanical_saw` and `create:cuckoo_surprise` were accepted; `create:nope` was refused as an unknown `minecraft:damage_type`. Screenshot `death-crush.png`. |
+| The tea fluid tag | `c:tea` missing-member warnings at world load and after `/reload` are gone (the port's tag lists `create:flowing_tea` `required: false` and `create:tea`); `c:honey`, `c:chocolate`, `create:bottomless/allow` and the two `create:fan_processing_catalysts` fluid tags loaded with no warning. |
+| The multi-property shapes | The blocks loaded without a declaration warning; a `create:stock_link[face=wall,facing=north]` answered the crosshair at its 5-pixel cap's south face (1.83 blocks away), the declared wall shape. |
+
+The client still logs `couldn't bind enchantment tag minecraft:in_enchanting_table: missing required member` during
+load; the table nevertheless offers Create's enchantment once it has the required power, and `/enchant @s
+create:capacity 1` applies it, so the warning is a load-time tag snapshot and not the offer path.
 
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 

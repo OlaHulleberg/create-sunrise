@@ -1365,7 +1365,7 @@ fn dyed<'a>(name: &'a str, family: &str) -> Option<&'a str> {
 /// Blocks with state properties no vanilla block has (gap 2) whose behaviour is a template's plus
 /// the glue's: valve handles, sliding doors, toolboxes, postboxes and nixie tubes. Each is declared
 /// with its own `state_properties`, Create's default state first, and Create's shape selected by
-/// one property.
+/// its state properties.
 fn own_states(b: &CreateBlock) -> Option<Decision> {
     use crate::shapes::*;
     let n = b.name.as_str();
@@ -1429,19 +1429,64 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
     // SlidingDoorBlock (DoorBlock, `initialProperties(IRON_DOOR)`, strength 3/6, the sound of
     // its BlockSetType): the iron door's template (both halves, hinges, redstone, no opening by
     // hand: the glue opens it as Create does) with DoorBlock's `powered` and Create's `visible`
-    // (true in `any()`). Without `shapes` it keeps the door's: Create's closed shape; open, its
-    // panel slides beside the frame (SlidingDoorShapes), which one property can't select.
+    // (true in `any()`). Closed and visible it keeps the door's shape; open, or closed and
+    // hidden in the wall, its panel slides beside the frame (SlidingDoorShapes.get).
     if let Some(sounds) = match n {
         "andesite_door" | "brass_door" | "copper_door" => Some("minecraft:stone"),
         "train_door" => Some("minecraft:netherite_block"),
         "framed_glass_door" => Some("minecraft:glass"),
         _ => None,
     } {
+        let fold = matches!(n, "andesite_door" | "copper_door");
+        let sliding = |facing: &str, right: bool| -> Px {
+            match (facing, right, fold) {
+                ("south", true, false) => [-13., 0., 0., 3., 16., 3.],
+                ("south", false, false) => [13., 0., 0., 29., 16., 3.],
+                ("west", true, false) => [13., 0., -13., 16., 16., 3.],
+                ("west", false, false) => [13., 0., 13., 16., 16., 29.],
+                ("north", true, false) => [13., 0., 13., 29., 16., 16.],
+                ("north", false, false) => [-13., 0., 13., 3., 16., 16.],
+                ("east", true, false) => [0., 0., 13., 3., 16., 29.],
+                ("east", false, false) => [0., 0., -13., 3., 16., 3.],
+                ("south", true, true) => [-3., 0., 0., 3., 16., 9.],
+                ("south", false, true) => [13., 0., 0., 19., 16., 9.],
+                ("west", true, true) => [7., 0., -3., 16., 16., 3.],
+                ("west", false, true) => [7., 0., 13., 16., 16., 19.],
+                ("north", true, true) => [13., 0., 7., 19., 16., 16.],
+                ("north", false, true) => [-3., 0., 7., 3., 16., 16.],
+                ("east", true, true) => [0., 0., 13., 9., 16., 19.],
+                _ => [0., 0., -3., 9., 16., 3.],
+            }
+        };
+        let mut values = Map::new();
+        for facing in horizontal {
+            let closed: Px = match *facing {
+                "north" => [0., 0., 13., 16., 16., 16.],
+                "south" => [0., 0., 0., 16., 16., 3.],
+                "west" => [13., 0., 0., 16., 16., 16.],
+                _ => [0., 0., 0., 3., 16., 16.],
+            };
+            for (hinge, right) in [("left", false), ("right", true)] {
+                for open in bools {
+                    for visible in bools {
+                        let shape = if *open == "false" && *visible == "true" {
+                            closed
+                        } else {
+                            sliding(facing, right)
+                        };
+                        values.insert(format!("{open},{visible},{facing},{hinge}"), px(&[shape]));
+                    }
+                }
+            }
+        }
         return Some(declared(
             "minecraft:iron_door",
             sounds,
             true,
-            None,
+            Some(json!({
+                "properties": ["open", "visible", "facing", "hinge"],
+                "values": values
+            })),
             own(&[
                 ("facing", horizontal),
                 ("half", &["lower", "upper"]),
@@ -1534,34 +1579,47 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
     // NORTH by default; `powered`, `waterlogged`): the grindstone's template places them on the
     // clicked face and keeps them there whatever is behind (Create's link survives anywhere, the
     // gauge on any face with a collision shape), and gives no signal (the link's `powered` is
-    // its input; the gauge's is never set). Their shapes follow two properties (AllShapes.
-    // STOCK_LINK, the panels'), which one property can't select: the template's are kept.
-    // The gauge's outline is AllShapes.FACTORY_PANEL_FALLBACK (two pixels over the face it hangs
-    // on, `forDirectional(UP)`), by `face` and `facing`; Create's per-panel shape follows its
-    // block entity, which a declaration can't. Entities pass through it (`getCollisionShape`).
+    // its input; the gauge's is never set). Their shapes follow `face` and `facing`: AllShapes.
+    // STOCK_LINK, and the gauge's AllShapes.FACTORY_PANEL_FALLBACK (two pixels over the face it
+    // hangs on, `forDirectional(UP)`). Create's per-panel shape follows the gauge's block entity,
+    // which a declaration can't; the fallback is the shape it publishes without one. Entities
+    // pass through them (`getCollisionShape`).
     if n == "stock_link" || n == "factory_gauge" {
         let gauge = n == "factory_gauge";
-        let shapes = gauge.then(|| {
-            let mut values = Map::new();
-            for facing in ["north", "south", "west", "east"] {
+        let mut values = Map::new();
+        for facing in ["north", "south", "west", "east"] {
+            let (floor, ceiling, wall) = if gauge {
+                // AllShapes.FACTORY_PANEL_FALLBACK.
                 let wall = match facing {
                     "north" => [0., 0., 14. / 16., 1., 1., 1.],
                     "south" => [0., 0., 0., 1., 1., 2. / 16.],
                     "west" => [14. / 16., 0., 0., 1., 1., 1.],
                     _ => [0., 0., 0., 2. / 16., 1., 1.],
                 };
-                values.insert(
-                    format!("floor,{facing}"),
-                    json!([[0., 0., 0., 1., 2. / 16., 1.]]),
-                );
-                values.insert(
-                    format!("ceiling,{facing}"),
-                    json!([[0., 14. / 16., 0., 1., 1., 1.]]),
-                );
-                values.insert(format!("wall,{facing}"), json!([wall]));
-            }
-            json!({ "properties": ["face", "facing"], "values": values })
-        });
+                (
+                    [0., 0., 0., 1., 2. / 16., 1.],
+                    [0., 14. / 16., 0., 1., 1., 1.],
+                    wall,
+                )
+            } else {
+                // AllShapes.STOCK_LINK: a 5-pixel-deep cap on the face it hangs on.
+                let wall = match facing {
+                    "north" => [1. / 16., 1. / 16., 11. / 16., 15. / 16., 15. / 16., 1.],
+                    "south" => [1. / 16., 1. / 16., 0., 15. / 16., 15. / 16., 5. / 16.],
+                    "west" => [11. / 16., 1. / 16., 1. / 16., 1., 15. / 16., 15. / 16.],
+                    _ => [0., 1. / 16., 1. / 16., 5. / 16., 15. / 16., 15. / 16.],
+                };
+                (
+                    [1. / 16., 0., 1. / 16., 15. / 16., 5. / 16., 15. / 16.],
+                    [1. / 16., 11. / 16., 1. / 16., 15. / 16., 1., 15. / 16.],
+                    wall,
+                )
+            };
+            values.insert(format!("floor,{facing}"), json!([floor]));
+            values.insert(format!("ceiling,{facing}"), json!([ceiling]));
+            values.insert(format!("wall,{facing}"), json!([wall]));
+        }
+        let shapes = Some(json!({ "properties": ["face", "facing"], "values": values }));
         return Some(declared(
             "minecraft:grindstone",
             if n == "stock_link" {
@@ -1878,17 +1936,48 @@ fn own_states(b: &CreateBlock) -> Option<Decision> {
     }
     // NixieTubeBlock (DoubleFaceAttachedBlock, `SharedProperties::softMetal`, light 5): its face
     // (`double_face`, floor by default), facing and waterlogging. Only the orange one
-    // (`nixie_tube`) has an item. Shapes by facing: AllShapes.NIXIE_TUBE on the floor, along
-    // the axis clockwise of its facing (one property can't also select the wall and ceiling).
+    // (`nixie_tube`) has an item. Its shape is NIXIE_TUBE / NIXIE_TUBE_CEILING along the axis
+    // clockwise of its facing on the floor and ceiling, and NIXIE_TUBE_WALL turned to its facing.
     if n == "nixie_tube" || dyed(n, "nixie_tube").is_some() {
-        let along_z = px(&[[9., 0., 5., 15., 12., 11.], [1., 0., 5., 7., 12., 11.]]);
-        let along_x = px(&[[5., 0., 9., 11., 12., 15.], [5., 0., 1., 11., 12., 7.]]);
+        let floor_x = &[[5., 0., 9., 11., 12., 15.], [5., 0., 1., 11., 12., 7.]][..];
+        let floor_z = &[[9., 0., 5., 15., 12., 11.], [1., 0., 5., 7., 12., 11.]][..];
+        let ceiling_x = &[[5., 4., 9., 11., 16., 15.], [5., 4., 1., 11., 16., 7.]][..];
+        let ceiling_z = &[[9., 4., 5., 15., 16., 11.], [1., 4., 5., 7., 16., 11.]][..];
+        let wall_north = &[[5., 9., 4., 11., 15., 16.], [5., 1., 4., 11., 7., 16.]][..];
+        let wall_south = &[[5., 9., 0., 11., 15., 12.], [5., 1., 0., 11., 7., 12.]][..];
+        let wall_east = &[[0., 9., 5., 12., 15., 11.], [0., 1., 5., 12., 7., 11.]][..];
+        let wall_west = &[[4., 9., 5., 16., 15., 11.], [4., 1., 5., 16., 7., 11.]][..];
+        let mut values = Vec::new();
+        for (facing, floor, ceiling) in [
+            ("north", floor_x, ceiling_x),
+            ("south", floor_x, ceiling_x),
+            ("east", floor_z, ceiling_z),
+            ("west", floor_z, ceiling_z),
+        ] {
+            values.push((format!("floor,{facing}"), floor));
+            values.push((format!("ceiling,{facing}"), ceiling));
+        }
+        for (facing, wall) in [
+            ("north", wall_north),
+            ("south", wall_south),
+            ("east", wall_east),
+            ("west", wall_west),
+        ] {
+            values.push((format!("wall,{facing}"), wall));
+            values.push((format!("wall_reversed,{facing}"), wall));
+        }
+        let values: Map<_, _> = values
+            .into_iter()
+            .map(|(key, boxes): (String, &[Px])| (key, px(boxes)))
+            .collect();
         return Some(declared(
             "minecraft:heavy_core",
             "minecraft:gold_block",
             true,
-            Some(json!({ "property": "facing", "values": {
-                "north": along_x, "south": along_x, "east": along_z, "west": along_z } })),
+            Some(json!({
+                "properties": ["double_face", "facing"],
+                "values": values
+            })),
             own(&[
                 (
                     "double_face",
@@ -2214,7 +2303,7 @@ fn copycats(b: &CreateBlock) -> Option<Decision> {
 /// Fluid blocks with state of their own (`AllBlocks`: all `SharedProperties
 /// ::copperMetal`, copper's sounds, pickaxe): valves, smart, glass and encased pipes, the hose
 /// pulley, the creative fluid tank, steam whistles and their extensions. Their behaviour is the
-/// glue's; Create's shapes selected by one property.
+/// glue's; Create's shapes selected by their state properties.
 fn fluid_blocks(b: &CreateBlock) -> Option<Decision> {
     use crate::shapes::*;
     let own = |props: &[(&str, &[&str])]| -> Value {
@@ -2241,15 +2330,28 @@ fn fluid_blocks(b: &CreateBlock) -> Option<Decision> {
     };
     Some(match b.name.as_str() {
         // FluidValveBlock (DirectionalAxisKineticBlock, waterlogged): AllShapes.FLUID_VALVE's
-        // middle (its pole runs along the pipe axis, which facing and `axis_along_first` set
-        // together: one property can't select it). Not a full block: heavy core's template.
+        // middle (its pole runs along the pipe axis, which `facing` and `axis_along_first` set
+        // together, FluidValveBlock.getPipeAxis). Not a full block: heavy core's template.
         "fluid_valve" => declared(
             "minecraft:heavy_core",
-            Some(by_property(
-                "facing",
-                facing,
-                &[[2., 2., 2., 14., 14., 14.]],
-            )),
+            Some({
+                let axis = by_axis(&[[3., 0., 3., 13., 16., 13.], [2., 2., 2., 14., 14., 14.]]);
+                let mut values = Map::new();
+                for direction in facing {
+                    for along_first in bools {
+                        let pipe = match (*direction, *along_first) {
+                            ("east" | "west", "false") | ("north" | "south", "true") => "y",
+                            ("up" | "down", "false") | ("north" | "south", "false") => "x",
+                            _ => "z",
+                        };
+                        values.insert(
+                            format!("{direction},{along_first}"),
+                            axis["values"][pipe].clone(),
+                        );
+                    }
+                }
+                json!({ "properties": ["facing", "axis_along_first"], "values": values })
+            }),
             own(&[
                 ("axis_along_first", bools),
                 ("enabled", bools),
@@ -3877,8 +3979,8 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     if matches!(b.name.as_str(), "chute" | "smart_chute") && b.java.no_occlusion {
         props.insert("occludes".into(), json!(false));
     }
-    // AllBlocks.ROSE_QUARTZ_LAMP: `mapColor(TERRACOTTA_PINK)` (MapColor id 42); its light by
-    // `powering` is per state, which a declaration can't give: none.
+    // AllBlocks.ROSE_QUARTZ_LAMP: `mapColor(TERRACOTTA_PINK)` (MapColor id 42), and
+    // `lightLevel` 15 while `powering` (the state its cluster's activation sets).
     if b.name == "rose_quartz_lamp" {
         props.insert("light".into(), json!(0));
         props.insert("map_color".into(), json!(42));
@@ -3916,6 +4018,15 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     doc.insert("template".into(), json!(template));
     doc.insert("properties".into(), Value::Object(props));
     doc.insert("item".into(), json!(item));
+    if b.name == "rose_quartz_lamp" {
+        doc.insert(
+            "state_light".into(),
+            json!({
+                "properties": ["powering"],
+                "values": { "false": 0, "true": 15 }
+            }),
+        );
+    }
     if let Some(components) = crate::equipment::backtank_item(&b.name) {
         // The backtank's block item is Create's BacktankItem too: worn on the chest.
         doc.insert("components".into(), components);

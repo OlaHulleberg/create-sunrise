@@ -21,10 +21,6 @@
 //! diagonally below it (`spoutput`). The basin's, the upward saw's and the deployer's filter
 //! slots are `filtering`'s.
 //!
-//! Left out, the API having no way yet:
-//! - Create's own damage types (`create:crush`): a native mod's are not registered, so the
-//!   crushing wheels deal vanilla's cramming.
-//!
 //! A blaze burner carried by a moving structure is drawn by the structure's anchor
 //! (`burner_draw::draw_moving`): its blaze faces its front rather than the nearest player.
 

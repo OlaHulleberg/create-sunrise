@@ -24,9 +24,6 @@
 //! (`LavaSwimmingMixin`) wherever the body travels; that hook has no host, so the server keeps
 //! each wearer's sprint and eyes as its last tick left them, and the client the local player's.
 //!
-//! Left out, for want of the API: the Capacity
-//! enchantment is read from a stack's components, but the game's item enchantment table does not
-//! hold a native mod's enchantments, so it is not offered by enchanting tables nor shown in tooltips.
 //! A placed backtank is put on by a click with the chest free (`BacktankBlock.useItemOn`).
 
 use super::server::ServerLevel;
