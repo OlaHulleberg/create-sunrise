@@ -33,16 +33,24 @@ API, and remove it once the API has it and the port uses it.
   more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
   placement subtracts it; a moving structure's seats have no rideable entity (`Contraption.seats`). Create uses: overrides
   vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
-- **`entity_size` for a general entity row**: the hook is asked for mobs but never for a package, on either side
-  (Dev `814d486`, checked in game), so every package keeps its type's declared 1×1 box whatever its style. It
-  stands, stacks and is picked a block tall, so a smaller box floats above the one under it. Create uses: overrides
-  vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
+- **`entity_size` for a general entity row** (a Sunrise bug against its documented hook): `Hooks::entity_size`
+  (version 3) says every entity asks, of every kind, on both sides, the first time from its constructor and on the
+  server before and after its tick. On Dev `814d486` a listener hears mobs from world load, but never a
+  `create:package` row: no call carried the id of a package loaded from disk, placed, dropped or thrown, on the server
+  or the client thread, and none came with the package's kind or an unresolved one (checked in game with a DEBUG log
+  keyed on the ids `spawn` returned). So the level holds every package at the type's declared 1×1 box, whatever its
+  style. `move_by` collides that box: a 10-wide package placed against the upper block of a two-high wall overlaps the
+  wall by 3/16, lands on the lower block's top and hangs there a block up, where Create's falls to the floor (with
+  the blocks under that overlap removed, it falls). The port's own checks
+  (in-wall, standing on and pushing packages, the blocks it is in, placing) use the style's box.
+  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
 - **A general entity's pick result** (`Entity.getPickedResult`): `pickable` gives no middle-click item and
   `entity_pick_result` only reads, so picking a package doesn't give its box. Create uses: overrides NeoForge's
   `IEntityExtension.getPickedResult` ([`PackageEntity.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L112)). Not filed.
-- **A spawn egg's entity type, spawned as the egg does** (`SpawnEggItem.getType`, `EntityType.spawn` with
-  `SPAWN_EGG`): a spawn egg in a package that is opened or broken comes out as the egg, not the mob. Create uses:
-  calls both ([`PackageEntity.java:377`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L377),
+- **A spawn egg's entity type and data** (`SpawnEggItem.getType(stack)`, and `EntityType.spawn(level, stack, ...)`
+  applying the stack's entity data and name): `LevelRef::spawn_mob` with `SpawnReason::SpawnItemUse` spawns a kind,
+  but nothing reads which kind an egg item makes (`EntityRef::pick_result` only goes from a mob to its egg), so a spawn
+  egg in a package that is opened or broken comes out as the egg, not the mob. Create uses: calls both ([`PackageEntity.java:377`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L377),
   [`PackageItem.java:302`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageItem.java#L302)). Not filed.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
@@ -57,8 +65,9 @@ API, and remove it once the API has it and the port uses it.
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
   it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
   longer finds it (`LevelRef::visit_all_entities` still lists it), and other shots can't hit it; with `teleport_to` it
-  stays findable (Dev `814d486`). A package moves by `move_by` for its collisions, so where it crosses into another
-  section it teleports to where it was and back; a teleport to the same spot doesn't file it. The shots' hits aren't
+  stays findable (Dev `814d486`). A package moves by `move_by` and `set_pos`, so at the end of a tick that leaves
+  it in another section it is set back where the tick found it and teleported to where it is (a teleport to the same
+  spot doesn't file it). The shots' hits aren't
   vanilla's `hitTargetOrDeflectSelf`: nothing deflects them, other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
   signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
   Not filed.

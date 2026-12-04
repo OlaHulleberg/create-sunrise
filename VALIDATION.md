@@ -153,7 +153,7 @@ item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glu
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1322 engine tests, 13 in `package_entity`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1324 engine tests, 15 in `package_entity`) |
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
@@ -180,7 +180,7 @@ Weston with the GPU renderer, the mod built and staged by `hz_build`/`hz_stage`.
 | Drop onto a running belt | Drawn in, onto the belt, carried to its end, and thrown off it as a package again |
 | Drop onto a seat | Seated, at 63.506 on a seat at y 63 (the seat's height and Create's 3/32) |
 | Survival throw (full strength, pitch 80) from a block beside a chute into it, on the rebased head | The package used up; in the chest; chat "Player52972 has reached the goal [Nothing but net]" and the toast (`10-chute-throw-advancement.png`) |
-| A package falling from section y 4 into y 3 | Before the fix, `entities_in` around it no longer found it; with a teleport out and back on a section change, it does |
+| A package falling from section y 4 into y 3 | Before the fix, `entities_in` around it no longer found it; with a re-file on a section change, it does (the first version teleported out and back; since the review, see below) |
 | The final build (no DEBUG logs): place, then right-click with an empty hand | Placed at (1.5, 63, 116.41); taken back into the hand |
 | Teleported into a lava source | Before the fix nothing happened; with `lavaHurt` ported it is gone within 20 waits and its contents dropped |
 | Placed on a stone block over a lava source's spot, the stone then set to lava | Stays standing on the lava (recorded in `API_GAPS.md`); with the stone set to air it falls |
@@ -188,9 +188,32 @@ Weston with the GPU renderer, the mod built and staged by `hz_build`/`hz_stage`.
 | Placed on a magma block | Not hurt after 200 waits |
 | Dropped through two cobwebs | On the floor below within 12 waits; a pig in the same kind of webs stays stuck at y 65.8 |
 
+After the review of #783 (on the fix commit; the checks above re-run on it and pass with the counts shown). The
+style's box now drives the port's own checks (in-wall, standing on and pushing packages, the blocks it is in,
+placing); the section it is filed under is kept and, at the end of a tick that leaves it in another, it is set back
+and teleported once; sneak-opening draws ten crumbs on the client; the state is written only when it changes. Runs
+marked "probe" were on builds with temporary DEBUG logs, removed since; the others on the committed build.
+
+| Case | Result |
+|---|---|
+| 12×12, 10×12, 10×8, 12×10 and a rare package placed against a two-high wall's lower block (probe) | None pops; they stand at x 25.625 (12 wide) and 25.6875 (10 wide), the style's half width off the wall |
+| The same styles placed against the underside of a one-high ceiling (probe) | None pops; all come to rest on the floor under it (`21-ceiling.png`) |
+| 10×8, 12×10, 10×12 placed against a two-high wall's upper block | None pops, but each hangs at y 64, on the lower block, with a gap under it (`26-wall-final.png`): the level's 1×1 box overlaps the wall by 3/16. With the blocks under that overlap removed it falls to the floor. Recorded under `entity_size` in `API_GAPS.md` |
+| Two placements in the same column 1.5 s apart | Both placed; clicked at once, the second is refused while the first is still in its scan box, as Create's `useOn` scan does |
+| A 10×8 placed to fall onto a 12×12 | Rests at y 63.75, the 12×12's own top (`24-stacked.png`) |
+| A full throw from z 102.5 to 112.5 (across a section border) | A box search around where it landed finds it |
+| Sneak-use of a package, survival (probe) | Opened; the client's DEBUG log shows ten item particles added, half a block along the look; too small and fast for the screenshot. The look is read from the rotation: `view_vector` is server-only, which a first probe showed |
+| Sneak-use of a package, survival | Opened: 4 redstone given |
+| An `entity_size` listener (probe) | Asked for mobs from world load; never for a package loaded, placed, dropped or thrown, on either thread, matched by the ids `spawn` returned. The listener is left out; recorded in `API_GAPS.md` as a Sunrise bug against the hook's doc |
+| F3+B (probe) | No outline is drawn for a package. No other entity was in view to compare, so this isn't recorded as a gap |
+
+Not tried since the review: a package carried across a section border by a block's centring alone (the re-file
+runs at the end of every tick, whatever moved it).
+
 Screenshots under `shots/t3-package-entity-port/`: `01-dropped-stack.png`, `02-thrown.png`, `03-placed.png`,
 `04-punched-open.png`, `05-burning.png`, `06-depot.png`, `07-seat.png`, `08-belt.png`,
-`10-chute-throw-advancement.png`, `11-final-build.png`, `12-fire-block.png`, `13-lava.png`.
+`10-chute-throw-advancement.png`, `11-final-build.png`, `12-fire-block.png`, `13-lava.png`; since the review
+`21-ceiling.png`, `24-stacked.png`, `26-wall-final.png` (`20-wall.png` shows four 12×12s, and the particles aren't visible in `22`).
 
 Found in game and recorded in `API_GAPS.md`: `entity_size` is never asked for the package (a pig is), so every
 package has the type's 1×1 box; the blocks' `step_on`, `fall_on` and `entity_inside` don't fire for it (a pig on the
