@@ -316,8 +316,27 @@ After the cobweb exception, on a new build (same rig, DEBUG lines again, removed
 
 Not run: a bamboo sapling beside a ladder (the same exception, unit tested).
 
+### Bars copycat panels side by side (review follow-up)
+
+`CopycatPanelBlock.hidesNeighborFace`'s bars case (lines 179-181): two panels holding bars that face the same way
+hide the face between them. A bars panel now draws the `copycat_bars` state's baked quads one by one
+(`RenderAssets::block_state_models`, `baked_model`, `BlockEntityDrawContext::quad`, each texture by the name `quad`
+takes, vanilla's without its namespace) and leaves out those culled toward a bars panel of the same facing
+(`create_engine::copycat::bars_hidden_sides`, unit tested; the UV rectangle unit tested). On a moving structure it
+reads no neighbours. If the model can't be read or no quad draws, the whole model is drawn as before.
+
+Same harness and `HZ_ID`, dedicated server, joined creative client: copycat panels `[facing=north]` at -34, -33
+and -30 (y 64, z -7), each given iron bars with `interact`. Temporary DEBUG lines logged each panel's hidden sides,
+and a temporary env switch drew the whole model as before; both were removed before the commit.
+
+| Check | Result |
+|---|---|
+| The pair and the lone panel | Hidden sides: east for -34, west for -33, none for -30 |
+| The first build | Nothing drew: `quad` refused `minecraft:block/iron_bars` (false for each quad); fixed by the name without `minecraft:` |
+| Same camera, whole model vs quads | The lone panel's crop is pixel-identical. The pair loses the edge faces at its seam and draws as one panel (`bars-pair-whole-vs-quads.png`, `bars-lone-whole-vs-quads.png`) |
+
 Checks after it, all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D
-warnings`, `test` (523), `test -p create-engine` (1408), `build` and the `.smod` check (`made for` 814d486); in
+warnings`, `test` (524), `test -p create-engine` (1407), `build` and the `.smod` check (`made for` 814d486); in
 `tools/create-data` (a doc comment changed), `fmt --check`, `clippy` and `test` (63).
 
 Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,

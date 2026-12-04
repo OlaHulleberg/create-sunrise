@@ -50,10 +50,11 @@ pub(crate) fn section_visibility(
 ) -> Option<SectionVisibility> {
     let keys = LADDERS.map(states::key);
     let states = host.block_states();
+    let excepted = ladder::NOT_BLOCKING_MOTION.map(|name| host.block_key(name));
     let blocks = |local: [i32; 3]| match input.cell(local) {
         Ok(SectionCell::State(s)) => states
             .is_solid(s)
-            .map(|solid| ladder::blocks_motion(solid, &s.block().name(host))),
+            .map(|solid| ladder::blocks_motion(solid, excepted.contains(&Some(s.block())))),
         _ => None,
     };
     let mut cells = Vec::new();

@@ -393,64 +393,17 @@ fn axis_name(a: Axis) -> &'static str {
     }
 }
 
-/// `CopycatPanelBlock.isOccluded`: whether a panel facing `facing` is hidden on its `side` by a
-/// panel facing `other` there.
-pub fn panel_occluded(facing: Dir, other: Dir, side: Dir) -> bool {
-    if other == facing.opposite() && side == facing {
-        return true;
-    }
-    other == facing && side.axis() != facing.axis()
-}
-
-/// `CopycatStepBlock.isOccluded`: whether a step (`facing`, `top` for `half=top`) is hidden on
-/// its `side` by the step `other` there.
-pub fn step_occluded(own: (Dir, bool), other: (Dir, bool), side: Dir) -> bool {
-    let ((facing, top), (other_facing, other_top)) = (own, other);
-    let vertical = side.axis() == Axis::Y;
-    if top != other_top {
-        return vertical && (side == Dir::Up) == top;
-    }
-    !vertical && panel_occluded(facing, other_facing, side)
-}
-
-/// What `hidesNeighborFace` needs that isn't the copycats' own states: whether both materials
-/// are bars (`CopycatSpecialCases.isBarsMaterial`), and the material's `skipRendering` against
-/// the neighbour's material and against the neighbour's state, toward this copycat.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Materials {
-    pub both_bars: bool,
-    pub skips_material: bool,
-    pub skips_neighbour: bool,
-}
-
-/// `CopycatPanelBlock.hidesNeighborFace`: whether the panel facing `facing` hides the face of
-/// its neighbour toward `dir` that faces it; `neighbour` is that neighbour's facing when it is
-/// a copycat panel.
-pub fn panel_hides_neighbour_face(
-    facing: Dir,
-    neighbour: Option<Dir>,
-    dir: Dir,
-    m: Materials,
-) -> bool {
-    if let Some(other) = neighbour {
-        if m.both_bars {
-            return facing == other;
-        }
-        if m.skips_material {
-            return panel_occluded(facing, other, dir.opposite());
-        }
-    }
-    facing == dir.opposite() && m.skips_neighbour
-}
-
-/// `CopycatStepBlock.hidesNeighborFace`: as the panel's, for a step and a neighbouring step.
-pub fn step_hides_neighbour_face(
-    own: (Dir, bool),
-    neighbour: Option<(Dir, bool)>,
-    dir: Dir,
-    m: Materials,
-) -> bool {
-    neighbour.is_some_and(|other| m.skips_material && step_occluded(own, other, dir))
+/// `CopycatPanelBlock.hidesNeighborFace` between two panels whose materials are both bars
+/// (`CopycatSpecialCases.isBarsMaterial`): the face between them is hidden when they face the
+/// same way. `neighbours` holds, per side in [`Dir::ALL`]'s order, the facing of a bars panel
+/// there; the answer has a bit per side (`1 << side`) whose culled faces the panel facing
+/// `facing` leaves out.
+pub fn bars_hidden_sides(facing: Dir, neighbours: [Option<Dir>; 6]) -> u8 {
+    neighbours
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n == Some(facing))
+        .fold(0, |sides, (i, _)| sides | 1 << i)
 }
 
 #[cfg(test)]
@@ -764,63 +717,16 @@ mod tests {
         assert!(decode(&encode(&list)[..20]).is_empty());
     }
     #[test]
-    fn panels_and_steps_occlude_as_create_s() {
+    fn bars_panels_hide_the_face_between_them_only_facing_the_same_way() {
         use Dir::*;
-        assert!(panel_occluded(North, South, North));
-        assert!(!panel_occluded(North, South, South));
-        assert!(panel_occluded(North, North, East));
-        assert!(!panel_occluded(North, North, South));
-        assert!(!panel_occluded(North, East, East));
-        assert!(step_occluded((North, true), (North, false), Up));
-        assert!(!step_occluded((North, true), (North, false), Down));
-        assert!(!step_occluded((North, false), (North, false), Up));
-        assert!(step_occluded((North, false), (North, false), West));
-        assert!(step_occluded((North, false), (South, false), North));
-    }
-
-    #[test]
-    fn bars_panels_hide_each_other_only_facing_the_same_way() {
-        use Dir::*;
-        let bars = Materials {
-            both_bars: true,
-            ..Materials::default()
-        };
-        assert!(panel_hides_neighbour_face(North, Some(North), East, bars));
-        assert!(!panel_hides_neighbour_face(North, Some(East), East, bars));
-        let skips = Materials {
-            skips_material: true,
-            ..Materials::default()
-        };
-        assert!(panel_hides_neighbour_face(North, Some(North), East, skips));
-        assert!(!panel_hides_neighbour_face(
-            North,
-            Some(North),
-            South,
-            skips
-        ));
-        let skips_block = Materials {
-            skips_neighbour: true,
-            ..Materials::default()
-        };
-        assert!(panel_hides_neighbour_face(North, None, South, skips_block));
-        assert!(!panel_hides_neighbour_face(North, None, North, skips_block));
-        assert!(!panel_hides_neighbour_face(
-            North,
-            None,
-            South,
-            Materials::default()
-        ));
-        assert!(step_hides_neighbour_face(
-            (North, false),
-            Some((North, false)),
-            West,
-            skips
-        ));
-        assert!(!step_hides_neighbour_face(
-            (North, false),
-            None,
-            West,
-            skips
-        ));
+        let mut n = [None; 6];
+        assert_eq!(bars_hidden_sides(North, n), 0);
+        n[East as usize] = Some(North);
+        n[West as usize] = Some(East);
+        n[Up as usize] = Some(North);
+        assert_eq!(
+            bars_hidden_sides(North, n),
+            1 << East as usize | 1 << Up as usize
+        );
     }
 }

@@ -597,12 +597,18 @@ impl BlockEntityPart for CopycatEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        self.submit(host, &mut crate::glue::Submit::of(event), true);
     }
 }
 
 impl CopycatEntity {
-    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    /// `in_world`: the copycat stands in the client's level, whose neighbours it reads.
+    fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+        in_world: bool,
+    ) {
         let Some(shape) = shape_of(host, event.state) else {
             return;
         };
@@ -632,11 +638,18 @@ impl CopycatEntity {
                 crate::glue::states::draw_block(&mut *draw, material.block(), &props);
             }
             Drawn::Bars(f) => {
-                crate::glue::states::draw_block(
-                    &mut *draw,
-                    states::key(Block::CopycatBars),
-                    &[("facing", cc::dir_name(f))],
-                );
+                let key = states::key(Block::CopycatBars);
+                let props = [("facing", cc::dir_name(f))];
+                let hidden = if in_world {
+                    cc::bars_hidden_sides(f, bars_beside(host, event.pos))
+                } else {
+                    0
+                };
+                let drawn = states::resolve(key, &props)
+                    .is_some_and(|bars| draw_without(host, &mut *draw, bars, hidden, event.pos));
+                if !drawn {
+                    crate::glue::states::draw_block(&mut *draw, key, &props);
+                }
             }
             Drawn::Cut(boxes) => {
                 let Some(Some(sprites)) = host.block_sprites(&[material]).pop() else {
@@ -670,7 +683,108 @@ impl CopycatEntity {
     }
 }
 
+/// The facing of each bars copycat panel beside `pos` in the client's level, per side in
+/// `Dir::ALL`'s order.
+fn bars_beside(host: &dyn ClientHost, pos: [i32; 3]) -> [Option<Dir>; 6] {
+    let Some(level) = host.level(host.dimension()) else {
+        return [None; 6];
+    };
+    Dir::ALL.map(|d| {
+        let o = d.offset();
+        let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        let Some(Shape::Panel(facing)) = shape_of(host, level.block_state(host, at)?) else {
+            return None;
+        };
+        let nbt = host.block_entity(level, at)?.data(host)?;
+        matches!(nbt.get(&SPECIAL.into()), Some(Tag::Byte(1))).then_some(facing)
+    })
+}
+
+/// Draws `state`'s baked quads but those culled on a side in `hidden` (`1 << side`), each by
+/// the texture name `quad` takes (vanilla's without its namespace); false, with nothing drawn,
+/// when its model can't be read, a quad's texture doesn't run along its edges or no quad draws.
+fn draw_without(
+    host: &dyn ClientHost,
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    state: BlockState,
+    hidden: u8,
+    pos: [i32; 3],
+) -> bool {
+    let assets = host.render_assets();
+    let Ok(keys) = assets.block_state_models(state) else {
+        return false;
+    };
+    let mut quads = Vec::new();
+    for key in keys {
+        let Ok(model) = assets.baked_model(key) else {
+            return false;
+        };
+        for q in model.quads() {
+            if q.cull.is_some_and(|c| hidden & 1 << c as u8 != 0) {
+                continue;
+            }
+            let Some((corners, uv)) = uv_rectangle(q.positions, q.uvs) else {
+                return false;
+            };
+            let tint = if q.tint_index >= 0 {
+                host.block_tint_color(state, q.tint_index, pos)
+                    .unwrap_or(0xFF_FFFF)
+            } else {
+                0xFF_FFFF
+            };
+            quads.push((q.sprite, corners, uv, tint & 0xFF_FFFF));
+        }
+    }
+    let n = quads.len();
+    let mut drawn = 0;
+    for (sprite, corners, uv, tint) in quads {
+        let sprite = sprite.strip_prefix("minecraft:").unwrap_or(sprite);
+        drawn += usize::from(draw.quad(sprite, corners, uv, tint));
+    }
+    n == 0 || drawn > 0
+}
+
+/// A baked quad's corners and per-corner UVs (0 to 1) as `quad` takes them: corners starting
+/// where the next keeps u and the one after keeps v, and the UV rectangle in texels of 16, as
+/// `FaceSprite::quad_on` gives them.
+fn uv_rectangle(
+    positions: &[[f32; 3]; 4],
+    uvs: &[[f32; 2]; 4],
+) -> Option<([[f32; 3]; 4], [f32; 4])> {
+    let same = |p: f32, q: f32| (p - q).abs() < 1e-4;
+    let k = (0..4).find(|&i| {
+        same(uvs[i][0], uvs[(i + 1) % 4][0]) && same(uvs[(i + 1) % 4][1], uvs[(i + 2) % 4][1])
+    })?;
+    let order = [k, k + 1, k + 2, k + 3].map(|i| i % 4);
+    let (first, opposite) = (uvs[k], uvs[(k + 2) % 4]);
+    Some((
+        order.map(|i| positions[i]),
+        [first[0], first[1], opposite[0], opposite[1]].map(|t| t * 16.0),
+    ))
+}
+
 /// A copycat riding a moving structure: its material as it was taken (`CopycatModel`).
 pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    CopycatEntity.submit(host, event);
+    CopycatEntity.submit(host, event, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uv_rectangle;
+
+    #[test]
+    fn a_baked_quad_s_uvs_become_quad_s_rectangle() {
+        let p = [
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let (c, uv) = uv_rectangle(&p, &[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]).unwrap();
+        assert_eq!((c, uv), (p, [0.0, 0.0, 16.0, 16.0]));
+        let (c, uv) = uv_rectangle(&p, &[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]).unwrap();
+        assert_eq!(c, [p[1], p[2], p[3], p[0]]);
+        assert_eq!(uv, [16.0, 16.0, 0.0, 0.0]);
+        assert!(uv_rectangle(&p, &[[0.0, 0.0], [0.5, 1.0], [1.0, 0.5], [0.2, 0.1]]).is_none());
+    }
 }

@@ -4,10 +4,13 @@
 /// Every face kept: bits down, up, north, south, west, east.
 pub const ALL_FACES: u8 = 0b11_1111;
 
-/// `BlockStateBase.blocksMotion` of 1.21.1: solid (`isSolid`, false for air) and neither a
-/// cobweb nor a bamboo sapling. 26.3's `BlockState` has no `blocksMotion`.
-pub fn blocks_motion(solid: bool, block: &str) -> bool {
-    solid && block != "minecraft:cobweb" && block != "minecraft:bamboo_sapling"
+/// The solid blocks 1.21.1's `blocksMotion` leaves out.
+pub const NOT_BLOCKING_MOTION: [&str; 2] = ["minecraft:cobweb", "minecraft:bamboo_sapling"];
+
+/// `BlockStateBase.blocksMotion` of 1.21.1: solid (`isSolid`, false for air) and not one of
+/// [`NOT_BLOCKING_MOTION`] (`excepted`). 26.3's `BlockState` has no `blocksMotion`.
+pub fn blocks_motion(solid: bool, excepted: bool) -> bool {
+    solid && !excepted
 }
 
 /// The faces a metal ladder keeps from whether its north, south, west and east neighbours block
@@ -36,10 +39,9 @@ mod tests {
     }
 
     #[test]
-    fn cobwebs_and_bamboo_saplings_are_solid_but_do_not_block_motion() {
-        assert!(blocks_motion(true, "minecraft:stone"));
-        assert!(!blocks_motion(false, "minecraft:torch"));
-        assert!(!blocks_motion(true, "minecraft:cobweb"));
-        assert!(!blocks_motion(true, "minecraft:bamboo_sapling"));
+    fn a_solid_block_left_out_does_not_block_motion() {
+        assert!(blocks_motion(true, false));
+        assert!(!blocks_motion(false, false));
+        assert!(!blocks_motion(true, true));
     }
 }
