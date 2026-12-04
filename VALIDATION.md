@@ -152,8 +152,8 @@ item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glu
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1324 engine tests, 15 in `package_entity`) |
+| `create/` | `cargo +1.99.1 test` | Pass (500 glue tests, on the head rebased on #787) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1330 engine tests, 16 in `package_entity`) |
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
@@ -209,6 +209,20 @@ marked "probe" were on builds with temporary DEBUG logs, removed since; the othe
 
 Not tried since the review: a package carried across a section border by a block's centring alone (the re-file
 runs at the end of every tick, whatever moved it).
+
+After the second review (rebased on #786, then #787; the checks above re-run and pass with the counts shown). A riding package
+isn't re-filed (a teleport would take it off its seat): it forgets its section and is filed again once off. Its
+section is known from its spawn. Spawn eggs in a box hatch. The cases below ran on a build whose only difference from
+the commit is two DEBUG lines in the spawn egg code, removed since.
+
+| Case | Result |
+|---|---|
+| A package dropped onto a seat on a train's deck, the train assembled at station A and sent to B (`create_debug station ... go B`) | It rides at seat height (y ≈ 104.4) from x 177 to 222.5, across the section borders at x 176, 192 and 208, and stays with the train |
+| The train disassembled at B | The package sits on the placed seat (222.5, 104.506); a box search three blocks wide finds it. With the seat removed it drops onto the deck and is still found |
+| A full throw across z 112 | A box search limited to z ≥ 112 finds it |
+| Sneak-open of a box holding 2 pig spawn eggs, a cow egg named "Bessie" and 3 stone | One pig at the block before the player (27.5, 63, 105.5); one pig egg, the named cow egg and the stone given back. The log showed the pig egg's default `minecraft:entity_data` as `{id: "minecraft:pig"}` and the cow egg's own `minecraft:custom_name` |
+| A box holding a chicken egg broken by `/damage` | A chicken at the box's block, no egg dropped |
+| The committed head, rebased on #787: a full throw, then sneak-open of a box with a sheep egg and 2 apples | Found past z 112; a sheep at the block before the player, the apples given back |
 
 Screenshots under `shots/t3-package-entity-port/`: `01-dropped-stack.png`, `02-thrown.png`, `03-placed.png`,
 `04-punched-open.png`, `05-burning.png`, `06-depot.png`, `07-seat.png`, `08-belt.png`,

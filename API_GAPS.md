@@ -41,16 +41,18 @@ API, and remove it once the API has it and the port uses it.
   keyed on the ids `spawn` returned). So the level holds every package at the type's declared 1×1 box, whatever its
   style. `move_by` collides that box: a 10-wide package placed against the upper block of a two-high wall overlaps the
   wall by 3/16, lands on the lower block's top and hangs there a block up, where Create's falls to the floor (with
-  the blocks under that overlap removed, it falls). The port's own checks
+  the blocks under that overlap removed, it falls). The passenger point is the type's too, a block and 2/16 up whatever the style. The port's own checks
   (in-wall, standing on and pushing packages, the blocks it is in, placing) use the style's box.
   Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
 - **A general entity's pick result** (`Entity.getPickedResult`): `pickable` gives no middle-click item and
   `entity_pick_result` only reads, so picking a package doesn't give its box. Create uses: overrides NeoForge's
   `IEntityExtension.getPickedResult` ([`PackageEntity.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L112)). Not filed.
-- **A spawn egg's entity type and data** (`SpawnEggItem.getType(stack)`, and `EntityType.spawn(level, stack, ...)`
-  applying the stack's entity data and name): `LevelRef::spawn_mob` with `SpawnReason::SpawnItemUse` spawns a kind,
-  but nothing reads which kind an egg item makes (`EntityRef::pick_result` only goes from a mob to its egg), so a spawn
-  egg in a package that is opened or broken comes out as the egg, not the mob. Create uses: calls both ([`PackageEntity.java:377`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L377),
+- **A spawn egg's own entity data and name, applied to its mob** (`EntityType.spawn(level, stack, ...)`'s
+  `updateCustomEntityTag` and custom name): an egg opened or broken out of a package hatches through
+  `LevelRef::spawn_mob` with `SpawnReason::SpawnItemUse`, its kind read from the item's default `minecraft:entity_data`
+  (`ItemsHost::item_default_component`). An egg whose stack carries its own `minecraft:entity_data` or
+  `minecraft:custom_name` comes out as the egg instead, since nothing applies those to a spawned mob.
+  Create uses: `EntityType.spawn` with the egg stack ([`PackageEntity.java:377`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L377),
   [`PackageItem.java:302`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageItem.java#L302)). Not filed.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
