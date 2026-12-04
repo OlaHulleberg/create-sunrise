@@ -391,6 +391,11 @@ fn enchantment_levels(tag: Option<Tag>) -> Vec<(String, i32)> {
         .collect()
 }
 
+/// `ItemStack.isEnchanted`.
+pub(crate) fn enchanted(host: &dyn Host, stack: &ItemStack) -> bool {
+    !enchantment_ids(component(host, stack, "minecraft:enchantments")).is_empty()
+}
+
 fn enchantment_ids(tag: Option<Tag>) -> Vec<String> {
     let Some(Tag::Compound(c)) = tag else {
         return Vec::new();
@@ -452,9 +457,7 @@ impl Probe for Looked<'_> {
         match a {
             Attribute::Placeable => host.item_block(item).is_some(),
             Attribute::Consumable => component(host, stack, "minecraft:food").is_some(),
-            Attribute::Enchanted => {
-                !enchantment_ids(component(host, stack, "minecraft:enchantments")).is_empty()
-            }
+            Attribute::Enchanted => enchanted(host, stack),
             Attribute::Renamed => stack
                 .components()
                 .is_some_and(|c| c.as_nbt().contains_key(&"minecraft:custom_name".into())),

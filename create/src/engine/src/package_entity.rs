@@ -434,6 +434,37 @@ pub fn chute_target(pos: [i32; 3]) -> [f64; 3] {
     ]
 }
 
+/// `PackageClientInteractionHandler.onPlayerPunchPackage`: the client's attack wait
+/// (`Minecraft.missTime`) after its player punches a package, so a held click doesn't go on to
+/// mine the block behind it.
+pub const PUNCH_MISS_TIME: u8 = 10;
+
+/// The local player's attack wait (`Minecraft.missTime`) as a package punch sets it: counted
+/// down once a client tick and cleared once the attack key is up (`continueAttack(false)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissTime(u8);
+
+impl MissTime {
+    /// A package was punched.
+    pub fn punched(&mut self) {
+        self.0 = PUNCH_MISS_TIME;
+    }
+
+    /// The end of a client tick, with whether the attack key is held.
+    pub fn tick(&mut self, attack_down: bool) {
+        self.0 = if attack_down {
+            self.0.saturating_sub(1)
+        } else {
+            0
+        };
+    }
+
+    /// Whether an attack, pressed or held, does nothing (`startAttack`, `continueAttack`).
+    pub fn waiting(self) -> bool {
+        self.0 > 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +693,29 @@ mod tests {
         assert_eq!(funnel_target([0, 0, 0], Dir::North), [0.5, 0.0, 0.625]);
         assert_eq!(surface_target([1, 2, 3])[1], 2.8125);
         assert_eq!(chute_target([1, 2, 3]), [1.5, 3.0, 3.5]);
+    }
+
+    #[test]
+    fn a_punch_holds_the_attack_for_nine_ticks_while_held() {
+        let mut m = MissTime::default();
+        m.punched();
+        let mut held = 0;
+        loop {
+            m.tick(true);
+            if !m.waiting() {
+                break;
+            }
+            held += 1;
+        }
+        assert_eq!(held, 9);
+    }
+
+    #[test]
+    fn releasing_the_attack_ends_the_wait() {
+        let mut m = MissTime::default();
+        m.punched();
+        m.tick(true);
+        m.tick(false);
+        assert!(!m.waiting());
     }
 }

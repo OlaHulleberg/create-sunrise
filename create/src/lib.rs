@@ -299,6 +299,14 @@ impl Hooks for Create {
         }
     }
 
+    fn client_attack_target(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::ClientAttackTargetEvent<'_>,
+    ) -> Flow {
+        until_cancel(|s| s.client_attack_target(host, event.targets))
+    }
+
     fn client_pick(
         &self,
         host: &mut dyn ClientHost,

@@ -6,9 +6,10 @@
 //! (`centerPackage`). A hit breaks it open; fire burns it; an empty hand takes it back. A package
 //! item dropped into the world becomes one (`createEntity`), as does one placed against a block
 //! or thrown with a bow's draw; sneaking opens it into the inventory. Spawn eggs in it hatch.
+//! Punching and picking it are `clicks`.
 //!
-//! See `API_GAPS.md` for what the API leaves out (its box's size, its pick result, other
-//! blocks' contacts, its shadow).
+//! See `API_GAPS.md` for what the API leaves out (its box's size, other blocks' contacts, its
+//! shadow).
 
 use super::body;
 use crate::glue::items;

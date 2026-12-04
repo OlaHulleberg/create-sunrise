@@ -1048,10 +1048,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     }
 }
 
-/// `ToolboxHandlerClient.onPickItem`, out of creative: the item the pick would give (the
-/// block's own; an entity's picked item is not known here), found as one of a compartment's
-/// (`ItemStack.matches`) in the nearest toolboxes, is equipped in the selected slot instead of the
-/// game's pick.
+/// `ToolboxHandlerClient.onPickItem` for a block, out of creative: the block's own item.
 pub(crate) fn pick_item(
     host: &mut dyn ServerHost,
     event: &mut crate::platform::PlayerPickItemEvent<'_>,
@@ -1062,12 +1059,8 @@ pub(crate) fn pick_item(
     let Some(player) = host.player(event.player) else {
         return Flow::Continue;
     };
-    if player.game_mode(&*host) == Some(crate::platform::GameMode::Creative) {
-        return Flow::Continue;
-    }
-    let hotbar = player.selected_slot(&*host).unwrap_or(0);
     let mut dimension = String::new();
-    let Some(mut lv) = level_of(host, player, &mut dimension) else {
+    let Some(lv) = level_of(host, player, &mut dimension) else {
         return Flow::Continue;
     };
     let Some(state) = lv.block_state(event.pos) else {
@@ -1080,19 +1073,42 @@ pub(crate) fn pick_item(
     else {
         return Flow::Continue;
     };
+    if pick_from_toolboxes(host, player, &result) {
+        Flow::Cancel
+    } else {
+        Flow::Continue
+    }
+}
+
+/// `ToolboxHandlerClient.onPickItem`, out of creative: `result`, what the pick would give, found
+/// as one of a compartment's (`ItemStack.matches`) in the nearest toolboxes, is equipped in the
+/// selected slot instead of the game's pick. True when it was.
+pub(crate) fn pick_from_toolboxes(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    result: &ItemStack,
+) -> bool {
+    if player.game_mode(&*host) == Some(crate::platform::GameMode::Creative) {
+        return false;
+    }
+    let hotbar = player.selected_slot(&*host).unwrap_or(0);
+    let mut dimension = String::new();
+    let Some(mut lv) = level_of(host, player, &mut dimension) else {
+        return false;
+    };
     let at = position(&*lv.host, player);
     for pos in nearest(&lv, at) {
         for comp in 0..COMPARTMENTS {
             let Some(one) = take(&mut lv, pos, comp, 1, true) else {
                 continue;
             };
-            if one.is_stackable_with(&result) {
+            if one.is_stackable_with(result) {
                 equip(lv.host, player, Some(pos), comp as i32, hotbar);
-                return Flow::Cancel;
+                return true;
             }
         }
     }
-    Flow::Continue
+    false
 }
 
 /// `ToolboxBlockEntity.isOpenInContainer`: the player's open menu holds the toolbox's at `pos`.

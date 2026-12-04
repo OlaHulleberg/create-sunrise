@@ -24,6 +24,7 @@
 mod automation;
 pub mod body;
 mod box_draw;
+mod clicks;
 pub mod entity;
 mod frog_draw;
 mod frog_target;
@@ -543,6 +544,10 @@ impl Subsystem for Packages {
             riding::client_message(host, player, data);
             return true;
         }
+        if channel == clicks::PICK {
+            clicks::client_message(host, player, data);
+            return true;
+        }
         if channel == riding::UNHOOK {
             chain_unhooked(host, player, data);
             return true;
@@ -618,6 +623,7 @@ impl Subsystem for Packages {
         frog_target::client_tick(host);
         riding::client_tick(host);
         frog_draw::client_tick(host);
+        clicks::client_tick(host);
         if !SYNCED.get() && net::send_to_server(host, create_engine::client::CHANNEL, b"sync") {
             SYNCED.set(true);
         }
@@ -628,7 +634,19 @@ impl Subsystem for Packages {
         host: &mut dyn ClientHost,
         event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
     ) -> Flow {
+        if clicks::interaction_key(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         riding::interaction_key(host, event)
+    }
+
+    fn client_attack_target(
+        &self,
+        host: &mut dyn ClientHost,
+        targets: &mut Vec<crate::platform::EntityRef>,
+    ) -> Flow {
+        clicks::attack_target(&*host, targets);
+        Flow::Continue
     }
 
     fn screen_mouse_pressed(
@@ -723,6 +741,7 @@ impl Subsystem for Packages {
     fn client_reset(&self) {
         frog_target::reset_client();
         riding::reset_client();
+        clicks::client_reset();
         port_screen::reset();
         SHOWN.with_borrow_mut(HashMap::clear);
         CLEARED.with_borrow_mut(Vec::clear);

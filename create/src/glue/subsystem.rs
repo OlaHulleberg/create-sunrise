@@ -587,6 +587,16 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
+    /// `Hooks::client_attack_target`: the local player's melee click is about to attack
+    /// `targets`.
+    fn client_attack_target(
+        &self,
+        _host: &mut dyn ClientHost,
+        _targets: &mut Vec<crate::platform::EntityRef>,
+    ) -> Flow {
+        Flow::Continue
+    }
+
     /// `Hooks::interaction_key_mapping_triggered`, on the client: `Flow::Cancel` when the
     /// click was taken.
     fn interaction_key(
