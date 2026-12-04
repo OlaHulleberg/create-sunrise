@@ -139,9 +139,6 @@ API, and remove it once the API has it and the port uses it.
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
   cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
   ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
-- **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
-  its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
-  ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078
 
 ## Blocks and world
 

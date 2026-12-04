@@ -14,7 +14,7 @@
 //! camera moves) and are joined with
 //! chains (`ChainConveyorConnectionHandler`, the first conveyor kept on the server). A frogport is
 //! aimed at a chain point with its item (`frog_target`) and draws its body, head, tongue and
-//! catch (`frog_draw`).
+//! catch (`frog_draw`). A player with a wrench rides the chains (`riding`).
 //!
 //! Other blocks' automation (hoppers, funnels, chutes) reaches a packager's box and a port's
 //! packages through block entity slots mirroring them (`automation`).
@@ -29,6 +29,7 @@ mod frog_draw;
 mod frog_target;
 mod inv;
 pub(crate) mod port_screen;
+pub(crate) mod riding;
 mod station_ports;
 
 use super::server::{ServerLevel, UPDATE_CLIENTS};
@@ -327,17 +328,6 @@ impl Subsystem for Packages {
             }
             return Flow::Continue;
         }
-        if chains.as_deref() == Some("create:package_frogport") {
-            // `ChainConveyorInteractionHandler.onUse`: a chain point under the crosshair.
-            if let crate::platform::HostSide::Client(h) = host
-                && click.hand == Hand::Main
-                && frog_target::use_on_chain(h)
-            {
-                *event.cancellation_result = InteractionResult::Success;
-                return Flow::Cancel;
-            }
-            return Flow::Continue;
-        }
         if chains.as_deref() != Some("minecraft:iron_chain") {
             return Flow::Continue;
         }
@@ -392,6 +382,7 @@ impl Subsystem for Packages {
 
     fn world_closed(&self) {
         frog_target::reset_server();
+        riding::reset_server();
         automation::reset();
         station_ports::reset();
         frog_draw::reset();
@@ -526,6 +517,10 @@ impl Subsystem for Packages {
             frog_target::client_message(host, player, data);
             return true;
         }
+        if channel == riding::CHANNEL {
+            riding::client_message(host, player, data);
+            return true;
+        }
         if channel != create_engine::client::CHANNEL || data != b"sync" || !present() {
             return false;
         }
@@ -548,7 +543,9 @@ impl Subsystem for Packages {
     }
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-        if port_screen::server_message(host, channel, data) || frog_target::server_message(channel)
+        if port_screen::server_message(host, channel, data)
+            || frog_target::server_message(channel)
+            || riding::server_message(channel, data)
         {
             return true;
         }
@@ -590,10 +587,19 @@ impl Subsystem for Packages {
     fn client_tick(&self, host: &mut dyn ClientHost) {
         port_screen::tick(host);
         frog_target::client_tick(host);
+        riding::client_tick(host);
         frog_draw::client_tick(host);
         if !SYNCED.get() && net::send_to_server(host, create_engine::client::CHANNEL, b"sync") {
             SYNCED.set(true);
         }
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        riding::interaction_key(host, event)
     }
 
     fn screen_mouse_pressed(
@@ -687,6 +693,7 @@ impl Subsystem for Packages {
 
     fn client_reset(&self) {
         frog_target::reset_client();
+        riding::reset_client();
         port_screen::reset();
         SHOWN.with_borrow_mut(HashMap::clear);
         CLEARED.with_borrow_mut(Vec::clear);

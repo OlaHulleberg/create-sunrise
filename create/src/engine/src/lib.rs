@@ -17,6 +17,7 @@ pub mod burner;
 pub mod cart;
 pub mod chain;
 pub mod chain_conveyor;
+pub mod chain_riding;
 pub mod chase;
 pub mod chute;
 pub mod client;

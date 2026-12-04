@@ -131,6 +131,7 @@ impl Hooks for Create {
             }
             crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
                 glue::trains::portal::resolve(host);
+                glue::packages::riding::server_tick(host);
             }
             _ => {}
         }
@@ -562,6 +563,14 @@ impl Hooks for Create {
     ) -> Flow {
         glue::contraptions::contacts::fall(context.side(), event.entity, &mut event.distance);
         Flow::Continue
+    }
+
+    fn living_model_posed(
+        &self,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::LivingModelPosedEvent<'_>,
+    ) {
+        glue::packages::riding::living_model_posed(event);
     }
 
     fn living_travel_moved(

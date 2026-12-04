@@ -14,6 +14,15 @@ use std::collections::{HashMap, VecDeque};
 
 /// `chainConveyorCapacity`.
 pub const CAPACITY: usize = 20;
+/// `loopThresholdCrossed` on a wheel turning the `reversed` way: whether a position moving from
+/// `previous` to `position` passed `angle`.
+pub fn crossed(reversed: bool, position: f32, previous: f32, angle: f32) -> bool {
+    let s1 = sign(shortest_angle_diff(f64::from(angle), f64::from(previous)));
+    let s2 = sign(shortest_angle_diff(f64::from(angle), f64::from(position)));
+    let not_crossed = s1 >= s2 && !reversed || s1 <= s2 && reversed;
+    !not_crossed
+}
+
 /// `calculateConnectionStats`' `offBranchDistance`.
 const OFF_BRANCH: f32 = 35.0;
 /// The wheel's radius in `tick` (`radius`).
@@ -249,10 +258,7 @@ impl<P> Conveyor<P> {
 
     /// `loopThresholdCrossed`.
     pub fn crossed(&self, position: f32, previous: f32, angle: f32) -> bool {
-        let s1 = sign(shortest_angle_diff(f64::from(angle), f64::from(previous)));
-        let s2 = sign(shortest_angle_diff(f64::from(angle), f64::from(position)));
-        let not_crossed = s1 >= s2 && !self.reversed || s1 <= s2 && self.reversed;
-        !not_crossed
+        crossed(self.reversed, position, previous, angle)
     }
 
     /// `getExitFor`: the connection of the nearest route whose port matches, zero for none (or

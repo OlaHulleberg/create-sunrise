@@ -365,13 +365,24 @@ fn wheel_vec(position: f32) -> [f64; 3] {
 // ---------------------------------------------------------------------------------------------
 // Client
 
-/// `ChainConveyorInteractionHandler.clientTick` while a frogport is in the main hand.
+/// `ChainConveyorInteractionHandler.clientTick` while a frogport is in the main hand or a
+/// wrench in either hand (`isActive`; a sneaking wrench user can't pick the wheel).
 pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let Some(player) = host.local_player() else {
         return;
     };
-    let holding = super::super::items::held(host, player, crate::platform::Hand::Main)
-        .is_some_and(|s| s.item().name(host) == "create:package_frogport");
+    let held = |hand| {
+        super::super::items::held(host, player, hand)
+            .map(|s| s.item().name(host))
+            .unwrap_or_default()
+    };
+    let (main, off) = (
+        held(crate::platform::Hand::Main),
+        held(crate::platform::Hand::Off),
+    );
+    let wrench = main == "create:wrench" || off == "create:wrench";
+    let holding = main == "create:package_frogport" || wrench;
+    let dismantling = wrench && player.entity().is_shift_key_down(host).unwrap_or(false);
     // Conveyors no longer there are forgotten.
     let level = host.level(host.dimension());
     CLIENT.with_borrow_mut(|c| {
@@ -432,7 +443,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             best = d;
             found = Some(point);
         };
-        if let Some(hit) = clip(lo, hi, from_l, to_l) {
+        if !dismantling && let Some(hit) = clip(lo, hi, from_l, to_l) {
             let p = wheel_position(hit);
             let v = wheel_vec(p);
             consider(
@@ -464,6 +475,12 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         }
     }
     CLIENT.with_borrow_mut(|c| c.hovered = found);
+}
+
+/// The chain point under the crosshair (`selectedLift`, `selectedChainPosition`,
+/// `selectedConnection`).
+pub(super) fn hovered() -> Option<Point> {
+    CLIENT.with_borrow(|c| c.hovered)
 }
 
 /// `ChainConveyorInteractionHandler.onUse` with a frogport: the point under the crosshair is
