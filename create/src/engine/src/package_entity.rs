@@ -30,6 +30,46 @@ pub const TYPE_SIZE: f64 = 1.0;
 /// `getPassengerAttachmentPoint`: two pixels above vanilla's, the top of its box.
 pub const PASSENGER_POINT: [f64; 3] = [0.0, TYPE_SIZE + 2.0 / 16.0, 0.0];
 
+/// `getDefaultDimensions`: `PackageItem.getWidth` and `getHeight`, the style's size in blocks
+/// (a block each way for an item that is no package).
+pub fn size(item: &str) -> [f32; 2] {
+    style(item).map_or([1.0, 1.0], |s| {
+        [f32::from(s.width) / 16.0, f32::from(s.height) / 16.0]
+    })
+}
+
+/// `EntityDimensions.fixed`'s eye height: 0.85 of the height.
+pub fn eye_height(size: [f32; 2]) -> f32 {
+    size[1] * 0.85
+}
+
+/// The box of a package `size` big standing at `at` (its feet centred).
+pub fn body_box(at: [f64; 3], size: [f32; 2]) -> Aabb {
+    let r = f64::from(size[0]) / 2.0;
+    [
+        at[0] - r,
+        at[1],
+        at[2] - r,
+        at[0] + r,
+        at[1] + f64::from(size[1]),
+        at[2] + r,
+    ]
+}
+
+/// `Entity.isInWall`'s box: as wide as 0.8 of the body, a millionth thick at its eyes.
+pub fn eye_box(at: [f64; 3], size: [f32; 2]) -> Aabb {
+    let eye = at[1] + f64::from(eye_height(size));
+    let r = f64::from(size[0] * 0.8) / 2.0;
+    [
+        at[0] - r,
+        eye - 5.0e-7,
+        at[2] - r,
+        at[0] + r,
+        eye + 5.0e-7,
+        at[2] + r,
+    ]
+}
+
 /// Vanilla's living travel in air: gravity (`Attributes.GRAVITY`'s 0.08), the vertical drag
 /// (0.98), the horizontal drag (0.91, times the friction of the block under it on the ground)
 /// and the speed `LivingEntity.aiStep` rounds to nothing (0.003).
@@ -486,6 +526,25 @@ mod tests {
             [0.0, -0.500_000_000_1, 0.0]
         ));
         assert!(travel::landed([0.0, -0.5, 0.0], [0.0, -0.2, 0.0]));
+    }
+
+    #[test]
+    fn its_box_is_its_styles() {
+        let small = size("create:cardboard_package_10x8");
+        assert_eq!(small, [10.0 / 16.0, 8.0 / 16.0]);
+        assert_eq!(size("minecraft:stone"), [1.0, 1.0]);
+        let b = body_box([0.5, 64.0, 0.5], small);
+        assert_eq!(b, [0.1875, 64.0, 0.1875, 0.8125, 64.5, 0.8125]);
+    }
+
+    #[test]
+    fn its_eyes_are_low_in_a_small_box() {
+        let small = size("create:cardboard_package_10x8");
+        let e = eye_box([0.5, 64.0, 0.5], small);
+        assert!((e[1] - 64.425).abs() < 1.0e-6 && e[4] - e[1] < 1.1e-6);
+        assert!((e[3] - e[0] - 0.5).abs() < 1.0e-6);
+        let full = eye_box([0.5, 64.0, 0.5], [1.0, 1.0]);
+        assert!((full[1] - 64.85).abs() < 1.0e-6);
     }
 
     #[test]

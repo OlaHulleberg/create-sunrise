@@ -55,12 +55,13 @@ struct Boxed {
 
 use crate::platform::ItemStack;
 
-/// The package's own counters and who threw it (`tossedBy`, kept only while it lives).
-#[derive(Clone, Copy, Default)]
+/// The package's own counters, who threw it (`tossedBy`, kept only while it lives) and the entity
+/// section the level has it filed under.
+#[derive(Clone, Copy, Default, PartialEq)]
 struct State {
     body: pe::Body,
     tossed_by: Option<u128>,
-    ticked: bool,
+    filed: Option<[i32; 3]>,
 }
 
 static BOX: RwLock<Option<AttachmentKey<Option<Arc<Boxed>>>>> = RwLock::new(None);
@@ -335,17 +336,15 @@ fn block_pos(at: [f64; 3]) -> [i32; 3] {
     at.map(|v| v.floor() as i32)
 }
 
-/// The package's box in the world (its feet centred).
-fn aabb(at: [f64; 3], size: [f32; 2]) -> Aabb {
-    let r = f64::from(size[0]) / 2.0;
-    [
-        at[0] - r,
-        at[1],
-        at[2] - r,
-        at[0] + r,
-        at[1] + f64::from(size[1]),
-        at[2] + r,
-    ]
+/// The box of the package `e` as Create sizes it: its style's (`getDefaultDimensions`).
+fn body_of(host: &mut dyn Host, e: EntityRef) -> Option<Aabb> {
+    let stack = box_of(host, e)?;
+    let at = e.position(&*host)?;
+    Some(pe::body_box(at, pe::size(&body::item_id(&*host, &stack))))
+}
+
+fn overlaps(a: &Aabb, b: &Aabb) -> bool {
+    (0..3).all(|i| a[i] < b[i + 3] && a[i + 3] > b[i])
 }
 
 struct Package;
@@ -467,9 +466,9 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
     let (Some(level), Some(at)) = (e.level(&*host), e.position(&*host)) else {
         return;
     };
-    let size = e.bounding_box(&*host);
-    if let (Some(key), Some([lo, hi])) = (ITEM_PARTICLE.get(), size) {
-        let centre: [f64; 3] = std::array::from_fn(|i| (lo[i] + hi[i]) / 2.0);
+    if let Some(key) = ITEM_PARTICLE.get() {
+        let b = pe::body_box(at, pe::size(&body::item_id(&*host, stack)));
+        let centre: [f64; 3] = std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0);
         let r: [f32; 3] = std::array::from_fn(|_| random(host, level));
         let motion = r.map(|v| f64::from((v - 0.5) * 2.0 * 0.125));
         let from: [f64; 3] = std::array::from_fn(|i| centre[i] + motion[i] * 4.0);
@@ -487,6 +486,16 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
 /// below it, nudges and is nudged (`pushEntities`); blocks it lands on and is in take it or
 /// pop it; a box that is no package is dropped.
 fn tick(host: &mut dyn ServerHost, e: EntityRef) {
+    let Some(from) = e.position(&*host) else {
+        return;
+    };
+    tick_body(host, e, from);
+    if e.added_to_level(&*host) {
+        refile(host, e, from);
+    }
+}
+
+fn tick_body(host: &mut dyn ServerHost, e: EntityRef, from: [f64; 3]) {
     let Some(stack) = box_of(host, e) else {
         e.discard(host);
         return;
@@ -496,15 +505,14 @@ fn tick(host: &mut dyn ServerHost, e: EntityRef) {
         e.discard(host);
         return;
     }
-    let mut state = state_of(host, e);
-    state.ticked = true;
+    let was = state_of(host, e);
+    let mut state = was;
     state.body.tick();
-    set_state(host, e, state);
-    // Its box as the level holds it, so its own collisions agree with `move_by`'s.
-    let Some([lo, hi]) = e.bounding_box(&*host) else {
-        return;
-    };
-    let size = [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32];
+    state.filed.get_or_insert(section(from));
+    if state != was {
+        set_state(host, e, state);
+    }
+    let size = pe::size(&item);
     if fire_resistant(&stack) && e.is_on_fire(&*host) == Some(true) {
         let _ = e.clear_fire(host);
     }
@@ -563,16 +571,7 @@ fn in_wall(
     let Some(at) = e.position(host) else {
         return false;
     };
-    let eye = at[1] + f64::from(size[1] * 0.85);
-    let r = f64::from(size[0] * 0.8) / 2.0;
-    let b = [
-        at[0] - r,
-        eye - 5.0e-7,
-        at[2] - r,
-        at[0] + r,
-        eye + 5.0e-7,
-        at[2] + r,
-    ];
+    let b = pe::eye_box(at, size);
     let lo = block_pos([b[0], b[1], b[2]]);
     let hi = block_pos([b[3], b[4], b[5]]);
     for x in lo[0]..=hi[0] {
@@ -595,7 +594,7 @@ fn in_wall(
                         s[4] + f64::from(y),
                         s[5] + f64::from(z),
                     ];
-                    hit = (0..3).all(|i| s[i] < b[i + 3] && s[i + 3] > b[i]);
+                    hit = overlaps(&s, &b);
                     if hit {
                         std::ops::ControlFlow::Break(())
                     } else {
@@ -611,9 +610,9 @@ fn in_wall(
     false
 }
 
-/// Other packages' boxes around `me` that it stands on (`canCollideWith`).
+/// Other packages' boxes around `me` that it stands on (`canCollideWith`), each its style's.
 fn packages_under(
-    host: &dyn ServerHost,
+    host: &mut dyn ServerHost,
     level: crate::platform::LevelRef,
     e: EntityRef,
     me: &Aabb,
@@ -621,24 +620,48 @@ fn packages_under(
 ) -> Vec<Aabb> {
     let lo = [0, 1, 2].map(|i| me[i] + reach[i].min(0.0) - 1.0e-7);
     let hi = [0, 1, 2].map(|i| me[i + 3] + reach[i].max(0.0) + 1.0e-7);
-    let mut out = Vec::new();
-    let _ = level.visit_entities_in(host, lo, hi, &mut |o| {
-        if o != e
-            && is_package(host, o)
-            && let Some([a, b]) = o.bounding_box(host)
-        {
-            let other = [a[0], a[1], a[2], b[0], b[1], b[2]];
-            if pe::stands_on(me, &other) {
-                out.push(other);
-            }
+    let mut near = Vec::new();
+    let _ = level.visit_entities_in(&*host, lo, hi, &mut |o| {
+        if o != e && is_package(&*host, o) {
+            near.push(o);
         }
         std::ops::ControlFlow::Continue(())
     });
-    out
+    near.into_iter()
+        .filter_map(|o| body_of(host, o))
+        .filter(|other| pe::stands_on(me, other))
+        .collect()
 }
 
 fn section(at: [f64; 3]) -> [i32; 3] {
     block_pos(at).map(|v| v >> 4)
+}
+
+/// `move_by` and `set_pos` leave a general row in the entity section it is filed under, where
+/// the level's searches no longer find it once it leaves. A teleport files it under the one it is
+/// in, but only one that changes its position: so, once it has crossed, it is set back where the
+/// tick found it and teleported to where it is.
+fn refile(host: &mut dyn ServerHost, e: EntityRef, from: [f64; 3]) {
+    let Some(at) = e.position(&*host) else {
+        return;
+    };
+    let mut s = state_of(host, e);
+    let now = section(at);
+    if s.filed == Some(now) {
+        return;
+    }
+    let back = if from == at {
+        [at[0], at[1] + 1.0e-4, at[2]]
+    } else {
+        from
+    };
+    let _ = e.set_pos(host, back);
+    if e.teleport_to(host, at, None) {
+        s.filed = Some(now);
+        set_state(host, e, s);
+    } else {
+        let _ = e.set_pos(host, at);
+    }
 }
 
 /// `LivingEntity.aiStep` / `travel` in air: it moves by its velocity, stopped by blocks and the
@@ -653,8 +676,8 @@ fn travel(
         return None;
     };
     let wanted = pe::travel::settle(v);
-    let me = aabb(at, size);
-    let under = packages_under(&*host, level, e, &me, wanted);
+    let me = pe::body_box(at, size);
+    let under = packages_under(host, level, e, &me, wanted);
     let clipped = pe::collide(&me, wanted, &under);
     let made = e
         .move_by(host, clipped, crate::platform::MoveCause::SelfMovement)
@@ -671,15 +694,8 @@ fn travel(
         // `Block.updateEntityMovementAfterFallOn`: it stops falling.
         motion[1] = 0.0;
     }
-    let from = at;
     let at = e.position(&*host).unwrap_or(at);
     let ground = e.on_ground(&*host) == Some(true);
-    // `move_by` leaves it in the entity section it left, where the level's searches no longer
-    // find it. A teleport files it under the new one, but only one that changes its position,
-    // so it goes back first.
-    if section(from) != section(at) {
-        let _ = e.teleport_to(host, from, None) && e.teleport_to(host, at, None);
-    }
     // `getBlockPosBelowThatAffectsMyMovement`.
     let below = block_pos([at[0], at[1] - 0.500_001, at[2]]);
     let friction = ground
@@ -708,7 +724,7 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
     let Some(at) = e.position(&*host) else {
         return;
     };
-    let me = aabb(at, size);
+    let me = pe::body_box(at, size);
     let mut found = Vec::new();
     let _ = level.visit_entities_in(
         &*host,
@@ -723,6 +739,14 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
     );
     for o in found {
         let package = is_package(&*host, o);
+        let other = if package {
+            match body_of(host, o) {
+                Some(b) if overlaps(&b, &me) => Some(b),
+                _ => continue,
+            }
+        } else {
+            None
+        };
         let living = host
             .living(o)
             .is_some_and(|l| l.alive(&*host) == Some(true));
@@ -748,10 +772,16 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
         {
             continue;
         }
-        let (Some(op), Some([a, b])) = (o.position(&*host), o.bounding_box(&*host)) else {
+        let Some(op) = o.position(&*host) else {
             continue;
         };
-        let other = [a[0], a[1], a[2], b[0], b[1], b[2]];
+        let other = match other {
+            Some(b) => b,
+            None => match o.bounding_box(&*host) {
+                Some([a, b]) => [a[0], a[1], a[2], b[0], b[1], b[2]],
+                None => continue,
+            },
+        };
         // The package's own `pushEntities`: `o.push(this)`.
         let o_takes = if package {
             pe::pushed_by(true, &other, &me)
@@ -792,9 +822,12 @@ fn centre(lv: &mut ServerLevel<'_>, e: EntityRef, target: [f64; 3]) -> bool {
     ) else {
         return false;
     };
-    let mut s = state_of(lv.host, e);
+    let was = state_of(lv.host, e);
+    let mut s = was;
     let c = s.body.center(at, v, yaw, Some(target));
-    set_state(lv.host, e, s);
+    if s != was {
+        set_state(lv.host, e, s);
+    }
     let _ = e.set_delta_movement(lv.host, c.motion);
     let _ = e.set_pos(lv.host, c.pos);
     let _ = e.set_rotation(lv.host, c.yaw, pitch);
@@ -891,7 +924,7 @@ fn inside(lv: &mut ServerLevel<'_>, e: EntityRef, size: [f32; 2], stack: &ItemSt
     let Some(at) = e.position(&*lv.host) else {
         return;
     };
-    let b = aabb(at, size);
+    let b = pe::body_box(at, size);
     let lo = block_pos([b[0] + 1.0e-5, b[1] + 1.0e-5, b[2] + 1.0e-5]);
     let hi = block_pos([b[3] - 1.0e-5, b[4] - 1.0e-5, b[5] - 1.0e-5]);
     for x in lo[0]..=hi[0] {
@@ -1043,7 +1076,11 @@ impl ItemPart for PackageItem {
         match host {
             HostSide::Client(host) => {
                 let player = host.player(event.player)?;
-                items::sneaking(&*host, player).then_some(InteractionResult::Success)
+                if !items::sneaking(&*host, player) {
+                    return None;
+                }
+                open_particles(host, player, event.stack);
+                Some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
                 let player = host.player(event.player)?;
@@ -1065,12 +1102,13 @@ impl ItemPart for PackageItem {
             HostSide::Client(host) => {
                 let player = host.player(event.player)?;
                 if items::sneaking(&*host, player) {
+                    open_particles(host, player, event.stack);
                     return Some(InteractionResult::Success);
                 }
                 let item = event.stack.item().name(&*host);
                 let (_, scan) = pe::placed(&item, click, face)?;
                 let level = host.level(host.dimension())?;
-                (!package_in(&*host, level, scan)).then_some(InteractionResult::Success)
+                (!package_in(host, level, scan)).then_some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
                 let player = host.player(event.player)?;
@@ -1081,7 +1119,7 @@ impl ItemPart for PackageItem {
                 let item = body::item_id(&*host, event.stack);
                 let (point, scan) = pe::placed(&item, click, face)?;
                 let level = player.entity().level(&*host)?;
-                if package_in(&*host, level, scan) {
+                if package_in(host, level, scan) {
                     return None;
                 }
                 let one = body::with_count(event.stack, 1)?;
@@ -1203,23 +1241,57 @@ fn dir_of(face: [i32; 3]) -> Option<Dir> {
     Dir::ALL.into_iter().find(|d| d.offset() == face)
 }
 
-/// Whether a package entity is in the box `scan` (`getEntities(PACKAGE, scanBB)`).
-fn package_in(host: &dyn Host, level: crate::platform::LevelRef, scan: Aabb) -> bool {
-    let mut found = false;
+/// Whether a package entity is in the box `scan` (`getEntities(PACKAGE, scanBB)`), by its style's
+/// box.
+fn package_in(host: &mut dyn Host, level: crate::platform::LevelRef, scan: Aabb) -> bool {
+    let mut near = Vec::new();
     let _ = level.visit_entities_in(
-        host,
+        &*host,
         [scan[0], scan[1], scan[2]],
         [scan[3], scan[4], scan[5]],
         &mut |o| {
-            found = is_package(host, o);
-            if found {
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
+            if is_package(&*host, o) {
+                near.push(o);
             }
+            std::ops::ControlFlow::Continue(())
         },
     );
-    found
+    near.into_iter()
+        .any(|o| body_of(host, o).is_some_and(|b| overlaps(&b, &scan)))
+}
+
+thread_local! {
+    static OPEN_RNG: std::cell::RefCell<create_engine::processing::Rng> =
+        std::cell::RefCell::new(create_engine::processing::Rng::new(0x0BE7_B0C5));
+}
+
+/// `PackageItem.open` on the client: ten crumbs of the box burst half a block before the player's
+/// middle.
+fn open_particles(
+    host: &mut dyn crate::platform::ClientHost,
+    player: PlayerRef,
+    stack: &ItemStack,
+) {
+    let Some(key) = ITEM_PARTICLE.get() else {
+        return;
+    };
+    let e = player.entity();
+    let (Some(at), Some([yaw, pitch])) = (e.position(&*host), e.rotation(&*host)) else {
+        return;
+    };
+    let look = create_engine::place::look_angle(yaw, pitch);
+    let options = ParticleOptions::item_stack(*key, stack.clone());
+    for _ in 0..10 {
+        let motion: [f64; 3] = OPEN_RNG.with_borrow_mut(|r| {
+            std::array::from_fn(|_| f64::from((r.next_float() - 0.5) * 2.0 * 0.125))
+        });
+        let from = [
+            at[0] + look[0] * 0.5 + motion[0] * 4.0,
+            at[1] + 0.5 + look[1] * 0.5 + motion[1] * 4.0,
+            at[2] + look[2] * 0.5 + motion[2] * 4.0,
+        ];
+        host.add_particle(&options, from, motion);
+    }
 }
 
 /// `PackageItem.open`: the box leaves the hand, its contents go into the inventory
