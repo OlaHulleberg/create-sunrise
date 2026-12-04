@@ -412,8 +412,8 @@ fn place_back(
 /// `DeployerItemHandler`, the deployer's `ITEMS` handler on every side: its overflow's slots
 /// (`overflowItems`), then the hand. Out of either; into the hand only, what its filter lets
 /// through (`isItemValid`), and not out of it while a filter it passes is set. The hand is the
-/// engine's, so an insert or take the host's transaction later aborts cannot be taken back (as
-/// with a crushing wheel controller's handler); the overflow is the block entity's slots.
+/// engine's, written at once under its [`StoreJournal`](crate::glue::journal::StoreJournal); the
+/// overflow is the block entity's slots.
 pub struct DeployerItems {
     pub level: crate::platform::LevelRef,
     pub dim: usize,
@@ -438,8 +438,22 @@ impl DeployerItems {
         with_world(|w| w.dims[self.dim].deployers.get(&self.pos).cloned()).flatten()
     }
 
-    fn set_deployer(&self, d: Deployer) {
-        with_world(|w| w.set_deployer(self.dim, self.pos, d));
+    /// The hand written in `tx`, told to clients and saves at the outermost commit.
+    fn set_hand(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &crate::platform::TransactionContext,
+        d: Deployer,
+    ) -> Result<(), crate::platform::TransactionError<crate::platform::Overanswered>> {
+        crate::glue::journal::StoreJournal::enlist(
+            host,
+            tx,
+            self.dim,
+            create_engine::journal::Store::Deployer,
+            self.pos,
+        )?;
+        with_world(|w| w.tx_set_deployer(self.dim, self.pos, d));
+        Ok(())
     }
 
     /// `filtering.test`: the filter (none lets all through) on `item`.
@@ -500,7 +514,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
-        _tx: &crate::platform::TransactionContext,
+        tx: &crate::platform::TransactionContext,
         index: usize,
         resource: &crate::platform::ItemResource,
         amount: u32,
@@ -519,7 +533,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         let valid = self.passes(&*host, &st.item) != Some(false);
         let n = d.insert_held(&st, max, valid, false);
         if n > 0 {
-            self.set_deployer(d);
+            self.set_hand(host, tx, d)?;
         }
         Ok(u32::from(n))
     }
@@ -570,7 +584,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
         let taken = d.extract_held(amount.min(64) as u8, keeps, false);
         let n = taken.map_or(0, |t| u32::from(t.count));
         if n > 0 {
-            self.set_deployer(d);
+            self.set_hand(host, tx, d)?;
         }
         Ok(n)
     }

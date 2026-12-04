@@ -40,6 +40,8 @@ mod crafter;
 mod crusher;
 mod deployer;
 mod fan;
+#[cfg(test)]
+mod journal_tests;
 pub(crate) use fan::flow_limit_from;
 mod filtering;
 mod fist;
@@ -125,10 +127,40 @@ fn removed_inventory(
     with_world(|w| w.dims.get_mut(dim)?.removed_inventories.remove(&pos))?
 }
 
+thread_local! {
+    /// Where the deployers broken this tick threw their stacks (`spill_removed`), by the bits of
+    /// the position: `entity_join_level` gives each the pickup delay `Player.drop` does.
+    static THROWN: std::cell::RefCell<Vec<[u64; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `Player.drop`'s pickup delay (`ItemEntity.setPickUpDelay(40)`), which the removal effects'
+/// spawn does not take.
+const THROWN_PICKUP_DELAY: i32 = 40;
+
+/// A thrown stack that joined the level at a recorded position gets `Player.drop`'s delay.
+fn thrown_joined(host: &mut dyn ServerHost, event: &crate::platform::EntityJoinLevelEvent<'_>) {
+    if event.kind != "minecraft:item" {
+        return;
+    }
+    let bits = event.pos.map(f64::to_bits);
+    let known = THROWN.with_borrow_mut(|t| {
+        t.iter()
+            .position(|p| *p == bits)
+            .map(|i| t.swap_remove(i))
+            .is_some()
+    });
+    if known && let Some(item) = host.item_entity(event.subject) {
+        let _ = item.set_pickup_delay(host, THROWN_PICKUP_DELAY);
+    }
+}
+
 /// `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`
-/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, popped at the
-/// basin's centre) and `DeployerBlockEntity.discardPlayer`: the removed block's inventory,
-/// waiting spout items or held stack, with its components and wear.
+/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, `Block.popResource`)
+/// and `DeployerBlockEntity.discardPlayer`: the removed block's inventory, waiting spout items or
+/// held stack, with its components and wear.
+///
+/// `BlockRemovalEffects::spawn_item` takes no pickup delay, so a deployer's throws are recorded
+/// (`THROWN`) for `entity_join_level` to give `Player.drop`'s.
 pub(crate) fn spill_removed(
     level: &mut dyn crate::platform::LevelRandomHost,
     event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
@@ -150,30 +182,39 @@ pub(crate) fn spill_removed(
         let overflow = (0..event.entity.item_slots() as u32)
             .filter_map(|i| event.entity.copy_item_slot(i))
             .collect::<Vec<_>>();
-        let mut at = create_engine::deployer::fake_position(pos, facing, dp.activated);
-        at[1] -= create_engine::deployer::DROP_BELOW_EYES;
+        let eyes = create_engine::deployer::fake_position(pos, facing, dp.activated);
+        let mut throw = |stack| {
+            let Some([power, angle]) = level.with_random(|r| [r.next_float(), r.next_float()])
+            else {
+                // No random to throw it with: it still lands, where a throw starts.
+                let (at, _) = create_engine::deployer::thrown_drop(eyes, 0.0, 0.0);
+                let _ = event.effects.spawn_item(stack, at, None);
+                return;
+            };
+            let (at, motion) = create_engine::deployer::thrown_drop(eyes, power, angle);
+            if event.effects.spawn_item(stack, at, Some(motion)).is_ok() {
+                THROWN.with_borrow_mut(|t| t.push(at.map(f64::to_bits)));
+            }
+        };
         for st in create_engine::deployer::discarded(&dp, Vec::new()) {
             if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
-                let _ = event.effects.spawn_item(stack, at, None);
+                throw(stack);
             }
         }
         for stack in overflow {
-            let _ = event.effects.spawn_item(stack, at, None);
+            throw(stack);
         }
         return;
     }
     if block == super::states::key(Block::Basin) {
         for (item, count) in spoutput::overflow_items(event.entity.nbt()) {
             if let Some(stack) = stacks::known_stack(&item, u32::from(count)) {
-                let _ = event.effects.spawn_item(
-                    stack,
-                    [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]) + 0.5,
-                        f64::from(pos[2]) + 0.5,
-                    ],
-                    None,
-                );
+                // Without a random the stack still pops, at the basin's middle.
+                let at = match level.with_random(|r| std::array::from_fn(|_| r.next_double())) {
+                    Some(draws) => create_engine::basin::pop_resource_position(pos, draws),
+                    None => pos.map(|v| f64::from(v) + 0.5),
+                };
+                let _ = event.effects.spawn_item(stack, at, None);
             }
         }
         return;
@@ -291,6 +332,7 @@ impl Subsystem for Processing {
         event: &mut crate::platform::EntityJoinLevelEvent<'_>,
     ) -> crate::platform::Flow {
         crusher::item_joined(host, event);
+        thrown_joined(host, event);
         crate::platform::Flow::Continue
     }
 
@@ -413,6 +455,7 @@ impl Subsystem for Processing {
             d.removed_inventories.clear();
             d.removed_deployers.clear();
         });
+        THROWN.with_borrow_mut(Vec::clear);
         deployer::redstone_updates(lv);
         crafter::drop_removed(lv);
         fan::begin_tick(lv);

@@ -17,6 +17,7 @@ pub mod fluids;
 pub mod gauges;
 pub mod interaction;
 pub mod items;
+pub(crate) mod journal;
 pub mod keys;
 pub mod kinetics;
 #[macro_use]
