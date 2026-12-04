@@ -152,12 +152,12 @@ item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glu
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (500 glue tests, on the head rebased on #787) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1330 engine tests, 16 in `package_entity`) |
+| `create/` | `cargo +1.99.1 test` | Pass (500 glue tests, on the head rebased on #785) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1332 engine tests, 16 in `package_entity`) |
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `fmt --check`, `check --locked`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (61 tests) |
+| `tools/create-data/` | `fmt --check`, `check --locked`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 tests) |
 
 Runs on 2026-12-04 in a creative world (single player, cheats on; survival where noted) on the harness's headless
@@ -220,9 +220,18 @@ the commit is two DEBUG lines in the spawn egg code, removed since.
 | A package dropped onto a seat on a train's deck, the train assembled at station A and sent to B (`create_debug station ... go B`) | It rides at seat height (y ≈ 104.4) from x 177 to 222.5, across the section borders at x 176, 192 and 208, and stays with the train |
 | The train disassembled at B | The package sits on the placed seat (222.5, 104.506); a box search three blocks wide finds it. With the seat removed it drops onto the deck and is still found |
 | A full throw across z 112 | A box search limited to z ≥ 112 finds it |
-| Sneak-open of a box holding 2 pig spawn eggs, a cow egg named "Bessie" and 3 stone | One pig at the block before the player (27.5, 63, 105.5); one pig egg, the named cow egg and the stone given back. The log showed the pig egg's default `minecraft:entity_data` as `{id: "minecraft:pig"}` and the cow egg's own `minecraft:custom_name` |
+| Sneak-open of a box holding 2 pig spawn eggs, a cow egg named "Bessie" and 3 stone (on that build, before eggs took their own data) | One pig at the block before the player (27.5, 63, 105.5); one pig egg, the named cow egg and the stone given back. The log showed the pig egg's default `minecraft:entity_data` as `{id: "minecraft:pig"}` and the cow egg's own `minecraft:custom_name` |
 | A box holding a chicken egg broken by `/damage` | A chicken at the box's block, no egg dropped |
 | The committed head, rebased on #787: a full throw, then sneak-open of a box with a sheep egg and 2 apples | Found past z 112; a sheep at the block before the player, the apples given back |
+
+After the third review: an egg hatches as `EntityType.spawn(level, stack, ...)` makes it. Its kind is the stack's own
+`minecraft:entity_data` `id`, else the item's default; the mob takes the stack's `minecraft:custom_name`
+(`set_custom_name`) and its data without `id` and `UUID` (`merge_nbt`). Checks re-run and pass with the counts
+above. In game on the build of the fix (the commit differs only by `cargo fmt`):
+
+| Case | Result |
+|---|---|
+| Sneak-open of a box holding a cow egg named "Bessie", a pig egg with `{id: "minecraft:pig", NoAI: 1b}`, a sheep egg with `{id: "minecraft:sheep", Age: -24000}` and a pig egg with `{id: "minecraft:chicken"}` | A cow named Bessie, a pig with `NoAI` 1b, a baby sheep (`Age` -23968 when read), and a chicken (no second pig); all four eggs used up |
 
 Screenshots under `shots/t3-package-entity-port/`: `01-dropped-stack.png`, `02-thrown.png`, `03-placed.png`,
 `04-punched-open.png`, `05-burning.png`, `06-depot.png`, `07-seat.png`, `08-belt.png`,

@@ -7,8 +7,8 @@
 //! item dropped into the world becomes one (`createEntity`), as does one placed against a block
 //! or thrown with a bow's draw; sneaking opens it into the inventory. Spawn eggs in it hatch.
 //!
-//! See `API_GAPS.md` for what the API leaves out (its box's size, its pick result, a spawn egg's
-//! own data, other blocks' contacts, its shadow).
+//! See `API_GAPS.md` for what the API leaves out (its box's size, its pick result, other
+//! blocks' contacts, its shadow).
 
 use super::body;
 use crate::glue::items;
@@ -479,36 +479,51 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
     }
 }
 
-/// `SpawnEggItem.getType`: the mob a spawn egg makes, from its item's `minecraft:entity_data`.
-/// None for an item that isn't one, and for an egg carrying its own entity data or name, which
-/// `EntityType.spawn` would apply to the mob and the API has no way to.
-fn egg_kind(host: &dyn Host, stack: &ItemStack) -> Option<String> {
-    let own = stack.components().map(|c| c.as_nbt().clone());
-    if own.as_ref().is_some_and(|c| {
-        c.contains_key(&"minecraft:entity_data".into())
-            || c.contains_key(&"minecraft:custom_name".into())
-    }) {
-        return None;
-    }
-    let Tag::Compound(data) = host.item_default_component(stack.item(), "minecraft:entity_data")?
+/// A spawn egg's own data: the stack's `minecraft:entity_data` and `minecraft:custom_name`.
+struct Egg {
+    kind: String,
+    data: Option<Compound>,
+    name: Option<Tag>,
+}
+
+/// `SpawnEggItem.getType`: the mob a spawn egg makes, from the stack's own `minecraft:entity_data`,
+/// else its item's; with what `EntityType.spawn` gives the mob from the stack. None for an item
+/// that isn't an egg.
+fn egg(host: &dyn Host, stack: &ItemStack) -> Option<Egg> {
+    let id = |data: &Compound| match data.get(&"id".into()) {
+        Some(Tag::String(id)) => Some(id.to_string_lossy()),
+        _ => None,
+    };
+    let Tag::Compound(default) =
+        host.item_default_component(stack.item(), "minecraft:entity_data")?
     else {
         return None;
     };
-    match data.get(&"id".into()) {
-        Some(Tag::String(id)) => Some(id.to_string_lossy()),
+    let own = stack.components().map(|c| c.as_nbt().clone());
+    let field = |key: &str| own.as_ref().and_then(|c| c.get(&key.into()).cloned());
+    let data = match field("minecraft:entity_data") {
+        Some(Tag::Compound(c)) => Some(c),
         _ => None,
-    }
+    };
+    let kind = data.as_ref().and_then(id).or_else(|| id(&default))?;
+    Some(Egg {
+        kind,
+        data,
+        name: field("minecraft:custom_name"),
+    })
 }
 
-/// `EntityType.spawn(..., SPAWN_EGG)` of a spawn egg let out of a box, at the bottom middle of
-/// `pos`: one of the stack becomes the mob. What is left of the stack.
+/// `EntityType.spawn(level, stack, ..., SPAWN_EGG)` of a spawn egg let out of a box, at the bottom
+/// middle of `pos`: one of the stack becomes the mob, named as the stack is
+/// (`appendCustomNameConfig`) and given its data (`updateCustomEntityTag`). What is left of the
+/// stack.
 fn hatch(
     host: &mut dyn ServerHost,
     level: crate::platform::LevelRef,
     pos: [i32; 3],
     stack: ItemStack,
 ) -> Option<ItemStack> {
-    let Some(kind) = egg_kind(&*host, &stack) else {
+    let Some(egg) = egg(&*host, &stack) else {
         return Some(stack);
     };
     let at = [
@@ -516,7 +531,24 @@ fn hatch(
         f64::from(pos[1]),
         f64::from(pos[2]) + 0.5,
     ];
-    let mob = level.spawn_mob(host, &kind, at, crate::platform::SpawnReason::SpawnItemUse);
+    let mob = level.spawn_mob(
+        host,
+        &egg.kind,
+        at,
+        crate::platform::SpawnReason::SpawnItemUse,
+    );
+    if let Some(mob) = mob {
+        if let Some(name) = egg.name.and_then(|t| host.text_from_nbt(&t).ok().flatten()) {
+            let _ = mob.set_custom_name(host, Some(name));
+        }
+        if let Some(mut data) = egg.data {
+            data.remove(&"id".into());
+            data.remove(&"UUID".into());
+            if !data.is_empty() {
+                mob.merge_nbt(host, data);
+            }
+        }
+    }
     if mob.is_some() {
         stack.shrink(1)
     } else {
