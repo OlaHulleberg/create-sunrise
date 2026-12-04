@@ -33,8 +33,9 @@ pub(crate) fn level_loaded() {
     UNASKED.store(true, Ordering::Relaxed);
 }
 
-/// Sunrise 814d486 asks `section_visibility` only once `refresh_render_visibility` has run, so
-/// each new client level calls it once, after it is installed.
+/// Works around Sunrise 814d486 not asking `section_visibility` on first meshes, only once
+/// `refresh_render_visibility` has run: each new client level calls it once. Remove when
+/// Sunrise asks on every mesh.
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     if UNASKED.swap(false, Ordering::Relaxed) {
         host.refresh_render_visibility();
@@ -42,15 +43,17 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
 }
 
 /// `MetalLadderBlock.skipRendering`'s horizontal sides for every metal ladder in a section about
-/// to mesh: a side beside a block that isn't solid goes (`create_engine::ladder`).
+/// to mesh: a side beside a block that doesn't block motion goes (`create_engine::ladder`).
 pub(crate) fn section_visibility(
     host: &dyn ClientHost,
     input: &SectionVisibilityInput,
 ) -> Option<SectionVisibility> {
     let keys = LADDERS.map(states::key);
     let states = host.block_states();
-    let solid = |local: [i32; 3]| match input.cell(local) {
-        Ok(SectionCell::State(s)) => states.is_solid(s),
+    let blocks = |local: [i32; 3]| match input.cell(local) {
+        Ok(SectionCell::State(s)) => states
+            .is_solid(s)
+            .map(|solid| ladder::blocks_motion(solid, &s.block().name(host))),
         _ => None,
     };
     let mut cells = Vec::new();
@@ -64,10 +67,10 @@ pub(crate) fn section_visibility(
                     continue;
                 }
                 let faces = ladder::kept_faces([
-                    solid([x, y, z - 1]),
-                    solid([x, y, z + 1]),
-                    solid([x - 1, y, z]),
-                    solid([x + 1, y, z]),
+                    blocks([x, y, z - 1]),
+                    blocks([x, y, z + 1]),
+                    blocks([x - 1, y, z]),
+                    blocks([x + 1, y, z]),
                 ]);
                 if faces != ladder::ALL_FACES {
                     cells.push(CellVisibility::new(

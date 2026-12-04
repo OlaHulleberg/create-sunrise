@@ -290,8 +290,8 @@ own `addRunningEffects`.
 
 `MetalLadderBlock.skipRendering` skips a horizontal side beside a block that is air or doesn't block motion. 26.3's
 `BlockState` has no `blocksMotion` (`strings` on the jar's `BlockBehaviour$BlockStateBase.class` lists `isSolid`,
-`isSolidRender` and `legacySolid` only), so the side is read through `BlockStates::is_solid`
-(`create_engine::ladder::kept_faces`, unit tested). The client's `section_visibility` answer names every metal ladder
+`isSolidRender` and `legacySolid` only); 1.21.1's is `isSolid` without cobwebs and bamboo saplings, ported as
+`create_engine::ladder::blocks_motion` over `BlockStates::is_solid` and the block's key (unit tested). The client's `section_visibility` answer names every metal ladder
 in the section with those sides taken away. Dev `814d486` asked the hook only once `refresh_render_visibility` had run:
 a DEBUG line at the hook's top stayed silent in single player (13,074 sections meshed) and in a joined client, and after
 a refresh at tick 200 every section was asked. So each new client level calls `refresh_render_visibility` once, on
@@ -306,11 +306,18 @@ and a temporary env switch turned the answer off; all were removed before the co
 | One ladder, one camera, its west neighbour set to air, `light[level=0]`, then `barrier` | Air and light are pixel-identical in the ladder's crop: the light (not solid) skips the side as the air rule does. The barrier (solid) keeps the west rail's side (`C-west-air-light-barrier.png`) |
 | Front view, answer on | Rails and rungs drawn (`ladders-front-masked.png`) |
 
-Not run: a ladder beside a cobweb or bamboo sapling. `is_solid`'s doc counts cobweb as solid, and how 1.21.1's
-`blocksMotion` treats those two wasn't checked here (no 1.21.1 jar at hand).
+After the cobweb exception, on a new build (same rig, DEBUG lines again, removed before the commit):
+
+| Check | Result |
+|---|---|
+| A cobweb west of the ladder | Faces `11`: the west side goes, as beside air |
+| Teleported 3,000 blocks away for 15 s and back, same level | The ladders' sections answered again on return with no new refresh (`43`, `11`) |
+| To the nether and back | One refresh per new level; the ladders' sections answered again (`43`, `11`) |
+
+Not run: a bamboo sapling beside a ladder (the same exception, unit tested).
 
 Checks after it, all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D
-warnings`, `test` (523), `test -p create-engine` (1405), `build` and the `.smod` check (`made for` 814d486); in
+warnings`, `test` (523), `test -p create-engine` (1408), `build` and the `.smod` check (`made for` 814d486); in
 `tools/create-data` (a doc comment changed), `fmt --check`, `clippy` and `test` (63).
 
 Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
