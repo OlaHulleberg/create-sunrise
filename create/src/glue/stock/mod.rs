@@ -922,6 +922,7 @@ impl Subsystem for Stock {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         shop::level_tick(lv);
         keeper::advertise_clipboards(lv);
+        keeper::check_viewers(lv);
         if lv.dimension == "minecraft:overworld" && !LOADED.get() {
             LOADED.set(true);
             level_load(lv);

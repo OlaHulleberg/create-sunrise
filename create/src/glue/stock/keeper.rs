@@ -23,9 +23,8 @@
 //! The screen is a container screen over its own menu type (`StockKeeperRequestMenu`), opened by
 //! the server with what the screen starts from and followed by the stock.
 //!
-//! Left out: crafting recipes and the search sync button, which come from JEI
-//! (`StockKeeperTransferHandler`, `SearchSyncMode`). The game's JEI offers no recipe transfer
-//! into this menu and its search text is not readable through the mod API.
+//! Left out until the JEI integration: crafting recipes ordered from JEI
+//! (`StockKeeperTransferHandler`) and the search sync button (`SearchSyncMode`).
 
 use super::super::net;
 use super::super::server::ServerLevel;
@@ -301,14 +300,22 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     );
     let host: &dyn Host = &*lv.host;
     let Some(key) = host.menu_keys().into_iter().find(|m| m.name(host) == MENU) else {
+        crate::create_log!("[create] warning: no menu type {MENU}; the stock keeper stays shut");
         return;
     };
     let mut request = crate::platform::ModMenuOpen::new(key, Text::literal(""));
     request.extra = head;
     request.pos = Some(pos);
-    if !matches!(player.open_mod_menu(lv.host, request), Ok(Some(_))) {
-        return;
+    match player.open_mod_menu(lv.host, request) {
+        Ok(Some(_)) => {}
+        other => {
+            crate::create_log!(
+                "[create] warning: the stock keeper at {pos:?} did not open: {other:?}"
+            );
+            return;
+        }
     }
+    VIEWERS.with_borrow_mut(|v| v.insert(player.uuid(), (lv.dim, pos)));
     net::send_to_player(lv.host, player, CHANNEL, &names);
     // `getRecentSummary().divideAndSendTo`: the stock follows the menu.
     let mut fresh = vec![2u8];
@@ -520,6 +527,7 @@ fn order(
                 None,
             );
         }
+        crate::glue::close_menu(lv.host, player.uuid());
         super::for_ticker(pos, || {
             super::program_requester(lv, player, &order, address)
         });
@@ -550,6 +558,67 @@ fn order(
         return;
     };
     broadcast(lv, dim, net, RequestType::Player, &order, None, address);
+}
+
+thread_local! {
+    /// The players with the request menu open, and its ticker's level and position.
+    static VIEWERS: RefCell<HashMap<u128, (usize, [i32; 3])>> = RefCell::new(HashMap::new());
+}
+
+/// `StockKeeperCategoryMenu.stillValid` (the request menu is made as one): the menu closes once
+/// its ticker is gone or its player is out of `canInteractWithBlock(pos, 4)`.
+pub(super) fn check_viewers(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let here: Vec<(u128, [i32; 3])> = VIEWERS.with_borrow(|v| {
+        v.iter()
+            .filter(|(_, (d, _))| *d == dim)
+            .map(|(u, (_, p))| (*u, *p))
+            .collect()
+    });
+    for (uuid, pos) in here {
+        let host: &dyn Host = &*lv.host;
+        let player = host.player(uuid);
+        let open = player
+            .and_then(|p| p.container_menu(host))
+            .and_then(|m| m.kind(host))
+            .flatten()
+            .is_some_and(|k| k == MENU);
+        if !open {
+            VIEWERS.with_borrow_mut(|v| v.remove(&uuid));
+            continue;
+        }
+        let valid = player.is_some_and(|p| {
+            p.dimension(host)
+                .is_some_and(|d| d.to_string() == lv.dimension)
+                && super::super::logistics::info_at(lv, pos).map(|(b, _)| b)
+                    == Some(Block::StockTicker)
+                && within_reach(host, p, pos, 4.0)
+        });
+        if !valid {
+            VIEWERS.with_borrow_mut(|v| v.remove(&uuid));
+            crate::glue::close_menu(lv.host, uuid);
+        }
+    }
+}
+
+/// `Player.canInteractWithBlock`: the block's box within the block interaction range and `extra`
+/// of the eyes.
+fn within_reach(host: &dyn Host, player: PlayerRef, pos: [i32; 3], extra: f64) -> bool {
+    let Some(eye) = player.entity().eye_position(host) else {
+        return false;
+    };
+    let range = host
+        .living(player.entity())
+        .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
+        .unwrap_or(4.5)
+        + extra;
+    let d2: f64 = (0..3)
+        .map(|i| {
+            let lo = f64::from(pos[i]);
+            (eye[i] - eye[i].clamp(lo, lo + 1.0)).powi(2)
+        })
+        .sum();
+    d2 < range * range
 }
 
 // ---------------------------------------------------------------------------------------------

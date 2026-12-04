@@ -50,6 +50,9 @@ during the runs and removed before the commit.
 | The burner broken (`setblock … air destroy`) with the screen open | The screen closed |
 | Search `dia`, a click left of the window, `x` typed | The search lost focus, `x` went nowhere; `e` then closed (`final-search-outside.png`) |
 | Wheel inside the window after the input change | The list scrolled (`final-scrolled.png`) |
+| The server's close (`StockKeeperCategoryMenu.stillValid`), `/tp` along the ticker's row | Open at 7.8 blocks from the ticker's box, closed at 8.8 (block reach 4.5 + 4) |
+| A second player with the screen open, the ticker set to air, the burner left | Their screen closed (`ticker-broken-p2.png`) |
+| A redstone requester in hand, an oak log clicked, Configure | The screen closed and the requester held the order of one oak log (`encode-open.png`, `encode-sent.png`) |
 
 JEI, in throwaway builds with a required `jei` dependency that was not committed (without one the builtin JEI is
 off and not listed under Mods). The first five rows are from the first build, in a single-player world, with a
