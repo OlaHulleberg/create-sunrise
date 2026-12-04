@@ -30,8 +30,10 @@ impl Glue {
 
     /// `AABB.getSize()` (the mean edge) above 1.01: more than one block.
     pub fn more_than_one(&self) -> bool {
-        let edges: i32 = (0..3).map(|i| self.max[i] - self.min[i] + 1).sum();
-        f64::from(edges) / 3.0 > 1.01
+        let edges: i64 = (0..3)
+            .map(|i| i64::from(self.max[i]) - i64::from(self.min[i]) + 1)
+            .sum();
+        edges as f64 / 3.0 > 1.01
     }
 
     /// `SuperGlueEntity.collectCropped`: the part of the area inside the blocks `min..=max`,
