@@ -13,6 +13,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A cart's contraption encoded at save (branch `t3/attachment-codecs-contraption-shape-updates`)
+
+The cart rider's structure attachment now holds the live structure and is encoded by its codec when the rider is
+saved (`writeAdditional`), naming states and items through the `CodecContext`
+(`create/src/glue/trains/carts.rs`).
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player (creative, cheats on), headless Weston with the GPU
+renderer, the mod built and staged with `cargo-sunrise-mod-814d486`. States read with server-side `execute if block`.
+
+| Case | Build | Result |
+|---|---|---|
+| The world saved on `main` (`5103c9db`), opened with this branch | branch | The old cart decodes: `3 blocks ... stored 24` |
+| A cart of planks, chest (damaged named sword, 23 oak logs, 64 andesite alloy), andesite casing and `oak_stairs[facing=east,half=top]`; game quit and reopened | `58a1257e` | `5 blocks ... stored 88` after the reload; disassembled, every block came back with its properties and the chest held the sword with `minecraft:damage 17` and its name, the logs and the alloy |
+| A cart of planks, barrel (damaged named iron pickaxe, 41 cobblestone) and `oak_stairs[facing=south]`; quit and reopened | head | `4 blocks ... stored 42` after the reload; disassembled, the blocks and both stacks (with `minecraft:damage 40` and the name) came back |
+
+The neighbours of a leaving structure (Create's `markAndNotifyBlock`, `Contraption.java:1075-1101`):
+
+| Case | Build | Result |
+|---|---|---|
+| Cart assembly with an oak fence and a cobblestone wall beside its planks; bearing assembly with a fence beside its planks | `main` | Fence kept `north=true` / `west=true`, wall kept `east=low`, beside air |
+| The same, with a pass fitting each neighbour of a cleared cell by `update_from_neighbour_shapes` | `58a1257e` | Fences and walls lost their arms, but an observer beside a cleared cell facing *away* from it (a copper bulb on its output) pulsed on the bearing's assembly, as did one facing the cell |
+| The same observers, without the pass | head | Neither pulsed (each bulb read twice before the motor went in, unchanged after) |
+| Fresh cart beside a fence | head | Fence keeps `north=true`, as on `main` |
+
+The pass was withdrawn: `update_from_neighbour_shapes` asks all six sides and queues their ticks, where Create asks
+each neighbour from the one side that changed. That and the indirect update stay in API_GAPS.md. Create would pulse
+the observer facing the cell; the port pulses neither.
+
+Screenshots under `/root/hz/shots/t3-attachment-codecs-contraption-shape-updates/`: `c4-baseline-cart.png` (main: the
+fence's arm still reaching the cart's planks) and `c2-cart-disassembled-after-reload.png` (`58a1257e`: the chest's
+contents in chat after the reload and disassembly). The block states above are the record.
+
+Checks: `create/` (Rust 1.99.1): `cargo-sunrise-mod-814d486 check` on the committed tree, `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test` (490 glue tests, including
+`a_saved_stack_is_written_as_the_host_writes_it`), `cargo test -p create-engine` (1309 engine tests), the `.smod`
+check against `814d486` (`made for`); `create/src/engine/`: `fmt --check` and `clippy`; `tools/create-data/`:
+`fmt --check`, `clippy --locked`, `test --locked` (61 tests), `registry --check`; `tools/create-fuzz/rust/`:
+`fmt --check`, `clippy --release`, `test --release` (173 tests). All pass. `./run.sh fuzz check` was not run.
+
+Not done: a dedicated server.
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the

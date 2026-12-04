@@ -34,7 +34,7 @@ use crate::platform::{
     BlockPart, BlockState, ClientHost, CodecContext, Compound, EntityInteractEvent,
     EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow,
     GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
-    HostTransaction, InteractionResult, ItemPart, ItemStack, MinecartPassEvent, Registrar,
+    HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, MinecartPassEvent, Registrar,
     RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
     SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
@@ -52,14 +52,10 @@ pub const CONTRAPTION: &str = "create:contraption";
 
 /// The issued attachment keys: the overworld's ordinary couplings and assembler modes (`saved`),
 /// and the rider's structure, motion and pending drops.
-///
-/// Blocks, storage and links are only encoded when their saved content changes. The SDK's
-/// codec encodes eagerly on `set`; keep motion and live actor state in the small motion
-/// binding so moving a cart doesn't serialize its whole structure.
 #[derive(Clone)]
 struct Keys {
     saved: AttachmentKey<Compound>,
-    payload: AttachmentKey<Compound>,
+    payload: AttachmentKey<RiderPayload>,
     motion: AttachmentKey<RiderMotion>,
     drops: AttachmentKey<Vec<PendingDrop>>,
 }
@@ -74,6 +70,35 @@ const COMPOUND_CODEC: AttachmentCodec<Compound> = AttachmentCodec {
     encode: |data, _| Ok(Some(data.clone())),
     decode: |data, _| Ok(data.clone()),
 };
+
+/// The rider's structure: as loaded, until a tick decodes it, then the live one, encoded when
+/// the rider is saved (`writeAdditional`).
+#[derive(Clone)]
+enum RiderPayload {
+    Saved(Compound),
+    Live(Arc<OnCart>),
+}
+
+fn encode_rider(
+    payload: &RiderPayload,
+    ctx: &CodecContext,
+) -> Result<Option<Compound>, crate::platform::AttachmentError> {
+    Ok(Some(match payload {
+        RiderPayload::Saved(saved) => saved.clone(),
+        RiderPayload::Live(on) => encode_payload(
+            on,
+            |id| ctx.block_state_string(super::car_state(id)?),
+            |item| ctx.item_key_id(item).map(str::to_owned),
+        ),
+    }))
+}
+
+fn decode_rider(
+    saved: &Compound,
+    _: &CodecContext,
+) -> Result<RiderPayload, crate::platform::AttachmentError> {
+    Ok(RiderPayload::Saved(saved.clone()))
+}
 
 #[derive(Clone)]
 enum RiderMotion {
@@ -159,7 +184,11 @@ fn register_attachments(r: &mut dyn Registrar) {
             .serialize(COMPOUND_CODEC),
     );
     let payload = r.register_attachment_type(
-        AttachmentDescriptor::new("create:cart_rider", Compound::new).serialize(COMPOUND_CODEC),
+        AttachmentDescriptor::new("create:cart_rider", || RiderPayload::Saved(Compound::new()))
+            .serialize(AttachmentCodec {
+                encode: encode_rider,
+                decode: decode_rider,
+            }),
     );
     let motion = r.register_attachment_type(
         AttachmentDescriptor::new("create:cart_rider_motion", || RiderMotion::Saved(0.0))
@@ -210,11 +239,15 @@ fn payload(host: &mut dyn ServerHost, rider: EntityRef) -> Option<Arc<OnCart>> {
     if let Some(RiderMotion::Live(on)) = motion {
         return Some(on);
     }
-    let saved = keys
+    let saved = match keys
         .payload
         .get_existing(host, holder, |v| v.cloned())
         .ok()
-        .flatten()?;
+        .flatten()?
+    {
+        RiderPayload::Live(on) => return Some(on),
+        RiderPayload::Saved(saved) => saved,
+    };
     let mut on = decode_payload(host, &saved, |name| super::car_of_text(host, name))?;
     if let Some(RiderMotion::Saved(yaw)) = motion {
         on.m.turn = mounted::Orientation::at(yaw);
@@ -231,9 +264,9 @@ fn save_rider(host: &mut dyn ServerHost, rider: EntityRef, on: Arc<OnCart>) -> b
         return false;
     };
     let holder = Holder::Entity(rider.id());
-    let saved = encode_payload(host, &on, |id| super::car_text(host, id));
     let result = host.transaction(|host, _| {
-        keys.payload.set(host, holder, saved)?;
+        keys.payload
+            .set(host, holder, RiderPayload::Live(on.clone()))?;
         keys.motion.set(host, holder, RiderMotion::Live(on))
     });
     if let Err(e) = result {
@@ -2091,9 +2124,9 @@ fn unjoined_drops(
 /// The saved rider's structure (`Contraption.writeNBT`) and its cart and optional link.
 /// Motion has its own small codec; packed item data is read separately and unchanged.
 fn encode_payload(
-    host: &dyn Host,
     on: &OnCart,
     state_name: impl Fn(u32) -> Option<String>,
+    item_name: impl Fn(ItemKey) -> Option<String>,
 ) -> Compound {
     let m = &on.m;
     let blocks = m
@@ -2128,7 +2161,8 @@ fn encode_payload(
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| {
-                    let mut c = s.as_ref()?.to_nbt(host)?;
+                    let s = s.as_ref()?;
+                    let mut c = stack_nbt(s, &item_name(s.item())?);
                     c.insert("Slot".into(), Tag::Int(i as i32));
                     Some(Tag::Compound(c))
                 })
@@ -2165,6 +2199,25 @@ fn encode_payload(
             "Length".into(),
             Tag::Double(f64::from(link.length).to_bits()),
         );
+    }
+    c
+}
+
+/// `ItemStack.CODEC`'s form of `stack` (`ItemStack::to_nbt`), with its item named `id`.
+fn stack_nbt(stack: &ItemStack, id: &str) -> Compound {
+    let count = |n: u32| i32::try_from(n).map_or(Tag::Long(i64::from(n)), Tag::Int);
+    let mut c = Compound::new();
+    c.insert("id".into(), Tag::String(id.into()));
+    c.insert("count".into(), count(stack.count()));
+    let mut patch = stack
+        .components()
+        .map(|patch| patch.as_nbt().clone())
+        .unwrap_or_default();
+    if let Some(damage) = stack.damage_component() {
+        patch.insert("minecraft:damage".into(), count(damage));
+    }
+    if !patch.is_empty() {
+        c.insert("components".into(), Tag::Compound(patch));
     }
     c
 }
@@ -2830,28 +2883,8 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             live.push(before);
             continue;
         }
-        let content_changed = before.storage != on.storage
-            || before.held != on.held
-            || before.carried.controls != on.carried.controls
-            || before.carried.disabled != on.carried.disabled;
         let on = Arc::new(on);
-        let Some(keys) = keys() else {
-            live.push(before);
-            continue;
-        };
-        let saved = if content_changed {
-            save_rider(lv.host, rider, on.clone())
-        } else {
-            let result = keys.motion.set(
-                lv.host,
-                Holder::Entity(rider.id()),
-                RiderMotion::Live(on.clone()),
-            );
-            if let Err(e) = &result {
-                crate::create_log!("[create] saving cart rider motion: {e:?}");
-            }
-            result.is_ok()
-        };
+        let saved = save_rider(lv.host, rider, on.clone());
         if saved && !refuel(lv.host, &refuels) {
             // The coal goes back into the storage with the fuel the carts did not get.
             save_rider(lv.host, rider, before.clone());
@@ -3219,6 +3252,18 @@ mod tests {
     };
     use create_engine::belt::{Inventory, Item};
 
+    /// The rider's payload as a save writes it, with this host's names.
+    fn saved_body(host: &dyn Host, payload: &RiderPayload) -> Compound {
+        match payload {
+            RiderPayload::Saved(saved) => saved.clone(),
+            RiderPayload::Live(on) => encode_payload(
+                on,
+                |id| super::super::car_text(host, id),
+                |item| Some(item.name(host)),
+            ),
+        }
+    }
+
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
         BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, MINECART, ROLLER, STONE,
@@ -3302,6 +3347,7 @@ mod tests {
                         .get_existing(&mut s, Holder::Entity(rider.id()), |p| p.cloned())
                         .unwrap()
                         .expect("the rider must own a saved payload");
+                    let saved = saved_body(&s, &saved);
                     let on = decode_payload(&s, &saved, |name| super::super::car_of_text(&s, name))
                         .unwrap();
                     assert_eq!(on.cart, nc.uuid);
@@ -3519,7 +3565,7 @@ mod tests {
 
                     // A saved rider keeps them; a save from before they were kept loads the
                     // roller with its defaults.
-                    let body = encode_payload(&s, &on, |id| super::super::car_text(&s, id));
+                    let body = saved_body(&s, &RiderPayload::Live(on.clone()));
                     assert!(body.contains_key(&"Rollers".into()));
                     let state = |name: &str| super::super::car_of_text(&s, name);
                     let reloaded = decode_payload(&s, &body, state).unwrap();
@@ -3895,7 +3941,17 @@ mod tests {
 
                     // A save now, read from the attachment as a reload reads it.
                     let holder = Holder::Entity(rider.id());
-                    keys().unwrap().motion.remove(&mut s, holder).unwrap();
+                    let keys = keys().unwrap();
+                    keys.motion.remove(&mut s, holder).unwrap();
+                    let live = keys
+                        .payload
+                        .get_existing(&mut s, holder, |p| p.cloned())
+                        .unwrap()
+                        .unwrap();
+                    let body = saved_body(&s, &live);
+                    keys.payload
+                        .set(&mut s, holder, RiderPayload::Saved(body))
+                        .unwrap();
                     let saved = payload(&mut s, rider).expect("the saved rider decodes");
                     assert_eq!(
                         saved.storage[0].1[0].as_ref().map(ItemStack::count),
@@ -3905,6 +3961,34 @@ mod tests {
                     assert!(CARTS.with_borrow(|c| c.lent.is_empty()));
                 });
             },
+        );
+    }
+
+    #[test]
+    fn a_saved_stack_is_written_as_the_host_writes_it() {
+        let mut host = FakeHost::new();
+        let id = Identifier::parse("minecraft:diamond_sword").unwrap();
+        host.registries.resolve_items([id.clone()]).unwrap();
+        let written = Compound::from([
+            ("id".into(), Tag::String("minecraft:diamond_sword".into())),
+            ("count".into(), Tag::Int(2)),
+            (
+                "components".into(),
+                Tag::Compound(Compound::from([
+                    ("minecraft:damage".into(), Tag::Int(17)),
+                    ("minecraft:custom_name".into(), Tag::String("Kept".into())),
+                ])),
+            ),
+        ]);
+        let stack = ItemStack::from_nbt(&host, &written).unwrap();
+        assert_eq!(stack.damage_component(), Some(17));
+        let saved = stack_nbt(&stack, "minecraft:diamond_sword");
+        assert_eq!(Some(&saved), stack.to_nbt(&host).as_ref());
+        assert_eq!(ItemStack::from_nbt(&host, &saved), Some(stack.clone()));
+        let plain = ItemStack::new(stack.item(), 5).unwrap();
+        assert_eq!(
+            Some(stack_nbt(&plain, "minecraft:diamond_sword")),
+            plain.to_nbt(&host)
         );
     }
 
@@ -3930,10 +4014,14 @@ mod tests {
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
         };
-        let body = encode_payload(&host, &on, |id| {
-            assert_eq!(id, 72);
-            Some("minecraft:oak_planks".to_owned())
-        });
+        let body = encode_payload(
+            &on,
+            |id| {
+                assert_eq!(id, 72);
+                Some("minecraft:oak_planks".to_owned())
+            },
+            |item| Some(item.name(&host)),
+        );
         assert_eq!(get(&body, "Cart"), Some(&Tag::IntArray(vec![0, 0, 0, 12])));
         assert_eq!(get(&body, "Main"), Some(&Tag::IntArray(vec![0, 0, 0, 21])));
         assert_eq!(

@@ -145,9 +145,10 @@ than filtering the comparison or forcing a fresh unload-time serialization.
 
 These scenarios observe the completed-tick publication boundary. They do not
 establish parity for host saves/unloads occurring earlier in the level tick or
-for mutations made by other mods afterward. The port still documents a missing
-before-entity-save callback in API_GAPS.md; no unload-time refresh can repair an
-already saved chunk. The driver does not invent such a callback.
+for mutations made by other mods afterward. The port publishes at that boundary,
+not in the block entity save hook (create/src/glue/entity_data.rs says why); no
+unload-time refresh can repair an already saved chunk. The driver does not
+invent such a callback.
 
 Reload completes each kinetic block_entity_on_load callback before starting the
 next entity: block_loaded, saved belt/depot/handle fields, kinetic entities, then

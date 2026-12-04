@@ -62,17 +62,18 @@ API, and remove it once the API has it and the port uses it.
 
 - **Contact effects of collider boxes** (friction, bounce, climbing): no slime bounce, ice slide or ladder climb on a
   moving structure. Create uses: Create's own code in `collideEntities` ([`ContraptionCollider.java:207`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L207), [`ContraptionCollider.java:223`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L223)). sunrise-org/sunrise#1909
-- **Attachment codecs with Host access, run when the holder is saved**: a cart's contraption isn't encoded when its
-  holder is saved, as Create does. Create uses: overrides vanilla `Entity.addAdditionalSaveData` ([`AbstractContraptionEntity.java:612`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L612)).
-  sunrise-org/sunrise#5085
 - **`Block.UPDATE_IMMEDIATE` on a block write** (`BlockUpdateFlags` has no `8`): a structure's blocks leave the world
   with every other flag of Create's write but this one. Create uses: vanilla `Level.setBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE | UPDATE_CLIENTS | UPDATE_IMMEDIATE` in
   `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
-- **A block's indirect neighbour shape update** (`BlockState.updateIndirectNeighbourShapes`): after a structure's blocks
-  leave the world their neighbours only hear of it (`update_neighbors`), with no indirect shape update. Create uses:
-  calls vanilla `BlockState.updateIndirectNeighbourShapes` after `markAndNotifyBlock` in `removeBlocksFromWorld`
-  ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). Not filed.
+- **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
+  neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
+  `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
+  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. The only fit the API has,
+  `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
+  cleared cell facing away from it pulsed on every assembly. Create uses: vanilla `markAndNotifyBlock` with
+  `UPDATE_MOVE_BY_PISTON | UPDATE_ALL` (no `UPDATE_KNOWN_SHAPE`), then `BlockState.updateIndirectNeighbourShapes`, in
+  `removeBlocksFromWorld` ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). Not filed.
 
 ## Rendering
 
