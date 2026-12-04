@@ -898,12 +898,15 @@ pub fn deploy_elytra(host: &mut dyn ClientHost, player: crate::platform::PlayerR
 /// Client to server: the local player's glider deployed on ejector `pos` (`EjectorElytraPacket`).
 pub const EJECTOR_ELYTRA: &str = "create:ejector_elytra";
 
-/// `player.getItemBySlot(EquipmentSlot.CHEST).getItem() instanceof ElytraItem`.
+/// `player.getItemBySlot(EquipmentSlot.CHEST).getItem() instanceof ElytraItem`: the chest item
+/// has the glider component (vanilla's elytra and a modded one alike).
 fn wears_elytra(host: &dyn ClientHost, player: crate::platform::PlayerRef) -> bool {
     let h: &dyn crate::platform::Host = host;
     h.living(player.entity())
         .and_then(|l| l.equipment(h, crate::platform::EquipmentSlot::Chest))
-        .is_some_and(|s| s.item().name(h) == "minecraft:elytra")
+        .is_some_and(|s| {
+            crate::glue::items::filters::component(h, &s, "minecraft:glider").is_some()
+        })
 }
 
 fn depots_from_server(data: &[u8]) {

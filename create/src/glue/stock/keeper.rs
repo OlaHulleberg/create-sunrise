@@ -417,18 +417,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(pos) = r.pos() else {
         return;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, 20.0) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let d2: f64 = (0..3)
-        .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
-        .sum();
-    if d2 > 10.0 * 10.0 {
-        return;
-    }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };

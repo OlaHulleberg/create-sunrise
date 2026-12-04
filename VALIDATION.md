@@ -82,6 +82,45 @@ during the runs and removed before the commit. Screenshots are in `/root/hz/shot
 
 The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload, and a deployer put back loses its state. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
 server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
+## The chain tag, keeper close, ejector glider and map marker nits (Part of #294, branch `t3/burn-down-lane12`) in game on Dev `814d486`
+
+The review follow-ups on #788, #791, #793 and #794: `RIDEABLE` reads `create:chain_rideable` through `host.tags()`
+(and the hover that starts a ride reads the same tag, while sneaking to take a chain off reads `c:tools/wrench`, as
+`ChainConveyorInteractionHandler.isWrench`); the dedicated server's refusal is a translated key the
+client sets with `set_translations`; the other arm's roll is `hanging_other_roll(left, time)` rather than a cached
+per-player value; `wears_elytra` reads the chest item's `minecraft:glider` component; girder tracks share one
+helper and the water tick is scheduled even when a neighbour can't be read; the keeper's order packet uses
+`net::configurable(.., 20)` and closes the open menu as `PackageOrderRequestPacket.applySettings` does; station markers keep the station's name, check the
+256 limit before a same-target replacement, and unmark only on target and name.
+
+Checks on the final head (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
+`check`, `clippy --all-targets -- -D warnings`, `test` (518 glue tests) and `test -p create-engine` (1386 tests);
+`cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`, `fmt --check`,
+`check` and `clippy --all-targets -- -D warnings`; `tools/create-data` (fmt, check, clippy, 63 tests,
+`registry --check`: 3675 overlays, 726 item definitions, 213 visual assets); `tools/create-fuzz/rust` (fmt,
+clippy, 173 tests). `./run.sh fuzz check` was not run.
+
+Two runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod
+staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=chain-lane12`): a single-player creative world
+(`lane12`, and the `hzcd` world from the #788 run copied in for the stations), then a dedicated server joined as a
+survival player (`refusal`). Screenshots are under `/root/hz/shots/chain-lane12/` and were not opened; the results
+below are the log, `/data get` and block-state reads.
+
+| Check | Result |
+|---|---|
+| Wrench in the main hand, `/execute if items entity @s container.0 #create:chain_rideable` | Pass: "Test passed. Count: 1" |
+| Use on the chain with the wrench | Pass: "Press Left Shift to dismount", x 5.02 → 6.00 while hanging |
+| Dedicated server, survival rider (`refusal.png`) | Pass: "Chain riding needs flight on a dedicated server", y 71 unchanged and `fall_flying` false over 1.5 s, no kick |
+| Leather chestplate with `minecraft:glider={}` in the chest slot, standing on a 16 rpm weighted ejector facing east | Pass: `fall_flying` true, pitch -35, y 70.54 → 71.16 |
+| The same with a plain leather chestplate | Pass: `fall_flying` false |
+| Chest at [200,69,200], packager facing east at [201,69,200] with a `face=floor` stock link above, stock ticker [204,69,200], blaze burner [205,69,200], one `/create_debug network Storage` (`keeper-configure.png`) | Pass: stock 17 oak log and 8 iron ingot; clicking the burner with a redstone requester opened the keeper; one oak log and Configure closed the screen and `SelectedItem` held `AutoRequest` with 1 oak log |
+| World `hzcd`: stations "Main3" [30,100,11] (target [30,100,10]) and "Track Station" [10,100,1] (target [10,100,0]), map id 0 (`map-marker.png`) | Pass: the save's `station_markers` read `names: ["Main3", "Track Station"], markers: [0, 2, 0, 30, 100, 11, 30, 100, 10, 0, 10, 100, 1, 10, 100, 0]`; clicking each again dropped it (`[]`, then one left) |
+
+The full-map same-target refusal and the name equality on unmark are covered by the station map engine tests
+(`the_map_keeps_at_most_256_markers`, `a_moved_target_drops_the_marker`); filling 256 tracked markers in game was
+not practical. The girder water tick and the other-arm roll were left to the code and the engine tests: the roll's
+helper equals the posed arm for either side, and a shape update that cannot read a neighbour now schedules the
+water tick before it gives up.
 
 ## The stock keeper's request screen as a mod menu (branch `t3/stock-keeper-mod-menu-jei`) in game on Dev `814d486`
 

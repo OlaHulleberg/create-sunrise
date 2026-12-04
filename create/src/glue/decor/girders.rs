@@ -85,8 +85,12 @@ fn side_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3], d: Dir) -> Option<S
 }
 
 /// A girdable track (`create:track`) above beside `pos` across `d`'s axis, running along it
-/// (`TrackShape.XO` / `ZO`).
-pub(super) fn track_beside(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool {
+/// (`TrackShape.XO` / `ZO`), as `read` names each block there.
+fn track_across(
+    pos: [i32; 3],
+    d: Dir,
+    read: impl Fn([i32; 3]) -> Option<(String, Option<String>)>,
+) -> bool {
     let axis = d.axis();
     if axis == Axis::Y {
         return false;
@@ -98,40 +102,32 @@ pub(super) fn track_beside(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool 
             [pos[0], pos[1] + 1, pos[2]],
             Dir::from_axis(across, positive),
         );
-        lv.block_state(p).is_some_and(|s| {
-            s.block().name(&*lv.host) == "create:track"
-                && prop(&*lv.host, s, "shape").as_deref() == Some(want)
-        })
+        read(p)
+            .is_some_and(|(name, shape)| name == "create:track" && shape.as_deref() == Some(want))
     })
 }
 
-/// [`track_beside`] from a shape update's level view.
+/// [`track_across`] from the world.
+pub(super) fn track_beside(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool {
+    track_across(pos, d, |p| {
+        let state = lv.block_state(p)?;
+        let host = &*lv.host;
+        Some((state.block().name(host), prop(host, state, "shape")))
+    })
+}
+
+/// [`track_across`] from a shape update's level view.
 fn track_beside_at(level: &dyn LevelHost, pos: [i32; 3], d: Dir) -> bool {
-    let axis = d.axis();
-    if axis == Axis::Y {
-        return false;
-    }
-    let across = if axis == Axis::X { Axis::Z } else { Axis::X };
-    let want = if axis == Axis::X { "xo" } else { "zo" };
-    [true, false].into_iter().any(|positive| {
-        let p = add(
-            [pos[0], pos[1] + 1, pos[2]],
-            Dir::from_axis(across, positive),
-        );
-        level.block_state(p).is_some_and(|s| {
-            level.state_block(s) == Some("create:track")
-                && level
-                    .state_string(s)
-                    .and_then(|text| {
-                        let (_, props) = states::split(&text);
-                        props
-                            .iter()
-                            .find(|(k, _)| *k == "shape")
-                            .map(|(_, v)| (*v).to_owned())
-                    })
-                    .as_deref()
-                    == Some(want)
-        })
+    track_across(pos, d, |p| {
+        let state = level.block_state(p)?;
+        let shape = level.state_string(state).and_then(|text| {
+            let (_, props) = states::split(&text);
+            props
+                .iter()
+                .find(|(k, _)| *k == "shape")
+                .map(|(_, v)| (*v).to_owned())
+        });
+        Some((level.state_block(state)?.to_owned(), shape))
     })
 }
 
@@ -265,45 +261,47 @@ impl BlockPart for GirderPart {
                 .iter()
                 .try_fold(event.state, |s, (k, v)| view.state_with_property(s, k, v))
         };
-        let next = match block {
-            Block::MetalGirder => {
-                let [a, b] = [true, false].map(|p| Dir::from_axis(changed.axis(), p));
-                let [sa, sb] = [side_at(view, dim, pos, a)?, side_at(view, dim, pos, b)?];
-                let side = |d: Dir| if d == a { sa } else { sb };
-                let g = decor::update_shape(
-                    girder_of(&info, &props),
-                    changed,
-                    side,
-                    |d| side(d).air || side(d).empty,
-                    |d| track_beside_at(view, pos, d),
-                );
-                set(&[
-                    ("axis", axis_name(g.axis)),
-                    ("x", flag(g.x)),
-                    ("z", flag(g.z)),
-                    ("top", flag(g.top)),
-                    ("bottom", flag(g.bottom)),
-                ])?
+        let next = (|| -> Option<BlockState> {
+            match block {
+                Block::MetalGirder => {
+                    let [a, b] = [true, false].map(|p| Dir::from_axis(changed.axis(), p));
+                    let [sa, sb] = [side_at(view, dim, pos, a)?, side_at(view, dim, pos, b)?];
+                    let side = |d: Dir| if d == a { sa } else { sb };
+                    let g = decor::update_shape(
+                        girder_of(&info, &props),
+                        changed,
+                        side,
+                        |d| side(d).air || side(d).empty,
+                        |d| track_beside_at(view, pos, d),
+                    );
+                    set(&[
+                        ("axis", axis_name(g.axis)),
+                        ("x", flag(g.x)),
+                        ("z", flag(g.z)),
+                        ("top", flag(g.top)),
+                        ("bottom", flag(g.bottom)),
+                    ])
+                }
+                Block::MetalGirderEncasedShaft if changed.axis() == Axis::Y => {
+                    let held = side_at(view, dim, pos, changed)?;
+                    let (top, bottom) = decor::encased_vertical(
+                        (props("top"), props("bottom")),
+                        changed,
+                        &held,
+                        held.air || held.empty,
+                    );
+                    set(&[("top", flag(top)), ("bottom", flag(bottom))])
+                }
+                Block::MetalGirderEncasedShaft => Some(event.state),
+                _ => None,
             }
-            Block::MetalGirderEncasedShaft if changed.axis() == Axis::Y => {
-                let held = side_at(view, dim, pos, changed)?;
-                let (top, bottom) = decor::encased_vertical(
-                    (props("top"), props("bottom")),
-                    changed,
-                    &held,
-                    held.air || held.empty,
-                );
-                set(&[("top", flag(top)), ("bottom", flag(bottom))])?
-            }
-            Block::MetalGirderEncasedShaft => event.state,
-            _ => return None,
-        };
+        })();
         // Answering skips the block's own `updateShape`, so its water tick is scheduled here
-        // (`Fluids.WATER.getTickDelay`: 5).
+        // (`Fluids.WATER.getTickDelay`: 5), even when a neighbour cannot be read.
         if props("waterlogged") {
             level.schedule_fluid_tick(pos, "minecraft:water", 5);
         }
-        Some(next)
+        next
     }
 }
 

@@ -270,6 +270,28 @@ pub fn hanging_arm(left: bool) -> [f32; 3] {
     [-rad(150.0), 0.0, side * rad(15.0)]
 }
 
+/// `setHangingPose`'s body and limb swings (`bodySwing`, `limbSwing`), from whether the hanging
+/// arm is the left one and the time.
+fn hanging_swings(left: bool, time: f32) -> (f32, f32) {
+    let main_cycle = mth_sin((f64::from((time + 10.0) * 0.3) / std::f64::consts::PI) as f32);
+    let limb_cycle = mth_sin((f64::from(time * 0.3) / std::f64::consts::PI) as f32);
+    let body_swing = rad(15.0 + main_cycle * 10.0);
+    let limb_swing = rad(limb_cycle * 15.0);
+    if left {
+        (-body_swing, limb_swing)
+    } else {
+        (body_swing, limb_swing)
+    }
+}
+
+/// `setHangingPose`'s roll of the arm that does not hang, from whether the hanging arm is the
+/// left one and the time.
+pub fn hanging_other_roll(left: bool, time: f32) -> f32 {
+    let (body_swing, limb_swing) = hanging_swings(left, time);
+    let side = if left { -1.0 } else { 1.0 };
+    side * -rad(20.0) + 0.5 * body_swing + limb_swing
+}
+
 /// `setHangingPose`: from the posed head and the bind poses of the body, arms and legs (in
 /// [`PARTS`] order), their hanging poses. `left` is whether the hanging arm is the left one;
 /// `time` is client ticks with the partial tick.
@@ -288,13 +310,7 @@ pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
     const Z_ROT: usize = 5;
     head[X] = 0.0;
 
-    let main_cycle = mth_sin((f64::from((time + 10.0) * 0.3) / std::f64::consts::PI) as f32);
-    let limb_cycle = mth_sin((f64::from(time * 0.3) / std::f64::consts::PI) as f32);
-    let mut body_swing = rad(15.0 + main_cycle * 10.0);
-    let limb_swing = rad(limb_cycle * 15.0);
-    if left {
-        body_swing = -body_swing;
-    }
+    let (body_swing, limb_swing) = hanging_swings(left, time);
     let side = if left { -1.0 } else { 1.0 };
     body[Z_ROT] = body_swing;
     head[Z_ROT] = body_swing;
@@ -318,7 +334,7 @@ pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
     [hanging[X_ROT], hanging[4], hanging[Z_ROT]] = hanging_arm(left);
 
     turn(other);
-    other[Z_ROT] = side * -rad(20.0) + 0.5 * body_swing + limb_swing;
+    other[Z_ROT] = hanging_other_roll(left, time);
 
     let (leading, trailing) = if left {
         (&mut left_leg, &mut right_leg)
@@ -489,5 +505,27 @@ mod tests {
         let l = hanging_pose(true, 0.0, parts);
         assert!((l[2][3] + rad(150.0)).abs() < 1e-6);
         assert!(l[1][5] < 0.0);
+    }
+
+    #[test]
+    fn the_other_arms_roll_is_the_helpers_for_either_side() {
+        for time in [0.0, 0.35, 7.5] {
+            assert!(
+                (hanging_other_roll(false, time) - {
+                    let parts = [[0.0f32; 9]; 6];
+                    hanging_pose(false, time, parts)[2][5]
+                })
+                .abs()
+                    < 1e-6
+            );
+            assert!(
+                (hanging_other_roll(true, time) - {
+                    let parts = [[0.0f32; 9]; 6];
+                    hanging_pose(true, time, parts)[3][5]
+                })
+                .abs()
+                    < 1e-6
+            );
+        }
     }
 }

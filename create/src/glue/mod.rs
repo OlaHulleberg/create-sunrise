@@ -20,6 +20,7 @@ pub mod items;
 pub(crate) mod journal;
 pub mod keys;
 pub mod kinetics;
+pub(crate) mod lang;
 #[macro_use]
 pub mod log;
 pub mod logistics;
