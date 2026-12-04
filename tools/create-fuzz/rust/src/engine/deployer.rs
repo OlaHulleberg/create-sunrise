@@ -917,7 +917,9 @@ impl Run {
             .remove(&p)
             .unwrap_or_default();
         let eyes = deployer::fake_position(p, facing, dp.activated);
-        // Where the throw starts (its motion is random, and the observer allows the block's range).
+        // Where the throw starts. Its motion is random in Java and none here, and a removal after
+        // the entity pass is compared on position and motion (`take_exact`), so such a case
+        // differs on the motion.
         let (at, _) = deployer::thrown_drop(eyes, 0.0, 0.0);
         for st in deployer::discarded(&dp, overflow) {
             self.spawn_item(at, [0.0; 3], &st.item, st.count);
