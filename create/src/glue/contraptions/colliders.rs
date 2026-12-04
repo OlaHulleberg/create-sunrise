@@ -9,26 +9,28 @@
 //!
 //! The game sweeps entities against the boxes and carries the bodies standing on them. It reads a
 //! collider's move within the level's entity phase, so each carrier moves in its own tick to
-//! where its structure is going. Left out (`API_GAPS.md`): its blocks have no contact effects.
+//! where its structure is going. What its blocks do to what touches them is `contacts`'.
 
 use super::super::server::ServerLevel;
 use super::super::subsystem::Subsystem;
 use super::super::world::level_index;
 use super::super::world::with_world;
+use super::contacts::{self, Placing, Shape};
 use super::create_info;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
-    BlockState, Collider, ColliderBox, ColliderPose, Compound, EntityJoinLevelEvent, EntityPart,
-    EntityRef, EntitySpawn, Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
-    Holder, Registrar, RegistrationContext, RemovalReason, ServerHost, SpawnBody, Tag,
+    BlockState, ClientHost, Collider, ColliderBox, ColliderPose, Compound, EntityJoinLevelEvent,
+    EntityPart, EntityRef, EntitySpawn, Flow, GeneralEntityCategory, GeneralEntityTickEvent,
+    GeneralSavePolicy, Holder, Registrar, RegistrationContext, RemovalReason, ServerHost,
+    SpawnBody, Tag,
 };
 use create_engine::collider::{self, Aabb, Frame, Pose};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 /// `ControlledContraptionEntity`: bearings', windmills', clocks', pistons', pulleys' and
 /// elevators' structures.
@@ -69,7 +71,10 @@ struct Placed {
     /// Where its carrier stands and its boxes' turn, and where they go next (`apply_to`).
     at: [f64; 3],
     rotation: [f32; 4],
+    /// Where its boxes stood a tick before.
+    before: ([f64; 3], [f32; 4]),
     next: ([f64; 3], [f32; 4]),
+    shape: Arc<Shape>,
     /// Where its structure was at the end of the last tick.
     now: ([f64; 3], [f64; 4]),
     tick: i64,
@@ -194,6 +199,15 @@ impl Subsystem for Colliders {
             }
             Err(e) => crate::create_log!("[create] declaring carried_structure: {e:?}"),
         }
+        contacts::register(r);
+    }
+
+    fn client_tick(&self, host: &mut dyn ClientHost) {
+        contacts::client_pass(host);
+    }
+
+    fn client_reset(&self) {
+        contacts::client_reset();
     }
 
     fn world_closed(&self) {
@@ -201,6 +215,7 @@ impl Subsystem for Colliders {
         CARRIERS.with_borrow_mut(HashMap::clear);
         LOADED.with_borrow_mut(HashMap::clear);
         STRAYS.with_borrow_mut(Vec::clear);
+        contacts::world_closed();
     }
 
     /// A stand-in came back from its chunk's save: its structure takes it again as it places its
@@ -258,6 +273,22 @@ impl Subsystem for Colliders {
         for e in unclaimed {
             e.remove(&mut *lv.host, RemovalReason::Discarded);
         }
+        let placing: Vec<Placing> = PLACED.with_borrow(|m| {
+            m.iter()
+                .filter(|(k, _)| k.0 == dim)
+                .map(|(k, p)| Placing {
+                    carrier: p.entity,
+                    shape: p.shape.clone(),
+                    at: p.at,
+                    rotation: p.rotation,
+                    before: p.before,
+                    mounted: matches!(k.1, Owner::Cart(_)),
+                    next: Some(p.next),
+                })
+                .collect()
+        });
+        contacts::publish_carriers(lv, placing.iter().map(|p| p.carrier.id()).collect());
+        contacts::server_pass(lv, &placing);
     }
 }
 
@@ -286,6 +317,7 @@ pub fn apply_to(host: &mut dyn ServerHost, entity: EntityRef) {
         let p = m.get_mut(&key).filter(|p| p.entity == entity)?;
         let moved = p.own && p.at != p.next.0;
         let turned = p.rotation != p.next.1;
+        p.before = (p.at, p.rotation);
         (p.at, p.rotation) = p.next;
         Some((moved.then_some(p.at), turned.then_some(p.rotation)))
     }) else {
@@ -293,6 +325,7 @@ pub fn apply_to(host: &mut dyn ServerHost, entity: EntityRef) {
     };
     if let Some(rotation) = rotation {
         let _ = entity.set_collider_pose(host, ColliderPose::new(rotation, [0.0; 3]));
+        contacts::set_turn(host, entity, rotation);
     }
     if let Some(at) = at {
         entity.teleport_to(host, at, None);
@@ -346,6 +379,7 @@ fn take_away(lv: &mut ServerLevel<'_>, p: &Placed) {
         p.entity.remove(&mut *lv.host, RemovalReason::Discarded);
     } else {
         let _ = p.entity.set_collider(&mut *lv.host, None);
+        contacts::forget(&mut *lv.host, p.entity);
     }
 }
 
@@ -529,17 +563,34 @@ pub fn place(
     let same_boxes = last
         .as_ref()
         .is_some_and(|p| p.blocks == hash && (0..3).all(|i| (p.shift[i] - shift[i]).abs() < 1e-6));
-    if !same_boxes {
-        let boxes = boxes(lv, &blocks(), state, pose, shift);
-        let collider = Collider::new(boxes).with_rotation(was_turned);
-        if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {
-            crate::create_log!("[create] a moving structure's collider was refused: {e:?}");
-            if own {
-                entity.remove(&mut *lv.host, RemovalReason::Discarded);
+    let shape = match &last {
+        Some(p) if same_boxes => p.shape.clone(),
+        _ => {
+            let list = blocks();
+            let boxes = boxes(lv, &list, state, pose, shift);
+            let shape = Arc::new(Shape::new(
+                boxes
+                    .iter()
+                    .map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
+                    .collect(),
+                shift,
+                contacts::surfaces(&*lv.host, &list, state),
+            ));
+            let collider = Collider::new(boxes).with_rotation(was_turned);
+            if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {
+                crate::create_log!("[create] a moving structure's collider was refused: {e:?}");
+                if own {
+                    entity.remove(&mut *lv.host, RemovalReason::Discarded);
+                }
+                return;
             }
-            return;
+            contacts::set_shape(&mut *lv.host, entity, shape.clone());
+            if last.is_none() {
+                contacts::set_turn(&mut *lv.host, entity, was_turned);
+            }
+            shape
         }
-    }
+    };
     // The carrier moves in the next tick's entity phase, ahead of its structure's move at that
     // tick's end, so that what it carries stands where the structure's blocks will be.
     let reported = (at, pose.rotation());
@@ -557,7 +608,9 @@ pub fn place(
                 shift,
                 at: was_at,
                 rotation: was_turned,
+                before: last.as_ref().map_or((was_at, was_turned), |p| p.before),
                 next: (to, unit(turn)),
+                shape,
                 now: reported,
                 tick: now,
             },

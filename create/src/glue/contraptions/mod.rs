@@ -19,10 +19,11 @@
 //! windmills and clocks included.
 //!
 //! Entities stand on moving structures, walk into their sides and ride along as they move and
-//! turn (`colliders`, `ContraptionCollider.collideEntities`).
+//! turn (`colliders`, `ContraptionCollider.collideEntities`); their slime and beds bounce them,
+//! their ice slides them off when tilted and their ladders lift them (`contacts`).
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
-//! - A moving structure's blocks' contact effects are missing (`colliders`).
+//! - A moving structure's blocks have no step sounds or sprint particles (`contacts`).
 //! - A moving block cannot be clicked, and riders cannot sit on a moving structure's seats
 //!   (`Contraption.seats`): there is no moving entity to pick or ride. Contraption controls on a
 //!   structure an anchor draws (piston, gantry, pulley, bearing, windmill, elevator) are clicked
@@ -91,6 +92,7 @@ pub mod actor_draw;
 pub mod actors;
 mod bearings;
 pub mod colliders;
+pub mod contacts;
 use crate::glue::names::Named as _;
 pub(crate) use bearings::LAST_EXCEPTION;
 use bearings::set_exception;
