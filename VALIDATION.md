@@ -62,7 +62,7 @@ Commit `6753dd5a` (the patch applied unchanged), on Dev `814d486` (`dev-2026-12-
 | Single player, variable unset | the same source, rebuilt | both blocks read `Mod Git Commit: unknown`. Cargo recompiled `create` on each change of the variable (`Compiling create` in the build log), and `libcreate.so` holds the sha only in the first build |
 | Dedicated server as a survival player | server engine's `create` built with the variable set, client's with it unset | `Client Info`: `Mod Git Commit: unknown`; `Server Info`: `Mod Git Commit: 6753dd5a08c63d2da91c648dfd301a91b9feef3a`. The server block lists only GeckoLib as another mod, as in the `cs-port-debuginfo` run |
 
-Checks on this branch, `create/` (Rust 1.99.1): `cargo sunrise-mod check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` (489 glue tests) pass; `cargo test -p create-engine` passes (1309 engine tests). Only `create/debug_info.rs` changed in code, so the other rows of the Checks table were not run.
+Checks on this branch, `create/` (Rust 1.99.1): `cargo sunrise-mod check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` (489 glue tests) pass; `cargo test -p create-engine` passes (1309 engine tests). Only `create/src/glue/debug_info.rs` changed in code, so the other rows of the Checks table were not run.
 
 Not run: the release workflow, which `cargo sunrise-mod release` writes and which sets nothing.
 
