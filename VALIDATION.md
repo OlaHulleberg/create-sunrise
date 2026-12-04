@@ -46,6 +46,43 @@ Not run: a cart on a curve or slope (its turn is the replayed pose's, unit-teste
 `a_cart_board_stands_where_its_block_is_replayed`), an elevator's or a clockwork bearing's board, a carriage cut by a
 portal, and the frame time with many boards.
 
+## Clicks on moving deployers, depots, clock hands and carts (branch `t3/mounted-storage-deployer-depot-clicks`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (llvmpipe, CPU renderer), the mod
+staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=t3-mounted-clicks`), a creative single-player world.
+Clicks were the client's right click (`mouse right click`) aimed at the block's current place. Debug lines were used
+during the runs and removed before the commit. Screenshots are in `/root/hz/shots/t3/mounted-storage-deployer-depot-clicks/`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (516 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1385 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test` | Pass (173 + 1 tests) |
+
+| Case | Result |
+|---|---|
+| Bearing at 2 rpm carrying a lever, a depot and a deployer; 3 iron ingots in hand, the depot clicked | The depot took them, the hand emptied (`bearing_depot_ingots.png`); clicked again with an empty hand, they came back |
+| The same bearing's deployer, 2 diamonds in hand | The deployer held them; a wrench turned it to Punch and stayed in hand; an empty hand took the diamonds back |
+| The same bearing's lever | `powered=true` in the structure's states |
+| Clockwork bearing, a lever and a depot on the hour hand | The depot took 5 iron ingots, the lever turned on (`clock_hour_hand_lever_depot.png`) |
+| Cart assembler on a powered regular rail, a minecart carrying a lever, a depot and a deployer; the depot, lever and deployer clicked | Gold on the depot, the lever flipped and redrew, diamonds in the deployer (`cart_lever_depot_deployer.png`, `cart_lever_toggled.png`) |
+| The same cart pushed along the rail and clicked as it rolled | The depot swapped emerald for gold as it left the assembler's block, then the deployer gold for diamonds three blocks on |
+| Plain stone on a moving structure | No message sent; the click is cancelled (Create's `event.setCanceled(true)`) |
+| A bearing at 1 rpm carrying a deployer and a depot: 3 iron clicked into the deployer, a wrench on it, 2 gold clicked onto the depot; the game quit (it saves) and the world opened again | The gold still showed on the depot (`bearing_before_reload.png`, `bearing_after_reload.png`); empty-handed clicks took back the 3 iron from the deployer and the 2 gold from the depot |
+| The cart after the game was quit and reopened | Empty-handed clicks took back the 4 gold from its deployer and the 3 emeralds from its depot |
+| The cart pushed back over its assembler, now unpowered, after the items were clicked back in and a wrench clicked on the deployer | It put its blocks back: the depot with its 3 emeralds (`Items`). The deployer stood with an empty hand, and its 4 gold dropped as an item |
+| The bearing's motor removed, after clicks on its moving deployer | The bearing put its blocks back; the deployer stood with an empty hand, and its 3 iron dropped as an item |
+| Control, not clicked while moving: 2 diamonds put into a standing deployer by a right click, the deployer assembled on a bearing, the motor removed | The same: the 2 diamonds dropped and the deployer stood empty-handed. So a deployer's hand already drops when its structure is put back, whatever put the item there |
+
+The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload, and a deployer put back loses its state. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
+server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
+
 ## The stock keeper's request screen as a mod menu (branch `t3/stock-keeper-mod-menu-jei`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged

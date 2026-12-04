@@ -2139,8 +2139,9 @@ pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {
     DIRTY.with_borrow_mut(|m| m.retain(|(d, k), _| d.is_some_and(|d| d != dim) || keep(*k)));
 }
 
-/// A carried tank of contraption `key` changed (`SyncedMountedStorage.onChange`).
-fn mark_dirty(dim: usize, key: [i32; 3]) {
+/// A carried tank of contraption `key` changed (`SyncedMountedStorage.onChange`), or another
+/// of its block entities' data a click changed.
+pub(crate) fn mark_dirty(dim: usize, key: [i32; 3]) {
     let serial = DIRTY_SERIAL.get() + 1;
     DIRTY_SERIAL.set(serial);
     DIRTY.with_borrow_mut(|m| m.insert(home(dim, key), serial));
@@ -4349,10 +4350,33 @@ fn debug_controls(
     toggle_controls(lv, player, key, filter, None)
 }
 
-/// A player's click on the contraption controls block at offset `local` of the structure the
-/// client drew at `anchor` (a piston, rope pulley, bearing or windmill, or the shaft a gantry
-/// carriage started on): as `/create_debug controls .. block` on that block
-/// (`ContraptionControlsMovingInteraction`); on an elevator it picks the floor its client chose.
+/// A moving structure a player clicked: one an anchor keeps and draws (a piston, rope pulley,
+/// bearing, windmill, clock or elevator, or the shaft a gantry carriage started on), by the
+/// anchor and the key its contraption is kept under, or a cart's, by its contraption entity
+/// (and the block the cart is in).
+#[derive(Clone, Copy, Debug)]
+enum Clicked {
+    Anchored {
+        anchor: [i32; 3],
+        key: [i32; 3],
+    },
+    Cart {
+        key: [i32; 3],
+        rider: crate::platform::EntityRef,
+    },
+}
+
+impl Clicked {
+    fn key(self) -> [i32; 3] {
+        match self {
+            Clicked::Anchored { key, .. } | Clicked::Cart { key, .. } => key,
+        }
+    }
+}
+
+/// A player's click on the block at offset `local` of the structure the client drew at
+/// `anchor` (`ContraptionInteractionPacket`); on an elevator's controls, the floor its client
+/// chose.
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
@@ -4370,68 +4394,195 @@ pub(super) fn click_moving_controls(
     })
     .flatten();
     let key = gantry.unwrap_or(anchor);
-    if !in_click_reach(lv, player, key) {
+    click_moving(lv, player, Clicked::Anchored { anchor, key }, local, target);
+}
+
+/// A player's click on the block at offset `local` of the structure riding the cart whose
+/// contraption entity (its rider) is `rider` on this level.
+pub(crate) fn click_cart(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    rider: u32,
+    local: [i32; 3],
+) {
+    let Some((key, rider)) = crate::glue::trains::cart_key_of(lv, rider) else {
+        return;
+    };
+    click_moving(lv, player, Clicked::Cart { key, rider }, local, None);
+}
+
+/// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
+/// within reach, the block's `MovingInteractionBehaviour` (`moving_use::interactor`) takes the
+/// click; the player swings when it was handled.
+fn click_moving(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    clicked: Clicked,
+    local: [i32; 3],
+    target: Option<i32>,
+) {
+    use create_engine::moving_use::{self as mu, Interactor};
+    let key = clicked.key();
+    if player.is_spectator(&*lv.host) != Some(false) || !in_click_reach(lv, player, clicked, local)
+    {
         return;
     }
-    if click_simple(lv, player, anchor, key, local) {
+    let Some(blocks) = clicked_blocks(lv, clicked) else {
         return;
-    }
-    if super::lifts::elevator_controls_clicked(lv, player, anchor, local, target) {
+    };
+    let Some(&(_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
         return;
+    };
+    let Some(text) = lv.host.block_state_string(state) else {
+        return;
+    };
+    let (name, _) = states::split(&text);
+    let block = create_info(super::num(state)).map(|(b, _)| b);
+    let tags = lv.host.tags();
+    let kind = mu::interactor(name, block, |tag| {
+        crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)
+    });
+    let handled = match kind {
+        Some(Interactor::Simple(_)) => click_simple(lv, player, clicked, local, &blocks),
+        Some(Interactor::Controls) => {
+            if let Clicked::Anchored { anchor, .. } = clicked
+                && super::lifts::elevator_controls_clicked(lv, player, anchor, local, target)
+            {
+                return;
+            }
+            toggle_controls(lv, Some(player), key, None, Some(local));
+            return;
+        }
+        Some(Interactor::Deployer) => click_deployer(lv, player, clicked, local),
+        Some(Interactor::Depot) => click_depot(lv, player, clicked, local),
+        None => false,
+    };
+    if handled && let Some(l) = lv.host.living(player.entity()) {
+        let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
     }
-    toggle_controls(lv, Some(player), key, None, Some(local));
 }
 
 /// The blocks of the moving structure keyed at `key` (a piston, a gantry carriage's start, a
-/// bearing or windmill, a rope or elevator pulley), for `f` to read or change.
+/// bearing or windmill, a clock's hands, a rope or elevator pulley), each list of them (a
+/// clock's hour hand, then its minute hand) for `f` to read or change.
 fn with_structure_blocks<R>(
     dim: usize,
     key: [i32; 3],
-    f: impl FnOnce(&mut Vec<([i32; 3], u32)>) -> R,
+    f: impl FnOnce(&mut [&mut Vec<([i32; 3], u32)>]) -> R,
 ) -> Option<R> {
     with_world(|w| {
         let d = &mut w.dims[dim];
         if let Some(m) = d.pistons.get_mut(&key) {
-            return Some(f(&mut m.blocks));
+            return Some(f(&mut [&mut m.blocks]));
         }
         if let Some(g) = d.gantries.iter_mut().find(|g| g.start == key) {
-            return Some(f(&mut g.blocks));
+            return Some(f(&mut [&mut g.blocks]));
         }
         if let Some(m) = d.windmills.get_mut(&key) {
-            return Some(f(&mut m.blocks));
+            return Some(f(&mut [&mut m.blocks]));
         }
         if let Some(p) = d.lifts.pulleys.get_mut(&key) {
-            return Some(f(&mut p.blocks));
+            return Some(f(&mut [&mut p.blocks]));
         }
         if let Some(e) = d.lifts.elevators.get_mut(&key) {
-            return Some(f(&mut e.blocks));
+            return Some(f(&mut [&mut e.blocks]));
+        }
+        if let Some(c) = d.lifts.clocks.get_mut(&key) {
+            return Some(match &mut c.minute {
+                Some((_, minute)) => f(&mut [&mut c.hour, minute]),
+                None => f(&mut [&mut c.hour]),
+            });
         }
         None
     })
     .flatten()
 }
 
-/// `ContraptionInteractionPacket.handle` for a lever, a wooden door, trapdoor or fence gate at
-/// offset `local` of the moving structure keyed at `key`, which the anchor at `anchor` draws:
-/// the block changes in the structure and for its clients
-/// (`SimpleBlockMovingInteraction`), the sound plays at the player for the others, and the
-/// player swings. False when that block is none of these.
+/// The blocks of the structure `clicked` with their states, by offset.
+fn clicked_blocks(
+    lv: &mut ServerLevel<'_>,
+    clicked: Clicked,
+) -> Option<Vec<([i32; 3], crate::platform::BlockState)>> {
+    match clicked {
+        Clicked::Anchored { key, .. } => {
+            let blocks = with_structure_blocks(lv.dim, key, |lists| {
+                lists
+                    .iter()
+                    .flat_map(|l| l.iter().copied())
+                    .collect::<Vec<_>>()
+            })?;
+            Some(
+                blocks
+                    .into_iter()
+                    .filter_map(|(o, s)| Some((o, super::unnum(s)?)))
+                    .collect(),
+            )
+        }
+        Clicked::Cart { rider, .. } => crate::glue::trains::cart_states(lv, rider),
+    }
+}
+
+/// The blocks of the structure `clicked` at these offsets are now these states
+/// (`setContraptionBlockData`): kept, and sent to its clients.
+fn set_clicked_blocks(
+    lv: &mut ServerLevel<'_>,
+    clicked: Clicked,
+    changed: &[([i32; 3], crate::platform::BlockState)],
+) {
+    match clicked {
+        Clicked::Anchored { anchor, key } => {
+            let dim = lv.dim;
+            with_structure_blocks(dim, key, |lists| {
+                for (at, s) in changed {
+                    for l in lists.iter_mut() {
+                        if let Some(e) = l.iter_mut().find(|(o, _)| o == at) {
+                            e.1 = super::num(*s);
+                        }
+                    }
+                }
+            });
+            mark_pos_unsaved(dim, key);
+            for (at, s) in changed {
+                if let Some(text) = lv.host.block_state_string(*s) {
+                    super::draw::restate(lv, anchor, *at, &text);
+                }
+            }
+        }
+        Clicked::Cart { rider, .. } => crate::glue::trains::set_cart_states(lv, rider, changed),
+    }
+}
+
+/// `f` on what the block entities of the structure `clicked` hold ([`HELD`], under the key it
+/// gives `f`: a cart's are lent there for the while); what changed is kept and sent to its
+/// clients (`Contraption.updateTags`).
+fn with_clicked_held<R>(
+    lv: &mut ServerLevel<'_>,
+    clicked: Clicked,
+    f: impl FnOnce(&mut ServerLevel<'_>, [i32; 3]) -> R,
+) -> Option<R> {
+    match clicked {
+        Clicked::Anchored { anchor, key } => {
+            let r = f(lv, key);
+            mark_pos_unsaved(lv.dim, key);
+            super::draw::reshow_entities(lv, anchor, key);
+            Some(r)
+        }
+        Clicked::Cart { rider, .. } => crate::glue::trains::with_cart_held(lv, rider, f),
+    }
+}
+
+/// `SimpleBlockMovingInteraction` for a lever, a wooden door, trapdoor or fence gate at offset
+/// `local` of the structure `clicked`, whose blocks are `blocks`: the block changes in the
+/// structure and for its clients, and the sound plays at the player for the others. False when
+/// the block stays as it was.
 fn click_simple(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    anchor: [i32; 3],
-    key: [i32; 3],
+    clicked: Clicked,
     local: [i32; 3],
+    blocks: &[([i32; 3], crate::platform::BlockState)],
 ) -> bool {
-    let dim = lv.dim;
-    let Some(blocks) = with_structure_blocks(dim, key, |b| b.clone()) else {
-        return false;
-    };
-    let states: Vec<([i32; 3], crate::platform::BlockState)> = blocks
-        .iter()
-        .filter_map(|(o, s)| Some((*o, super::unnum(*s)?)))
-        .collect();
-    let Some(outcome) = super::draw::simple_click(&*lv.host, local, &states) else {
+    let Some(outcome) = super::draw::simple_click(&*lv.host, local, blocks) else {
         return false;
     };
     let block_states = lv.host.block_states();
@@ -4439,24 +4590,12 @@ fn click_simple(
         .flips
         .iter()
         .filter_map(|f| {
-            let (_, s) = states.iter().find(|(o, _)| *o == f.at)?;
+            let (_, s) = blocks.iter().find(|(o, _)| *o == f.at)?;
             let value = if f.value { "true" } else { "false" };
             Some((f.at, s.with(&block_states, f.property, value).ok()?))
         })
         .collect();
-    with_structure_blocks(dim, key, |b| {
-        for (at, s) in &changed {
-            if let Some(e) = b.iter_mut().find(|(o, _)| o == at) {
-                e.1 = super::num(*s);
-            }
-        }
-    });
-    mark_pos_unsaved(dim, key);
-    for (at, s) in &changed {
-        if let Some(text) = lv.host.block_state_string(*s) {
-            super::draw::restate(lv, anchor, *at, &text);
-        }
-    }
+    set_clicked_blocks(lv, clicked, &changed);
     if let Some((sound, pitch)) = outcome.sound
         && let Some(feet) = player.entity().position(&*lv.host)
     {
@@ -4474,8 +4613,104 @@ fn click_simple(
             Some(player),
         );
     }
-    if let Some(l) = lv.host.living(player.entity()) {
-        let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+    true
+}
+
+/// `DeployerMovingInteraction` on the deployer at offset `local` of the structure `clicked`: a
+/// wrench turns its mode over; anything else, an empty hand too, swaps the player's stack with
+/// the deployer's. False for a deployer the structure does not run (`actor.right` null).
+fn click_deployer(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    clicked: Clicked,
+    local: [i32; 3],
+) -> bool {
+    use create_engine::moving_use::{DeployerClick, deployer_click};
+    let hand = crate::platform::Hand::Main;
+    let held = crate::glue::items::held(&*lv.host, player, hand);
+    let wrench = held
+        .as_ref()
+        .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, s) == "create:wrench");
+    with_clicked_held(lv, clicked, |lv, key| {
+        let dim = lv.dim;
+        let Some(mut d) = with_held(dim, key, local, |data| data.deployer.take()).flatten() else {
+            return false;
+        };
+        match deployer_click(wrench, d.mode) {
+            DeployerClick::Mode(mode) => d.mode = mode,
+            DeployerClick::Swap => {
+                let theirs = crate::glue::processing::deployer_held_stack(&d, |id, n| {
+                    crate::glue::processing::stacks::stack(&*lv.host, id, n)
+                });
+                if crate::glue::items::set_held(&mut *lv.host, player, hand, theirs) {
+                    crate::glue::processing::set_deployer_held(&*lv.host, &mut d, held.as_ref());
+                }
+            }
+        }
+        with_held(dim, key, local, |data| data.deployer = Some(d));
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// `MountedDepotInteractionBehaviour` on the depot at offset `local` of the structure
+/// `clicked`: its stack and the player's swap (none when both are empty), and it plops where
+/// the depot is now.
+fn click_depot(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    clicked: Clicked,
+    local: [i32; 3],
+) -> bool {
+    let hand = crate::platform::Hand::Main;
+    let held = crate::glue::items::held(&*lv.host, player, hand);
+    let swapped = with_clicked_held(lv, clicked, |lv, key| {
+        let dim = lv.dim;
+        let on_depot = with_held(dim, key, local, |data| {
+            data.slots.first().cloned().flatten()
+        })
+        .flatten();
+        if !create_engine::moving_use::depot_swaps(on_depot.is_none(), held.is_none()) {
+            return false;
+        }
+        if !crate::glue::items::set_held(&mut *lv.host, player, hand, on_depot) {
+            return false;
+        }
+        let put = held.clone();
+        let kept = with_held(dim, key, local, |data| {
+            if data.slots.is_empty() {
+                data.slots.push(None);
+            }
+            data.slots[0] = put.clone();
+        });
+        if kept.is_none() {
+            HELD.with_borrow_mut(|m| {
+                m.entry(home(dim, key)).or_default().push((
+                    local,
+                    BlockData {
+                        slots: vec![put],
+                        block: Some(Block::Depot),
+                        ..BlockData::default()
+                    },
+                ));
+            });
+        }
+        true
+    })
+    .unwrap_or(false);
+    if swapped && let Some((holder, carried, place)) = take_carried(lv, clicked.key()) {
+        let at = place(local);
+        put_carried(lv, clicked.key(), holder, carried);
+        let (sound, volume, pitch) = create_engine::moving_use::DEPOT_PLOP;
+        let _ = lv.level.play_sound(
+            &mut *lv.host,
+            sound,
+            center(at),
+            crate::platform::SoundSource::Blocks,
+            volume,
+            pitch,
+            None,
+        );
     }
     true
 }
@@ -4487,32 +4722,47 @@ fn click_simple(
 fn in_click_reach(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
-    key: [i32; 3],
+    clicked: Clicked,
+    local: [i32; 3],
 ) -> bool {
-    let dim = lv.dim;
-    let turning = with_world(|w| w.dims[dim].windmills.contains_key(&key)).unwrap_or(false);
+    let (dim, key) = (lv.dim, clicked.key());
+    let turning = matches!(clicked, Clicked::Anchored { .. })
+        && with_world(|w| {
+            let d = &w.dims[dim];
+            d.windmills.contains_key(&key) || d.lifts.clocks.contains_key(&key)
+        })
+        .unwrap_or(false);
+    // A clock's hands are two structures (`ClockworkContraption`): the one clicked.
+    let offsets = |lists: &mut [&mut Vec<([i32; 3], u32)>]| -> Vec<[i32; 3]> {
+        let list = lists
+            .iter()
+            .find(|l| l.iter().any(|(o, _)| *o == local))
+            .or(lists.first());
+        list.map(|l| l.iter().map(|(o, _)| *o).collect())
+            .unwrap_or_default()
+    };
     let (origin, blocks, swept) = if turning {
         let Some(facing) = super::create_info(lv.block(key)).and_then(|(_, i)| i.facing) else {
             return false;
         };
-        let Some(blocks) = with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect())
-        else {
+        let Some(blocks) = with_structure_blocks(dim, key, offsets) else {
             return false;
         };
         let step = facing.offset();
         let axis = (0..3).find(|&i| step[i] != 0).unwrap_or(1);
         (add(key, step).map(f64::from), blocks, Some((axis, step)))
-    } else if let Some(blocks) =
-        with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect::<Vec<_>>())
-    {
+    } else if let Clicked::Cart { rider, .. } = clicked {
+        let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, rider) else {
+            return false;
+        };
+        (pos, blocks, Some((1, [0; 3])))
+    } else if let Some(blocks) = with_structure_blocks(dim, key, offsets) {
         let Some((holder, carried, place)) = take_carried(lv, key) else {
             return false;
         };
         let origin = place([0; 3]).map(f64::from);
         put_carried(lv, key, holder, carried);
         (origin, blocks, None)
-    } else if let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, key) {
-        (pos, blocks, Some((1, [0; 3])))
     } else {
         return false;
     };

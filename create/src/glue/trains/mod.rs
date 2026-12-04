@@ -83,6 +83,7 @@ pub(super) mod station_map;
 mod station_screen;
 mod structure;
 mod structure_renderer;
+pub(crate) use structure_renderer::for_each_cart;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
 mod tracks;
@@ -90,7 +91,10 @@ mod tracks;
 pub(crate) use cargo::key as cargo_key;
 
 pub use carts::{CONTRAPTION, Carts, assembler_mode, set_assembler_mode};
-pub(crate) use carts::{cart_blocks, put_cart_carried, take_cart_carried};
+pub(crate) use carts::{
+    cart_blocks, cart_key_of, cart_states, put_cart_carried, set_cart_states, take_cart_carried,
+    with_cart_held,
+};
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;
 pub use railway::Trains;

@@ -508,6 +508,35 @@ thread_local! {
     static PARSED: RefCell<HashMap<u32, Parsed>> = RefCell::new(HashMap::new());
 }
 
+/// The carts' structures this client drew in the last tick, for a click's ray
+/// (`ContraptionHandlerClient`): each rider's id, where its actors keep their state, the pivot
+/// its last frame stood it at, its turns (`OrientedContraptionEntity.applyLocalTransforms` at
+/// this tick, outermost first) and its blocks.
+pub(crate) fn for_each_cart(
+    mut f: impl FnMut(u32, [i32; 3], [f64; 3], &[([f32; 3], f32); 3], &[Drawn]),
+) {
+    let stood: Vec<(u32, [f64; 3], CartPose)> = {
+        let s = shared();
+        s.entries
+            .iter()
+            .filter(|(_, e)| s.tick.saturating_sub(e.seen) <= 1)
+            .filter_map(|(id, e)| e.stood.map(|(pivot, pose)| (*id, pivot, pose)))
+            .collect()
+    };
+    PARSED.with_borrow(|parsed| {
+        for (id, pivot, pose) in stood {
+            let Some(p) = parsed.get(&id) else {
+                continue;
+            };
+            if p.shown.subject != Subject::Cart {
+                continue;
+            }
+            let turns = mounted::view_turns(pose.yaw, pose.pitch, pose.initial, 1.0);
+            f(id, p.anchor, pivot, &turns, &p.blocks);
+        }
+    });
+}
+
 /// The client left its world.
 pub fn reset() {
     let mut s = shared();

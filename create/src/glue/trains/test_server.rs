@@ -10,12 +10,12 @@ use crate::platform::testing::FakeHost;
 use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hooks,
-    Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, PushReaction, Registrar,
-    RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody, StackWriteError,
-    StartRidingRefusal, StateConstraint, Tags, TransactionContext, TransactionScopeError,
-    TriggerCriterionError,
+    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hand,
+    Hooks, Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError,
+    LevelRef, LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, PushReaction,
+    Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody,
+    StackWriteError, StartRidingRefusal, StateConstraint, Tags, TransactionContext,
+    TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -273,6 +273,10 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The players a test placed, by UUID, and where they stand: living entities with hands.
+    pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
+    /// The players a test made spectators.
+    pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The engine's index of the level the fake one stands for: where the mod is told of writes.
     dim: usize,
 }
@@ -333,6 +337,8 @@ impl TestServer {
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             held_notices: None,
+            standing: Vec::new(),
+            spectators: Vec::new(),
             dim: 0,
         }
     }
@@ -505,6 +511,7 @@ crate::platform::__mod_api_impl_host_areas!(
         block_entities,
         block_states,
         items,
+        living,
         mod_state,
         players,
         tags
@@ -520,6 +527,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_physics,
         entity_position,
         entity_riding,
+        entity_sight,
         items,
         keys,
         level_blocks,
@@ -529,7 +537,9 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_entities,
         level_ticking,
         level_time,
+        living,
         minecarts,
+        player_modes,
         player_world
     )
 );
@@ -549,6 +559,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_effects,
         level_entities,
         level_spawning,
+        living,
         player_progress
     )
 );
@@ -596,6 +607,14 @@ impl EntitiesHost for TestServer {
 
     fn entity(&self, id: u32) -> Option<EntityRef> {
         self.fake.entity(id)
+    }
+}
+
+/// The placed players are the fake level's only living entities.
+impl LivingHost for TestServer {
+    fn living(&self, entity: EntityRef) -> Option<crate::platform::LivingRef> {
+        self.standing(entity)
+            .map(|_| crate::platform::LivingRef::new(entity))
     }
 }
 
@@ -1151,6 +1170,11 @@ impl LevelBlocksBackendMut for TestServer {
 
 /// The fake level's shapes: a full cube, none for a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
+    /// The fake level answers no sight line: nothing is known to block it.
+    fn level_line_of_sight(&self, _: LevelRef, _: [f64; 3], _: [f64; 3]) -> Option<bool> {
+        None
+    }
+
     /// Every face of a full cube is sturdy.
     fn level_block_face_sturdy(
         &self,
@@ -1326,6 +1350,7 @@ impl EntityPositionBackend for TestServer {
             .iter()
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.pos)
+            .or_else(|| self.standing_at(entity))
     }
 
     fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
@@ -1333,6 +1358,97 @@ impl EntityPositionBackend for TestServer {
             .iter()
             .find(|(e, _)| *e == entity)
             .map(|(_, r)| *r)
+    }
+}
+
+impl TestServer {
+    /// The placed player who is `entity`, and where they stand.
+    fn standing(&self, entity: EntityRef) -> Option<(u128, [f64; 3])> {
+        self.standing
+            .iter()
+            .find(|(uuid, _)| {
+                self.fake
+                    .player(*uuid)
+                    .is_some_and(|p| p.entity() == entity)
+            })
+            .copied()
+    }
+
+    fn standing_at(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        self.standing(entity).map(|(_, at)| at)
+    }
+
+    /// The inventory slot of a placed player's `hand`.
+    fn hand_slot(&self, uuid: u128, hand: Hand) -> Option<i32> {
+        let player = self.fake.players.get(uuid)?;
+        Some(match hand {
+            Hand::Main => player.selected_slot as i32,
+            Hand::Off => -106,
+        })
+    }
+}
+
+/// A placed player's hands are their fake inventory's slots; their attributes are the
+/// defaults.
+impl LivingBackend for TestServer {
+    fn living_attribute_value(&self, _: crate::platform::LivingRef, _: &str) -> Option<f64> {
+        None
+    }
+
+    fn living_hand_item(
+        &self,
+        living: crate::platform::LivingRef,
+        hand: Hand,
+        read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+    ) -> Option<()> {
+        let (uuid, _) = self.standing(living.entity())?;
+        let slot = self.hand_slot(uuid, hand)?;
+        if let Some(stack) = self.fake.players.get(uuid)?.slots.get(&slot) {
+            read(ItemStackView::from_stack(stack));
+        }
+        Some(())
+    }
+}
+
+impl LivingClientBackend for TestServer {}
+
+impl LivingBackendMut for TestServer {
+    /// Swinging shows nothing in the fake level.
+    fn living_swing(&mut self, _: crate::platform::LivingRef, _: Hand, _: bool) -> bool {
+        true
+    }
+
+    fn living_set_hand_item(
+        &mut self,
+        living: crate::platform::LivingRef,
+        hand: Hand,
+        stack: Option<ItemStack>,
+    ) -> Result<bool, StackWriteError> {
+        let Some((uuid, _)) = self.standing(living.entity()) else {
+            return Ok(false);
+        };
+        let Some(slot) = self.hand_slot(uuid, hand) else {
+            return Ok(false);
+        };
+        let slots = &mut self.fake.players.get_mut(uuid).unwrap().slots;
+        match stack.filter(|s| s.count() > 0) {
+            Some(stack) => slots.insert(slot, stack),
+            None => slots.remove(&slot),
+        };
+        Ok(true)
+    }
+}
+
+/// A player's eyes are 1.62 above their feet (`Player.STANDING_DIMENSIONS`).
+impl EntitySightBackend for TestServer {
+    fn entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        self.standing_at(entity).map(|[x, y, z]| [x, y + 1.62, z])
+    }
+}
+
+impl PlayerModesBackend for TestServer {
+    fn player_is_spectator(&self, player: PlayerRef) -> Option<bool> {
+        Some(self.spectators.contains(&player.entity()))
     }
 }
 
