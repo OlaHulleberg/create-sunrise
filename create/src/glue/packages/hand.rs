@@ -198,8 +198,8 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 .hang(pos, connection, chain_pos, super::parcel(stack))
                 .is_ok()
         });
-        if hung {
-            let _ = items::use_one(host, player, Hand::Main);
+        if hung && !items::use_one(host, player, Hand::Main) {
+            with(dim, |pk| pk.chains.take(pos, connection, chain_pos));
         }
         return;
     }
