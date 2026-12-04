@@ -395,6 +395,12 @@ impl MenuPart for ScheduleMenu {
             event.may_pickup = false;
         }
     }
+
+    /// `HeldItemGhostItemMenu.canTakeItemForPickAll`: the double click's gather leaves the
+    /// held schedule where it is.
+    fn menu_pick_all(&self, host: &dyn Host, event: &mut crate::platform::MenuPickAllEvent<'_>) {
+        crate::glue::items::filters::pick_all_keeps_the_held(host, event);
+    }
 }
 
 pub fn tick_client(host: &mut dyn ClientHost) {

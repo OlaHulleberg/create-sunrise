@@ -143,6 +143,67 @@ The last case is the limit found: the port's placed source still flows, because 
 
 Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torch replaced by the water state drops `minecraft:torch` at the block's centre, `destroy_block` is never called, and the cell holds the water state.
 
+## A double click's gather leaves the ghost-item menus alone (#737 row U, branch `ghost-menu-pick-all-guard`)
+
+Checks in `create/` on 814d486: `cargo sunrise-mod check` pass, `cargo +1.99.1 fmt --check` pass,
+`cargo +1.99.1 clippy --locked --all-targets -- -D warnings` pass, `cargo +1.99.1 test --locked`
+pass (460 glue tests), `cargo +1.99.1 test --locked -p create-engine` pass (1282 engine tests,
+including `a_hotbar_slot_holds_the_menu_only_while_it_is_the_selected_one`),
+`cargo-sunrise-mod-814d486 build` pass.
+
+In game on Dev `814d486`, a headless Xvfb client (llvmpipe, 1280x720, GUI scale 3) in a creative world.
+A double click needs two window mouse presses within 250 ms, and `sunrise-ctl click-slot`/`click-at`
+send one click each, so the two presses were sent with XTest (`libXtst` through Python `ctypes`) at the
+slot's window pixels. The mod menus were opened from the hand, their ghost slots filled with a click on a
+carried stack, and the player kept a 64 and a 5 stack of oak planks (or two filters, two controllers, two
+schedules) for the gather.
+
+Create at `b62e837`: `GhostItemMenu.canTakeItemForPickAll` (`foundation/gui/menu/GhostItemMenu.java:41`)
+returns `slotIn.container == playerInventory`, so a ghost slot never feeds the gather;
+`HeldItemGhostItemMenu.canTakeItemForPickAll` (`HeldItemGhostItemMenu.java:40-42`) also refuses
+`isInSlot(slot.index)`, the hotbar slot holding the item the menu was opened for; and the attribute filter
+refuses its selected slot 37 (`AttributeFilterMenu.java:100-104`). The menus at `b62e837` are
+`FilterMenu.java:15`, `AttributeFilterMenu.java:25` and `PackageFilterMenu.java:14` (all through
+`AbstractFilterMenu.java:12`), the held-item `LinkedControllerMenu.java:16` and `ScheduleMenu.java:16`, and
+the plain ghost menus `BlueprintMenu.java:33`, `FactoryPanelSetItemMenu.java:20` and
+`RedstoneRequesterMenu.java:25`.
+
+The port opens four of them as menus (`create/data/create/sunrise/menu/`): `create:filter`,
+`create:attribute_filter`, `create:linked_controller` and `create:schedule`. The package filter is the stock
+glue's own screen with no menu, and the blueprint, requester and factory-panel menus are not ported, so
+there is no ghost slot there to guard.
+
+On `main` before the change every ghost menu already kept its ghost items on a double click, because
+`menu_slot_rules` sets `may_pickup = false` for the menu's `Main` container
+(`items/filter_screen.rs:544-555`, `items/controller_screen.rs:88-97`, `trains/schedule_screen.rs:388-398`).
+The game asks `canTakeItemForPickAll` only after that pickup rule allows the slot: a temporary debug line in
+`pick_all_keeps_the_held` showed the hook asked for the player slots (`create:filter` slot 3,
+`create:attribute_filter` slot 5, `create:linked_controller` slot 3, `create:schedule` slot 5) and never for
+the ghost slots, on the client's prediction thread; the line was removed. What `may_pickup` does not cover is
+the slot holding the item itself: `HeldItemGhostItemMenu` refuses it, and a filter, attribute filter or
+schedule stacks, so the client's predicted gather takes it until the server's own click (which already
+refuses it, `ghost_menu::Menu::pickup_all`) corrects the menu. `create:linked_controller` has
+`max_stack_size: 1` (`data/create/sunrise/item/linked_controller.json`), so a gather can never add one and
+never asks.
+
+The change: `menu_pick_all` on the filter and attribute filter menus (`FilterScreen`) and on the schedule
+(`ScheduleMenu`) refuses the gather from the player slot the player's hotbar holds. Both it and the server's
+own click ask the engine's `ghost_menu::keeps_held` (`HeldItemGhostItemMenu.isInSlot`), so the prediction and
+the server decide the held slot with one rule.
+
+| Case | Result |
+|---|---|
+| List filter, ghost plank 1, 64 and 5 oak planks, empty cursor, double click the 5 | Cursor 64, the 64 stack 5, the ghost plank 1: the ghost slot gave nothing up, and an ordinary gather still works (`shots/ghost-pick-all/01-filter-before.png`, `02-filter-after.png`) |
+| Attribute filter, reference ghost plank 1 and selected ghost name tag 1, the same two stacks, double click the 5 | Cursor 64, the 64 stack 5, both ghost slots kept (`05-attribute-before.png`, `06-attribute-after.png`) |
+| Linked controller, ghost plank 1, 64 and 5 planks, double click the 5 | Cursor 64, the 64 stack 5, the ghost plank 1 (`07-controller-ghost-before.png`, `08-controller-ghost-after.png`) |
+| List filter with a second filter in the inventory, double click the second | Cursor 1 filter, the second slot empty, the held filter still in the hotbar: the gather left it (`03-filter-held-before.png`, `04-filter-held-after.png`) |
+| Schedule with a second schedule in the inventory, double click the second | Cursor 1 schedule, the held schedule still in the hotbar (`13-schedule-held-before.png`, `14-schedule-held-after.png`). The menu's item-condition ghost slots were not populated: the editor's item slot needs an item instruction, and the shared `menu_slot_rules` refuses the menu's `Main` slots as the other menus do |
+| Linked controller with a second controller in the inventory, double click the second | Cursor 1 controller, the held controller kept (`09-controller-held-before.png`, `10-controller-held-after.png`): an unstackable item's gather has no room, so no slot is asked |
+
+Not run: a second client and real network latency (the prediction was checked in single player); the
+attribute filter's held item (the same `FilterScreen` path as the filter); the schedule's ghost slots while
+editing an item instruction; the package filter (no menu); the blueprint, requester and factory-panel menus
+(not ported).
 
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 

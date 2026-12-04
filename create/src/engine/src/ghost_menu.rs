@@ -119,6 +119,12 @@ pub fn inventory_index(index: usize) -> usize {
     if index < 27 { index + 9 } else { index - 27 }
 }
 
+/// `HeldItemGhostItemMenu.isInSlot`: the hotbar slot holding the stack the menu is of. Slots
+/// are the player's inventory indices, the hotbar's 0..9 first.
+pub fn keeps_held(slot: usize, selected: usize) -> bool {
+    slot == selected
+}
+
 impl<S: Stack> Menu<S> {
     pub fn new(
         kind: Kind,
@@ -181,7 +187,7 @@ impl<S: Stack> Menu<S> {
 
     /// `HeldItemGhostItemMenu.isInSlot`: the hotbar slot holding the stack the menu is of.
     fn held_slot(&self, index: usize) -> bool {
-        index >= 27 && index - 27 == self.selected
+        index >= 27 && keeps_held(inventory_index(index), self.selected)
     }
 
     /// `AbstractContainerMenu.clicked` with the menus' overrides: what the player's click on
@@ -733,6 +739,26 @@ mod tests {
         assert_eq!(m.inventory[11], None);
         assert_eq!(m.inventory[10], Some(dirt(8)));
         assert_eq!(m.inventory[0], Some(filter()));
+    }
+
+    #[test]
+    fn a_hotbar_slot_holds_the_menu_only_while_it_is_the_selected_one() {
+        assert!(keeps_held(3, 3));
+        assert!(!keeps_held(3, 4));
+        // An inventory slot above the hotbar is never the held one.
+        assert!(!keeps_held(12, 3));
+
+        let mut inventory = vec![None; 36];
+        inventory[0] = Some(dirt(1));
+        inventory[11] = Some(dirt(1));
+        let mut m = Menu::new(Kind::Filter, Vec::new(), inventory, 0);
+        assert!(m.held_slot(27));
+        assert!(!m.held_slot(28));
+        m.carried = Some(dirt(1));
+        m.click(1, 0, Click::PickupAll);
+        assert_eq!(m.inventory[0], Some(dirt(1)));
+        assert_eq!(m.inventory[11], None);
+        assert_eq!(m.carried, Some(dirt(2)));
     }
 
     /// A linked controller held in hotbar slot 0, with dirt in inventory slot 9 (menu slot 0).
