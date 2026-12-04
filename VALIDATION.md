@@ -194,6 +194,24 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 
+## Rendering declarations: metal ladder face rules, weathered window sheets, CT schema findings (Part of #294, branch `t3/rendering-declarations-and-draws-port`)
+
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`, GPU Weston, single-player creative then spectator), shots in
+`/root/hz/shots/t3/rendering-declarations-and-draws-port/`. Connected-texture rule edits were tried on the staged copy only and reloaded with F3+T.
+
+| Check | Result |
+|---|---|
+| Metal ladders: a stack of three brass ladders, an oak ladder under a copper one, a lone andesite one, on stone bricks | Only the top ladder of a stack draws its hoops (`MetalLadderBlock.skipRendering` UP below a `LadderBlock`); the copper ladder over the oak one keeps them (`ladders_front.png`, `ladders_side.png`) |
+| A brass ladder `/setblock` with air behind it beside one with glass behind it | Beside air its rails' sides are skipped; beside glass they are drawn (`ladder_glass_vs_air.png`, `ladder_air_behind_east.png`), so the rule's `facts.is_air` is read |
+| Panes in rows and columns (horizontal framed glass, industrial iron window), both sides; the rule without and with `orient: texture` | Both join along the row from every side and draw the same (`panes_grid.png`, `before_grid.png`, `after_grid.png`); a different table on the same rule changed the drawing (`reload_check_table.png`), so the reload applied. The panes keep the default orientation |
+| A wall of 28 weathered iron windows, four lone ones, and a row of three weathered panes with the generated rules | Each position draws one of the four sheets, joined across sheets (`weathered_compare.png`, `weathered_weight_probe.png`) |
+| Display link on a target block, bound to a nixie tube (`create_debug display_link`), `tick freeze`, rebind, `tick step 1` and `3` | The bulb glows additively one tick after the pulse and is gone four ticks later (`bulb_compare.png`) |
+| Clockwork bearing on a creative motor, two planks and a stone glued, day time 9000, 12000, 13500 | The top turns with the hour hand: 45° between 12000 and 13500, flush with the planks (`clockwork_compare.png`, `clockwork_top_compare.png`) |
+| A brass tunnel top rule with `connect_group: true`, two `/setblock` tunnels (no group published) | Both draw the sheet's lone tile with the distribution mark, where Create draws the plain top (`tunnel_compare.png`): left out |
+| CT rule loader errors for unknown keys and values (`ct_schema_probe_log.txt`) | Rule fields `method` (only `table`), `blocks`, `tag`, `sprites`, `faces`, `connect`, `connect_group`, `orient` (`default`, `axis`, `texture`), `sheet`, `table`, `weight` (i32); `connect` is `block`, `state` or objects of `tag`, `same`, `height` (`same`, `higher`, `lower`, `above`, `side`, `of`); tables `tests`, `cover`, `grid`, `tiles` |
+
+Not checked: a display board's text alpha (not changed); copper roofs, pillar sides and other `height`/`same` joins (not ported).
+
 ## Quill follow-ups: one too-large text, a silent convert, no stale glue (#774, #775 notes, branch `cs-integrator-quill-followups`)
 
 Stacked on `cs-integrator-client-quill-glue`. The debug command's and the table's too-large lines are now built from the same key/English parts as the chat lines (`too_large_parts`); a convert while the quill isn't held says nothing, as `handleInstantSchematic` returns without a word (the failed bar stays for a failed export); the client forgets the glue it was told when the main hand holds neither glue nor quill and on a change of level.

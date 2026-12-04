@@ -1,0 +1,16 @@
+{
+  "method": "table",
+  "blocks": [
+    "create:weathered_iron_window_pane"
+  ],
+  "sprites": [
+    "create:block/palettes/weathered_iron_window"
+  ],
+  "faces": [
+    "sides"
+  ],
+  "connect": "block",
+  "sheet": "create:block/palettes/weathered_iron_window_3_connected",
+  "table": "rectangle_uncovered",
+  "weight": 1
+}

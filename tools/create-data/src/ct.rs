@@ -11,21 +11,21 @@
 //! its right as its texture reads from outside; the top's up is north, the bottom's south), which
 //! are a cube's default UVs. Where Create turns a face's directions with the block (pillars,
 //! chassis, vaults, encased cogs' sides), so that its sheet reads as its turned texture does, the
-//! rule reads the quad's own texture directions (`orient: texture`). Create's `isBeingBlocked` (a
-//! neighbour covered by the same block in front doesn't join) is a table's `cover`. Create's joins
-//! that ask more than the block are approximated by the same block state (`connect: state`:
-//! encased blocks, trapdoors). Vaults and fluid tanks join only their own multiblock
-//! (`connect_group`), by the connection group the glue publishes for each block's controller.
+//! rule reads the quad's own texture directions (`orient: texture`). The panes' negative faces,
+//! whose models run their UVs backwards (`GlassPaneCTBehaviour.reverseUVsHorizontally`), join as
+//! Create's with the default orientation. Create's `isBeingBlocked` (a neighbour covered by the same block in
+//! front doesn't join) is a table's `cover`. Create's joins that ask more than the block are
+//! approximated by the same block state (`connect: state`: encased blocks, trapdoors). Vaults and
+//! fluid tanks join only their own multiblock (`connect_group`), by the connection group the glue
+//! publishes for each block's controller.
 //!
 //! Left out: copper roofs (`ROOF`: joined by collision heights, stairs mapped by shape), the
-//! crafters' and brass tunnels' sides (joined by their block entities), a pillar's
-//! `ConnectedPillarBlock` sides (the port keeps them unset: same pillars join), the
-//! glass panes' mirrored left and right on their north and west faces
-//! (`GlassPaneCTBehaviour.reverseUVsHorizontally`), casings joining the encased blocks of their
-//! casing (`CasingConnectivity`: a casing joins only its own block, an encased block its own
-//! state), and the weathered iron window's sheet picked at random per face
-//! (`WeatheredIronWindowCTBehaviour`), which no rule can pick (`API_GAPS.md`): it keeps its plain
-//! texture.
+//! crafters' sides and the brass tunnels' tops (joined by their block entities; a tunnel without
+//! distribution shows its plain top, which no rule can fall back to per position), a pillar's
+//! `ConnectedPillarBlock` sides (the port keeps them unset: same pillars join), casings joining
+//! the encased blocks of their casing (`CasingConnectivity`: a casing joins only its own block,
+//! an encased block its own state). The weathered iron window's four sheets, of which Create
+//! picks one at random (`WeatheredIronWindowCTBehaviour`), are a rule each of the same `weight`.
 
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -244,8 +244,8 @@ struct Rule {
     /// the block (`getUpDirection`, `getRightDirection` and the reversed UVs of pillars,
     /// chassis, vaults and encased cogs), not a cube's.
     by_texture: bool,
-    /// Create picks one of these sheets per face at random (`WeatheredIronWindowCTBehaviour`),
-    /// which no rule can: such a rule is left out.
+    /// Create picks one of these sheets per face at random (`WeatheredIronWindowCTBehaviour`):
+    /// a rule per sheet, all of the same `weight`, so that each position draws one of them.
     random: Vec<String>,
 }
 
@@ -553,7 +553,8 @@ fn plans() -> Vec<Plan> {
     }
     window("ornate_iron_window", Vertical);
     window("industrial_iron_window", Rectangle);
-    // `WeatheredIronWindowCTBehaviour`: each side takes one of four sheets at random.
+    // `WeatheredIronWindowCTBehaviour` and its pane's: each side (never the top or bottom) takes
+    // one of four sheets at random.
     let weathered = |faces| {
         let mut r = rule("palettes/weathered_iron_window", "", Rectangle, faces);
         r.random = (1..=4)
@@ -571,7 +572,7 @@ fn plans() -> Vec<Plan> {
         "weathered_iron_window_pane",
         &["weathered_iron_window_pane"],
         Join::Block,
-        vec![weathered(Faces::All).seams(false)],
+        vec![weathered(Faces::Sides).seams(false)],
     );
     for stone in STONES {
         let layered = format!("palettes/stone_types/layered/{stone}_cut_layered");
@@ -740,17 +741,14 @@ fn plans() -> Vec<Plan> {
     out
 }
 
-/// A rule's faces by their names in a rule's `faces`; none for a random rule.
-fn rule_faces(rule: &Rule) -> Option<Vec<&'static str>> {
-    if !rule.random.is_empty() {
-        return None;
-    }
-    Some(match &rule.faces {
+/// A rule's faces by their names in a rule's `faces`.
+fn rule_faces(rule: &Rule) -> Vec<&'static str> {
+    match &rule.faces {
         Faces::All => vec!["all"],
         Faces::Sides => vec!["sides"],
         Faces::Ends => vec!["up", "down"],
         Faces::Some(names) => names.clone(),
-    })
+    }
 }
 
 /// A plan's block entry as a rule names it: `name:prop=value` becomes a block with that state.
@@ -780,11 +778,7 @@ pub(super) fn native_assets() -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
             Join::State | Join::Group { state: true } => "state",
         };
         for (i, rule) in plan.rules.into_iter().enumerate() {
-            let Some(faces) = rule_faces(&rule) else {
-                continue;
-            };
-            let sheet = format!("create:block/{}", rule.sheet);
-            sprites.insert(sheet.clone());
+            let faces = rule_faces(&rule);
             let table = if rule.seams {
                 rule.ty.name().to_owned()
             } else {
@@ -830,25 +824,45 @@ pub(super) fn native_assets() -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
                         "tiles": tiles,
                     }))
                 });
-            let mut file = json!({
-                "method": "table",
-                "blocks": plan.blocks.iter().map(|b| native_block(b)).collect::<Vec<_>>(),
-                "sprites": [rule.original],
-                "faces": faces,
-                "connect": connect,
-                "sheet": sheet,
-                "table": table,
-            });
-            if group {
-                file["connect_group"] = json!(true);
+            let sheets: Vec<(String, Option<usize>)> = if rule.random.is_empty() {
+                vec![(rule.sheet.clone(), None)]
+            } else {
+                rule.random
+                    .iter()
+                    .enumerate()
+                    .map(|(k, sheet)| (sheet.clone(), Some(k)))
+                    .collect()
+            };
+            for (sheet, pick) in sheets {
+                let sheet = format!("create:block/{sheet}");
+                sprites.insert(sheet.clone());
+                let mut file = json!({
+                    "method": "table",
+                    "blocks": plan.blocks.iter().map(|b| native_block(b)).collect::<Vec<_>>(),
+                    "sprites": [rule.original],
+                    "faces": faces,
+                    "connect": connect,
+                    "sheet": sheet,
+                    "table": table,
+                });
+                if group {
+                    file["connect_group"] = json!(true);
+                }
+                if rule.by_texture {
+                    file["orient"] = json!("texture");
+                }
+                let name = match pick {
+                    Some(k) => {
+                        file["weight"] = json!(1);
+                        format!("{}_{i}_{k}", plan.name)
+                    }
+                    None => format!("{}_{i}", plan.name),
+                };
+                files.insert(
+                    format!("assets/create/sunrise/connected/{name}.json"),
+                    crate::pretty(&file),
+                );
             }
-            if rule.by_texture {
-                file["orient"] = json!("texture");
-            }
-            files.insert(
-                format!("assets/create/sunrise/connected/{}_{i}.json", plan.name),
-                crate::pretty(&file),
-            );
         }
     }
     (files, sprites)
@@ -921,9 +935,21 @@ mod tests {
         assert_eq!(pillar["table"], json!("rectangle_uncovered"));
         let pipe = rule("encased_fluid_pipe_up_0");
         assert_eq!(pipe["faces"], json!(["up"]));
-        // The weathered window's random sheets have no rule.
-        assert!(!files.keys().any(|f| f.contains("weathered_iron_window")));
-        assert!(!sheets.iter().any(|s| s.contains("weathered_iron_window")));
+        // The weathered window: a rule of equal weight per sheet, on its sides.
+        for k in 0..4 {
+            let random = rule(&format!("weathered_iron_window_0_{k}"));
+            assert_eq!(random["weight"], json!(1));
+            assert_eq!(random["faces"], json!(["sides"]));
+            let sheet = format!(
+                "create:block/palettes/weathered_iron_window_{}_connected",
+                k + 1
+            );
+            assert_eq!(random["sheet"], json!(sheet));
+            assert!(sheets.contains(&sheet));
+        }
+        assert!(
+            !files.contains_key("assets/create/sunrise/connected/weathered_iron_window_0.json")
+        );
         assert!(sheets.contains("create:block/brass_casing_connected"));
     }
 

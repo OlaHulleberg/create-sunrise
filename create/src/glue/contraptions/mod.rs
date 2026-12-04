@@ -29,8 +29,6 @@
 //!   and scrolled through the client's own raycast of what it draws, turned back into the
 //!   structure's frame (`draw::use_key`, `draw::scroll`); on a minecart's contraption (drawn by
 //!   display entities) with `/create_debug controls`.
-//! - A clockwork bearing's top turns at its kinetic speed, not with the hour hand
-//!   (`BearingRenderer`): the top is the kinetic block entity's part.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and

@@ -4039,9 +4039,10 @@ pub fn class_tag_members(all: &[CreateBlock], classes: &[&str]) -> Vec<String> {
 
 /// Create's neighbour face rules as the declaration's data rules (`skip_rendering`,
 /// `hides_neighbor_face`): `skipRendering` of the connected glass family, the framed and window
-/// panes, the encased cogwheels, and `hidesNeighborFace` of the metal scaffolding. What reads a
-/// block entity (the copycats' material) or a fact the rules lack (the metal ladder's
-/// `blocksMotion`) isn't expressible and is left out (API_GAPS.md).
+/// panes, the encased cogwheels and the metal ladders, and `hidesNeighborFace` of the metal
+/// scaffolding. What reads a block entity (the copycats' material) or a fact the rules lack (the
+/// metal ladder's `blocksMotion` beside a block that isn't air) isn't expressible and is left out
+/// (API_GAPS.md).
 fn insert_face_rules(b: &CreateBlock, props: &mut Map<String, Value>) {
     let connected_glass = "#create:connected_glass";
     match b.java.class.as_deref() {
@@ -4093,6 +4094,21 @@ fn insert_face_rules(b: &CreateBlock, props: &mut Map<String, Value>) {
                 "skip_rendering".into(),
                 json!([{ "neighbor": "self", "same": ["axis"] }]),
             );
+        }
+        // MetalLadderBlock: no neighbour hides its faces (`supportsExternalFaceHiding`); its sides
+        // are skipped beside air (`isAir() || !blocksMotion()`), its top below a `LadderBlock`.
+        Some("MetalLadderBlock") => {
+            let mut rules = vec![json!({ "faces": "horizontal", "facts": { "is_air": true } })];
+            for ladder in [
+                "minecraft:ladder",
+                "create:andesite_ladder",
+                "create:brass_ladder",
+                "create:copper_ladder",
+            ] {
+                rules.push(json!({ "neighbor": ladder, "faces": ["up"] }));
+            }
+            props.insert("skip_rendering".into(), Value::Array(rules));
+            props.insert("supports_external_face_hiding".into(), json!(false));
         }
         // MetalScaffoldingBlock.hidesNeighborFace: metal scaffolding beside it, horizontally,
         // except a bottomless one beside a bottom one.
@@ -4948,6 +4964,24 @@ mod tests {
             .unwrap()
             .len(),
             2
+        );
+        let ladder = rules("brass_ladder", "MetalLadderBlock", "skip_rendering").unwrap();
+        assert_eq!(
+            ladder[0],
+            json!({ "faces": "horizontal", "facts": { "is_air": true } })
+        );
+        assert_eq!(
+            ladder[1],
+            json!({ "neighbor": "minecraft:ladder", "faces": ["up"] })
+        );
+        assert_eq!(ladder.as_array().unwrap().len(), 5);
+        assert_eq!(
+            rules(
+                "brass_ladder",
+                "MetalLadderBlock",
+                "supports_external_face_hiding"
+            ),
+            Some(json!(false))
         );
         let all = [
             block("oak_window", "WindowBlock"),

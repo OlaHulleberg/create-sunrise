@@ -31,9 +31,6 @@
 //!   console text (`run_command_with_output`), with no typed read or write.
 //! - The display boards' text alpha (`.85`, `.975` when glowing): a block entity's text is
 //!   drawn opaque.
-//! - The glow over the link's bulb as it sends (`LinkBulbRenderer`, `bulb` draws its tube): a
-//!   block model drawn additively in a fading colour, and a block entity's model is drawn in its
-//!   own tints.
 
 mod bulb;
 pub(crate) mod carried;
