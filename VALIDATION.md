@@ -84,6 +84,19 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 
+
+## A broken basin and deployer drop their items as Create does (#737, branch `cs-integrator-removal-drops`)
+
+In game on Dev `814d486`, with the game's tick frozen and stepped one at a time. Items were read back one tick after the block was broken with `setblock ... destroy`, as offsets from the block.
+
+| Case | Result |
+|---|---|
+| Basin with a spout buffer (`Overflow`: 5 cobblestone, 4 dirt), broken 10 times | Every stack popped within a quarter block of the middle in each axis, low, with a small random hop (x 0.23 to 0.90, y 0.40 to 0.90, z 0.21 to 0.83 after the one tick's hop). No stack at the exact middle. |
+| Deployer holding 8 dirt, broken 8 times | The stack was thrown from 0.48 above the block's floor (0.3 below the fake player's eyes), in a different horizontal direction each time (x 0.07 to 1.0, z -0.94 to 0.10 from the block after one tick). |
+| Deployer's second stack (16 cobblestone in slot 0) | Thrown together with the first in the one run it was set up. |
+| Pickup delay | A basin's popped stack was picked up by the player standing there after exactly 10 ticks, as `Block.popResource` gives. A deployer's thrown stack read `PickupDelay` 10, where `Player.drop` gives 40: the known difference (API_GAPS.md). A stack thrown from a deployer under the player flew out of reach, so its pickup was not timed. |
+| Pops measured after two ticks with the buffer set earlier | Some stacks sat at the block's middle: that run let the basin tick with the data first, so it is not a measure of the pop. |
+
 ## A quill upload over the size limit says why, as Create does (#770, branch `cs-integrator-quill-too-large`)
 
 In game on Dev `814d486`: the host world opened to LAN, a second client as a survival non-host guest. A 3 by 2 by 3 area with a chest holding 14 stacks, each with 30,000 random characters in `custom_data` (so that the server's file does not compress under the limit, and the guest's own copy holds no chest items), converted with "Convert and upload".
