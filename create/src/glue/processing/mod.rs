@@ -126,9 +126,12 @@ fn removed_inventory(
 }
 
 /// `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`
-/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, popped at the
-/// basin's centre) and `DeployerBlockEntity.discardPlayer`: the removed block's inventory,
-/// waiting spout items or held stack, with its components and wear.
+/// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, `Block.popResource`)
+/// and `DeployerBlockEntity.discardPlayer`: the removed block's inventory, waiting spout items or
+/// held stack, with its components and wear.
+///
+/// The pickup delay of a deployer's throw is `BlockRemovalEffects::spawn_item`'s 10, where
+/// `Player.drop` gives 40 (API_GAPS.md).
 pub(crate) fn spill_removed(
     level: &mut dyn crate::platform::LevelRandomHost,
     event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
@@ -150,30 +153,34 @@ pub(crate) fn spill_removed(
         let overflow = (0..event.entity.item_slots() as u32)
             .filter_map(|i| event.entity.copy_item_slot(i))
             .collect::<Vec<_>>();
-        let mut at = create_engine::deployer::fake_position(pos, facing, dp.activated);
-        at[1] -= create_engine::deployer::DROP_BELOW_EYES;
+        let eyes = create_engine::deployer::fake_position(pos, facing, dp.activated);
+        let mut throw = |stack| {
+            let Some([power, angle]) = level.with_random(|r| [r.next_float(), r.next_float()])
+            else {
+                return;
+            };
+            let (at, motion) = create_engine::deployer::thrown_drop(eyes, power, angle);
+            let _ = event.effects.spawn_item(stack, at, Some(motion));
+        };
         for st in create_engine::deployer::discarded(&dp, Vec::new()) {
             if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
-                let _ = event.effects.spawn_item(stack, at, None);
+                throw(stack);
             }
         }
         for stack in overflow {
-            let _ = event.effects.spawn_item(stack, at, None);
+            throw(stack);
         }
         return;
     }
     if block == super::states::key(Block::Basin) {
         for (item, count) in spoutput::overflow_items(event.entity.nbt()) {
             if let Some(stack) = stacks::known_stack(&item, u32::from(count)) {
-                let _ = event.effects.spawn_item(
-                    stack,
-                    [
-                        f64::from(pos[0]) + 0.5,
-                        f64::from(pos[1]) + 0.5,
-                        f64::from(pos[2]) + 0.5,
-                    ],
-                    None,
-                );
+                let Some(draws) = level.with_random(|r| std::array::from_fn(|_| r.next_double()))
+                else {
+                    continue;
+                };
+                let at = create_engine::basin::pop_resource_position(pos, draws);
+                let _ = event.effects.spawn_item(stack, at, None);
             }
         }
         return;
