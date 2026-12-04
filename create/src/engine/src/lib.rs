@@ -86,6 +86,7 @@ pub mod package_entity;
 pub mod packager;
 pub mod parts;
 pub mod pick;
+pub mod pillar;
 pub mod piston;
 pub mod place;
 pub mod plumbing;

@@ -1,0 +1,42 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:weathered_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_left"
+        ],
+        "facing": [
+          "east"
+        ]
+      }
+    },
+    {
+      "block": "create:weathered_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_right"
+        ],
+        "facing": [
+          "north"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/weathered_copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/weathered_copper_tiles_top_connected",
+  "table": "roof_stair_13_uncovered"
+}

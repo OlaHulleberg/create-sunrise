@@ -12,5 +12,6 @@
   "connect": "block",
   "sheet": "create:block/palettes/stone_types/cap/asurine_cut_cap_connected",
   "table": "omni",
+  "connect_group": true,
   "orient": "texture"
 }

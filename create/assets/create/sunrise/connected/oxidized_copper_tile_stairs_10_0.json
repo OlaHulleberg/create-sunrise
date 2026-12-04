@@ -1,0 +1,42 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:oxidized_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "outer_left"
+        ],
+        "facing": [
+          "north"
+        ]
+      }
+    },
+    {
+      "block": "create:oxidized_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "outer_right"
+        ],
+        "facing": [
+          "west"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/oxidized_copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/oxidized_copper_tiles_top_connected",
+  "table": "roof_stair_10_uncovered"
+}

@@ -125,23 +125,18 @@ fn view(host: &dyn ClientHost, pos: [i32; 3]) -> Option<View> {
     }
     let data = host.block_entity(level, pos)?.data(host)?;
     let speed = super::super::kinetics::speeds_of(&data)[0];
-    let (reversed, connections) = match data.get(&CHAINS.into()) {
-        Some(Tag::IntArray(v)) => match v.split_first() {
-            Some((&rev, rest)) => (
-                rev != 0,
-                rest.as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|k| [k[0], k[1], k[2]])
-                    .collect(),
-            ),
-            None => (false, Vec::new()),
-        },
-        _ => (false, Vec::new()),
+    let connections = match data.get(&CHAINS.into()) {
+        Some(Tag::IntArray(v)) => v
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|k| [k[0], k[1], k[2]])
+            .collect(),
+        _ => Vec::new(),
     };
     Some(View {
         speed,
-        reversed: create_engine::chain_conveyor::reversed(speed, reversed),
+        reversed: speed < 0.0,
         connections,
     })
 }
@@ -271,18 +266,11 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
         .living(entity)
         .and_then(|l| l.attribute_value(&*host, "minecraft:scale"))
         .unwrap_or(1.0) as f32;
-    // `getLookAngle` (`calculateViewVector`).
-    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-    let look = [
-        -yaw.sin() * pitch.cos(),
-        -pitch.sin(),
-        yaw.cos() * pitch.cos(),
-    ];
     let rider = Rider {
         position,
         height: bounds[1][1] - bounds[0][1],
         scale,
-        look,
+        look: look(yaw, pitch),
         velocity,
     };
     let speed = CLIENT.with_borrow_mut(|c| c.speed.get());
@@ -529,4 +517,15 @@ pub(crate) fn server_tick(host: &mut dyn ServerHost) {
         let players = host.players().server_players();
         net::send_to_players(host, &players, BEAT, &[]);
     }
+}
+
+/// `getLookAngle` (`calculateViewVector`), on the client where the entity's view vector is not
+/// read.
+pub(super) fn look(yaw: f32, pitch: f32) -> [f64; 3] {
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ]
 }

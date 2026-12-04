@@ -662,6 +662,37 @@ impl<P: Clone> Chains<P> {
         Ok(())
     }
 
+    /// `ChainPackageInteractionPacket.applySettings` taking a package by hand: of the packages
+    /// round the wheel (`connection` None, Create's `BlockPos.ZERO`) or along the chain toward
+    /// `connection`, the one whose position is nearest `chain_pos`. The difference is a plain
+    /// one even round the wheel, as the packet never holds a null connection, and a tie goes to
+    /// the later package.
+    pub fn take(
+        &mut self,
+        conveyor: [i32; 3],
+        connection: Option<[i32; 3]>,
+        chain_pos: f32,
+    ) -> Option<Parcel<P>> {
+        let c = self.conveyors.get_mut(&conveyor)?;
+        let list = match connection {
+            None => &mut c.looping,
+            Some(k) => &mut c.travelling.iter_mut().find(|(t, _)| *t == k)?.1,
+        };
+        let mut best_diff = f32::INFINITY;
+        let mut best = None;
+        for (i, b) in list.iter().enumerate() {
+            let diff = (b.position - chain_pos).abs();
+            if diff > best_diff {
+                continue;
+            }
+            best_diff = diff;
+            best = Some(i);
+        }
+        let package = list.remove(best?);
+        self.changed.push(conveyor);
+        Some(package.parcel)
+    }
+
     /// The conveyors whose packages or chains changed since the last call.
     pub fn take_changed(&mut self) -> Vec<[i32; 3]> {
         let mut v = std::mem::take(&mut self.changed);
@@ -979,6 +1010,10 @@ pub struct Drawn {
     pub at: [f32; 3],
     pub velocity: [f32; 3],
     pub yaw: f32,
+    /// The chain it travels toward (None round the wheel) and its place on it when sent, as
+    /// a click taking it names them (`ChainPackageInteractionPacket`).
+    pub connection: Option<[i32; 3]>,
+    pub chain_pos: f32,
 }
 
 impl<P> Chains<P> {
@@ -1001,6 +1036,8 @@ impl<P> Chains<P> {
                 at: [0.0; 3],
                 velocity: [0.0; 3],
                 yaw: wrap_angle(b.position) + if c.reversed { 180.0 } else { 0.0 },
+                connection: None,
+                chain_pos: b.position,
             })
             .collect();
         for (k, list) in &c.travelling {
@@ -1028,6 +1065,8 @@ impl<P> Chains<P> {
                     at: [p[0] as f32, (p[1] - 9.0 / 16.0) as f32, p[2] as f32],
                     velocity: [(d[0] * v) as f32, (d[1] * v) as f32, (d[2] * v) as f32],
                     yaw,
+                    connection: Some(*k),
+                    chain_pos: b.position,
                 });
             }
         }
@@ -1054,6 +1093,16 @@ pub fn encode(pos: [i32; 3], drawn: &[Drawn]) -> Vec<u8> {
             .chain(d.velocity)
         {
             b.extend(f.to_le_bytes());
+        }
+        b.extend(d.chain_pos.to_le_bytes());
+        match d.connection {
+            Some(k) => {
+                b.push(1);
+                for v in k {
+                    b.extend(v.to_le_bytes());
+                }
+            }
+            None => b.push(0),
         }
     }
     b
@@ -1084,6 +1133,17 @@ pub fn decode(data: &[u8]) -> Option<([i32; 3], Vec<Drawn>)> {
         for v in &mut f {
             *v = f32::from_le_bytes(take(4)?.try_into().ok()?);
         }
+        let chain_pos = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        let connection = match take(1)?[0] {
+            0 => None,
+            _ => {
+                let mut k = [0; 3];
+                for v in &mut k {
+                    *v = i32::from_le_bytes(take(4)?.try_into().ok()?);
+                }
+                Some(k)
+            }
+        };
         out.push(Drawn {
             id,
             item,
@@ -1093,9 +1153,66 @@ pub fn decode(data: &[u8]) -> Option<([i32; 3], Vec<Drawn>)> {
             yaw: f[2],
             at: [f[3], f[4], f[5]],
             velocity: [f[6], f[7], f[8]],
+            connection,
+            chain_pos,
         });
     }
     Some((pos, out))
+}
+
+impl Drawn {
+    /// Where the package is `seconds` after it was sent, as clients draw it: its place on the
+    /// wheel or chain, and its physics' target (`targetPos`, 9 px below the chain).
+    pub fn now(&self, conveyor: [i32; 3], seconds: f32) -> (f32, [f64; 3]) {
+        if self.looping {
+            let angle = self.angle + self.degrees * seconds;
+            let at = add3(
+                bottom_center(conveyor),
+                rotate_y([0.0, 6.0 / 16.0, 0.875], f64::from(angle)),
+            );
+            return (wrap_angle(angle), [at[0], at[1] - 9.0 / 16.0, at[2]]);
+        }
+        let v = self.velocity;
+        let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let at = [0, 1, 2].map(|i| f64::from(self.at[i] + v[i] * seconds));
+        (self.chain_pos + speed * seconds, at)
+    }
+}
+
+/// `ChainPackageInteractionHandler.onUse`'s box round a package's physics target: a block wide
+/// less a tenth, 1.4 high, its middle a quarter below the target.
+pub fn pick_box(target: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    (
+        [target[0] - 0.45, target[1] - 0.25 - 0.45, target[2] - 0.45],
+        [target[0] + 0.45, target[1] + 0.25 + 0.45, target[2] + 0.45],
+    )
+}
+
+/// `AABB.clip`: whether the segment from `from` to `to` enters the box through a face (one
+/// starting inside it enters none).
+pub fn clip_box(from: [f64; 3], to: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+    let d = [0, 1, 2].map(|i| to[i] - from[i]);
+    for a in 0..3 {
+        let plane = if d[a] > 1.0e-7 {
+            lo[a]
+        } else if d[a] < -1.0e-7 {
+            hi[a]
+        } else {
+            continue;
+        };
+        let t = (plane - from[a]) / d[a];
+        if !(t > 0.0 && t < 1.0) {
+            continue;
+        }
+        let inside = (0..3).filter(|&b| b != a).all(|b| {
+            let e = from[b] + t * d[b];
+            e > lo[b] - 1.0e-7 && e < hi[b] + 1.0e-7
+        });
+        if inside {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1107,6 +1224,65 @@ mod tests {
             stack: "box",
             address: address.into(),
         }
+    }
+
+    #[test]
+    fn a_hand_takes_the_nearest_package_by_plain_difference() {
+        let mut ch = line();
+        ch.insert([0, 0, 0], 350.0, None, parcel("far")).unwrap();
+        ch.insert([0, 0, 0], 20.0, None, parcel("near")).unwrap();
+        ch.insert([0, 0, 0], 1.0, Some([4, 0, 0]), parcel("a"))
+            .unwrap();
+        ch.insert([0, 0, 0], 2.0, Some([4, 0, 0]), parcel("b"))
+            .unwrap();
+        ch.insert([0, 0, 0], 3.0, Some([4, 0, 0]), parcel("c"))
+            .unwrap();
+        ch.take_changed();
+        // 355 is 5 degrees from 350 round the wheel, but 335 from 20 by a plain difference.
+        let took = ch.take([0, 0, 0], None, 5.0).unwrap();
+        assert_eq!(took.address, "near");
+        assert_eq!(ch.take_changed(), vec![[0, 0, 0]]);
+        // A tie goes to the later package.
+        assert_eq!(
+            ch.take([0, 0, 0], Some([4, 0, 0]), 2.5).unwrap().address,
+            "c"
+        );
+        assert_eq!(ch.conveyors[&[0, 0, 0]].travelling[0].1.len(), 2);
+        // No chain toward there, or nothing on it: nothing taken.
+        assert!(ch.take([0, 0, 0], Some([0, 0, 4]), 1.0).is_none());
+        assert!(ch.take([8, 0, 0], None, 1.0).is_none());
+        assert!(ch.take([9, 0, 0], None, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_click_finds_a_package_where_it_is_drawn() {
+        let mut ch = line();
+        ch.insert([0, 0, 0], 90.0, None, parcel("x")).unwrap();
+        ch.insert([0, 0, 0], 1.0, Some([4, 0, 0]), parcel("y"))
+            .unwrap();
+        let drawn = ch.drawn([0, 0, 0], |s| s.to_string());
+        // Round the wheel at 90 degrees: 14 px toward +x, 9 px below the chain.
+        let (pos, at) = drawn[0].now([0, 0, 0], 0.0);
+        assert_eq!(pos, 90.0);
+        assert!((at[0] - 1.375).abs() < 1e-6 && (at[1] - (6.0 - 9.0) / 16.0).abs() < 1e-6);
+        // Along the chain: a second later, 32 rpm's 32/18 blocks on.
+        let (p0, a0) = drawn[1].now([0, 0, 0], 0.0);
+        let (p1, a1) = drawn[1].now([0, 0, 0], 1.0);
+        assert!((p1 - p0 - 32.0 / 18.0).abs() < 1e-4, "{p0} {p1}");
+        assert!((a1[0] - a0[0] - 32.0 / 18.0).abs() < 1e-4);
+        assert_eq!(drawn[1].connection, Some([4, 0, 0]));
+        let (lo, hi) = pick_box(a0);
+        let eye = [a0[0], a0[1], a0[2] - 3.0];
+        assert!(clip_box(eye, [a0[0], a0[1], a0[2] + 3.0], lo, hi));
+        // Too short to reach it, past it, and from inside it.
+        assert!(!clip_box(eye, [a0[0], a0[1], a0[2] - 1.0], lo, hi));
+        assert!(!clip_box(
+            [a0[0] + 1.0, a0[1], a0[2] - 3.0],
+            [a0[0] + 1.0, a0[1], a0[2] + 3.0],
+            lo,
+            hi
+        ));
+        assert!(!clip_box(a0, [a0[0], a0[1], a0[2] + 3.0], lo, hi));
     }
 
     #[test]

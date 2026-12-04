@@ -2,7 +2,8 @@
 //! cogs and pipes, the large water wheel's frame, placards, the desk bell (`bell`), the peculiar
 //! and haunted bells ringing and their haunting (`bells`), the creative crate, the item hatch, clipboards, table cloths (their corners, `cloth`) and cardboard, the
 //! vertical gearbox and empty blaze burner items, and Create's copper shingles and tiles
-//! weathering, scraped and waxed. The rules are `create_engine::decor`'s.
+//! weathering, scraped and waxed. The rules are `create_engine::decor`'s. The palettes' pillars
+//! publish their columns' connection groups (`pillars`).
 //!
 //! A placed clipboard opens its pages' screen (the clipboard port's, `display::clipboard`), which
 //! writes them back onto it and its `written` state; sneaking or a left click picks it up.
@@ -40,6 +41,7 @@ mod girders;
 mod hatch;
 mod items;
 pub(crate) mod ladders;
+mod pillars;
 mod placard;
 mod place;
 mod saved;
@@ -119,6 +121,9 @@ struct Dim {
     cloth_checks: Vec<[i32; 3]>,
     /// Blocks whose bracket or placard item clients must see again.
     shown: Vec<[i32; 3]>,
+    /// Pillars placed or broken, and columns loaded: their pillars' groups are published.
+    pillar_checks: Vec<[i32; 3]>,
+    pillar_chunks: Vec<[i32; 2]>,
 }
 
 thread_local! {
@@ -451,6 +456,11 @@ impl Subsystem for Decor {
         if mine(o) || mine(n) || bracket {
             with(dim, |d| d.changes.push((pos, old, new)));
         }
+        if o.is_some_and(create_engine::pillar::is_pillar)
+            || n.is_some_and(create_engine::pillar::is_pillar)
+        {
+            pillars::changed(dim, pos);
+        }
         if n.is_some_and(cloth::is_cloth) {
             with(dim, |d| d.cloth_checks.push(pos));
         }
@@ -477,8 +487,9 @@ impl Subsystem for Decor {
         }
     }
 
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         saved::load(lv, data);
+        pillars::chunk_loaded(lv.dim, chunk);
     }
 
     fn save_entities(
@@ -507,11 +518,13 @@ impl Subsystem for Decor {
             d.supplies.retain(|p, _| outside(p));
             d.hatch_filters.retain(|p, _| outside(p));
             d.timers.retain(|t| outside(&t.0));
+            d.pillar_chunks.retain(|c| *c != chunk);
         });
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick::tick(lv);
+        pillars::tick(lv);
         bells::tick(lv);
         souls::tick(lv);
     }

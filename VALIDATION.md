@@ -13,6 +13,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Copper roof and pillar connected textures, packages taken off chains by hand (branch `t3/lane-17-copper-roof-pillar-chain`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless display (llvmpipe), single-player
+(`hz814.sh`, `HZ_ID=lane17`), the mod staged by `cargo-sunrise-mod-814d486 run`. Shots in
+`/root/hz/shots/t3/lane-17-copper-roof-pillar-chain/`. Temporary DEBUG lines (removed before the commit) dumped the
+blocks whose base sound type is copper's (`BlockStates::sound`) and logged the client's pick ray and package boxes.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (521 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1402 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (65 tests) |
+
+`tools/create-data compile` and `tools/create-fuzz` were not run: neither they nor their outputs are touched.
+
+| Case | Result |
+|---|---|
+| Probe rules on the staged assets (not committed): `connect: {height: …}` with `same`, `higher`, `above`, `side` and `of` | `same` joins a neighbour whose collision top equals the block's, `of` limits it to the blocks named, `higher` a taller one, `above` one with a block over it, `side` adds the clockwise and counter-clockwise blocks to an orthogonal test (`probe5_grid.png`, `probe6_grid.png`, `p5/`, `p6/`) |
+| A ring of eight copper shingles round a stone, a stone and a copper block beside it | Two-sided blocks keep the plain plate (index 5); the corner beside the copper block takes the dropping tile (index 1): the copper block joins, the stone does not (`roof_ring_top.png`) |
+| A 3 x 3 of copper shingles; beside it a row of three bottom shingle slabs before a row of three full shingle blocks (from the final commit) | The 3 x 3 is a hipped roof: diagonal ridges on the corners, scales on the edges, the plain plate in the middle. The slabs join the taller row and take the dropping tile; the full row does not join the lower slabs and keeps the plate (`roof_3x3_and_step.png`) |
+| Bottom shingle slabs beside a full shingle block and under a stacked one; upright stairs (straight, `outer_right`) before a row of full blocks | Slabs join the taller block; the stairs take their fixed tiles and the blocks behind them the dropping and ridge tiles (`roof_slabs_stairs_top.png`) |
+| Two andesite pillar columns of equal and unequal height across the x = 15/16 chunk border, and an `axis=x` pair | Equal columns join, unequal do not, the horizontal pair joins (`pillars_before.png`); the same after quitting and loading the world again (`pillars_after_reload.png`); breaking a block to make two columns level joins them (`pillarB_after_break_crop.png`) |
+| Two chain conveyors 8 blocks apart, a frogport sending a package addressed `dest` to a frogport at the other; the motor removed while it travelled | The stopped conveyor's package stays where drawn; a use on it with an empty hand puts the package (address kept) in the main hand and empties the chain (`create_debug packages`: `travelling=0`) (`chain_stopped_after.png`) |
+| The same with the motor at 16 rpm, use pressed on the package's path while it travelled | Taken at chain position 1.38 into the main hand; neither conveyor keeps it (`chain_moving_after.png`) |
+| The package seen from straight above its pick target | Before: drawn half a block off the chain in +x and +z (`chain_top.png`), so the ray at the drawn box missed Create's box round the target; after: drawn on the chain at the target (`chain_top_fixed.png`), and a package going round the wheel hangs from its rim (`chain_looping_top2.png`) |
+| The conveyor run backwards (a creative motor facing down above it, speed -16), a package sent, then the motor removed | The package travelled and stayed on a chain after the stop (`chain_reversed_stopped.png`). This does not tell the client's old `reversed` from the new: each conveyor draws one strand per connection, and the two strands lie where the other's would, whichever way they are computed |
+
+Not run: weathered and waxed roofs (the same rules per sheet), a roof beside another mod's copper-sound block (not
+joined: rules name the blocks), a click from a second player, a forged far message, riding or aiming a frogport at a stopped conveyor that last ran backwards (where the client's `reversed` shows), a package hung on a chain by hand (not ported).
+
 ## Carried chests and barrels open on moving structures; seat and tank fixes from #800's review (branch `lane19-carried-storage`) in game on Dev `814d486`
 
 The checks ran on the branch rebased onto main at #804; the in-game runs were before that rebase (#804 changes only
@@ -1259,7 +1294,7 @@ Checks after the review's tunnel round: `tools/create-data/` fmt, clippy, test (
 
 Checks after the boards' alpha and the ghost fix, rebased on `996d68c5`: `create/` `cargo sunrise-mod check`, `build` and `check target/sunrise-mod/create.smod --build 814d486…` (`made for`), fmt, clippy and test (490); `cargo test -p create-engine` (1310); `create/src/engine/` fmt and clippy; `tools/create-data/` fmt, clippy, test (61) and `registry --check`. All pass.
 
-Not checked for the boards' alpha: an elevator's or a clockwork bearing's board (their poses are the glide's and the turn's), a board on a cart or a train (drawn by the recording the cart replays, opaque as before), a row mixing a T tunnel with a straight one, and the frame time with a large board. Not checked: copper roofs, pillar sides and other `height`/`same` joins (not ported).
+Not checked for the boards' alpha: an elevator's or a clockwork bearing's board (their poses are the glide's and the turn's), a board on a cart or a train (drawn by the recording the cart replays, opaque as before), a row mixing a T tunnel with a straight one, and the frame time with a large board.
 
 ## Quill follow-ups: one too-large text, a silent convert, no stale glue (#774, #775 notes, branch `cs-integrator-quill-followups`)
 

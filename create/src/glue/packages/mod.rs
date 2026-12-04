@@ -14,7 +14,8 @@
 //! camera moves) and are joined with
 //! chains (`ChainConveyorConnectionHandler`, the first conveyor kept on the server). A frogport is
 //! aimed at a chain point with its item (`frog_target`) and draws its body, head, tongue and
-//! catch (`frog_draw`). A player with a wrench rides the chains (`riding`).
+//! catch (`frog_draw`). A player with a wrench rides the chains (`riding`); a package is taken off
+//! a chain by hand (`hand`).
 //!
 //! Other blocks' automation (hoppers, funnels, chutes) reaches a packager's box and a port's
 //! packages through block entity slots mirroring them (`automation`).
@@ -28,6 +29,7 @@ mod clicks;
 pub mod entity;
 mod frog_draw;
 mod frog_target;
+mod hand;
 mod inv;
 pub(crate) mod port_screen;
 pub(crate) mod riding;
@@ -92,6 +94,8 @@ thread_local! {
     static MAXES: RefCell<HashMap<ItemKey, u32>> = RefCell::new(HashMap::new());
     /// The client's conveyors' packages, by conveyor.
     static SHOWN: RefCell<HashMap<[i32; 3], Shown>> = RefCell::new(HashMap::new());
+    /// The animation clock of the last frame a conveyor was drawn in.
+    static FRAME: Cell<f64> = const { Cell::new(0.0) };
     /// Conveyors whose packages are all gone: drawn once more without them.
     static CLEARED: RefCell<Vec<[i32; 3]>> = const { RefCell::new(Vec::new()) };
     /// Whether this client asked the server for what it draws (`sync`).
@@ -264,7 +268,7 @@ impl Subsystem for Packages {
         );
         // A turning conveyor's chains scroll (`renderChain`'s `animation`).
         let turning = super::kinetics::speeds_of(entity.nbt())[0] != 0.0
-            && matches!(entity.nbt().get(&CHAINS.into()), Some(Tag::IntArray(v)) if v.len() > 1);
+            && matches!(entity.nbt().get(&CHAINS.into()), Some(Tag::IntArray(v)) if !v.is_empty());
         carrying
             || turning
             || SHOWN.with_borrow(|s| s.contains_key(&pos))
@@ -548,6 +552,10 @@ impl Subsystem for Packages {
             clicks::client_message(host, player, data);
             return true;
         }
+        if channel == hand::CHANNEL {
+            hand::client_message(host, player, data);
+            return true;
+        }
         if channel == riding::UNHOOK {
             chain_unhooked(host, player, data);
             return true;
@@ -637,7 +645,10 @@ impl Subsystem for Packages {
         if clicks::interaction_key(host, event) == Flow::Cancel {
             return Flow::Cancel;
         }
-        riding::interaction_key(host, event)
+        match riding::interaction_key(host, event) {
+            Flow::Continue => hand::interaction_key(host, event),
+            cancel => cancel,
+        }
     }
 
     fn client_attack_target(
@@ -876,11 +887,13 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     // menu took or gave a package) is looked at after this tick.
     let mut touched = with(dim, |pk| std::mem::take(&mut pk.changed));
     if with(dim, |pk| pk.is_idle()) && GONE.with_borrow(Vec::is_empty) {
+        // A stopped or empty conveyor's chains and packages changed (a speed, a hand).
+        let changed = flush_chains(lv);
         frog_draw::sync(lv);
         box_draw::sync(lv);
         automation::sync(lv);
         analog_touched(lv, &touched);
-        mark_unsaved(dim, &[]);
+        mark_unsaved(dim, &changed);
         return;
     }
     // PackagerBlock.neighborChanged: `powered` follows the signal; a new one activates it.
@@ -929,18 +942,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     for pos in with(dim, |pk| pk.due()) {
         frogport(lv, dim, pos);
     }
-    // Clients redraw the conveyors whose packages changed.
-    let mut changed = with(dim, |pk| pk.chains.take_changed());
-    changed.extend(GONE.with_borrow_mut(|g| {
-        let mine: Vec<_> = g.iter().filter(|x| x.0 == dim).map(|x| x.1).collect();
-        g.retain(|x| x.0 != dim);
-        mine
-    }));
-    if !changed.is_empty() {
-        let players = lv.players();
-        send_chains(lv.host, &players, dim, &changed);
-        sync_chains(lv, &changed);
-    }
+    let changed = flush_chains(lv);
     // Frogports placed with a chain point, now known; what clients draw of frogports.
     frog_target::level_tick(lv);
     frog_draw::sync(lv);
@@ -2527,8 +2529,8 @@ fn lift(item: &str) -> f32 {
     })
 }
 
-/// The key of a conveyor's chains in its block entity's data, for its clients: whether it runs
-/// backwards, then each connection's offset.
+/// The key of a conveyor's chains in its block entity's data, for its clients: each
+/// connection's offset.
 pub const CHAINS: &str = "Chains";
 /// The key of whether a conveyor carries packages in its block entity's data, for its clients.
 const CARRYING: &str = "Carrying";
@@ -2602,6 +2604,23 @@ fn conveyor_model(
     }
 }
 
+/// Clients redraw the conveyors whose packages or chains changed, which are given back.
+fn flush_chains(lv: &mut ServerLevel<'_>) -> Vec<[i32; 3]> {
+    let dim = lv.dim;
+    let mut changed = with(dim, |pk| pk.chains.take_changed());
+    changed.extend(GONE.with_borrow_mut(|g| {
+        let mine: Vec<_> = g.iter().filter(|x| x.0 == dim).map(|x| x.1).collect();
+        g.retain(|x| x.0 != dim);
+        mine
+    }));
+    if !changed.is_empty() {
+        let players = lv.players();
+        send_chains(lv.host, &players, dim, &changed);
+        sync_chains(lv, &changed);
+    }
+    changed
+}
+
 /// The conveyor's chains in its block entity's data, and whether it carries packages, written
 /// when they changed: a conveyor carrying packages is drawn anew every frame (`animated`), its
 /// drawing kept again once they are gone.
@@ -2610,8 +2629,7 @@ fn sync_chains(lv: &mut ServerLevel<'_>, conveyors: &[[i32; 3]]) {
     for &pos in conveyors {
         let data = with(dim, |pk| {
             pk.chains.conveyors.get(&pos).map(|c| {
-                let mut v = vec![i32::from(c.reversed)];
-                v.extend(c.connections.iter().flatten());
+                let v: Vec<i32> = c.connections.iter().flatten().copied().collect();
                 (v, !c.is_empty())
             })
         });
@@ -2657,24 +2675,25 @@ fn draw_conveyor(
     draw.spin([0.0, 1.0, 0.0], [0.5; 3], speed * 0.3, 0.0);
     conveyor_model(draw, host, CONVEYOR_MODELS[2]);
     draw.still();
-    let ints = match nbt.get(&CHAINS.into()) {
+    let chains = match nbt.get(&CHAINS.into()) {
         Some(Tag::IntArray(v)) => v.clone(),
         _ => return,
     };
-    let Some((&rev, rest)) = ints.split_first() else {
-        return;
-    };
-    let reversed = create_engine::chain_conveyor::reversed(speed, rev != 0);
+    // `calculateConnectionStats` reads `getSpeed() < 0`, and the client computes them anew from
+    // each update of the block entity's data (`read`), so a stopped conveyor's chains are
+    // forward ones whichever way it last ran.
+    let reversed = speed < 0.0;
     frog_target::seen(
         pos,
         reversed,
-        rest.as_chunks::<3>()
+        chains
+            .as_chunks::<3>()
             .0
             .iter()
             .map(|k| [k[0], k[1], k[2]])
             .collect(),
     );
-    for k in rest.as_chunks::<3>().0 {
+    for k in chains.as_chunks::<3>().0 {
         let stats = chain::connection_stats([0, 0, 0], *k, reversed);
         let d = [0, 1, 2].map(|i| stats.end[i] - stats.start[i]);
         let yaw = d[0].atan2(d[2]).to_degrees() as f32;
@@ -2790,6 +2809,7 @@ impl BlockEntityPart for ConveyorDraw {
         let pos = event.pos;
         let draw = &mut *event.draw;
         let now = draw.animation_time();
+        FRAME.set(now);
         draw_conveyor(draw, host, pos, event.entity.nbt());
         SHOWN.with_borrow_mut(|shown| {
             let Some(s) = shown.get_mut(&pos) else {
@@ -2819,8 +2839,9 @@ impl BlockEntityPart for ConveyorDraw {
                     draw.translate([0.5, 0.5 + lift, 0.5]);
                     draw.rotate_about([0.0, 1.0, 0.0], d.yaw, [0.0; 3]);
                 }
-                // The item model is drawn about its centre.
-                draw.translate([0.5; 3]);
+                // The item model is drawn about its centre, which hangs under the hook
+                // (`renderBox` turns it about its target, then `uncenter`).
+                draw.translate([0.0, 0.5, 0.0]);
                 // Its rigging (`PACKAGE_RIGGING`), posed as the box's model is.
                 if let Some(rig) = rigging(&d.item) {
                     draw.push();
