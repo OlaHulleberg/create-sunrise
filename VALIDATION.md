@@ -143,6 +143,47 @@ harness's headless Weston with the GPU renderer (Intel BMG G21, Vulkan, Discrete
 | The `in_enchanting_table` warning | The same DEBUG line read `in_enchanting_table -> Members([..., create:capacity, create:potato_recovery])` at `ServerDataLoad` and `ClientPacketReceived` on main and this head. The startup warning comes from the world-gen preload's early tag snapshot, before the datapack enchantment registry entries are attached; the authoritative snapshots have both Create enchantments and the table offers them. |
 | The multi-property shapes | The blocks loaded without a declaration warning. A sliding door's upper half answered the crosshair at `face: east`, `x = -47.8125` (the panel's sliding side, not the iron-door template's z-side); a fluid valve with `facing=up, axis_along_first=false` answered at `x = -43.0`, the full pole end of `FLUID_VALVE`; a wall nixie tube answered at `(-45.667, 101.895, 2.0)`, inside `NIXIE_TUBE_WALL`. |
 
+## Client and display ports (`t3/client-display-ports`) in game on Dev `814d486`
+
+Freeze, the station flag's sounds, the scoreboard and death-count display sources, the station's map marker (through
+two saves and reloads), display item names, the link screen's scoreboard layout and `/create debuginfo`'s system
+lines. One run on 2026-12-04 of Dev `dev-2026-12-02-814d486` (`hz814.sh`, `HZ_ID=client-display`), a single-player
+creative world on the harness's headless Weston with the GPU renderer, the mod built from this branch and staged by
+`cargo-sunrise-mod-814d486 run`. The `final2-` captures are after the rebase onto main at `0777a490`; the `r1-`
+captures and their log lines were before it, and before the marker identity changed from x/z to x/y/z. The target-move
+run below used the final format.
+
+Screenshots under `/root/hz/shots/client-display/`: `final-freeze-1.png` and `final-freeze-2.png` (a cogwheel on a
+creative motor, a second apart with `/tick freeze` on), `final-map-frame.png` (a filled map in an item frame and in
+the hand, the station's marker on both), `r1-map-first-reload.png` and `r1-map-second-reload.png` (the marker after
+one and after two save/reload cycles), `r1-link-screen.png` (the scoreboard's objective box and its Format control on
+the row below), `r1-flag-first-seen-final.png`, `r1-flag-settled.png`, `flag-up.png` and `flag-down.png`.
+
+| Case | Result |
+|---|---|
+| A creative motor at (0,100,0) turning a shaft and cogwheel, `/tick freeze` for a second | The cogwheel's screen area is pixel-identical between the two frozen frames (`ImageChops` bbox `None`) and changes before and after the freeze; the client logged its `tick_rate().frozen` read flipping true and false |
+| `/create debuginfo` | The report's `System Information` section read `Operating System: linux`, `Architecture: x86_64`, `Threads: 14` |
+| A command block with a display link to an oak sign, objective `test` with Alice 5 and Bob 12 | The sign read `Bob 12`, `Alice 5` (largest first) |
+| The same link's screen | `Scoreboard` selected, the objective box showing `test`, and the `Shortened` Format control on the row below it |
+| A respawn anchor with a display link to a sign, the `death_count` source | The sign read `Player58618 0`; after `/kill @p` and respawn it read `Player58618 1`, and `/scoreboard players get` on `create_auto_deaths` agreed |
+| A station on straight track clicked with a filled map (map id 0), the map put in an item frame, then save/quit, reload, rename the station, save/quit, reload | The station's red marker is drawn at the track on the framed and held maps after both reloads (`r1-map-first-reload.png`, `r1-map-second-reload.png`); the second save wrote the marker again, and the reload read it back |
+| A marker added at target `[30, 100, 12]`, saved and reloaded, then the station's adjacent track moved from z=12 to z=10 and the world saved and reloaded | The reload read `target: [30, 100, 12]`; the `checkStations` refresh dropped the marker, the save wrote `IntArray` with no markers (`[]`), and the next load read `{}` |
+| A depot holding a gold-named "Fancy Planks", a display link to a sign with the `item_names` source (`Combine Item Names`) | The sign read `Fancy Planks`, the stack's hover name, not `Oak Planks` from its id |
+| A station saved in assembly mode, then reloaded | The first client tick played `create:contraption_disassemble` at volume 1, pitch 2 once and the flag rose from rest; leaving assembly played `create:contraption_assemble` at 0.75, 1.5 as it settled |
+
+The freeze and sound evidence came from temporary `DEBUG` lines that were removed before the commit. The map markers
+also have a unit test that writes two saves in a row without touching the markers
+(`the_markers_survive_a_second_save_that_does_not_touch_them`). Not run: the train controls' `set_down` capture (this
+branch only corrects the module doc; the capture is `sync_movement_capture`'s existing code).
+
+Checks on this branch, in `create/`: `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D
+warnings`, `cargo +1.99.1 test` (507 glue tests) and `cargo +1.99.1 test -p create-engine` (1342 engine tests) pass;
+`cargo-sunrise-mod-814d486 check`, `build` and the `.smod` check (`made for` 814d486) pass. In `create/src/engine/`,
+`fmt --check` and `clippy --all-targets -- -D warnings` pass. In `tools/create-data/`, `fmt --check`, `clippy --locked
+--all-targets -- -D warnings`, `test --locked` (63) and `registry --out ../../create --check` pass. In
+`tools/create-fuzz/rust/`, `fmt --check`, `clippy --release --all-targets -- -D warnings` and
+`CREATE_HORIZON_DIR=... test --release` (173) pass; `./run.sh fuzz check` was not run.
+
 ## Create's package entity (branch `t3/package-entity-port`, part of #294) in game on Dev `814d486`
 
 A dropped, thrown or placed package is now Create's package entity (`create:package`, a general entity row), not an

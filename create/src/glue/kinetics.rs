@@ -47,15 +47,14 @@ const WHEEL: &str = "Wheel";
 /// a steam engine here).
 const ENGINE: &str = "Engine";
 const SOURCE_FACE: &str = "create:source_face";
-/// In an update tag: the server is frozen (`/tick freeze`), so the block's parts are drawn at
-/// rest (`KineticBlockEntity.getSpeed` is 0 while `tickRateManager().isFrozen()`). Sent from the
-/// server's state as each tag is made, never saved.
-const FROZEN: &str = "Frozen";
 /// A count a freeze or thaw writes into each turning block entity, so its clients get a new
-/// update tag (with or without [`FROZEN`]) and draw it again.
+/// update tag and draw it again (with [`client_speeds`] reading the new tick rate).
 const FREEZES: &str = "Freezes";
 
 thread_local! {
+    /// Whether the client's world is frozen (`/tick freeze`), read at its tick. Freezing is
+    /// server-wide, so every level's parts stand still together.
+    static CLIENT_FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The freeze each level's turning parts were last drawn for (`/tick freeze`), by level.
     static FROZEN_SHOWN: std::cell::RefCell<Vec<bool>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1048,10 +1047,15 @@ fn current_speeds(lv: &ServerLevel<'_>, pos: [i32; 3]) -> [f32; 2] {
         .map_or([0.0; 2], |d| speeds_of(&d))
 }
 
-/// The speeds in a block entity's data; on a client, 0 while the server is frozen
-/// (`KineticBlockEntity.getSpeed`), so its parts stand at their resting angle.
+/// The speeds in a block entity's data, as a client draws them: 0 while the client's tick rate
+/// is frozen (`KineticBlockEntity.getSpeed`), so the parts stand at their resting angle.
 pub fn speeds_of(data: &Compound) -> [f32; 2] {
-    if synced(data, FROZEN).is_some() {
+    displayed_speeds(data, CLIENT_FROZEN.get())
+}
+
+/// [`speeds_of`] with the freeze given (`KineticBlockEntity.getSpeed`: 0 while frozen).
+pub fn displayed_speeds(data: &Compound, frozen: bool) -> [f32; 2] {
+    if frozen {
         return [0.0; 2];
     }
     match data.get(&SPEEDS.into()) {
@@ -1064,6 +1068,21 @@ pub fn speeds_of(data: &Compound) -> [f32; 2] {
         }
         _ => [0.0; 2],
     }
+}
+
+/// The speeds a client draws with, reading this frame's tick rate (`ClientLevel`'s, as the
+/// server last sent it).
+pub fn client_speeds(host: &dyn ClientHost, data: &Compound) -> [f32; 2] {
+    displayed_speeds(
+        data,
+        host.tick_rate().is_some_and(|t| t.frozen) || CLIENT_FROZEN.get(),
+    )
+}
+
+/// The client tick's tick rate, for the draws that are not handed a host (`animated`, a block
+/// entity's client tick's helpers).
+pub fn set_client_frozen(frozen: bool) {
+    CLIENT_FROZEN.set(frozen);
 }
 
 /// Puts `speeds` (none: stopped, it left the network) in the block entity at `pos`, which
@@ -1092,8 +1111,9 @@ fn set_speeds(
 }
 
 /// `/tick freeze` and its end in level `lv`: every block entity with a turning part gets a new
-/// update tag, so its clients draw its parts at rest while frozen (`getSpeed` 0) and turning
-/// again after. Runs each level tick, frozen or not; nothing happens without a change.
+/// update tag, so its clients draw its parts again and read the tick fence's new state
+/// ([`client_speeds`]). Freezing is server-wide, but each level's parts need their own redraw.
+/// Runs each level tick, frozen or not; nothing happens without a change.
 pub fn show_freeze(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     // KineticBlockEntity.getSpeed consults isFrozen even during /tick step.
@@ -1129,6 +1149,7 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
 
 /// The world closed: the next one starts unfrozen.
 pub fn forget_freeze() {
+    CLIENT_FROZEN.set(false);
     FROZEN_SHOWN.with_borrow_mut(Vec::clear);
     BRACKETS.with_borrow_mut(Vec::clear);
 }
@@ -1151,16 +1172,16 @@ pub fn shown_theory(
     (theory, over)
 }
 
-/// The speeds the block entity at `pos` of `level` shows (on a client, what its update tag
-/// brought).
+/// The speeds the block entity at `pos` of `level` shows on a client (what its update tag
+/// brought, at rest while the tick rate is frozen).
 pub fn shown_speeds(
-    host: &dyn crate::platform::Host,
+    host: &dyn ClientHost,
     level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> [f32; 2] {
     host.block_entity(level, pos)
-        .and_then(|e| e.data(host))
-        .map_or([0.0; 2], |d| speeds_of(&d))
+        .and_then(|e| e.data(&*host))
+        .map_or([0.0; 2], |d| client_speeds(&*host, &d))
 }
 
 /// The kinetic block entity: found by the world when it loads, drawn by its parts.
@@ -1220,25 +1241,27 @@ impl BlockEntityPart for KineticEntity {
     ) -> Option<Compound> {
         // The speeds, and what other subsystems keep in the same block entity for its clients:
         // every synced key, `absent()` for one the block entity doesn't hold (`synced`).
-        let mut shown: Compound = [SPEEDS, THEORY, OVER, BRACKET, SAVED_KINETICS, SOURCE_FACE]
-            .into_iter()
-            .chain(
-                super::SUBSYSTEMS
-                    .iter()
-                    .flat_map(|s| s.synced_keys().iter().copied()),
-            )
-            .map(|k| {
-                let value = event.entity.nbt().get(&k.into()).cloned();
-                (k.into(), value.unwrap_or_else(absent))
-            })
-            .collect();
-        // `/tick freeze`: drawn at rest while the server is frozen.
-        let frozen = if !FROZEN_SHOWN.with_borrow(|levels| levels.iter().any(|frozen| *frozen)) {
-            absent()
-        } else {
-            Tag::Byte(1)
-        };
-        shown.insert(FROZEN.into(), frozen);
+        let mut shown: Compound = [
+            SPEEDS,
+            THEORY,
+            OVER,
+            BRACKET,
+            SAVED_KINETICS,
+            SOURCE_FACE,
+            FREEZES,
+        ]
+        .into_iter()
+        .chain(
+            super::SUBSYSTEMS
+                .iter()
+                .flat_map(|s| s.synced_keys().iter().copied()),
+        )
+        .map(|k| {
+            let value = event.entity.nbt().get(&k.into()).cloned();
+            (k.into(), value.unwrap_or_else(absent))
+        })
+        .collect();
+        // `/tick freeze`: a new tag makes clients draw the parts again, at rest or turning.
         // How often a player looked at its value box: a new number makes clients draw it again
         // (`interaction::value_text`).
         if let Some(n) = super::interaction::values::looks(event.pos) {
@@ -1256,7 +1279,7 @@ impl BlockEntityPart for KineticEntity {
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };
-        let speeds = speeds_of(event.entity.nbt());
+        let speeds = client_speeds(host, event.entity.nbt());
         let text = host.block_state_string(event.state).unwrap_or_default();
         let (_, own) = states::split(&text);
         // Parts another subsystem draws itself (a gauge's dials, a flywheel's wheel) are left
@@ -1737,6 +1760,8 @@ mod saved_state_tests {
         assert_eq!(speeds_of(&speeds), [0.0; 2]);
         let good = Compound::from([(SPEEDS.into(), Tag::List(vec![float(8.0), float(-4.0)]))]);
         assert_eq!(speeds_of(&good), [8.0, -4.0]);
+        assert_eq!(displayed_speeds(&good, true), [0.0, 0.0]);
+        assert_eq!(displayed_speeds(&good, false), [8.0, -4.0]);
 
         let pointer = Compound::from([
             ("Value".into(), nan()),

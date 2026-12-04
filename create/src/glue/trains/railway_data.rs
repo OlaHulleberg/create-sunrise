@@ -75,19 +75,20 @@ pub fn mark_unsaved() {
 
 /// `GlobalRailwayManager.loadTrackData`, once from the overworld's first tick: puts the saved
 /// railway into the world and sits the trains' riders. Without a saved railway nothing is put;
-/// the attachment being unreadable leaves the next tick to ask again.
-pub fn open(lv: &mut ServerLevel<'_>) {
+/// the attachment being unreadable leaves the next tick to ask again. True when it loaded, for
+/// the clients to be sent what a player who joined earlier missed.
+pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     if LOADED.get() || lv.dimension != "minecraft:overworld" || !crate::glue::world::is_open() {
-        return;
+        return false;
     }
     let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
-        return;
+        return false;
     };
     let data = match key.get_existing(&mut *lv.host, Holder::Level, |data| data.cloned()) {
         Ok(data) => data.unwrap_or_default(),
         Err(e) => {
             crate::create_log!("[create] reading the railway: {e:?}");
-            return;
+            return false;
         }
     };
     LOADED.set(true);
@@ -98,9 +99,11 @@ pub fn open(lv: &mut ServerLevel<'_>) {
         put_trains(w, saved_trains)
     })
     .unwrap_or_default();
+    super::station_map::from_nbt(&data);
     for (id, c) in ids {
         cargo::from_nbt(lv, id, c.as_ref());
     }
+    true
 }
 
 /// Puts saved trains into the world and sits their riders; the cargo each saved with it is
@@ -148,6 +151,7 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
             cargo::to_nbt(lv, t.id, t.cars.len())
         }),
     );
+    super::station_map::to_nbt(&mut data);
     match key.set(&mut *lv.host, Holder::Level, data) {
         Ok(_) => DIRTY.set(false),
         Err(e) => crate::create_log!("[create] saving the railway: {e:?}"),
@@ -265,6 +269,41 @@ mod tests {
                         assert_eq!(w.railway.signals.len(), 1);
                         assert_eq!(w.railway.trains.len(), 1);
                         assert_eq!(w.railway.trains[0].name, "Express");
+                    })
+                    .expect("a world");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_markers_survive_a_second_save_that_does_not_touch_them() {
+        isolated_assembly(
+            "glue::trains::railway_data::tests::the_markers_survive_a_second_save_that_does_not_touch_them",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    open(&mut lv);
+                    straight(0.0);
+                    let marker = create_engine::station_map::Marker {
+                        source: Place {
+                            dim: 0,
+                            pos: [1, 64, 0],
+                        },
+                        target: [2, 64, 3],
+                    };
+                    with_world(|w| w.railway.station_markers.insert(9, vec![marker]));
+                    mark_unsaved();
+                    flush(&mut lv);
+                    // The next save is of other railway changes; the markers are written again.
+                    mark_unsaved();
+                    flush(&mut lv);
+                    with_world(|w| w.railway = Railway::default());
+                    forget();
+                    open(&mut lv);
+                    with_world(|w| {
+                        assert_eq!(w.railway.station_markers.get(&9), Some(&vec![marker]));
                     })
                     .expect("a world");
                 });

@@ -62,6 +62,9 @@ impl Subsystem for Trains {
         if let Err(e) = r.block_entity_part(&kind, tracks::TrackEntity) {
             crate::create_log!("[create] the track block entity's part was refused: {e:?}");
         }
+        if let Err(e) = r.block_entity_part(&kind, super::station_draw::StationFlag) {
+            crate::create_log!("[create] the station flag's part was refused: {e:?}");
+        }
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
@@ -222,7 +225,16 @@ impl Subsystem for Trains {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        railway_data::open(lv);
+        let loaded = railway_data::open(lv);
+        let removed =
+            with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();
+        super::station_map::stations_removed(lv, &removed);
+        // A player who joined before the first overworld tick was sent an empty table and no
+        // trains; tell everyone what the load put back.
+        if loaded {
+            super::station_map::broadcast(lv);
+            send_all_trains(lv);
+        }
         // The controls drive before the trains move; their HUD hears of the move after.
         super::controls::before_trains(lv);
         tick_trains(lv);
@@ -238,6 +250,7 @@ impl Subsystem for Trains {
         if lv.game_time() % 10 == 0 {
             super::station_draw::refresh(lv);
             super::station_draw::refresh_marks(lv);
+            super::station_map::refresh(lv);
         }
         riding::tick(lv);
         super::controls::after_trains(lv);
@@ -286,6 +299,7 @@ impl Subsystem for Trains {
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
+            super::station_map::CHANNEL => super::station_map::from_server(data),
             _ => return false,
         }
         true
@@ -297,6 +311,18 @@ impl Subsystem for Trains {
         super::relocate::client_tick(host);
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
+    }
+
+    fn map_decorations(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::MapDecorationsEvent<'_>,
+    ) {
+        super::station_map::decorations(event.map, event.decorations);
+    }
+
+    fn client_chunk_unload(&self, chunk: [i32; 2]) {
+        super::station_draw::chunk_unloaded(chunk);
     }
 
     /// `TrackBlock.RenderProperties.getExtraPositions`: `TrackBlockEntity.connections`' keys.
@@ -374,6 +400,7 @@ impl Subsystem for Trains {
 
     fn client_reset(&self) {
         super::station_draw::client_reset();
+        super::station_map::client_reset();
         super::relocate::client_reset();
         super::carriage_draw::reset();
         super::client::reset();
@@ -438,6 +465,7 @@ impl Subsystem for Trains {
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
         send_level_trains(host, player);
+        super::station_map::send_all(host, player);
     }
 
     fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
@@ -462,6 +490,16 @@ fn send_level_trains(host: &mut dyn ServerHost, player: PlayerRef) {
     let ids: Vec<u32> =
         with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
     send_trains_to(&mut lv, &[player], &ids, true);
+}
+
+/// Sends every train in the players' level, for a load that put trains back after a player
+/// joined.
+pub fn send_all_trains(lv: &mut ServerLevel<'_>) {
+    let players = lv.players();
+    let dim = lv.dim;
+    let ids: Vec<u32> =
+        with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
+    send_trains_to(lv, &players, &ids, true);
 }
 
 /// Sends trains `ids` to the players in `lv` as they are (with their blocks when `full`, for

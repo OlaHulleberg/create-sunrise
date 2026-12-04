@@ -32,6 +32,8 @@
 //!   (`CarriageCouplingRenderer`).
 //! - `station_draw`: a station's flag, its marker on the track and its assembly track
 //!   (`StationRenderer`).
+//! - `station_map`: a station's marker on a filled map (`StationMapData`, `StationMarker`), kept
+//!   with the railway and drawn by clients through `map_decorations`.
 //! - `actors`: the drills, saws, harvesters, ploughs, rollers, deployers and contacts a
 //!   carriage carries, working where it is each tick and stalling their train.
 //! - `horn`: the driver's horn through the train's first steam whistle (`TrainHUD`, `HonkPacket`).
@@ -52,11 +54,10 @@
 //! `station_ports`) take the packages aboard or hold packages to fetch, and a train standing at
 //! a station trades packages with its postboxes.
 //!
-//! What the mod API cannot do, and is left out:
-//!
-//! - **Taking the controls' keys from the game** is done with `movement_input_update` (the player
-//!   neither walks, jumps nor sneaks), as Create's `setDown(false)` does; `input_key` can't
-//!   consume a key, so a key bound to something else still does it.
+//! Driving a train captures the movement bindings as Create's `ControlsHandler` does: while the
+//! controls are held, `set_down(false)` on each movement mapping keeps it from moving the player,
+//! and on release the still-held keys are handed back (`contraptions::controller::
+//! sync_movement_capture`).
 
 pub mod actors;
 pub mod assembly;
@@ -78,6 +79,7 @@ mod riding;
 mod saved;
 mod schedule_screen;
 mod station_draw;
+pub(super) mod station_map;
 mod station_screen;
 mod structure;
 mod structure_renderer;

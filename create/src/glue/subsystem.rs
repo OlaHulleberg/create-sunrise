@@ -290,6 +290,17 @@ pub trait Subsystem: Sync {
         false
     }
 
+    /// `Hooks::map_decorations`: the icons a mod puts on a map as it is drawn.
+    fn map_decorations(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        _event: &mut crate::platform::MapDecorationsEvent<'_>,
+    ) {
+    }
+
+    /// `Hooks::client_chunk_unload`: a client chunk left the view.
+    fn client_chunk_unload(&self, _chunk: [i32; 2]) {}
+
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 

@@ -45,8 +45,8 @@ fn predict_station(
 }
 
 /// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
-/// a filled map answers `Fail` here because the port has no map markers to toggle (Create toggles
-/// one and answers `SUCCESS`: API_GAPS.md); else its screen opens.
+/// a filled map toggles the station's marker on it and answers `SUCCESS`, or `FAIL` when the
+/// station is off the map; else its screen opens.
 fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
     let held = click.stack.map(|s| s.item().name(&*host));
@@ -54,20 +54,27 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
         crate::glue::items::sneaking(&*host, player),
         held.as_deref(),
     )?;
+    let dimension = click.dimension.key().id().to_owned();
     if let Some(id) = held {
         if id == "minecraft:filled_map" {
-            return Some(InteractionResult::Fail);
+            let mut lv = ServerLevel::new(host, &dimension)?;
+            let toggled = click
+                .stack
+                .is_some_and(|stack| super::station_map::toggle(&mut lv, click.pos, stack));
+            return Some(if toggled {
+                InteractionResult::SuccessServer
+            } else {
+                InteractionResult::Fail
+            });
         }
         // `PackagePortTargetSelectionHandler.onUse`: a postbox chooses the station (its client
         // drew the choice), nothing opens.
         if id.starts_with("create:") && id.ends_with("_postbox") {
-            let dimension = click.dimension.key().id().to_owned();
             let dim = crate::glue::world::level_index(&dimension)?;
             crate::glue::packages::choose_station(player, dim, click.pos);
             return Some(InteractionResult::SuccessServer);
         }
     }
-    let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
     // A schedule the station holds comes back to the player first.
     let dim = lv.dim;
