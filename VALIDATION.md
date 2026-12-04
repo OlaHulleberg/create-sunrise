@@ -72,10 +72,11 @@ during the runs and removed before the commit. Screenshots are in `/root/hz/shot
 | The same bearing's lever | `powered=true` in the structure's states |
 | Clockwork bearing, a lever and a depot on the hour hand | The depot took 5 iron ingots, the lever turned on (`clock_hour_hand_lever_depot.png`) |
 | Cart assembler on a powered regular rail, a minecart carrying a lever, a depot and a deployer; the depot, lever and deployer clicked | Gold on the depot, the lever flipped and redrew, diamonds in the deployer (`cart_lever_depot_deployer.png`, `cart_lever_toggled.png`) |
-| The same cart pushed along the rail and clicked as it rolled | The depot swapped emerald for gold, then the deployer gold for diamonds, at the cart's new block |
+| The same cart pushed along the rail and clicked as it rolled | The depot swapped emerald for gold as it left the assembler's block, then the deployer gold for diamonds three blocks on |
 | Plain stone on a moving structure | No message sent, the click goes on as usual |
 
-Not tried in game: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand.
+Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
+server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
 
 ## The stock keeper's request screen as a mod menu (branch `t3/stock-keeper-mod-menu-jei`) in game on Dev `814d486`
 

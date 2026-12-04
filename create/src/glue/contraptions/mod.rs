@@ -24,9 +24,6 @@
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
 //! - A moving structure's blocks have no step sounds or sprint particles (`contacts`).
-//! - Opening a moving structure's chests and barrels (`MountedItemStorage.handleInteraction`'s
-//!   chest menu over the carried items): a mod's menu slots can only show a held stack's or an
-//!   entity's items (`MenuSlotPlace`), and a chest menu a mod opens moves nothing on a click.
 //!
 //! The blocks of a structure an anchor draws (piston, gantry, pulley, bearing, windmill, a
 //! clock's hands, elevator) and of a cart's are clicked through the client's own raycast of what
@@ -36,9 +33,13 @@
 //! turns its mode, anything else swaps the player's stack with its) and a depot (its stack and
 //! the player's swap). A click on any other of its blocks does nothing.
 //!
-//! Not ported yet: sitting on a moving structure's seats (`Contraption.seats`,
-//! `addSittingPassenger`); a stand-in the server moves to the seat, as a carriage's seats have
-//! (`trains::riding`), would carry the rider.
+//! Not ported yet:
+//! - Sitting on a moving structure's seats (`Contraption.seats`, `addSittingPassenger`); a
+//!   stand-in the server moves to the seat, as a carriage's seats have (`trains::riding`), would
+//!   carry the rider.
+//! - Opening a moving structure's chests and barrels (`MountedItemStorage.handleInteraction`'s
+//!   chest menu over the carried items); a blockless mod menu whose slots are backed by the
+//!   structure entity's `ENTITY_ITEMS` handler (`MenuSlotPlace::EntityItems`) would show them.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and
