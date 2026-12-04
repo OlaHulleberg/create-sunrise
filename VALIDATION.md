@@ -54,7 +54,7 @@ Temporary DEBUG lines (removed before the commit) logged the interaction keys, `
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (522 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1411 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1414 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 
@@ -73,6 +73,11 @@ Temporary DEBUG lines (removed before the commit) logged the interaction keys, `
 | Survival pick on the dedicated server, the box in slot 14 | The box moves to slot 2, selected |
 | `entity_size` for a package placed (ids 395, 467) and one loaded from disk, keyed on the ids `spawn` returned, the package kind and an unresolved kind | Never asked, on either thread |
 | A package with a minecart summoned 0.3 blocks into it, then an oak boat (follow-up) | The cart moves from x 2.8 to 2.97 and the boat from z 0.5 to 0.29 within 2 s; a cart and a boat summoned away from the package stay where they were |
+| Second follow-up (vehicles' own ticks; DEBUG lines logged each push, `cart_tick` and `boat_tick`, removed before the commit): a minecart summoned 0.3 blocks from a package, on stone | Each tick the cart takes 0.05 and the package 0.0125 the other way (`AbstractMinecart.push`); in 2 s the cart moves from x 100.8 to 101.25 and the package from 100.5 to 100.26 |
+| An empty minecart sent along rails at 0.6 into a package standing on them | At speed² 0.0137 the cart's tick boards it (`startRiding` Ok); it rides on with the cart (both at x 108.94 two seconds later) |
+| An empty oak boat summoned 0.8 blocks into a package | The boat pushes it once (0.045), then boards it: one passenger, the package riding at the boat's spot |
+| An oak chest boat carrying a pig, 0.8 blocks into a package | Known as a chest boat (one seat, full), so its tick pushes instead of boarding; the package moves from x 100.5 to 99.78 while the boat, carrying the pig, stays |
+| The same chest boat beside a package on a slab (its bottom at 100.5, the boat's at 100) | No boat push (`AbstractBoat.push`'s bottom check); the package moves only by the pig riding it, a living entity's push |
 | Survival middle click on a cow (follow-up) | `player_pick_item` is told with the cow's id, and its pick result (the spawn egg) goes to the toolbox lookup |
 | A survival player standing in a nether portal, with `entity_travel_to_dimension` canceled for players | The overlay and the wait play (`portal_wait_overlay_2s.png`); the cancel comes when the wait ends, so it can't stand in for the cooldown |
 

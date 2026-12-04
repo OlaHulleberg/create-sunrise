@@ -327,6 +327,75 @@ pub fn nudge(a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     Some([dx * scale * 0.05, 0.0, dz * scale * 0.05])
 }
 
+/// `AbstractMinecart.push(Entity)` of a body at `other` by a cart at `cart`: what the cart takes
+/// and what the body takes, None when they are within a hundredth of a block on the ground plane.
+pub fn cart_push(cart: [f64; 3], other: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+    let (dx, dz) = (other[0] - cart[0], other[2] - cart[2]);
+    let d2 = dx * dx + dz * dz;
+    if d2 < f64::from(1.0e-4_f32) {
+        return None;
+    }
+    let len = d2.sqrt();
+    let scale = (1.0 / len).min(1.0) * f64::from(0.1_f32) * 0.5;
+    let (x, z) = (dx / len * scale, dz / len * scale);
+    Some(([-x, 0.0, -z], [x / 4.0, 0.0, z / 4.0]))
+}
+
+/// What a vehicle's own tick does to a package beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleAct {
+    /// The package gets in (`startRiding`).
+    Board,
+    /// It pushes the package.
+    Push,
+    /// Nothing.
+    Nothing,
+}
+
+/// A minecart's tick (`OldMinecartBehavior.pushAndPickupEntities`) with a package in its box
+/// grown by 0.2 across: a rideable cart moving at least 0.1 a tick takes it in when it carries
+/// nothing and the package rides nothing, else the package pushes against it
+/// (`package.push(cart)`); a slower or other cart leaves it alone.
+pub fn cart_tick(rideable: bool, speed_sq: f64, cart_carries: bool, riding: bool) -> VehicleAct {
+    if !rideable || speed_sq < 0.01 {
+        VehicleAct::Nothing
+    } else if !cart_carries && !riding {
+        VehicleAct::Board
+    } else {
+        VehicleAct::Push
+    }
+}
+
+/// `AbstractBoat.getMaxPassengers`: one beside a chest, else two.
+pub fn boat_seats(chest: bool) -> usize {
+    if chest { 1 } else { 2 }
+}
+
+/// A boat's tick (`AbstractBoat.tick`) with a package in its box grown by 0.2 across and shrunk
+/// by 0.01 up and down: on the server, unless a player steers it, a boat with a free seat takes
+/// in a package that rides nothing and is narrower than it; else it pushes the package
+/// (`boat.push(package)`).
+pub fn boat_tick(
+    player_steers: bool,
+    passengers: usize,
+    seats: usize,
+    riding: bool,
+    width: f64,
+    boat_width: f64,
+) -> VehicleAct {
+    if !player_steers && passengers < seats && !riding && width < boat_width {
+        VehicleAct::Board
+    } else {
+        VehicleAct::Push
+    }
+}
+
+/// `AbstractBoat.push(Entity)` of a body that is not a boat: only one whose bottom is no higher
+/// than the boat's.
+pub fn boat_pushes(other: &Aabb, boat: &Aabb) -> bool {
+    other[1] <= boat[1]
+}
+
 /// What a hit is, as `hurt` reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hit {
@@ -717,5 +786,46 @@ mod tests {
         m.tick(true);
         m.tick(false);
         assert!(!m.waiting());
+    }
+
+    #[test]
+    fn a_cart_takes_the_push_and_the_body_a_quarter() {
+        let (cart, body) = cart_push([0.0, 0.0, 0.0], [0.5, 0.0, 0.0]).unwrap();
+        let full = f64::from(0.1_f32) * 0.5;
+        assert!((cart[0] + full).abs() < 1e-12);
+        assert!((body[0] - full / 4.0).abs() < 1e-12);
+        let (cart, _) = cart_push([0.0, 0.0, 0.0], [3.0, 0.0, 4.0]).unwrap();
+        assert!((cart[0] + 0.6 / 5.0 * full).abs() < 1e-12);
+        assert_eq!(cart_push([0.0, 5.0, 0.0], [0.005, 0.0, 0.005]), None);
+    }
+
+    #[test]
+    fn carts_take_in_only_when_rideable_moving_and_empty() {
+        assert_eq!(cart_tick(true, 0.01, false, false), VehicleAct::Board);
+        assert_eq!(cart_tick(true, 0.01, true, false), VehicleAct::Push);
+        assert_eq!(cart_tick(true, 0.01, false, true), VehicleAct::Push);
+        assert_eq!(cart_tick(true, 0.009, false, false), VehicleAct::Nothing);
+        assert_eq!(cart_tick(false, 1.0, false, false), VehicleAct::Nothing);
+    }
+
+    #[test]
+    fn boats_take_in_a_narrower_package_with_a_seat_free() {
+        assert_eq!(
+            boat_tick(false, 0, boat_seats(false), false, 0.75, 1.375),
+            VehicleAct::Board
+        );
+        assert_eq!(
+            boat_tick(false, 1, boat_seats(true), false, 0.75, 1.375),
+            VehicleAct::Push
+        );
+        assert_eq!(
+            boat_tick(true, 1, boat_seats(false), false, 0.75, 1.375),
+            VehicleAct::Push
+        );
+        assert_eq!(boat_tick(false, 0, 2, false, 1.5, 1.375), VehicleAct::Push);
+        assert_eq!(boat_tick(false, 0, 2, true, 0.75, 1.375), VehicleAct::Push);
+        let boat = [0.0, 1.0, 0.0, 1.0, 1.5, 1.0];
+        assert!(boat_pushes(&[0.0, 1.0, 0.0, 1.0, 2.0, 1.0], &boat));
+        assert!(!boat_pushes(&[0.0, 1.1, 0.0, 1.0, 2.0, 1.0], &boat));
     }
 }
