@@ -72,6 +72,7 @@ pub mod lifts;
 pub mod link;
 pub mod math;
 pub mod mounted;
+pub mod mounted_menu;
 pub mod movement_checks;
 pub mod moving_use;
 pub mod network;

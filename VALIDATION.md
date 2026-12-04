@@ -13,6 +13,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Carried chests and barrels open on moving structures; seat and tank fixes from #800's review (branch `lane19-carried-storage`) in game on Dev `814d486`
+
+The checks ran on the branch rebased onto main at #804; the in-game runs were before that rebase (#804 changes only
+tank-only fluids). Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged by
+`hz814.sh` (`HZ_ID=lane19`). There were two setups: a single-player creative world, and a dedicated server joined by two
+survival players (`HZ_ID=lane19` and a second client on the same staged build). Clicks were the client's right click.
+Temporary DEBUG lines were used to follow clicks, seat boarding, stand-in joins and menu opens, and were removed before
+the commits. Screenshots are in `/root/hz/shots/lane19-carried-storage/`. `hz_cmd` runs commands through the chat, which
+closes an open screen, so the range and disassembly closes were run on the dedicated server with server-side commands.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (524 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1411 engine tests: 1410 + 1) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (62 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1 tests) |
+
+| Case | Result |
+|---|---|
+| A double chest (the right half at x 40, the left at x 41, facing south; 5 diamonds in the right half's slot 0, 11 redstone put in the left half's slot 3) and a barrel (9 gold in slot 4) glued over a casing on a bearing, the motor added, the turning chest clicked | A "Moving Chest" menu of six rows on vanilla's chest background opened, the right half first and the redstone at slot 30 (`01-double-chest-open-turning.png`). Placing two chests in game showed which half is which: a `left` chest's other half is clockwise of its facing |
+| Before this change the same double chest was carried as 54 slots in its first half (both halves' items) and 54 empty slots in the other | Each half now carries its own 27 slots (`ResourceHandler::backing` of the chest's handler). A structure saved by the old build put both halves' items back without loss |
+| In the open menu: the diamonds shift-clicked into the hotbar, a water bucket shift-clicked in. Closed, then the motor removed | Put back turned a quarter. The right half held the water bucket and 7 emeralds, the left half 11 redstone in slot 3, the barrel 9 gold in slot 4. The diamonds were only in the player's inventory |
+| The turning barrel clicked | "Moving Barrel" with three rows and the gold in slot 4 (`03-barrel-open.png`) |
+| 7 emeralds taken from the turning chest, the menu closed, the game quit and opened again, then the motor removed | The emeralds were in the hotbar and not in the chest. No dupe |
+| A chest on a cart (13 iron) assembled on a powered assembler and clicked | The menu opened with the iron (`05-cart-chest-open.png`). The iron was taken out and the 5 diamonds put in. Unpowered, the cart put the chest back holding the 5 diamonds |
+| The same cart's chest: 7 emeralds put in, the diamonds taken, the game quit and opened again, then the cart disassembled | The chest held the 7 emeralds and the player the diamonds. No dupe |
+| A drill on a bearing that also carries a chest, the chest's menu open while the drill mined obsidian | The obsidian appeared in the open menu as it was mined (`06-drill-fills-open-chest.png`) |
+| Dedicated server, two players with one turning chest (10 diamonds, 20 emeralds) open. Player A shift-clicked the diamonds out | Player B's menu showed the diamonds gone (`04-player-b-sees-a-take.png`). B's shift-click on that empty slot did nothing |
+| Both players shift-clicked the emeralds at the same moment | A got all 20 and B none |
+| Player A teleported by the server to 7.05 blocks from the chest's centre, then to 8.2 | Open at 7.05, closed at 8.2. B's menu stayed open |
+| The motor removed while B had the chest open | B's menu closed and the chest was placed empty: A held all 30 items |
+| A wolf landed on a world seat on a bearing, then the motor added | Before this change the wolf stayed behind: a mechanical bearing's assembly never boarded its seats. Now the wolf rode on the turning seat in the sitting pose (`wolf-boarded.png`) |
+| The player went 3000 blocks away and came back | The wolf's stand-in came back with its chunk (`loaded_from_disk`), was let off and removed. The wolf stood on the structure (`wolf-after-reload.png`). Before this change the stand-in stayed for the rest of the session |
+| Dedicated server: a player sat on a turning seat, left and joined again | The stand-in came back with the player's file, was let off and removed. The player stood on the structure (`server-rejoin.png`) |
+| Single player: sat on the turning seat, the game quit and opened again | The stand-in came back with its chunk and was let off. The player stood on the seat |
+| A window tank (1 bucket of water) on a bearing and one on a cart, each assembled and put back | Both held their water (`tank-before.png`, `tank-after.png`, `cart-tank-before.png`, `cart-tank-after.png`). The stale-cell settling never ran (checked with a DEBUG line) |
+
+Not tried in game: a carriage seat on a train (`riding.rs` uses the same sweep; only stand-ins that come back from disk
+are swept, and a carriage marks its stand-in seated before its next tick), windmills' and clocks' seat boarding (the same
+call as the bearing's), carried storage on a gantry, and the opening and closing sounds (the harness has no audio
+device), and a barrel on a cart (the same path as the cart's chest). A train carriage's chest does not open: only
+anchored structures and carts have a backend. Not done: a carried dispenser's or dropper's 3x3 menu. The port carries
+them as block data, not as mounted storage, and Create tags their storage `create:internal` (kept out of the
+contraption's shared inventory), which the port's storage users don't model yet. Shulker boxes (Create's
+`simple_mounted_storage` tag) are not carried storage in the port either, so they don't open. The contraption
+entities answer `ENTITY_ITEMS` only to back the menu's slots; hoppers and hopper minecarts reach entities through
+`ENTITY_AUTOMATION`, which they don't answer.
+
 ## A tank-only fluid's flowing form (branch `t3/tank-flowing-fluids`)
 
 `create:flowing_tea` and `create:flowing_potion` are now tank-only fluids of their own (`declare_fluid`, no block, no

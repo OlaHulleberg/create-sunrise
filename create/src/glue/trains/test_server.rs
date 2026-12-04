@@ -961,6 +961,14 @@ impl ItemsBackend for TestServer {
         ItemsBackend::lend_container_stack(&self.fake, at, slot, read);
     }
 
+    fn container_slot_backing(
+        &self,
+        at: BlockSide,
+        slot: usize,
+    ) -> Option<crate::platform::StorageSlot> {
+        ItemsBackend::container_slot_backing(&self.fake, at, slot)
+    }
+
     fn creative_stack_key(&self, stack: &ItemStack) -> Option<ItemStack> {
         Some(stack.clone())
     }

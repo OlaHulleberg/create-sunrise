@@ -510,6 +510,14 @@ impl Hooks for Create {
         until_cancel(|s| s.key_mapping_pre(host, event))
     }
 
+    fn player_container_open(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::PlayerContainerOpenEvent<'_>,
+    ) {
+        glue::contraptions::container_opened(host, event);
+    }
+
     fn player_tick_pre(&self, mut host: HostSide, event: &mut crate::platform::PlayerTickPreEvent) {
         for s in SUBSYSTEMS {
             s.player_tick_pre(reborrow(&mut host), event);

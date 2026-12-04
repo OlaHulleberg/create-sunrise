@@ -34,10 +34,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// A storage block's items while its contraption moves: its slots.
-type Stored = Vec<Option<ItemStack>>;
+pub(crate) type Stored = Vec<Option<ItemStack>>;
 
 /// A moving contraption's storage blocks: each one's offset and what it holds.
-type Mounted = Vec<([i32; 3], Stored)>;
+pub(crate) type Mounted = Vec<([i32; 3], Stored)>;
 
 /// A roller's settings: its pave material and its mode.
 type RollerSettings = actors::RollerSettings;
@@ -251,6 +251,24 @@ pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<
         .unwrap_or_default()
 }
 
+/// The storage blocks' items contraption `key` carries in level `dim`.
+pub(crate) fn carried_storage(dim: usize, key: [i32; 3]) -> Option<Mounted> {
+    STORAGE.with_borrow(|m| m.get(&home(dim, key)).cloned())
+}
+
+/// Contraption `key`'s storage blocks' items, written.
+pub(crate) fn set_carried_storage(dim: usize, key: [i32; 3], storage: Mounted) {
+    STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
+}
+
+/// The blocks (offsets and states) of the moving structure keyed at `key` (both of a clock's
+/// hands).
+pub(crate) fn structure_blocks(dim: usize, key: [i32; 3]) -> Option<Vec<([i32; 3], u32)>> {
+    with_structure_blocks(dim, key, |lists| {
+        lists.iter().flat_map(|l| l.iter().copied()).collect()
+    })
+}
+
 /// Whether a stationary interface is connected to contraption `key` (`canTransfer`): what
 /// reaches it reaches the storage lent under `key`.
 pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
@@ -404,9 +422,10 @@ fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored
 fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()> {
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
-    let size = items.size(host);
-    let view: Vec<Option<(crate::platform::ItemResource, u32)>> = (0..size)
-        .map(|i| {
+    let own = own_slots(host, &*items, pos);
+    let view: Vec<Option<(crate::platform::ItemResource, u32)>> = own
+        .iter()
+        .map(|&i| {
             items
                 .resource(host, i)
                 .map(|r| (r, items.amount(host, i)))
@@ -414,8 +433,8 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
         })
         .collect();
     let taken = host.transaction(|host, tx| {
-        extract_exactly(&view, |i, r, n| {
-            items.extract_at(host, tx, i, r, n).map_err(|_| ())
+        extract_exactly(&view, |j, r, n| {
+            items.extract_at(host, tx, own[j], r, n).map_err(|_| ())
         })?;
         Ok::<Stored, ()>(
             view.iter()
@@ -426,6 +445,24 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
     let mut stored = taken.map_err(|_| ())?;
     stored.resize(stored.len().max(STORAGE_SLOTS as usize), None);
     Ok(stored)
+}
+
+/// The indices of `items` (the container's handler as reached at `pos`) that are the slots of
+/// the block at `pos` itself, by its own slot number (`ResourceHandler::backing`): half of a
+/// double chest, which the handler shows whole. A handler that names no backing is all its own.
+fn own_slots(
+    host: &mut dyn ServerHost,
+    items: &dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    pos: [i32; 3],
+) -> Vec<usize> {
+    let mut own: Vec<(usize, usize)> = (0..items.size(host))
+        .filter_map(|i| match items.backing(host, i) {
+            Some(b) => (b.pos == pos).then_some((b.slot, i)),
+            None => Some((i, i)),
+        })
+        .collect();
+    own.sort_unstable();
+    own.into_iter().map(|(_, i)| i).collect()
 }
 
 /// Restore storage only after its block has been placed. Return unaccepted stacks to the caller.
@@ -453,13 +490,15 @@ fn restore_storage_to(
     let Some(items) = items_at(lv, pos) else {
         return stored.into_iter().flatten().collect();
     };
+    let own = own_slots(&mut *lv.host, &*items, pos);
     lv.host
         .transaction(|host, tx| {
             let mut left = Vec::new();
-            for (i, s) in stored.iter().enumerate() {
+            for (j, s) in stored.iter().enumerate() {
                 let Some(stack) = s else {
                     continue;
                 };
+                let i = own.get(j).copied().unwrap_or(j);
                 let resource = crate::platform::ItemResource::of(stack);
                 let refused = insert_all(stack.count(), i, |at, n| {
                     match at {
@@ -4537,7 +4576,24 @@ fn click_moving(
         }
         Some(Interactor::Deployer) => click_deployer(lv, player, clicked, local),
         Some(Interactor::Depot) => click_depot(lv, player, clicked, local),
-        None => false,
+        None => {
+            let owner = match clicked {
+                Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
+                Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
+            };
+            let carrier = match clicked {
+                Clicked::Anchored { .. } => {
+                    owner.and_then(|o| super::colliders::carrier(lv.dim, o))
+                }
+                Clicked::Cart { rider, .. } => Some(rider),
+            };
+            match (owner, carrier) {
+                (Some(owner), Some(carrier)) => {
+                    super::mounted_menu::open(lv, player, owner, carrier, local, &blocks)
+                }
+                _ => false,
+            }
+        }
     };
     if handled && let Some(l) = lv.host.living(player.entity()) {
         let _ = l.swing(&mut *lv.host, hand, true);

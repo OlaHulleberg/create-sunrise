@@ -2007,7 +2007,21 @@ pub fn use_key(
                 }
             }
             Some(Interactor::Deployer | Interactor::Depot) => send(host, None),
-            _ => {}
+            Some(_) => {}
+            // `MountedStorageManager.handlePlayerStorageInteraction`: a carried chest or barrel.
+            None => {
+                let opens = p
+                    .blocks
+                    .iter()
+                    .find(|(o, _)| *o == p.local)
+                    .and_then(|(_, s)| host.block_state_string(*s))
+                    .is_some_and(|t| {
+                        create_engine::mounted_menu::opens(super::super::states::split(&t).0)
+                    });
+                if opens {
+                    send(host, None);
+                }
+            }
         }
         return Flow::Cancel;
     }
