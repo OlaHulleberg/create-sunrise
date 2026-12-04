@@ -192,7 +192,7 @@ API, and remove it once the API has it and the port uses it.
   markers can be counted against the 256 limit, and a mod decoration type never counts toward `trackCount`
   (`map_decoration_types` notes); a map could hold more than 256 tracked decorations in total. Create's
   mixin counts every decoration whose type tracks, banners included
-  ([`MapItemSavedDataMixin.java:134`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L134)). Not filed.
+  ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). Not filed.
 
 ## Client
 
