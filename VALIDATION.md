@@ -13,6 +13,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Seats on moving structures, deployers put back whole, the packager's plop (branch `t3/moving-structure-deployer-seats-storage`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged by
+`cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=lane15`). There were two setups: a single-player world with the player
+in survival, then a dedicated server joined by two survival players (`HZ_ID=lane15` and a second client). Clicks were the
+client's right click. Temporary DEBUG lines (client pick and send, server receipt) were used on the dedicated server and
+removed before the commit. Screenshots are in `/root/hz/shots/t3/moving-structure-deployer-seats-storage/`. The checks were run
+again after the rebase onto #797 and #798; the in-game runs were before it.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (521 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1404 engine tests: 1403 + 1) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1 tests) |
+
+| Case | Result |
+|---|---|
+| A north-facing deployer glued to a casing on a bearing: 2 diamonds clicked in, a wrench on its front half (Punch, `Values` mode 1), the motor added, then removed | The structure turned and came back a quarter on, the deployer now facing east. It still held the 2 diamonds in Punch mode (`DeployerState {HeldItem: "minecraft:diamond", Values: [0, 0, 0, 2, 1, 0, 0]}`), and nothing dropped. On the moving structure it was drawn with Punch's fist (`03-deployer-punch-turning.png`). Before this change the hand dropped as an item (#796 section) |
+| A second deployer (made to face up by earlier wrench clicks on its back half, which turn it as Create's `onWrenched` does), holding 3 diamonds, its mode set to Punch with `/data merge`, carried half a turn | Put back on the other side holding 3 diamonds in mode 1, nothing dropped |
+| Survival player, bearing at 16 rpm, `tick freeze`: a seat on the turning structure clicked | The player sat on it (`04-seated-bearing-turning.png`). After `tick step 20` the rider had moved 96° about the axis at radius 1.0 (4.8° a tick), with the stand-in under them |
+| The same bearing's motor removed while seated | Seat, casing and deployer were placed. The player sat on the placed seat (a `create:seat` entity, feet at y 70.8125 for the seat at y 71), and the stand-in was gone (`05-bearing-disassembled-seated.png`). Sneaking stood them up and removed the seat entity |
+| Clicked on the turning seat, then sneaking after 10 ticks | Stood up beside the seat, and the stand-in was gone |
+| Cart assembler on a powered rail, a minecart carrying a seat, pushed east; the seat clicked as it rolled | Seated. Over 30 stepped ticks the rider's x matched the cart's each time (`06`, `07-seated-on-moving-cart-running.png`) |
+| The cart sent back over the unpowered assembler | The seat was placed on the assembler. The player sat on it as a world seat, and the stand-in was gone (`08-cart-put-back-seated.png`) |
+| A player sitting on that placed seat when a minecart reaches the powered assembler | The cart assembled with the rider on its seat. The world seat entity was gone and one stand-in was left. Pushed, the rider went along (`09-assembled-with-rider-moving.png`) |
+| The game quit (the harness stopped it) while the player sat on the rolling cart, then the world opened again | The cart came back with its seat and no stand-in. The player stood on the seat, not riding |
+| A second cart assembler carrying an east-facing deployer and a window tank glued above it. 4 gold were clicked into the deployer, a wrench on its front half set Punch (mode 1), and a water bucket filled the tank (1000 mB, in creative). The cart was rolled east, then sent back over the now unpowered assembler | Both were put back. The deployer still held 4 gold in mode 1, the tank still held 1000 mB of water, and no item dropped (`12-cart-deployer-tank-rolling.png`, `13-cart-put-back-deployer-tank.png`). Before this change the cart's deployer dropped its hand (#796 section) |
+| Dedicated server, two players: a bearing carrying a white and a red seat at 16 rpm | Both sat on opposite seats while it turned, and each was drawn seated for the other (`10-two-players-seated-guest-view.png`) |
+| The second player, standing, clicked the first player's seat three times (the server received all three) | Refused each time, as Create's `handlePlayerInteraction` refuses a seat held by a player. The second player stayed standing and there was still one stand-in |
+| The motor removed with both seated | Both sat on their placed seats: two `create:seat` entities, no stand-ins (`11-two-players-put-back-seated.png`) |
+
+On the dedicated server's first session, clicks on the turning structure under `/tick freeze`, and a lever click at
+`/tick rate 2`, did not seat or toggle anything. The server and both clients were then restarted with a rebuilt mod
+carrying DEBUG lines, and at the normal tick rate the client picked and sent each click, the server received it, and it
+worked. Because the sessions differ, this does not show that the tick rate was the cause. The lever failing too puts it on
+the moving-click path, not on seats. Not tried: a player disconnecting and rejoining while seated, a seated mob on a moving seat, a piston or gantry
+structure, sounds
+(no audio device), and `./run.sh fuzz check` against a server. Opening carried storage on a moving structure is not ported.
+
 ## Any fluid id in tanks and pipes; packager transactions (branch `t3/burn-down-lane-11-fluids`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged
@@ -123,7 +168,7 @@ during the runs and removed before the commit. Screenshots are in `/root/hz/shot
 | The bearing's motor removed, after clicks on its moving deployer | The bearing put its blocks back; the deployer stood with an empty hand, and its 3 iron dropped as an item |
 | Control, not clicked while moving: 2 diamonds put into a standing deployer by a right click, the deployer assembled on a bearing, the motor removed | The same: the 2 diamonds dropped and the deployer stood empty-handed. So a deployer's hand already drops when its structure is put back, whatever put the item there |
 
-The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload, and a deployer put back loses its state. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
+The deployer's mode can't be read in game: the wrench clicks were made, but the mode left no trace after a reload. A deployer put back lost its hand and mode until branch `t3/moving-structure-deployer-seats-storage`. Not tried: a piston or gantry structure (the same anchored path as the bearing), the clock's minute hand, a dedicated
 server or second player, sounds (no audio device), `create-data compile`, and `./run.sh fuzz check` against a server.
 ## The chain tag, keeper close, ejector glider and map marker nits (Part of #294, branch `t3/burn-down-lane12`) in game on Dev `814d486`
 
