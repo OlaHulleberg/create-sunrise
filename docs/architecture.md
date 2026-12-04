@@ -58,8 +58,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
 4. **Clients.** The server writes what clients draw into block entity data (synced keys) or sends it on
    `create:net`; client hooks and block entity parts draw it.
 5. **Saving.** After all subsystem ticks, `write_entities` publishes live entity state (including
-   mutations made by later subsystems). This is a completed-tick boundary, not a host save hook;
-   see the live entity serialization limitation in `API_GAPS.md`. Then each changed column is
+   mutations made by later subsystems) into its attachments, whose codecs encode it when the holder
+   is saved (a cart's contraption, `glue/trains/carts.rs`). Then each changed column is
    published: every subsystem writes its block entities' fields (`save_entities`, Create's `write`),
    which `saveAdditional` gives each entity and a changed one is marked for its chunk's save, and
    what belongs to no block entity goes into the column's attachment (`chunk_data_save`). A block
