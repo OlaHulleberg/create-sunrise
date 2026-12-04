@@ -35,6 +35,19 @@ pub fn publish_items(host: &dyn crate::platform::ReloadContext) {
     });
 }
 
+/// [`publish_items`] for a test host's items `ids`.
+#[cfg(test)]
+pub(crate) fn publish_test_items(host: &dyn Host, ids: &[&str]) {
+    ITEMS.with_borrow_mut(|(by_key, by_id)| {
+        for id in ids {
+            if let Some(key) = key(host, id) {
+                by_key.insert(key, (*id).to_owned());
+                by_id.insert((*id).to_owned(), key);
+            }
+        }
+    });
+}
+
 pub fn clear_items() {
     ITEMS.with_borrow_mut(|(ids, keys_by_id)| {
         ids.clear();

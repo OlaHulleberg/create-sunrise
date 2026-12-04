@@ -263,6 +263,23 @@ pub fn saw_put(
     item: &str,
     progress: Option<create_engine::sequenced::Progress>,
 ) -> bool {
+    if !take_in(lv, pos, item, progress) {
+        return false;
+    }
+    let dim = lv.dim;
+    with_world(|w| w.mark_unsaved(dim, pos));
+    show_saw(lv, pos);
+    true
+}
+
+/// [`saw_put`] told to no one: in a host transaction clients and saves hear of it at the
+/// commit ([`committed`]).
+fn take_in(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    item: &str,
+    progress: Option<create_engine::sequenced::Progress>,
+) -> bool {
     let dim = lv.dim;
     let mut s = with_world(|w| w.dims[dim].saws.get(&pos).cloned())
         .flatten()
@@ -283,18 +300,37 @@ pub fn saw_put(
     if up {
         SAW_DURATION.with_borrow_mut(|m| m.insert((dim, pos), s.remaining));
     }
-    with_world(|w| {
-        w.dims[dim].saws.insert(pos, s);
-        w.mark_unsaved(dim, pos);
-    });
-    show_saw(lv, pos);
+    with_world(|w| w.tx_set_saw(dim, pos, s));
     true
+}
+
+/// The saw at `pos`'s `recipeDuration` as the glue keeps it.
+pub(crate) fn duration(dim: usize, pos: [i32; 3]) -> Option<f32> {
+    SAW_DURATION.with_borrow(|m| m.get(&(dim, pos)).copied())
+}
+
+/// The saw at `pos`'s `recipeDuration` put back as a transaction found it.
+pub(crate) fn set_duration(dim: usize, pos: [i32; 3], duration: Option<f32>) {
+    SAW_DURATION.with_borrow_mut(|m| match duration {
+        Some(d) => m.insert((dim, pos), d),
+        None => m.remove(&(dim, pos)),
+    });
+}
+
+/// The outermost transaction changed the saw at `pos`: its clients see it (`sendData`).
+pub(crate) fn committed(host: &mut dyn crate::platform::ServerHost, dim: usize, pos: [i32; 3]) {
+    let Some(dimension) = crate::glue::world::level_id(dim) else {
+        return;
+    };
+    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        show_saw(&mut lv, pos);
+    }
 }
 
 /// The saw's `ITEMS` handler (`SawBlockEntity.registerCapabilities`: its `ProcessingInventory`
 /// on every side but its bottom): one item into slot 0 while it holds nothing (`saw_put`),
-/// nothing out (`extractItem` gives nothing). The inventory lives in the engine, so an insert
-/// the host's transaction later aborts cannot be taken back.
+/// nothing out (`extractItem` gives nothing). The insert goes straight to the engine's saw under
+/// its [`StoreJournal`](crate::glue::journal::StoreJournal).
 pub struct SawItems {
     pub dimension: String,
     pub dim: usize,
@@ -362,13 +398,13 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItem
     fn insert_at(
         &self,
         host: &mut dyn crate::platform::ServerHost,
-        _tx: &crate::platform::TransactionContext,
+        tx: &crate::platform::TransactionContext,
         index: usize,
         resource: &crate::platform::ItemResource,
         amount: u32,
     ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
         let stack = resource.as_stack();
-        if index != 0 || amount == 0 || stack.damage() != 0 {
+        if index != 0 || amount == 0 || stack.damage() != 0 || !self.empty() {
             return Ok(0);
         }
         let progress = stacks::sequenced_progress(stack);
@@ -377,10 +413,17 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for SawItem
             return Ok(0);
         }
         let item = stacks::id(&*host, stack);
+        crate::glue::journal::StoreJournal::enlist(
+            host,
+            tx,
+            self.dim,
+            create_engine::journal::Store::Saw,
+            self.pos,
+        )?;
         let Some(mut lv) = ServerLevel::new(host, &self.dimension) else {
             return Ok(0);
         };
-        Ok(u32::from(saw_put(&mut lv, self.pos, &item, progress)))
+        Ok(u32::from(take_in(&mut lv, self.pos, &item, progress)))
     }
     fn extract_at(
         &self,
@@ -776,9 +819,9 @@ pub(super) fn save_saws(dim: usize, chunk: [i32; 2], out: &mut crate::glue::enti
     let saws: Vec<([i32; 3], saw::Saw)> = with_world(|w| {
         w.dims[dim]
             .saws
-            .iter()
-            .filter(|(p, _)| mine(p))
-            .map(|(p, s)| (*p, s.clone()))
+            .keys()
+            .filter(|p| mine(p))
+            .filter_map(|p| Some((*p, w.committed_saw(dim, *p)?.clone())))
             .collect()
     })
     .unwrap_or_default();
