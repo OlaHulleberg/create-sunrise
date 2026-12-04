@@ -1508,8 +1508,15 @@ mod tests {
         c.collect("create:super_glue", 2);
         let name = |i: &str| i.trim_start_matches("minecraft:").to_owned();
         let (missing, done) = c.entries(name, |_| 99);
-        // 100 uses of 99 points need two glue items, and one more is consumed outright.
-        assert_eq!(missing, vec![("create:super_glue".to_owned(), 1)]);
+        // 100 uses of 99 points need two glue items, one more is consumed outright, and two were
+        // gathered; the stone was never gathered.
+        assert_eq!(
+            missing,
+            vec![
+                ("create:super_glue".to_owned(), 1),
+                ("minecraft:stone".to_owned(), 3)
+            ]
+        );
         assert_eq!(done, vec![]);
         assert_eq!(
             c.required,
