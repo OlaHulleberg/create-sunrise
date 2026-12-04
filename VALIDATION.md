@@ -83,6 +83,18 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+
+## A quill upload over the size limit says why, as Create does (#770, branch `cs-integrator-quill-too-large`)
+
+In game on Dev `814d486`: the host world opened to LAN, a second client as a survival non-host guest. A 3 by 2 by 3 area with a chest holding 14 stacks, each with 30,000 random characters in `custom_data` (so that the server's file does not compress under the limit, and the guest's own copy holds no chest items), converted with "Convert and upload".
+
+| Case | Result |
+|---|---|
+| Over-size upload | Chat showed "Your schematic exceeds limitations specified by the server. (315 KB)." and "The maximum allowed schematic file size is: 256 KB". The action bar stayed empty (no red `instant_failed`). No file was written and the guest kept the quill. |
+| Same area with a chest of 10 identical stacks (the file compresses to under 1 KB) | Uploaded; the quill became `create:schematic` (`big1.nbt`). |
+| A failure that is not a size one (no quill in hand) still shows the red `instant_failed` | Not run: the convert dialog only opens with the quill held. |
+| The client's own local over-size refusal | Not run. |
+
 ## Stress derails need a real coupling stress (#750 follow-up, branch `cs-integrator-derail-kinds`)
 
 In game on Dev `814d486`: a track of 21 blocks, the tightest curve the game accepts (radius 8, from (620,500) to (628,508)), an S-bend (4 across, 10 along), a slope (3 up over 12), and two stations (`shots/derail-kinds/`). The train is three two-bogey carriages. The coupling stress was logged from a temporary line in `Train::travel`, not committed.

@@ -663,16 +663,9 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
         .client_server()
         .is_some_and(|server| server.integrated_local);
     if !local && !create_engine::schematic::size_allowed(size) {
-        let too_large = Text::translate("create.schematics.uploadTooLarge", Vec::new())
-            .append(Text::literal(format!(" ({} KB).", size / 1000)));
-        let max = Text::translate("create.schematics.maxAllowedSize", Vec::new()).append(
-            Text::literal(format!(
-                " {} KB",
-                create_engine::schematic::MAX_TOTAL_SCHEMATIC_SIZE_KB
-            )),
-        );
-        let _ = host.chat_line(too_large);
-        let _ = host.chat_line(max);
+        for line in too_large_lines(size) {
+            let _ = host.chat_line(line);
+        }
         return;
     }
     let mut data = vec![b'S'];
@@ -681,6 +674,21 @@ fn save(host: &mut dyn ClientHost, convert: bool) {
     }
     data.extend_from_slice(file.as_bytes());
     net::send_to_server(host, CHANNEL, &data);
+}
+
+/// The two lines of `ClientSchematicLoader.validateSizeLimitation` and
+/// `ServerSchematicLoader.validateSchematicSizeOnServer`.
+fn too_large_lines(size: u64) -> [Text; 2] {
+    [
+        Text::translate("create.schematics.uploadTooLarge", Vec::new())
+            .append(Text::literal(format!(" ({} KB).", size / 1000))),
+        Text::translate("create.schematics.maxAllowedSize", Vec::new()).append(Text::literal(
+            format!(
+                " {} KB",
+                create_engine::schematic::MAX_TOTAL_SCHEMATIC_SIZE_KB
+            ),
+        )),
+    ]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,12 +720,21 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let Some(mut lv) = super::ServerLevel::new(host, &dimension) else {
                 return;
             };
-            let lines = super::save_quill(&mut lv, player, a, b, &file);
-            if !lines.first().is_some_and(|l| l.starts_with("Saved as ")) {
-                let mut red = TextStyle::default();
-                red.color = Some("red".to_owned());
-                let failed = Text::translate("create.schematicAndQuill.instant_failed", Vec::new());
-                let _ = player.action_bar(&mut *lv.host, failed.with_style(red));
+            match super::save_quill(&mut lv, player, a, b, &file) {
+                super::QuillSave::TooLarge(size) => {
+                    for line in too_large_lines(size) {
+                        let _ = player.tell(&mut *lv.host, line);
+                    }
+                }
+                super::QuillSave::Lines(lines) => {
+                    if !lines.first().is_some_and(|l| l.starts_with("Saved as ")) {
+                        let mut red = TextStyle::default();
+                        red.color = Some("red".to_owned());
+                        let failed =
+                            Text::translate("create.schematicAndQuill.instant_failed", Vec::new());
+                        let _ = player.action_bar(&mut *lv.host, failed.with_style(red));
+                    }
+                }
             }
         }
         _ => {}
@@ -727,6 +744,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::text::TextContent;
 
     #[test]
     fn the_face_looked_at_is_the_one_crossed() {
@@ -743,6 +761,27 @@ mod tests {
         );
         // Looking away: none.
         assert_eq!(crossed_face(bb, [1.5, 1.5, -5.0], [0.0, 0.0, -1.0]), None);
+    }
+
+    #[test]
+    fn the_too_large_lines_name_the_size_and_the_limit() {
+        let [size, max] = too_large_lines(300_999);
+        let TextContent::Translatable { key, .. } = &size.content else {
+            panic!("not a translation");
+        };
+        assert_eq!(key, "create.schematics.uploadTooLarge");
+        assert_eq!(
+            size.children[0].content,
+            TextContent::Literal(" (300 KB).".into())
+        );
+        let TextContent::Translatable { key, .. } = &max.content else {
+            panic!("not a translation");
+        };
+        assert_eq!(key, "create.schematics.maxAllowedSize");
+        assert_eq!(
+            max.children[0].content,
+            TextContent::Literal(" 256 KB".into())
+        );
     }
 
     #[test]
