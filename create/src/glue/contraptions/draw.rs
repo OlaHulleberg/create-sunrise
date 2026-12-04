@@ -1991,9 +1991,7 @@ fn interactor_of(
     let state = blocks.iter().find(|(o, _)| *o == local)?.1;
     let text = host.block_state_string(state)?;
     let (name, _) = states::split(&text);
-    let block = states::id(state)
-        .and_then(super::create_info)
-        .map(|(b, _)| b);
+    let block = super::super::client_state(host, state).map(|(b, _)| b);
     create_engine::moving_use::interactor(name, block, |tag| {
         crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
     })
