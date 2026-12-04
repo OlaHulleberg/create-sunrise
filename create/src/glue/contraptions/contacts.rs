@@ -312,6 +312,7 @@ pub fn publish_carriers(lv: &mut ServerLevel<'_>, mut ids: Vec<u32>) {
 
 pub fn world_closed() {
     PUBLISHED.with_borrow_mut(HashMap::clear);
+    KINDS.with_borrow_mut(|k| *k = None);
     SAFE.with_borrow_mut(HashMap::clear);
     ACTIVE.set(false);
 }
@@ -453,6 +454,7 @@ fn collides(
     let carrying =
         std::iter::successors(p.carrier.vehicle(host), |v| v.vehicle(host)).any(|v| v == e);
     let candidate = Candidate {
+        // Players are left out of the server's pass, and the client skips its own spectating one.
         spectator: false,
         no_physics: e.no_physics(host) == Some(true),
         hanging: e.is_hanging(host) == Ok(Some(true)),
@@ -558,8 +560,8 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             }
             let lands = after
                 .as_ref()
-                .is_some_and(|a| contact::touch(a, &b).is_some());
-            if c.is_some() || lands {
+                .is_some_and(|a| contact::touch(a, &b).is_some_and(|c| contact::spares_fall(&c)));
+            if c.is_some_and(|c| contact::spares_fall(&c)) || lands {
                 safe.insert(e.id());
             }
         }
@@ -671,6 +673,7 @@ const SEARCH: f64 = 96.0;
 
 pub fn client_reset() {
     ACTIVE.set(false);
+    KINDS.with_borrow_mut(|k| *k = None);
     TURNED.with_borrow_mut(HashMap::clear);
     forget_moves(true);
 }

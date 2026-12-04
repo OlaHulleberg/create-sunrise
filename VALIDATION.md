@@ -349,10 +349,10 @@ stand-in was not). Which bodies it touches is `canCollideWith` (`contact::can_co
 hanging entities, seats, projectiles, riders, the carrier's own vehicles or bodies pistons don't push normally (other
 structures' stand-ins read `IgnoreEntity`), and minecarts only when the structure isn't a cart's. A client tells
 projectiles by `#minecraft:impact_projectiles` and the vanilla projectiles outside it, since `projectile()` narrows
-only on the server. Where Create sets a hard collision's vertical speed to the structure's (`:256-262`), the port sets
-0: the SDK's collider already carries the body with its boxes. Create's time-of-impact vertical speed (`:250-256`) is
-left out because the SDK's collider stops the body's move at the boxes. The server marks the bodies touching a
-structure, and those whose next move lands on one (the structure's next pose), and `living_fall` counts no fall for
+only on the server. Where Create sets a hard collision's vertical speed to the structure's (`:258-260`), the port sets
+0: the SDK's collider already carries the body with its boxes. Create's time-of-impact vertical speed (`:238-245`) is
+left out because the SDK's collider stops the body's move at the boxes. The server marks the bodies on a structure's
+surface or bounced by it, and those whose next move does so (the structure's next pose), and `living_fall` counts no fall for
 them: Create's game never lands a body on a structure, and its pass zeroes `fallDistance` on each tick of contact.
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` with `HZ_ID=collider-contact`
@@ -378,6 +378,7 @@ platform, the rejoin and the cart. The review build (vertical speed 0, `living_f
 | Review build: a pig dropped 20 blocks onto a stone platform descending at 16 rpm, beside the pulley | It lands and rides down with health 10 of 10. The log shows a contact the tick before landing (fall distance reset; 0.754 at the landing) and `living_fall` 0.754 -> 0 (`r2-srv.log`). A first try dropped the pig on the rope pulley block itself, a world block, and it died as it would in Create. |
 | Review build: a pig dropped 22 blocks onto the slime platform descending at 4 rpm | Five bounces, then it settles with health 10. `living_fall` read 33.08 at the settling landing and counted 0: Create's bounce skips the fall reset (`continue` before `fallDistance = 0`), so the distance adds up over the bounces, and the settling landing is the first the game counts; Create's game never lands a body on a structure. That explains the 4 health the first commit's pig lost. |
 | Review build: the player dropped onto the moving slime platform; the cart drop again | -0.966 -> +0.567 b/t, health 20 (`slime-final2.png`); the cart -0.844 -> +0.506, health 20 (`cart-final2.png`) |
+| Second review build: only surface and bounce contacts spare a fall (`contact::spares_fall`; Create zeroes `fallDistance` only inside `if (surfaceCollision)`, `:294-296`). A fresh 5x5 stone platform on a pulley at 4 rpm; a pig summoned flush beside its side (0.002 gap) 11 blocks above stone ground, and a pig dropped 20 blocks onto its top | The side pig falls past the moving platform and lands on the world's stone with 2 of 10 health; the top pig lands and rides down with 10 of 10 (`side-fall.png`). In the earlier side runs on the old rig both pigs died on landing, from 12 blocks. |
 | Falling onto a moving stone platform from 6.3 blocks | The player takes 3 damage. Create does too: `ClientMotionPacket.handle` calls `causeFallDamage(sender.fallDistance)` when the client reports it on the ground. |
 
 Not run: beds (bounce 0.528), sneaking to stop a bounce (unit tested), an item slowed on a platform, a moving cart, a

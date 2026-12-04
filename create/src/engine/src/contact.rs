@@ -574,6 +574,12 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
     })
 }
 
+/// Whether the contact spares the body's fall: Create zeroes `fallDistance` only on a surface
+/// contact, and a bounce sends the body up before it lands.
+pub fn spares_fall(c: &Contact) -> bool {
+    c.surface || c.bounced
+}
+
 /// `bounceEntity`: the body's motion against the structure's at the contact, mirrored about
 /// `normal` and scaled by `factor`; None when it is too slow to bounce.
 fn bounced(s: &Structure<'_>, body: &Body, normal: V, factor: f64) -> Option<V> {
@@ -721,6 +727,28 @@ mod tests {
         };
         assert!(can_collide(&cart, false));
         assert!(!can_collide(&cart, true));
+    }
+
+    #[test]
+    fn a_body_falling_down_a_side_is_not_spared() {
+        let b = Body {
+            position: [1.3, 0.2, 0.5],
+            bounds: [1.0, 0.2, 0.2, 1.6, 2.0, 0.8],
+            velocity: [-0.02, -1.2, 0.0],
+            moved: [-0.02, -1.2, 0.0],
+            max_step: 0.6,
+            client_player: false,
+            suppress_bounce: false,
+            item: false,
+        };
+        let c = touch(&still(&plain), &b);
+        assert!(c.is_some());
+        assert!(!c.is_some_and(|c| spares_fall(&c)), "{c:?}");
+        let top = touch(&still(&plain), &standing([0.0, -0.6, 0.0])).unwrap();
+        assert!(spares_fall(&top));
+        assert!(spares_fall(
+            &touch(&still(&slime), &standing([0.0, -0.6, 0.0])).unwrap()
+        ));
     }
 
     #[test]
