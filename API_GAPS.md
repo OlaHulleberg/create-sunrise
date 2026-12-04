@@ -61,19 +61,18 @@ API, and remove it once the API has it and the port uses it.
   blocks don't act on it: a fire block doesn't set it burning, a magma block doesn't hurt it, a cobweb doesn't slow
   it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
   uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
-- **What another entity's `isPushable` says** (`Entity.isPushable`), **and a general entity type's own**: a package
-  pushes and is pushed by living entities, other packages, and vanilla's minecarts and boats (known by kind, chest
-  boats and the chest raft by type), and boards carts and boats as their ticks would, but it doesn't push a modded
-  entity that answers `isPushable` itself. At Dev `814d486` no `EntityRef` read answers `isPushable`, and
-  `declare_general_entity` takes pickable, fire immunity and piston reaction but no pushable flag. Create uses:
-  vanilla `LivingEntity.pushEntities`
+- **What another entity's `isPushable` says** (`Entity.isPushable`), **what kind of vehicle it is, and a general entity
+  type's own pushable flag**: a package pushes and is pushed by living entities and other packages, and plays
+  vanilla's minecarts and boats from both sides, boarding them as their own ticks would. It knows a vanilla boat by
+  `minecraft:boat` and a vanilla chest boat or the chest raft by type name, and counts one seat for those and two for
+  the rest. Carts it knows through `ServerHost::minecart`, but `MinecartRef::kind` names only vanilla's seven, so it
+  boards only a vanilla `Minecart`. At Dev `814d486` no `EntityRef` read says whether an entity is an `AbstractBoat`
+  or an `AbstractChestBoat`, what its `getMaxPassengers` is, whether a cart `isRideable`, or what its `isPushable`
+  answers. So a modded boat or other pushable entity is skipped safely: the package neither pushes it nor boards it,
+  and a modded cart is pushed but never takes it in. `declare_general_entity` takes pickable, fire immunity and piston
+  reaction but no pushable flag. Create uses: vanilla
+  `LivingEntity.pushEntities`
   ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
-- **Telling a player's empty slot from an unreadable one**: `InventoryView::get` returns `None` for an out-of-range,
-  empty or unreadable slot alike (Dev `814d486`), so a pick that would write into a slot holding a stack the port
-  can't read takes it for empty and overwrites it. Picking a package's box keeps away from a slot only when its stack
-  reads but can't be copied. Create uses: vanilla `ServerGamePacketListenerImpl.tryPickItem`, which reads
-  `Inventory.getItem` (`getPickedResult`,
-  [`PackageEntity.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L112)). Not filed.
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
   it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no

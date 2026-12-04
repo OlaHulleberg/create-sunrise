@@ -8,7 +8,8 @@ use crate::glue::keys;
 use crate::glue::net;
 use crate::platform::{
     ClientHost, CrosshairTarget, EntityReach, EntityRef, Flow, HostTransaction as _,
-    InteractionKey, InteractionKeyMappingTriggeredEvent, ItemStack, PlayerRef, ServerHost,
+    InteractionKey, InteractionKeyMappingTriggeredEvent, ItemStack, MenuSlotBacking, PlayerRef,
+    ServerHost,
 };
 use create_engine::package_entity::MissTime;
 use create_engine::pick::{self, Pick, Slot};
@@ -91,24 +92,21 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     try_pick(host, player, stack);
 }
 
-/// `ServerGamePacketListenerImpl.tryPickItem`. A slot whose stack can't be read is never
+/// `ServerGamePacketListenerImpl.tryPickItem`. The main inventory is read through the player's
+/// inventory menu, which tells an empty slot from one it can't read; an unread slot is never
 /// written, and the writes of a swap or an add stand together or not at all.
 fn try_pick(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
-    let Some(stacks) = player.with_inventory(&*host, |inv| {
-        (0..pick::MAIN as u32)
-            .map(|i| inv.get(i).map(|v| v.project()))
-            .collect::<Vec<_>>()
-    }) else {
+    let Some(stacks) = main_inventory(&*host, player) else {
         return;
     };
     let slots: Vec<Slot> = stacks
         .iter()
         .map(|s| match s {
-            None => Slot {
+            None => Slot::OPAQUE,
+            Some(None) => Slot {
                 empty: true,
                 ..Slot::default()
             },
-            Some(None) => Slot::OPAQUE,
             Some(Some(s)) => Slot {
                 empty: false,
                 matches: s.is_stackable_with(&stack),
@@ -145,4 +143,22 @@ fn try_pick(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
     if written.is_ok() {
         player.set_selected_slot(host, into);
     }
+}
+
+/// The main inventory by `Inventory` index from the player's menu slots that show it: `None` for
+/// a slot the menu can't read or doesn't show, `Some(None)` for an empty one.
+fn main_inventory(
+    host: &dyn ServerHost,
+    player: PlayerRef,
+) -> Option<Vec<Option<Option<ItemStack>>>> {
+    let menu = player.container_menu(host)?;
+    let mut main = vec![None; pick::MAIN];
+    for i in 0..menu.slot_count(host)? {
+        if let Some(MenuSlotBacking::Player(at)) = menu.slot_backing(host, i)
+            && let Some(slot) = main.get_mut(at)
+        {
+            *slot = menu.slot(host, i);
+        }
+    }
+    Some(main)
 }

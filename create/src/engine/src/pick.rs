@@ -16,7 +16,7 @@ pub struct Slot {
     pub matches: bool,
     /// A pick must leave it where it is (`isNotReplaceableByPickAction`: an enchanted stack).
     pub kept: bool,
-    /// Something is in it that can't be read or copied: it is kept, and never written.
+    /// It can't be read: it is kept, and never written.
     pub opaque: bool,
 }
 
