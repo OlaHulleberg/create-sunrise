@@ -1621,10 +1621,23 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         tank_cells: &[[i32; 3]],
     ) -> Option<create_engine::deployer::Deployer> {
         let dim = self.0.dim;
+        // A block written back whose change notice is still to come (it follows the level
+        // tick) takes what waited for it then, as `read` takes `deferredInventoryList`.
+        let waiting = |b: Block, c: [i32; 3]| self.0.create_block(c) == Some(b);
+        let tanks: Vec<bool> = tank_cells
+            .iter()
+            .map(|&c| waiting(Block::FluidTank, c))
+            .collect();
+        let deployer = waiting(Block::Deployer, p);
         with_world(|w| {
             let d = &mut w.dims[dim];
-            for cell in tank_cells {
-                d.tanks.arriving.remove(cell);
+            for (cell, tank) in tank_cells.iter().zip(tanks) {
+                if !tank || d.tanks.parts.contains_key(cell) {
+                    d.tanks.arriving.remove(cell);
+                }
+            }
+            if deployer && !d.deployers.contains_key(&p) {
+                return None;
             }
             d.deployer_saved_remove(p)
         })

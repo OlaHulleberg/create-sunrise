@@ -1117,6 +1117,16 @@ impl LevelBlocksBackendMut for TestServer {
         Ok(Some(Vec::new()))
     }
 
+    /// A tank's group joins its blocks' textures, which the fake does not draw.
+    fn level_set_connection_group(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: Option<u64>,
+    ) -> Result<bool, crate::platform::LevelWriteError> {
+        Ok(true)
+    }
+
     fn level_set_block(
         &mut self,
         level: LevelRef,

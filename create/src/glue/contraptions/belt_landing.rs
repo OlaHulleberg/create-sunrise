@@ -1,13 +1,14 @@
 //! A belt a moving structure carries, through the glue's assembly, landing and level tick: its
 //! cells leave with `removeBlocksFromWorld`, its segments land as moved block entities whose
-//! carried data loads, and `BeltBlock.initBelt` runs at each one's first turn.
+//! carried data loads, and `BeltBlock.initBelt` runs at each one's first turn. A deployer and a
+//! tank landing the same way keep what they held.
 
 use super::{actors, num, put_back_blocks_with_flags, remove_cells};
 use crate::glue::server::update_all;
 use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{
-    AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE, SHAFT_X, TestServer,
-    isolated_assembly,
+    AIR, BELT, BELT_EAST, BELT_END, BELT_END_EAST, BELT_MIDDLE, DEPLOYER, FLUID_TANK, SHAFT_X,
+    TestServer, isolated_assembly,
 };
 use crate::glue::world::{with_test_world, with_world};
 use crate::platform::BlockUpdateFlags;
@@ -329,5 +330,57 @@ isolated!(
         assert!(s.destroyed.is_empty());
         assert_eq!(names(&s, &cells), [AIR, AIR, SHAFT_X]);
         assert!(belts(&cells).is_empty());
+    }
+);
+
+// `DeployerMovementBehaviour.stopMoving` writes the fake player's inventory into the block's data
+// and `DeployerBlockEntity.read` takes it: a deployer put back keeps its hand and mode though the
+// notice of its block comes after the level tick; a tank its fluid.
+isolated!(
+    a_deployer_and_a_tank_put_back_keep_what_they_held,
+    |mut s: TestServer| {
+        use create_engine::deployer::Mode;
+        use create_engine::tank::Fluid;
+        let (deployer, tank) = ([0, 64, 0], [0, 64, 1]);
+        place(&mut s, deployer, DEPLOYER);
+        place(&mut s, tank, FLUID_TANK);
+        game_tick(&mut s);
+        with_world(|w| {
+            let d = &mut w.dims[0];
+            let dp = d.deployers.get_mut(&deployer).unwrap();
+            dp.held = Some(("minecraft:diamond".into(), 3));
+            dp.mode = Mode::Punch;
+            let (_, m) = d.tanks.get_mut(tank).unwrap();
+            m.tank
+                .fill_amount(Fluid::Water, 500, create_engine::tank::CAPACITY);
+        });
+        let east = |p: [i32; 3]| [p[0] + 1, p[1], p[2]];
+        let kept = |name: &str| {
+            if name == DEPLOYER {
+                DEPLOYER
+            } else {
+                FLUID_TANK
+            }
+        };
+        s.held_notices = Some(Vec::new());
+        carry_and_land(
+            &mut s,
+            &[(deployer, DEPLOYER), (tank, FLUID_TANK)],
+            east,
+            kept,
+            &[],
+        );
+        s.release_notices();
+        game_tick(&mut s);
+        assert!(s.dropped_items.is_empty(), "{:?}", s.dropped_items);
+        let (dp, amount) = with_world(|w| {
+            let d = &w.dims[0];
+            let dp = d.deployers[&east(deployer)].clone();
+            (dp, d.tanks.get(east(tank)).map(|(_, m)| m.tank.amount))
+        })
+        .unwrap();
+        assert_eq!(dp.held, Some(("minecraft:diamond".into(), 3)));
+        assert_eq!(dp.mode, Mode::Punch);
+        assert_eq!(amount, Some(500));
     }
 );
