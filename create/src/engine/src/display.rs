@@ -1225,6 +1225,8 @@ pub fn provide_line(
                     1
                 };
             let mut e = e.clone();
+            // Create's `IntAttached.comparator` is by value, largest first, and its sort is
+            // stable over `listPlayerScores` order; the name tie-break is the port's own.
             e.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             e.truncate(rows);
             return Line {

@@ -57,7 +57,7 @@ pub fn toggle(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::
             &mut w.railway.station_markers,
             map,
             source,
-            [target[0], target[2]],
+            target,
             center,
             scale,
         )
@@ -104,7 +104,7 @@ pub fn stations_removed(lv: &mut ServerLevel<'_>, gone: &[Place]) {
 }
 
 /// `checkStations`' re-validation, every ten ticks: a marker's station is looked at again; a
-/// changed track target moves the marker, a station whose track is gone drops it.
+/// changed track target drops the marker, a station whose track is gone drops it.
 pub fn refresh(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let entries: Vec<(i32, Place)> = with_world(|w| {
@@ -122,13 +122,11 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
     if entries.is_empty() {
         return;
     }
-    let updates: Vec<(i32, Place, Option<[i32; 2]>)> = entries
+    let updates: Vec<(i32, Place, Option<[i32; 3]>)> = entries
         .into_iter()
         .map(|(id, source)| {
-            let target = with_world(|w| {
-                target_track(&w.railway.tracks, source).map(|t| [t.pos[0], t.pos[2]])
-            })
-            .flatten();
+            let target =
+                with_world(|w| target_track(&w.railway.tracks, source).map(|t| t.pos)).flatten();
             (id, source, target)
         })
         .collect();
@@ -137,7 +135,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
         for (id, source, target) in updates {
             match target {
                 Some(target) => {
-                    changed |= create_engine::station_map::retarget(
+                    changed |= create_engine::station_map::check(
                         &mut w.railway.station_markers,
                         id,
                         source,
@@ -167,7 +165,7 @@ pub fn mark_unsaved() {
 }
 
 /// The markers as the railway's saved data holds them: per map, its id and each marker's level,
-/// station block and target (x and z). Written every save, an empty list included.
+/// station block and target (x, y and z). Written every save, an empty list included.
 pub fn to_nbt(data: &mut Compound) {
     let maps = with_world(|w| {
         w.railway
@@ -175,7 +173,7 @@ pub fn to_nbt(data: &mut Compound) {
             .iter()
             .filter(|(_, markers)| !markers.is_empty())
             .map(|(id, markers)| {
-                let mut ints = Vec::with_capacity(2 + markers.len() * 6);
+                let mut ints = Vec::with_capacity(2 + markers.len() * 7);
                 ints.push(*id);
                 ints.push(markers.len() as i32);
                 for m in markers {
@@ -186,6 +184,7 @@ pub fn to_nbt(data: &mut Compound) {
                         m.source.pos[2],
                         m.target[0],
                         m.target[1],
+                        m.target[2],
                     ]);
                 }
                 Tag::IntArray(ints)
@@ -204,7 +203,7 @@ pub fn from_nbt(data: &Compound) {
             let Tag::IntArray(ints) = entry else { continue };
             let Some(&id) = ints.first() else { continue };
             let Some(&count) = ints.get(1) else { continue };
-            let records = ints.get(2..).unwrap_or_default().as_chunks::<6>().0;
+            let records = ints.get(2..).unwrap_or_default().as_chunks::<7>().0;
             maps.insert(
                 id,
                 records
@@ -215,7 +214,7 @@ pub fn from_nbt(data: &Compound) {
                             dim: r[0].max(0) as usize,
                             pos: [r[1], r[2], r[3]],
                         },
-                        target: [r[4], r[5]],
+                        target: [r[4], r[5], r[6]],
                     })
                     .collect(),
             );
@@ -237,7 +236,7 @@ fn encode() -> Vec<u8> {
         {
             ids.push(*id);
             targets.push(markers.len() as i32);
-            targets.extend(markers.iter().flat_map(|m| m.target));
+            targets.extend(markers.iter().flat_map(|m| [m.target[0], m.target[2]]));
         }
         (ids, targets)
     })
@@ -305,9 +304,11 @@ pub fn decorations(map: &MapInfo<'_>, out: &mut Vec<MapDecoration>) {
             return;
         };
         for target in markers {
-            let Some([x, y]) =
-                create_engine::station_map::decoration(map.center, map.scale, *target)
-            else {
+            let Some([x, y]) = create_engine::station_map::decoration(
+                map.center,
+                map.scale,
+                [target[0], 0, target[1]],
+            ) else {
                 continue;
             };
             out.push(MapDecoration {
@@ -347,14 +348,14 @@ mod tests {
                                 dim: 0,
                                 pos: [10, 64, -4],
                             },
-                            target: [12, -4],
+                            target: [12, 64, -4],
                         },
                         Marker {
                             source: Place {
                                 dim: 0,
                                 pos: [20, 64, 8],
                             },
-                            target: [20, 9],
+                            target: [20, 64, 9],
                         },
                     ],
                 );
@@ -386,7 +387,7 @@ mod tests {
                             dim: 1,
                             pos: [1, 70, 2],
                         },
-                        target: [4, 5],
+                        target: [4, 64, 5],
                     }],
                 );
             });
@@ -402,7 +403,7 @@ mod tests {
                             dim: 1,
                             pos: [1, 70, 2],
                         },
-                        target: [4, 5],
+                        target: [4, 64, 5],
                     }])
                 );
             });

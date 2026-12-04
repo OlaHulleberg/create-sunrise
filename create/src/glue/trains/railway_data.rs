@@ -291,7 +291,7 @@ mod tests {
                             dim: 0,
                             pos: [1, 64, 0],
                         },
-                        target: [2, 3],
+                        target: [2, 64, 3],
                     };
                     with_world(|w| w.railway.station_markers.insert(9, vec![marker]));
                     mark_unsaved();

@@ -155,6 +155,11 @@ API, and remove it once the API has it and the port uses it.
 - **A map decoration's name label** (`MapDecoration` from `map_decorations` carries no text): a station marker
   shows its icon but not the station's name under it. Create passes `Optional.of(marker.getName())` to its
   `MapDecoration` ([`StationMarker.java:96-97`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
+- **A map's count of tracked decorations** (`MapItemSavedData.isTrackedCountOverLimit`): `MapState` from
+  `visit_map_data` says "The markers (players, banners, frames) are not part of it", so only the port's own station
+  markers can be counted against the 256 limit; a map could hold more than 256 tracked decorations in total. Create's
+  mixin counts every decoration whose type tracks, banners included
+  ([`MapItemSavedDataMixin.java:134`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L134)). Not filed.
 - **A tank-only fluid's flowing form** (`declare_fluid` gives no flowing id, and `declare_world_fluid` always adds a
   liquid block): the ids `create:flowing_tea` and `create:flowing_potion` don't exist, so content naming them finds
   nothing. Create uses: Registrate `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
