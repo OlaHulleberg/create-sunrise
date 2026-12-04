@@ -5826,6 +5826,15 @@ impl CreateWorld {
             .keys()
             .filter(|p| (p[0] >> 4, p[2] >> 4) == (cx, cz))
             .filter_map(|p| self.dims[dim].tanks.saved(*p).map(|saved| (*p, saved)))
+            .map(|(p, mut saved)| {
+                if let (Some(m), Some(crate::journal::Image::Tank(tank, _))) = (
+                    saved.multi.as_mut(),
+                    self.tx_committed(dim, crate::journal::Store::Tank, p),
+                ) {
+                    m.tank = *tank;
+                }
+                (p, saved)
+            })
             .collect();
         out.sort_by_key(|(p, _)| *p);
         out

@@ -18,11 +18,22 @@ thread_local! {
         std::collections::HashMap<ItemKey, String>,
         std::collections::HashMap<String, ItemKey>,
     )> = std::cell::RefCell::default();
+    /// Every item's default stack size and durability, read with [`ITEMS`].
+    static LIMITS: std::cell::RefCell<std::collections::HashMap<ItemKey, (u32, u32)>> =
+        std::cell::RefCell::default();
 }
 
-/// Reads every item's id for [`known_id`] and [`known_stack`].
+/// Reads every item's id for [`known_id`] and [`known_stack`], and its limits for
+/// [`known_limits`].
 pub fn publish_items(host: &dyn crate::platform::ReloadContext) {
     let keys = host.item_keys();
+    LIMITS.with_borrow_mut(|limits| {
+        limits.clear();
+        limits.extend(keys.iter().map(|&key| {
+            let stack = host.max_stack_size(key).unwrap_or(64);
+            (key, (stack, host.max_damage(key).unwrap_or(0)))
+        }));
+    });
     ITEMS.with_borrow_mut(|(ids, keys_by_id)| {
         ids.clear();
         keys_by_id.clear();
@@ -35,6 +46,12 @@ pub fn publish_items(host: &dyn crate::platform::ReloadContext) {
     });
 }
 
+/// Item `key`'s default stack size and durability (`getMaxStackSize`, `getMaxDamage`), without
+/// a `Host`.
+pub fn known_limits(key: ItemKey) -> Option<(u32, u32)> {
+    LIMITS.with_borrow(|l| l.get(&key).copied())
+}
+
 /// [`publish_items`] for a test host's items `ids`.
 #[cfg(test)]
 pub(crate) fn publish_test_items(host: &dyn Host, ids: &[&str]) {
@@ -43,6 +60,10 @@ pub(crate) fn publish_test_items(host: &dyn Host, ids: &[&str]) {
             if let Some(key) = key(host, id) {
                 by_key.insert(key, (*id).to_owned());
                 by_id.insert((*id).to_owned(), key);
+                LIMITS.with_borrow_mut(|l| {
+                    let stack = host.max_stack_size(key).unwrap_or(64);
+                    l.insert(key, (stack, host.max_damage(key).unwrap_or(0)))
+                });
             }
         }
     });
@@ -53,6 +74,7 @@ pub fn clear_items() {
         ids.clear();
         keys_by_id.clear();
     });
+    LIMITS.with_borrow_mut(std::collections::HashMap::clear);
 }
 
 /// The id of item `key`, without a `Host`.

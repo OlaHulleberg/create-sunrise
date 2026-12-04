@@ -35,7 +35,7 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     BlockEntityRef, BlockSide, ClientHost, Compound, DrawContext, Flow, Host, HostTransaction,
-    ItemResource, ItemStack, Overanswered, PlayerRef, ResourceHandler, RootCommitJournal,
+    ItemKey, ItemResource, ItemStack, Overanswered, PlayerRef, ResourceHandler, RootCommitJournal,
     ServerHost, SnapshotJournal as _, Tag, Text, TransactionContext, TransactionError,
 };
 use create_engine::toolbox::{self as tb, STACKS_PER_COMPARTMENT};
@@ -66,22 +66,111 @@ fn stored(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<Option<ItemStack>> {
         .unwrap_or_else(|| vec![None; tb::STORED])
 }
 
+/// What the compartment rule reads of an item: its id, default stack size and durability.
+trait ItemFacts {
+    fn id(&self, item: ItemKey) -> Option<String>;
+    fn limits(&self, item: ItemKey) -> (u32, u32);
+}
+
+impl ItemFacts for &dyn Host {
+    fn id(&self, item: ItemKey) -> Option<String> {
+        Some(item.name(*self))
+    }
+    fn limits(&self, item: ItemKey) -> (u32, u32) {
+        (
+            self.max_stack_size(item).unwrap_or(64),
+            self.max_damage(item).unwrap_or(0),
+        )
+    }
+}
+
+/// What the item table read at the last data load knows, for the hook given no `Host`.
+struct Known;
+
+impl ItemFacts for Known {
+    fn id(&self, item: ItemKey) -> Option<String> {
+        super::stacks::known_id(item)
+    }
+    fn limits(&self, item: ItemKey) -> (u32, u32) {
+        super::stacks::known_limits(item).unwrap_or((64, 0))
+    }
+}
+
 /// `ToolboxInventory.canItemsShareCompartment`: two unstackable damageable items of one kind
 /// (tools worn differently), any two belt connectors, else the same item with the same
 /// components.
 fn same_kind(host: &dyn crate::platform::Host, a: &ItemStack, b: &ItemStack) -> bool {
+    share(&host, a, b)
+}
+
+fn share(facts: &impl ItemFacts, a: &ItemStack, b: &ItemStack) -> bool {
     let unstackable_tool = |s: &ItemStack| {
-        host.max_stack_size(s.item()).unwrap_or(64) <= 1
-            && host.max_damage(s.item()).unwrap_or(0) > 0
+        let (stack, damage) = facts.limits(s.item());
+        stack <= 1 && damage > 0
     };
     if unstackable_tool(a) && unstackable_tool(b) {
         return a.item() == b.item();
     }
-    let connector = |s: &ItemStack| s.item().name(host) == "create:belt_connector";
+    let connector = |s: &ItemStack| facts.id(s.item()).as_deref() == Some("create:belt_connector");
     if connector(a) && connector(b) {
         return true;
     }
     a.is_stackable_with(b)
+}
+
+/// `ToolboxInventory.isItemValid` for slot `slot`: no stack that can't go inside an item (a
+/// shulker box, `canFitInsideContainerItems`), and in a compartment with a kind only what
+/// shares it. The kind is the kept one, else what the compartment holds.
+fn admits(
+    facts: &impl ItemFacts,
+    kind: Option<ItemStack>,
+    held: impl FnMut(usize) -> Option<ItemStack>,
+    slot: usize,
+    stack: &ItemStack,
+) -> bool {
+    if slot >= tb::STORED
+        || !facts
+            .id(stack.item())
+            .is_some_and(|id| tb::fits_inside_container_items(&id))
+    {
+        return false;
+    }
+    let c = slot / STACKS_PER_COMPARTMENT;
+    let first = c * STACKS_PER_COMPARTMENT;
+    kind.or_else(|| (first..first + STACKS_PER_COMPARTMENT).find_map(held))
+        .is_none_or(|kind| share(facts, &kind, stack))
+}
+
+/// A kept kind as a stack, from its item NBT, without a `Host`.
+fn known_kind(kind: &Compound) -> Option<ItemStack> {
+    let Some(Tag::String(id)) = kind.get(&"id".into()) else {
+        return None;
+    };
+    let mut stack = super::stacks::known_stack(&id.to_string().ok()?, 1)?;
+    if let Some(Tag::Compound(components)) = kind.get(&"components".into()) {
+        stack.set_components(components.clone()).ok()?;
+    }
+    Some(stack)
+}
+
+/// `Container.canPlaceItem` of a toolbox's slots (`ToolboxInventory.isItemValid`), for hoppers,
+/// droppers and the game's own inserts.
+pub(crate) fn can_place_item(
+    entity: &crate::platform::ModBlockEntity,
+    slot: usize,
+    stack: &ItemStack,
+) -> bool {
+    let kinds = read_kinds(entity.nbt.get(&"Compartments".into()));
+    let kind = kinds
+        .get(slot / STACKS_PER_COMPARTMENT)
+        .and_then(|k| known_kind(k.as_ref()?));
+    admits(
+        &Known,
+        kind,
+        |i| entity.items.get(i).cloned().flatten(),
+        slot,
+        stack,
+    )
 }
 
 /// A kind from a stack: one of it, as NBT.
@@ -208,6 +297,13 @@ pub(crate) fn contents_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
+/// The kept kind of the compartment slot `slot` of the toolbox at `pos` is in.
+fn saved_kind(lv: &ServerLevel<'_>, pos: [i32; 3], slot: usize) -> Option<ItemStack> {
+    let entity = lv.host.block_entity(lv.level, pos)?;
+    let kinds = saved_kinds(&*lv.host, entity);
+    filter_stack(lv, kinds.get(slot / STACKS_PER_COMPARTMENT)?)
+}
+
 fn filter_stack(lv: &ServerLevel<'_>, f: &Option<Compound>) -> Option<ItemStack> {
     ItemStack::from_nbt(&*lv.host, f.as_ref()?)
 }
@@ -309,12 +405,9 @@ impl ToolboxItems {
 
     /// `ToolboxInventory.isItemValid`.
     fn accepts(&self, lv: &ServerLevel<'_>, index: usize, stack: &ItemStack) -> bool {
-        if index >= tb::STORED || !tb::fits_inside_container_items(&stack.item().name(&*lv.host)) {
-            return false;
-        }
-        let kinds = filters(lv, self.pos);
-        filter_stack(lv, &kinds[index / STACKS_PER_COMPARTMENT])
-            .is_none_or(|kind| same_kind(&*lv.host, &kind, stack))
+        let host: &dyn Host = &*lv.host;
+        let kind = saved_kind(lv, self.pos, index);
+        admits(&host, kind, |i| lv.slot(self.pos, i), index, stack)
     }
 
     /// Compartment `c` written as `stacks`, packed (`onContentsChanged` → `settle`); a
@@ -2018,31 +2111,20 @@ impl crate::platform::MenuPart for CompartmentRules {
         if !toolbox {
             return;
         }
-        if !tb::fits_inside_container_items(&event.stack.item().name(host)) {
-            event.may_place = false;
-            return;
-        }
         let c = event.slot / STACKS_PER_COMPARTMENT;
-        let data = host
+        let kind = host
             .block_entity(level, pos)
-            .and_then(|entity| entity.data(host));
-        let kept = data
-            .as_ref()
-            .and_then(|data| match data.get(&"Compartments".into()) {
-                Some(Tag::List(kinds)) => match kinds.get(c) {
-                    Some(Tag::Compound(kind)) if !kind.is_empty() => Some(kind),
-                    _ => None,
-                },
-                _ => None,
-            });
-        let kind = kept.and_then(|f| ItemStack::from_nbt(host, f)).or_else(|| {
-            (0..STACKS_PER_COMPARTMENT).find_map(|i| {
-                event
-                    .context
-                    .slot(event.container, c * STACKS_PER_COMPARTMENT + i)
-            })
-        });
-        if kind.is_some_and(|k| !same_kind(host, &k, event.stack)) {
+            .map(|entity| saved_kinds(host, entity))
+            .and_then(|kinds| ItemStack::from_nbt(host, kinds[c].as_ref()?));
+        let container = event.container;
+        let context = &event.context;
+        if !admits(
+            &host,
+            kind,
+            |i| context.slot(container, i),
+            event.slot,
+            event.stack,
+        ) {
             event.may_place = false;
         }
     }
@@ -2065,6 +2147,8 @@ pub(crate) fn toolbox_block(b: Block) -> bool {
 mod tests {
     use super::*;
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
+
+    const TOOLBOX_ID: &str = "create:toolbox";
 
     #[test]
     fn seed_kinds_uses_the_first_occupied_slot_and_never_replaces_a_kind() {
@@ -2093,6 +2177,97 @@ mod tests {
         slots[2] = None;
         assert!(!seed_kinds(&host, &mut kinds, &slots));
         assert_eq!(kinds, saved);
+    }
+
+    #[test]
+    fn the_hook_lets_one_tool_s_damages_share_a_compartment_without_a_host() {
+        let mut host = FakeHost::new();
+        let ids = ["minecraft:iron_pickaxe", "minecraft:diamond"];
+        host.registries
+            .resolve_items(ids.map(|i| Identifier::parse(i).unwrap()))
+            .unwrap();
+        let pickaxe = "minecraft:iron_pickaxe";
+        host.registries
+            .item_component(pickaxe, "minecraft:max_stack_size", Tag::Int(1))
+            .item_component(pickaxe, "minecraft:max_damage", Tag::Int(250));
+        super::super::stacks::publish_test_items(&host, &ids);
+        let stack = |id: &str| {
+            ItemStack::new(host.item_key(&Identifier::parse(id).unwrap()).unwrap(), 1).unwrap()
+        };
+        let worn = |damage| {
+            let mut s = stack(pickaxe);
+            s.set_components(Compound::from([(
+                "minecraft:damage".into(),
+                Tag::Int(damage),
+            )]))
+            .unwrap();
+            s
+        };
+        let mut kinds = Filters::default();
+        kinds[0] = kind_of(&host, &worn(5));
+        let mut items = vec![None; tb::STORED];
+        items[STACKS_PER_COMPARTMENT] = Some(worn(90));
+        let entity = crate::platform::ModBlockEntity::new(
+            TOOLBOX_ID.into(),
+            crate::platform::item::containers::ModBlockEntityFields {
+                nbt: Compound::from([("Compartments".into(), write_kinds(&kinds))]),
+                items,
+                data: Vec::new(),
+            },
+        );
+        let place = |slot, s: ItemStack| can_place_item(&entity, slot, &s);
+
+        // A kept worn pickaxe takes the same tool however worn, and nothing else.
+        assert!(place(0, worn(40)));
+        assert!(place(1, stack(pickaxe)));
+        assert!(!place(0, stack("minecraft:diamond")));
+        // So does a compartment holding one.
+        assert!(place(STACKS_PER_COMPARTMENT + 1, worn(7)));
+        assert!(!place(
+            STACKS_PER_COMPARTMENT + 1,
+            stack("minecraft:diamond")
+        ));
+    }
+
+    #[test]
+    fn the_hook_keeps_a_compartment_to_its_kept_kind_without_a_host() {
+        let mut host = FakeHost::new();
+        let ids = [
+            "minecraft:diamond",
+            "minecraft:copper_ingot",
+            "minecraft:shulker_box",
+        ];
+        host.registries
+            .resolve_items(ids.map(|i| Identifier::parse(i).unwrap()))
+            .unwrap();
+        super::super::stacks::publish_test_items(&host, &ids);
+        let stack = |id: &str, n| {
+            ItemStack::new(host.item_key(&Identifier::parse(id).unwrap()).unwrap(), n).unwrap()
+        };
+        let mut kinds = Filters::default();
+        kinds[0] = kind_of(&host, &stack("minecraft:diamond", 3));
+        let mut items = vec![None; tb::STORED];
+        items[STACKS_PER_COMPARTMENT] = Some(stack("minecraft:copper_ingot", 5));
+        let entity = crate::platform::ModBlockEntity::new(
+            TOOLBOX_ID.into(),
+            crate::platform::item::containers::ModBlockEntityFields {
+                nbt: Compound::from([("Compartments".into(), write_kinds(&kinds))]),
+                items,
+                data: Vec::new(),
+            },
+        );
+        let place = |slot, id| can_place_item(&entity, slot, &stack(id, 1));
+
+        // Compartment 0 is empty but keeps the diamond's kind.
+        assert!(place(0, "minecraft:diamond"));
+        assert!(!place(3, "minecraft:copper_ingot"));
+        // Compartment 1 has no kept kind: what it holds decides.
+        assert!(place(STACKS_PER_COMPARTMENT + 2, "minecraft:copper_ingot"));
+        assert!(!place(STACKS_PER_COMPARTMENT, "minecraft:diamond"));
+        // An empty compartment takes any kind, but never what can't go inside an item.
+        assert!(place(2 * STACKS_PER_COMPARTMENT, "minecraft:copper_ingot"));
+        assert!(!place(2 * STACKS_PER_COMPARTMENT, "minecraft:shulker_box"));
+        assert!(!place(tb::STORED, "minecraft:diamond"));
     }
 
     #[test]

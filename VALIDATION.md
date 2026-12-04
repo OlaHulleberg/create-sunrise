@@ -54,6 +54,58 @@ check against `814d486` (`made for`); `create/src/engine/`: `fmt --check` and `c
 
 Not done: a dedicated server.
 
+## Tanks' `FLUIDS`, packager and port automation, toolbox compartments in host transactions (branch `t3/capability-journal-tanks-packages-toolbox`) in game on Dev `814d486`
+
+Fluid tanks and creative fluid tanks answer `FLUIDS`, their contents journaled under the controller's store journal
+(`Store::Tank`); the packager's handler writes its held box and a package put in under its own journal, unpacked at the
+outermost commit; a port learns at the root commit what automation wrote to its slots; a toolbox answers
+`can_place_item` per compartment from its saved kinds.
+
+Checks, every row of the Checks table on the final head (Rust 1.99.1), all pass: in `create/`,
+`cargo-sunrise-mod-814d486 check`, `fmt --check`, `check`, `clippy --all-targets -- -D warnings`, `cargo test` (499 glue
+tests, including `a_root_abort_takes_back_what_a_committed_nested_fill_and_drain_wrote`,
+`a_creative_tank_takes_anything_and_gives_its_fluid_without_running_out`,
+`a_root_abort_gives_back_the_box_a_committed_nested_take_took`,
+`the_hook_lets_one_tool_s_damages_share_a_compartment_without_a_host`) and `cargo test -p create-engine` (1314 engine
+tests, including `an_aborted_tank_fill_and_drain_put_the_tank_back_and_tell_no_one`,
+`an_aborted_boiler_fill_takes_back_its_supply_and_a_boiler_gives_nothing`,
+`a_reverted_take_and_put_leave_the_packager_as_it_was_and_tell_no_one`); in `create/src/engine/`, `fmt --check`, `check`
+and `clippy`; `cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486); `tools/create-data` (fmt,
+check, clippy, 61 tests, `registry --check`); `tools/create-fuzz/rust` (fmt, clippy, 173 tests). `./run.sh fuzz check`:
+not run.
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, a new single-player world on the harness's headless Weston with the
+GPU renderer (`hz814.sh`, `HZ_ID=cs-capability-journal`), the world reloaded once. No vanilla block reaches a tank's
+`FLUIDS` (dispensers keep their own bucket behaviour), so a temporary `/create_debug fluidprobe` and `itemprobe` (removed
+before the commit) drove `FLUIDS` and `ITEMS` through the game's capability lookup and host transactions: a nested
+transaction that commits, inside a root that aborts, then a committed one.
+
+| Case | Result |
+|---|---|
+| Fluid tank, `fluidprobe` three times | `size 1 cap 8000`; the nested drain took 0, 500, 1000 (the tank read 0 inside), and after the root abort the tank held 0, 500, 1000 again; each committed fill took 500 water and 0 lava; saved `Amount: 1500`, the window drawing the water |
+| Pump between two tanks (engine path, not `FLUIDS`) | 1500 water moved from one tank to the other (548 + 944 a few seconds in, 0 + 1500 after the reload) |
+| Hopper into a brown toolbox: 3 diamonds, 2 copper ingots, an iron pickaxe at damage 10, a new one, a shulker box | diamonds in slot 0, copper in slot 4, both pickaxes in compartment 2 (slots 8, 9); the shulker box stayed in the hopper. The hopper used the toolbox's `ITEMS` handler (DEBUG log) |
+| Dropper into the toolbox: an iron pickaxe at damage 50 | slot 10, with the other pickaxes (also the `ITEMS` handler) |
+| `/loot insert` an emerald block, then a diamond block | the `can_place_item` hook (DEBUG log, slots 5 to 15 refused for the diamond block): slot 12, slot 16, each an empty compartment; the kinds stayed after the reload |
+| Packager facing east, 5 cobblestone in the chest behind, a pulse | the box held; the hopper below took it (packager journal committed), into the chest under it |
+| The package into a hopper above the packager | unpacked at the commit: 5 cobblestone back in the chest behind, the hopper and the chest below empty |
+| Frogport, a package with no address | refused, as `PackagePortAutomationInventoryWrapper` (a blank filter matches a blank address) |
+| Frogport, a package for "Elsewhere" | into slot 0; at the commit the port's `Inventory` held it; kept after the reload |
+| `/loot insert` an iron pickaxe, compartment 2 holding pickaxes at damage 10, 0 and 50 | the hook read the item's limits `(1, 250)` (DEBUG log): slots 0 to 7 refused, 8 to 11 admitted; into slot 11, beside the others |
+| A world saved with a copy of the held box in a packager's slot 0 (staged with `/item replace`, reloaded) | slot 0 emptied, `HeldBox` kept |
+| An empty packager with a package of 7 oak planks in slot 1 (staged, reloaded) | both slots emptied, the 7 oak planks unpacked into the chest behind |
+| After the packager journal moved into the engine: a hopper below, then the package into a hopper above | the hopper took the held box into the chest under it; put back above, unpacked at the commit, 5 cobblestone in the chest behind |
+| `itemprobe` on the packager holding a box | nested take 1 (inside 0), after the root abort 1; the box still drawn |
+| `itemprobe` on the frogport | nested insert into slot 1 (inside `[1, 1, 0]`), after the root abort `[1, 0, 0]`, the port's `Inventory` unchanged |
+
+Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied from `shots/cs-capability-journal/`):
+`tank-fluids-probe.png`, `pump-into-tank.png`, `toolbox-hopper-dropper-loot.png`, `packager-frogport-probes.png`,
+`packager-reconcile-hoppers.png`.
+
+Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
+host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
+spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the

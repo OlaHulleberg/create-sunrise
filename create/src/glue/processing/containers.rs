@@ -55,6 +55,14 @@ impl crate::platform::BlockPart for ToolboxDraw {}
 
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockEntityPart for ToolboxDraw {
+    fn can_place_item(&self, event: &mut crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
+        Some(super::toolbelt::can_place_item(
+            event.entity,
+            event.slot,
+            event.stack,
+        ))
+    }
+
     fn block_entity_on_load(&self, event: &mut crate::platform::BlockEntityOnLoadEvent<'_>) {
         if let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) {
             super::toolbelt::loaded(host, entity);
