@@ -557,6 +557,7 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     set_exception(lv, pos, None);
     let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+    actors::board_seats(lv, pos, pos, &blocks);
     let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
     super::drop_refused_for(
         lv,
@@ -801,6 +802,7 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
     set_exception(lv, pos, None);
     let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &blocks);
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &blocks, |p| p == pos);
+    actors::board_seats(lv, pos, pos, &blocks);
     let refused = take_blocks(lv, pos, &blocks, air, &failed_storage);
     super::drop_refused_for(
         lv,

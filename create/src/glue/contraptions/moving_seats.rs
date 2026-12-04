@@ -15,16 +15,13 @@
 use super::super::server::ServerLevel;
 use super::colliders::{self, Owner};
 use crate::glue::names::Named as _;
-use crate::platform::{Compound, EntityRef, PlayerRef, Tag};
+use crate::platform::{Compound, EntityRef, PlayerRef, ServerHost, Tag};
 use create_engine::moving_use::{self as mu, SeatClick};
 use create_engine::seat::{self, Body};
 use std::cell::RefCell;
 
 /// The tag on the stand-ins.
 pub const TAG: &str = "create.contraption_seat";
-
-/// Ticks between sweeps for stand-ins that came back with their chunks.
-const SWEEP_TICKS: i64 = 40;
 
 /// Ticks a rider an assembly took waits for its structure to stand.
 const BOARDING_TICKS: i64 = 4;
@@ -63,24 +60,74 @@ struct Board {
 thread_local! {
     static SEATED: RefCell<Vec<Seated>> = const { RefCell::new(Vec::new()) };
     static BOARDING: RefCell<Vec<Board>> = const { RefCell::new(Vec::new()) };
+    static JOINED: RefCell<Vec<Joined>> = const { RefCell::new(Vec::new()) };
 }
+
+/// A stand-in that joined a level: the level, the stand-in, and the tick it was first looked for.
+pub(crate) type Joined = (usize, EntityRef, Option<i64>);
+
+/// Ticks a joined stand-in the level can't reach yet is looked for.
+const STRAY_TICKS: i64 = 100;
 
 pub(crate) fn forget() {
     SEATED.with_borrow_mut(Vec::clear);
     BOARDING.with_borrow_mut(Vec::clear);
+    JOINED.with_borrow_mut(Vec::clear);
+}
+
+/// A stand-in of ours joined level `dim`: one no seat holds (back with its chunk or its rider's
+/// file) is let off at the level's next tick.
+pub(crate) fn joined(dim: usize, stand: EntityRef) {
+    JOINED.with_borrow_mut(|j| j.push((dim, stand, None)));
+}
+
+/// `addSittingPassenger` and `removePassenger`: a pet sits while it rides a seat
+/// (`TamableAnimal.setInSittingPose`).
+pub(crate) fn sitting_pose(host: &mut dyn ServerHost, rider: EntityRef, sitting: bool) {
+    if let Some(mob) = host.mob(rider) {
+        mob.set_in_sitting_pose(host, sitting);
+    }
+}
+
+/// The stand-ins of `lv` in `joined` that `held` says no seat holds: their riders get off where
+/// they are, and they go. One the level can't reach yet is looked for again next tick.
+pub(crate) fn let_off_strays(
+    lv: &mut ServerLevel<'_>,
+    joined: &'static std::thread::LocalKey<RefCell<Vec<Joined>>>,
+    held: impl Fn(u32) -> bool,
+) {
+    let (dim, now) = (lv.dim, lv.game_time());
+    let mine: Vec<Joined> = joined.with_borrow_mut(|j| {
+        let (mine, rest) = std::mem::take(j).into_iter().partition(|e| e.0 == dim);
+        *j = rest;
+        mine
+    });
+    for (d, stand, seen) in mine {
+        if held(stand.id()) {
+            continue;
+        }
+        let Some(stand) = lv.host.entity(stand.id()) else {
+            let seen = seen.unwrap_or(now);
+            if now - seen < STRAY_TICKS {
+                joined.with_borrow_mut(|j| j.push((d, stand, Some(seen))));
+            }
+            continue;
+        };
+        let host = &mut *lv.host;
+        let riders = crate::glue::passengers(stand, &*host).unwrap_or_default();
+        stand.eject_passengers(host);
+        for r in riders {
+            sitting_pose(host, r, false);
+        }
+        stand.discard(host);
+    }
 }
 
 /// The stand-in's compound: tagged as ours, gliding between moves.
 fn stand_nbt() -> Compound {
     let mut nbt = Compound::new();
     nbt.insert("teleport_duration".into(), Tag::Int(2));
-    nbt.insert(
-        "Tags".into(),
-        Tag::List(vec![
-            Tag::String(TAG.into()),
-            Tag::String(crate::glue::trains::riding::session_tag().as_str().into()),
-        ]),
-    );
+    nbt.insert("Tags".into(), Tag::List(vec![Tag::String(TAG.into())]));
     nbt
 }
 
@@ -155,8 +202,7 @@ pub(super) fn click(
         SeatClick::Sit => {}
     }
     let rider = super::seats::leashed(lv, me).unwrap_or(me);
-    sit(lv, owner, local, rider);
-    true
+    sit(lv, owner, local, rider)
 }
 
 /// `addSittingPassenger`: `rider` sits on the seat at `local` of structure `owner`. Whether it sat.
@@ -181,6 +227,7 @@ fn sit(lv: &mut ServerLevel<'_>, owner: Owner, local: [i32; 3], rider: EntityRef
         stand.discard(&mut *lv.host);
         return false;
     }
+    sitting_pose(&mut *lv.host, rider, true);
     let player = rider
         .uuid(&mut *lv.host)
         .filter(|u| lv.host.player(*u).is_some());
@@ -215,6 +262,7 @@ fn let_off(lv: &mut ServerLevel<'_>, s: Seated) {
         }
     }
     stand.eject_passengers(&mut *lv.host);
+    sitting_pose(&mut *lv.host, s.rider, false);
     stand.discard(&mut *lv.host);
 }
 
@@ -231,6 +279,7 @@ pub(crate) fn dismounted(host: &mut dyn crate::platform::ServerHost, vehicle: u3
     if let Some(stand) = host.entity(vehicle) {
         stand.teleport_to(host, at, None);
     }
+    sitting_pose(host, s.rider, false);
     if let Some(uuid) = s.player {
         crate::glue::advancements::let_off(host, uuid, at);
     }
@@ -262,6 +311,17 @@ pub(crate) fn boarding(
     }
 }
 
+/// `AllBlockTags.SEATS`: whether `state` is a seat (`Contraption.java:379`).
+pub(crate) fn is_seat(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+) -> bool {
+    crate::glue::block_in_tag(host.tags(), state.block(), SEATS) == Some(true)
+}
+
+/// `AllBlockTags.SEATS`.
+const SEATS: &str = "create:seats";
+
 /// The offsets of the seats among `blocks` (offsets and states).
 pub(crate) fn seats_among(
     host: &dyn crate::platform::Host,
@@ -269,14 +329,7 @@ pub(crate) fn seats_among(
 ) -> Vec<[i32; 3]> {
     blocks
         .into_iter()
-        .filter(|(_, s)| {
-            s.is_some_and(|s| {
-                host.block_state_string(s).is_some_and(|t| {
-                    let name = super::super::states::split(&t).0;
-                    name.starts_with("create:") && name.ends_with("_seat")
-                })
-            })
-        })
+        .filter(|(_, s)| s.is_some_and(|s| is_seat(host, s)))
         .map(|(o, _)| o)
         .collect()
 }
@@ -307,12 +360,9 @@ pub(crate) fn landed(lv: &mut ServerLevel<'_>, owner: Owner, place: impl Fn([i32
 /// structure is gone.
 pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    if lv.game_time() % SWEEP_TICKS == 0 {
-        let now = crate::glue::trains::riding::session_tag();
-        lv.run_command(&format!(
-            "kill @e[type=minecraft:item_display,tag={TAG},tag=!{now}]"
-        ));
-    }
+    let_off_strays(lv, &JOINED, |id| {
+        SEATED.with_borrow(|s| s.iter().any(|s| s.stand == id))
+    });
     // A structure stands once its own tick placed it: a cart's from its next tick on.
     let now = lv.game_time();
     let boarding: Vec<Board> = BOARDING.with_borrow_mut(|b| {

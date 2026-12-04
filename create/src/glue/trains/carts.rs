@@ -4498,7 +4498,13 @@ mod tests {
                     ]))]));
                     assert!(save_rider(&mut s, rider, Arc::new(on)));
                     let click = |s: &mut TestServer, id: u32, at: [i32; 3]| {
-                        actors::click_cart(&mut s.level(), player, id, at);
+                        actors::click_cart(
+                            &mut s.level(),
+                            player,
+                            crate::platform::Hand::Main,
+                            id,
+                            at,
+                        );
                         in_hand(s)
                     };
                     let near = (PLAYER, [2.5, 64.0, 0.5]);

@@ -883,9 +883,18 @@ pub struct Tanks {
     /// split one.
     pub creative: bool,
     /// Tank blocks a moving contraption is about to put back, with what their block entity
-    /// held (a controller's tank; None for another block of it): placed, they take it, as a
-    /// block entity loaded with its data does, and form nothing.
-    pub arriving: HashMap<[i32; 3], Option<Multi>>,
+    /// held (a controller's tank; None for another block of it) and the tick they were staged:
+    /// placed, they take it, as a block entity loaded with its data does, and form nothing.
+    pub arriving: HashMap<[i32; 3], Arriving>,
+}
+
+/// What a tank block put back by a contraption brings ([`Tanks::arriving`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arriving {
+    /// A controller's tank; None for another block of it.
+    pub saved: Option<Multi>,
+    /// The game tick it was staged in.
+    pub at: i64,
 }
 
 fn add(p: [i32; 3], x: i32, y: i32, z: i32) -> [i32; 3] {
@@ -1001,14 +1010,46 @@ impl Tanks {
         self.multis.insert(p, Multi::default());
     }
 
+    /// Tank blocks a contraption puts back in tick `now`, each with what it held: their
+    /// placement takes it.
+    pub fn expect(&mut self, parts: Vec<([i32; 3], Option<Multi>)>, now: i64) {
+        self.arriving.extend(
+            parts
+                .into_iter()
+                .map(|(p, saved)| (p, Arriving { saved, at: now })),
+        );
+    }
+
+    /// Before tick `now`'s contraptions: blocks staged in an earlier tick that no placement took
+    /// (the notice of their block came before they were staged, or never came). A tank block
+    /// that stands there (`tank_at`) without a tank takes what waited for it, its controller
+    /// first, as its placement would have; any other is forgotten, so no tank placed there
+    /// later takes it.
+    pub fn settle_arriving(&mut self, now: i64, tank_at: impl Fn([i32; 3]) -> bool) {
+        let mut stale: Vec<([i32; 3], bool)> = self
+            .arriving
+            .iter()
+            .filter(|(_, a)| a.at < now)
+            .map(|(p, a)| (*p, a.saved.is_some()))
+            .collect();
+        stale.sort_by_key(|(p, controller)| (!controller, *p));
+        for (p, _) in stale {
+            if tank_at(p) && !self.parts.contains_key(&p) {
+                self.place(p);
+            } else {
+                self.arriving.remove(&p);
+            }
+        }
+    }
+
     /// `FluidTankBlock.onPlace` for a placed tank block: it looks for a tank to form
     /// (`updateConnectivity`, `ConnectivityHandler.formMulti`).
     pub fn place(&mut self, p: [i32; 3]) {
         if self.parts.contains_key(&p) {
             return;
         }
-        if let Some(saved) = self.arriving.remove(&p) {
-            self.load(p, saved);
+        if let Some(a) = self.arriving.remove(&p) {
+            self.load(p, a.saved);
             self.touched.push(p);
             return;
         }
@@ -1695,8 +1736,7 @@ mod tests {
         tick_all(&mut t);
         assert!(t.parts.is_empty() && t.multis.is_empty());
         // Put back two blocks east: placed, they take what they held.
-        t.arriving.insert([2, 0, 0], taken);
-        t.arriving.insert([2, 1, 0], None);
+        t.expect(vec![([2, 0, 0], taken), ([2, 1, 0], None)], 0);
         t.place([2, 1, 0]);
         tick_all(&mut t);
         t.place([2, 0, 0]);
@@ -1704,6 +1744,37 @@ mod tests {
         let (c, m) = t.get([2, 1, 0]).map(|(c, m)| (c, *m)).unwrap();
         assert_eq!(c, [2, 0, 0]);
         assert_eq!((m.height, m.tank.amount), (2, 5000));
+    }
+
+    #[test]
+    fn a_put_back_tank_no_notice_took_settles_and_a_stale_cell_is_forgotten() {
+        let mut held = Multi {
+            height: 2,
+            ..Default::default()
+        };
+        held.tank.fill_amount(Fluid::Water, 3000, 16000);
+        let mut t = Tanks::default();
+        // Staged in tick 5: a two-high tank, and a cell another block took instead.
+        t.expect(
+            vec![
+                ([0, 0, 0], Some(held)),
+                ([0, 1, 0], None),
+                ([4, 0, 0], None),
+            ],
+            5,
+        );
+        // Still tick 5: nothing is old enough.
+        t.settle_arriving(5, |_| true);
+        assert_eq!(t.arriving.len(), 3);
+        // Tick 6: the tank blocks stand with no tank and take it, member order aside.
+        t.settle_arriving(6, |p| p != [4, 0, 0]);
+        assert!(t.arriving.is_empty());
+        let (c, m) = t.get([0, 1, 0]).map(|(c, m)| (c, *m)).unwrap();
+        assert_eq!((c, m.height, m.tank.amount), ([0, 0, 0], 2, 3000));
+        // A tank placed later where the stale cell was forms empty.
+        t.place([4, 0, 0]);
+        tick_all(&mut t);
+        assert_eq!(t.get([4, 0, 0]).map(|(_, m)| m.tank.amount), Some(0));
     }
 
     #[test]

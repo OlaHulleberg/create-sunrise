@@ -876,6 +876,21 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
 // ---------------------------------------------------------------------------------------------
 // Carrying and putting back
 
+/// `Contraption.moveSeat`: whoever sits on a seat among `blocks` rides on with the structure at
+/// `key`.
+pub(super) fn board_seats(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    origin: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+) {
+    let seats = super::moving_seats::seats_among(
+        &*lv.host,
+        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
+    );
+    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
+}
+
 /// What a contraption takes besides its blocks as it assembles (`Contraption.addBlock`,
 /// `removeBlocksFromWorld`): its actors (`startMoving`), its storage blocks' items, and the glue
 /// that held it, shrunk to it. `origin` is where offset 0 of `blocks` is in the world; `skip`
@@ -889,11 +904,7 @@ pub(super) fn carry(
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
     let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
-    let seats = super::moving_seats::seats_among(
-        &*lv.host,
-        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
-    );
-    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
+    board_seats(lv, key, origin, blocks);
     for (o, state) in blocks {
         if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             carried.actors.push(a);
@@ -1509,6 +1520,34 @@ fn restore_engine_data(
     }
 }
 
+/// Tank blocks put back in an earlier tick whose notice did not take what they held: a tank
+/// block there takes it now, any other cell forgets it (`Tanks::settle_arriving`).
+pub(super) fn settle_arriving_tanks(lv: &mut ServerLevel<'_>) {
+    let (dim, now) = (lv.dim, lv.game_time());
+    let stale: Vec<[i32; 3]> = with_world(|w| {
+        w.dims[dim]
+            .tanks
+            .arriving
+            .iter()
+            .filter(|(_, a)| a.at < now)
+            .map(|(p, _)| *p)
+            .collect()
+    })
+    .unwrap_or_default();
+    if stale.is_empty() {
+        return;
+    }
+    let tanks: HashSet<[i32; 3]> = stale
+        .into_iter()
+        .filter(|&p| lv.create_block(p) == Some(Block::FluidTank))
+        .collect();
+    with_world(|w| {
+        w.dims[dim]
+            .tanks
+            .settle_arriving(now, |p| tanks.contains(&p))
+    });
+}
+
 fn stage_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
@@ -1516,7 +1555,7 @@ fn stage_held(
     free: impl Fn([i32; 3]) -> bool,
 ) {
     use create_engine::tank;
-    let dim = lv.dim;
+    let (dim, now) = (lv.dim, lv.game_time());
     // Only what staging reads is copied out: each offset, the deployer of a free cell, the tank.
     let Some(list) = HELD.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
@@ -1545,7 +1584,7 @@ fn stage_held(
                     .map(&place)
                     .filter(|&p| free(p))
                     .collect();
-                d.tanks.arriving.extend(tank::restore_mounted(m, at, cells));
+                d.tanks.expect(tank::restore_mounted(m, at, cells), now);
             }
         }
     });
@@ -4399,6 +4438,7 @@ impl Clicked {
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     anchor: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -4413,7 +4453,14 @@ pub(super) fn click_moving_controls(
     })
     .flatten();
     let key = gantry.unwrap_or(anchor);
-    click_moving(lv, player, Clicked::Anchored { anchor, key }, local, target);
+    click_moving(
+        lv,
+        player,
+        hand,
+        Clicked::Anchored { anchor, key },
+        local,
+        target,
+    );
 }
 
 /// A player's click on the block at offset `local` of the structure riding the cart whose
@@ -4421,13 +4468,14 @@ pub(super) fn click_moving_controls(
 pub(crate) fn click_cart(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     rider: u32,
     local: [i32; 3],
 ) {
     let Some((key, rider)) = crate::glue::trains::cart_key_of(lv, rider) else {
         return;
     };
-    click_moving(lv, player, Clicked::Cart { key, rider }, local, None);
+    click_moving(lv, player, hand, Clicked::Cart { key, rider }, local, None);
 }
 
 /// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
@@ -4436,6 +4484,7 @@ pub(crate) fn click_cart(
 fn click_moving(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     clicked: Clicked,
     local: [i32; 3],
     target: Option<i32>,
@@ -4457,8 +4506,8 @@ fn click_moving(
     };
     let (name, _) = states::split(&text);
     let block = create_info(super::num(state)).map(|(b, _)| b);
-    let seat = block.is_some_and(create_engine::dye::is_seat);
-    let wrench = crate::glue::items::held(&*lv.host, player, crate::platform::Hand::Main)
+    let seat = super::moving_seats::is_seat(&*lv.host, state);
+    let wrench = crate::glue::items::held(&*lv.host, player, hand)
         .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, &s) == "create:wrench");
     if mu::seat_takes(seat, wrench) {
         let owner = match clicked {
@@ -4467,7 +4516,7 @@ fn click_moving(
         };
         let handled = owner.is_some_and(|o| super::moving_seats::click(lv, player, o, local));
         if handled && let Some(l) = lv.host.living(player.entity()) {
-            let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+            let _ = l.swing(&mut *lv.host, hand, true);
         }
         return;
     }
@@ -4491,7 +4540,7 @@ fn click_moving(
         None => false,
     };
     if handled && let Some(l) = lv.host.living(player.entity()) {
-        let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+        let _ = l.swing(&mut *lv.host, hand, true);
     }
 }
 

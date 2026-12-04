@@ -305,6 +305,7 @@ impl Subsystem for Contraptions {
     /// elevators. Their assemblies and stops wait for their own turns in logistics'
     /// block-entity walk ([`assembly_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        actors::settle_arriving_tanks(lv);
         bearings::tick_bearings(lv);
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
@@ -339,11 +340,11 @@ impl Subsystem for Contraptions {
             return true;
         };
         if channel == draw::CART_CHANNEL {
-            if let Some((rider, local)) = draw::decode_cart_click(data) {
-                actors::click_cart(&mut lv, player, rider, local);
+            if let Some((hand, rider, local)) = draw::decode_cart_click(data) {
+                actors::click_cart(&mut lv, player, hand, rider, local);
             }
-        } else if let Some((anchor, local, target)) = draw::decode_click(data) {
-            actors::click_moving_controls(&mut lv, player, anchor, local, target);
+        } else if let Some(c) = draw::decode_click(data) {
+            actors::click_moving_controls(&mut lv, player, c.hand, c.anchor, c.local, c.target);
         }
         true
     }

@@ -14,7 +14,7 @@ use super::state_text;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityViewDistanceEvent, BlockKey, BlockPart,
-    BlockState, ClientHost, Compound, Host, HostBlockStates, LevelRef, Registrar,
+    BlockState, ClientHost, Compound, Hand, Host, HostBlockStates, LevelRef, Registrar,
     RegistrationContext, StateConstraint, Tag,
 };
 use create_engine::Block;
@@ -1615,24 +1615,57 @@ fn submit(
 }
 
 /// The channel a client's click on contraption controls riding a moving structure goes to
-/// the server on: the structure's anchor and the block's offset in it, six ints, and on an
-/// elevator the height of the floor its controls show when it is not the one called
-/// (`ElevatorTargetFloorPacket`).
+/// the server on: the hand that clicked (one byte, [`encode_hand`]), the structure's anchor and
+/// the block's offset in it, six ints, and on an elevator the height of the floor its controls
+/// show when it is not the one called (`ElevatorTargetFloorPacket`).
 pub const CONTROLS_CHANNEL: &str = "create:contraption_controls";
 
-/// Reads a click sent on [`CONTROLS_CHANNEL`].
-pub fn decode_click(data: &[u8]) -> Option<([i32; 3], [i32; 3], Option<i32>)> {
-    let v: Vec<i32> = data
+/// The hand byte a click starts with (`ContraptionInteractionPacket.hand`).
+pub fn encode_hand(hand: Hand) -> u8 {
+    u8::from(hand == Hand::Off)
+}
+
+/// The hand and the ints of a click.
+fn click_ints(data: &[u8]) -> Option<(Hand, Vec<i32>)> {
+    let (&h, rest) = data.split_first()?;
+    let hand = match h {
+        0 => Hand::Main,
+        1 => Hand::Off,
+        _ => return None,
+    };
+    let v = rest
         .as_chunks::<4>()
         .0
         .iter()
         .map(|b| i32::from_le_bytes(*b))
         .collect();
-    match v[..] {
-        [a, b, c, x, y, z] => Some(([a, b, c], [x, y, z], None)),
-        [a, b, c, x, y, z, t] => Some(([a, b, c], [x, y, z], Some(t))),
-        _ => None,
-    }
+    Some((hand, v))
+}
+
+/// A click sent on [`CONTROLS_CHANNEL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Click {
+    pub hand: Hand,
+    pub anchor: [i32; 3],
+    pub local: [i32; 3],
+    /// An elevator's floor.
+    pub target: Option<i32>,
+}
+
+/// Reads a click sent on [`CONTROLS_CHANNEL`].
+pub fn decode_click(data: &[u8]) -> Option<Click> {
+    let (hand, v) = click_ints(data)?;
+    let (anchor, local, target) = match v[..] {
+        [a, b, c, x, y, z] => ([a, b, c], [x, y, z], None),
+        [a, b, c, x, y, z, t] => ([a, b, c], [x, y, z], Some(t)),
+        _ => return None,
+    };
+    Some(Click {
+        hand,
+        anchor,
+        local,
+        target,
+    })
 }
 
 /// Where a ray from `eye` to `target` enters the box from `min` to `max`, as a fraction of the
@@ -1899,11 +1932,12 @@ pub fn use_key(
     host: &mut dyn ClientHost,
     event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
 ) -> crate::platform::Flow {
-    use crate::platform::{Flow, Hand, InteractionKey};
+    use crate::platform::{Flow, InteractionKey};
     use create_engine::moving_use::Interactor;
-    if event.key != InteractionKey::Use || event.hand != Hand::Main || event.cancelled {
+    if event.key != InteractionKey::Use || event.cancelled {
         return Flow::Continue;
     }
+    let hand = event.hand;
     let Some(p) = pick(&*host, false) else {
         return Flow::Continue;
     };
@@ -1924,7 +1958,9 @@ pub fn use_key(
                     .collect(),
             ),
         };
-        let data: Vec<u8> = ints.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let data: Vec<u8> = std::iter::once(encode_hand(hand))
+            .chain(ints.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
         super::super::net::send_to_server(host, channel, &data);
     };
     if !p.controls {
@@ -1935,12 +1971,11 @@ pub fn use_key(
             .blocks
             .iter()
             .find(|(o, _)| *o == p.local)
-            .and_then(|(_, s)| super::super::client_state(&*host, *s))
-            .is_some_and(|(b, _)| create_engine::dye::is_seat(b));
+            .is_some_and(|(_, s)| super::moving_seats::is_seat(&*host, *s));
         let me = host.local_player().map(|me| me.entity());
         let wrench = me
             .and_then(|me| {
-                crate::glue::owned::OwnedEquipment::hand_item(host.living(me)?, &*host, Hand::Main)
+                crate::glue::owned::OwnedEquipment::hand_item(host.living(me)?, &*host, hand)
             })
             .is_some_and(|s| crate::glue::processing::stacks::id(&*host, &s) == "create:wrench");
         if create_engine::moving_use::seat_takes(seat, wrench) {
@@ -2018,19 +2053,15 @@ fn interactor_of(
 }
 
 /// The channel a client's click on a block of a cart's structure goes to the server on: the
-/// cart's contraption rider's entity id and the block's offset in its structure, four ints.
+/// hand that clicked (one byte), the cart's contraption rider's entity id and the block's offset
+/// in its structure, four ints.
 pub const CART_CHANNEL: &str = "create:cart_contraption_click";
 
-/// A cart click's rider and offset.
-pub fn decode_cart_click(data: &[u8]) -> Option<(u32, [i32; 3])> {
-    let v: Vec<i32> = data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| i32::from_le_bytes(*b))
-        .collect();
+/// A cart click's hand, rider and offset.
+pub fn decode_cart_click(data: &[u8]) -> Option<(Hand, u32, [i32; 3])> {
+    let (hand, v) = click_ints(data)?;
     match v[..] {
-        [id, x, y, z] => Some((id as u32, [x, y, z])),
+        [id, x, y, z] => Some((hand, id as u32, [x, y, z])),
         _ => None,
     }
 }
@@ -2441,6 +2472,39 @@ impl BlockEntityPart for StructurePart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_carries_the_hand_that_clicked() {
+        let ints = |hand: Hand, v: &[i32]| -> Vec<u8> {
+            std::iter::once(encode_hand(hand))
+                .chain(v.iter().flat_map(|i| i.to_le_bytes()))
+                .collect()
+        };
+        assert_eq!(
+            decode_click(&ints(Hand::Off, &[1, 2, 3, 0, 1, 0])),
+            Some(Click {
+                hand: Hand::Off,
+                anchor: [1, 2, 3],
+                local: [0, 1, 0],
+                target: None
+            })
+        );
+        assert_eq!(
+            decode_click(&ints(Hand::Main, &[1, 2, 3, 0, 1, 0, 70])),
+            Some(Click {
+                hand: Hand::Main,
+                anchor: [1, 2, 3],
+                local: [0, 1, 0],
+                target: Some(70)
+            })
+        );
+        assert_eq!(
+            decode_cart_click(&ints(Hand::Off, &[9, 0, 0, 1])),
+            Some((Hand::Off, 9, [0, 0, 1]))
+        );
+        assert_eq!(decode_click(&[2, 0, 0, 0, 0]), None);
+        assert_eq!(decode_cart_click(&[]), None);
+    }
 
     #[test]
     fn a_limited_turn_or_linear_motion_is_not_kept() {
