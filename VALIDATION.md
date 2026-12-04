@@ -6,6 +6,10 @@ Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 
 tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
 In game on `814d486`: see "The pin moved to Dev `814d486`" and "`/create debuginfo`" below. `tools/create-fuzz/`'s Rust checks were run on
+
+In game on `814d486`: see "A crack on one part of a belt, wheel or curve" and "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+
+In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
@@ -62,6 +66,10 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 
 | `create/` | `cargo +1.99.1 test` | Pass (460 glue tests) |
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1277 engine tests) |
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1267 engine tests) |
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -395,6 +403,23 @@ Dedicated server (`sunrise-server`, survival world `belt562`) running the staged
 | An item vault (64 copper) over a hopper into the belt's first segment; the end hopper into a second vault | **Pass.** 64 copper in the second vault; the first vault, the hoppers and the belt empty |
 | `save-all flush` and a server restart while two rigs move 64 iron each | **Pass.** After the restart, 55 in the source hopper, 1 in the drain hopper, 7 in the chest and 1 on the belt (64); on the split rig 55, 1, 3 + 3 and 1 + 1 on the belts (64) |
 | A hopper above a distributing brass tunnel (the pair above) | **Fails, also on the base `00c7f149`.** The tunnel's slot takes 1 iron and the tunnel never hands it out (`DistributionProgress: -1`); not caused by this change |
+
+## A crack on one part of a belt, wheel or curve, drawn on the others, in game on Dev `814d486` (branch `cs-crumbling`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` on the GPU (headless Weston, its own instance, GL renderer), the
+mod built by `cargo-sunrise-mod-814d486` and staged by `/root/hz/hz814.sh` (`HZ_ID=cs-crumbling`), Create 6.0.10's jar
+by its pinned sha512. A survival single-player world (the instance's dedicated server crashed at start before the
+harness was finished, so no dedicated server was used), mining fatigue for a slow dig, the attack button held through
+the control socket.
+
+| Case | Create | Port |
+|---|---|---|
+| Mining one segment of a 9-long belt | every segment shows the crack (`BeltBlock.java:739`, `BeltVisual.java:172`) | every segment's halves show it at the dig's stage (progress 0.72): `shots/cs-crumbling/belt_before.png`, `belt_cracked.png`. Broken, the whole belt goes and no crack is left on the shafts (`belt_broken.png`) |
+| Mining a frame cell of a large water wheel | the wheel shows the crack (`WaterWheelStructuralBlock.java:193`, `WaterWheelVisual.java:72`) | the whole wheel shows it (progress 0.66): `wheel_before.png`, `wheel_cracked.png` |
+| Mining one end of a curved track | the track the curve joins and the curve show it (`TrackBlock.java:786`, `TrackVisual.java:136`) | rails and ties of the whole curve to its far end show it (progress 0.75), and it clears when the button is let go: `track_before.png`, `track_cracked.png`, `track_released.png` |
+
+Not run: a dedicated server with a second player's crack, a girder curve, a small water wheel, a cased belt, a dyed or
+moving belt.
 
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 

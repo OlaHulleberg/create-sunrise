@@ -100,14 +100,6 @@ API, and remove it once the API has it and the port uses it.
   corner models by hand from their elements and repeating vanilla's face shading. Create uses: `TableClothModel`
   adding the corner partials' quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
   `Block.shouldRenderFace` in `gatherModelData` ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
-- **A crack drawn on a block the port draws**: `set_client_break_progress` has no radius cap, so a belt's whole
-  chain, the large wheel a mined frame cell holds and the tracks a curve joins are given the crack of the part
-  mined (`LevelRendererMixin`), and a track's is seen. A belt's or the wheel's is not: the game draws a crack
-  from the models of a block whose render shape is `Model`, or for its own block entities, and on Dev `ba1f24e`
-  a block entity's draw has no way to ask for it (`BlockEntityDrawContext::crumbling` comes with
-  sunrise-org/sunrise#5079, merged after that build).
-  Create uses: Create mixin `LevelRendererMixin` on `LevelRenderer.destroyBlockProgress`, reading NeoForge
-  `IClientBlockExtensions` ([`LevelRendererMixin.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/LevelRendererMixin.java#L37)). sunrise-org/sunrise#5079
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
   ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078

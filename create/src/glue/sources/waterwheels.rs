@@ -240,6 +240,8 @@ impl BlockEntityPart for Drawn {
         let text = host.block_state_string(event.state).unwrap_or_default();
         let (_, own) = states::split(&text);
         let extension = own.contains(&("extension", "true"));
+        // `WaterWheelVisual.collectCrumblingInstances`.
+        event.draw.crumbling(true);
         for d in create_engine::client::draws(block, &info, event.pos, speeds) {
             let facing = match d.model {
                 Model::WaterWheel(f) => f,
