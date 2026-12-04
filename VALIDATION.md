@@ -25,8 +25,8 @@ commit) logged the client's pick ray and package boxes and drew the chain packag
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (521 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1403 engine tests) |
+| `create/` | `cargo +1.99.1 test` | Pass (523 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1408 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (66 tests) |
