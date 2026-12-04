@@ -106,9 +106,6 @@ In game on Dev `814d486`: the host world opened to LAN, a second client as a cre
 |---|---|
 | Glue inside the selection | A is in the file whole (blocks x 128 to 129). |
 | Glue partly inside | B is in the file cropped to blocks x 130 to 131 (its box was blocks 130 to 132). |
-
-| Glue inside the selection | A is in the file whole (x 128 to 130). |
-| Glue partly inside | B is in the file cropped to x 130 to 131 (its box was 130 to 132). |
 | Glue outside | C is not in the file. |
 | Saves with no glue at all | Not a fault: those saves (`t1`, `t2`, `t9`, `t10`) held 0 blocks too. The corners were clicked on the top face of the planks, which selected the air above them. Saves with the corners clicked on the planks' sides (`cg8`, `t3`, `t5` to `t8`, `u1` to `u3`) held 12 blocks and the glue, wherever the guest stood when saving. |
 | Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
