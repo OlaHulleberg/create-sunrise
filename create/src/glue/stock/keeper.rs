@@ -45,9 +45,9 @@ use create_engine::stock::{INF, Order, RequestType};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Server to client: the stock (`1` adds stacks, `2` starts a fresh list) and `3` closing the
-/// screen; client to server: `R` asks for the stock again, `O` sends the order (an empty one keeps
-/// the address), `H` the folded categories, `L` the lock.
+/// Server to client: the stock (`1` adds stacks, `2` starts a fresh list), `3` closing the
+/// screen and `4` the categories; client to server: `R` asks for the stock again, `O` sends
+/// the order (an empty one keeps the address), `H` the folded categories, `L` the lock.
 pub(super) const CHANNEL: &str = "create:stock_keeper";
 /// `AllMenuTypes.STOCK_KEEPER_REQUEST`.
 pub(super) const MENU: &str = "create:stock_keeper_request";
@@ -259,15 +259,20 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     for h in hidden.iter().take(255) {
         put_i32(&mut head, *h);
     }
-    // The categories' stacks, named on the client (`getHoverName`).
-    head.push(cats.len().min(254) as u8);
+    // The categories' stacks, named on the client (`getHoverName`); filters can outgrow the
+    // opening bytes, so they follow the menu.
+    let mut names = vec![4u8];
+    for v in pos {
+        put_i32(&mut names, v);
+    }
+    names.push(cats.len().min(254) as u8);
     for c in cats.iter().take(254) {
         match c {
             Some(s) if put_stack(host, &mut Vec::new(), s, 1) => {
-                head.push(1);
-                put_stack(host, &mut head, s, 1);
+                names.push(1);
+                put_stack(host, &mut names, s, 1);
             }
-            _ => head.push(0),
+            _ => names.push(0),
         }
     }
     // `clipboardItem`: the clipboard's entries with an item (`ClipboardEntry.icon`, `itemAmount`).
@@ -304,6 +309,7 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     if !matches!(player.open_mod_menu(lv.host, request), Ok(Some(_))) {
         return;
     }
+    net::send_to_player(lv.host, player, CHANNEL, &names);
     // `getRecentSummary().divideAndSendTo`: the stock follows the menu.
     let mut fresh = vec![2u8];
     for v in pos {
@@ -659,17 +665,6 @@ pub(super) fn open_screen(
     let locked = r.u8().unwrap_or(0) != 0;
     let address = r.str().unwrap_or_default();
     let hidden = (0..r.u8().unwrap_or(0)).filter_map(|_| r.i32()).collect();
-    let mut cat_names = Vec::new();
-    for _ in 0..r.u8().unwrap_or(0) {
-        match r.u8() {
-            Some(1) => match r.stack(host) {
-                Some((s, _)) => cat_names.push(crate::glue::item_name(host, &s)),
-                None => break,
-            },
-            Some(_) => cat_names.push(String::new()),
-            None => break,
-        }
-    }
     let list: Vec<(ItemStack, u32)> = (0..r.u8().unwrap_or(0))
         .filter_map(|_| r.stack(host))
         .collect();
@@ -683,7 +678,7 @@ pub(super) fn open_screen(
             address: address.chars().take(25).collect(),
             search: String::new(),
             focus: Focus::None,
-            cat_names,
+            cat_names: Vec::new(),
             hidden,
             stock: None,
             incoming: None,
@@ -754,6 +749,25 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
         if OPEN.with_borrow(|o| o.as_ref().is_some_and(|o| o.pos == pos)) {
             LATER.with_borrow_mut(|l| l.1 = true);
         }
+        return true;
+    }
+    if kind == 4 {
+        let mut names = Vec::new();
+        for _ in 0..r.u8().unwrap_or(0) {
+            match r.u8() {
+                Some(1) => match r.stack(&*host) {
+                    Some((s, _)) => names.push(crate::glue::item_name(&*host, &s)),
+                    None => break,
+                },
+                Some(_) => names.push(String::new()),
+                None => break,
+            }
+        }
+        OPEN.with_borrow_mut(|o| {
+            if let Some(o) = o.as_mut().filter(|o| o.pos == pos) {
+                o.cat_names = names;
+            }
+        });
         return true;
     }
     let links = if kind == 2 { r.i32() } else { None };
@@ -942,6 +956,10 @@ struct Layout {
     order_y: f32,
     lock_x: f32,
     beside_search_y: f32,
+}
+
+fn in_window(l: &Layout, at: [f32; 2]) -> bool {
+    at[0] >= l.x && at[0] < l.x + WIDTH && at[1] >= l.y && at[1] < l.y + l.h
 }
 
 fn layout(size: [f32; 2]) -> Layout {
@@ -2067,11 +2085,17 @@ pub(super) fn screen_mouse_pressed(
     }
     let mouse = event.screen.mouse;
     let (lmb, rmb) = (event.button == 0, event.button == 1);
+    let mut passed = false;
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
             return;
         };
         let l = layout(o.size);
+        if !in_window(&l, mouse) {
+            o.focus = Focus::None;
+            passed = true;
+            return;
+        }
         // Search: right click clears it.
         if rmb && in_search(&l, mouse) && o.scroll_to == 0.0 {
             o.search.clear();
@@ -2192,7 +2216,7 @@ pub(super) fn screen_mouse_pressed(
         let delta = if rmb || order_clicked { -n } else { n };
         change(host, o, &stack, delta, avail);
     });
-    Flow::Cancel
+    if passed { Flow::Continue } else { Flow::Cancel }
 }
 
 pub(super) fn screen_mouse_released(
@@ -2226,11 +2250,16 @@ pub(super) fn screen_mouse_scrolled(
     let notches = event.scroll[1];
     let shift = event.modifiers & 1 != 0;
     let control = event.modifiers & 2 != 0;
+    let mut passed = false;
     OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
             return;
         };
         let l = layout(o.size);
+        if !in_window(&l, mouse) {
+            passed = true;
+            return;
+        }
         // The address box's suggestions go round with the wheel.
         if o.focus == Focus::Address {
             let n = suggestions(o, &addresses(host)).len();
@@ -2268,7 +2297,7 @@ pub(super) fn screen_mouse_scrolled(
             ui_sound(host, "create:scroll_value", 0.25, 1.2);
         }
     });
-    Flow::Cancel
+    if passed { Flow::Continue } else { Flow::Cancel }
 }
 
 pub(super) fn screen_key_pressed(
@@ -2300,6 +2329,9 @@ pub(super) fn screen_key_pressed(
             }
         });
         return Flow::Cancel;
+    }
+    if focus == Focus::None && host.is_input_captured() {
+        return Flow::Continue;
     }
     if focus == Focus::None {
         // The chat key focuses the search; `E` (inventory) closes as a container screen would.
@@ -2370,7 +2402,9 @@ pub(super) fn screen_char_typed(
     _host: &dyn ClientHost,
     event: &mut ScreenCharTypedPreEvent<'_>,
 ) -> Flow {
-    if !ours(event.screen) {
+    if !ours(event.screen)
+        || OPEN.with_borrow(|o| o.as_ref().is_none_or(|o| o.focus == Focus::None))
+    {
         return Flow::Continue;
     }
     let c = event.c;
