@@ -182,25 +182,34 @@ impl FluidTag {
     pub fn name(self) -> &'static str {
         self.name
     }
-    /// Its fluids, without components, in the tag's order.
+    /// Its fluids, without components: the port's own one in it ([`Fluid::of_tag`]), then the
+    /// game's in the tag's order.
     pub fn fluids(self) -> Vec<Fluid> {
-        tags()
+        let mut out: Vec<Fluid> = Fluid::of_tag(self.name).into_iter().collect();
+        for f in tags()
             .get(self.name)
             .into_iter()
             .flatten()
             .filter_map(|id| Fluid::of_registry_id(id))
-            .collect()
+        {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
     }
     /// `FluidState.is(TagKey)`: whether the fluid, its components aside, is in the tag.
     pub fn holds(self, fluid: Fluid) -> bool {
-        let id = fluid.without_components().id();
-        tags()
-            .get(self.name)
-            .is_some_and(|m| m.iter().any(|f| f == id))
+        let fluid = fluid.without_components();
+        Fluid::of_tag(self.name) == Some(fluid)
+            || tags()
+                .get(self.name)
+                .is_some_and(|m| m.iter().any(|f| f == fluid.id()))
     }
 }
 
 impl Ingredient {
+    /// One fluid matches with exactly its components; a tag ignores them, as Create's do.
     pub fn test(self, fluid: Fluid) -> bool {
         match self {
             Ingredient::Fluid(f) => f == fluid,
@@ -465,15 +474,17 @@ impl Fluid {
             _ => false,
         }
     }
-    /// A recipe's fluid by id or by its tag (`c:honey`, `c:milk`, `minecraft:water`...).
-    pub fn of_id(id: &str) -> Option<Fluid> {
-        Some(match id {
+    /// The port's own fluid that vanilla, NeoForge or Create puts in tag `tag`, whatever the
+    /// game's tag holds: on Dev `814d486` `c:milk` holds nothing, though NeoForge's milk
+    /// (`enableMilkFluid`) is in it (as [`Fluid::milk_tagged`] has it).
+    pub fn of_tag(tag: &str) -> Option<Fluid> {
+        Some(match tag {
             "minecraft:water" | "c:water" => Fluid::Water,
             "minecraft:lava" | "c:lava" => Fluid::Lava,
-            "create:honey" | "c:honey" => Fluid::Honey,
-            "create:chocolate" | "c:chocolate" => Fluid::Chocolate,
-            "minecraft:milk" | "c:milk" => Fluid::Milk,
-            "create:tea" | "c:tea" => Fluid::Tea,
+            "c:honey" => Fluid::Honey,
+            "c:chocolate" => Fluid::Chocolate,
+            "c:milk" => Fluid::Milk,
+            "c:tea" => Fluid::Tea,
             _ => return None,
         })
     }
@@ -1698,7 +1709,6 @@ mod tests {
     #[test]
     fn builders_tea_and_potions_have_registry_ids() {
         assert_eq!(Fluid::Tea.id(), "create:tea");
-        assert_eq!(Fluid::of_id("create:tea"), Some(Fluid::Tea));
         assert_eq!(Fluid::of_key("create:tea"), Some(Fluid::Tea));
         let swift = Fluid::Potion(Potion::of("minecraft:swiftness", Bottle::Splash).unwrap());
         assert_eq!(swift.id(), "create:potion");

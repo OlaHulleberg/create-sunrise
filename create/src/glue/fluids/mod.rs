@@ -318,6 +318,7 @@ impl Subsystem for Fluids {
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         handler::learn_others(&*lv.host);
+        crate::glue::processing::recipes::read_pending_tags(&*lv.host);
         open_end::tick(lv);
         place::tick_layers(lv);
         pipes::tick_boilers(lv);

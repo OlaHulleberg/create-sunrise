@@ -5,6 +5,14 @@ use create_engine::{
     spout::Filling,
     tank::{Fluid, Ingredient},
 };
+/// A recipe's or a world's fluid by id or by tag, as the fuzzer's fixtures name them: only the
+/// port's named fluids, never another fluid's id.
+pub fn named_fluid(name: &str) -> Option<Fluid> {
+    Fluid::of_registry_id(name)
+        .filter(|f| !matches!(f, Fluid::Other(_)))
+        .or_else(|| Fluid::of_tag(name))
+}
+
 pub fn emptying() -> Vec<(String, Emptying)> {
     vec![
         (

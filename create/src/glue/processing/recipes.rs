@@ -238,21 +238,65 @@ fn ingredient_with(
     recipe_fluid(json).map(|(f, n)| (tank::Ingredient::Fluid(f), n))
 }
 
-/// The ids of the fluids in tag `tag`, none when the tags don't give it.
+/// The ids of the fluids in tag `tag`: none for a tag the game doesn't bind (`Missing`), and
+/// read again with a later level tick while its tags are unavailable ([`read_pending_tags`]).
 fn tag_fluids(host: &dyn ReloadContext, tag: &str) -> Vec<String> {
-    let Some(key) = Identifier::parse(tag)
-        .ok()
-        .and_then(|t| host.tags().key(&t))
-    else {
-        return Vec::new();
-    };
-    match host.tags().fluids(key.typed()) {
-        crate::platform::TagMembers::Members(fluids) => fluids
-            .into_iter()
-            .filter_map(|f| host.fluid_key_id(f).map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
+    let read = read_tag(
+        host.tags(),
+        &|f| host.fluid_key_id(f).map(str::to_owned),
+        tag,
+    );
+    if read.is_none() {
+        PENDING_TAGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tag.to_owned());
     }
+    read.unwrap_or_default()
+}
+
+fn read_tag(
+    tags: &dyn crate::platform::Tags,
+    id: &dyn Fn(crate::platform::FluidKey) -> Option<String>,
+    tag: &str,
+) -> Option<Vec<String>> {
+    let Some(key) = Identifier::parse(tag).ok().and_then(|t| tags.key(&t)) else {
+        return Some(Vec::new());
+    };
+    match tags.fluids(key.typed()) {
+        crate::platform::TagMembers::Members(fluids) => {
+            Some(fluids.into_iter().filter_map(id).collect())
+        }
+        crate::platform::TagMembers::Missing => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+static PENDING_TAGS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Reads the recipe fluid tags whose members were unavailable when the recipes were read.
+pub(crate) fn read_pending_tags(host: &dyn crate::platform::Host) {
+    let mut pending = PENDING_TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_empty() {
+        return;
+    }
+    pending.retain(|tag| {
+        match read_tag(
+            host.tags(),
+            &|f| {
+                use crate::glue::names::Named as _;
+                Some(f.name(host)).filter(|n| !n.is_empty())
+            },
+            tag,
+        ) {
+            Some(members) => {
+                tank::learn_tag(tag, members);
+                false
+            }
+            None => true,
+        }
+    });
 }
 
 /// A recipe's fluid stack (a result, or an ingredient naming one fluid): its fluid by id, and

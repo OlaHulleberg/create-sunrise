@@ -25,20 +25,26 @@ pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Op
     if !lv.is_loaded(p) {
         return Cell::Solid;
     }
+    // Create's other blocks (its honey and chocolate among them) are open ends or not as any
+    // block is (`isOpenEnd`).
     if let Some((block, info)) = info_at(lv, p) {
-        return match block {
-            Block::FluidPipe => Cell::Pipe(pipe_sides_at(lv, p)),
-            Block::MechanicalPump => info.facing.map_or(Cell::Solid, Cell::Pump),
+        match block {
+            Block::FluidPipe => return Cell::Pipe(pipe_sides_at(lv, p)),
+            Block::MechanicalPump => return info.facing.map_or(Cell::Solid, Cell::Pump),
             Block::FluidTank | Block::Spout | Block::ItemDrain | Block::Basin => {
                 let side = toward.map(Dir::opposite);
-                if create_engine::fluid_handler::answers(block, side, None) {
+                return if create_engine::fluid_handler::answers(block, side, None) {
                     Cell::Tank
                 } else {
                     Cell::Solid
+                };
+            }
+            b => {
+                if let Some(cell) = plumbing::plumbing_cell(lv, b, &info, p) {
+                    return cell;
                 }
             }
-            b => plumbing::plumbing_cell(lv, b, &info, p).unwrap_or(Cell::Solid),
-        };
+        }
     }
     if super::reach::handler(lv, p, toward.map(Dir::opposite)).is_some() {
         return Cell::Tank;

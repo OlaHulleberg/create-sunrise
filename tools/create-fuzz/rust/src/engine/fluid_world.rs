@@ -244,7 +244,7 @@ impl Space for Front<'_> {
     fn fluid(&self) -> Option<(Option<Fluid>, bool)> {
         self.run
             .world_fluid_observation(self.pos)
-            .map(|f| (Fluid::of_id(&f.fluid), f.source))
+            .map(|f| (crate::fluid_recipes::named_fluid(&f.fluid), f.source))
     }
     fn evaporates(&self) -> bool {
         self.run.fluid_rules.evaporates

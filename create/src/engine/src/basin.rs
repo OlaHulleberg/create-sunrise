@@ -885,6 +885,36 @@ mod tests {
     }
 
     #[test]
+    fn chocolate_takes_milk_through_the_milk_tag_the_game_leaves_empty() {
+        // data/create/recipe/mixing/chocolate.json names `c:milk`, which holds nothing on Dev
+        // `814d486`; NeoForge's milk is in it all the same.
+        let milk = crate::tank::learn_tag("c:milk", Vec::new());
+        let r = Recipe {
+            id: "create:mixing/chocolate".into(),
+            ingredients: vec![
+                vec!["minecraft:sugar".into()],
+                vec!["minecraft:cocoa_beans".into()],
+            ],
+            results: vec![],
+            time: 0,
+            heat: HeatReq::Heated,
+            fluids: vec![(Ingredient::Tag(milk), 250)],
+            fluid_results: vec![(Fluid::Chocolate, 250)],
+        };
+        let mut slots: Vec<Slot> = vec![None; SLOTS];
+        slots[0] = Some(("minecraft:sugar".into(), 1));
+        slots[1] = Some(("minecraft:cocoa_beans".into(), 1));
+        let mut tanks = Tanks::default();
+        fill_variety(&mut tanks.input, Fluid::Milk, 250);
+        assert_eq!(
+            matching(std::slice::from_ref(&r), &slots, &tanks, &cx(Heat::Kindled)),
+            vec![0]
+        );
+        assert!(run(&mut slots, &mut tanks, &r, Heat::Kindled, false));
+        assert_eq!(tanks.output[0], Some((Fluid::Chocolate, 250)));
+    }
+
+    #[test]
     fn chocolate_takes_milk_from_a_tank_and_fills_an_output() {
         // data/create/recipe/mixing/chocolate.json: sugar, cocoa beans, 250 milk -> 250 chocolate.
         let r = Recipe {

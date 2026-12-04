@@ -167,7 +167,8 @@ impl Host for Run {
     fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
         create_engine::fluids::notifies_pipe_neighbours(
             self.w.block_at(0, pos),
-            Fluid::of_id(&parse_state(&self.name(self.at(pos))).0).is_some_and(|f| f.placeable()),
+            crate::fluid_recipes::named_fluid(&parse_state(&self.name(self.at(pos))).0)
+                .is_some_and(|f| f.placeable()),
         )
     }
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {

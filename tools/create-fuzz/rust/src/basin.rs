@@ -10,11 +10,7 @@ use crate::{
     scenario::{Change, Placed, Pos, Scenario},
     transport::{Input, Stack},
 };
-use create_engine::{
-    basin,
-    processing::Output,
-    tank::{self, Fluid},
-};
+use create_engine::{basin, processing::Output, tank};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -109,7 +105,9 @@ impl Books {
                 .iter()
                 .map(|(f, n)| {
                     (
-                        tank::Ingredient::Fluid(Fluid::of_id(f).expect("recipe fluid")),
+                        tank::Ingredient::Fluid(
+                            crate::fluid_recipes::named_fluid(f).expect("recipe fluid"),
+                        ),
                         *n,
                     )
                 })
@@ -117,7 +115,12 @@ impl Books {
             fluid_results: r
                 .fluid_results
                 .iter()
-                .map(|(f, n)| (Fluid::of_id(f).expect("recipe fluid"), *n))
+                .map(|(f, n)| {
+                    (
+                        crate::fluid_recipes::named_fluid(f).expect("recipe fluid"),
+                        *n,
+                    )
+                })
                 .collect(),
         };
         Books {
@@ -1057,7 +1060,11 @@ mod tests {
                 }
             }
             for fluid in r.fluids.iter().chain(&r.fluid_results) {
-                assert!(Fluid::of_id(&fluid.0).is_some(), "{}", r.id);
+                assert!(
+                    crate::fluid_recipes::named_fluid(&fluid.0).is_some(),
+                    "{}",
+                    r.id
+                );
             }
             for o in &r.results {
                 assert!(o.count > 0 && o.chance == 1.0, "{}", r.id);
