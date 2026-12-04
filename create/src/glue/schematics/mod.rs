@@ -87,7 +87,7 @@ const KEY: &str = "create_schematics";
 const SAVED: [(&str, &str); 1] = [("cannons", "Schematicannon")];
 const SCHEMATIC: &str = "create:schematic";
 const EMPTY_SCHEMATIC: &str = "create:empty_schematic";
-const QUILL: &str = "create:schematic_and_quill";
+pub(crate) const QUILL: &str = "create:schematic_and_quill";
 const GUNPOWDER: &str = "minecraft:gunpowder";
 /// `SchematicannonInventory`: schematic in, schematic out, book in, book out, gunpowder.
 const CANNON_SLOTS: usize = 5;
@@ -1878,7 +1878,8 @@ fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> Option<Structur
 }
 
 /// `SchematicExport.saveSchematic` on the client's level (`SchematicAndQuillHandler.saveSchematic`):
-/// the blocks, and the block entity data and entities this client holds, saved as they are.
+/// the blocks, and the block entity data and entities this client holds, saved as they are, and
+/// the glue boxes this client sees clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`).
 fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
     let level = host.level(host.dimension())?;
     let (min, max) = span(a, b);
@@ -1892,6 +1893,7 @@ fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Stru
         entities.extend(entity_info(min, &kind, at, nbt));
     }
     structure.entities = entities;
+    structure.clamp_glue_boxes(min, max, &super::contraptions::superglue::seen());
     Some(structure)
 }
 
