@@ -293,6 +293,9 @@ pub trait Subsystem: Sync {
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 
+    /// `Hooks::world_save_start`, with the overworld: `SavedData` written in this save.
+    fn world_save_start(&self, _overworld: &mut ServerLevel<'_>) {}
+
     /// Publish live entity state after every subsystem has finished mutating the level.
     /// Like Create's BlockEntity.write, this must observe the final state, including
     /// transfers from subsystems that run later than the entity's own tick.

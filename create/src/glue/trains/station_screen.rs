@@ -436,7 +436,7 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
             })
             .flatten();
             if found.is_some() {
-                super::railway_data::mark_unsaved_now();
+                super::railway_data::mark_unsaved();
             }
         }
         Edit::DropSchedule { .. } => {
@@ -481,7 +481,7 @@ fn rename(lv: &ServerLevel<'_>, pos: [i32; 3], name: String) {
         }
     });
     if changed == Some(true) {
-        super::railway_data::mark_unsaved_now();
+        super::railway_data::mark_unsaved();
     }
 }
 

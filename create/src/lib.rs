@@ -20,7 +20,7 @@ use crate::platform::{
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
-    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
+    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -547,6 +547,15 @@ impl Hooks for Create {
                         }
                     }));
             }
+        }
+    }
+
+    fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
+            return;
+        };
+        for s in SUBSYSTEMS {
+            s.world_save_start(&mut lv);
         }
     }
 

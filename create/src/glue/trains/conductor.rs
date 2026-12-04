@@ -42,7 +42,7 @@ pub fn set_schedule(train: u32, schedule: Schedule, auto: bool) -> bool {
         Some(())
     })
     .flatten()
-    .map(|()| super::railway_data::mark_unsaved_now())
+    .map(|()| super::railway_data::mark_unsaved())
     .is_some()
 }
 
@@ -58,7 +58,7 @@ pub fn take_schedule(train: u32) -> Option<Option<Schedule>> {
         t.runtime = Runtime::new();
         t.runtime.paused = true;
         t.train.nav = None;
-        super::railway_data::mark_unsaved_now();
+        super::railway_data::mark_unsaved();
         Some((!auto).then_some(s))
     })
     .flatten()
@@ -246,7 +246,7 @@ pub fn apply_auto(dim: usize, pos: [i32; 3], now: bool) -> bool {
     })
     .flatten();
     if applied.is_some() {
-        super::railway_data::mark_unsaved_now();
+        super::railway_data::mark_unsaved();
         crate::glue::advancements::award_later(dim, pos, "conductor");
     }
     applied.is_some()

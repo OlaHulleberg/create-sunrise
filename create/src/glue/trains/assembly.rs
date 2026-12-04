@@ -336,7 +336,7 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
     }
-    super::railway_data::mark_unsaved_now();
+    super::railway_data::mark_unsaved();
     super::super::persist::mark_pos_unsaved(dim, pos);
     super::controls::disassembled(lv, t.id);
     super::actors::disassembled(lv, t.id);
@@ -664,7 +664,7 @@ fn commit_assembly(
     {
         return false;
     }
-    super::railway_data::mark_unsaved_now();
+    super::railway_data::mark_unsaved();
     clear_failure(dim, pos);
     crate::glue::advancements::train_assembled(lv, pos, &cars);
     // A train assembled here: its comparators read `trainPresent` again.
