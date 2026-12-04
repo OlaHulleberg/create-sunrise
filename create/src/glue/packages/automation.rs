@@ -14,7 +14,7 @@
 //! in them.
 
 use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
-use crate::glue::world::level_id;
+use crate::glue::world::{level_id, with_world};
 use crate::platform::{
     BlockEntityItemError, BlockSide, HostTransaction as _, ItemResource, ItemStack, LevelRef,
     ModContainer, Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
@@ -132,8 +132,17 @@ impl SnapshotJournal for PackagerJournal {
             return;
         };
         let dimension = level_id(dim).unwrap_or_default();
-        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return;
+        };
+        // A packager broken before the commit has nothing to unpack into: the package drops.
+        let here = with_world(|w| w.block_at(dim, pos))
+            .flatten()
+            .is_some_and(super::is_packager);
+        if here {
             unpack(&mut lv, dim, pos, incoming);
+        } else {
+            drop_stack(&mut lv, center(pos), incoming);
         }
     }
 }

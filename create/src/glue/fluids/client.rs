@@ -21,9 +21,12 @@ use std::collections::HashMap;
 
 thread_local! {
     /// The registry keys of the fluids the game has (`Fluid::id`, potions under
-    /// `Fluid::POTION_ID`), resolved when models are baked: a fluid's box is drawn where no host
-    /// is at hand (`fluid_box`).
+    /// `Fluid::POTION_ID`), resolved when models are baked and, for another fluid, once the
+    /// client has met it ([`learn_keys`]): a fluid's box is drawn where no host is at hand
+    /// (`fluid_box`).
     static KEYS: RefCell<HashMap<&'static str, FluidKey>> = RefCell::new(HashMap::new());
+    /// How many of the engine's other fluids [`KEYS`] was last brought up to.
+    static SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The fluids' keys, resolved again whenever models are baked.
@@ -36,6 +39,27 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
             .filter_map(|id| host.fluid_key(id).map(|key| (id, key)))
             .collect();
     });
+    SEEN.set(0);
+    learn_keys(host);
+}
+
+/// Resolves the keys of the other fluids the client met since last asked.
+pub(crate) fn learn_keys(host: &dyn ClientHost) {
+    let n = create_engine::tank::others_count();
+    if SEEN.get() == n {
+        return;
+    }
+    KEYS.with_borrow_mut(|keys| {
+        for id in create_engine::tank::other_ids() {
+            if !keys.contains_key(id)
+                && let Some(key) = host.fluid_key(id)
+            {
+                keys.insert(id, key);
+                create_engine::tank::learn_name(id, host.fluid_name(id));
+            }
+        }
+    });
+    SEEN.set(n);
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -247,6 +271,7 @@ impl BlockEntityPart for FluidEntity {
 
 impl FluidEntity {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+        learn_keys(host);
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
@@ -364,7 +389,7 @@ pub(crate) fn fluid_box(
             Fluid::Milk => "part_fluid_milk",
             Fluid::Water => "part_fluid_water",
             Fluid::Lava => "part_fluid_lava",
-            Fluid::Tea | Fluid::Potion(_) => return,
+            Fluid::Tea | Fluid::Potion(_) | Fluid::Other(_) => return,
         };
         if let Some(part) = states::partial(name) {
             draw.push();

@@ -440,12 +440,12 @@ impl create_engine::open_end::Space for Front<'_, '_> {
     }
 
     fn place_source(&mut self, fluid: Fluid) {
-        let state = state_with(self.lv, fluid.id(), &[("level", "0")]);
+        let state = super::fluid_block(self.lv, fluid, "0");
         self.set(state);
     }
 
     fn took(&mut self, fluid: Fluid) {
-        if fluid == Fluid::Water {
+        if fluid.is_water() {
             crate::glue::advancements::award_placer(self.lv, self.pipe, "water_supply");
         }
     }
@@ -457,7 +457,7 @@ impl create_engine::open_end::Space for Front<'_, '_> {
         if self.refills(fluid) {
             return;
         }
-        let state = state_with(self.lv, fluid.id(), &[("level", "14")]);
+        let state = super::fluid_block(self.lv, fluid, "14");
         self.set(state);
     }
 

@@ -4,6 +4,7 @@
 //! below gives) is mixed in a cycle of the mixer's head, its results going to the nine outputs.
 
 use crate::fan::Heat;
+use crate::fluid_handler::fill_variety;
 use crate::gauge::MEDIUM_SPEED;
 use crate::processing::{Output, Rng, Slot, insert_stacked};
 use crate::tank::Fluid;
@@ -16,24 +17,6 @@ pub const TANK: u32 = 1000;
 pub struct Tanks {
     pub input: [Option<(Fluid, u32)>; 2],
     pub output: [Option<(Fluid, u32)>; 2],
-}
-
-/// Puts up to `amount` of `fluid` in one of `tanks` (one holding it, else an empty one): what
-/// went in.
-pub fn fill(tanks: &mut [Option<(Fluid, u32)>; 2], fluid: Fluid, amount: u32) -> u32 {
-    let i = tanks
-        .iter()
-        .position(|t| t.is_some_and(|(f, _)| f == fluid))
-        .or_else(|| tanks.iter().position(Option::is_none));
-    let Some(i) = i else {
-        return 0;
-    };
-    let have = tanks[i].map_or(0, |t| t.1);
-    let took = amount.min(TANK - have);
-    if took > 0 {
-        tanks[i] = Some((fluid, have + took));
-    }
-    took
 }
 
 /// Takes up to `amount` from the first non-empty tank: the fluid and how much.
@@ -260,11 +243,12 @@ pub fn apply(
                 }
             }
         }
+        // `forceFill` on the outputs' `CombinedTankWrapper` with `enforceVariety`.
         for &(fluid, amount) in &fluid_results {
             let filled = if simulate {
-                fill(&mut tanks.output.clone(), fluid, amount)
+                fill_variety(&mut tanks.output.clone(), fluid, amount)
             } else {
-                fill(&mut tanks.output, fluid, amount)
+                fill_variety(&mut tanks.output, fluid, amount)
             };
             if filled != amount {
                 return None;
@@ -886,7 +870,7 @@ mod tests {
             ),
             "no milk"
         );
-        assert_eq!(fill(&mut tanks.input, Fluid::Milk, 400), 400);
+        assert_eq!(fill_variety(&mut tanks.input, Fluid::Milk, 400), 400);
         assert_eq!(
             matching(std::slice::from_ref(&r), &slots, &tanks, &cx(Heat::Kindled)),
             vec![0]
@@ -1306,5 +1290,12 @@ mod admits_tests {
             .collect();
         // The first lazy tick is tick 1, then every 11th: the 21st is tick 220, then 231 apart.
         assert_eq!(due, [220, 451]);
+    }
+
+    #[test]
+    fn a_result_over_a_tank_s_worth_spills_into_the_second_output() {
+        let mut out = [None, None];
+        assert_eq!(fill_variety(&mut out, Fluid::Honey, 1500), 1500);
+        assert_eq!(out, [Some((Fluid::Honey, 1000)), Some((Fluid::Honey, 500))]);
     }
 }

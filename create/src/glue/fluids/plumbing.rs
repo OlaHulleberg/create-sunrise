@@ -438,7 +438,7 @@ impl create_engine::hose::Level for HoseLevel<'_, '_> {
             }
             return;
         }
-        let Some(to) = state_with(lv, fluid.id(), &[("level", "0")]) else {
+        let Some(to) = super::fluid_block(lv, fluid, "0") else {
             return;
         };
         replace_block(lv, p, to);

@@ -224,6 +224,10 @@ pub struct Packaging<P> {
     pub changed: Vec<[i32; 3]>,
     /// The package automation put into each packager in a transaction not yet committed.
     pending: HashMap<[i32; 3], P>,
+    /// The held box of each packager a transaction holds, as last committed: what saves write.
+    committed: HashMap<[i32; 3], Option<Parcel<P>>>,
+    /// Boxes an aborted transaction gave back to a packager broken meanwhile, to drop.
+    spilled: Vec<([i32; 3], Parcel<P>)>,
 }
 
 /// What a transaction may change of a packager through automation (`PackagerItemHandler`): its
@@ -232,6 +236,8 @@ pub struct Packaging<P> {
 pub struct PackagerImage<P> {
     held: Option<Parcel<P>>,
     pending: Option<P>,
+    /// Whether this is the outermost transaction's first image of the packager.
+    first: bool,
 }
 
 impl<P> Default for Packaging<P> {
@@ -248,6 +254,8 @@ impl<P> Default for Packaging<P> {
             unsaved: Vec::new(),
             changed: Vec::new(),
             pending: HashMap::new(),
+            committed: HashMap::new(),
+            spilled: Vec::new(),
         }
     }
 }
@@ -306,16 +314,35 @@ impl<P: Clone> Packaging<P> {
         self.packagers.get_mut(&pos)?.take()
     }
 
-    pub fn tx_image(&self, pos: [i32; 3]) -> PackagerImage<P> {
+    /// Before a transaction's first write to the packager at `pos`: what to put back should it
+    /// abort. The outermost transaction's first also keeps the committed box for saves.
+    pub fn tx_image(&mut self, pos: [i32; 3]) -> PackagerImage<P> {
+        let held = self.packagers.get(&pos).and_then(|k| k.held.clone());
+        let first = !self.committed.contains_key(&pos);
+        if first {
+            self.committed.insert(pos, held.clone());
+        }
         PackagerImage {
-            held: self.packagers.get(&pos).and_then(|k| k.held.clone()),
+            held,
             pending: self.pending.get(&pos).cloned(),
+            first,
         }
     }
 
+    /// The transaction `image` was taken in aborted. A packager broken meanwhile dropped what it
+    /// held then (`PackagerBlockEntity.destroy`); a box taken from it before is dropped now, as
+    /// it would have been, rather than lost.
     pub fn tx_revert(&mut self, pos: [i32; 3], image: PackagerImage<P>) {
-        if let Some(k) = self.packagers.get_mut(&pos) {
-            k.held = image.held;
+        if image.first {
+            self.committed.remove(&pos);
+        }
+        match self.packagers.get_mut(&pos) {
+            Some(k) => k.held = image.held,
+            None => {
+                if let Some(b) = image.held {
+                    self.spilled.push((pos, b));
+                }
+            }
         }
         match image.pending {
             Some(p) => self.pending.insert(pos, p),
@@ -327,6 +354,7 @@ impl<P: Clone> Packaging<P> {
     /// (`notifyUpdate`) and lets the queue go on; the package put in is given back, to unpack
     /// (`unwrapBox`, `triggerStockCheck`).
     pub fn tx_commit(&mut self, pos: [i32; 3], original: PackagerImage<P>) -> Option<P> {
+        self.committed.remove(&pos);
         let taken =
             original.held.is_some() && self.packagers.get(&pos).is_some_and(|k| k.held.is_none());
         if taken {
@@ -340,6 +368,14 @@ impl<P: Clone> Packaging<P> {
             }
         }
         self.pending.remove(&pos)
+    }
+
+    /// The box the packager at `pos` holds as a save writes it: as last committed.
+    pub fn saved_held(&self, pos: [i32; 3]) -> Option<&Parcel<P>> {
+        match self.committed.get(&pos) {
+            Some(held) => held.as_ref(),
+            None => self.packagers.get(&pos).and_then(|k| k.held.as_ref()),
+        }
     }
 
     /// The port at `pos`, made when missing.
@@ -517,6 +553,9 @@ impl<P: Clone> Packaging<P> {
     /// One tick: packagers, the chains (catching into frogports), then the frogports'
     /// animations (sending onto the chains, catching into their slots).
     pub fn tick(&mut self, out: &mut Vec<Out<P>>) {
+        for (pos, parcel) in std::mem::take(&mut self.spilled) {
+            out.push(Out::Drop(drop_at(pos), parcel));
+        }
         let mut i = 0;
         while i < self.active.len() {
             let pos = self.active[i];
@@ -807,5 +846,37 @@ mod tests {
         pk.packager(AT).held = Some(parcel("a"));
         pk.packager(AT).animation_ticks = 3;
         assert_eq!(pk.tx_take(AT), None);
+    }
+
+    #[test]
+    fn a_save_mid_transaction_writes_the_committed_box() {
+        const AT: [i32; 3] = [1, 64, 1];
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT).held = Some(parcel("a"));
+        let outer = pk.tx_image(AT);
+        pk.tx_take(AT);
+        let inner = pk.tx_image(AT);
+        assert_eq!(pk.saved_held(AT), Some(&parcel("a")));
+        pk.tx_revert(AT, inner);
+        assert_eq!(pk.saved_held(AT), Some(&parcel("a")));
+        assert_eq!(pk.tx_commit(AT, outer), None);
+        assert_eq!(pk.saved_held(AT), None);
+    }
+
+    #[test]
+    fn a_box_taken_from_a_packager_broken_before_an_abort_drops() {
+        const AT: [i32; 3] = [1, 64, 1];
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT).held = Some(parcel("a"));
+        let before = pk.tx_image(AT);
+        pk.tx_take(AT);
+        // `destroy` drops what it holds now: nothing.
+        assert_eq!(pk.packagers.remove(&AT).and_then(|k| k.held), None);
+        pk.tx_revert(AT, before);
+        let mut out = Vec::new();
+        pk.tick(&mut out);
+        assert_eq!(out, vec![Out::Drop([1.5, 64.5, 1.5], parcel("a"))]);
+        pk.tick(&mut out);
+        assert_eq!(out.len(), 1);
     }
 }

@@ -16,9 +16,10 @@ use crate::world::CreateWorld;
 /// `BoilerFluidHandler.getTankCapacity`.
 pub const BOILER_CAPACITY: u32 = 10000;
 
-/// `BoilerFluidHandler.isFluidValid`: `FluidHelper.isWater`, still water.
+/// `BoilerFluidHandler.isFluidValid`: `FluidHelper.isWater` of the stack's fluid, water still
+/// or flowing (`convertToStill`) whatever its components.
 pub fn boiler_takes(fluid: Fluid) -> bool {
-    fluid == Fluid::Water
+    fluid.is_water()
 }
 
 /// Whether the `FLUIDS` handler `block` registers answers through `side` (None: asked without
@@ -98,7 +99,7 @@ impl Tanks {
 }
 
 /// `CombinedTankWrapper.fill` with `enforceVariety` over a basin's two input tanks.
-fn fill_variety(tanks: &mut [Option<(Fluid, u32)>; 2], fluid: Fluid, amount: u32) -> u32 {
+pub fn fill_variety(tanks: &mut [Option<(Fluid, u32)>; 2], fluid: Fluid, amount: u32) -> u32 {
     let mut filled = 0;
     let mut fitting = false;
     for search in [true, false] {

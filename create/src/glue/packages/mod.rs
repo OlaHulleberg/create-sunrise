@@ -2859,7 +2859,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
                     ]),
                 ),
             ];
-            if let Some(b) = &k.held {
+            if let Some(b) = pk.saved_held(*p) {
                 c.push(("HeldBox", parcel_tag(b)));
             }
             if let Some(b) = &k.sliding {

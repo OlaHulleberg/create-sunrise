@@ -250,10 +250,7 @@ impl Host for TransportHost<'_, '_> {
     fn notifies_pipe_neighbours(&mut self, pos: [i32; 3]) -> bool {
         create_engine::fluids::notifies_pipe_neighbours(
             info_at(self.0, pos).map(|(b, _)| b),
-            self.0
-                .block_name(pos)
-                .and_then(|s| Fluid::of_id(&s))
-                .is_some_and(|f| f.placeable()),
+            liquid_block(self.0, pos),
         )
     }
 
@@ -582,4 +579,20 @@ pub(super) fn tick_tank_states(lv: &mut ServerLevel<'_>) {
             lv.set_state(pos, next, UPDATE_CLIENTS);
         }
     }
+}
+
+/// Whether the block at `pos` is a fluid's own block (`instanceof LiquidBlock`): the block its
+/// fluid state is held by (`createLegacyBlock`), not one waterlogged.
+fn liquid_block(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    use crate::platform::HostFluidStates as _;
+    let (Some(state), Some(fluid)) = (lv.block_state(pos), lv.level.fluid_state(&*lv.host, pos))
+    else {
+        return false;
+    };
+    !fluid.is_empty()
+        && lv
+            .host
+            .fluid_states()
+            .legacy_block(fluid)
+            .is_some_and(|b| b.block() == state.block())
 }

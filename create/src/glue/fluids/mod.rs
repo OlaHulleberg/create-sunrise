@@ -50,7 +50,7 @@ pub(crate) use engine::engine_sourced;
 mod connections;
 mod flows;
 mod goggles;
-mod handler;
+pub(crate) mod handler;
 mod lava;
 pub(crate) mod machines;
 mod open_end;
@@ -66,7 +66,6 @@ mod spouted;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
-use crate::glue::names::Named as _;
 use crate::platform::{
     BlockState, BlockUpdateFlags, Compound, HostBlockStates, Registrar, RegistrationContext,
     StateConstraint, Tag,
@@ -314,6 +313,7 @@ impl Subsystem for Fluids {
     /// Prepare pipes, boilers, valves and tanks before the shared transport walk.
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        handler::learn_others(&*lv.host);
         open_end::tick(lv);
         place::tick_layers(lv);
         pipes::tick_boilers(lv);
@@ -827,14 +827,56 @@ fn world_fluid(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Fluid, bool)> {
     if f.is_empty() {
         return None;
     }
-    let fluid = match f.fluid.name(&*lv.host).as_str() {
-        "minecraft:water" | "minecraft:flowing_water" => Fluid::Water,
-        "minecraft:lava" | "minecraft:flowing_lava" => Fluid::Lava,
-        "create:honey" | "create:flowing_honey" => Fluid::Honey,
-        "create:chocolate" | "create:flowing_chocolate" => Fluid::Chocolate,
-        _ => return None,
+    Some((still(&*lv.host, f.fluid)?, f.is_source()))
+}
+
+/// `FluidHelper.convertToStill` of the world fluid `key`: the source of a flowing form (the fluid
+/// its bucket holds, `FlowingFluid.getSource`), as the engine names it.
+pub(crate) fn still(
+    host: &dyn crate::platform::Host,
+    key: crate::platform::FluidKey,
+) -> Option<Fluid> {
+    use crate::glue::names::Named as _;
+    use crate::platform::HostBlockStates as _;
+    let id = key.name(host);
+    let named = match id.as_str() {
+        "minecraft:water" | "minecraft:flowing_water" => Some(Fluid::Water),
+        "minecraft:lava" | "minecraft:flowing_lava" => Some(Fluid::Lava),
+        "create:honey" | "create:flowing_honey" => Some(Fluid::Honey),
+        "create:chocolate" | "create:flowing_chocolate" => Some(Fluid::Chocolate),
+        _ => None,
     };
-    Some((fluid, f.is_source()))
+    if named.is_some() {
+        return named;
+    }
+    let states = host.block_states();
+    let source = key
+        .bucket(&states)
+        .and_then(|b| b.bucket_fluid(&states))
+        .filter(|s| key.is_same(&states, *s))
+        .map_or(id, |s| s.name(host));
+    handler::learn(host, &source);
+    Fluid::of_registry_id(&source)
+}
+
+/// The block state that holds `fluid` in the world at `level` (`0` a source, `14` what a taken
+/// source leaves): its block by its id for the named fluids, another fluid's by
+/// `createLegacyBlock` of its default state, `level` set where the block has one.
+fn fluid_block(lv: &ServerLevel<'_>, fluid: Fluid, level: &str) -> Option<BlockState> {
+    use crate::platform::{HostBlockStates as _, HostFluidStates as _};
+    let fluid = fluid.without_components();
+    if !matches!(fluid, Fluid::Other(_)) {
+        return state_with(lv, fluid.id(), &[("level", level)]);
+    }
+    let states = lv.host.fluid_states();
+    let key = lv.host.fluid_key(fluid.id())?;
+    let Some(crate::platform::FluidDefinition::World { default, .. }) = states.definition(key)
+    else {
+        return None;
+    };
+    let block = states.legacy_block(default)?;
+    let meta = lv.host.block_states();
+    Some(block.with(&meta, "level", level).unwrap_or(block))
 }
 
 fn offset(p: [i32; 3], d: create_engine::kinetics::Dir) -> [i32; 3] {

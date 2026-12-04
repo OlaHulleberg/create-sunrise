@@ -298,6 +298,17 @@ impl BlockPart for BoxDraw {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for BoxDraw {
+    /// A packager's two slots are only what worlds saved by an older port may hold
+    /// (`automation::reconcile`); `PackagerItemHandler` is its only way in, so the game's own
+    /// inserts (hoppers, droppers, `/loot insert`) put nothing there. Ports answer as before.
+    fn can_place_item(&self, event: &mut crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {
+        let block = event.state.block();
+        [Block::Packager, Block::Repackager]
+            .into_iter()
+            .any(|b| crate::glue::states::key(b) == block)
+            .then_some(false)
+    }
+
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,

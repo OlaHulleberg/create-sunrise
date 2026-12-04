@@ -28,6 +28,25 @@ impl Run {
             .filter(|d| props.iter().any(|(k, v)| k == &dir(*d) && v == "true"))
             .fold(0, |s, d| s | d.bit())
     }
+    /// [`Run::pipe_cell`] of the block at `p` entered by way `toward` from a pipe: a Create
+    /// fluid store joins only where its `FLUIDS` answers (`fluid_handler::answers`), as the
+    /// glue's `pipe_cell_toward` and placement see it.
+    pub(super) fn pipe_cell_side(&self, p: Pos, toward: Dir) -> Cell {
+        let cell = self.pipe_cell(p);
+        match self.w.table.get(self.at(p)) {
+            Some((block, _))
+                if cell == Cell::Tank
+                    && !create_engine::fluid_handler::answers(
+                        block,
+                        Some(toward.opposite()),
+                        None,
+                    ) =>
+            {
+                Cell::Solid
+            }
+            _ => cell,
+        }
+    }
     pub(super) fn pipe_cell(&self, p: Pos) -> Cell {
         let Some((block, i)) = self.w.table.get(self.at(p)) else {
             let name = self.name(self.at(p));
@@ -86,7 +105,7 @@ impl Run {
         let old = self.pipe_sides(p);
         let sides = fluids::pipe_sides(
             old,
-            |d| self.pipe_cell(add(p, d.offset())),
+            |d| self.pipe_cell_side(add(p, d.offset()), d),
             preferred.unwrap_or(Dir::North),
         );
         let water = self
@@ -118,7 +137,7 @@ impl Run {
         let next = match item {
             "create:fluid_pipe" => self.sides_state(
                 item,
-                fluids::pipe_sides(0, |d| self.pipe_cell(add(p, d.offset())), nearest),
+                fluids::pipe_sides(0, |d| self.pipe_cell_side(add(p, d.offset()), d), nearest),
                 water,
             ),
             "create:mechanical_pump" => {
@@ -136,7 +155,7 @@ impl Run {
                 };
                 let mut best = None;
                 for d in Dir::ALL {
-                    if !fluids::connects(self.pipe_cell(add(p, d.offset())), d) {
+                    if !fluids::connects(self.pipe_cell_side(add(p, d.offset()), d), d) {
                         continue;
                     }
                     let (a, b) = (d.offset(), target.offset());
@@ -161,7 +180,7 @@ impl Run {
                         self.w
                             .has_shaft_towards(0, add(p, d.offset()), d.opposite())
                     },
-                    |d| fluids::connects(self.pipe_cell(add(p, d.offset())), d),
+                    |d| fluids::connects(self.pipe_cell_side(add(p, d.offset()), d), d),
                 );
                 format!(
                     "{item}[axis_along_first={along},enabled=false,facing={},waterlogged=false]",
@@ -177,7 +196,7 @@ impl Run {
                     d => (Face::Wall, d.opposite()),
                 };
                 if let Some((f, d)) = fluids::smart_pipe_placement(
-                    |d| fluids::connects(self.pipe_cell(add(p, d.offset())), d),
+                    |d| fluids::connects(self.pipe_cell_side(add(p, d.offset()), d), d),
                     create_engine::place::ordered_by_nearest(yaw, pitch),
                     face,
                     facing,
