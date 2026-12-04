@@ -87,14 +87,25 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 
+## Quill follow-ups: one too-large text, a silent convert, no stale glue (#774, #775 notes, branch `cs-integrator-quill-followups`)
+
+Stacked on `cs-integrator-client-quill-glue`. The debug command's and the table's too-large lines are now built from the same key/English parts as the chat lines (`too_large_parts`); a convert while the quill isn't held says nothing, as `handleInstantSchematic` returns without a word (the failed bar stays for a failed export); the client forgets the glue it was told when the main hand holds neither glue nor quill and on a change of level.
+
+| Case | Result |
+|---|---|
+| Unit test: the plain lines equal the English text and size the chat lines carry, with the same keys | Pass. |
+| A convert packet with no quill held, in game | Not run: the client only sends it after its own quill save. |
+| Stale glue after putting the quill away or changing level, in game | Not run. |
+
+
 ## A client's quill save crops the glue it sees to the area (#772, branch `cs-integrator-client-quill-glue`)
 
 In game on Dev `814d486`: the host world opened to LAN, a second client as a creative non-host guest. A row of planks (x 128 to 135, y 157, z 72 to 74) with three glue boxes made by `create_debug glue`: A (128..129, z 72), B (130..132, z 74) and C (134..135, z 72). The guest held the quill, selected (128,157,72) to (131,158,74) and saved locally as `cg8.nbt`; the file was read back.
 
 | Case | Result |
 |---|---|
-| Glue inside the selection | A is in the file whole (x 128 to 130). |
-| Glue partly inside | B is in the file cropped to x 130 to 131 (its box was 130 to 132). |
+| Glue inside the selection | A is in the file whole (blocks x 128 to 129). |
+| Glue partly inside | B is in the file cropped to blocks x 130 to 131 (its box was blocks 130 to 132). |
 | Glue outside | C is not in the file. |
 | Saves with no glue at all | Not a fault: those saves (`t1`, `t2`, `t9`, `t10`) held 0 blocks too. The corners were clicked on the top face of the planks, which selected the air above them. Saves with the corners clicked on the planks' sides (`cg8`, `t3`, `t5` to `t8`, `u1` to `u3`) held 12 blocks and the glue, wherever the guest stood when saving. |
 | Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
