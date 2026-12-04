@@ -144,8 +144,14 @@ mod tests {
     fn a_player_on_a_still_moving_seat_sits_a_tenth_under_its_bottom() {
         use crate::collider::Pose;
         let pose = Pose::translated([10.0, 64.0, -3.0]);
-        assert!(near(moving_feet(&pose, [0, 1, 0], PLAYER), [10.5, 64.9, -2.5]));
-        assert!(near(moving_dismount(&pose, [0, 1, 0], PLAYER), [10.5, 65.025, -2.5]));
+        assert!(near(
+            moving_feet(&pose, [0, 1, 0], PLAYER),
+            [10.5, 64.9, -2.5]
+        ));
+        assert!(near(
+            moving_dismount(&pose, [0, 1, 0], PLAYER),
+            [10.5, 65.025, -2.5]
+        ));
     }
 
     #[test]
@@ -156,7 +162,10 @@ mod tests {
         let feet = moving_feet(&pose, [0, 1, 0], PLAYER);
         // The point 1.825 over the anchor's centre turns flat, the body hangs 1.8 - 0.5 under it.
         assert!(((feet[0] - 0.5).abs() - 1.825).abs() < 1e-9, "{feet:?}");
-        assert!((feet[1] - (0.5 + 0.5 - 1.8 - 0.125)).abs() < 1e-9, "{feet:?}");
+        assert!(
+            (feet[1] - (0.5 + 0.5 - 1.8 - 0.125)).abs() < 1e-9,
+            "{feet:?}"
+        );
         assert!((feet[2] - 0.5).abs() < 1e-9);
     }
 
@@ -166,9 +175,11 @@ mod tests {
         use crate::kinetics::Axis;
         let pose = Pose::turned([0, 0, 0], Axis::Z, 180.0);
         let feet = moving_feet(&pose, [0, 1, 0], PLAYER);
-        assert!(near(feet, [0.5, 0.5 - 1.825 + 0.5 - 1.8 - 0.125, 0.5]), "{feet:?}");
+        assert!(
+            near(feet, [0.5, 0.5 - 1.825 + 0.5 - 1.8 - 0.125, 0.5]),
+            "{feet:?}"
+        );
     }
-
 
     #[test]
     fn a_seat_counts_half_the_fall() {
