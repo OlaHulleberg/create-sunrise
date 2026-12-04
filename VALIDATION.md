@@ -87,6 +87,19 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
 
+## A client's quill save crops the glue it sees to the area (#772, branch `cs-integrator-client-quill-glue`)
+
+In game on Dev `814d486`: the host world opened to LAN, a second client as a creative non-host guest. A row of planks (x 128 to 135, y 157, z 72 to 74) with three glue boxes made by `create_debug glue`: A (128..129, z 72), B (130..132, z 74) and C (134..135, z 72). The guest held the quill, selected (128,157,72) to (131,158,74) and saved locally as `cg8.nbt`; the file was read back.
+
+| Case | Result |
+|---|---|
+| Glue inside the selection | A is in the file whole (x 128 to 130). |
+| Glue partly inside | B is in the file cropped to x 130 to 131 (its box was 130 to 132). |
+| Glue outside | C is not in the file. |
+| Saves with no glue at all | Not a fault: those saves (`t1`, `t2`, `t9`, `t10`) held 0 blocks too. The corners were clicked on the top face of the planks, which selected the air above them. Saves with the corners clicked on the planks' sides (`cg8`, `t3`, `t5` to `t8`, `u1` to `u3`) held 12 blocks and the glue, wherever the guest stood when saving. |
+| Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
+| Loading the file at the table or printing it | Not run; the file's entities were read back instead. |
+
 
 ## A printed glue box is cropped to the print (#771 follow-up, branch `cs-integrator-print-glue`)
 
@@ -175,7 +188,7 @@ In game on Dev `814d486`: host client plus a second client as a survival non-hos
 |---|---|
 | Guest converts and uploads | The quill became `create:schematic` (`File: up757.nbt`, `Owner: Guest`, `Bounds: [3,2,3]`). The server's `uploaded/Guest/up757.nbt` holds the chest's diamond; the guest's own local file (the one the quill saves) does not. |
 | Printing that guest's upload still filters | Not run in game (covered by the engine tests). |
-| Super glue cropped to the area | Not run in game: the port has no glue entity to print, so saved glue is file data only. |
+| Super glue cropped to the area | Not run in game at the time. Run since for a client's own save under #772: see the section on a quill save cropping the glue it sees. |
 | An over-size upload's two chat lines | Not run. |
 
 ## A hopper over a distributing brass tunnel pair hands its item out (#741, branch `cs-integrator-tunnel-insert`)

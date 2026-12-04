@@ -28,6 +28,15 @@ impl Glue {
         (0..3).all(|i| self.min[i] <= p[i] && p[i] <= self.max[i])
     }
 
+    /// Whether the area reaches within `reach` of the point in every axis (an inflated bounding
+    /// box scan, `SuperGlueSelectionHandler.tick`'s `inflate(32, 16, 32)`).
+    pub fn near(&self, at: [f64; 3], reach: [f64; 3]) -> bool {
+        (0..3).all(|i| {
+            f64::from(self.max[i]) + 1.0 >= at[i] - reach[i]
+                && f64::from(self.min[i]) <= at[i] + reach[i]
+        })
+    }
+
     /// `AABB.getSize()` (the mean edge) above 1.01: more than one block.
     pub fn more_than_one(&self) -> bool {
         let edges: i64 = (0..3)
@@ -218,6 +227,16 @@ mod tests {
         assert!(!Glue::span([0, 0, 0], [0, 0, 0]).more_than_one());
         assert!(Glue::span([0, 0, 0], [1, 0, 0]).more_than_one());
         assert_eq!(Glue::span([-3, 0, 0], [-1, 0, 0]).column(), (-1, 0));
+    }
+
+    #[test]
+    fn glue_is_near_a_point_by_the_inflated_scan() {
+        let g = Glue::span([10, 0, 0], [11, 0, 0]);
+        let scan = [32.0, 16.0, 32.0];
+        assert!(g.near([-21.0, 0.0, 0.0], scan));
+        assert!(!g.near([-22.5, 0.0, 0.0], scan));
+        assert!(!g.near([0.0, 17.5, 0.0], scan));
+        assert!(g.near([0.0, 1000.0, 0.0], [32.0, f64::INFINITY, 32.0]));
     }
 
     #[test]
