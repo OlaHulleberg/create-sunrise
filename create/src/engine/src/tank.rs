@@ -1714,6 +1714,19 @@ mod tests {
         assert_eq!(swift.id(), "create:potion");
     }
 
+    /// `c:tea` names the virtual fluid's flowing form too, and the source stays what a tank
+    /// holds (`create:tea`).
+    #[test]
+    fn the_tea_tag_binds_its_flowing_form_and_the_source_keys_the_tank() {
+        let tag = learn_tag(
+            "c:tea",
+            vec!["create:flowing_tea".into(), "create:tea".into()],
+        );
+        assert_eq!(tag.fluids().first(), Some(&Fluid::Tea));
+        assert!(Ingredient::Tag(tag).test(Fluid::Tea));
+        assert_eq!(Fluid::Tea.key(), "create:tea");
+    }
+
     #[test]
     fn every_fluid_keeps_its_code() {
         let mut codes = Codes::default();

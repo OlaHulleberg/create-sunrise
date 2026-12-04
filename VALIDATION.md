@@ -13,6 +13,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A tank-only fluid's flowing form (branch `t3/tank-flowing-fluids`)
+
+`create:flowing_tea` and `create:flowing_potion` are now tank-only fluids of their own (`declare_fluid`, no block, no
+bucket), and the port no longer rewrites `c:tea`: the jar's own tag lists `create:flowing_tea` and `create:tea`
+normally, without `replace: true` or an optional entry. A tank's tea stays keyed by the source, `create:tea`.
+
+Checks in `create/` and `tools/create-data/` on Dev `814d486` with Rust 1.99.1:
+
+| Where | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (522 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1404 engine tests, including `the_tea_tag_binds_its_flowing_form_and_the_source_keys_the_tank`) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (62 tests) |
+| `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass (3674 data overlays) |
+
+Not run in game. Still to check: the game loads the jar's `c:tea` tag without an unresolved-entry warning and the
+tag reads both `create:flowing_tea` and `create:tea`; a tank of builder's tea still stores and draws `create:tea`
+(its contents keyed by the source, not the new flowing id); a potion tank still reads its own contents; and a
+datapack fluid ingredient naming `create:flowing_tea` now resolves.
+
 ## Seats on moving structures, deployers put back whole, the packager's plop (branch `t3/moving-structure-deployer-seats-storage`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged by
