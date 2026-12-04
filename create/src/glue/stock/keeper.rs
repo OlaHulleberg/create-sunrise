@@ -2309,6 +2309,10 @@ pub(super) fn screen_key_pressed(
     }
     IGNORE_TEXT.set(false);
     let focus = OPEN.with_borrow(|o| o.as_ref().map_or(Focus::None, |o| o.focus));
+    // Another widget (JEI's filter) has the keyboard.
+    if focus == Focus::None && host.is_input_captured() {
+        return Flow::Continue;
+    }
     let enter = matches!(
         event.key,
         "key.keyboard.enter" | "key.keyboard.keypad.enter"
@@ -2329,9 +2333,6 @@ pub(super) fn screen_key_pressed(
             }
         });
         return Flow::Cancel;
-    }
-    if focus == Focus::None && host.is_input_captured() {
-        return Flow::Continue;
     }
     if focus == Focus::None {
         // The chat key focuses the search; `E` (inventory) closes as a container screen would.

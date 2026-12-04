@@ -69,6 +69,10 @@ this head on the dedicated server:
 
 Not run: a window resize with the screen open, the lock toggle, and a redstone requester or table cloth in hand.
 
+Unlike Create's `mouseScrolled`, which scrolls the list on any unhovered spot of the screen, a wheel or click
+outside the window is passed on, so JEI's list beside it pages and its filter takes focus; keys go on while another
+widget has the keyboard (`is_input_captured`).
+
 A stock link lost its network after a dedicated-server restart and had to be placed and tuned again; not checked
 against `main`, and this branch does not touch the links' saving.
 
