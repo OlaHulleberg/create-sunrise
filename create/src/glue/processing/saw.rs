@@ -294,7 +294,7 @@ pub fn saw_put(
 /// The saw's `ITEMS` handler (`SawBlockEntity.registerCapabilities`: its `ProcessingInventory`
 /// on every side but its bottom): one item into slot 0 while it holds nothing (`saw_put`),
 /// nothing out (`extractItem` gives nothing). The inventory lives in the engine, so an insert
-/// the host's transaction later aborts cannot be taken back, as with a belt segment's handler.
+/// the host's transaction later aborts cannot be taken back.
 pub struct SawItems {
     pub dimension: String,
     pub dim: usize,

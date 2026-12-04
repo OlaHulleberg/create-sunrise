@@ -346,7 +346,7 @@ impl Railway {
                         t.runtime.arrived(s);
                     }
                 }
-                Run::Blocked => t.runtime.interrupted(),
+                Run::Blocked | Run::Derailed => t.runtime.interrupted(),
                 _ => {}
             }
             if run != Run::Still || was != 0.0 {

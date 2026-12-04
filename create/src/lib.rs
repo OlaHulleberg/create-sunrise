@@ -20,7 +20,7 @@ use crate::platform::{
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
-    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
+    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -496,6 +496,32 @@ impl Hooks for Create {
         }
     }
 
+    fn living_equipment_change(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::LivingEquipmentChangeEvent<'_>,
+    ) {
+        glue::equipment::feet_changed(&*host, event);
+    }
+
+    fn entity_tick_post(
+        &self,
+        host: HostSide,
+        event: &mut crate::platform::EntityTickPostEvent<'_>,
+    ) {
+        if let HostSide::Server(host) = host {
+            glue::equipment::entity_ticked(&*host, event.entity);
+        }
+    }
+
+    fn living_travel_moved(
+        &self,
+        context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::LivingTravelMovedEvent<'_>,
+    ) {
+        glue::equipment::lava_travel(context, event);
+    }
+
     fn living_breathe(
         &self,
         _host: &mut dyn ServerHost,
@@ -547,6 +573,15 @@ impl Hooks for Create {
                         }
                     }));
             }
+        }
+    }
+
+    fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
+            return;
+        };
+        for s in SUBSYSTEMS {
+            s.world_save_start(&mut lv);
         }
     }
 

@@ -257,6 +257,49 @@ pub fn accelerate_descent(d: &Diver) -> ([f64; 3], bool) {
     (motion, on_ground)
 }
 
+/// What `DivingBootsItem.getMovementMultiplier` reads of a wearer of netherite diving boots
+/// after its move in lava.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LavaWalker {
+    pub motion: [f64; 3],
+    pub on_ground: bool,
+    pub jumping: bool,
+    /// `LavaGrounded`: on the ground when this tick's move began.
+    pub was_grounded: bool,
+    pub eye_in_lava: bool,
+    pub sprinting: bool,
+}
+
+/// `DivingBootsItem.getMovementMultiplier`.
+pub fn lava_movement_multiplier(w: &LavaWalker) -> [f64; 3] {
+    let y = w.motion[1];
+    let mut vertical = if y < 0.0 {
+        (2.5 - y.abs() * 2.0).max(0.0)
+    } else {
+        1.0
+    };
+    if !w.on_ground {
+        if w.jumping && w.was_grounded {
+            vertical = if y == 0.0 {
+                0.0
+            } else {
+                (if w.eye_in_lava { 1.0 } else { 0.5 }) / y
+            };
+        } else if y > 0.0 {
+            vertical = 1.3;
+        }
+        return [1.75, vertical, 1.75];
+    }
+    let horizontal = if w.sprinting { 1.85 } else { 1.75 };
+    [horizontal, vertical, horizontal]
+}
+
+/// `LavaSwimmingMixin.onLavaTravel`: the velocity after the move in lava, scaled.
+pub fn lava_travel(w: &LavaWalker) -> [f64; 3] {
+    let m = lava_movement_multiplier(w);
+    [w.motion[0] * m[0], w.motion[1] * m[1], w.motion[2] * m[2]]
+}
+
 /// `ExtendoGripItem.singleRangeAttributeModifier` / `doubleRangeAttributeModifier`, on
 /// `BLOCK_INTERACTION_RANGE`.
 pub const SINGLE_RANGE: (&str, f64) = ("create:single_range_attribute_modifier", 3.0);
@@ -610,6 +653,86 @@ mod tests {
         assert!(boots_affect(true, true, false, false));
         assert!(!boots_affect(true, true, true, false) && !boots_affect(true, false, false, false));
         assert!(!boots_affect(true, true, false, true) && !boots_affect(false, true, false, false));
+    }
+
+    #[test]
+    fn netherite_boots_stride_through_lava() {
+        let ground = LavaWalker {
+            motion: [0.1, -0.2, 0.05],
+            on_ground: true,
+            jumping: false,
+            was_grounded: true,
+            eye_in_lava: true,
+            sprinting: false,
+        };
+        assert_eq!(lava_movement_multiplier(&ground), [1.75, 2.1, 1.75]);
+        let sprint = LavaWalker {
+            sprinting: true,
+            ..ground
+        };
+        assert_eq!(lava_movement_multiplier(&sprint)[0], 1.85);
+        let falling = LavaWalker {
+            motion: [0.0, -2.0, 0.0],
+            ..ground
+        };
+        assert_eq!(lava_movement_multiplier(&falling)[1], 0.0);
+        let rising = LavaWalker {
+            motion: [0.0, 0.1, 0.0],
+            on_ground: false,
+            was_grounded: false,
+            ..sprint
+        };
+        assert_eq!(lava_movement_multiplier(&rising), [1.75, 1.3, 1.75]);
+        // Jumping off the lava floor: up 1 with the eyes under, 0.5 with them out.
+        let jump = LavaWalker {
+            motion: [0.0, 0.04, 0.0],
+            jumping: true,
+            was_grounded: true,
+            ..rising
+        };
+        assert!((lava_travel(&jump)[1] - 1.0).abs() < 1e-12);
+        let shallow = LavaWalker {
+            eye_in_lava: false,
+            ..jump
+        };
+        assert!((lava_travel(&shallow)[1] - 0.5).abs() < 1e-12);
+        let still = LavaWalker {
+            motion: [0.0, 0.0, 0.0],
+            ..jump
+        };
+        assert_eq!(lava_movement_multiplier(&still)[1], 0.0);
+        let held = LavaWalker {
+            was_grounded: false,
+            ..jump
+        };
+        assert_eq!(lava_movement_multiplier(&held)[1], 1.3);
+    }
+
+    #[test]
+    fn netherite_boots_walk_four_times_as_far_in_lava() {
+        // The game's lava travel: 0.02 of input, the move, then half the velocity. Measured in
+        // game: 0.0392 a tick barefoot, 0.1567 in the boots (input 0.98).
+        let stride = |boots: bool| {
+            let (mut v, mut moved) = (0.0, 0.0);
+            for _ in 0..200 {
+                moved = v + 0.02;
+                v = if boots {
+                    lava_travel(&LavaWalker {
+                        motion: [moved, 0.0, 0.0],
+                        on_ground: true,
+                        jumping: false,
+                        was_grounded: true,
+                        eye_in_lava: true,
+                        sprinting: false,
+                    })[0]
+                } else {
+                    moved
+                } * 0.5;
+            }
+            moved
+        };
+        assert!((stride(false) - 0.04).abs() < 1e-12);
+        assert!((stride(true) - 0.16).abs() < 1e-12);
     }
 
     #[test]

@@ -165,6 +165,13 @@ impl StateTable {
     }
 }
 
+/// A belt's inventory as a host transaction found it before writing to it.
+#[derive(Debug, Default)]
+pub struct BeltTxSnapshot {
+    items: Option<crate::belt::Inventory>,
+    committed: bool,
+}
+
 /// One dimension's Create state.
 #[derive(Default)]
 pub struct Dimension {
@@ -250,6 +257,9 @@ pub struct Dimension {
     pub belt_changes: Vec<[i32; 3]>,
     /// Controllers whose persisted inventory changed since publication.
     belt_saved_changes: std::collections::HashSet<[i32; 3]>,
+    /// Committed inventories of belts a host transaction is writing, by controller: what a save
+    /// writes until the outermost transaction closes.
+    belt_committed: HashMap<[i32; 3], crate::belt::Inventory>,
     /// Segments to replace because their neighbour broke, and items a broken belt drops (with
     /// the controller and segment they were on, the belt's length and the speed it turned at).
     pub belt_breaks: Vec<[i32; 3]>,
@@ -5090,6 +5100,91 @@ impl CreateWorld {
         self.dims[dim].belt_saved_changes.insert(controller);
     }
 
+    /// Before a host transaction's handler write to the belt at `controller`: the inventory to
+    /// put back should this transaction abort. The first write since the outermost transaction
+    /// opened also keeps the committed inventory, which saves write meanwhile.
+    pub fn belt_tx_snapshot(&mut self, dim: usize, controller: [i32; 3]) -> BeltTxSnapshot {
+        let d = &mut self.dims[dim];
+        let Some(b) = d.belts.get(&controller) else {
+            return BeltTxSnapshot::default();
+        };
+        let committed = match d.belt_committed.entry(controller) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(b.items.clone());
+                true
+            }
+        };
+        BeltTxSnapshot {
+            items: Some(b.items.clone()),
+            committed,
+        }
+    }
+
+    /// The transaction `snapshot` was taken in aborted: the belt's items are put back, and
+    /// nothing is told to clients or saves, as nothing committed.
+    pub fn belt_tx_revert(&mut self, dim: usize, controller: [i32; 3], snapshot: BeltTxSnapshot) {
+        let d = &mut self.dims[dim];
+        if snapshot.committed {
+            d.belt_committed.remove(&controller);
+        }
+        if let (Some(items), Some(b)) = (snapshot.items, d.belts.get_mut(&controller)) {
+            b.items = items;
+        }
+    }
+
+    /// The outermost transaction committed its writes to the belt at `controller`, which held
+    /// `original` before them: clients and saves are told, as `setChanged` and `sendData` do.
+    pub fn belt_tx_commit(&mut self, dim: usize, controller: [i32; 3], original: BeltTxSnapshot) {
+        self.dims[dim].belt_committed.remove(&controller);
+        let changed = self.dims[dim]
+            .belts
+            .get(&controller)
+            .is_some_and(|b| original.items.as_ref() != Some(&b.items));
+        if changed {
+            self.belt_mutated(dim, controller);
+        }
+    }
+
+    /// `ItemHandlerBeltSegment.insertItem` inside a host transaction: `item` onto segment
+    /// `index` from above while `canInsertAt` allows, told to no one until the commit.
+    pub fn belt_tx_insert(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        index: i32,
+        movement: crate::kinetics::Dir,
+        item: crate::belt::Item,
+    ) -> bool {
+        let Some(b) = self.dims[dim].belts.get_mut(&controller) else {
+            return false;
+        };
+        if !b
+            .items
+            .can_insert_at_from_side(index, crate::kinetics::Dir::Up, movement)
+        {
+            return false;
+        }
+        b.items.add(item);
+        true
+    }
+
+    /// `ItemHandlerBeltSegment.extractItem` inside a host transaction: up to `amount` split off
+    /// the stack at segment `index`, told to no one until the commit.
+    pub fn belt_tx_extract(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        index: i32,
+        amount: u8,
+    ) -> Option<(String, u8)> {
+        self.dims[dim]
+            .belts
+            .get_mut(&controller)?
+            .items
+            .extract_at(index, amount, false)
+    }
+
     /// Consume inventory publications at the completed-tick boundary, before flushing columns.
     pub fn take_belt_saved_changes(&mut self, dim: usize) -> std::collections::HashSet<[i32; 3]> {
         std::mem::take(&mut self.dims[dim].belt_saved_changes)
@@ -5108,7 +5203,7 @@ impl CreateWorld {
             .belts
             .iter()
             .filter(|(c, _)| inside(c))
-            .map(|(c, b)| (*c, b.items.to_save()))
+            .map(|(c, b)| (*c, d.belt_committed.get(c).unwrap_or(&b.items).to_save()))
             .collect();
         // A controller whose chain is not whole keeps its inventory (`BeltBlockEntity.write`).
         out.extend(
@@ -7974,6 +8069,126 @@ mod tests {
         w.dims[0].belts.get_mut(&SPLIT_CONTROLLER).unwrap().items =
             crate::belt::Inventory::from_saved(vec![item.clone()], false);
         (w, item)
+    }
+
+    fn quiet_split_belt() -> (CreateWorld, crate::belt::Inventory) {
+        let (mut w, _) = split_belt_world();
+        w.dims[0].belt_changes.clear();
+        w.take_belt_saved_changes(0);
+        let before = w.dims[0].belts[&SPLIT_CONTROLLER].items.clone();
+        (w, before)
+    }
+
+    fn put_from_above(segment: i32, count: u8) -> crate::belt::Item {
+        let mut i = crate::belt::Item::new("minecraft:gold_ingot", count, 0, false);
+        i.inserted_at = segment;
+        i.inserted_from = Some(crate::kinetics::Dir::Up);
+        i.position = segment as f32 + 0.5 + 1.0 / 16.0;
+        i
+    }
+
+    fn saved_counts(w: &CreateWorld) -> Vec<(String, u8)> {
+        let mut out: Vec<_> = w.column_belts(0, 0, 0)[0]
+            .1
+            .items
+            .iter()
+            .map(|i| (i.item.clone(), i.count))
+            .collect();
+        out.sort();
+        out
+    }
+
+    const EAST: crate::kinetics::Dir = crate::kinetics::Dir::East;
+
+    #[test]
+    fn a_belt_write_in_an_aborted_transaction_is_put_back_and_told_to_no_one() {
+        let (mut w, before) = quiet_split_belt();
+        let snapshot = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        assert_eq!(
+            w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 2),
+            Some(("minecraft:iron_ingot".to_owned(), 2))
+        );
+        assert!(w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        assert!(w.dims[0].belt_changes.is_empty());
+        assert!(w.take_belt_saved_changes(0).is_empty());
+
+        w.belt_tx_revert(0, SPLIT_CONTROLLER, snapshot);
+        assert_eq!(w.dims[0].belts[&SPLIT_CONTROLLER].items, before);
+        assert!(w.dims[0].belt_changes.is_empty());
+        assert!(w.take_belt_saved_changes(0).is_empty());
+        assert!(w.dims[0].belt_committed.is_empty());
+    }
+
+    #[test]
+    fn a_save_inside_a_belt_transaction_writes_what_was_committed() {
+        let (mut w, _) = quiet_split_belt();
+        let committed = saved_counts(&w);
+        assert_eq!(committed, [("minecraft:iron_ingot".to_owned(), 3)]);
+        let snapshot = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 3);
+        assert!(w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        assert_eq!(saved_counts(&w), committed);
+
+        w.belt_tx_commit(0, SPLIT_CONTROLLER, snapshot);
+        assert_eq!(
+            saved_counts(&w),
+            [("minecraft:gold_ingot".to_owned(), 5)],
+            "after the commit a save writes the new items"
+        );
+        assert_eq!(w.dims[0].belt_changes, [SPLIT_CONTROLLER]);
+        assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
+    }
+
+    #[test]
+    fn a_second_insert_on_a_segment_in_one_transaction_is_refused_as_in_create() {
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        assert!(w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        assert!(!w.belt_tx_insert(0, SPLIT_CONTROLLER, 0, EAST, put_from_above(0, 5)));
+        w.belt_tx_commit(0, SPLIT_CONTROLLER, snapshot);
+        assert_eq!(
+            saved_counts(&w),
+            [
+                ("minecraft:gold_ingot".to_owned(), 5),
+                ("minecraft:iron_ingot".to_owned(), 3)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_aborted_nested_belt_write_keeps_the_outer_one_and_its_committed_image() {
+        let (mut w, before) = quiet_split_belt();
+        let outer = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 1);
+        let after_outer = w.dims[0].belts[&SPLIT_CONTROLLER].items.clone();
+        let inner = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 1);
+        w.belt_tx_revert(0, SPLIT_CONTROLLER, inner);
+        assert_eq!(w.dims[0].belts[&SPLIT_CONTROLLER].items, after_outer);
+        assert_eq!(saved_counts(&w), [("minecraft:iron_ingot".to_owned(), 3)]);
+
+        w.belt_tx_revert(0, SPLIT_CONTROLLER, outer);
+        assert_eq!(w.dims[0].belts[&SPLIT_CONTROLLER].items, before);
+        assert!(w.dims[0].belt_committed.is_empty());
+        assert!(w.dims[0].belt_changes.is_empty());
+    }
+
+    #[test]
+    fn a_belt_gone_before_its_transaction_closes_is_not_brought_back() {
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        w.belt_tx_extract(0, SPLIT_CONTROLLER, 1, 1);
+        w.dims[0].belts.remove(&SPLIT_CONTROLLER);
+        w.belt_tx_revert(0, SPLIT_CONTROLLER, snapshot);
+        assert!(!w.dims[0].belts.contains_key(&SPLIT_CONTROLLER));
+        assert!(w.dims[0].belt_committed.is_empty());
+
+        let (mut w, _) = quiet_split_belt();
+        let snapshot = w.belt_tx_snapshot(0, SPLIT_CONTROLLER);
+        w.dims[0].belts.remove(&SPLIT_CONTROLLER);
+        w.belt_tx_commit(0, SPLIT_CONTROLLER, snapshot);
+        assert!(w.dims[0].belt_changes.is_empty());
+        assert!(w.dims[0].belt_committed.is_empty());
     }
 
     #[test]

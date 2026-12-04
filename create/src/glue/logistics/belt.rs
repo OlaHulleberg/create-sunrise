@@ -383,6 +383,51 @@ pub fn put_on_from_above(
     progress: Option<create_engine::sequenced::Progress>,
     simulate: bool,
 ) -> Option<u8> {
+    if !belt_segment(lv, pos)?.2.transports() {
+        return None;
+    }
+    let Some(put) = from_above(lv, pos, id, count, progress) else {
+        return Some(count);
+    };
+    let dim = lv.dim;
+    let n = put.item.count;
+    let added = with_world(|w| {
+        let b = w.dims[dim].belts.get_mut(&put.controller)?;
+        if !b
+            .items
+            .can_insert_at_from_side(put.index, Dir::Up, put.movement)
+        {
+            return None;
+        }
+        if simulate {
+            return Some(());
+        }
+        b.items.add(put.item);
+        w.belt_mutated(dim, put.controller);
+        Some(())
+    })
+    .flatten();
+    Some(if added.is_some() { count - n } else { count })
+}
+
+/// What `insertItem` puts onto the belt at `pos` from above.
+pub struct FromAbove {
+    pub controller: [i32; 3],
+    pub index: i32,
+    pub movement: Dir,
+    pub item: belt::Item,
+}
+
+/// The `TransportedItemStack` `insertItem` makes of `count` of `id` for segment `pos`: limited
+/// to one stack, half a segment in, a sixteenth back against the belt's movement. None when no
+/// belt that carries items is there.
+pub fn from_above(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    id: &str,
+    count: u8,
+    progress: Option<create_engine::sequenced::Progress>,
+) -> Option<FromAbove> {
     let (c, index, seg) = belt_segment(lv, pos)?;
     if !seg.transports() {
         return None;
@@ -392,26 +437,21 @@ pub fn put_on_from_above(
     let rpm = with_world(|w| w.speed(dim, c)).flatten().unwrap_or(0.0);
     let angle = items::random_angle(lv, pos);
     let up = items::upright(&*lv.host, id);
-    let added = with_world(|w| {
-        let b = w.dims[dim].belts.get_mut(&c)?;
-        let movement = belt::movement_facing(rpm, b.segment.facing);
-        if !b.items.can_insert_at_from_side(index, Dir::Up, movement) {
-            return None;
-        }
-        if simulate {
-            return Some(());
-        }
+    with_world(|w| {
+        let b = w.dims[dim].belts.get(&c)?;
         let mut i = belt::Item::new(id, n, angle, up);
         i.progress = progress;
         i.inserted_at = index;
         i.inserted_from = Some(Dir::Up);
         i.position = index as f32 + 0.5 + if b.items.positive { -1.0 } else { 1.0 } / 16.0;
-        b.items.add(i);
-        w.belt_mutated(dim, c);
-        Some(())
+        Some(FromAbove {
+            controller: c,
+            index,
+            movement: belt::movement_facing(rpm, b.segment.facing),
+            item: i,
+        })
     })
-    .flatten();
-    Some(if added.is_some() { count - n } else { count })
+    .flatten()
 }
 
 /// `DirectBeltInputBehaviour.handleInsertion` at `next`, the item moving toward `side`: a
