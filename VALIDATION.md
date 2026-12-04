@@ -93,7 +93,7 @@ In game on Dev `814d486`: the host world opened to LAN, a second client as a cre
 | Glue inside the selection | A is in the file whole (x 128 to 130). |
 | Glue partly inside | B is in the file cropped to x 130 to 131 (its box was 130 to 132). |
 | Glue outside | C is not in the file. |
-| An earlier save made right after the glue was re-created, with the guest holding the quill for under 3 seconds, had no glue | The guest's view is fed every half second; not a failure of the crop. |
+| Saves that came out with no glue at all | Not explained. Same glue and a selection of the same size (x 128 to 131, y 157, z 72 to 74), but with the guest standing at the second corner (131.5, 71.5) or on top of the area (131.5, 164 to 74.5) when it saved: the file had 0 glue entities (`t1`, `t2`, `t9`, `t10`). With the guest standing at z 69.5 or 76.5 it had them (`cg8`, `t3`, `t5` to `t8`). I did not find the cause: nothing in `send_glue`, `from_server` or `export_client` reads the position beyond the 160-block range, so this may be the feed not arriving (not checked) rather than the crop. The glue the file does hold is always cropped right. |
 | Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
 | Loading the file at the table or printing it | Not run; the file's entities were read back instead. |
 
