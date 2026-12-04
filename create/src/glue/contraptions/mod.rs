@@ -115,6 +115,7 @@ mod blast;
 pub mod controller;
 pub mod draw;
 mod lifts;
+pub(crate) mod moving_seats;
 pub(crate) mod recorded;
 pub mod seats;
 pub(crate) mod superglue;

@@ -75,7 +75,7 @@ pub(crate) mod portal;
 mod railway;
 pub(super) mod railway_data;
 mod relocate;
-mod riding;
+pub(crate) mod riding;
 mod saved;
 mod schedule_screen;
 mod station_draw;

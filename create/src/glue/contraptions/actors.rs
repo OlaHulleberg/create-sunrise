@@ -889,6 +889,11 @@ pub(super) fn carry(
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
     let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
+    let seats = super::moving_seats::seats_among(
+        &*lv.host,
+        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
+    );
+    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
     for (o, state) in blocks {
         if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             carried.actors.push(a);
@@ -4452,6 +4457,20 @@ fn click_moving(
     };
     let (name, _) = states::split(&text);
     let block = create_info(super::num(state)).map(|(b, _)| b);
+    let seat = block.is_some_and(create_engine::dye::is_seat);
+    let wrench = crate::glue::items::held(&*lv.host, player, crate::platform::Hand::Main)
+        .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, &s) == "create:wrench");
+    if mu::seat_takes(seat, wrench) {
+        let owner = match clicked {
+            Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
+            Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
+        };
+        let handled = owner.is_some_and(|o| super::moving_seats::click(lv, player, o, local));
+        if handled && let Some(l) = lv.host.living(player.entity()) {
+            let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+        }
+        return;
+    }
     let tags = lv.host.tags();
     let kind = mu::interactor(name, block, |tag| {
         crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)

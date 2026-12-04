@@ -92,9 +92,83 @@ pub fn fall_distance(distance: f64) -> f64 {
     distance * 0.5
 }
 
+/// A rider's body on a moving structure's seat (`AbstractContraptionEntity.getPassengerPosition`
+/// and `positionRider`): `y_size` tall (its box), its own vehicle attachment `attach` high,
+/// sitting `custom` higher ([`custom_offset`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    pub y_size: f64,
+    pub attach: f64,
+    pub custom: f64,
+}
+
+/// `getPassengerPosition`: a point `y_size - attach + 1/8 - custom` over the seat block's
+/// bottom centre, turned with the structure standing at `pose`, then the body's height under
+/// it, straight down in the world, and half a block up.
+pub fn moving_passenger(pose: &crate::collider::Pose, seat: [i32; 3], body: Body) -> [f64; 3] {
+    let up = body.y_size - body.attach + 0.125 - body.custom;
+    let p = pose.to_world([
+        f64::from(seat[0]) + 0.5,
+        f64::from(seat[1]) + up,
+        f64::from(seat[2]) + 0.5,
+    ]);
+    [p[0], p[1] + 0.5 - body.y_size, p[2]]
+}
+
+/// `positionRider`: the rider's feet, `custom` over the passenger position less an eighth.
+pub fn moving_feet(pose: &crate::collider::Pose, seat: [i32; 3], body: Body) -> [f64; 3] {
+    let p = moving_passenger(pose, seat, body);
+    [p[0], p[1] + body.custom - 0.125, p[2]]
+}
+
+/// `removePassenger`'s `ContraptionDismountLocation`: where a rider getting off the moving seat
+/// is put, its passenger position.
+pub fn moving_dismount(pose: &crate::collider::Pose, seat: [i32; 3], body: Body) -> [f64; 3] {
+    moving_passenger(pose, seat, body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const PLAYER: Body = Body {
+        y_size: 1.8,
+        attach: 0.6,
+        custom: 0.0,
+    };
+
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_player_on_a_still_moving_seat_sits_a_tenth_under_its_bottom() {
+        use crate::collider::Pose;
+        let pose = Pose::translated([10.0, 64.0, -3.0]);
+        assert!(near(moving_feet(&pose, [0, 1, 0], PLAYER), [10.5, 64.9, -2.5]));
+        assert!(near(moving_dismount(&pose, [0, 1, 0], PLAYER), [10.5, 65.025, -2.5]));
+    }
+
+    #[test]
+    fn a_seat_turned_a_quarter_holds_its_rider_out_to_the_side_hanging_straight() {
+        use crate::collider::Pose;
+        use crate::kinetics::Axis;
+        let pose = Pose::turned([0, 0, 0], Axis::Z, 90.0);
+        let feet = moving_feet(&pose, [0, 1, 0], PLAYER);
+        // The point 1.825 over the anchor's centre turns flat, the body hangs 1.8 - 0.5 under it.
+        assert!(((feet[0] - 0.5).abs() - 1.825).abs() < 1e-9, "{feet:?}");
+        assert!((feet[1] - (0.5 + 0.5 - 1.8 - 0.125)).abs() < 1e-9, "{feet:?}");
+        assert!((feet[2] - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_seat_turned_upside_down_hangs_its_rider_under_the_point() {
+        use crate::collider::Pose;
+        use crate::kinetics::Axis;
+        let pose = Pose::turned([0, 0, 0], Axis::Z, 180.0);
+        let feet = moving_feet(&pose, [0, 1, 0], PLAYER);
+        assert!(near(feet, [0.5, 0.5 - 1.825 + 0.5 - 1.8 - 0.125, 0.5]), "{feet:?}");
+    }
+
 
     #[test]
     fn a_seat_counts_half_the_fall() {
