@@ -281,6 +281,38 @@ commit. Shots and the client log in `/root/hz/shots/t3/close-gap-lane-b-api/`.
 Not run: single player (the slime-platform pulley rig tried there never moved), other
 players or mobs sprinting on a structure, sneaking (unit tested), a turning structure.
 
+Known differences from Create's sprint particle: the shape attachment carries only blocks with a side open to the air,
+so a floor block whose every side is taken by a structure block (one under a carpet) gives no particle where Create's
+gives one; and no block is left out for an `INVISIBLE` render shape (`BlockStates` has no render-shape read) or for its
+own `addRunningEffects`.
+
+### Metal ladder sides through `section_visibility` (review follow-up)
+
+`MetalLadderBlock.skipRendering` skips a horizontal side beside a block that is air or doesn't block motion. 26.3's
+`BlockState` has no `blocksMotion` (`strings` on the jar's `BlockBehaviour$BlockStateBase.class` lists `isSolid`,
+`isSolidRender` and `legacySolid` only), so the side is read through `BlockStates::is_solid`
+(`create_engine::ladder::kept_faces`, unit tested). The client's `section_visibility` answer names every metal ladder
+in the section with those sides taken away. Dev `814d486` asked the hook only once `refresh_render_visibility` had run:
+a DEBUG line at the hook's top stayed silent in single player (13,074 sections meshed) and in a joined client, and after
+a refresh at tick 200 every section was asked. So each new client level calls `refresh_render_visibility` once, on
+the first client tick after `client_level_load`.
+
+Same harness and `HZ_ID`, dedicated server and joined client. Temporary DEBUG lines logged the hook and each answer,
+and a temporary env switch turned the answer off; all were removed before the commit. Shots in the same folder.
+
+| Check | Result |
+|---|---|
+| Andesite ladders `[facing=north]` on stone: torch west and glass east; poppy west and air east | Answered on join with no other refresh: faces `43` (north and west gone, east kept beside glass) and `11` (north, west and east gone) |
+| One ladder, one camera, its west neighbour set to air, `light[level=0]`, then `barrier` | Air and light are pixel-identical in the ladder's crop: the light (not solid) skips the side as the air rule does. The barrier (solid) keeps the west rail's side (`C-west-air-light-barrier.png`) |
+| Front view, answer on | Rails and rungs drawn (`ladders-front-masked.png`) |
+
+Not run: a ladder beside a cobweb or bamboo sapling. `is_solid`'s doc counts cobweb as solid, and how 1.21.1's
+`blocksMotion` treats those two wasn't checked here (no 1.21.1 jar at hand).
+
+Checks after it, all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D
+warnings`, `test` (523), `test -p create-engine` (1405), `build` and the `.smod` check (`made for` 814d486); in
+`tools/create-data` (a doc comment changed), `fmt --check`, `clippy` and `test` (63).
+
 Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
 `clippy --all-targets -- -D warnings`, `test` (523 glue tests, rebased on `5a902a9e`), `test -p create-engine` (1404), `cargo-sunrise-mod-814d486
 build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`, `fmt --check` and `clippy`. `tools/create-data`

@@ -65,6 +65,7 @@ pub mod hose;
 pub mod item_use_overrides;
 pub mod journal;
 pub mod kinetics;
+pub mod ladder;
 pub mod lamp;
 pub mod latch;
 pub mod lever;

@@ -126,14 +126,12 @@ API, and remove it once the API has it and the port uses it.
   sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
   `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
   ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
-- **A block's face-skip rule that reads a block entity or `blocksMotion`**: the data rules' (`skip_rendering`,
-  `hides_neighbor_face`) facts are `is_air`, `can_occlude`, `is_solid_render` and `liquid`, static per state.
-  `section_visibility` can take a cell's faces away at mesh time, but nothing reads `blocksMotion` (`BlockStates` has
-  `is_solid`, vanilla's legacy solid flag), and a copycat's material hides a neighbour's face by the material's own
-  rule, which no read gives. So copycats aren't culled by their material, and the metal ladder keeps its sides drawn
-  beside a block that isn't air and doesn't block motion (a torch, a flower); beside air they are skipped. Create uses:
-  `hidesNeighborFace` reading the copycat's material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
-  ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54)). The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
+- **A block's face-skip rule that reads a block entity**: the data rules' (`skip_rendering`, `hides_neighbor_face`)
+  facts are `is_air`, `can_occlude`, `is_solid_render` and `liquid`, static per state, and `section_visibility`'s
+  input holds states, light and biomes only, while a copycat's material, which hides a neighbour's face by the
+  material's own rule, lives in its block entity. So copycats aren't culled by their material. Create uses: `hidesNeighborFace` reading the
+  copycat's material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`).
+  The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
 - **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
   against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
   loader as not a `u16`; a `connect` entry's `same` compares a neighbour's property with the block's own, so none
