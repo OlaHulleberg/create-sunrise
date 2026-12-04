@@ -580,6 +580,51 @@ pub fn spares_fall(c: &Contact) -> bool {
     c.surface || c.bounced
 }
 
+/// What `Entity.canSpawnSprintParticle` reads of a body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Runner {
+    pub sprinting: bool,
+    pub in_water: bool,
+    pub spectator: bool,
+    pub crouching: bool,
+    pub in_lava: bool,
+    pub alive: bool,
+}
+
+/// `Entity.canSpawnSprintParticle`: whether a body kicks up its ground's particles this tick.
+pub fn runs(r: &Runner) -> bool {
+    r.sprinting && !r.in_water && !r.spectator && !r.crouching && !r.in_lava && r.alive
+}
+
+/// `create$onSpawnSprintParticle`: the block offset of the structure's block under a body
+/// standing at `position` (0.2 below its feet), and that point in the world, where the
+/// particle takes its tint.
+pub fn under_feet(s: &Structure<'_>, position: V) -> ([i32; 3], [i32; 3]) {
+    let p = [position[0], position[1] - 0.2, position[2]];
+    (s.block_at(p), p.map(|v| v.floor() as i32))
+}
+
+/// Whether the structure block at `o` has a side with none of the structure's `cells` there:
+/// one a body can stand on.
+pub fn open(cells: &std::collections::HashSet<[i32; 3]>, o: [i32; 3]) -> bool {
+    crate::kinetics::Dir::ALL.iter().any(|d| {
+        let v = d.offset();
+        !cells.contains(&[o[0] + v[0], o[1] + v[1], o[2] + v[2]])
+    })
+}
+
+/// `create$onSpawnSprintParticle`'s particle of a body at `position` with box `dimensions`
+/// (width, height) moving by `velocity`, from two random floats in 0 to 1: where it starts and
+/// its speed. Create spreads it along z by the body's height.
+pub fn sprint_particle(position: V, dimensions: [f64; 2], velocity: V, random: [f32; 2]) -> (V, V) {
+    let at = [
+        position[0] + (f64::from(random[0]) - 0.5) * dimensions[0],
+        position[1] + 0.1,
+        position[2] + (f64::from(random[1]) - 0.5) * dimensions[1],
+    ];
+    (at, [velocity[0] * -4.0, 1.5, velocity[2] * -4.0])
+}
+
 /// `bounceEntity`: the body's motion against the structure's at the contact, mirrored about
 /// `normal` and scaled by `factor`; None when it is too slow to bounce.
 fn bounced(s: &Structure<'_>, body: &Body, normal: V, factor: f64) -> Option<V> {
@@ -649,6 +694,65 @@ mod tests {
             client_player: true,
             suppress_bounce: false,
             item: false,
+        }
+    }
+
+    #[test]
+    fn a_runner_kicks_up_the_block_under_its_feet() {
+        let s = still(&plain);
+        let b = standing([0.0; 3]);
+        assert_eq!(under_feet(&s, b.position), ([0, 0, 0], [0, 0, 0]));
+        let mut turned = still(&plain);
+        turned.at = [10.5, 64.5, -3.5];
+        turned.shift = [1.0, 0.0, 0.0];
+        assert_eq!(
+            under_feet(&turned, [11.2, 65.0, -3.1]),
+            ([0, 0, 0], [11, 64, -4])
+        );
+        let (at, speed) =
+            sprint_particle([1.0, 2.0, 3.0], [0.6, 1.8], [0.25, -0.1, -0.5], [1.0, 0.0]);
+        for (a, b) in at.iter().zip([1.3, 2.1, 2.1]) {
+            assert!((a - b).abs() < 1e-9, "{at:?}");
+        }
+        assert_eq!(speed, [-1.0, 1.5, 2.0]);
+        let running = Runner {
+            sprinting: true,
+            alive: true,
+            ..Runner::default()
+        };
+        assert!(runs(&running));
+        let cells: std::collections::HashSet<_> = (-1..=1)
+            .flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| [x, y, z])))
+            .collect();
+        assert!(!open(&cells, [0, 0, 0]));
+        assert!(open(&cells, [1, 0, 0]));
+        for r in [
+            Runner {
+                crouching: true,
+                ..running
+            },
+            Runner {
+                in_water: true,
+                ..running
+            },
+            Runner {
+                in_lava: true,
+                ..running
+            },
+            Runner {
+                spectator: true,
+                ..running
+            },
+            Runner {
+                alive: false,
+                ..running
+            },
+            Runner {
+                sprinting: false,
+                ..running
+            },
+        ] {
+            assert!(!runs(&r), "{r:?}");
         }
     }
 

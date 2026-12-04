@@ -600,6 +600,7 @@ pub fn place(
                     .collect(),
                 shift,
                 contacts::surfaces(&*lv.host, &list, state),
+                contacts::looks(&list, state),
             ));
             let collider = Collider::new(boxes).with_rotation(was_turned);
             if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {

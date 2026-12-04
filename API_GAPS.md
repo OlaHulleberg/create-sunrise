@@ -6,11 +6,12 @@ API, and remove it once the API has it and the port uses it.
 
 ## Levels
 
-- **A portal exit lookup, and a write to another level, in a level's tick**: `find_or_create_portal_exit` answers
-  `InTransaction` inside a level tick, and a level other than the ticking one is written only while it ticks (a write
-  from the server tick's end answers `Unavailable`). `AllPortalTracks.fromPortal` finds the exit and lays the far track in
-  one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is
-  forced meanwhile, as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
+- **A portal exit lookup, and a write to another level, in a level's tick**: `find_or_create_portal_exit` is refused
+  inside a transaction (`InTransaction`), which a level's tick is, and `LevelRef::set_block` gives no route to a level
+  other than the ticking one (a write from the server tick's end answered `Unavailable`; `portal_destination` only reads
+  and builds nothing). `AllPortalTracks.fromPortal` finds the exit and lays the far track in one call. The port finds
+  the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is forced meanwhile,
+  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
 
 ## Entities and movement
 
@@ -97,17 +98,23 @@ API, and remove it once the API has it and the port uses it.
 
 ## Contraptions
 
-- **Step sounds and sprint particles of collider boxes**: walking or sprinting on a moving structure plays no block
-  step sound and kicks up no particles of its blocks. Create uses: a mixin into vanilla `Entity.move`, at its step
-  check, and `Entity.spawnSprintParticle` ([`EntityContraptionInteractionMixin.java:98`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L98), [`EntityContraptionInteractionMixin.java:147`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L147)). sunrise-org/sunrise#1909
-- **`Block.UPDATE_IMMEDIATE` on a block write** (`BlockUpdateFlags` has no `8`): a structure's blocks leave the world
-  with every other flag of Create's write but this one. Create uses: vanilla `Level.setBlock` with
-  `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE | UPDATE_CLIENTS | UPDATE_IMMEDIATE` in
-  `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
+- **The step moment of a body walking on collider boxes** (`Entity.move`'s `moveDist` passing `nextStep`): walking on
+  a moving structure plays no step sound of its blocks. No read gives a body's walked distance or its next step, and
+  no hook fires at the step check: `entity_move` gives a move's delta before collision, and the `Collider` docs say a
+  box applies no step sound (sunrise-org/sunrise#1909). Sprint particles are ported: a client kicks up the structure
+  block's particles under each body it sees sprinting on one (`contacts::kick_up`). Create uses: a mixin into vanilla
+  `Entity.move` at its step check ([`EntityContraptionInteractionMixin.java:98`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/EntityContraptionInteractionMixin.java#L98)). sunrise-org/sunrise#1909
+- **`Block.UPDATE_IMMEDIATE` on a block write**: `BlockUpdateFlags` has 1, 2, 4, 16, 32, 64, 128, 256 and 512, no 8,
+  and the client's `set_section_dirty` and `set_blocks_dirty` queue a remesh as `LevelExtractor.setSectionDirty` does,
+  not an immediate one. A structure's blocks leave the world with every other flag of Create's write but this one.
+  Create uses: vanilla `Level.setBlock` with `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE |
+  UPDATE_CLIENTS | UPDATE_IMMEDIATE` in `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
 - **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
   neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
   `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
-  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. The only fit the API has,
+  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. The block-update area has
+  `send_block_updated`, `block_event`, `update_neighbors` and `neighbor_changed`; a write without `KNOWN_SHAPE` updates
+  the shapes, but the cell is already air and an unchanged write is refused. The only other fit,
   `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
   cleared cell facing away from it pulsed on every assembly. Create uses: vanilla `markAndNotifyBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_ALL` (no `UPDATE_KNOWN_SHAPE`), then `BlockState.updateIndirectNeighbourShapes`, in
@@ -119,12 +126,14 @@ API, and remove it once the API has it and the port uses it.
   sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
   `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
   ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
-- **A block's face-skip rule that reads a block entity or `blocksMotion`** (Dev 2's data rules, `skip_rendering` and
-  `hides_neighbor_face`, are static per block state, and their facts are `is_air`, `can_occlude`, `is_solid_render` and
-  `liquid`): copycats aren't culled by their material, and the metal ladder keeps its sides drawn beside a block that
-  isn't air and doesn't block motion (a torch, a flower); beside air they are skipped. Create uses:
+- **A block's face-skip rule that reads a block entity or `blocksMotion`**: the data rules' (`skip_rendering`,
+  `hides_neighbor_face`) facts are `is_air`, `can_occlude`, `is_solid_render` and `liquid`, static per state.
+  `section_visibility` can take a cell's faces away at mesh time, but nothing reads `blocksMotion` (`BlockStates` has
+  `is_solid`, vanilla's legacy solid flag), and a copycat's material hides a neighbour's face by the material's own
+  rule, which no read gives. So copycats aren't culled by their material, and the metal ladder keeps its sides drawn
+  beside a block that isn't air and doesn't block motion (a torch, a flower); beside air they are skipped. Create uses:
   `hidesNeighborFace` reading the copycat's material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
-  ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
+  ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54)). The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
 - **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
   against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
   loader as not a `u16`; a `connect` entry's `same` compares a neighbour's property with the block's own, so none
@@ -132,7 +141,9 @@ API, and remove it once the API has it and the port uses it.
   (one connected to its row) would take the sheet where a lone one keeps its plain top, and a rule can't tell them
   apart by position (the T and cross tunnels, whose open sides' flaps give them distribution, join their row); casings join only
   their own block, as `CasingConnectivity` joins an encased neighbour only on the faces its state makes valid (a
-  plain casing testing its neighbour's `axis`). Create uses: Create's own `ConnectedTextureBehaviour`, calling
+  plain casing testing its neighbour's `axis`). Redrawing such a face from mod code doesn't fit either:
+  `add_section_geometry` quads are shaded only by the colour and light the mod gives them, and
+  `set_block_extra_models` adds models beside the block's own. Create uses: Create's own `ConnectedTextureBehaviour`, calling
   `BlockState.getAppearance`
   ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)),
   `BrassTunnelCTBehaviour.getDataType`.
@@ -152,7 +163,7 @@ API, and remove it once the API has it and the port uses it.
   `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
   tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
   cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
-  cloth or a carpet, or a full sturdy face by `block_face_sturdy`), keeps them as `Cull` in the cloth's block entity
+  cloth or a carpet, or a full sturdy face by `block_face_sturdy`; `section_visibility` reads states, not shapes), keeps them as `Cull` in the cloth's block entity
   data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
   Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
@@ -169,14 +180,17 @@ API, and remove it once the API has it and the port uses it.
 ## Blocks and world
 
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
-  cart's speed outside the rail step. Create uses: overrides `onMinecartPass`, reading
+  cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
+  `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading
   `AbstractMinecart.getMaxSpeedWithRail` ([`ControllerRailBlock.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/rail/ControllerRailBlock.java#L144)). sunrise-org/sunrise#5075
-- **A map decoration's name label** (`MapDecoration` from `map_decorations` carries no text): a station marker
+- **A map decoration's name label** (`MapDecoration` from `map_decorations` is a sprite, a position, a rotation and
+  `shown_on_frame`, with no text; a registered `MapDecorationType` has none either): a station marker
   shows its icon but not the station's name under it. Create passes `Optional.of(marker.getName())` to its
   `MapDecoration` ([`MapItemSavedDataMixin.java:103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L103)). Not filed.
 - **A map's count of tracked decorations** (`MapItemSavedData.isTrackedCountOverLimit`): `MapState` from
   `visit_map_data` says "The markers (players, banners, frames) are not part of it", so only the port's own station
-  markers can be counted against the 256 limit; a map could hold more than 256 tracked decorations in total. Create's
+  markers can be counted against the 256 limit, and a mod decoration type never counts toward `trackCount`
+  (`map_decoration_types` notes); a map could hold more than 256 tracked decorations in total. Create's
   mixin counts every decoration whose type tracks, banners included
   ([`MapItemSavedDataMixin.java:134`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L134)). Not filed.
 
@@ -190,10 +204,5 @@ API, and remove it once the API has it and the port uses it.
   the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
   ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),
   [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). Not filed.
-
-## Testing
-
-- **Constructing a `TagKey` outside the game**: tests can't fake tags. Create uses: vanilla `TagKey.create`
-  ([`AllTags.java:44`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllTags.java#L44)); its tests are in-game GameTests on vanilla `GameTestHelper` ([`CreateGameTestHelper.java:64`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/gametest/CreateGameTestHelper.java#L64)). Not filed.
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.

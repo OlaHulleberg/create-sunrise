@@ -256,6 +256,36 @@ engine does not name). Particles of a fluid the engine does not name are not dra
 
 Not run in game: a framed map after this change (`decorations` draws held and framed maps alike).
 
+## Sprint particles on moving structures, tags in tests (close-the-gap lane B, branch `t3/close-gap-lane-b-api`) in game on Dev `814d486`
+
+`create$onSpawnSprintParticle` (`EntityContraptionInteractionMixin.java:147-164`) as a client composition: a structure's
+blocks with a side open to the air travel to clients in the carrier's synced shape attachment, and after each client
+tick every body the client sees on a structure that `canSpawnSprintParticle` allows gets one `TerrainParticle` of the
+block 0.2 under its feet (`level_add_terrain_particle`), at Create's position and speed. The box's width and height come
+from `bounding_box`: `dimensions` is server-only. The trains' `TestServer` now answers block tags a test sets, so a block
+in `create:brittle` by tag alone is tested (`a_block_in_the_brittle_tag_is_brittle`).
+
+Runs on 2026-12-04 through `/root/hz/hz814.sh` with `HZ_ID=lane-b-api` (headless Weston, GPU), a dedicated server
+(`hz_server_start`) and a survival client (`hz_join`). Rig from the server console: a 7x7 stone platform glued with
+`create_debug glue`, a rope pulley `[axis=x]` on it and a creative motor `[facing=east]` beside it, descending at
+0.03125 b/t in the air. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged each particle; they were removed before the
+commit. Shots and the client log in `/root/hz/shots/t3/close-gap-lane-b-api/`.
+
+| Check | Command | Result |
+|---|---|---|
+| Sprint on the descending platform | `move forward 0.8 --sprint` | 16 particles, each of `minecraft:stone` at the cell under the feet (`[-3, 0, -2]` from the pulley, world block (-44, 7)), speed `[-4 vx, 1.5, 0]` (`sprint-client.log`) |
+| The same, third person | `key f5 tap`, `move forward 0.9 --sprint` | Stone crumbs fly behind the player on the platform with only air under it (`sprint-particles-on-pulley.png`) |
+| Walk, then sprint, on a fresh 11x15 platform | `move forward 0.9`, then `move forward 0.9 --sprint` | Walking: 0 particles; sprinting: 19 |
+| First build | the same sprint | No particles: `dimensions` answered `None` on the client, so the pass returned; fixed by reading the box |
+
+Not run: single player (the slime-platform pulley rig tried there never moved), other
+players or mobs sprinting on a structure, sneaking (unit tested), a turning structure.
+
+Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
+`clippy --all-targets -- -D warnings`, `test` (523 glue tests, rebased on `5a902a9e`), `test -p create-engine` (1404), `cargo-sunrise-mod-814d486
+build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`, `fmt --check` and `clippy`. `tools/create-data`
+and `tools/create-fuzz` were not run: nothing of theirs changed.
+
 ## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), single-player creative
@@ -1021,8 +1051,8 @@ Not run: beds (bounce 0.528), sneaking to stop a bounce (unit tested), an item s
 train carriage, single player, and the slime sound, which the control socket can't hear.
 
 One difference from Create remains:
-- **Step sounds and sprint particles.** These come from Create's mixin into `Entity.move` and `spawnSprintParticle`
-  (sunrise#1909, still in API_GAPS.md).
+- **Step sounds.** These come from Create's mixin into `Entity.move` (sunrise#1909, still in API_GAPS.md). Sprint
+  particles are ported since (see "Sprint particles on moving structures, tags in tests").
 
 ## Rendering declarations: metal ladder face rules, weathered window sheets, CT schema findings (Part of #294, branch `t3/rendering-declarations-and-draws-port`)
 
