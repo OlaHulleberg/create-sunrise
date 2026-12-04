@@ -196,7 +196,7 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 
 ## Rendering declarations: metal ladder face rules, weathered window sheets, CT schema findings (Part of #294, branch `t3/rendering-declarations-and-draws-port`)
 
-In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`, GPU Weston, single-player creative then spectator), shots in
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`; the boards' rows before the ghost fix on a build with the temporary DEBUG line, GPU Weston, single-player creative then spectator), shots in
 `/root/hz/shots/t3/rendering-declarations-and-draws-port/`. Connected-texture rule edits were tried on the staged copy only and reloaded with F3+T.
 
 | Check | Result |
@@ -212,12 +212,14 @@ In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`, GPU Weston, single
 | A table's `tiles` given `-1`, `null`, `"original"` and `4` (2 x 2 sheet) | Refused: not a `u16`, or outside the sheet (`ct_schema_probe_log.txt`); no tile keeps the face's own sprite |
 | A 3 x 2 display board (32 rpm, a link's `Label`), a glow-inked line and a plain one, `tick freeze`, the same camera before and after; the brightest glyph pixel of each line | Before: opaque, (211, 198, 186) (`board_before_plain.png`, `board_before_glow.png`); after: the glowing line (206, 194, 182), the plain one (186, 175, 165) (`board_after_two_lines.png`), .975 and .85 of the cream over the board. A temporary DEBUG line (removed) logged `0xf8d3c6ba` full bright and `0xd8d3c6ba` at light `0xf0`. The text reads the right way round |
 | A 1 x 1 board with text on a mechanical bearing (a kept, spun turn) | The text turns with the board, on its face, in four frames (`bearing_board_turn_strip.png`); the DEBUG line logged it from the world pass at the bearing's anchor with `0xd8d3c6ba` |
-| A 1 x 1 board with text on a mechanical piston | The text glides with the board (`piston_board_glide_strip.png`), and stands on the board where the piston put it down |
+| A 1 x 1 board with text on a mechanical piston | The text glides with the board (`piston_board_glide_strip.png`, shots only: the sampled DEBUG line never fell in the two-second glide), and stands on the board where the piston put it down |
+| The bearing under the turning board broken (`setblock … air`) | First build: the text kept turning in the air beside the board put down. Fixed (a structure's boards are drawn only while its anchor's block entity holds it): only the standing board's text is left (`bearing_fix_compare.png`) |
+| Time 18000, eye level, a plain board (GLID) and a glow-inked one (SPIN) | The plain line dims from (186, 175, 165) by day to (145, 137, 152) (`board_day_plain.png`, `board_night_plain.png`); the glowing one stays (206, 194, 182) (`board_night_now.png`) |
 | CT rule loader errors for unknown keys and values (`ct_schema_probe_log.txt`) | Rule fields `method` (only `table`), `blocks`, `tag`, `sprites`, `faces`, `connect`, `connect_group`, `orient` (`default`, `axis`, `texture`), `sheet`, `table`, `weight` (i32); `connect` is `block`, `state` or objects of `tag`, `same`, `height` (`same`, `higher`, `lower`, `above`, `side`, `of`); tables `tests`, `cover`, `grid`, `tiles` |
 
 Checks after the review's tunnel round: `tools/create-data/` fmt, clippy, test (61) and `registry --check`; `create/` `cargo sunrise-mod check`, fmt, clippy and test (489); `cargo test -p create-engine` (1310); `create/src/engine/` fmt and clippy; the mod built and staged with `cargo sunrise-mod run` (814d486). All pass.
 
-Checks after the boards' alpha: `create/` `cargo sunrise-mod check`, `build` and `check target/sunrise-mod/create.smod --build 814d486…` (`made for`), fmt, clippy and test (489); `cargo test -p create-engine` (1310); `create/src/engine/` fmt and clippy; `tools/create-data/` fmt, clippy, test (61) and `registry --check`. All pass.
+Checks after the boards' alpha and the ghost fix, rebased on `996d68c5`: `create/` `cargo sunrise-mod check`, `build` and `check target/sunrise-mod/create.smod --build 814d486…` (`made for`), fmt, clippy and test (490); `cargo test -p create-engine` (1310); `create/src/engine/` fmt and clippy; `tools/create-data/` fmt, clippy, test (61) and `registry --check`. All pass.
 
 Not checked for the boards' alpha: an elevator's or a clockwork bearing's board (their poses are the glide's and the turn's), a board on a cart or a train (drawn by the recording the cart replays, opaque as before), a row mixing a T tunnel with a straight one, and the frame time with a large board. Not checked: copper roofs, pillar sides and other `height`/`same` joins (not ported).
 

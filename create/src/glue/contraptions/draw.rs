@@ -1253,7 +1253,16 @@ pub(crate) fn submit_carried_boards(
     let mut boards: Vec<(WorldPose, BlockState, Compound, [f32; 3])> = Vec::new();
     SHOWN.with_borrow(|s| {
         for (anchor, shown) in s {
-            if level.block_state(host, *anchor).is_none() {
+            let carries_board = shape_blocks(&shown.shape)
+                .iter()
+                .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
+            // Its anchor no longer holding it (broken, or put down), its last drawing is stale.
+            let held = carries_board
+                && host
+                    .block_entity(level, *anchor)
+                    .and_then(|be| be.data(host))
+                    .is_some_and(|nbt| holds_structure(&nbt));
+            if !held {
                 continue;
             }
             let mut add = |pose: WorldPose, blocks: &[Drawn]| {
