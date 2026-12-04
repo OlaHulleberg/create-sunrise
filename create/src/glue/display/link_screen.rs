@@ -98,6 +98,8 @@ impl Settings {
         put_str(&mut out, &self.station);
         out.push(u8::from(self.config.filter.is_some()));
         put_str(&mut out, self.config.filter.as_deref().unwrap_or(""));
+        out.push(u8::from(self.config.objective.is_some()));
+        put_str(&mut out, self.config.objective.as_deref().unwrap_or(""));
         put_i32(&mut out, self.config.name_column.unwrap_or(-1));
         put_i32(&mut out, self.config.platform_column.unwrap_or(-1));
         out
@@ -131,6 +133,9 @@ impl Settings {
         let has_filter = r.u8()? != 0;
         let filter = r.str()?;
         config.filter = has_filter.then_some(filter);
+        let has_objective = r.u8()? != 0;
+        let objective = r.str()?;
+        config.objective = has_objective.then_some(objective);
         config.name_column = Some(r.i32()?).filter(|v| *v >= 0);
         config.platform_column = Some(r.i32()?).filter(|v| *v >= 0);
         Some(Settings {
@@ -206,7 +211,7 @@ pub(super) fn choice(source: Source) -> Option<(&'static str, &'static [&'static
             80.0,
         ),
         // ValueListDisplaySource.addFullNumberConfig, on the first row.
-        Source::ListItems | Source::ListFluids => (
+        Source::ListItems | Source::ListFluids | Source::Scoreboard => (
             "Format",
             &[
                 "create.display_source.value_list.shortened",
@@ -319,18 +324,24 @@ const CONFIRM: [f32; 4] = [SIZE[0] - 33.0, SIZE[1] - 24.0, 18.0, 18.0];
 const NAME_COLUMN: [f32; 4] = [60.0, 68.0, 32.0, 18.0];
 const PLATFORM_COLUMN: [f32; 4] = [96.0, 68.0, 22.0, 18.0];
 
-/// The text a source's first-row text box edits: the station summary's filter, else the label.
+/// The text a source's first-row text box edits: the station summary's filter, the scoreboard's
+/// objective, else the label.
 fn text_of(s: &mut Settings) -> &mut String {
-    if s.sources.get(s.source) == Some(&Source::StationSummary) {
-        return s.config.filter.get_or_insert_with(String::new);
+    match s.sources.get(s.source) {
+        Some(Source::StationSummary) => s.config.filter.get_or_insert_with(String::new),
+        Some(Source::Scoreboard) => s.config.objective.get_or_insert_with(String::new),
+        _ => &mut s.config.label,
     }
-    &mut s.config.label
 }
 
-/// Whether the chosen source has a text box (`addTextInput`): a label, or the summary's filter.
+/// Whether the chosen source has a text box (`addTextInput`): a label, the summary's filter or
+/// the scoreboard's objective.
 fn has_text_box(s: &Settings) -> bool {
     s.labels.get(s.source).copied().unwrap_or(false)
-        || s.sources.get(s.source) == Some(&Source::StationSummary)
+        || matches!(
+            s.sources.get(s.source),
+            Some(Source::StationSummary | Source::Scoreboard)
+        )
 }
 
 /// A scroll input: its rect, value, range end (exclusive), shift step, suffix and title key.
@@ -442,31 +453,40 @@ fn draw(
                 let tip = tr(host, "create.display_link.information_type");
                 draw.text(&tip, [mouse[0] + 8.0, mouse[1] - 12.0], 0xFFFF_FFFF, true);
             }
-            // The station summary: its filter's text box, and its columns' scroll inputs.
-            if source == Source::StationSummary {
+            // The station summary: its filter's text box, and its columns' scroll inputs; the
+            // scoreboard: its objective's text box.
+            if matches!(source, Source::StationSummary | Source::Scoreboard) {
                 let r = at(LABEL_INPUT, x, y);
                 draw.fill(r, 0xFF39_3939);
                 draw.fill(
                     [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0],
                     0xFF0F_0F0F,
                 );
-                let mut text = s.config.filter.clone().unwrap_or_default();
+                let mut text = if source == Source::Scoreboard {
+                    s.config.objective.clone().unwrap_or_default()
+                } else {
+                    s.config.filter.clone().unwrap_or_default()
+                };
                 if editing && (host_millis() / 300).is_multiple_of(2) {
                     text.push('_');
                 }
                 draw.text(&text, [r[0] + 5.0, r[1] + 5.0], 0xFFFF_FFFF, true);
                 let mut tips = Vec::new();
                 if inside(r, mouse) {
+                    let title = if source == Source::Scoreboard {
+                        "create.display_source.scoreboard.objective"
+                    } else {
+                        "create.display_source.station_summary.filter"
+                    };
                     tips = vec![
-                        styled(
-                            tr(host, "create.display_source.station_summary.filter"),
-                            "#5391E1",
-                            false,
-                        ),
+                        styled(tr(host, title), "#5391E1", false),
                         styled(tr(host, "create.gui.schedule.lmb_edit"), "dark_gray", true),
                     ];
                 }
-                for (rect, value, _, _, suffix, title) in summary_inputs(&s.config) {
+                for (rect, value, _, _, suffix, title) in summary_inputs(&s.config)
+                    .into_iter()
+                    .filter(|_| source == Source::StationSummary)
+                {
                     let r = at(rect, x, y);
                     draw.fill(r, 0xFF39_3939);
                     draw.fill(

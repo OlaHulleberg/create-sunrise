@@ -13,7 +13,8 @@ use crate::platform::{
     EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
     EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
     InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
-    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, ModContainerViewersEvent,
+    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, MapDecorationsEvent,
+    ModContainerViewersEvent,
     MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
     Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
@@ -288,6 +289,7 @@ impl Hooks for Create {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
         for s in SUBSYSTEMS {
             s.client_tick(host);
         }
@@ -299,6 +301,12 @@ impl Hooks for Create {
         event: &mut crate::platform::ClientPickEvent<'_>,
     ) {
         glue::equipment::grip_pick(host, event);
+    }
+
+    fn map_decorations(&self, host: &dyn ClientHost, event: &mut MapDecorationsEvent<'_>) {
+        for s in SUBSYSTEMS {
+            s.map_decorations(host, event);
+        }
     }
 
     fn model_baking_completed(

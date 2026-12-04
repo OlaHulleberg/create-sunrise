@@ -182,10 +182,14 @@ pub enum Source {
     StationSummary,
     /// The factory gauges a link is joined to (`FactoryGaugeDisplaySource`).
     GaugeStatus,
+    /// A scoreboard objective's holders and scores (`ScoreboardDisplaySource`).
+    Scoreboard,
+    /// The players' death counts (`DeathCounterDisplaySource`).
+    DeathCount,
 }
 
 impl Source {
-    pub const ALL: [Source; 23] = [
+    pub const ALL: [Source; 25] = [
         Source::KineticSpeed,
         Source::KineticStress,
         Source::RedstonePower,
@@ -209,6 +213,8 @@ impl Source {
         Source::PackageAddress,
         Source::StationSummary,
         Source::GaugeStatus,
+        Source::Scoreboard,
+        Source::DeathCount,
     ];
 
     /// Its registry id's path (`create:<id>`).
@@ -237,6 +243,8 @@ impl Source {
             Source::PackageAddress => "read_package_address",
             Source::StationSummary => "station_summary",
             Source::GaugeStatus => "gauge_status",
+            Source::Scoreboard => "scoreboard",
+            Source::DeathCount => "death_count",
         }
     }
 
@@ -272,6 +280,8 @@ impl Source {
             "track_station_source_train_status" => Some(Source::TrainStatus),
             "track_observer_source_observed_train_name" => Some(Source::ObservedTrainName),
             "factory_gauge_source_gauge_status" => Some(Source::GaugeStatus),
+            "scoreboard_display_source" => Some(Source::Scoreboard),
+            "death_count_display_source" => Some(Source::DeathCount),
             _ => None,
         })
     }
@@ -302,6 +312,8 @@ impl Source {
             Source::PackageAddress => "create.display_source.read_package_address",
             Source::StationSummary => "create.display_source.station_summary",
             Source::GaugeStatus => "create.display_source.gauge_status",
+            Source::Scoreboard => "create.display_source.scoreboard",
+            Source::DeathCount => "create.display_source.player_deaths",
         }
     }
 
@@ -321,7 +333,11 @@ impl Source {
     pub fn allows_labeling(self, target: Target) -> bool {
         match self {
             Source::NixieTube => target != Target::Nixie,
-            Source::ListItems | Source::ListFluids | Source::GaugeStatus => false,
+            Source::ListItems
+            | Source::ListFluids
+            | Source::GaugeStatus
+            | Source::Scoreboard
+            | Source::DeathCount => false,
             // No `SingleLineDisplaySource`.
             Source::StationSummary => false,
             // `allowsLabeling` false; the boiler is no `SingleLineDisplaySource`.
@@ -340,6 +356,8 @@ impl Source {
                 | Source::Boiler
                 | Source::StationSummary
                 | Source::GaugeStatus
+                | Source::Scoreboard
+                | Source::DeathCount
         )
     }
 }
@@ -365,6 +383,8 @@ pub struct Config {
     /// platform), and the train name's and platform's columns (`NameColumn` in percent,
     /// `PlatformColumn` in characters); None until `populateData` sets them.
     pub filter: Option<String>,
+    /// `ScoreboardDisplaySource`'s objective name (`Objective`), blank until one is typed.
+    pub objective: Option<String>,
     pub name_column: Option<i32>,
     pub platform_column: Option<i32>,
 }
@@ -435,6 +455,7 @@ impl Config {
             "Format" => self.format = int(),
             "Interval" => self.interval = int(),
             "Filter" => self.filter = Some(value.to_owned()),
+            "Objective" => self.objective = Some(value.to_owned()),
             "NameColumn" => self.name_column = Some(int()),
             "PlatformColumn" => self.platform_column = Some(int()),
             _ => return false,
@@ -492,6 +513,8 @@ pub enum Reading {
     Fluid(Option<i64>),
     /// Amounts and names, unsorted (an observed inventory's items or tank's fluids).
     Entries(Vec<(i64, String)>),
+    /// A scoreboard's amounts and holder names, unsorted (`ScoreboardDisplaySource`).
+    Scores(Vec<(i64, String)>),
     /// A threshold switch's fill level (None: not a switch).
     Fill(Option<f32>),
     /// A line of text (None: `EMPTY_LINE`): the name of who sits on a seat.
@@ -1192,6 +1215,25 @@ pub fn provide_line(
                 rows: None,
             };
         }
+        // ScoreboardDisplaySource (and the death counter's synthetic objective): the smallest
+        // first, as many as the target has rows (a lectern's eight to a page).
+        (Source::Scoreboard | Source::DeathCount, Reading::Scores(e)) => {
+            let rows = stats.rows.max(0) as usize
+                * if target == Target::Lectern {
+                    ENTRIES_PER_PAGE
+                } else {
+                    1
+                };
+            let mut e = e.clone();
+            e.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            e.truncate(rows);
+            return Line {
+                text: None,
+                numeric: false,
+                entries: Some(e),
+                rows: None,
+            };
+        }
         _ => None,
     };
     Line {
@@ -1278,6 +1320,16 @@ pub fn entry_components(
     if source == Source::ListFluids {
         let (a, unit) = fluid_components(entry.0, shortened, lang);
         return vec![a, unit, name];
+    }
+    // ScoreboardDisplaySource and DeathCounterDisplaySource: `valueFirst` false, the name
+    // before the number (the death counter never shortens).
+    if matches!(source, Source::Scoreboard | Source::DeathCount) {
+        let shortened = shortened && source == Source::Scoreboard;
+        if shortened {
+            let (n, suffix) = shorten(entry.0, lang);
+            return vec![name, n, suffix];
+        }
+        return vec![name, format!("{} ", entry.0)];
     }
     // ItemListDisplaySource: the value first.
     if shortened {
@@ -1842,7 +1894,9 @@ pub fn load_flap_layout(
         | Source::PackageAddress
         | Source::Boiler
         | Source::StationSummary
-        | Source::GaugeStatus => "Default",
+        | Source::GaugeStatus
+        | Source::Scoreboard
+        | Source::DeathCount => "Default",
     };
     let value = |size: i32| -> Section {
         let width = size as f32 * MONOSPACE;
@@ -1931,6 +1985,10 @@ pub fn load_list_layout(
     lang: &Lang,
 ) {
     let shortened = config.format == 0;
+    // `ValueListDisplaySource`: the scoreboard's name goes before its number; the death
+    // counter never shortens (`shortenNumbers` false).
+    let name_first = matches!(source, Source::Scoreboard | Source::DeathCount);
+    let shortened = shortened && source != Source::DeathCount;
     if source == Source::ListFluids {
         let length = fluid_string(highest, shortened, lang).chars().count() as i32;
         let key = format!("FluidList_{length}");
@@ -1954,21 +2012,38 @@ pub fn load_list_layout(
         i32::MIN
     };
     let format = if shortened { 0 } else { 4.max(digits) };
-    let key = format!("ValueList_true_{format}");
+    let value_first = !name_first;
+    let key = format!("ValueList_{value_first}_{format}");
     if layout.is_layout(&key) {
         return;
     }
     let number = max_chars.min(3.max(format));
     let name = (max_chars - number - i32::from(shortened)).max(0);
-    let name = Section::new(MONOSPACE * name as f32, Cycle::Alphabet, false, false);
-    let value =
-        Section::new(MONOSPACE * number as f32, Cycle::Number, false, !shortened).right_aligned();
+    // `FlapDisplaySection(.., false, !valueFirst)`: the name keeps a gap when it comes first.
+    let name = Section::new(MONOSPACE * name as f32, Cycle::Alphabet, false, name_first);
+    let value = Section::new(
+        MONOSPACE * number as f32,
+        Cycle::Number,
+        false,
+        !shortened && value_first,
+    )
+    .right_aligned();
     if shortened {
-        let suffix = Section::new(MONOSPACE, Cycle::ShortenedNumbers, false, true);
-        layout.configure(&key, vec![value, suffix, name]);
+        let suffix = Section::new(MONOSPACE, Cycle::ShortenedNumbers, false, value_first);
+        let sections = if value_first {
+            vec![value, suffix, name]
+        } else {
+            vec![name, value, suffix]
+        };
+        layout.configure(&key, sections);
         return;
     }
-    layout.configure(&key, vec![value, name]);
+    let sections = if value_first {
+        vec![value, name]
+    } else {
+        vec![name, value]
+    };
+    layout.configure(&key, sections);
 }
 
 /// `DisplayBoardTarget.acceptFlapText` on a running board: from `line` down, while the lines
@@ -4036,6 +4111,93 @@ mod tests {
         assert_eq!(l.sections[1].cycle, Cycle::ShortenedNumbers);
         // The line past the list is cleared.
         assert_eq!(b.lines()[1].sections[0].text.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_scoreboard_sorts_smallest_first_and_puts_the_name_first() {
+        let stats = Stats {
+            rows: 2,
+            columns: 13,
+        };
+        let reading = Reading::Scores(vec![
+            (5, "Bob".into()),
+            (2, "Alice".into()),
+            (9, "Carol".into()),
+        ]);
+        // The smallest first, as many as the target has rows.
+        let mut config = Config::default();
+        let line = provide_line(
+            Source::Scoreboard,
+            &mut config,
+            &reading,
+            Target::Board,
+            stats,
+            &Lang::EN_US,
+        );
+        let entries = line.entries.clone().unwrap();
+        assert_eq!(entries, vec![(2, "Alice".into()), (5, "Bob".into())]);
+        // `valueFirst` false: the name, then the (shortened) number.
+        let flap = provide_flap_text(Source::Scoreboard, &config, &line, &Lang::EN_US);
+        assert_eq!(flap[0], vec!["Alice ", "2", " "]);
+        // A full number keeps its digits after the name.
+        config.format = 1;
+        let text = provide_text(
+            Source::Scoreboard,
+            &config,
+            &line,
+            Target::Sign { hanging: false },
+            &Lang::EN_US,
+        );
+        assert_eq!(text, vec!["Alice 2 ", "Bob 5 "]);
+        // ValueList_false_0: the name first, a gap, then the number and its suffix.
+        let mut b = Board::default();
+        b.set_status(true, 3, 1);
+        let shortened = Config::default();
+        assert!(accept_flap_text(
+            &mut b,
+            0,
+            &flap[..1],
+            Source::Scoreboard,
+            &shortened,
+            false,
+            9,
+            &Lang::EN_US,
+            |_| false
+        ));
+        let l = &b.lines()[0];
+        assert_eq!(l.key, "ValueList_false_0");
+        assert_eq!(l.sections.len(), 3);
+        assert_eq!(l.sections[0].cycle, Cycle::Alphabet);
+        assert!(l.sections[0].has_gap);
+        assert!(l.sections[1].right_aligned);
+        assert_eq!(l.sections[2].cycle, Cycle::ShortenedNumbers);
+    }
+
+    #[test]
+    fn the_death_counter_reads_full_numbers_after_the_name() {
+        let mut config = Config::default();
+        let line = provide_line(
+            Source::DeathCount,
+            &mut config,
+            &Reading::Scores(vec![(20, "Steve".into())]),
+            Target::Sign { hanging: false },
+            Stats {
+                rows: 1,
+                columns: 15,
+            },
+            &Lang::EN_US,
+        );
+        // `shortenNumbers` false, whatever the format says.
+        assert_eq!(
+            provide_text(
+                Source::DeathCount,
+                &config,
+                &line,
+                Target::Sign { hanging: false },
+                &Lang::EN_US
+            ),
+            vec!["Steve 20 "]
+        );
     }
 
     #[test]

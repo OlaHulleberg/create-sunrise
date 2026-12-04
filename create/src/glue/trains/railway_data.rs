@@ -98,6 +98,7 @@ pub fn open(lv: &mut ServerLevel<'_>) {
         put_trains(w, saved_trains)
     })
     .unwrap_or_default();
+    super::station_map::from_nbt(&data);
     for (id, c) in ids {
         cargo::from_nbt(lv, id, c.as_ref());
     }
@@ -148,8 +149,12 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
             cargo::to_nbt(lv, t.id, t.cars.len())
         }),
     );
+    super::station_map::to_nbt(&mut data);
     match key.set(&mut *lv.host, Holder::Level, data) {
-        Ok(_) => DIRTY.set(false),
+        Ok(_) => {
+            DIRTY.set(false);
+            super::station_map::mark_saved();
+        }
         Err(e) => crate::create_log!("[create] saving the railway: {e:?}"),
     }
 }

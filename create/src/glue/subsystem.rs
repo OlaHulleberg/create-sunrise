@@ -290,6 +290,14 @@ pub trait Subsystem: Sync {
         false
     }
 
+    /// `Hooks::map_decorations`: the icons a mod puts on a map as it is drawn.
+    fn map_decorations(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        _event: &mut crate::platform::MapDecorationsEvent<'_>,
+    ) {
+    }
+
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 

@@ -78,6 +78,7 @@ impl Subsystem for Trains {
         super::relocate::forget();
         super::station_screen::forget();
         super::station_draw::forget();
+        super::station_map::forget();
         super::carriage_draw::forget();
         super::structure_renderer::forget();
         super::actors::forget();
@@ -223,6 +224,9 @@ impl Subsystem for Trains {
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         railway_data::open(lv);
+        let removed =
+            with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();
+        super::station_map::stations_removed(lv, &removed);
         // The controls drive before the trains move; their HUD hears of the move after.
         super::controls::before_trains(lv);
         tick_trains(lv);
@@ -286,6 +290,7 @@ impl Subsystem for Trains {
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
+            super::station_map::CHANNEL => super::station_map::from_server(data),
             _ => return false,
         }
         true
@@ -297,6 +302,14 @@ impl Subsystem for Trains {
         super::relocate::client_tick(host);
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
+    }
+
+    fn map_decorations(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::MapDecorationsEvent<'_>,
+    ) {
+        super::station_map::decorations(event.map, event.decorations);
     }
 
     /// `TrackBlock.RenderProperties.getExtraPositions`: `TrackBlockEntity.connections`' keys.
@@ -374,6 +387,7 @@ impl Subsystem for Trains {
 
     fn client_reset(&self) {
         super::station_draw::client_reset();
+        super::station_map::client_reset();
         super::relocate::client_reset();
         super::carriage_draw::reset();
         super::client::reset();
@@ -438,6 +452,7 @@ impl Subsystem for Trains {
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {
         send_level_trains(host, player);
+        super::station_map::send_all(host, player);
     }
 
     fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {

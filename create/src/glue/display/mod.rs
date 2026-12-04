@@ -15,20 +15,17 @@
 //! the trains coming (`summary`: Create's `GlobalTrainDisplayData`, every train's arrival
 //! predictions, by station name filter, with its platform and column settings) and its train's
 //! schedule status (refreshed when that train asks, `displayLinkUpdateRequested`), a track
-//! observer's train's name, and the status of the factory gauges joined to the link
+//! observer's train's name, a command block's objective's scores and the players' death counts
+//! (`ScoreboardDisplaySource`, `DeathCounterDisplaySource`), and the status of the factory gauges
+//! joined to the link
 //! (`FactoryGaugeDisplaySource`; a link joined to gauges reads them wherever it is attached,
 //! `getSourcePosition`). A display board in hand clicked on a board goes beside it (its placement
-//! helper). Every source Create registers is here but the computer's (no computers) and the two
-//! below.
+//! helper). Every source Create registers is here but the computer's (no computers).
 //!
 //! The sources' colours (the boiler's bars, the gauges' marks) ride their text as coloured runs
 //! (`display::coloured`): signs and lecterns' books show them, boards and nixie tubes take the
 //! plain text, as Create's `getString()`. Display translations use the process's game language.
-//! Item names without a server-side hover-name API still come from their ids.
 //!
-//! Left out, the API having no way to do it:
-//! - The scoreboard and death count sources: the API reads scoreboard objectives only as
-//!   console text (`run_command_with_output`), with no typed read or write.
 
 mod bulb;
 pub(crate) mod carried;
@@ -353,7 +350,8 @@ pub(crate) fn with_language<T>(host: &dyn Host, f: impl FnOnce(&Lang<'_>) -> T) 
     })
 }
 
-/// The server cannot read item hover names yet. Use the id path: `oak_planks` as `Oak Planks`.
+/// An item id as its English name (`oak_planks` as `Oak Planks`), for the sorts that hold only
+/// the id.
 pub(crate) fn item_name(id: &str) -> String {
     let (_, path) = id.split_once(':').unwrap_or(("minecraft", id));
     path.split('_')
@@ -491,6 +489,18 @@ fn sources_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> &'static [Source] {
         None if block_name(lv, pos) == "minecraft:enchanting_table" => &[Source::EnchantPower],
         // AllDisplaySources.REDSTONE_POWER `associate(Blocks.TARGET)`.
         None if block_name(lv, pos) == "minecraft:target" => &[Source::RedstonePower],
+        // AllDisplaySources.SCOREBOARD `associate(BlockEntityType.COMMAND_BLOCK)`.
+        None if matches!(
+            block_name(lv, pos).as_str(),
+            "minecraft:command_block"
+                | "minecraft:chain_command_block"
+                | "minecraft:repeating_command_block"
+        ) =>
+        {
+            &[Source::Scoreboard]
+        }
+        // AllDisplaySources.DEATH_COUNT `associate(Blocks.RESPAWN_ANCHOR)`.
+        None if block_name(lv, pos) == "minecraft:respawn_anchor" => &[Source::DeathCount],
         _ => &[],
     }
 }
@@ -659,7 +669,12 @@ fn count_stacks(items: Vec<(ItemStack, u32)>) -> Vec<(ItemStack, i64)> {
 }
 
 /// What a source reads from the world now.
-fn read_source(lv: &mut ServerLevel<'_>, pos: [i32; 3], source: Source) -> Reading {
+fn read_source(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    source: Source,
+    config: &Config,
+) -> Reading {
     let dim = lv.dim;
     let (link_facing, _) = link_at(lv, pos).unwrap_or((Dir::Up, false));
     let at = source_of(lv, pos, link_facing);
@@ -844,6 +859,69 @@ fn read_source(lv: &mut ServerLevel<'_>, pos: [i32; 3], source: Source) -> Readi
             Reading::Summary(summary::arrivals(&filter))
         }
         Source::GaugeStatus => Reading::Entries(super::stock::gauge_status(lv, pos)),
+        // `ScoreboardDisplaySource.showScoreboard`: the objective's stored scores, smallest
+        // first (sorted when drawn); a missing objective shows its name with 404.
+        Source::Scoreboard => {
+            let name = config.objective.clone().unwrap_or_default();
+            let Some(objective) = lv.host.objective(&name) else {
+                let text = with_language(&*lv.host, |lang| {
+                    lang.format(
+                        "create.display_source.scoreboard.objective_not_found",
+                        &[&name],
+                    )
+                });
+                return Reading::Scores(vec![(404, text)]);
+            };
+            let mut scores = Vec::new();
+            let _ = objective.visit_scores(&*lv.host, &mut |entry| {
+                scores.push((i64::from(entry.value), entry.holder.to_owned()));
+                std::ops::ControlFlow::Continue(())
+            });
+            Reading::Scores(scores)
+        }
+        // `StatTrackingDisplaySource`: the synthetic objective's scores kept in step with the
+        // players' death counters.
+        Source::DeathCount => {
+            const OBJECTIVE: &str = "create_auto_deaths";
+            let objective = match lv.host.objective(OBJECTIVE) {
+                Some(o) => Some(o),
+                None => lv
+                    .host
+                    .add_objective(
+                        OBJECTIVE,
+                        "dummy",
+                        Text::translate(
+                            "create.display_source.scoreboard.objective.deaths",
+                            Vec::new(),
+                        ),
+                        crate::platform::ObjectiveRenderType::Integer,
+                    )
+                    .ok(),
+            };
+            let Some(objective) = objective else {
+                return Reading::Scores(Vec::new());
+            };
+            for player in lv.host.players().server_players() {
+                let deaths = player
+                    .stat(
+                        &*lv.host,
+                        crate::platform::StatType::Custom,
+                        "minecraft:deaths",
+                    )
+                    .unwrap_or(0);
+                let _ = objective.set_score(
+                    &mut *lv.host,
+                    crate::platform::ScoreHolder::Player(player),
+                    deaths,
+                );
+            }
+            let mut scores = Vec::new();
+            let _ = objective.visit_scores(&*lv.host, &mut |entry| {
+                scores.push((i64::from(entry.value), entry.holder.to_owned()));
+                std::ops::ControlFlow::Continue(())
+            });
+            Reading::Scores(scores)
+        }
     }
 }
 
@@ -1198,7 +1276,7 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let stats = stats_of(lv, target_pos, target);
-    let reading = read_source(lv, pos, source);
+    let reading = read_source(lv, pos, source, &link.config);
     // `StationSummaryDisplaySource.provideFlapDisplayText`: departures shown on a board.
     if let Reading::Summary(a) = &reading
         && !a.is_empty()
@@ -2328,6 +2406,7 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
                 l.config.format = s.config.format;
                 l.config.interval = s.config.interval;
                 l.config.filter.clone_from(&s.config.filter);
+                l.config.objective.clone_from(&s.config.objective);
                 l.config.name_column = s.config.name_column;
                 l.config.platform_column = s.config.platform_column;
             }
@@ -2482,6 +2561,9 @@ fn bind(lv: &mut ServerLevel<'_>, pos: [i32; 3], target: [i32; 3], words: &[&str
             if config.filter.is_some() {
                 l.config.filter = config.filter;
             }
+            if config.objective.is_some() {
+                l.config.objective = config.objective;
+            }
             l.config.name_column = config.name_column.or(l.config.name_column);
             l.config.platform_column = config.platform_column.or(l.config.platform_column);
         }
@@ -2614,6 +2696,9 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
             if let Some(f) = &config.filter {
                 c.insert("Filter".into(), s(f));
             }
+            if let Some(o) = &config.objective {
+                c.insert("Objective".into(), s(o));
+            }
             if let Some(n) = config.name_column {
                 c.insert("NameColumn".into(), Tag::Int(n));
             }
@@ -2719,6 +2804,7 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
                         collected: int("Collected"),
                         interval: int("Interval"),
                         filter: text("Filter"),
+                        objective: text("Objective"),
                         name_column: c.get(&"NameColumn".into()).map(|_| int("NameColumn")),
                         platform_column: c
                             .get(&"PlatformColumn".into())
@@ -2952,6 +3038,9 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
                 };
                 if let Some(Tag::String(f)) = c.get(&"Filter".into()) {
                     l.config.filter = Some(f.to_string_lossy());
+                }
+                if let Some(Tag::String(o)) = c.get(&"Objective".into()) {
+                    l.config.objective = Some(o.to_string_lossy());
                 }
                 if let Some(Tag::Int(n)) = c.get(&"NameColumn".into()) {
                     l.config.name_column = Some(*n);

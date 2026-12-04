@@ -2,8 +2,10 @@
 //! server sends the player who asks its report on `create:debuginfo`; the client puts its own
 //! report above it and copies the whole text to the clipboard.
 //!
-//! Create also reports the client's graphics, the operating system, Java, the JVM, memory, CPU
-//! and graphics cards. The API gives no such facts, so those sections are left out.
+//! Create also reports the client's graphics, the operating system, memory, CPU and graphics
+//! cards. The API names no graphics adapter, renderer or graphics mode, so the Graphics section
+//! is left out; the System Information section has the OS family, architecture and thread count
+//! `std` gives.
 
 use super::net;
 use super::subsystem::{CommandCall, Subsystem};
@@ -81,6 +83,7 @@ fn report(host: &dyn Host) -> di::Report {
     );
     report.put("Minecraft Version", host.game_version());
     report.put("Sunrise Version", host.sunrise_version());
+    system_information(&mut report);
     report.other_mods(mods.iter().map(|p| {
         (
             p.id(),
@@ -89,6 +92,21 @@ fn report(host: &dyn Host) -> di::Report {
         )
     }));
     report
+}
+
+/// `DebugInformation`'s System Information section, with the facts `std` gives: the OS family,
+/// the architecture and how many threads run in parallel.
+fn system_information(report: &mut di::Report) {
+    report.section("System Information");
+    report.put("Operating System", std::env::consts::OS);
+    report.put("Architecture", std::env::consts::ARCH);
+    report.put(
+        "Threads",
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .to_string(),
+    );
 }
 
 fn encode(text: &str) -> Vec<u8> {
@@ -116,5 +134,18 @@ mod tests {
     #[test]
     fn a_trailing_byte_is_not_a_report() {
         assert_eq!(decode(b"\x05hello!"), None);
+    }
+
+    #[test]
+    fn the_system_section_names_what_std_gives() {
+        let mut report = di::Report::new();
+        system_information(&mut report);
+        let system = report
+            .sections
+            .iter()
+            .find(|s| s.name == "System Information")
+            .expect("a System Information section");
+        let names: Vec<&str> = system.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Operating System", "Architecture", "Threads"]);
     }
 }

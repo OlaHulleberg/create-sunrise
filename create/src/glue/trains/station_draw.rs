@@ -9,8 +9,8 @@
 //! every ten ticks and when its train comes or goes. The station keeps no facing along its track
 //! here (Create's `TrackTargetingBehaviour.targetDirection`, set from the placing player's
 //! look): the flag is turned by the assembly direction last used, else the track's positive way.
-//! The flag's sounds (`CONTRAPTION_ASSEMBLE` / `DISASSEMBLE` as it moves) are not played: the
-//! drawing has no host to play them from.
+//! The flag's sounds (`CONTRAPTION_DISASSEMBLE` as it starts up, `CONTRAPTION_ASSEMBLE` as it
+//! settles down) play from the client draw that steps its chase.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -343,8 +343,9 @@ fn y_rot(d: [i32; 2]) -> f32 {
 }
 
 /// The flag's value now, chasing its target by 0.1 a tick (`LerpedFloat.linear().chase(t, 0.1,
-/// LINEAR)`), and whether it is still moving.
-fn flag_now(pos: [i32; 3], target: f32, now: f64) -> (f32, bool, bool) {
+/// LINEAR)`), whether it is still moving, and the two sound moments of `StationBlockEntity.tick`:
+/// the flag starting up, and its lowering past a sixth of the way.
+fn flag_now(pos: [i32; 3], target: f32, now: f64) -> (f32, bool, bool, bool, bool) {
     FLAGS.with_borrow_mut(|m| {
         let f = m.entry(pos).or_insert(Flag {
             value: target,
@@ -358,20 +359,25 @@ fn flag_now(pos: [i32; 3], target: f32, now: f64) -> (f32, bool, bool) {
         } else {
             (f.value - 0.1 * dt).max(f.target)
         };
+        let current_target = f.target;
+        let was_above = f.value > 0.15;
+        let mut disassemble = false;
         // `tick`: a new target only once the last is reached (or from 0).
         if (f.target == 0.0 || value == f.target) && target != f.target {
             f.target = target;
             f.settled = false;
+            disassemble = target > 0.0;
         }
         f.value = value;
         f.at = now;
+        let assemble = current_target == 0.0 && was_above != (value > 0.15);
         if value == f.target && !f.settled && dt > 0.0 {
             // One more frame to draw the end of the wiggle.
             f.settled = true;
-            return (value, true, f.target > 0.0);
+            return (value, true, f.target > 0.0, disassemble, assemble);
         }
         value = f.value;
-        (value, !f.settled, f.target > 0.0)
+        (value, !f.settled, f.target > 0.0, disassemble, assemble)
     })
 }
 
@@ -396,6 +402,14 @@ fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ModelRef> {
     host.render_assets().model(&id).ok()
 }
 
+/// `AllSoundEvents.playAt` of a station's flag: the event at the station's centre.
+fn play(host: &dyn ClientHost, event: &str, at: [f64; 3], volume: f32, pitch: f32) {
+    let sound = crate::platform::SoundPlay::at(event, crate::platform::SoundSource::Blocks, at)
+        .with_volume(volume)
+        .with_pitch(pitch);
+    host.play_local_sound(&sound, 0);
+}
+
 /// `StationRenderer.renderSafe` for the station at `pos` with data `nbt`.
 pub fn draw(
     host: &dyn ClientHost,
@@ -411,7 +425,15 @@ pub fn draw(
     };
     let assembly = s.assembling && !s.present;
     let target = if s.present || s.assembling { 1.0 } else { 0.0 };
-    let (value, _, chasing_up) = flag_now(pos, target, draw.animation_time());
+    let (value, _, chasing_up, disassemble, assemble) =
+        flag_now(pos, target, draw.animation_time());
+    let center = pos.map(|v| f64::from(v) + 0.5);
+    if disassemble {
+        play(host, "create:contraption_disassemble", center, 1.0, 2.0);
+    }
+    if assemble {
+        play(host, "create:contraption_assemble", center, 0.75, 1.5);
+    }
     let flag = if assembly {
         FLAG_ASSEMBLE
     } else if value > 0.75 {

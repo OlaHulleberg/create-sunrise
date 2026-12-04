@@ -152,25 +152,15 @@ API, and remove it once the API has it and the port uses it.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step. Create uses: overrides `onMinecartPass`, reading
   `AbstractMinecart.getMaxSpeedWithRail` ([`ControllerRailBlock.java:144`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/rail/ControllerRailBlock.java#L144)). sunrise-org/sunrise#5075
-- **Map decorations and a map's saved data** (nothing in the SDK reads or writes a filled map's saved data, adds a
-  decoration to it, or runs when a map re-checks its banners): a station clicked with a filled map adds or removes
-  no marker, and no station is drawn on any map. Create toggles a marker and answers `SUCCESS`; the port answers
-  `Fail` because it has no map markers. Create uses: Create mixin `MapItemSavedDataMixin` on `MapItemSavedData` (`create:stations` saved
-  with the map, `addStationMarker`, `toggleStation`, `checkBanners`) and its `MapDecoration` type
-  ([`StationBlock.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationBlock.java#L112),
-  [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
-  [`StationMarker.java:96`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
+- **A map decoration's name label** (`MapDecoration` from `map_decorations` carries no text): a station marker
+  shows its icon but not the station's name under it. Create passes `Optional.of(marker.getName())` to its
+  `MapDecoration` ([`StationMarker.java:96-97`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
 - **A tank-only fluid's flowing form** (`declare_fluid` gives no flowing id, and `declare_world_fluid` always adds a
   liquid block): the ids `create:flowing_tea` and `create:flowing_potion` don't exist, so content naming them finds
   nothing. Create uses: Registrate `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
   ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)).
   The port's `c:tea` tag uses `replace: true` and names `create:flowing_tea` optional so the source binds; the
   replace goes when the flowing id can be declared. Not filed.
-- **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
-  dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
-  update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a
-  running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
-  `level.tickRateManager().isFrozen()`. sunrise#7478.
 
 ## Client
 
@@ -178,11 +168,10 @@ API, and remove it once the API has it and the port uses it.
   10 ticks before the next swing, so a creative player's held click doesn't go on to break the block behind it;
   nothing in the API writes it. Create uses: a mixin accessor on vanilla `Minecraft`
   ([`PackageClientInteractionHandler.java:32`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageClientInteractionHandler.java#L32)). Not filed.
-- **A machine's own facts for a diagnostic report**: nothing in the API reads the operating system, Java or JVM
-  version, memory, CPU, graphics card or OpenGL renderer and version. `/create debuginfo` leaves out Create's
-  Graphics and System Information lines. Create uses: `SystemReport` and its entries, `Runtime`'s memory,
-  `GlUtil.getRenderer` / `getOpenGLVersion` and the graphics mode option
-  ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109)). Not filed.
+- **A machine's graphics adapter, driver/backend and graphics mode**: nothing in the API names the GPU,
+  renderer or backend version, or reads vanilla's graphics mode, so `/create debuginfo` has no Graphics
+  section. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend and the graphics mode
+  option ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109)). Not filed.
 
 ## Testing
 
