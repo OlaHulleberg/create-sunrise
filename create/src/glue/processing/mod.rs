@@ -852,26 +852,38 @@ impl BlockPart for Landing {
         let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
             return crate::platform::Flow::Continue;
         };
-        let pos = event.block_pos;
-        let Some(stack) = event.stack.as_ref() else {
-            return crate::platform::Flow::Continue;
-        };
-        let block = lv.info(pos).map(|(b, _)| b);
-        let carried = block == Some(Block::MechanicalSaw)
-            && stack.damage() == 0
-            && stacks::sequenced_progress(stack).is_some();
-        if (stack.components().is_some() || stack.damage() != 0) && !carried {
-            return crate::platform::Flow::Continue;
+        if matches!(
+            lv.info(event.block_pos).map(|(b, _)| b),
+            Some(Block::Basin | Block::MechanicalSaw | Block::Millstone)
+        ) {
+            lv.land(event, landing_take);
         }
-        let before = event.stack.clone();
-        match block {
-            Some(Block::Basin) => basin::basin_take(&mut lv, pos, event.stack),
-            Some(Block::MechanicalSaw) => saw::saw_take(&mut lv, pos, event.stack),
-            Some(Block::Millstone) => millstone::millstone_take(&mut lv, pos, event.stack),
-            _ => {}
-        }
-        lv.set_lent(event.entity, event.item_pos, &before, event.stack);
         crate::platform::Flow::Continue
+    }
+}
+
+/// What the basin, saw or millstone at `pos` takes of a stack landing on it.
+fn landing_take(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    _at: [f64; 3],
+    stack: &mut Option<crate::platform::ItemStack>,
+) {
+    let Some(s) = stack.as_ref() else {
+        return;
+    };
+    let block = lv.info(pos).map(|(b, _)| b);
+    let carried = block == Some(Block::MechanicalSaw)
+        && s.damage() == 0
+        && stacks::sequenced_progress(s).is_some();
+    if (s.components().is_some() || s.damage() != 0) && !carried {
+        return;
+    }
+    match block {
+        Some(Block::Basin) => basin::basin_take(lv, pos, stack),
+        Some(Block::MechanicalSaw) => saw::saw_take(lv, pos, stack),
+        Some(Block::Millstone) => millstone::millstone_take(lv, pos, stack),
+        _ => {}
     }
 }
 

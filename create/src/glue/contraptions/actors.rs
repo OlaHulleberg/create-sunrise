@@ -4501,7 +4501,7 @@ fn in_click_reach(
         };
         let step = facing.offset();
         let axis = (0..3).find(|&i| step[i] != 0).unwrap_or(1);
-        (add(key, step).map(f64::from), blocks, Some(axis))
+        (add(key, step).map(f64::from), blocks, Some((axis, step)))
     } else if let Some(blocks) =
         with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect::<Vec<_>>())
     {
@@ -4512,7 +4512,7 @@ fn in_click_reach(
         put_carried(lv, key, holder, carried);
         (origin, blocks, None)
     } else if let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, key) {
-        (pos, blocks, Some(1))
+        (pos, blocks, Some((1, [0; 3])))
     } else {
         return false;
     };
@@ -4523,15 +4523,17 @@ fn in_click_reach(
     ) else {
         return false;
     };
-    let mut lo = [i32::MAX; 3];
-    let mut hi = [i32::MIN; 3];
+    // `Contraption.bounds` starts as the unit cube at the anchor.
+    let anchor = swept.map_or([0; 3], |(_, a)| a);
+    let mut lo = anchor;
+    let mut hi = anchor.map(|v| v + 1);
     for o in &blocks {
         for i in 0..3 {
             lo[i] = lo[i].min(o[i]);
             hi[i] = hi[i].max(o[i] + 1);
         }
     }
-    if let Some(axis) = swept {
+    if let Some((axis, _)) = swept {
         let r2 = blocks
             .iter()
             .map(|o| {

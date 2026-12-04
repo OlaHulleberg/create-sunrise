@@ -311,10 +311,11 @@ deployers were not audited for packages (Create's own entity paths there). `./ru
 | A glued column on a turning bearing: oak fence gate, oak trapdoor, oak door, each clicked | Gate and trapdoor `open=true` (trapdoor sounds); the door's two halves `open=true` (`wooden_door.open`); all in the anchor's data and the saved structure |
 | A click on the structure's planks while holding wool | Nothing sent, nothing placed (`outcome=None`) |
 | After review: a 13-block glued arm along +z on a bearing at 1 rpm (`creative_motor{ScrollValue:1}`), a floor lever 11 blocks out, the player 4 blocks past the lever's circle at 345° and a stone wall between them and the bearing | Clicked as the arm came round at 347.7°: `powered` false → true (and back on a second pass). Server reach with Create's swept bounds: x and z −13..14, y 1..3, `d` 39 (5 + 10 + 27 − 3 without line of sight), distance 15.4, in reach; the earlier offset-extent reach would have been 14 and refused it |
-| After review: 99 ender pearls (limit 16) landing on an empty depot, with an in-place `ItemPlace::ItemEntity` take tried in `set_lent` | The extract inside the landing hook took 0 (`Err(Aborted(Ok(0)))`): the entity's stack is lent to the hook. The depot holds 16; the rest lies as 16, 16, 16, 16, 16 and 3. The probe was removed and every landing path named in API_GAPS |
+| After review: 99 ender pearls (limit 16) landing on an empty depot, with an in-place `ItemPlace::ItemEntity` take tried in `set_lent` | The extract inside the landing hook took 0 (`Err(Aborted(Ok(0)))`): the entity's stack is lent to the hook. The depot holds 16; the rest lay as 16, 16, 16, 16, 16 and 3 |
+| Second review: the take of an item past its stack limit deferred from `item_after_vertical_collision` to `entity_tick_post` (`ServerLevel::land`, `take_landed`); 99 ender pearls landing on an empty depot and on an empty basin | Depot holds 16 and basin 16; on each the rest stays one entity of `count: 83`. Each later tick is deferred again and takes nothing more. 10 cobblestone landing on another depot are taken in the hook as before (no deferral) |
 
 Logs and shots under `shots/t3/copycat-contraption-port-gaps/`: `copycat_e7_debug.log`, `contraption_click_debug.log`,
-`bearing_reach_debug.log`, `depot_inplace_probe_debug.log`, `nether_wool_step.png`, `moving_lever_on.png`,
+`bearing_reach_debug.log`, `depot_inplace_probe_debug.log`, `landing_after_tick_debug.log`, `nether_wool_step.png`, `moving_lever_on.png`,
 `moving_gate_trapdoor_door_open.png`, `bearing_arm_top.png`.
 
 Not tried: a sliding (train) door's double on a moving structure (unit-tested only), a dedicated server with a second

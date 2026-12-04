@@ -533,6 +533,7 @@ impl Hooks for Create {
     ) {
         if let HostSide::Server(host) = host {
             glue::equipment::entity_ticked(&*host, event.entity);
+            glue::processing::stacks::take_landed(host, event.dimension, event.entity);
         }
     }
 

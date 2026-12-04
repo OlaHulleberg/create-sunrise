@@ -358,6 +358,62 @@ mod tests {
         assert_eq!(o.flips.len(), 4);
     }
 
+    /// The glue gives `click` only the 3×3×3 blocks around the clicked one: every block a click
+    /// reads is among them, and the outcome is the same as with the whole structure.
+    #[test]
+    fn a_click_reads_only_the_blocks_next_to_it() {
+        let door = |half: &str, hinge: &str| {
+            props(&[
+                ("facing", "north"),
+                ("half", half),
+                ("hinge", hinge),
+                ("open", "false"),
+            ])
+        };
+        let mut b: Blocks = HashMap::new();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                b.insert([x, -1, z], ("minecraft:oak_planks", Vec::new()));
+            }
+        }
+        for (x, hinge) in [(0, "left"), (1, "right")] {
+            b.insert([x, 0, 0], ("create:train_door", door("lower", hinge)));
+            b.insert([x, 1, 0], ("create:train_door", door("upper", hinge)));
+        }
+        b.insert(
+            [0, 0, 2],
+            ("minecraft:lever", props(&[("powered", "false")])),
+        );
+        let trapdoor = props(&[("open", "false")]);
+        b.insert([2, 0, 2], ("minecraft:oak_trapdoor", trapdoor));
+        let cases = [
+            (Simple::Door, [0, 0, 0]),
+            (Simple::Door, [1, 1, 0]),
+            (Simple::Lever, [0, 0, 2]),
+            (Simple::Trapdoor, [2, 0, 2]),
+        ];
+        for (kind, at) in cases {
+            let near = |p: [i32; 3]| (0..3).all(|i| (p[i] - at[i]).abs() <= 1);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let read = |p: [i32; 3]| {
+                asked.borrow_mut().push(p);
+                b.get(&p).map(|(n, pr)| Moving {
+                    name: n,
+                    props: pr.as_slice(),
+                })
+            };
+            let whole = click(kind, at, &read);
+            assert!(asked.borrow().iter().all(|&p| near(p)), "{at:?}: {asked:?}");
+            let window: Blocks = b
+                .iter()
+                .filter(|(p, _)| near(**p))
+                .map(|(p, v)| (*p, v.clone()))
+                .collect();
+            assert!(whole.is_some());
+            assert_eq!(run(kind, at, &window), whole);
+        }
+    }
+
     #[test]
     fn a_trapdoor_or_gate_cycles_open() {
         let mut b = HashMap::new();
