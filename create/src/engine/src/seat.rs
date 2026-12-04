@@ -11,8 +11,7 @@ pub const PASSENGER_HEIGHT: f64 = HEIGHT as f64 + 1.0 / 16.0;
 
 /// `SeatEntity.getCustomEntitySeatOffset`: how much higher some mobs sit, by their type
 /// (`instanceof`: a cave spider is a spider, a magma cube a slime's sibling but no slime, a
-/// stray or a wither skeleton no skeleton). A package has no entity here, so its 3/32 is
-/// left out.
+/// stray or a wither skeleton no skeleton).
 pub fn custom_offset(kind: &str) -> f64 {
     let k = kind.strip_prefix("minecraft:").unwrap_or(kind);
     match k {
@@ -25,6 +24,7 @@ pub fn custom_offset(kind: &str) -> f64 {
         "cod" => f64::from(1.0f32 / 8.0),
         "tropical_fish" | "pufferfish" => f64::from(1.0f32 / 16.0),
         "salmon" => f64::from(1.0f32 / 24.0),
+        "create:package" => crate::package_entity::SEAT_OFFSET,
         _ => 0.0,
     }
 }

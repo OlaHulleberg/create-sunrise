@@ -12,6 +12,11 @@ use crate::kinetics::Axis;
 /// An axis-aligned box: `[min x, min y, min z, max x, max y, max z]`.
 pub type Aabb = [f64; 6];
 
+/// `AABB.intersects`: whether two boxes overlap, touching faces apart.
+pub fn overlaps(a: &Aabb, b: &Aabb) -> bool {
+    (0..3).all(|i| a[i] < b[i + 3] && a[i + 3] > b[i])
+}
+
 /// Where a structure stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {

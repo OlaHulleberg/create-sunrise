@@ -143,6 +143,110 @@ harness's headless Weston with the GPU renderer (Intel BMG G21, Vulkan, Discrete
 | The `in_enchanting_table` warning | The same DEBUG line read `in_enchanting_table -> Members([..., create:capacity, create:potato_recovery])` at `ServerDataLoad` and `ClientPacketReceived` on main and this head. The startup warning comes from the world-gen preload's early tag snapshot, before the datapack enchantment registry entries are attached; the authoritative snapshots have both Create enchantments and the table offers them. |
 | The multi-property shapes | The blocks loaded without a declaration warning. A sliding door's upper half answered the crosshair at `face: east`, `x = -47.8125` (the panel's sliding side, not the iron-door template's z-side); a fluid valve with `facing=up, axis_along_first=false` answered at `x = -43.0`, the full pole end of `FLUID_VALVE`; a wall nixie tube answered at `(-45.667, 101.895, 2.0)`, inside `NIXIE_TUBE_WALL`. |
 
+## Create's package entity (branch `t3/package-entity-port`, part of #294) in game on Dev `814d486`
+
+A dropped, thrown or placed package is now Create's package entity (`create:package`, a general entity row), not an
+item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glue/packages/entity.rs` its glue.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (500 glue tests, on the head rebased on #785) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1332 engine tests, 16 in `package_entity`) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `check --locked`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 tests) |
+
+Runs on 2026-12-04 in a creative world (single player, cheats on; survival where noted) on the harness's headless
+Weston with the GPU renderer, the mod built and staged by `hz_build`/`hz_stage`. Some runs had temporary DEBUG logs
+(the package's position, box, velocity and whether `LevelRef::entities_in` finds it), which are removed.
+
+| Case | Result |
+|---|---|
+| Drop a 12×12 package (5 diamonds) | A package entity, not an item; drawn as its box; a second dropped onto it stands on it |
+| `/give` of a package | Stays in the inventory (no entity from the fake item) |
+| Right-click a package with an empty hand | The box goes to the hand and the entity goes |
+| Hold use and release (throw) | Flies an arc (`v` 1.0 up, 1.7 forward at full strength), drags and falls as a living entity; lands in water and pops, dropping its contents |
+| Use on a block | Placed at the clicked point (12×12 and 10×8) |
+| Sneak-use in survival | Opened: the box goes, 3 gold ingots given |
+| Punch (survival), an arrow from above, TNT two blocks off | Broken, the contents dropped |
+| `/damage` `in_fire`, then `on_fire` | Set burning; then 0.15 a hit, gone after about 30 hits counting the burning's own, the contents dropped |
+| Drop onto a depot | Drawn to its middle, then held by the depot (`HeldItem` the package) |
+| Drop onto a chute over a chest | In the chest |
+| Drop onto a floor funnel over a chest | In the chest |
+| Drop onto a running belt | Drawn in, onto the belt, carried to its end, and thrown off it as a package again |
+| Drop onto a seat | Seated, at 63.506 on a seat at y 63 (the seat's height and Create's 3/32) |
+| Survival throw (full strength, pitch 80) from a block beside a chute into it, on the rebased head | The package used up; in the chest; chat "Player52972 has reached the goal [Nothing but net]" and the toast (`10-chute-throw-advancement.png`) |
+| A package falling from section y 4 into y 3 | Before the fix, `entities_in` around it no longer found it; with a re-file on a section change, it does (the first version teleported out and back; since the review, see below) |
+| The final build (no DEBUG logs): place, then right-click with an empty hand | Placed at (1.5, 63, 116.41); taken back into the hand |
+| Teleported into a lava source | Before the fix nothing happened; with `lavaHurt` ported it is gone within 20 waits and its contents dropped |
+| Placed on a stone block over a lava source's spot, the stone then set to lava | Stays standing on the lava (recorded in `API_GAPS.md`); with the stone set to air it falls |
+| Placed in a fire block | Not set burning after 20 waits (the fire's `entityInside` doesn't reach it) |
+| Placed on a magma block | Not hurt after 200 waits |
+| Dropped through two cobwebs | On the floor below within 12 waits; a pig in the same kind of webs stays stuck at y 65.8 |
+
+After the review of #783 (on the fix commit; the checks above re-run on it and pass with the counts shown). The
+style's box now drives the port's own checks (in-wall, standing on and pushing packages, the blocks it is in,
+placing); the section it is filed under is kept and, at the end of a tick that leaves it in another, it is set back
+and teleported once; sneak-opening draws ten crumbs on the client; the state is written only when it changes. Runs
+marked "probe" were on builds with temporary DEBUG logs, removed since; the others on the committed build.
+
+| Case | Result |
+|---|---|
+| 12×12, 10×12, 10×8, 12×10 and a rare package placed against a two-high wall's lower block (probe) | None pops; they stand at x 25.625 (12 wide) and 25.6875 (10 wide), the style's half width off the wall |
+| The same styles placed against the underside of a one-high ceiling (probe) | None pops; all come to rest on the floor under it (`21-ceiling.png`) |
+| 10×8, 12×10, 10×12 placed against a two-high wall's upper block | None pops, but each hangs at y 64, on the lower block, with a gap under it (`26-wall-final.png`): the level's 1×1 box overlaps the wall by 3/16. With the blocks under that overlap removed it falls to the floor. Recorded under `entity_size` in `API_GAPS.md` |
+| Two placements in the same column 1.5 s apart | Both placed; clicked at once, the second is refused while the first is still in its scan box, as Create's `useOn` scan does |
+| A 10×8 placed to fall onto a 12×12 | Rests at y 63.75, the 12×12's own top (`24-stacked.png`) |
+| A full throw from z 102.5 to 112.5 (across a section border) | A box search around where it landed finds it |
+| Sneak-use of a package, survival (probe) | Opened; the client's DEBUG log shows ten item particles added, half a block along the look; too small and fast for the screenshot. The look is read from the rotation: `view_vector` is server-only, which a first probe showed |
+| Sneak-use of a package, survival | Opened: 4 redstone given |
+| An `entity_size` listener (probe) | Asked for mobs from world load; never for a package loaded, placed, dropped or thrown, on either thread, matched by the ids `spawn` returned. The listener is left out; recorded in `API_GAPS.md` as a Sunrise bug against the hook's doc |
+| F3+B (probe) | No outline is drawn for a package. No other entity was in view to compare, so this isn't recorded as a gap |
+
+Not tried since the review: a package carried across a section border by a block's centring alone (the re-file
+runs at the end of every tick, whatever moved it).
+
+After the second review (rebased on #786, then #787; the checks above re-run and pass with the counts shown). A riding package
+isn't re-filed (a teleport would take it off its seat): it forgets its section and is filed again once off. Its
+section is known from its spawn. Spawn eggs in a box hatch. The cases below ran on a build whose only difference from
+the commit is two DEBUG lines in the spawn egg code, removed since.
+
+| Case | Result |
+|---|---|
+| A package dropped onto a seat on a train's deck, the train assembled at station A and sent to B (`create_debug station ... go B`) | It rides at seat height (y ≈ 104.4) from x 177 to 222.5, across the section borders at x 176, 192 and 208, and stays with the train |
+| The train disassembled at B | The package sits on the placed seat (222.5, 104.506); a box search three blocks wide finds it. With the seat removed it drops onto the deck and is still found |
+| A full throw across z 112 | A box search limited to z ≥ 112 finds it |
+| Sneak-open of a box holding 2 pig spawn eggs, a cow egg named "Bessie" and 3 stone (on that build, before eggs took their own data) | One pig at the block before the player (27.5, 63, 105.5); one pig egg, the named cow egg and the stone given back. The log showed the pig egg's default `minecraft:entity_data` as `{id: "minecraft:pig"}` and the cow egg's own `minecraft:custom_name` |
+| A box holding a chicken egg broken by `/damage` | A chicken at the box's block, no egg dropped |
+| The committed head, rebased on #787: a full throw, then sneak-open of a box with a sheep egg and 2 apples | Found past z 112; a sheep at the block before the player, the apples given back |
+
+After the third review: an egg hatches as `EntityType.spawn(level, stack, ...)` makes it. Its kind is the stack's own
+`minecraft:entity_data` `id`, else the item's default; the mob takes the stack's `minecraft:custom_name`
+(`set_custom_name`) and its data without `id` and `UUID` (`merge_nbt`). Checks re-run and pass with the counts
+above. In game on the build of the fix (the commit differs only by `cargo fmt`):
+
+| Case | Result |
+|---|---|
+| Sneak-open of a box holding a cow egg named "Bessie", a pig egg with `{id: "minecraft:pig", NoAI: 1b}`, a sheep egg with `{id: "minecraft:sheep", Age: -24000}` and a pig egg with `{id: "minecraft:chicken"}` | A cow named Bessie, a pig with `NoAI` 1b, a baby sheep (`Age` -23968 when read), and a chicken (no second pig); all four eggs used up |
+
+Screenshots under `shots/t3-package-entity-port/`: `01-dropped-stack.png`, `02-thrown.png`, `03-placed.png`,
+`04-punched-open.png`, `05-burning.png`, `06-depot.png`, `07-seat.png`, `08-belt.png`,
+`10-chute-throw-advancement.png`, `11-final-build.png`, `12-fire-block.png`, `13-lava.png`; since the review
+`21-ceiling.png`, `24-stacked.png`, `26-wall-final.png` (`20-wall.png` shows four 12×12s, and the particles aren't visible in `22`).
+
+Found in game and recorded in `API_GAPS.md`: `entity_size` is never asked for the package (a pig is), so every
+package has the type's 1×1 box; the blocks' `step_on`, `fall_on` and `entity_inside` don't fire for it (a pig on the
+same depot fires `step_on`), so fire blocks, magma and cobwebs leave it alone; `move_by` leaves it in its old entity
+section, and a teleport to the spot it is at doesn't move it to the new one.
+
+Not done: a chain conveyor's drop (`Out::Fell`; hanging a package on a chain isn't ported), an ejector with a package
+on its plate, and a dedicated server with a second player were not tried. Fans, crushing wheels, saws, drills and
+deployers were not audited for packages (Create's own entity paths there). `./run.sh fuzz check` was not run.
+
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
 The deployer's removal record and the crushing wheel's controller lookup are now the record of the level the

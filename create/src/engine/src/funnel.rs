@@ -303,8 +303,13 @@ pub fn filter_slot(facing: Dir, shape: Option<BeltShape>, side: Dir) -> Option<[
 /// on the open side of its opening (the centre moved a quarter block toward its back), seen
 /// along its facing.
 pub fn past_opening(pos: [i32; 3], facing: Dir, at: [f64; 3]) -> bool {
+    past_opening_by(pos, facing, at, 0.25)
+}
+
+/// [`past_opening`] with the opening `inset` in from the centre (a package's is an eighth).
+pub fn past_opening_by(pos: [i32; 3], facing: Dir, at: [f64; 3], inset: f64) -> bool {
     let o = facing.offset();
-    let open = [0, 1, 2].map(|i| f64::from(pos[i]) + 0.5 - f64::from(o[i]) * 0.25);
+    let open = [0, 1, 2].map(|i| f64::from(pos[i]) + 0.5 - f64::from(o[i]) * inset);
     let i = match facing.axis() {
         crate::kinetics::Axis::X => 0,
         crate::kinetics::Axis::Y => 1,

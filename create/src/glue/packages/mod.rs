@@ -19,12 +19,12 @@
 //! Other blocks' automation (hoppers, funnels, chutes) reaches a packager's box and a port's
 //! packages through block entity slots mirroring them (`automation`).
 //!
-//! Left out, for want of API:
-//! - A dropped package is an item, not Create's package entity (`PackageEntity`, API_GAPS.md).
+//! A package in the world is Create's package entity (`entity`).
 
 mod automation;
 pub mod body;
 mod box_draw;
+pub mod entity;
 mod frog_draw;
 mod frog_target;
 mod inv;
@@ -161,11 +161,18 @@ pub fn parcel(stack: ItemStack) -> Parcel<ItemStack> {
     }
 }
 
-/// `Block.popResource` / `PackageEntity.fromItemStack`: the stack drops as an item at `at`.
+/// `Block.popResource`: the stack drops as an item at `at` (a package's becomes a package,
+/// `entity`).
 fn drop_stack(lv: &mut ServerLevel<'_>, at: [f64; 3], stack: ItemStack) {
     let _ = lv
         .level
         .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+}
+
+/// `ChainConveyorBlockEntity.drop`: a package off a chain is set down half a block under where
+/// it hung (`PackageEntity.fromItemStack`).
+fn fall(lv: &mut ServerLevel<'_>, at: [f64; 3], stack: ItemStack) {
+    entity::set_down(lv, [at[0], at[1] - 0.5, at[2]], stack);
 }
 
 /// The kinetic network's chains of the conveyor at `pos`: the conveyors it joins turn with it.
@@ -249,6 +256,7 @@ impl Subsystem for Packages {
         let _ = DUST_PARTICLE.set(r.particle_key("minecraft:dust"));
         let _ = HAPPY.set(r.particle_key("minecraft:happy_villager"));
         automation::register(r);
+        entity::register(r);
         port_screen::register(r);
         station_ports::register(r);
         for &b in Block::ALL.iter().filter(|&&b| is_packager(b) || is_port(b)) {
@@ -271,6 +279,18 @@ impl Subsystem for Packages {
         {
             crate::create_log!("[create] the chain conveyor's drawing part was refused: {e:?}");
         }
+    }
+
+    fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
+        entity::entity_renderers(renderers);
+    }
+
+    fn entity_interact(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::EntityInteractEvent<'_>,
+    ) -> Option<InteractionResult> {
+        entity::interact(host, event)
     }
 
     fn standalone_models(&self, models: &mut Vec<String>) {
@@ -847,6 +867,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             }
             Out::PackagerDone(_) => {}
             Out::Drop(at, p) => drop_stack(lv, at, p.stack),
+            Out::Fell(at, p) => fall(lv, at, p.stack),
             Out::Caught(pos) => crate::glue::advancements::award_placer(lv, pos, "frogport"),
         }
     }
@@ -958,6 +979,7 @@ fn block_moved(
     is: Option<Block>,
 ) {
     let mut drops: Vec<([f64; 3], ItemStack)> = Vec::new();
+    let mut fell: Vec<([f64; 3], ItemStack)> = Vec::new();
     match was {
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
@@ -986,7 +1008,7 @@ fn block_moved(
                 pk.chains.remove(pos, &mut ev);
                 for e in ev {
                     if let chain::Event::Drop(at, p) = e {
-                        drops.push((at, p.stack));
+                        fell.push((at, p.stack));
                     }
                 }
                 joined
@@ -1042,6 +1064,9 @@ fn block_moved(
     }
     for (at, s) in drops {
         drop_stack(lv, at, s);
+    }
+    for (at, s) in fell {
+        fall(lv, at, s);
     }
 }
 
@@ -2276,7 +2301,7 @@ fn chain_command(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], on: bool) -
     sync_far(dim, a);
     sync_far(dim, b);
     for (at, s) in drops {
-        drop_stack(lv, at, s);
+        fall(lv, at, s);
     }
     match (ok, on) {
         (true, true) => format!("chain {a:?} - {b:?}"),

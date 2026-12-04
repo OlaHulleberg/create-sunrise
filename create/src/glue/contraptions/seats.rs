@@ -180,7 +180,7 @@ fn leashed(lv: &ServerLevel<'_>, player: EntityRef) -> Option<EntityRef> {
     })
 }
 
-fn is_seat(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+pub(crate) fn is_seat(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     lv.create_block(pos).is_some_and(dye::is_seat)
 }
 
@@ -383,9 +383,9 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `SeatBlock.updateEntityAfterFallOn`: a living mob that lands on a free seat, standing in its
-/// block, sits down.
-fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef, landed: bool) {
+/// `SeatBlock.updateEntityAfterFallOn`: a living mob or a package that lands on a free seat,
+/// standing in its block, sits down.
+pub(crate) fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef, landed: bool) {
     let kind = kind_of(lv, e);
     if e.vehicle(&*lv.host).is_some() || kind == "minecraft:player" {
         return;
@@ -393,7 +393,8 @@ fn seat_inside(lv: &mut ServerLevel<'_>, pos: [i32; 3], e: EntityRef, landed: bo
     let occupied = SEATS.with_borrow(|s| s.contains_key(&(lv.dim, pos)));
     let feet = e.position(&*lv.host).unwrap_or_default();
     let on_ground = landed || e.on_ground(&*lv.host).unwrap_or(false);
-    if !seat::sits_down(pos, &kind, feet, on_ground, false, occupied) || lv.host.mob(e).is_none() {
+    let living = lv.host.mob(e).is_some() || kind == crate::glue::packages::entity::KIND;
+    if !seat::sits_down(pos, &kind, feet, on_ground, false, occupied) || !living {
         return;
     }
     sit_down(lv, pos, e);

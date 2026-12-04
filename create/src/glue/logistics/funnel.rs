@@ -8,6 +8,8 @@ use super::super::world::with_world;
 use super::belt::{belt_segment, insert_into_from};
 use super::info_at;
 use super::items::{self, face, random_angle, upright};
+use crate::glue::names::Named as _;
+use crate::glue::owned::LevelLists as _;
 use crate::platform::{Direction, HostBlockStates, StateConstraint};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
@@ -602,19 +604,28 @@ fn extract_in_front(
     max: (u32, bool),
 ) -> Option<Option<bool>> {
     let (at, v) = create_engine::funnel::output(pos, facing);
-    // An item still in the way: wait (`lastObserved`, `getEntityOverflowScanningArea`: the
-    // funnel's own block, and the block below for any but a floor funnel).
+    // An item or package still in the way: wait (`lastObserved`,
+    // `getEntityOverflowScanningArea`: the funnel's own block, and the block below for any but a
+    // floor funnel).
     let low = if facing == Dir::Up { 0.0 } else { 1.0 };
-    let near = items::items_in(
-        lv,
-        [
-            f64::from(pos[0]),
-            f64::from(pos[1]) - low,
-            f64::from(pos[2]),
-        ],
-        pos.map(|v| f64::from(v) + 1.0),
-    );
-    if !near.is_empty() {
+    let lo = [
+        f64::from(pos[0]),
+        f64::from(pos[1]) - low,
+        f64::from(pos[2]),
+    ];
+    let hi = pos.map(|v| f64::from(v) + 1.0);
+    let blocked = lv
+        .level
+        .entities_in(&*lv.host, lo, hi)
+        .unwrap_or_default()
+        .into_iter()
+        .any(|e| {
+            matches!(
+                e.kind(&*lv.host).map(|k| k.name(&*lv.host)).as_deref(),
+                Some("minecraft:item" | crate::glue::packages::entity::KIND)
+            )
+        });
+    if blocked {
         return Some(Some(false));
     }
     let Some(stack) = take_filtered(lv, pos, behind, side, max) else {

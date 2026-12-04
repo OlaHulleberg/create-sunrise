@@ -1700,7 +1700,10 @@ fn launch_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: [f64; 3]) {
         if unmovable(lv, e)
             || matches!(
                 kind.as_str(),
-                "minecraft:item" | "minecraft:player" | "minecraft:experience_orb"
+                "minecraft:item"
+                    | "minecraft:player"
+                    | "minecraft:experience_orb"
+                    | crate::glue::packages::entity::KIND
             )
         {
             continue;
