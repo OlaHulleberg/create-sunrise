@@ -72,15 +72,24 @@ pub(super) fn client_reset() {
 /// holds the glue or the quill (the server sends only then): forgotten on a change of level and
 /// when the hand holds neither, so a save never crops with another level's glue or a stale list.
 pub(super) fn client_tick(host: &dyn crate::platform::ClientHost) {
-    let dimension = host.dimension().to_string();
+    let dimension = host.dimension();
+    let moved = SEEN_IN.with_borrow_mut(|seen_in| {
+        if seen_in.as_deref() == Some(&*dimension) {
+            return false;
+        }
+        let first = seen_in.is_none();
+        *seen_in = Some(dimension.to_string());
+        !first
+    });
+    if SEEN.with_borrow(Option::is_none) {
+        return;
+    }
     let holding = host.local_player().is_some_and(|player| {
         held(host, player, Hand::Main).is_some_and(|s| {
             let name = s.item().name(host);
             name == ITEM || name == crate::glue::schematics::QUILL
         })
     });
-    let moved =
-        SEEN_IN.with_borrow_mut(|d| d.replace(dimension.clone()).is_some_and(|d| d != dimension));
     if moved || !holding {
         SEEN.with_borrow_mut(|s| *s = None);
     }
