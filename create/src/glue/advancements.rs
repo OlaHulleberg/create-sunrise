@@ -350,9 +350,8 @@ pub(crate) fn gauge_tick(host: &mut dyn crate::platform::ClientHost, pos: [i32; 
     }
 }
 
-/// `BlockEntityConfigurationPacket.handle`'s checks on a client's message naming a block (its
-/// position as three words): not a spectator or an adventure player, the block loaded and
-/// within 20 blocks of reach. The player's level and the position.
+/// `BlockEntityConfigurationPacket.handle`'s checks (`maxRange` 20) on a client's message naming
+/// a block (its position as three words). The player's level and the position.
 fn configured(host: &dyn ServerHost, player: PlayerRef, data: &[u8]) -> Option<(String, [i32; 3])> {
     let w: Vec<i32> = data
         .as_chunks::<4>()
@@ -361,16 +360,7 @@ fn configured(host: &dyn ServerHost, player: PlayerRef, data: &[u8]) -> Option<(
         .map(|b| i32::from_le_bytes(*b))
         .collect();
     let pos = [*w.first()?, *w.get(1)?, *w.get(2)?];
-    if player.is_spectator(host) != Some(false) || player.may_build(host) != Some(true) {
-        return None;
-    }
-    let dimension = player.dimension(host)?.to_string();
-    let at = player.entity().position(host)?;
-    let d2: f64 = (0..3)
-        .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
-        .sum();
-    let loaded = host.level(&dimension)?.is_loaded(host, pos);
-    (loaded && d2 <= 25.0 * 25.0).then_some((dimension, pos))
+    Some((super::net::configurable(host, player, pos, 20.0)?, pos))
 }
 
 /// `GaugeObservedPacket`: `StressGaugeBlockEntity.onObserved`.

@@ -258,9 +258,6 @@ fn rad(deg: f32) -> f32 {
     deg / 180.0 * std::f32::consts::PI
 }
 
-/// `setHangingPose`: from the posed head and the bind poses of the body, arms and legs (in
-/// [`PARTS`] order), their hanging poses. `left` is whether the hanging arm is the left one;
-/// `time` is client ticks with the partial tick.
 /// Whether a player may hang from a chain. A dedicated server kicks a floating player who can't
 /// fly; Create's riding packet resets the floating counters, which the API can't (`API_GAPS.md`).
 pub fn may_ride(dedicated_server: bool, may_fly: bool) -> bool {
@@ -273,6 +270,9 @@ pub fn hanging_arm(left: bool) -> [f32; 3] {
     [-rad(150.0), 0.0, side * rad(15.0)]
 }
 
+/// `setHangingPose`: from the posed head and the bind poses of the body, arms and legs (in
+/// [`PARTS`] order), their hanging poses. `left` is whether the hanging arm is the left one;
+/// `time` is client ticks with the partial tick.
 pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
     let [
         mut head,

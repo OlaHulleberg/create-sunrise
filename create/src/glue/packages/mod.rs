@@ -2333,16 +2333,13 @@ fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
     let target = [pos[0] + k[0], pos[1] + k[1], pos[2] + k[2]];
-    if !riding::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) {
+    let Some(dimension) = net::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) else {
         return;
-    }
+    };
     let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
     if length >= (MAX_CHAIN_LENGTH + 1.0).powi(2) {
         return;
     }
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-        return;
-    };
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
@@ -2351,9 +2348,13 @@ fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     {
         return;
     }
+    let reversed = with(lv.dim, |pk| {
+        pk.chains.conveyors.get(&pos).map(|c| c.reversed)
+    });
     if !chain_command(&mut lv, pos, target, false).starts_with("unchained ") {
         return;
     }
+    chain_break_effect(&mut lv, pos, k, reversed.unwrap_or(false));
     if !super::items::creative(&*lv.host, player) {
         let mut cost = chain::chain_cost(k).max(0) as u32;
         while cost > 0 {
@@ -2377,6 +2378,23 @@ fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         1.0,
         None,
     );
+}
+
+/// `spawnDestroyParticles` for `chainDestroyed`'s effect: chain block particles along the chains.
+fn chain_break_effect(lv: &mut ServerLevel<'_>, pos: [i32; 3], k: [i32; 3], reversed: bool) {
+    let (Some(&key), Some(chain)) = (
+        BLOCK_PARTICLE.get(),
+        lv.host.block_state_id("minecraft:iron_chain"),
+    ) else {
+        return;
+    };
+    let options = crate::platform::ParticleOptions::simple(key);
+    let stats = chain::connection_stats(pos, k, reversed);
+    for at in chain::points_along_chains(pos, &stats, chain::destroy_particles(k)) {
+        let _ = lv
+            .level
+            .send_particles(&mut *lv.host, &options, Some(chain), at, [0.0; 3], 0.0, 1);
+    }
 }
 
 /// A packager's, port's or conveyor's state, for tests.

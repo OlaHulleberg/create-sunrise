@@ -416,8 +416,9 @@ A use on a chain conveyor's wheel or chain with a wrench in either hand gets on
 (`ChainConveyorInteractionHandler.onUse`, `ChainConveyorRidingHandler`); a sneaking use takes the chain off
 (`ChainConveyorConnectionPacket`). The rules are `create_engine::chain_riding` and `create_engine::server_speed`, the
 glue `create/src/glue/packages/riding.rs`. Each client picks the arm a rider hangs by in `humanoid_setup_anim`
-(`PlayerSkyhookRenderer.afterSetupAnim`), raises that hand with a registered arm pose (`get_arm_pose`,
-`arm_pose_transform`) so its wrench is drawn in it, and hangs the body from it in `living_model_posed`. A dedicated
+(`PlayerSkyhookRenderer.afterSetupAnim`) and moves both arms where `setHangingPose` puts them there, poses them
+with two registered arm poses (`get_arm_pose`, `arm_pose_transform`) so the items in both hands are drawn in them, and
+hangs the body from the hanging arm in `living_model_posed`. A dedicated
 server refuses the ride to a player who can't fly (see `API_GAPS.md`).
 
 Two rounds on 2026-12-04 with the harness (`HZ_ID=chain-riding`, headless Weston, GPU renderer): the mod staged by
@@ -455,9 +456,12 @@ Round 2, the build at this branch's head unless the row says otherwise, with `al
 | Dedicated server, survival rider (`r3-refused-bar.png`) | Pass: the ride is refused on the client before it pulls the rider up: the action bar reads "Chain riding needs flight on a dedicated server", the player stays at y 67, takes no damage (no `hurt` event) and isn't kicked over 30 seconds. An earlier build that refused only on the server let the rider rise to y 70 before the answer came, and the drop hurt 2 to 5 |
 | Dedicated server, creative rider (build before the client-side refusal) | Pass: rode for 70 seconds without a kick; the watcher draws them hanging with the wrench raised (`r2-dedz-1.png`) |
 | Watcher on the LAN guest's client, the owner riding with the wrench in the main hand (`r2-cz-3.png`), then in the off hand (`r2-offz-2.png`) (build before the client-side refusal) | Pass: the hanging pose is drawn, so `humanoid_setup_anim` fires for remote players. The wrench is in the raised hand and nothing is drawn at the waist |
-| Dedicated server, creative rider with the wrench in the main hand and a frogport in the off hand, watched (`r3-twohand-3zz.png`) | Fail for the frogport: the wrench is in the raised hand, but the frogport is drawn between the legs, where vanilla's pose puts the off hand, not in the swung arm (see `API_GAPS.md`) |
+| Dedicated server, creative rider with the wrench in the main hand and a frogport in the off hand, watched, on the build before the other arm's pose (`r3-twohand-3zz.png`) | Fail for the frogport: the wrench is in the raised hand, but the frogport is drawn between the legs, where vanilla's pose puts the off hand, not in the swung arm |
+| The same with the other arm's pose (`r4-farz-4.png` from the front, `r4-farz-1.png` from the side, the watcher on a block at the rider's height) | Pass: the frogport is in the swung arm's hand. A DEBUG log (removed) showed, per frame, `get_arm_pose` for both hands, then `arm_pose_transform` with the same player, then `humanoid_setup_anim` with the arms at their bind positions (±5, 2) |
 | The same ride in third person on the rider's own client (`r3-f5.png`) | The local rider is drawn hanging below the chain, seen from beneath |
-| Sneaking use with a wrench on the chain, survival, after a ride and a sneak dismount (build before the client-side refusal) | Pass: the chain comes off, on the server (`Chains: [I; 0]`) and on the client (`r2-unhooked.png`), and 3 iron chains come back, `getChainCost` of an 8-block chain. Create's `chainDestroyed` also sends a break effect (`chainDestroyedEffectToSend`), which the port's removal leaves out. Not tried in creative |
+| Sneaking use with a wrench on the chain, survival, after a ride and a sneak dismount (build before the client-side refusal) | Pass: the chain comes off, on the server (`Chains: [I; 0]`) and on the client (`r2-unhooked.png`), and 3 iron chains come back, `getChainCost` of an 8-block chain |
+| The same with the break effect, watched (`r4-break-1.png` before, `r4-break-2.png` 0.3 s after) | Pass: the chain is gone and chain block particles fall along where both strands hung (`spawnDestroyParticles`) |
+| The same in creative | Pass: the chain comes off and no chains are given |
 
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
