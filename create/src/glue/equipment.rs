@@ -19,8 +19,8 @@
 //! The diving boots sink the local player on its client (`DivingBootsItem
 //! .accelerateDescentUnderwater`, from its movement input and its velocity and ground flag);
 //! their hold on swimming (`HeavyBootsOnPlayerMixin`: `isUnderWater` false, so no
-//! sprint-swimming) is left out, and `verticalCollision` against a ceiling is a block shape just
-//! over the player's box. Netherite diving boots stride and jump through lava
+//! sprint-swimming) is `can_start_swimming`, and `verticalCollision` against a ceiling is a
+//! block shape just over the player's box. Netherite diving boots stride and jump through lava
 //! (`LavaSwimmingMixin`) wherever the body travels; that hook has no host, so the server keeps
 //! each wearer's sprint and eyes as its last tick left them, and the client the local player's.
 //!
@@ -232,6 +232,20 @@ pub(crate) fn player_steering() -> bool {
 
 pub(crate) fn wears_diving_boots(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
     matches!(gear_of(host, stack), Gear::Boots(_))
+}
+
+/// `HeavyBootsOnPlayerMixin.create$noSwimmingWithHeavyBootsOn`: a diving boots wearer is never
+/// under water to the swim checks, so it neither starts swimming nor sprints in deep water.
+pub(crate) fn can_start_swimming(
+    host: &dyn crate::platform::Host,
+    event: &crate::platform::CanStartSwimmingEvent,
+) -> Option<bool> {
+    let boots = host
+        .living(event.player.entity())
+        .and_then(|l| l.equipment(host, EquipmentSlot::Feet));
+    boots
+        .is_some_and(|b| wears_diving_boots(host, &b))
+        .then_some(false)
 }
 
 /// `DivingBootsItem.accelerateDescentUnderwater` for the local player, on its client (which

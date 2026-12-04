@@ -353,6 +353,9 @@ impl Subsystem for Decor {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        for block in [Block::MetalGirder, Block::MetalGirderEncasedShaft] {
+            r.block_part(states::key(block), girders::GirderPart);
+        }
         clicks::register(r);
         place::register(r);
         items::register(r);
@@ -461,13 +464,9 @@ impl Subsystem for Decor {
         }
     }
 
-    /// Girders and encased shafts shape themselves again (`updateShape`), a peculiar bell looks
-    /// at what is under it, metal scaffolding at what holds it.
+    /// A peculiar bell looks at what is under it, metal scaffolding at what holds it.
     fn neighbor_changed(&self, dim: usize, pos: [i32; 3], state: u32) {
         match block_of(state).map(|(b, _)| b) {
-            Some(Block::MetalGirder | Block::MetalGirderEncasedShaft) => {
-                with(dim, |d| d.girder_checks.push(pos))
-            }
             Some(Block::PeculiarBell) => with(dim, |d| d.bell_checks.push(pos)),
             Some(b) if scaffolding::BLOCKS.contains(&b) => {
                 with(dim, |d| d.scaffold_checks.push(pos))

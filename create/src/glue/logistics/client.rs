@@ -8,6 +8,7 @@ use super::super::states;
 use super::BELT_COLOR;
 use super::items::stack_of;
 use crate::glue::names::Named as _;
+use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
@@ -103,6 +104,7 @@ thread_local! {
 
 /// The client left its world: forget depots and belts.
 pub fn reset_logistics() {
+    GLIDE.set(false);
     CLIENT.with_borrow_mut(|c| {
         c.depots.clear();
         c.sliding.clear();
@@ -866,8 +868,42 @@ fn launch_local_player(host: &mut dyn ClientHost, s: &ejector::Shown) {
     let _ = player
         .entity()
         .set_pos(&mut *host, [p[0] + 0.5, p[1] + 1.0, p[2] + 0.5]);
+    // A thrown player in an elytra keeps three quarters of the throw, looks up along the ejector
+    // and deploys it, here at its next tick's start and on the server (`EjectorElytraPacket`).
+    let elytra = wears_elytra(host, player);
+    let m = if elytra { m.map(|v| v * 0.75) } else { m };
     let _ = player.entity().set_delta_movement(&mut *host, m);
     super::super::advancements::ejector_launched(host, s.pos, s.h, s.v);
+    if elytra {
+        let _ = host.set_local_rotation(create_engine::mounted::y_rot(facing), -35.0);
+        GLIDE.set(true);
+        let data: Vec<u8> = s.pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+        super::super::net::send_to_server(host, EJECTOR_ELYTRA, &data);
+    }
+}
+
+thread_local! {
+    /// The local player was thrown in an elytra and deploys it at its next tick's start.
+    static GLIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `EjectorBlockEntity.deployElytra` for the local player thrown since its last tick
+/// (`start_local_player_gliding` is called from `player_tick_pre`).
+pub fn deploy_elytra(host: &mut dyn ClientHost, player: crate::platform::PlayerRef) {
+    if host.local_player() == Some(player) && GLIDE.replace(false) {
+        let _ = host.start_local_player_gliding();
+    }
+}
+
+/// Client to server: the local player's glider deployed on ejector `pos` (`EjectorElytraPacket`).
+pub const EJECTOR_ELYTRA: &str = "create:ejector_elytra";
+
+/// `player.getItemBySlot(EquipmentSlot.CHEST).getItem() instanceof ElytraItem`.
+fn wears_elytra(host: &dyn ClientHost, player: crate::platform::PlayerRef) -> bool {
+    let h: &dyn crate::platform::Host = host;
+    h.living(player.entity())
+        .and_then(|l| l.equipment(h, crate::platform::EquipmentSlot::Chest))
+        .is_some_and(|s| s.item().name(h) == "minecraft:elytra")
 }
 
 fn depots_from_server(data: &[u8]) {

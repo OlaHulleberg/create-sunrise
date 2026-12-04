@@ -25,8 +25,9 @@
 //! panels' `targetedByLinks` (each link's `LinkedGauges` in Create).
 //!
 //! A panel is relocated from its screen's move button (`relocate`, `moveTo`). The block entity
-//! publishes active-panel outlines (`FactoryPanelBlockEntity.getShape`). Collision is empty
-//! for entities; the SDK cannot distinguish Create's entity-free collision context.
+//! publishes active-panel outlines (`FactoryPanelBlockEntity.getShape`), which
+//! `getCollisionShape` gives an entity-less query and refuses with empty to a query for an
+//! entity.
 
 use super::super::items;
 use super::super::server::ServerLevel;

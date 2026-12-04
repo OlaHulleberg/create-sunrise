@@ -526,6 +526,15 @@ impl Hooks for Create {
         glue::equipment::feet_changed(&*host, event);
     }
 
+    /// `HeavyBootsOnPlayerMixin`: diving boots keep their wearer from starting to swim.
+    fn can_start_swimming(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::CanStartSwimmingEvent,
+    ) -> Option<bool> {
+        glue::equipment::can_start_swimming(host, event)
+    }
+
     fn entity_tick_post(
         &self,
         host: HostSide,
