@@ -1215,8 +1215,8 @@ pub fn provide_line(
                 rows: None,
             };
         }
-        // ScoreboardDisplaySource (and the death counter's synthetic objective): the smallest
-        // first, as many as the target has rows (a lectern's eight to a page).
+        // ScoreboardDisplaySource (and the death counter's synthetic objective): the largest first,
+        // as many as the target has rows (a lectern's eight to a page).
         (Source::Scoreboard | Source::DeathCount, Reading::Scores(e)) => {
             let rows = stats.rows.max(0) as usize
                 * if target == Target::Lectern {
@@ -1225,7 +1225,7 @@ pub fn provide_line(
                     1
                 };
             let mut e = e.clone();
-            e.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            e.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             e.truncate(rows);
             return Line {
                 text: None,
@@ -4124,7 +4124,7 @@ mod tests {
             (2, "Alice".into()),
             (9, "Carol".into()),
         ]);
-        // The smallest first, as many as the target has rows.
+        // The largest first, as many as the target has rows.
         let mut config = Config::default();
         let line = provide_line(
             Source::Scoreboard,
@@ -4135,10 +4135,10 @@ mod tests {
             &Lang::EN_US,
         );
         let entries = line.entries.clone().unwrap();
-        assert_eq!(entries, vec![(2, "Alice".into()), (5, "Bob".into())]);
+        assert_eq!(entries, vec![(9, "Carol".into()), (5, "Bob".into())]);
         // `valueFirst` false: the name, then the (shortened) number.
         let flap = provide_flap_text(Source::Scoreboard, &config, &line, &Lang::EN_US);
-        assert_eq!(flap[0], vec!["Alice ", "2", " "]);
+        assert_eq!(flap[0], vec!["Carol ", "9", " "]);
         // A full number keeps its digits after the name.
         config.format = 1;
         let text = provide_text(
@@ -4148,7 +4148,7 @@ mod tests {
             Target::Sign { hanging: false },
             &Lang::EN_US,
         );
-        assert_eq!(text, vec!["Alice 2 ", "Bob 5 "]);
+        assert_eq!(text, vec!["Carol 9 ", "Bob 5 "]);
         // ValueList_false_0: the name first, a gap, then the number and its suffix.
         let mut b = Board::default();
         b.set_status(true, 3, 1);

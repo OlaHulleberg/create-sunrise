@@ -224,8 +224,9 @@ pub(super) fn choice(source: Source) -> Option<(&'static str, &'static [&'static
 }
 
 /// Whether the source's choice sits on the first row (`isFirstLine`), where a label would.
+/// A scoreboard's Objective text box takes the first line and its Format the second.
 fn choice_on_first_row(source: Source) -> bool {
-    !source.single_line()
+    !source.single_line() && source != Source::Scoreboard
 }
 
 fn choice_value<'a>(config: &'a mut Config, key: &str) -> &'a mut i32 {

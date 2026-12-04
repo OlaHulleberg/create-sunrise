@@ -106,6 +106,7 @@ pub mod shapes;
 pub mod soul;
 pub mod spout;
 pub mod states;
+pub mod station_map;
 pub mod steam;
 pub mod stock;
 pub mod symmetry;

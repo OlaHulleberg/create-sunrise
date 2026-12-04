@@ -10,11 +10,15 @@
 //! here (Create's `TrackTargetingBehaviour.targetDirection`, set from the placing player's
 //! look): the flag is turned by the assembly direction last used, else the track's positive way.
 //! The flag's sounds (`CONTRAPTION_DISASSEMBLE` as it starts up, `CONTRAPTION_ASSEMBLE` as it
-//! settles down) play from the client draw that steps its chase.
+//! settles down) play from the station's client tick (`StationBlockEntity.tick`), whether or not
+//! it is drawn.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::platform::{BlockEntityDrawContext, ClientHost, Compound, Tag};
+use crate::platform::{
+    BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost,
+    Compound, Tag,
+};
 use create_engine::track::TrackShape;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -130,9 +134,10 @@ thread_local! {
 #[derive(Clone, Copy, Debug)]
 struct Flag {
     value: f32,
+    /// The value at the last tick, for the frame's partial tick.
+    shown: f32,
     target: f32,
-    at: f64,
-    /// When it last started chasing (for the wiggle), and whether it has settled.
+    /// The chase reached its target.
     settled: bool,
 }
 
@@ -342,47 +347,53 @@ fn y_rot(d: [i32; 2]) -> f32 {
     }
 }
 
-/// The flag's value now, chasing its target by 0.1 a tick (`LerpedFloat.linear().chase(t, 0.1,
-/// LINEAR)`), whether it is still moving, and the two sound moments of `StationBlockEntity.tick`:
-/// the flag starting up, and its lowering past a sixth of the way.
-fn flag_now(pos: [i32; 3], target: f32, now: f64) -> (f32, bool, bool, bool, bool) {
+/// `StationBlockEntity.tick`'s client half: the flag chases its target by 0.1 a tick
+/// (`LerpedFloat.linear().chase(t, 0.1, LINEAR)`). Returns the two sound moments: the flag
+/// starting up, and its lowering past a sixth of the way. A station first seen starts at rest
+/// with the flag down (`startWithValue(0)`).
+pub fn tick_flag(pos: [i32; 3], target: f32) -> (bool, bool) {
     FLAGS.with_borrow_mut(|m| {
         let f = m.entry(pos).or_insert(Flag {
-            value: target,
-            target,
-            at: now,
+            value: 0.0,
+            shown: 0.0,
+            target: 0.0,
             settled: true,
         });
-        let dt = (now - f.at).max(0.0) as f32;
-        let mut value = if f.value < f.target {
-            (f.value + 0.1 * dt).min(f.target)
-        } else {
-            (f.value - 0.1 * dt).max(f.target)
-        };
+        f.shown = f.value;
         let current_target = f.target;
         let was_above = f.value > 0.15;
         let mut disassemble = false;
-        // `tick`: a new target only once the last is reached (or from 0).
-        if (f.target == 0.0 || value == f.target) && target != f.target {
+        // A new target only once the last is reached (or from 0).
+        if (f.target == 0.0 || f.value == f.target) && target != f.target {
             f.target = target;
             f.settled = false;
             disassemble = target > 0.0;
         }
-        f.value = value;
-        f.at = now;
-        let assemble = current_target == 0.0 && was_above != (value > 0.15);
-        if value == f.target && !f.settled && dt > 0.0 {
-            // One more frame to draw the end of the wiggle.
+        f.value = if f.value < f.target {
+            (f.value + 0.1).min(f.target)
+        } else {
+            (f.value - 0.1).max(f.target)
+        };
+        let assemble = current_target == 0.0 && was_above != (f.value > 0.15);
+        if f.value == f.target {
             f.settled = true;
-            return (value, true, f.target > 0.0, disassemble, assemble);
         }
-        value = f.value;
-        (value, !f.settled, f.target > 0.0, disassemble, assemble)
+        (disassemble, assemble)
     })
 }
 
-/// Whether the station at `pos` (with data `nbt`) is moving its flag: drawn again every
-/// frame, not kept. A station first seen shows its flag where it is.
+/// The flag's value on this frame: between the last two ticks by the frame's partial tick, the
+/// way `flag.getValue(partialTick)` reads it, and whether it is chasing up and still unsettled.
+fn flag_frame(pos: [i32; 3], partial: f32) -> (f32, bool, bool) {
+    FLAGS.with_borrow(|m| {
+        m.get(&pos).map_or((0.0, false, true), |f| {
+            let t = partial.clamp(0.0, 1.0);
+            (f.shown + (f.value - f.shown) * t, f.target > 0.0, f.settled)
+        })
+    })
+}
+
+/// The station at `pos` (with data `nbt`) is moving its flag: drawn again every frame, not kept.
 pub fn animating(pos: [i32; 3], nbt: &Compound) -> bool {
     let Some(Tag::Compound(c)) = nbt.get(&KEY.into()) else {
         return false;
@@ -397,6 +408,12 @@ pub fn animating(pos: [i32; 3], nbt: &Compound) -> bool {
     })
 }
 
+/// The client chunk holding the station left: its flag state goes, so a station seen again
+/// starts from rest rather than where it was.
+pub fn chunk_unloaded(chunk: [i32; 2]) {
+    FLAGS.with_borrow_mut(|m| m.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (chunk[0], chunk[1])));
+}
+
 fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ModelRef> {
     let id = crate::platform::Identifier::parse(id).ok()?;
     host.render_assets().model(&id).ok()
@@ -408,6 +425,53 @@ fn play(host: &dyn ClientHost, event: &str, at: [f64; 3], volume: f32, pitch: f3
         .with_volume(volume)
         .with_pitch(pitch);
     host.play_local_sound(&sound, 0);
+}
+
+/// `StationBlockEntity.tick` on the client: the flag's chase and its two sounds, whether or not
+/// the station is drawn.
+pub struct StationFlag;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for StationFlag {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for StationFlag {
+    fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
+        let Some((pos, target)) = event
+            .subject
+            .with_view(|v| {
+                if v.state().block()
+                    != super::super::states::key(create_engine::Block::TrackStation)
+                {
+                    return None;
+                }
+                let nbt = v.nbt();
+                let Tag::Compound(c) = nbt.get(&KEY.into())? else {
+                    return None;
+                };
+                let s = Shown::of(c)?;
+                Some((
+                    v.position(),
+                    if s.present || s.assembling { 1.0 } else { 0.0 },
+                ))
+            })
+            .flatten()
+        else {
+            return;
+        };
+        let host = event.subject.host();
+        let (disassemble, assemble) = tick_flag(pos, target);
+        if !disassemble && !assemble {
+            return;
+        }
+        let center = pos.map(|v| f64::from(v) + 0.5);
+        if disassemble {
+            play(&*host, "create:contraption_disassemble", center, 1.0, 2.0);
+        }
+        if assemble {
+            play(&*host, "create:contraption_assemble", center, 0.75, 1.5);
+        }
+    }
 }
 
 /// `StationRenderer.renderSafe` for the station at `pos` with data `nbt`.
@@ -424,16 +488,7 @@ pub fn draw(
         return;
     };
     let assembly = s.assembling && !s.present;
-    let target = if s.present || s.assembling { 1.0 } else { 0.0 };
-    let (value, _, chasing_up, disassemble, assemble) =
-        flag_now(pos, target, draw.animation_time());
-    let center = pos.map(|v| f64::from(v) + 0.5);
-    if disassemble {
-        play(host, "create:contraption_disassemble", center, 1.0, 2.0);
-    }
-    if assemble {
-        play(host, "create:contraption_assemble", center, 0.75, 1.5);
-    }
+    let (value, chasing_up, settled) = flag_frame(pos, draw.partial());
     let flag = if assembly {
         FLAG_ASSEMBLE
     } else if value > 0.75 {
@@ -447,10 +502,7 @@ pub fn draw(
     let flipped = s.track[0] * clockwise[0] + s.track[2] * clockwise[1] > 0;
     // `transformFlag`: up to 90° over the first fifth, then a wiggle while it settles upward.
     let mut progress = (value * 5.0).min(1.0).powi(2);
-    if chasing_up
-        && !FLAGS.with_borrow(|m| m.get(&pos).is_some_and(|f| f.settled))
-        && progress == 1.0
-    {
+    if chasing_up && !settled && progress == 1.0 {
         let wiggle = (value - 0.2) / 0.8;
         progress += ((wiggle * std::f32::consts::TAU * 4.0).sin() / 8.0) / (8.0 * wiggle).max(1.0);
     }
@@ -530,4 +582,38 @@ fn valid_bogey_offset(i: i32, count: usize, bogeys: &[i32]) -> bool {
         return false;
     }
     !bogeys.iter().any(|j| i >= j - 2 && i <= j + 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_station_first_seen_with_a_train_rises_from_zero() {
+        let pos = [1, 64, 1];
+        // `flag.startWithValue(0)`, then the first tick starts the chase up with the sound.
+        assert_eq!(tick_flag(pos, 1.0), (true, false));
+        assert_eq!(flag_frame(pos, 0.0).0, 0.0);
+        for _ in 0..10 {
+            assert_eq!(tick_flag(pos, 1.0), (false, false));
+        }
+        let (value, chasing, settled) = flag_frame(pos, 0.0);
+        assert_eq!(value, 1.0);
+        assert!(chasing && settled);
+        // Lowering past a sixth of the way plays the assemble sound once.
+        let mut assembled = false;
+        for _ in 0..12 {
+            assembled |= tick_flag(pos, 0.0).1;
+        }
+        assert!(assembled);
+        assert_eq!(tick_flag(pos, 0.0), (false, false));
+    }
+
+    #[test]
+    fn a_flag_moves_ten_percent_a_tick() {
+        let pos = [2, 64, 2];
+        tick_flag(pos, 1.0);
+        assert!((flag_frame(pos, 1.0).0 - 0.1).abs() < 1e-6);
+        assert!((flag_frame(pos, 0.5).0 - 0.05).abs() < 1e-6);
+    }
 }

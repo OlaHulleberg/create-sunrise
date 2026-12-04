@@ -45,6 +45,8 @@ pub struct Railway {
     pub dropped_schedules: Vec<(Place, Schedule)>,
     /// Stations taken away, for the glue to drop their map markers.
     pub removed_stations: Vec<Place>,
+    /// A station's markers on filled maps, by map id (`MapItemSavedDataMixin`'s table).
+    pub station_markers: HashMap<i32, Vec<crate::station_map::Marker>>,
     /// The level's day time and the stations with a redstone signal, as the glue read them
     /// before the tick (the schedules' `TimeOfDayCondition`, `StationPoweredCondition`).
     pub day_time: i64,

@@ -4,8 +4,9 @@
 //!
 //! Create also reports the client's graphics, the operating system, memory, CPU and graphics
 //! cards. The API names no graphics adapter, renderer or graphics mode, so the Graphics section
-//! is left out; the System Information section has the OS family, architecture and thread count
-//! `std` gives.
+//! is left out; the System Information section has the OS family, plus `Architecture` and
+//! `Threads`, which are the port's additions from `std`. `Memory`, `Total Memory` and `CPU` are
+//! left out.
 
 use super::net;
 use super::subsystem::{CommandCall, Subsystem};

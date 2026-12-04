@@ -9,12 +9,12 @@ mod platform;
 
 use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
-    ChunkLoadEvent, ChunkUnloadEvent, ClientHost, ClientLevelUnloadEvent, ClientTickPostEvent,
-    EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
-    EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
-    InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
-    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, MapDecorationsEvent,
-    ModContainerViewersEvent,
+    ChunkLoadEvent, ChunkUnloadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelUnloadEvent,
+    ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent,
+    EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
+    LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent,
+    LevelWriteHost, LivingDropsEvent, MapDecorationsEvent, ModContainerViewersEvent,
     MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
     PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
     Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
@@ -306,6 +306,16 @@ impl Hooks for Create {
     fn map_decorations(&self, host: &dyn ClientHost, event: &mut MapDecorationsEvent<'_>) {
         for s in SUBSYSTEMS {
             s.map_decorations(host, event);
+        }
+    }
+
+    fn client_chunk_unload(
+        &self,
+        _host: &mut dyn ClientHost,
+        event: &mut ClientChunkUnloadEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.client_chunk_unload(event.chunk);
         }
     }
 

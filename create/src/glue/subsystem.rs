@@ -298,6 +298,9 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// `Hooks::client_chunk_unload`: a client chunk left the view.
+    fn client_chunk_unload(&self, _chunk: [i32; 2]) {}
+
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 

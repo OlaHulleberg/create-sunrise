@@ -25,7 +25,6 @@
 //! The sources' colours (the boiler's bars, the gauges' marks) ride their text as coloured runs
 //! (`display::coloured`): signs and lecterns' books show them, boards and nixie tubes take the
 //! plain text, as Create's `getString()`. Display translations use the process's game language.
-//!
 
 mod bulb;
 pub(crate) mod carried;

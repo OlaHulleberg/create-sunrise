@@ -168,10 +168,13 @@ API, and remove it once the API has it and the port uses it.
   10 ticks before the next swing, so a creative player's held click doesn't go on to break the block behind it;
   nothing in the API writes it. Create uses: a mixin accessor on vanilla `Minecraft`
   ([`PackageClientInteractionHandler.java:32`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageClientInteractionHandler.java#L32)). Not filed.
-- **A machine's graphics adapter, driver/backend and graphics mode**: nothing in the API names the GPU,
-  renderer or backend version, or reads vanilla's graphics mode, so `/create debuginfo` has no Graphics
-  section. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend and the graphics mode
-  option ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109)). Not filed.
+- **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API
+  names the GPU, renderer or backend version, reads vanilla's graphics mode, the process's used and total memory, or
+  the CPU model and frequency, so `/create debuginfo` has no Graphics section and its System Information has no
+  `Memory`, `Total Memory` or `CPU` lines. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend,
+  the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
+  ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),
+  [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). Not filed.
 
 ## Testing
 
