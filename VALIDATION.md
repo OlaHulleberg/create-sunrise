@@ -40,6 +40,59 @@ the mod staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=smb2`), a 
 
 Screenshots: `/root/hz/shots/t3-port-small-movement-block-gaps/`.
 
+## Basins, spouts, drains and hose pulleys answer `FLUIDS`; pumps reach other blocks' handlers (branch `t3/create-fluids-capability-pumps`) in game on Dev `814d486`
+
+Basins (`CombinedTankWrapper` of inputs and outputs, `enforceVariety`), spouts (all sides but down), item drains (all
+but up, no insertion) and hose pulleys (no side or the pipe side, `HosePulleyFluidHandler` with its infinite source)
+answer `FLUIDS`, journaled per store (`Store::{Basin, Spout, Drain, Hose}`) so an abort puts them back and a save meanwhile
+writes the committed contents. A pump's end that is none of Create's blocks but has a block entity whose `FLUIDS`
+answers on that side is a tank to the pipe network (`FluidPropagator.hasFluidCapability`); a cauldron, with no block
+entity, stays an open end. The creative tank's fill and drain, the boiler's water-only check (`isWater`) and
+`BOILER_CAPACITY`, and the insert pre-check moved into the engine (`fluid_handler.rs`).
+
+Checks on the final head (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
+`check`, `clippy --all-targets -- -D warnings`, `cargo test` (504 glue tests, including
+`a_basin_fills_its_inputs_and_an_abort_empties_them_again`, `a_spout_takes_and_gives_and_an_item_drain_only_gives`,
+`a_pump_fills_and_drains_another_block_s_tank_through_its_handler`, `a_block_without_a_block_entity_is_no_handler`) and
+`cargo test -p create-engine` (1340 engine tests, including
+`a_hose_pulley_s_tank_goes_back_on_an_abort_and_a_save_meanwhile_writes_it_as_committed`); in `create/src/engine/`,
+`fmt --check`, `check` and `clippy`; `cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486);
+`tools/create-data` (fmt, check, clippy, 63 tests, `registry --check`); `tools/create-fuzz/rust` (fmt, clippy, 173
+tests). `./run.sh fuzz check`: not run.
+
+One world on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player (creative), headless Weston with the GPU
+renderer (`hz814.sh`, `HZ_ID=t3-fluids-capability-pumps`), reloaded twice. A temporary `/create_debug fluidprobe`
+(removed before the commit) drove `FLUIDS` through the game's capability lookup: a nested transaction that commits
+inside a root that aborts, then a committed insert of 500 and extract of 200. Each pump rig: source, pipe, pump, pipe,
+target, driven by a creative motor through a cogwheel.
+
+| Case | Result |
+|---|---|
+| `fluidprobe` on a basin | 4 tanks; the nested insert undone by the root abort; committed: input tank holds 300 |
+| `fluidprobe` on a spout; from below | the same pattern; no `FLUIDS` on the down side |
+| `fluidprobe` on an empty item drain | insert 0, extract 0 |
+| `fluidprobe` on a hose pulley's pipe side; its north side | nested `(500, 300)` undone by the abort, insert 500, extract 200; north: no `FLUIDS` |
+| Pump: creative water tank into a basin | `Input [{water 1000}, {}]`, kept after the reloads |
+| Pump: creative water tank into a spout | `SpoutTank water 1000`, kept after the reloads |
+| Pump: creative water tank into an item drain | the drain stays empty (no insertion, as Create) |
+| Pump: an item drain holding 1500 water into a fluid tank | the tank holds 1500, the drain 0 |
+| Pump: creative water tank into a tank under a steam engine | `BoilerState Supply: 8.0` |
+| Pump: a full water cauldron into a tank | the cauldron empties, the tank holds 1000 |
+| Pump: creative water tank into an empty cauldron | stays empty (no block entity, not replaceable: Create pumps nothing into it) |
+| Pump: a hose pulley over a 75-block lava pool into a tank | 9 blocks cleared, 66 sources left, 7864 in the tank and 1128 in the hose |
+
+Over a water pool the sources seemed endless: DEBUG logs showed each bucket clearing a block, which vanilla refills
+between sources over a source floor; lava, which doesn't, showed the count. The hose's tank can hold more than 1500
+after a pull, as `drainInternal`'s `setFluid`.
+
+Screenshots under `/root/hz/shots/t3/create-fluids-capability-pumps/`: `hose-lava-pump-tank.png`,
+`rigs-basin-spout-drain-boiler.png`.
+
+Not done: another mod's tank or pipe (none installed; the foreign handler is covered by the `FakeHost` tests); fluids
+from other mods carried by the engine (a fluid id the engine doesn't know isn't moved; rendering them needs no new API);
+the packager edge cases (unpacking at once or refusing a second package, `can_place_item` for the legacy slots, saving
+the committed state, a packager broken mid-transaction); a hopper into a packager twice in one tick.
+
 ## A cart's contraption encoded at save (branch `t3/attachment-codecs-contraption-shape-updates`)
 
 The cart rider's structure attachment now holds the live structure and is encoded by its codec when the rider is
