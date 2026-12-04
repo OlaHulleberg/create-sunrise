@@ -31,12 +31,10 @@
 //! `draw::scroll`), and reach their `MovingInteractionBehaviour`: contraption controls, levers,
 //! wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`), a deployer (a wrench
 //! turns its mode, anything else swaps the player's stack with its) and a depot (its stack and
-//! the player's swap). A click on any other of its blocks does nothing.
+//! the player's swap). A click on one of its seats seats the player, unless a wrench is in hand
+//! (`moving_seats`). A click on any other of its blocks does nothing.
 //!
 //! Not ported yet:
-//! - Sitting on a moving structure's seats (`Contraption.seats`, `addSittingPassenger`); a
-//!   stand-in the server moves to the seat, as a carriage's seats have (`trains::riding`), would
-//!   carry the rider.
 //! - Opening a moving structure's chests and barrels (`MountedItemStorage.handleInteraction`'s
 //!   chest menu over the carried items); a blockless mod menu whose slots are backed by the
 //!   structure entity's `ENTITY_ITEMS` handler (`MenuSlotPlace::EntityItems`) would show them.
