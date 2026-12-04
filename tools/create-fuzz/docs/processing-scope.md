@@ -395,13 +395,11 @@ Three more differences show in the sweeps alone, none with a case here (against 
   the port's next 200th game tick (`glue/processing/basin.rs`, `backup_check`), 20 ticks apart in
   the smallest one (seed 217949 shrunk: 219 against 199).
 
-Two differences of the port cannot be seen here. A belt handing a stack to a basin is told all nine
+One difference of the port cannot be seen here. A belt handing a stack to a basin is told all nine
 inputs are room (`glue/processing/mod.rs`, `belt_input_room`) where Java's `insertItemStacked` asks
 `BasinInventory.insertItem` (`DirectBeltInputBehaviour.java:76`); the real insertion refuses the
 same, so the stack waits at the belt's end on both, and a full stack, a stack of 60 and a full one
-with another item beside it all match. A broken basin's waiting items appear at the block's middle
-(`glue/processing/mod.rs`, `spill_removed`) where `Block.popResource` scatters them
-(`BasinBlockEntity.java:228`), and drops compare within the range their origin spreads them over.
+with another item beside it all match.
 
 A depot merges nothing into its stack (`DepotBehaviour.allowMerge`, set only by
 `enableMerging`), so a basin spouting into one holds its second result at the spout until the

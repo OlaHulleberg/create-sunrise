@@ -1056,6 +1056,14 @@ mod tests {
     }
 }
 
+/// Where `Block.popResource` starts an item at `pos` (`BasinBlockEntity.destroy`): the block's
+/// middle moved by `Mth.nextDouble(random, -0.25, 0.25)` for each of the three `draws` (x, y, z),
+/// and down half an item's height (0.125).
+pub fn pop_resource_position(pos: [i32; 3], draws: [f64; 3]) -> [f64; 3] {
+    let jitter = |i: usize| f64::from(pos[i]) + 0.5 + (draws[i] * 0.5 - 0.25);
+    [jitter(0), jitter(1) - 0.125, jitter(2)]
+}
+
 #[cfg(test)]
 mod flow_source_tests {
     use super::*;
@@ -1096,6 +1104,14 @@ mod flow_source_tests {
 #[cfg(test)]
 mod admits_tests {
     use super::*;
+
+    #[test]
+    fn a_popped_resource_starts_within_a_quarter_block_of_the_middle_and_below_it() {
+        assert_eq!(
+            pop_resource_position([10, 64, -3], [0.0, 0.5, 0.75]),
+            [10.25, 64.375, -2.375]
+        );
+    }
 
     fn same(a: &&str, b: &&str) -> bool {
         a == b

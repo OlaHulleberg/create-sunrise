@@ -153,7 +153,7 @@ impl Run {
     }
 
     /// A basin gone: the game spills its container's slots (`Containers.dropContents`), and
-    /// what waited at its spout is spawned at the basin's middle (`spill_removed`).
+    /// what waited at its spout is popped out (`Block.popResource`, `spill_removed`).
     pub(super) fn basin_removed(&mut self, pos: Pos) {
         let slots = self.basin_slots.remove(&pos).unwrap_or_default();
         let waiting = self
@@ -164,9 +164,8 @@ impl Run {
         for (item, count) in slots.into_iter().flatten() {
             self.drop_item_stack(pos.map(f64::from), &item, count);
         }
-        let middle = pos.map(|v| f64::from(v) + 0.5);
         for (item, count) in waiting {
-            self.spawn_item(middle, [0.0; 3], &item, count);
+            self.pop_resource(pos, &item, count);
         }
     }
 

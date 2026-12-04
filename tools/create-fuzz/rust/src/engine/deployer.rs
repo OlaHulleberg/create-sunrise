@@ -899,8 +899,7 @@ impl Run {
     }
 
     /// `spill_removed` for a deployer gone (`DeployerBlockEntity.discardPlayer`): its fake
-    /// player's stacks, then its overflow, dropped from below its eyes. The glue's removal
-    /// effects can only put a still stack there (`spawn_item`), not throw it.
+    /// player's stacks, then its overflow, thrown from below its eyes (`Player.drop`).
     pub(super) fn deployer_removed(&mut self, p: Pos, old: u32) {
         let overflow: Vec<deployer::Stack> = self
             .deployer_overflow
@@ -917,8 +916,11 @@ impl Run {
             .removed_deployers
             .remove(&p)
             .unwrap_or_default();
-        let mut at = deployer::fake_position(p, facing, dp.activated);
-        at[1] -= deployer::DROP_BELOW_EYES;
+        let eyes = deployer::fake_position(p, facing, dp.activated);
+        // Where the throw starts. Its motion is random in Java and none here, and a removal after
+        // the entity pass is compared on position and motion (`take_exact`), so such a case
+        // differs on the motion.
+        let (at, _) = deployer::thrown_drop(eyes, 0.0, 0.0);
         for st in deployer::discarded(&dp, overflow) {
             self.spawn_item(at, [0.0; 3], &st.item, st.count);
         }
