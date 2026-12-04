@@ -85,11 +85,12 @@ server or second player, sounds (no audio device), `create-data compile`, and `.
 ## The chain tag, keeper close, ejector glider and map marker nits (Part of #294, branch `t3/burn-down-lane12`) in game on Dev `814d486`
 
 The review follow-ups on #788, #791, #793 and #794: `RIDEABLE` reads `create:chain_rideable` through `host.tags()`
-(and the hover that starts a ride reads the same tag); the dedicated server's refusal is a translated key the
+(and the hover that starts a ride reads the same tag, while sneaking to take a chain off reads `c:tools/wrench`, as
+`ChainConveyorInteractionHandler.isWrench`); the dedicated server's refusal is a translated key the
 client sets with `set_translations`; the other arm's roll is `hanging_other_roll(left, time)` rather than a cached
 per-player value; `wears_elytra` reads the chest item's `minecraft:glider` component; girder tracks share one
 helper and the water tick is scheduled even when a neighbour can't be read; the keeper's order packet uses
-`net::configurable(.., 20)` and closes only the keeper menu; station markers keep the station's name, check the
+`net::configurable(.., 20)` and closes the open menu as `PackageOrderRequestPacket.applySettings` does; station markers keep the station's name, check the
 256 limit before a same-target replacement, and unmark only on target and name.
 
 Checks on the final head (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,

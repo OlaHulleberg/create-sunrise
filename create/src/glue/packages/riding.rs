@@ -36,7 +36,7 @@ pub(super) const SERVER_KIND: &str = "create:chain_riding_server";
 pub(super) const BEAT: &str = "create:server_speed";
 
 /// The item tag Create checks (`AllItemTags.CHAIN_RIDEABLE`, `#c:tools/wrench`).
-const RIDEABLE: &str = "create:chain_rideable";
+pub(super) const RIDEABLE: &str = "create:chain_rideable";
 
 /// `maxRange` of the riding packet: twice `maxChainConveyorLength` (Create's default 32).
 const MAX_RANGE: f64 = 64.0;
@@ -85,7 +85,12 @@ pub(super) fn reset_client() {
 
 /// Whether `stack` is in the item tag [`RIDEABLE`].
 pub(super) fn in_rideable_tag(host: &dyn Host, stack: &ItemStack) -> bool {
-    let Ok(tag) = Identifier::parse(RIDEABLE) else {
+    in_item_tag(host, stack, RIDEABLE)
+}
+
+/// Whether `stack` is in the item tag `tag`.
+pub(super) fn in_item_tag(host: &dyn Host, stack: &ItemStack, tag: &str) -> bool {
+    let Ok(tag) = Identifier::parse(tag) else {
         return false;
     };
     let tags = host.tags();

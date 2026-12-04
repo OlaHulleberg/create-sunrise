@@ -494,22 +494,6 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
 }
 
-/// `ServerPlayer.closeContainer`, only while the stock keeper's request menu is the open one.
-fn close_request_menu(host: &mut dyn ServerHost, player: PlayerRef) {
-    let open = {
-        let host: &dyn Host = host;
-        player
-            .container_menu(host)
-            .and_then(|m| m.kind(host))
-            .flatten()
-            .as_deref()
-            == Some(MENU)
-    };
-    if open {
-        crate::glue::close_menu(host, player.uuid());
-    }
-}
-
 fn order(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -534,7 +518,7 @@ fn order(
                 None,
             );
         }
-        close_request_menu(lv.host, player);
+        crate::glue::close_menu(lv.host, player.uuid());
         super::for_ticker(pos, || {
             super::program_requester(lv, player, &order, address)
         });
