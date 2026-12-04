@@ -5,6 +5,10 @@ Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 
 (`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
 tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
+In game on `814d486`: see "The pin moved to Dev `814d486`" and "`/create debuginfo`" below. `tools/create-fuzz/`'s Rust checks were run on
+
+In game on `814d486`: see "A crack on one part of a belt, wheel or curve" and "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+
 In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
@@ -59,6 +63,13 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `create/` | `cargo +1.99.1 check` and `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (451 glue tests) |
 | `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1275 engine tests) |
+
+| `create/` | `cargo +1.99.1 test` | Pass (460 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1277 engine tests) |
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1267 engine tests) |
+
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1272 engine tests) |
 | `create/` | `cargo sunrise-mod check` | Pass (`814d486a73` SDK) |
 | `create/` | `cargo sunrise-mod build` | Pass (native library and `.smod` package) |
 | `create/` | `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
@@ -71,6 +82,20 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --release --all-targets -- -D warnings` | Pass |
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
+
+## Stress derails need a real coupling stress (#750 follow-up, branch `cs-integrator-derail-kinds`)
+
+In game on Dev `814d486`: a track of 21 blocks, the tightest curve the game accepts (radius 8, from (620,500) to (628,508)), an S-bend (4 across, 10 along), a slope (3 up over 12), and two stations (`shots/derail-kinds/`). The train is three two-bogey carriages. The coupling stress was logged from a temporary line in `Train::travel`, not committed.
+
+| Case | Result |
+|---|---|
+| Station A to station B through the curve, the S-bend and the slope at top speed | Arrived on the slope at B. The largest coupling stress was 0.31 (0.34 for a second train over the same track). No stress derail. |
+| Return trip B to A, and two or more laps | Not run, and not this change: after arriving at B, `create_debug station ... go A` returned true and the train stayed (`derailed`, `nav` and `speed` unchanged, `station` still B). Origin/main `afbfd276` on the same rig does exactly the same, so the debug command's second leg does not start with or without this branch. |
+| Portal crossing both ways at top speed | A round trip through the nether link ended with the train back at its station; I did not see it in transit. The engine test for the portal run passes. |
+| Two trains crash (the second runs into the first standing at B) | Both derailed and crashed. |
+| Save, quit, reload (twice) | Both trains read back derailed and crashed, with no station reported while crashed. |
+| Wrench on a crashed train, and on a moving train | Not run: the control tool's crosshair never lands on a carriage (`looking-at` reports no entity), so a wrench click cannot be sent. The change is that a derailed train is no longer refused for the speed its crash left (0.5); a moving train that is not derailed is still refused, as before. |
+| Stress derail with three carriages across a junction | Not run (covered by the engine test). |
 
 ## A handler insert takes the tunnel's slot at the outermost commit (#741 follow-up, branch `cs-integrator-tunnel-commit`)
 
@@ -129,7 +154,97 @@ The last case is the limit found: the port's placed source still flows, because 
 
 Unit test: `a_filled_over_block_drops_its_resources_without_breaking` — a torch replaced by the water state drops `minecraft:torch` at the block's centre, `destroy_block` is never called, and the cell holds the water state.
 
+## A double click's gather leaves the ghost-item menus alone (#737 row U, branch `ghost-menu-pick-all-guard`)
 
+Checks in `create/` on 814d486: `cargo sunrise-mod check` pass, `cargo +1.99.1 fmt --check` pass,
+`cargo +1.99.1 clippy --locked --all-targets -- -D warnings` pass, `cargo +1.99.1 test --locked`
+pass (460 glue tests), `cargo +1.99.1 test --locked -p create-engine` pass (1282 engine tests,
+including `a_hotbar_slot_holds_the_menu_only_while_it_is_the_selected_one`),
+`cargo-sunrise-mod-814d486 build` pass.
+
+In game on Dev `814d486`, a headless Xvfb client (llvmpipe, 1280x720, GUI scale 3) in a creative world.
+A double click needs two window mouse presses within 250 ms, and `sunrise-ctl click-slot`/`click-at`
+send one click each, so the two presses were sent with XTest (`libXtst` through Python `ctypes`) at the
+slot's window pixels. The mod menus were opened from the hand, their ghost slots filled with a click on a
+carried stack, and the player kept a 64 and a 5 stack of oak planks (or two filters, two controllers, two
+schedules) for the gather.
+
+Create at `b62e837`: `GhostItemMenu.canTakeItemForPickAll` (`foundation/gui/menu/GhostItemMenu.java:41`)
+returns `slotIn.container == playerInventory`, so a ghost slot never feeds the gather;
+`HeldItemGhostItemMenu.canTakeItemForPickAll` (`HeldItemGhostItemMenu.java:40-42`) also refuses
+`isInSlot(slot.index)`, the hotbar slot holding the item the menu was opened for; and the attribute filter
+refuses its selected slot 37 (`AttributeFilterMenu.java:100-104`). The menus at `b62e837` are
+`FilterMenu.java:15`, `AttributeFilterMenu.java:25` and `PackageFilterMenu.java:14` (all through
+`AbstractFilterMenu.java:12`), the held-item `LinkedControllerMenu.java:16` and `ScheduleMenu.java:16`, and
+the plain ghost menus `BlueprintMenu.java:33`, `FactoryPanelSetItemMenu.java:20` and
+`RedstoneRequesterMenu.java:25`.
+
+The port opens four of them as menus (`create/data/create/sunrise/menu/`): `create:filter`,
+`create:attribute_filter`, `create:linked_controller` and `create:schedule`. The package filter is the stock
+glue's own screen with no menu, and the blueprint, requester and factory-panel menus are not ported, so
+there is no ghost slot there to guard.
+
+On `main` before the change every ghost menu already kept its ghost items on a double click, because
+`menu_slot_rules` sets `may_pickup = false` for the menu's `Main` container
+(`items/filter_screen.rs:544-555`, `items/controller_screen.rs:88-97`, `trains/schedule_screen.rs:388-398`).
+The game asks `canTakeItemForPickAll` only after that pickup rule allows the slot: a temporary debug line in
+`pick_all_keeps_the_held` showed the hook asked for the player slots (`create:filter` slot 3,
+`create:attribute_filter` slot 5, `create:linked_controller` slot 3, `create:schedule` slot 5) and never for
+the ghost slots, on the client's prediction thread; the line was removed. What `may_pickup` does not cover is
+the slot holding the item itself: `HeldItemGhostItemMenu` refuses it, and a filter, attribute filter or
+schedule stacks, so the client's predicted gather takes it until the server's own click (which already
+refuses it, `ghost_menu::Menu::pickup_all`) corrects the menu. `create:linked_controller` has
+`max_stack_size: 1` (`data/create/sunrise/item/linked_controller.json`), so a gather can never add one and
+never asks.
+
+The change: `menu_pick_all` on the filter and attribute filter menus (`FilterScreen`) and on the schedule
+(`ScheduleMenu`) refuses the gather from the player slot the player's hotbar holds. Both it and the server's
+own click ask the engine's `ghost_menu::keeps_held` (`HeldItemGhostItemMenu.isInSlot`), so the prediction and
+the server decide the held slot with one rule.
+
+| Case | Result |
+|---|---|
+| List filter, ghost plank 1, 64 and 5 oak planks, empty cursor, double click the 5 | Cursor 64, the 64 stack 5, the ghost plank 1: the ghost slot gave nothing up, and an ordinary gather still works (`shots/ghost-pick-all/01-filter-before.png`, `02-filter-after.png`) |
+| Attribute filter, reference ghost plank 1 and selected ghost name tag 1, the same two stacks, double click the 5 | Cursor 64, the 64 stack 5, both ghost slots kept (`05-attribute-before.png`, `06-attribute-after.png`) |
+| Linked controller, ghost plank 1, 64 and 5 planks, double click the 5 | Cursor 64, the 64 stack 5, the ghost plank 1 (`07-controller-ghost-before.png`, `08-controller-ghost-after.png`) |
+| List filter with a second filter in the inventory, double click the second | Cursor 1 filter, the second slot empty, the held filter still in the hotbar: the gather left it (`03-filter-held-before.png`, `04-filter-held-after.png`) |
+| Schedule with a second schedule in the inventory, double click the second | Cursor 1 schedule, the held schedule still in the hotbar (`13-schedule-held-before.png`, `14-schedule-held-after.png`). The menu's item-condition ghost slots were not populated: the editor's item slot needs an item instruction, and the shared `menu_slot_rules` refuses the menu's `Main` slots as the other menus do |
+| Linked controller with a second controller in the inventory, double click the second | Cursor 1 controller, the held controller kept (`09-controller-held-before.png`, `10-controller-held-after.png`): an unstackable item's gather has no room, so no slot is asked |
+
+Not run: a second client and real network latency (the prediction was checked in single player); the
+attribute filter's held item (the same `FilterScreen` path as the filter); the schedule's ghost slots while
+editing an item instruction; the package filter (no menu); the blueprint, requester and factory-panel menus
+(not ported).
+
+
+## Netherite diving boots in lava (#737, branch `t3/netherite-diving-boots-lava`)
+
+Checks: `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D warnings` (in `create/` and
+`create/src/engine/`), `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-engine` (1277 engine tests, rebased on 433f1006),
+`cargo-sunrise-mod-814d486 build` and the `.smod` check (`made for` 814d486), `tools/create-data` (fmt, clippy, 61 tests,
+`registry --check`) and `tools/create-fuzz/rust` (fmt, clippy, 173 tests): all pass. `./run.sh fuzz check`: not run.
+
+In game on Dev `814d486` (Intel BMG, Vulkan, headless Weston): a dedicated server and a survival client joined to it,
+`hz814.sh` with its own `HZ_ID`. A pool of lava sources 3 deep (eyes under), one 1 deep (eyes out), both on glass, and a pool of water 7 deep.
+Fire Resistance, view along +x, `sunrise-ctl move forward 3` (`--sprint`, `--jump`). Per-tick positions came from a
+temporary `create_log!` DEBUG line in the client's player tick and in the hook (removed before the commit).
+
+| Case | Result |
+|---|---|
+| Lava, no boots | 2.31 blocks in 3 s; 0.0392 a tick once settled |
+| Lava, netherite diving boots | 8.31 blocks; 0.1567 a tick once settled, 4.0 times as far. Create's 1.75 after the move and vanilla's 0.5 after it give 8 × 0.0196 = 0.1568. On release it slowed by 0.875 (1.75 × 0.5) a tick |
+| Lava, boots, sprinting | 12.47–12.73 blocks, still rising at 0.259 a tick toward 0.2613 (1.85) |
+| Lava 3 deep, no boots, jumping (heights sampled about once a tick through `sunrise-ctl state`) | Swims up 0.04 a tick, 71.36 after 3 s |
+| Lava 3 deep, boots, jumping | Up 0.52 on the first airborne tick, peak 72.09, then back to the floor and again: 8.59 blocks forward. The hook saw grounded before the move, airborne after, jumping, eyes in lava: y velocity set to 1.0, 0.48 after vanilla's drag and gravity the next tick (Create's `(eyeInFluid ? 1 : 0.5) / yMotion`), then 1.3 while rising |
+| Lava 1 deep, jumping: no boots, then boots | Peak 69.97 without; with them hops repeating to 70.26 (9.21 blocks forward, 2.75 without). The eyes-out case (0.5) was not followed tick by tick |
+| The same build of `main` (8df0da76), lava with the boots | 2.31 blocks: the boots did nothing in lava before |
+| Water, boots: this branch and `main` | Both ended at x -18.95432843612021 on the floor (11.83 blocks): unchanged. Without boots the player floated, 5.68 blocks |
+| Server agrees | `data get entity … Pos` equal to the client's position; no "moved wrongly" in the server log. The server also fires the hook for the player (its own simulation) and reads its cache there |
+| Mobs wearing the boots | Not run |
+
+Shots in `/root/hz/shots/netherite-diving-boots-lava/` (each a view from inside the 3-deep pool, Fire Resistance on):
+`lava-noboots-start.png` (no armour bar), `lava-start.png` and `lava-boots-jump-walk.png` (one armour point, the boots, at
+the start and after a jumping walk), `lava-boots-walk-end.png` (the same run a moment later, the glass floor below).
 ## A pipe drains a basin's input tanks too (#754, branch `cs-integrator-basin-drain`)
 
 In game on Dev `814d486`: a 3000 mB tea tank, a mechanical pump driven by a creative motor through a cogwheel, two pipes and a basin.
@@ -180,6 +295,31 @@ warnings`, `cargo +1.99.1 test` (453 glue tests), `cargo +1.99.1 test -p create-
 `cargo-sunrise-mod-814d486 check`; in `create/src/engine/`, `fmt --check`; in `tools/create-data/`, `fmt --check`,
 `clippy --locked --all-targets -- -D warnings`, `test --locked` (61, with the Create jar at hand) and `registry
 --out ../../create --check`; `cargo-sunrise-mod-814d486 build` made the `.smod` the run staged.
+
+## The railway and logistics networks written when the world starts saving (#737, branch `railway-save-start`)
+
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=railway-save-start`): a dedicated server (staged app, client resources) and a
+survival client on the GPU (Intel BMG, Vulkan, headless Weston). Rig from the server console: 250 blocks of track along x
+at y 101, stations A (170,101,171) and B (390,101,171), a two-bogey carriage with controls at both ends, assembled at A,
+driven with `create_debug station … go A|B`; area forceloaded. A temporary DEBUG build logged each `world_save_start`
+(`wait`), the trains' first wheel point and speed as written and as read back, and the networks' saved data written and
+read (`CREATE_DEBUG_LOG`; the logs are `run*.log` beside the screenshots); it was removed before the commit. "Kill" is `kill -9` of the server's engine process; the
+supervisor restarts it.
+
+| Case | Result |
+|---|---|
+| The hook | Fires on the server's main thread: the initial save on open (`wait=true`, before the railway is read: nothing written), every `/save-all` (`wait=true`), every autosave (`wait=false`), the stop's final save |
+| `/save-all` with the train moving, kill after it stopped at A | Written: front x 319.683, speed 0.9825. Killed at x≈162 (standing at A). Read back: x 319.683, speed 0.9825; the train went on from there (x 294, 230, 185…) |
+| `/save-all` with the train standing at B, `go A`, kill once it stood at A | Written and read: front x 384.522, speed 0. After the restart the train stands at B and A's track is empty (`/root/hz/shots/railway-save-start/01a-at-B-saved.png`, `01b-at-A-before-kill.png`, `01c-reloaded-at-B.png`, `01d-reloaded-A-empty.png`) |
+| An autosave with the train moving, then `go A` and kill while it ran (x≈275, heading for A) | Autosave (`wait=false`) wrote front x 360.985, speed −0.6. Read back: x 360.985, speed −0.6; the train went on to B, not A (`02-autosave-kill-reload.png`) |
+| Clean stop with the train moving | The stop's final save wrote front x 233.365, speed −0.9675; read back identical on the next start, and the train went on |
+| Logistics networks: a stock link set at (200,101,165), `create_debug network 200 101 165 testnet`, `/save-all`, kill | The save wrote `LogisticsNetworks` (one network, the link at 200 101 165, unlocked); read back on restart byte-identical. Without a change, saves write nothing (`dirty=false`) |
+| `world_save_start callback refused` in the server log | None in the last engine run's `latest.log` (earlier runs' logs were overwritten) |
+| Head (`tick_trains` marks the railway changed on every tick with a train, as `Train.tick`'s `markTracksDirty`; no DEBUG logs; rebased on main): `/save-all` with the train standing at B, `go A`, kill once it stood at A | After the restart the train stands at B (`03-head-reloaded-at-B.png`) |
+| A single-player world quit and reopened | Not run |
+
+The server pauses after 60 s with no player (`Server empty for 60 seconds, pausing`); trains then stand still until a
+player joins. Seen on main too (no save involved), so the runs kept a client connected.
 
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
@@ -251,6 +391,36 @@ The local player cannot be used for the player case: the control tool itself ref
 stands in ("the player is standing in that cell"), so a second client stood in the target cell. Without `--sneak` the
 same click boards the boat instead of reaching the block, so the boat case sneaks past the entity interaction.
 
+## A belt's handler in the host's transactions (#562) in game on Dev `814d486` (branch `cs-belt-journal`)
+
+Dedicated server (`sunrise-server`, survival world `belt562`) running the staged build of `9ced67f6` (the fix commit before a rebase that changed only VALIDATION.md; now `3039309d`), a survival client joined over GPU Weston (`/root/hz/hz814.sh`, `HZ_ID=cs-belt-journal`). Rigs built with `/setblock` on a stone floor at y 199: 5-long belts facing east at y 200, placed under `/tick freeze`, a creative motor at −16 rpm, stone past both ends, a hopper under the end segment into a chest or vault. Counts read with `data get block`; `execute if entity @e[type=item,…]` over the rigs found no loose items after each run. Screenshot `/root/hz/shots/cs-belt-journal/01-rigs-flowing.png`.
+
+| Case | Result |
+|---|---|
+| A hopper (64 iron, `ITEMS` insert), an andesite funnel facing down under a chest (16 copper) and a chute fed by a hopper (32 gold) over one belt, drained by a hopper (`ITEMS` extract) | **Pass.** 112 in, 112 in the chest: 64 iron, 32 gold, 16 copper; the belt empty |
+| Two belts under two connected brass tunnels, a hopper (64 iron) upstream on one belt | **Pass.** The tunnels split the iron 32 and 32 into the two belts' chests |
+| A lone brass tunnel (no distribution) with a hopper (64 gold) on it: inserts pass to the belt below | **Pass.** 64 gold in the end chest |
+| An item vault (64 copper) over a hopper into the belt's first segment; the end hopper into a second vault | **Pass.** 64 copper in the second vault; the first vault, the hoppers and the belt empty |
+| `save-all flush` and a server restart while two rigs move 64 iron each | **Pass.** After the restart, 55 in the source hopper, 1 in the drain hopper, 7 in the chest and 1 on the belt (64); on the split rig 55, 1, 3 + 3 and 1 + 1 on the belts (64) |
+| A hopper above a distributing brass tunnel (the pair above) | **Fails, also on the base `00c7f149`.** The tunnel's slot takes 1 iron and the tunnel never hands it out (`DistributionProgress: -1`); not caused by this change |
+
+## A crack on one part of a belt, wheel or curve, drawn on the others, in game on Dev `814d486` (branch `cs-crumbling`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486` on the GPU (headless Weston, its own instance, GL renderer), the
+mod built by `cargo-sunrise-mod-814d486` and staged by `/root/hz/hz814.sh` (`HZ_ID=cs-crumbling`), Create 6.0.10's jar
+by its pinned sha512. A survival single-player world (the instance's dedicated server crashed at start before the
+harness was finished, so no dedicated server was used), mining fatigue for a slow dig, the attack button held through
+the control socket.
+
+| Case | Create | Port |
+|---|---|---|
+| Mining one segment of a 9-long belt | every segment shows the crack (`BeltBlock.java:739`, `BeltVisual.java:172`) | every segment's halves show it at the dig's stage (progress 0.72): `shots/cs-crumbling/belt_before.png`, `belt_cracked.png`. Broken, the whole belt goes and no crack is left on the shafts (`belt_broken.png`) |
+| Mining a frame cell of a large water wheel | the wheel shows the crack (`WaterWheelStructuralBlock.java:193`, `WaterWheelVisual.java:72`) | the whole wheel shows it (progress 0.66): `wheel_before.png`, `wheel_cracked.png` |
+| Mining one end of a curved track | the track the curve joins and the curve show it (`TrackBlock.java:786`, `TrackVisual.java:136`) | rails and ties of the whole curve to its far end show it (progress 0.75), and it clears when the button is let go: `track_before.png`, `track_cracked.png`, `track_released.png` |
+
+Not run: a dedicated server with a second player's crack, a girder curve, a small water wheel, a cased belt, a dyed or
+moving belt.
+
 ## Review items in game on Dev `814d486`: ejector landing and a non-host survival player (branch `cs-integrator-pin-814d486`)
 
 Host client in creative (single player, `publish` opened it to LAN) plus a second client (`--server 127.0.0.1:<port> --name Guest`, own `--player-dir`, `--home` and control socket) switched to survival with `gamemode survival Guest`. The second client connected and played on `814d486` with no failure; it needs its own `SUNRISE_HOME/jars` copy of the Create jar, or it crashes at start (`create: create 6.0.10: .../jars/<hash>.jar`). `cargo sunrise-mod run` fails on this build with `geckolib 5.0.0: ... sunrise-native-mods/geckolib: No such file or directory`; the game was started from the staged folder after copying the SDK's `sunrise-native-mods` packages in (`/box/work/gv/rungame2.sh`).
@@ -306,6 +476,33 @@ walking down an up-running slope are what Create's code does by my reading of it
 facing north or south, a cased belt, a mob on a belt, a player sneaking or in diving boots on a belt, and two clients
 on one GPU compositor (with a second client running, the first stopped ticking, its main thread waiting on its
 compositor, so the watched run used Xvfb for both).
+
+## A copycat's new material lights at once (branch `cs-port-copycat-light-appearance`) in game on Dev `814d486`
+
+Two runs on 2026-12-03 of the Linux build of Dev `dev-2026-12-02-814d486` (GPU: headless Weston, `weston
+--backend=headless --renderer=gl`), each on a dedicated server (`hz_server_start`) with the client joined as a
+survival player (`hz_join`), driven by the control socket. The light rows are from the first run, on the branch's
+earlier build that also published an appearance, with the same light code; screenshots under
+`/root/hz/shots/cs-port-copycat-light-appearance/`.
+The connected-texture rows are from the second run, on this branch's head with no appearance published;
+screenshots under `/root/hz/shots/copycat-panel-faces/`.
+
+For the light rows, a sealed room of stone (11x7x11, air inside) so only block light was read; the copycat was
+set with `/setblock` and given its material by a survival right click with the block item in hand. Glowstone
+removes the material when wrenched, so each material was clicked onto an empty copycat. For the
+connected-texture rows, the wall stood in the open on a stone floor at noon, built with `/fill` and `/setblock`,
+and each side was shot from a few blocks away, looking at the panel's cell.
+
+| Case | Create | Port |
+|---|---|---|
+| Glowstone clicked into an empty copycat panel in a dark room (`mouse right click`, survival) | `CopycatBlockEntity.updateLight` sets the material's light at once (`CopycatBlockEntity.java:116-119`) | The copycat's cell read block light `0` before the click and `f` after it, on the client, with no rejoin; the room lights up (`light_before.png`, `light_after.png`). The client asks the light again at its next tick, so a read in the same instant as the click still shows the old value |
+| The wrench takes the material off again | `onWrenched` sets the base material, `updateLight` asks again | block light `0` again, no rejoin |
+| The same click on a build without the client re-ask (control) | — | The copycat held glowstone (read back by `create_debug copycat`) but its cell stayed at the room's other glowstone's `a`; only after the client rejoined and its chunk was sent again did it read `f`. So the server's light edit alone does not reach the client's stored light |
+| A 5x3 wall of framed glass at z=-9 with a copycat panel in the middle cell (`create:copycat_panel[facing=south]`), framed glass clicked in (`interact`, survival; `create_debug copycat` read it back), seen from the south | The glass draws its south faces, the side the panel's front is set back 13 px from; `CopycatPanelBlock.isIgnoredConnectivitySide` presents the material only to `facing.getOpposite()` (north) faces (`CopycatPanelBlock.java:100-101`), so the border around the panel's cell stays | The border around the panel's cell stays, as in Create (`south_glass.png`) |
+| The same wall seen from the north | The glass draws its north faces, flush with the panel's back, so the material joins them and the glass draws no border toward the panel's cell | The border around the panel's cell stays (`north_glass.png`): the appearance mask names the panel's sides that face the drawn block, not the drawn face, so any side that joined here would also join from the south. The port publishes no appearance (`API_GAPS.md`) |
+
+Not run: a copycat step's material (the port publishes none, as for a panel); a copycat beside a casing; a
+copycat on a moving structure; a second client.
 
 ## The pin moved to Dev `814d486` (branch `cs-integrator-pin-814d486`)
 
@@ -365,6 +562,36 @@ the control socket and the server console.
 Not run: the same cases on the old pin (no ba1f24e build of this branch), a projectile other than an arrow, a turning
 gantry or train carriage shoving a body (only the mechanical bearing), and a passenger or the down trip on the
 elevator.
+
+## `/create debuginfo` (row 35, PR L) in game on Dev `814d486` (branch `cs-port-debuginfo`)
+
+One run on 2026-12-03 of Dev `dev-2026-12-02-814d486`, the mod built with `cargo-sunrise-mod-814d486` and staged by
+`hz_stage`, Create 6.0.10's jar by its pinned sha512, driven by the control socket. Single player: a creative world
+under the instance's headless Weston (Intel BMG, GPU). Dedicated server: `hz_server_start hz_debuginfo_srv` with the
+staged app as engine, and a client joined with `--server` as a survival player.
+
+| Case | Result |
+|---|---|
+| `/create debuginfo` in single player | The chat shows "Collecting debug information..." and "Debug information has been copied to your clipboard." (the second in lime); `shots/cs-port-debuginfo/singleplayer_weston.png`, `singleplayer_x11.png` |
+| The report on the clipboard, single player | `Client Info` and `Server Info`, each with Create 6.0.11-0.1.0, Minecraft 26.3, Sunrise 0.1.0 and Other Mods: Sunrise Controllers 0.1.0, Video+ 0.1.0, GeckoLib 5.0.0; saved as `shots/cs-port-debuginfo/singleplayer_report.txt` |
+| `/create debuginfo` as a survival player on the dedicated server | The same two chat lines; `shots/cs-port-debuginfo/dedicated_survival_x11.png` |
+| The report on the clipboard, dedicated server | The same `Client Info`; `Server Info` lists only GeckoLib, because the other two packages are the client's (the API's package list for each side); `shots/cs-port-debuginfo/dedicated_report.txt` |
+| `/create debuginfo` from the dedicated server's console | vanilla's "A player is required to run this command here" (`permissions.requires.player`), nothing sent; the review replaced the earlier line, not re-run in game |
+
+How the clipboard was read: the harness's Weston is headless and has no seat, so `wl-paste` refuses it ("the
+compositor does not seem to implement seat"), and the game's clipboard backend (arboard) falls back from Wayland
+data-control to X11, where the session has no `DISPLAY`; the copy cannot be checked there, and Create's chat line does
+not look at the result. For the readback the same staged client ran under Xvfb (`DISPLAY=:77`, llvmpipe) and
+`DISPLAY=:77 xclip -selection clipboard -o` printed the report. The chat there shows "copied" above "Collecting";
+Create shows the server's line first, because here the server's chat line is delivered after the payload.
+
+Checks on this branch: `cargo-sunrise-mod-814d486 check` and `build` pass, the built `.smod` reads `made for`
+`814d486a73`; `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` and `test` pass in `create/`
+(462 glue tests) and in `create/src/engine/` (1282 engine tests); `tools/create-data`'s fmt, check, clippy, tests
+(60) and `registry --check` pass.
+
+Not run: a second player running the command at once, and `/create debuginfo` on a server whose client has no Create
+(the payload is simply missed).
 
 ## What a client keeps per level, sent when a player enters one (#731) in game on Dev `ba1f24e` (branch `cs-integrator-entered-level`)
 

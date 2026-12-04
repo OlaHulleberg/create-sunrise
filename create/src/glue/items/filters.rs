@@ -40,8 +40,8 @@ use crate::glue::subsystem::CommandCall;
 use crate::platform::HostTransaction;
 use crate::platform::{
     CommandArgumentValue, CommandSource, Compound, CreativeModeTabs, CreativeTabPermissions, Hand,
-    Host, HostSide, Identifier, InteractionResult, ItemPart, ItemStack, PlayerRef, ServerHost,
-    SoundSource, Tag, Text, UseItemEvent, UseOnEvent,
+    Host, HostSide, Identifier, InteractionResult, ItemPart, ItemStack, MenuContainer,
+    MenuPickAllEvent, PlayerRef, ServerHost, SoundSource, Tag, Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::filter::{
     self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Filter, ITEMS_KEY, LIST_SLOTS, MODE_KEY, Mode,
@@ -1311,6 +1311,27 @@ fn reference_changed(host: &mut dyn ServerHost, player: PlayerRef, session: &mut
         .collect();
     let message = filter_screen::ToClient::Options(lines);
     net::send_to_player(host, player, filter_screen::CHANNEL, &message.encode());
+}
+
+/// `HeldItemGhostItemMenu.canTakeItemForPickAll`: a double click's gather leaves the held item
+/// in its slot. The ghost slots need no answer here: `may_pickup` refuses them before the
+/// gather asks (`GhostItemMenu.canTakeItemForPickAll` covers them on the server's own click,
+/// `ghost_menu::Menu::pickup_all`). A held item that does not stack is never gathered at all,
+/// its cursor having no room.
+pub(crate) fn pick_all_keeps_the_held(host: &dyn Host, event: &mut MenuPickAllEvent<'_>) {
+    if event.container != MenuContainer::Player {
+        return;
+    }
+    let Some(player) = event.context.player.and_then(|uuid| host.player(uuid)) else {
+        return;
+    };
+    // `event.slot` is the inventory index in the player's container, as the engine's rule is.
+    if player
+        .selected_slot(host)
+        .is_some_and(|selected| ghost_menu::keeps_held(event.slot, selected))
+    {
+        event.allowed = false;
+    }
 }
 
 /// `HeldItemGhostItemMenu.stillValid`: the selected slot still holds the filter it is of.

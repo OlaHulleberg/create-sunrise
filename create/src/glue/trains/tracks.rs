@@ -1483,6 +1483,8 @@ impl BlockEntityPart for TrackEntity {
             "part_girder_segment_bottom",
         ]
         .map(part);
+        // `TrackVisual.collectCrumblingInstances`.
+        event.draw.crumbling(true);
         for s in &curves {
             let curve = s.curve();
             let mut pieces = if s.girder {

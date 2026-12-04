@@ -697,7 +697,7 @@ mod tests {
     use crate::trains::train::Run;
 
     #[test]
-    fn a_derailed_train_at_a_station_does_not_hold_it_against_another() {
+    fn a_crashed_train_at_a_station_does_not_hold_it_against_another() {
         let mut r = straight(30);
         let station = at([20, 64, 1]);
         r.add_station(station);
@@ -708,8 +708,8 @@ mod tests {
         r.trains[standing].train.at_station = Some(station);
         // `getPresentTrain` is the train standing there: the other one may not approach it.
         assert_eq!(r.nearest_approachable(other, true), None);
-        r.trains[standing].train.derailed = true;
-        // A derailed train has no current station, so it is not the station's present train.
+        r.trains[standing].train.crash();
+        // A crashed train has no graph and so no current station: not the station's present train.
         assert_eq!(r.nearest_approachable(other, true), Some(target));
     }
 

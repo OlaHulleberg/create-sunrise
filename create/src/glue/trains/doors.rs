@@ -209,7 +209,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         })
         .flatten();
         if found.is_some() {
-            super::railway_data::mark_unsaved_now();
+            super::railway_data::mark_unsaved();
         }
         if !touched.contains(&(id, c)) {
             touched.push((id, c));

@@ -11,11 +11,6 @@ API, and remove it once the API has it and the port uses it.
   from the server tick's end answers `Unavailable`). `AllPortalTracks.fromPortal` finds the exit and lays the far track in
   one call. The port finds the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is
   forced meanwhile, as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
-- **A moment before a level's data is saved**: `level_save` fires after the level was saved, and `chunk_data_save`
-  covers chunks but nothing covers level attachments. Create's railway is `SavedData` encoded at save
-  (`RailwaySavedData.java:103`, `GlobalRailwayManager.java:110-113` `markTracksDirty`). The port writes the railway at
-  the end of a tick that changed what a player sees, and every 100 ticks while trains only move, so a crash loses at
-  most that much motion. Not filed.
 
 ## Entities and movement
 
@@ -31,9 +26,6 @@ API, and remove it once the API has it and the port uses it.
   seats bounce by vanilla's formula, and ejectors launch at the end of the tick, not on contact. Create uses: overrides
   vanilla `Block.updateEntityAfterFallOn` ([`SeatBlock.java:89`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatBlock.java#L89), [`EjectorBlock.java:101`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/depot/EjectorBlock.java#L101)), with Create mixin `EntityMixin` on `Entity.move` at
   `getOnPosLegacy` ([`EntityMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/EntityMixin.java#L33)). sunrise-org/sunrise#5076
-- **A velocity edit after the lava move and before lava drag** (the lava branch of `LivingEntity.travel`): netherite diving boots
-  don't speed walking or jumping in lava. Create uses: Create mixin `LavaSwimmingMixin` on `LivingEntity.travel`, after
-  its first `move` in the `isInLava` slice ([`LavaSwimmingMixin.java:26`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/LavaSwimmingMixin.java#L26)). sunrise-org/sunrise#5074
 - **Placing each passenger at its own point on its vehicle** (`positionRider`): riders can't sit on a moving
   structure's seats. Create uses: overrides vanilla `Entity.positionRider` ([`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). sunrise-org/sunrise#5276
 - **Physics and damage for a mod-declared body**: a thrown package is an item, not Create's package
@@ -84,12 +76,21 @@ API, and remove it once the API has it and the port uses it.
   keeps its sides drawn beside blocks that don't block motion. Create uses: `hidesNeighborFace` reading the copycat's
   material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
   ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
-- **Connected-texture rules that read a neighbour's state per face, a neighbour's appearance (`getAppearance`), a rule
-  that block-entity data turns off, and position-seeded random sheets**: casings join only their own block, a brass
-  tunnel without distribution still connects, and the weathered iron window keeps its plain texture, as no rule
-  picks its sheet per position.
+- **Connected-texture rules that read a neighbour's state per face, a rule that block-entity data turns off, and
+  position-seeded random sheets**: casings join only their own block, a brass tunnel without distribution still
+  connects, and the weathered iron window keeps its plain texture, as no rule picks its sheet per position; and one
+  rule cannot read a neighbour's state property, only its whole state.
   Create uses: Create's own `ConnectedTextureBehaviour`, calling `BlockState.getAppearance` ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)).
   sunrise-org/sunrise#5081, sunrise-org/sunrise#1106
+- **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
+  face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
+  to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back
+  (`facing.getOpposite()`), and to another panel by their facings and offset; a step only to another step. Any side
+  a mask can name also joins the drawn block's other faces there, such as the front of a wall the panel sits 13 px
+  behind. Create uses: `CopycatBlock.getAppearance` asking `isIgnoredConnectivitySide`
+  ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
+  [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
+  read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
 - **A model's baked quads, shaded like a block's own, in section geometry**: `add_section_geometry` takes raw quads (corners,
   UVs, one colour, one light) with a block atlas sprite and runs on the meshing workers with no `Host`; there is no way
   there to ask for a model's quads by id, nor for a block's directional face shading. So a table cloth's corners
@@ -99,20 +100,9 @@ API, and remove it once the API has it and the port uses it.
   corner models by hand from their elements and repeating vanilla's face shading. Create uses: `TableClothModel`
   adding the corner partials' quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
   `Block.shouldRenderFace` in `gatherModelData` ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
-- **A crack drawn on a block the port draws**: `set_client_break_progress` has no radius cap, so a belt's whole
-  chain, the large wheel a mined frame cell holds and the tracks a curve joins are given the crack of the part
-  mined (`LevelRendererMixin`), and a track's is seen. A belt's or the wheel's is not: the game draws a crack
-  from the models of a block whose render shape is `Model`, or for its own block entities, and on Dev `ba1f24e`
-  a block entity's draw has no way to ask for it (`BlockEntityDrawContext::crumbling` comes with
-  sunrise-org/sunrise#5079, merged after that build).
-  Create uses: Create mixin `LevelRendererMixin` on `LevelRenderer.destroyBlockProgress`, reading NeoForge
-  `IClientBlockExtensions` ([`LevelRendererMixin.java:37`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/LevelRendererMixin.java#L37)). sunrise-org/sunrise#5079
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
   ([`HumanoidModelMixin.java:23`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/client/HumanoidModelMixin.java#L23)). sunrise-org/sunrise#5078
-- **A client re-asking a block's light emission once the data it reads arrives**: a copycat shows a new material's
-  light only after its chunk is sent again. Create uses: NeoForge `AuxiliaryLightManager.setLightAt` ([`CopycatBlockEntity.java:124`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatBlockEntity.java#L124)). Not
-  filed.
 
 ## Blocks and world
 
@@ -145,23 +135,13 @@ API, and remove it once the API has it and the port uses it.
   running one at rest while another level is frozen. Create uses: `KineticBlockEntity.getSpeed` reading the block's own
   `level.tickRateManager().isFrozen()`. sunrise#7478.
 
-- **Mod-owned stores joining a host transaction** (`SnapshotJournal` / `RootCommitJournal`,
-  `updateSnapshots(tx)` and a root-commit callback): [`BeltItems`](create/src/glue/logistics/handlers.rs#L327)
-  `insert_at` and `extract_at` ignore `TransactionContext` and write directly to the engine's belt inventory.
-  `TunnelItems` has the same gap when it delegates to the belt below (some inserts and all extracts).
-  An aborted or simulated host transaction cannot roll back those writes. Missing: a callback when the outermost
-  transaction commits or a nested one aborts (`TransactionContext` only has `depth()`; `transaction_lifecycle` is a
-  pull-only observation), so staged
-  inserts and extracts in journaled slots cannot be applied to the engine's belt after the commit, and the engine's
-  other belt readers (funnels, arms, processing) would not see them meanwhile. Create uses: `ItemHandlerBeltSegment`
-  `insertItem` / `extractItem` ([`ItemHandlerBeltSegment.java:34`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/belt/transport/ItemHandlerBeltSegment.java#L34)),
-  with `BrassTunnelItemHandler` passing to the belt below. Create #562 / sunrise-org/sunrise#985
-
 ## Client
 
-- **Setting the clipboard when a server reply to the player's own command arrives**: `/create debuginfo` can't copy
-  its report. Create uses: a Catnip clientbound payload whose handler calls vanilla `KeyboardHandler.setClipboard`
-  ([`ServerDebugInfoPacket.java:41`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/ServerDebugInfoPacket.java#L41)). sunrise-org/sunrise#5088
+- **A machine's own facts for a diagnostic report**: nothing in the API reads the operating system, Java or JVM
+  version, memory, CPU, graphics card or OpenGL renderer and version. `/create debuginfo` leaves out Create's
+  Graphics and System Information lines. Create uses: `SystemReport` and its entries, `Runtime`'s memory,
+  `GlUtil.getRenderer` / `getOpenGLVersion` and the graphics mode option
+  ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109)). Not filed.
 
 ## Testing
 

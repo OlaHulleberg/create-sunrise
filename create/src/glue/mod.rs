@@ -7,6 +7,7 @@ pub mod contraptions;
 pub mod copycat;
 pub mod cracks;
 mod data_dir;
+pub mod debug_info;
 pub mod decor;
 pub mod display;
 pub(crate) mod drawn;
@@ -230,6 +231,7 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &items::Items,
     &redstone::Comparators,
     &advancements::Owners,
+    &debug_info::DebugInfo,
 ];
 
 thread_local! {
@@ -395,7 +397,6 @@ pub(crate) fn click_result(
 pub fn client_reset(_host: &mut dyn ClientHost) {
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
-    cracks::forget();
     for s in SUBSYSTEMS {
         s.client_reset();
     }

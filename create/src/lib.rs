@@ -8,19 +8,19 @@ mod glue;
 mod platform;
 
 use crate::platform::{
-    AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, ChunkLoadEvent,
-    ChunkUnloadEvent, ClientBreakProgressEvent, ClientHost, ClientLevelUnloadEvent,
-    ClientTickPostEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
-    EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
-    InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
-    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent,
-    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
-    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
+    ChunkLoadEvent, ChunkUnloadEvent, ClientHost, ClientLevelUnloadEvent, ClientTickPostEvent,
+    EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent, EntityPlaceEvent, Flow, Hooks,
+    HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent, InteractionResult,
+    KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent,
+    LevelTickPostEvent, LevelWriteHost, ModContainerViewersEvent, MouseScrollingEvent,
+    NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
-    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent,
+    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -293,15 +293,6 @@ impl Hooks for Create {
         }
     }
 
-    /// `LevelRendererMixin`: a crack on one part of a multiblock shows on its other parts.
-    fn client_break_progress(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut ClientBreakProgressEvent<'_>,
-    ) {
-        glue::cracks::told(host, event);
-    }
-
     fn client_pick(
         &self,
         host: &mut dyn ClientHost,
@@ -372,11 +363,10 @@ impl Hooks for Create {
 
     fn render_frame_pre(
         &self,
-        host: &mut dyn ClientHost,
+        _host: &mut dyn ClientHost,
         _event: &mut crate::platform::RenderFramePreEvent,
     ) {
         glue::equipment::grip_frame();
-        glue::cracks::show(host);
     }
 
     fn render_hand(
@@ -496,6 +486,32 @@ impl Hooks for Create {
         }
     }
 
+    fn living_equipment_change(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::LivingEquipmentChangeEvent<'_>,
+    ) {
+        glue::equipment::feet_changed(&*host, event);
+    }
+
+    fn entity_tick_post(
+        &self,
+        host: HostSide,
+        event: &mut crate::platform::EntityTickPostEvent<'_>,
+    ) {
+        if let HostSide::Server(host) = host {
+            glue::equipment::entity_ticked(&*host, event.entity);
+        }
+    }
+
+    fn living_travel_moved(
+        &self,
+        context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::LivingTravelMovedEvent<'_>,
+    ) {
+        glue::equipment::lava_travel(context, event);
+    }
+
     fn living_breathe(
         &self,
         _host: &mut dyn ServerHost,
@@ -547,6 +563,15 @@ impl Hooks for Create {
                         }
                     }));
             }
+        }
+    }
+
+    fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
+            return;
+        };
+        for s in SUBSYSTEMS {
+            s.world_save_start(&mut lv);
         }
     }
 
@@ -869,6 +894,15 @@ impl BlockPart for CreateBlock {
         for s in SUBSYSTEMS {
             s.neighbor_changed(dim, pos, state);
         }
+    }
+
+    /// `LevelRendererMixin`: a crack on one part of a multiblock shows on its other parts.
+    fn break_progress_positions(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut BreakProgressPositionsEvent<'_>,
+    ) {
+        glue::cracks::positions(&*host, event);
     }
 }
 

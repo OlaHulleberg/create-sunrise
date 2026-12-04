@@ -60,9 +60,12 @@ pub struct Train {
     /// tick), and the speed it had when it stalled (`speedBeforeStall`).
     pub stalled: bool,
     pub speed_before_stall: Option<f64>,
-    /// Crashed into another train (`derailed` with its `graph` gone): it stands where it is
-    /// until a wrench puts it back on the track (`TrainRelocator`).
+    /// Off the track (`derailed`): it stands where it is until a wrench puts it back on the
+    /// track (`TrainRelocator`).
     pub derailed: bool,
+    /// Crashed into another train (`Train.crash`: `graph = null`), the one derailment here that
+    /// leaves the graph; a train derailed by stress keeps it. Saved beside `derailed`.
+    pub crashed: bool,
     /// Driven this tick against the way its controls face, not to brake (`backwardsDriver`).
     pub backwards: bool,
     /// Where each carriage is in each level it is in (`Carriage.entities`), parallel to
@@ -78,6 +81,8 @@ pub enum Run {
     Arrived,
     /// Came to the end of the track (`status.endOfTrack`).
     Blocked,
+    /// Stopped by stress (`status.highStress`): it cancels its navigation and derails.
+    Derailed,
 }
 
 impl Train {
@@ -134,6 +139,7 @@ impl Train {
             stalled: false,
             speed_before_stall: None,
             derailed: false,
+            crashed: false,
             backwards: false,
             presence: Vec::new(),
         };
@@ -167,6 +173,9 @@ impl Train {
     /// place in the world. Its path is found again by the caller.
     pub fn bind(&mut self, net: &Network) -> bool {
         let g = &net.graph;
+        // A train that lost the track and found it again has migrated (`Train.migrate`); one with
+        // no points yet was just loaded.
+        let migrating = !self.bound && !self.points.is_empty();
         let mut points = Vec::with_capacity(self.placed.len());
         for p in &self.placed {
             let same = net.nodes.get(&p.from).and_then(|&a| {
@@ -199,6 +208,11 @@ impl Train {
         self.points = points;
         self.bound = !self.points.is_empty() && self.points.len() == self.bogeys.len() * 2;
         if self.bound {
+            // A successful migration puts a train back on its graph (`derailed = false`); a
+            // crashed one has none to migrate to.
+            if migrating && !self.crashed {
+                self.derailed = false;
+            }
             self.manage(g);
         }
         self.bound
@@ -214,13 +228,26 @@ impl Train {
     }
 
     /// `Train.getCurrentStation`: the station it stands at, none once it is off the graph
-    /// (`graph` null: not found on it, or crashed).
+    /// (`graph` null: not found on it, or crashed); a train derailed by stress keeps it.
     pub fn current_station(&self) -> Option<Place> {
-        if self.bound && !self.derailed {
+        if self.bound && !self.crashed {
             self.at_station
         } else {
             None
         }
+    }
+
+    /// `Train.tick`'s `maxStress > 4`: the train stops, drops its navigation and derails, keeping
+    /// its graph (and so its station, unlike `crash`). Whether it did.
+    pub(super) fn derail_by_stress(&mut self, stress: f64) -> bool {
+        if stress <= 4.0 {
+            return false;
+        }
+        self.speed = 0.0;
+        self.nav = None;
+        self.reserved.clear();
+        self.derailed = true;
+        true
     }
 
     /// `Train.crash`: it stops navigating; not derailed yet, it bounces back at up to half a
@@ -234,6 +261,7 @@ impl Train {
         }
         self.speed = -self.speed.clamp(-0.5, 0.5);
         self.derailed = true;
+        self.crashed = true;
     }
 
     /// `Train.canDisassemble`: no carriage is across a portal, and each is level and square to
@@ -253,17 +281,18 @@ impl Train {
     /// back when running backwards) moves the distance the first moved, plus the coupling
     /// stress to the carriages beside it (spacing less how far apart their facing anchors
     /// are), halved toward the front and an eighth toward the back (three quarters and none when
-    /// `approaching` a station). The distance moved and whether the track ended.
+    /// `approaching` a station). The distance moved, whether the track ended, and the most stress
+    /// any carriage or bogey is under (`maxStress`).
     pub fn travel(
         &mut self,
         g: &Graph,
         distance: f64,
         control: &mut Control,
         approaching: bool,
-    ) -> (f64, bool) {
+    ) -> (f64, bool, f64) {
         let n = self.carriages.len();
-        if self.points.is_empty() || n == 0 || distance == 0.0 {
-            return (0.0, false);
+        if self.points.is_empty() || n == 0 {
+            return (0.0, false, 0.0);
         }
         let stress: Vec<f64> = (1..n)
             .map(|i| {
@@ -282,6 +311,12 @@ impl Train {
                 target - actual.unwrap_or(target)
             })
             .collect();
+        // `maxStress` starts from the couplings (`Train.tick`: the most any is off its spacing),
+        // before any carriage moves.
+        let mut max_stress = stress.iter().fold(0.0_f64, |m, s| m.max(s.abs()));
+        if distance == 0.0 {
+            return (0.0, false, max_stress);
+        }
         let (leading_mod, trailing_mod) = if approaching {
             (0.75, 0.0)
         } else {
@@ -314,12 +349,13 @@ impl Train {
                 control,
             );
             blocked |= stopped;
+            max_stress = max_stress.max(self.carriage_stress(g, i));
             if index == 0 {
                 distance = moved;
                 first_moved = moved;
             }
         }
-        (first_moved, blocked)
+        (first_moved, blocked, max_stress)
     }
 
     /// `frontSignalListener`: a signal the front passed reserves the section beyond for it.
@@ -357,7 +393,12 @@ impl Train {
         if self.stalled {
             self.speed_before_stall.get_or_insert(self.speed);
             self.speed = 0.0;
-            return Run::Still;
+            let (_, _, stress) = self.travel(&net.graph, 0.0, &mut Control::Steer(0), false);
+            return if self.derail_by_stress(stress) {
+                Run::Derailed
+            } else {
+                Run::Still
+            };
         }
         if let Some(s) = self.speed_before_stall.take() {
             self.speed = s.clamp(-1.0, 1.0);
@@ -370,11 +411,15 @@ impl Train {
             self.reserved.clear();
             self.drive(g, m);
             let before = self.leading(g, self.speed >= 0.0);
-            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            let (_, blocked, stress) =
+                self.travel(g, self.speed, &mut Control::Steer(steer), false);
             Self::passed(net, occ, before, self.leading(g, self.speed >= 0.0));
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
+            }
+            if self.derail_by_stress(stress) {
+                return Run::Derailed;
             }
             return if self.speed == 0.0 {
                 Run::Still
@@ -393,10 +438,14 @@ impl Train {
             } else {
                 (self.speed + ACCELERATION).min(0.0)
             };
-            let (_, blocked) = self.travel(g, self.speed, &mut Control::Steer(steer), false);
+            let (_, blocked, stress) =
+                self.travel(g, self.speed, &mut Control::Steer(steer), false);
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
+            }
+            if self.derail_by_stress(stress) {
+                return Run::Derailed;
             }
             return Run::Moving;
         };
@@ -461,7 +510,7 @@ impl Train {
         }
         let approaching = nav.distance < 5.0;
         let before = self.leading(g, !nav.behind);
-        let (moved, blocked) = self.travel(
+        let (moved, blocked, stress) = self.travel(
             g,
             self.speed,
             &mut Control::Path(&mut nav.path),
@@ -469,6 +518,10 @@ impl Train {
         );
         Self::passed(net, occ, before, self.leading(g, !nav.behind));
         nav.distance -= moved * dir;
+        // The stress check comes before the arrival, which a cancelled navigation does not reach.
+        if !blocked && self.derail_by_stress(stress) {
+            return Run::Derailed;
+        }
         if nav.distance <= 0.0 {
             self.speed = 0.0;
             self.at_station = Some(nav.station);
@@ -587,7 +640,9 @@ mod tests {
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::railway::Railway;
-    use crate::trains::test_support::{assemble, at, l_curves, l_shape, line, portal_railway};
+    use crate::trains::test_support::{
+        assemble, at, l_curves, l_shape, line, portal_railway, straight,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -654,6 +709,45 @@ mod tests {
         }
         let back = r.trains[i].train.points[1].at(&r.net.graph);
         assert!((back[0] + 29.5).abs() < 0.5, "{back:?}");
+    }
+
+    #[test]
+    fn a_coupling_pulled_past_four_blocks_derails_the_train_moving_or_standing() {
+        // `Train.tick`: `maxStress` starts from the couplings, `target - actual` of each.
+        let two_carriages = || {
+            let mut r = straight(30);
+            r.ensure(std::iter::once((0, &Curves::default())));
+            let i = assemble(&mut r, &[[12, 64, 0], [9, 64, 0]], [1.0, 0.0, 0.0]);
+            let g = &r.net.graph;
+            r.trains[i].train.manage(g);
+            (r, i)
+        };
+        let (mut r, i) = two_carriages();
+        let (_, _, rest) =
+            r.trains[i]
+                .train
+                .travel(&r.net.graph, 0.0, &mut Control::Steer(0), false);
+        assert!(rest <= 4.0, "{rest}");
+        r.trains[i].train.spacing[0] += 5;
+        let (_, _, stress) =
+            r.trains[i]
+                .train
+                .travel(&r.net.graph, 0.0, &mut Control::Steer(0), false);
+        assert!(
+            (stress - rest - 4.5).abs() < 1e-6 || stress > 4.0,
+            "{stress}"
+        );
+        // Moving, and standing with a carriage's actor holding it (`stalled`).
+        r.trains[i].train.speed = 0.3;
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert!(r.trains[i].train.derailed && r.trains[i].train.speed == 0.0);
+        assert_eq!(events.last().map(|e| e.run), Some(Run::Derailed));
+        let (mut r, i) = two_carriages();
+        r.trains[i].train.spacing[0] += 5;
+        r.trains[i].train.stalled = true;
+        r.tick(&mut events);
+        assert!(r.trains[i].train.derailed);
     }
 
     #[test]

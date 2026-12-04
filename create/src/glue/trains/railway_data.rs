@@ -4,12 +4,9 @@
 //! their columns are, and are saved in the overworld's attachment. Only a carriage's entities and
 //! a block's reads need a loaded column.
 //!
-//! Create encodes the data when the level saves (`RailwaySavedData.java:103`; `markTracksDirty`,
-//! `GlobalRailwayManager.java:110-113`). The mod has no moment before a level's data is saved
-//! (`level_save` fires after it; see "A moment before a level's data is saved" in `API_GAPS.md`),
-//! so it writes at the end of the tick that changed what a player can see (a train arriving or
-//! starting, an assembly, a rename) and every `SAVE_TICKS` while trains only move, which bounds
-//! what a crash loses.
+//! Create encodes the data when the level saves (`RailwaySavedData.java:33`; `markTracksDirty`,
+//! `GlobalRailwayManager.java:110-113`, every train tick at `Train.java:290`); the port writes it
+//! when the server starts a world save.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -21,10 +18,6 @@ use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
 use std::sync::RwLock;
 
-/// Ticks between writes while only motion changed (the gap in `API_GAPS.md`, "A moment before a
-/// level's data is saved").
-const SAVE_TICKS: i64 = 100;
-
 /// The overworld's railway. Saved under `create:railway`; the key is issued when the mod
 /// registers.
 static RAILWAY: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
@@ -34,8 +27,6 @@ thread_local! {
     static LOADED: Cell<bool> = const { Cell::new(false) };
     /// Something changed since the last write.
     static DIRTY: Cell<bool> = const { Cell::new(false) };
-    /// What changed is written at the end of this tick, not at the next interval.
-    static URGENT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Declares the railway attachment and keeps its key.
@@ -75,18 +66,11 @@ pub fn legacy_waits(lv: &mut ServerLevel<'_>, data: &Compound) -> bool {
 pub fn forget() {
     LOADED.set(false);
     DIRTY.set(false);
-    URGENT.set(false);
 }
 
-/// Trains moved: saved within `SAVE_TICKS`.
+/// `markTracksDirty`: written at the next world save.
 pub fn mark_unsaved() {
     DIRTY.set(true);
-}
-
-/// Something a player did or saw changed the railway: saved at the end of this tick.
-pub fn mark_unsaved_now() {
-    DIRTY.set(true);
-    URGENT.set(true);
 }
 
 /// `GlobalRailwayManager.loadTrackData`, once from the overworld's first tick: puts the saved
@@ -142,13 +126,9 @@ pub fn put_trains(
     cargo
 }
 
-/// `SavedData.save`: writes the railway when it changed, at once or at the next interval.
+/// `SavedData.save`: writes the railway when it changed, as the world starts saving.
 pub fn flush(lv: &mut ServerLevel<'_>) {
-    if !DIRTY.get()
-        || !LOADED.get()
-        || lv.dimension != "minecraft:overworld"
-        || !(URGENT.get() || lv.game_time() % SAVE_TICKS == 0)
-    {
+    if !DIRTY.get() || !LOADED.get() || lv.dimension != "minecraft:overworld" {
         return;
     }
     let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
@@ -169,10 +149,7 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
         }),
     );
     match key.set(&mut *lv.host, Holder::Level, data) {
-        Ok(_) => {
-            DIRTY.set(false);
-            URGENT.set(false);
-        }
+        Ok(_) => DIRTY.set(false),
         Err(e) => crate::create_log!("[create] saving the railway: {e:?}"),
     }
 }
@@ -182,7 +159,7 @@ mod tests {
     use super::super::railway::Trains;
     use super::super::saved;
     use super::super::test_server::{TestServer, isolated_assembly};
-    use super::{flush, forget, legacy_waits, mark_unsaved_now, open, register};
+    use super::{flush, forget, legacy_waits, mark_unsaved, open, register};
     use crate::glue::subsystem::Subsystem as _;
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::{Compound, Tag};
@@ -276,7 +253,7 @@ mod tests {
                             false,
                         );
                     });
-                    mark_unsaved_now();
+                    mark_unsaved();
                     flush(&mut lv);
                     // A new run of the server: the railway is empty until the attachment is read.
                     with_world(|w| w.railway = Railway::default());
@@ -290,6 +267,49 @@ mod tests {
                         assert_eq!(w.railway.trains[0].name, "Express");
                     })
                     .expect("a world");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_moving_train_is_written_when_the_world_saves() {
+        isolated_assembly(
+            "glue::trains::railway_data::tests::a_moving_train_is_written_when_the_world_saves",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    open(&mut lv);
+                    straight(0.5);
+                    for _ in 0..200 {
+                        super::super::railway::tick_trains(&mut lv);
+                    }
+                    let moved = with_world(|w| front(w)).unwrap();
+                    let key = super::RAILWAY.read().unwrap().clone().expect("registered");
+                    let stored = |lv: &mut super::ServerLevel<'_>| {
+                        key.get_existing(&mut *lv.host, crate::platform::Holder::Level, |d| {
+                            d.cloned()
+                        })
+                        .expect("readable")
+                    };
+                    assert!(stored(&mut lv).is_none(), "written before the save");
+                    Trains.world_save_start(&mut lv);
+                    assert!(stored(&mut lv).is_some(), "not written at the save");
+                    with_world(|w| w.railway = Railway::default());
+                    forget();
+                    open(&mut lv);
+                    let loaded = with_world(|w| {
+                        w.ensure_railway();
+                        let Railway { trains, net, .. } = &mut w.railway;
+                        assert!(trains[0].train.bind(net), "back on the track");
+                        front(w)
+                    })
+                    .unwrap();
+                    assert!(
+                        (loaded[0] - moved[0]).abs() < 1e-6,
+                        "{moved:?} -> {loaded:?}"
+                    );
                 });
             },
         );

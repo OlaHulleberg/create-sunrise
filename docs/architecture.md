@@ -66,7 +66,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    entity's loaded data reaches every subsystem's `load_entity` (Create's `read`) once its column's
    attachment is read (`chunk_load`, which also reads what older versions kept there for block
    entities). Accepted value settings and handle interactions run the same publication and column
-   flush immediately, without advancing simulation.
+   flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
+   the logistics networks) is written, when it changed, as the server starts a world save (`world_save_start`).
 
 ## Adding a block
 

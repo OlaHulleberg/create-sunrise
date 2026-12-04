@@ -1255,6 +1255,8 @@ impl LogisticsEntity {
                         c.dyed.remove(&pos);
                     }
                 });
+                // `BeltVisual.collectCrumblingInstances`, and the casing a cased belt's model has.
+                draw.crumbling(true);
                 draw_segment(draw, block, &info, pos, speeds, color.as_deref());
                 let cased = event
                     .state
@@ -1268,6 +1270,7 @@ impl LogisticsEntity {
                 if cased && let Some(seg) = info.belt {
                     draw_casing(draw, &seg, event.entity.nbt());
                 }
+                draw.crumbling(false);
                 draw_belt_items(draw, host, pos, partial_tick, eye);
             }
             Block::Depot => draw_depot(draw, host, pos, partial_tick, eye),

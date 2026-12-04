@@ -15,8 +15,12 @@
 //!
 //! It glows and slides as its material (`CopycatBlock.getLightEmission`, `getFriction`), on
 //! either side: its light from what its block entity shows, its friction from what each side
-//! shows (`shown.rs`). A client asks a cell's light once, so it
-//! shows a new material's light only once it is sent the chunk again (`API_GAPS.md`).
+//! shows (`shown.rs`). The light is asked again when the material changes, on the server and on
+//! a client as the material reaches it (`CopycatBlockEntity.updateLight`, `check_light`), so it
+//! glows at once.
+//!
+//! It presents no material to its neighbours' connected textures (`CopycatBlock.getAppearance`):
+//! the appearance mask can't pick the face being drawn (`API_GAPS.md`).
 //!
 //! A copycat's block model is not drawn (`render_shape` `ENTITYBLOCK_ANIMATED` in its
 //! declaration): its block entity draws the material cut to its box, or the copycat base when it
@@ -38,8 +42,9 @@ use super::world::level_index;
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
-    BlockEntityTypeKey, BlockState, BreakBlockEvent, Command, CommandArgumentValue, Compound, Flow,
-    HostBlockStates, ItemStack, Registrar, RegistrationContext, ServerHost, Tag, Text,
+    BlockEntityTypeKey, BlockState, BreakBlockEvent, ClientHost, Command, CommandArgumentValue,
+    Compound, Flow, HostBlockStates, ItemStack, LevelRef, Registrar, RegistrationContext,
+    ServerHost, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::copycat::{self as cc, Shape, Special};
@@ -80,6 +85,15 @@ struct Dim {
 
 thread_local! {
     static COPYCATS: RefCell<HashMap<usize, Dim>> = RefCell::new(HashMap::new());
+    /// A client's copycats whose block entity data just arrived: their light is asked again at
+    /// the next client tick (`CopycatBlockEntity.read` -> `redraw` -> `updateLight`).
+    static RELIGHT: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A client's copycat at `pos` shows a new material: ask its light again once the client level
+/// is writable.
+pub(super) fn relight(level: LevelRef, pos: [i32; 3]) {
+    RELIGHT.with_borrow_mut(|q| q.push((level, pos)));
 }
 
 fn with<R>(dim: usize, f: impl FnOnce(&mut Dim) -> R) -> R {
@@ -260,6 +274,15 @@ impl Subsystem for Copycats {
     fn client_reset(&self) {
         sound::reset_client();
         shown::reset_client();
+        RELIGHT.with_borrow_mut(Vec::clear);
+    }
+
+    /// A client re-asks the light of each copycat whose material just reached it.
+    fn client_tick(&self, host: &mut dyn ClientHost) {
+        let pending = RELIGHT.with_borrow_mut(std::mem::take);
+        for (level, pos) in pending {
+            let _ = level.check_light(&mut *host, pos);
+        }
     }
 
     /// One state lookup for each Create block changed.

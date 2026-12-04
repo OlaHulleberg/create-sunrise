@@ -12,10 +12,11 @@ use super::{
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, BlockState, CanHarvestBlockEvent,
-    ClientHost, Compound, DestroyProgressEvent, Direction, FrictionEvent, Hand, HostBlockStates,
-    HostSide, InteractionResult, ItemPart, ItemStack, LightEmissionEvent, OnBlockPlacedByEvent,
-    PlayerRef, ServerHost, SoundSource, StateForPlacementEvent, Tag, UseItemOnEvent,
+    BlockEntityDataSource, BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, BlockState,
+    CanHarvestBlockEvent, ClientHost, Compound, DestroyProgressEvent, Direction, FrictionEvent,
+    Hand, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LightEmissionEvent,
+    OnBlockPlacedByEvent, PlayerRef, ServerHost, SoundSource, StateForPlacementEvent, Tag,
+    UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::copycat::{self as cc, Drawn, Shape, Special, Use};
@@ -548,6 +549,23 @@ const OVER: f32 = 1.0 / 512.0;
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for CopycatEntity {
+    /// `CopycatBlockEntity.read`: a client that reads a new material redraws itself
+    /// (`clientPacket && prevMaterial != material`), and `redraw` asks its light again
+    /// (`updateLight`). The client's host is not writable here, so the light is asked at the
+    /// next client tick.
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        if event.source != BlockEntityDataSource::UpdatePacket {
+            return;
+        }
+        let Some((level, pos)) = event.subject.with_view(|v| (v.level(), v.position())) else {
+            return;
+        };
+        super::relight(level, pos);
+    }
+
     fn block_entity_update_tag(
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
