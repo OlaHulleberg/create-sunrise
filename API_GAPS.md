@@ -83,13 +83,15 @@ API, and remove it once the API has it and the port uses it.
   isn't air and doesn't block motion (a torch, a flower); beside air they are skipped. Create uses:
   `hidesNeighborFace` reading the copycat's material through its block entity ([`CopycatPanelBlock.java:176`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L176), `CopycatStepBlock`) and `skipRendering` testing `BlockState.blocksMotion`
   ([`MetalLadderBlock.java:54`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/MetalLadderBlock.java#L54); the rules' facts have no such flag). The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
-- **A connected-texture rule that a position turns off, and a join that tests the neighbour's state values** (a rule's
-  `connect` entries take `tag`, `same` and `height`, as the rule loader lists them; none filters the neighbour's
-  state, and a block with no connection group still takes a `connect_group` rule): casings join only their own block,
-  as `CasingConnectivity` joins an encased neighbour only on the faces its state makes valid (an encased shaft's
-  axis); brass tunnels' tops never join, as a rule on them also draws the sheet's lone tile, with its distribution
-  mark, on a tunnel without distribution, where Create draws the plain top (seen in game with a `connect_group`
-  rule and no group). Create uses: Create's own `ConnectedTextureBehaviour`, calling `BlockState.getAppearance`
+- **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
+  against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
+  loader as not a `u16`; a `connect` entry's `same` compares a neighbour's property with the block's own, so none
+  asks for a value): a straight brass tunnel's top keeps its plain sprite, as a straight tunnel with distribution
+  (one connected to its row) would take the sheet where a lone one keeps its plain top, and a rule can't tell them
+  apart by position (the T and cross tunnels, whose open sides' flaps give them distribution, join their row); casings join only
+  their own block, as `CasingConnectivity` joins an encased neighbour only on the faces its state makes valid (a
+  plain casing testing its neighbour's `axis`). Create uses: Create's own `ConnectedTextureBehaviour`, calling
+  `BlockState.getAppearance`
   ([`ConnectedTextureBehaviour.java:79`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/block/connected/ConnectedTextureBehaviour.java#L79)),
   `BrassTunnelCTBehaviour.getDataType`.
   sunrise-org/sunrise#1106

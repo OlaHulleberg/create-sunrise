@@ -458,6 +458,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:block/tunnel/brass_tunnel_top_connected"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/vault/vault_bottom_large"
     },
     {

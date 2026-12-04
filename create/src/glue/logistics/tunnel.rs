@@ -257,7 +257,7 @@ impl crate::platform::ItemPart for TunnelItem {
         }
         shape_tunnel(&mut lv, pos, true, false);
         // `onPlace`: its connections, before the save that can follow the placement at once.
-        update_brass_connections(&lv, vec![pos]);
+        update_brass_connections(&mut lv, vec![pos]);
         super::super::persist::publish(&mut lv);
     }
 }
@@ -424,8 +424,10 @@ pub fn tick_tunnels(lv: &mut ServerLevel<'_>) {
 }
 
 /// `BrassTunnelBlockEntity.updateTunnelConnections` for the brass tunnels at `roots`, in order:
-/// their connections across their axis, and the mode handed on to a tunnel newly joined.
-fn update_brass_connections(lv: &ServerLevel<'_>, roots: Vec<[i32; 3]>) {
+/// their connections across their axis, and the mode handed on to a tunnel newly joined. Each
+/// tunnel reached publishes its row's connection group (`tunnel::chain_group`), which its top's
+/// connected texture joins by.
+fn update_brass_connections(lv: &mut ServerLevel<'_>, roots: Vec<[i32; 3]>) {
     let dim = lv.dim;
     let brass_info = collect_brass_info(lv, &roots);
     if brass_info.is_empty() {
@@ -446,6 +448,17 @@ fn update_brass_connections(lv: &ServerLevel<'_>, roots: Vec<[i32; 3]>) {
             w.mark_unsaved(dim, p);
         }
     });
+    let groups: Vec<([i32; 3], Option<[i32; 3]>)> = with_world(|w| {
+        let d = &w.dims[dim];
+        brass_info
+            .iter()
+            .map(|(&p, &(axis, _))| (p, tunnel::chain_group(p, axis, &d.brass)))
+            .collect()
+    })
+    .unwrap_or_default();
+    for (p, group) in groups {
+        super::super::connection_group(lv, p, group);
+    }
 }
 
 /// Collects `(axis, has_flaps)` for every brass tunnel reachable from `roots` across its axis.

@@ -207,10 +207,14 @@ In game on Dev `814d486` (`hz814.sh`, `HZ_ID=rendering-decl`, GPU Weston, single
 | A wall of 28 weathered iron windows, four lone ones, and a row of three weathered panes with the generated rules | Each position draws one of the four sheets, joined across sheets (`weathered_compare.png`, `weathered_weight_probe.png`) |
 | Display link on a target block, bound to a nixie tube (`create_debug display_link`), `tick freeze`, rebind, `tick step 1` and `3` | The bulb glows additively one tick after the pulse and is gone four ticks later (`bulb_compare.png`) |
 | Clockwork bearing on a creative motor, two planks and a stone glued, day time 9000, 12000, 13500 | The top turns with the hour hand: 45° between 12000 and 13500, flush with the planks (`clockwork_compare.png`, `clockwork_top_compare.png`) |
-| A brass tunnel top rule with `connect_group: true`, two `/setblock` tunnels (no group published) | Both draw the sheet's lone tile with the distribution mark, where Create draws the plain top (`tunnel_compare.png`): left out |
+| Brass tunnels on real belts (belt connector): a pair of T tunnels across each axis, the T/cross rule with `orient` `default`, `axis` and `texture` | Only `texture` joins both pairs (`tunnel_orient_default.png`, `tunnel_orient_axis.png`, `tunnel_orient_texture.png`) |
+| The generated `brass_tunnel_0` rule with the glue's groups: both T pairs after a world reload; one tunnel of a pair broken; the depots beside the belts removed | Each pair draws one joined top (`tunnel_groups_after_load.png`); the lone T keeps the lone tile with its distribution mark, as Create's (`tunnel_lone_after_break.png`); the straight tunnels, a connected pair and a lone one, keep the plain top (`tunnel_straight.png`): the pair doesn't join, the remaining gap |
+| A table's `tiles` given `-1`, `null`, `"original"` and `4` (2 x 2 sheet) | Refused: not a `u16`, or outside the sheet (`ct_schema_probe_log.txt`); no tile keeps the face's own sprite |
 | CT rule loader errors for unknown keys and values (`ct_schema_probe_log.txt`) | Rule fields `method` (only `table`), `blocks`, `tag`, `sprites`, `faces`, `connect`, `connect_group`, `orient` (`default`, `axis`, `texture`), `sheet`, `table`, `weight` (i32); `connect` is `block`, `state` or objects of `tag`, `same`, `height` (`same`, `higher`, `lower`, `above`, `side`, `of`); tables `tests`, `cover`, `grid`, `tiles` |
 
-Not checked: a display board's text alpha (not changed); copper roofs, pillar sides and other `height`/`same` joins (not ported).
+Checks after the review's tunnel round: `tools/create-data/` fmt, clippy, test (61) and `registry --check`; `create/` `cargo sunrise-mod check`, fmt, clippy and test (489); `cargo test -p create-engine` (1310); `create/src/engine/` fmt and clippy; the mod built and staged with `cargo sunrise-mod run` (814d486). All pass.
+
+Not checked: copper roofs, pillar sides and other `height`/`same` joins (not ported).
 
 ## Quill follow-ups: one too-large text, a silent convert, no stale glue (#774, #775 notes, branch `cs-integrator-quill-followups`)
 

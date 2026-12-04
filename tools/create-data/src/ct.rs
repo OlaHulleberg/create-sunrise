@@ -19,9 +19,12 @@
 //! fluid tanks join only their own multiblock (`connect_group`), by the connection group the glue
 //! publishes for each block's controller.
 //!
+//! The brass tunnels' tops join the tunnels of their row by the group the glue publishes; only
+//! the T and cross shapes take the sheet, since Create keeps the plain top of a straight tunnel
+//! without distribution and a table tile can't name it.
+//!
 //! Left out: copper roofs (`ROOF`: joined by collision heights, stairs mapped by shape), the
-//! crafters' sides and the brass tunnels' tops (joined by their block entities; a tunnel without
-//! distribution shows its plain top, which no rule can fall back to per position), a pillar's
+//! crafters' sides (joined by their block entities), the straight brass tunnels' tops, a pillar's
 //! `ConnectedPillarBlock` sides (the port keeps them unset: same pillars join), casings joining
 //! the encased blocks of their casing (`CasingConnectivity`: a casing joins only its own block,
 //! an encased block its own state). The weathered iron window's four sheets, of which Create
@@ -244,7 +247,7 @@ struct Rule {
     /// the block (`getUpDirection`, `getRightDirection` and the reversed UVs of pillars,
     /// chassis, vaults and encased cogs), not a cube's.
     by_texture: bool,
-    /// Create picks one of these sheets per face at random (`WeatheredIronWindowCTBehaviour`):
+    /// Create picks one of these sheets per position at random (`WeatheredIronWindowCTBehaviour`):
     /// a rule per sheet, all of the same `weight`, so that each position draws one of them.
     random: Vec<String>,
 }
@@ -738,6 +741,27 @@ fn plans() -> Vec<Plan> {
         }
         plan(block, &[block], Join::Group { state: false }, rules);
     }
+    // `BrassTunnelCTBehaviour`: the T and cross tunnels' tops, joined to the tunnels of their
+    // row (the glue's group); the straight ones show their plain top without distribution.
+    plan(
+        "brass_tunnel",
+        &[
+            "brass_tunnel:shape=t_left",
+            "brass_tunnel:shape=t_right",
+            "brass_tunnel:shape=cross",
+        ],
+        Join::Group { state: false },
+        vec![
+            rule(
+                "tunnel/brass_tunnel_top",
+                "tunnel/brass_tunnel_top_connected",
+                Vertical,
+                Faces::Some(vec!["up"]),
+            )
+            .seams(false)
+            .by_texture(),
+        ],
+    );
     out
 }
 
