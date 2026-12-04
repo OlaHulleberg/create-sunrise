@@ -57,6 +57,11 @@ For an offline run, supply
 Use `cargo sunrise-mod` for the pinned SDK. Run the checks listed in [VALIDATION.md](VALIDATION.md). In the pull request, say what you ran and what you tried in
 game.
 
+`/create debuginfo` reports the commit the mod was built from as `CREATE_GIT_COMMIT`, read when it compiles, and
+`unknown` without it. CI sets it for its own checks, which ship nothing. Release and launcher builds don't set it, so
+those copies read `unknown`. A local build can set it by hand:
+`CREATE_GIT_COMMIT=$(git rev-parse HEAD) cargo sunrise-mod run`.
+
 ## Sign-off (DCO)
 
 Commit with `git commit -s`: the `Signed-off-by` line certifies the
