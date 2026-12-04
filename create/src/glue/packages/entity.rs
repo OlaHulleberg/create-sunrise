@@ -5,10 +5,10 @@
 //! water, and is drawn into the belts, depots, ejectors, chutes and funnels it lands on or enters
 //! (`centerPackage`). A hit breaks it open; fire burns it; an empty hand takes it back. A package
 //! item dropped into the world becomes one (`createEntity`), as does one placed against a block
-//! or thrown with a bow's draw; sneaking opens it into the inventory.
+//! or thrown with a bow's draw; sneaking opens it into the inventory. Spawn eggs in it hatch.
 //!
 //! See `API_GAPS.md` for what the API leaves out (its box's size, its pick result, a spawn egg's
-//! spawn, other blocks' contacts, its shadow).
+//! own data, other blocks' contacts, its shadow).
 
 use super::body;
 use crate::glue::items;
@@ -26,7 +26,7 @@ use crate::platform::{
     UseAnimation, UseAnimationEvent, UseDurationEvent, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
-use create_engine::collider::Aabb;
+use create_engine::collider::{Aabb, overlaps};
 use create_engine::kinetics::Dir;
 use create_engine::package;
 use create_engine::package_entity::{self as pe, Hit, Hurt};
@@ -264,6 +264,7 @@ pub fn spawn(
                 holder,
                 State {
                     tossed_by,
+                    filed: Some(section(at)),
                     ..State::default()
                 },
             )?;
@@ -341,10 +342,6 @@ fn body_of(host: &mut dyn Host, e: EntityRef) -> Option<Aabb> {
     let stack = box_of(host, e)?;
     let at = e.position(&*host)?;
     Some(pe::body_box(at, pe::size(&body::item_id(&*host, &stack))))
-}
-
-fn overlaps(a: &Aabb, b: &Aabb) -> bool {
-    (0..3).all(|i| a[i] < b[i + 3] && a[i + 3] > b[i])
 }
 
 struct Package;
@@ -469,15 +466,61 @@ fn destroy(host: &mut dyn ServerHost, e: EntityRef, stack: &ItemStack) {
     if let Some(key) = ITEM_PARTICLE.get() {
         let b = pe::body_box(at, pe::size(&body::item_id(&*host, stack)));
         let centre: [f64; 3] = std::array::from_fn(|i| (b[i] + b[i + 3]) / 2.0);
-        let r: [f32; 3] = std::array::from_fn(|_| random(host, level));
-        let motion = r.map(|v| f64::from((v - 0.5) * 2.0 * 0.125));
-        let from: [f64; 3] = std::array::from_fn(|i| centre[i] + motion[i] * 4.0);
+        let draws: [f32; 3] = std::array::from_fn(|_| random(host, level));
+        let (from, motion) = pe::crumb(centre, draws);
         let options = ParticleOptions::item_stack(*key, stack.clone());
         let _ = level.send_particles(host, &options, None, from, motion, 1.0, 0);
     }
     pop_sound(host, level, block_pos(at));
     for content in body::contents(&*host, stack).into_iter().flatten() {
-        let _ = level.spawn_item(host, at[0], at[1], at[2], content, 0);
+        if let Some(content) = hatch(host, level, block_pos(at), content) {
+            let _ = level.spawn_item(host, at[0], at[1], at[2], content, 0);
+        }
+    }
+}
+
+/// `SpawnEggItem.getType`: the mob a spawn egg makes, from its item's `minecraft:entity_data`.
+/// None for an item that isn't one, and for an egg carrying its own entity data or name, which
+/// `EntityType.spawn` would apply to the mob and the API has no way to.
+fn egg_kind(host: &dyn Host, stack: &ItemStack) -> Option<String> {
+    let own = stack.components().map(|c| c.as_nbt().clone());
+    if own.as_ref().is_some_and(|c| {
+        c.contains_key(&"minecraft:entity_data".into())
+            || c.contains_key(&"minecraft:custom_name".into())
+    }) {
+        return None;
+    }
+    let Tag::Compound(data) = host.item_default_component(stack.item(), "minecraft:entity_data")?
+    else {
+        return None;
+    };
+    match data.get(&"id".into()) {
+        Some(Tag::String(id)) => Some(id.to_string_lossy()),
+        _ => None,
+    }
+}
+
+/// `EntityType.spawn(..., SPAWN_EGG)` of a spawn egg let out of a box, at the bottom middle of
+/// `pos`: one of the stack becomes the mob. What is left of the stack.
+fn hatch(
+    host: &mut dyn ServerHost,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+    stack: ItemStack,
+) -> Option<ItemStack> {
+    let Some(kind) = egg_kind(&*host, &stack) else {
+        return Some(stack);
+    };
+    let at = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]),
+        f64::from(pos[2]) + 0.5,
+    ];
+    let mob = level.spawn_mob(host, &kind, at, crate::platform::SpawnReason::SpawnItemUse);
+    if mob.is_some() {
+        stack.shrink(1)
+    } else {
+        Some(stack)
     }
 }
 
@@ -489,13 +532,23 @@ fn tick(host: &mut dyn ServerHost, e: EntityRef) {
     let Some(from) = e.position(&*host) else {
         return;
     };
-    tick_body(host, e, from);
-    if e.added_to_level(&*host) {
+    tick_body(host, e);
+    if !e.added_to_level(&*host) {
+        return;
+    }
+    if e.is_passenger(&*host) == Some(true) {
+        // A teleport would take it off its seat; where its vehicle leaves it is filed again once
+        // it is off.
+        let mut s = state_of(host, e);
+        if s.filed.take().is_some() {
+            set_state(host, e, s);
+        }
+    } else {
         refile(host, e, from);
     }
 }
 
-fn tick_body(host: &mut dyn ServerHost, e: EntityRef, from: [f64; 3]) {
+fn tick_body(host: &mut dyn ServerHost, e: EntityRef) {
     let Some(stack) = box_of(host, e) else {
         e.discard(host);
         return;
@@ -508,7 +561,6 @@ fn tick_body(host: &mut dyn ServerHost, e: EntityRef, from: [f64; 3]) {
     let was = state_of(host, e);
     let mut state = was;
     state.body.tick();
-    state.filed.get_or_insert(section(from));
     if state != was {
         set_state(host, e, state);
     }
@@ -640,7 +692,8 @@ fn section(at: [f64; 3]) -> [i32; 3] {
 /// `move_by` and `set_pos` leave a general row in the entity section it is filed under, where
 /// the level's searches no longer find it once it leaves. A teleport files it under the one it is
 /// in, but only one that changes its position: so, once it has crossed, it is set back where the
-/// tick found it and teleported to where it is.
+/// tick found it and teleported to where it is. With no section known (loaded, or just off a
+/// seat that carried it) it is filed again the same way.
 fn refile(host: &mut dyn ServerHost, e: EntityRef, from: [f64; 3]) {
     let Some(at) = e.position(&*host) else {
         return;
@@ -1280,16 +1333,15 @@ fn open_particles(
         return;
     };
     let look = create_engine::place::look_angle(yaw, pitch);
+    let centre = [
+        at[0] + look[0] * 0.5,
+        at[1] + 0.5 + look[1] * 0.5,
+        at[2] + look[2] * 0.5,
+    ];
     let options = ParticleOptions::item_stack(*key, stack.clone());
     for _ in 0..10 {
-        let motion: [f64; 3] = OPEN_RNG.with_borrow_mut(|r| {
-            std::array::from_fn(|_| f64::from((r.next_float() - 0.5) * 2.0 * 0.125))
-        });
-        let from = [
-            at[0] + look[0] * 0.5 + motion[0] * 4.0,
-            at[1] + 0.5 + look[1] * 0.5 + motion[1] * 4.0,
-            at[2] + look[2] * 0.5 + motion[2] * 4.0,
-        ];
+        let draws: [f32; 3] = OPEN_RNG.with_borrow_mut(|r| std::array::from_fn(|_| r.next_float()));
+        let (from, motion) = pe::crumb(centre, draws);
         host.add_particle(&options, from, motion);
     }
 }
@@ -1299,10 +1351,29 @@ fn open_particles(
 fn open(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand, stack: &ItemStack) {
     let contents = body::contents(&*host, stack);
     let _ = items::set_held(host, player, hand, stack.clone().shrink(1));
-    for s in contents.into_iter().flatten() {
-        items::give_back(host, player, s);
-    }
     let e = player.entity();
+    // A block before the player, on the level of its feet.
+    let before = match (e.position(&*host), e.view_vector(&*host)) {
+        (Some(at), Some(look)) => {
+            let flat = (look[0] * look[0] + look[2] * look[2]).sqrt();
+            let step = if flat < 1.0e-4 {
+                [0.0; 2]
+            } else {
+                [look[0] / flat, look[2] / flat]
+            };
+            Some(block_pos([at[0] + step[0], at[1], at[2] + step[1]]))
+        }
+        _ => None,
+    };
+    for s in contents.into_iter().flatten() {
+        let s = match (before, e.level(&*host)) {
+            (Some(pos), Some(level)) => hatch(host, level, pos, s),
+            _ => Some(s),
+        };
+        if let Some(s) = s {
+            items::give_back(host, player, s);
+        }
+    }
     if let (Some(level), Some(at)) = (e.level(&*host), e.position(&*host)) {
         pop_sound(host, level, block_pos(at));
     }

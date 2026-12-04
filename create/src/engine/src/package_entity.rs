@@ -70,6 +70,13 @@ pub fn eye_box(at: [f64; 3], size: [f32; 2]) -> Aabb {
     ]
 }
 
+/// A crumb of a burst box (`PackageEntity.destroy`'s particle, `PackageItem.open`'s ten): from
+/// three draws, `offsetRandomly(ZERO, r, .125)` as its motion, starting four motions from `centre`.
+pub fn crumb(centre: [f64; 3], draws: [f32; 3]) -> ([f64; 3], [f64; 3]) {
+    let motion = draws.map(|v| f64::from((v - 0.5) * 2.0 * 0.125));
+    (std::array::from_fn(|i| centre[i] + motion[i] * 4.0), motion)
+}
+
 /// Vanilla's living travel in air: gravity (`Attributes.GRAVITY`'s 0.08), the vertical drag
 /// (0.98), the horizontal drag (0.91, times the friction of the block under it on the ground)
 /// and the speed `LivingEntity.aiStep` rounds to nothing (0.003).
@@ -535,6 +542,13 @@ mod tests {
         assert_eq!(size("minecraft:stone"), [1.0, 1.0]);
         let b = body_box([0.5, 64.0, 0.5], small);
         assert_eq!(b, [0.1875, 64.0, 0.1875, 0.8125, 64.5, 0.8125]);
+    }
+
+    #[test]
+    fn a_crumb_flies_out_from_four_motions_off() {
+        let (from, motion) = crumb([1.0, 2.0, 3.0], [0.0, 0.5, 1.0]);
+        assert_eq!(motion, [-0.125, 0.0, 0.125]);
+        assert_eq!(from, [0.5, 2.0, 3.5]);
     }
 
     #[test]
