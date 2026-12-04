@@ -95,7 +95,9 @@ Ola's review: a file's glue box (`From`, `To`, `pos`) was trusted, so a hand-edi
 | Case | Result |
 |---|---|
 | Engine test: `To` 1e12, `pos` very negative, huge, `MIN`, NaN, an edge-only box, an honest turned box | Cropped to the print, or dropped, no panic; the honest box is unchanged by its crop. |
-| In game | See below. |
+| In game: the three honest boxes printed again by a cannon (guest upload) | Same three boxes as before (2 blocks each), no turn. |
+| In game: the uploaded file hand-edited so every glue entity's `To` is 1e12 | The print landed two glue boxes, both inside the print (x 154..158, y 157..159, z 72..75: the whole print, and its upper layer), none beyond it. The third entity, now identical to one already placed, was not added again. |
+| Instant print | Not run: it needs Alt, which the control tool cannot press, and `create_debug schematic save ... instant` only saves a file. A flight across save and reload also not run. |
 
 ## A printed schematic places its super glue (#771, branch `cs-integrator-print-glue`)
 
