@@ -250,8 +250,17 @@ mod tests {
                     let mut lv = s.level();
                     open(&mut lv);
                     straight(0.0);
+                    let picked = create_engine::network::Target {
+                        track: [3, 64, 0],
+                        front: true,
+                        bezier: Some(create_engine::network::Bezier {
+                            key: [11, 64, 8],
+                            segment: 4,
+                        }),
+                    };
                     with_world(|w| {
                         w.railway.add_station(at(3));
+                        w.railway.set_target(at(3), Some(picked));
                         w.railway.add_signal(
                             at(8),
                             create_engine::network::SignalType::Cross,
@@ -267,6 +276,8 @@ mod tests {
                     with_world(|w| {
                         assert_eq!(w.railway.tracks.len(), 81);
                         assert_eq!(w.railway.stations.len(), 1);
+                        // A station's pick is kept even where its block is not loaded.
+                        assert_eq!(w.railway.targets.get(&at(3)), Some(&picked));
                         assert_eq!(w.railway.signals.len(), 1);
                         assert_eq!(w.railway.trains.len(), 1);
                         assert_eq!(w.railway.trains[0].name, "Express");

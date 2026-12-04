@@ -8,15 +8,15 @@
 //! level (`Place`, `NodeKey`, as `TrackNodeLocation` carries its dimension), so levels built
 //! together are disjoint parts of one graph, as Create's `TrackGraph`s are.
 //!
-//! Stations and signals become points on the edges of the track beside them (`EdgePointStorage`,
-//! `TrackTargetingBehaviour`), and signals split the graph into sections (`SignalEdgeGroup`,
-//! `SignalPropagator`): the track between signals, joined through nodes. Signal blocks beside the
-//! same track block are one boundary (`SignalBoundary`, `canMerge`) with two sides, one for each
-//! way a train runs past it. A signal placed with its item keeps the track and the way it picked
-//! (`TrackTargetingBehaviour.targetTrack`, `targetDirection`: a [`Target`]) and stands for the
-//! trains running the way the player looked; one with none (placed by a command, or saved before
-//! signals kept their own) binds to the track beside it and stands for the trains that have it on
-//! their right.
+//! Stations, signals and track observers become points on the edges of the track they picked
+//! with their item (`EdgePointStorage`, `TrackTargetingBehaviour`: a [`Target`], straight track or
+//! a curve point), and signals split the graph into sections (`SignalEdgeGroup`,
+//! `SignalPropagator`): the track between signals, joined through nodes. Signal blocks at the same
+//! place are one boundary (`SignalBoundary`, `canMerge`) with two sides, one for each way a train
+//! runs past it; a signal stands for the trains running the way the player looked, and a station
+//! takes the trains running that way (`canApproachFrom`). One with no pick of its own (placed by
+//! a command, or saved before it kept one) binds to the track beside it: a signal or observer for
+//! the trains that have it on their right, a station for trains either way.
 
 use crate::bezier::{Curve, Vec3};
 use crate::graph::{Graph, Point};
@@ -113,41 +113,73 @@ pub enum SignalType {
     Cross,
 }
 
-/// What a signal block picked with its item (`TrackTargetingBehaviour`): its track block
-/// (`targetTrack`, here where it is, not from the signal) and `targetDirection` (`front`: true
-/// for `POSITIVE`, picked looking against the track's first axis).
+/// A curve point a block picked (`BezierTrackPointLocation`): the curve's other end
+/// (`curveTarget`) and the segment the player pointed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Bezier {
+    pub key: [i32; 3],
+    pub segment: i32,
+}
+
+/// What a station, signal or track observer picked with its item (`TrackTargetingBehaviour`):
+/// its track block (`targetTrack`, here where it is, not from the block), `targetDirection`
+/// (`front`: true for `POSITIVE`) and, on a curve, the curve point (`targetBezier`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
     pub track: [i32; 3],
     pub front: bool,
+    pub bezier: Option<Bezier>,
+}
+
+/// What a point picked on the graph meets (`TrackTargetingBlockItem.OverlapResult`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlap {
+    Valid,
+    Occupied,
+    Junction,
+    NoTrack,
+}
+
+impl Overlap {
+    /// The `create.track_target.*` key of its message (`feedback`), None when valid.
+    pub fn feedback(self) -> Option<&'static str> {
+        match self {
+            Overlap::Valid => None,
+            Overlap::Occupied => Some("occupied"),
+            Overlap::Junction => Some("no_junctions"),
+            Overlap::NoTrack => Some("invalid"),
+        }
+    }
+}
+
+/// The kind of point a targeting item places (`EdgePointType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointKind {
+    Station,
+    Signal,
+    Observer,
 }
 
 impl Target {
-    /// The way along the track (x and z) the trains it stands for run: against the track's first
-    /// axis when `front` (`getGraphLocationAt` puts the point on the edge running against the
-    /// axis, and a `front` block takes the boundary's first side, the trains running toward that
-    /// edge's end), else along it; the way the player looked. None when the track is not straight
-    /// along x or z.
-    pub fn travel(self, shape: TrackShape) -> Option<[i32; 2]> {
-        let axis = match shape {
-            TrackShape::Xo => [1, 0],
-            TrackShape::Zo => [0, 1],
-            _ => return None,
+    /// `TrackTargetingBlockItem.useOn`'s pick on the track block `track` of `shape` looked at
+    /// along `look` (`getNearestTrackAxis`: `front` when the look runs against the nearest
+    /// axis, flattened). None on a junction (more than one axis).
+    pub fn pick(track: [i32; 3], shape: TrackShape, look: [f64; 3]) -> Option<Target> {
+        let [axis] = shape.axes() else {
+            return None;
         };
-        let s = if self.front { -1 } else { 1 };
-        Some([axis[0] * s, axis[1] * s])
+        let flat = normalize([axis[0], 0.0, axis[2]]);
+        let front = dot(look, flat) < 0.0;
+        Some(Target {
+            track,
+            front,
+            bezier: None,
+        })
     }
 
-    /// `TrackTargetingBlockItem.useOn`'s pick on straight track `shape` looked at along `look`
-    /// (`getNearestTrackAxis`): `front` when the look runs against its axis.
-    pub fn pick(track: [i32; 3], shape: TrackShape, look: [f64; 3]) -> Option<Target> {
-        let axis = match shape {
-            TrackShape::Xo => [1.0, 0.0],
-            TrackShape::Zo => [0.0, 1.0],
-            _ => return None,
-        };
-        let front = look[0] * axis[0] + look[2] * axis[1] < 0.0;
-        Some(Target { track, front })
+    /// Its step along the track's axis (`AxisDirection.getStep`).
+    pub fn step(self) -> f64 {
+        if self.front { 1.0 } else { -1.0 }
     }
 }
 
@@ -179,6 +211,8 @@ struct Segment {
     direction: Vec3,
     /// A portal link: its ends are nodes (`DiscoveredLocation.forceNode`).
     link: bool,
+    /// A primary curve: its track block and its other end (`BezierConnection.getKey`).
+    curve: Option<(Place, [i32; 3])>,
 }
 
 /// The track graph of every level and what stands on it (`TrackGraph`).
@@ -189,13 +223,20 @@ pub struct Network {
     pub keys: Vec<NodeKey>,
     /// Straight track blocks: the edge they lie on and how far along it their centre is.
     pub blocks: HashMap<Place, Location>,
-    /// Stations bound to the graph: their block and where on it.
+    /// Stations bound to the graph: their block and where on it (`edgeLocation`, the edge the
+    /// trains it takes run along: `canApproachFrom`).
     pub stations: Vec<(Place, Location)>,
+    /// Stations with no pick of their own (placed by a command, or saved before stations kept
+    /// one), bound to the track beside them: trains stop at them from either way.
+    pub two_way: std::collections::HashSet<usize>,
+    /// What each bound station, signal and observer targets: its own pick, or for one with none,
+    /// the track beside it and the way the port gives it.
+    pub bound: HashMap<Place, Target>,
+    /// Each primary curve's edge from its track block's end to its other end, by track block and
+    /// other end.
+    pub curve_edges: HashMap<(Place, [i32; 3]), usize>,
     /// Signal boundaries (`SignalBoundary`), each where its track block's centre is.
     pub signals: Vec<Boundary>,
-    /// Each signal block on a boundary: its track block and the way (x and z) the trains it stands
-    /// for run.
-    pub signal_ways: HashMap<Place, (Place, [i32; 2])>,
     /// Track observers bound to the graph: their block and where on the piece's even edge.
     pub observers: Vec<(Place, Location)>,
     /// Per edge, what stands on it, by how far along it.
@@ -290,6 +331,7 @@ impl Network {
                     block: Some(*p),
                     direction: normalize(*axis),
                     link: false,
+                    curve: None,
                 });
             } else {
                 for axis in axes {
@@ -300,6 +342,7 @@ impl Network {
                             block: None,
                             direction: normalize(*axis),
                             link: false,
+                            curve: None,
                         });
                     }
                 }
@@ -323,7 +366,7 @@ impl Network {
             })
             .collect();
         turns.sort_unstable_by_key(|(dim, p, c)| (*dim, **p, c.to));
-        for (dim, _, c) in turns {
+        for (dim, p, c) in turns {
             let node = |v: Vec3| NodeKey { dim, key: key(v) };
             segments.push(Segment {
                 ends: [node(c.curve.starts[0]), node(c.curve.starts[1])],
@@ -331,6 +374,7 @@ impl Network {
                 block: None,
                 direction: [0.0; 3],
                 link: false,
+                curve: Some((Place { dim, pos: *p }, c.to)),
             });
         }
         // `TrackBlock.getConnected`: a portal track's own axis end and its bound track's first axis
@@ -360,6 +404,7 @@ impl Network {
                 block: None,
                 direction: [0.0; 3],
                 link: true,
+                curve: None,
             });
         }
         let mut at: HashMap<NodeKey, Vec<usize>> = HashMap::new();
@@ -430,6 +475,11 @@ impl Network {
                 });
                 let e = net.graph.edges.len();
                 net.graph.connect(a, b, turn);
+                if let Some(c) = segments[first].curve {
+                    let forward = segments[first].ends[0] == start;
+                    net.curve_edges
+                        .insert(c, if forward { e } else { Graph::reverse(e) });
+                }
                 for &(block, along) in &on {
                     net.blocks.insert(
                         block,
@@ -443,44 +493,29 @@ impl Network {
         }
         net.marks = vec![Vec::new(); net.graph.edges.len()];
         for &pos in stations {
-            if let Some(loc) = target_track(tracks, pos).and_then(|t| net.blocks.get(&t)) {
-                let mark = Mark::Station(net.stations.len());
-                net.stations.push((pos, *loc));
-                net.mark(*loc, mark);
+            let own = targets.get(&pos).copied();
+            let Some((target, loc)) = net.bind(tracks, pos, own, PointKind::Station) else {
+                continue;
+            };
+            let i = net.stations.len();
+            if own.is_none() {
+                net.two_way.insert(i);
             }
+            net.bound.insert(pos, target);
+            net.stations.push((pos, loc));
+            net.mark(loc, Mark::Station(i));
         }
         let mut signals: Vec<(Place, SignalType)> = signals.to_vec();
         signals.sort_unstable_by_key(|s| s.0);
         for &(pos, kind) in &signals {
-            // Its own pick (`targetTrack`, `targetDirection`), else the track beside it.
-            let picked = targets.get(&pos).and_then(|t| {
-                let track = Place {
-                    dim: pos.dim,
-                    pos: t.track,
-                };
-                let way = t.travel(*tracks.get(&track)?)?;
-                Some((track, way))
-            });
-            let Some(track) = picked.map(|p| p.0).or_else(|| target_track(tracks, pos)) else {
+            let own = targets.get(&pos).copied();
+            let Some((target, loc)) = net.bind(tracks, pos, own, PointKind::Signal) else {
                 continue;
             };
-            let Some(&loc) = net.blocks.get(&track) else {
-                continue;
-            };
-            // On the piece's even edge, facing its way.
-            let at = if loc.edge.is_multiple_of(2) {
-                loc
-            } else {
-                Location {
-                    edge: loc.edge ^ 1,
-                    position: net.graph.length(loc.edge) - loc.position,
-                }
-            };
-            let d = net.graph.direction(at.edge, true);
-            // Side 0 for the trains running along the even edge.
-            let way = picked.map_or_else(|| net.facing(at.edge, track, pos), |p| p.1);
-            let side = usize::from(f64::from(way[0]) * d[0] + f64::from(way[1]) * d[2] < 0.0);
-            net.signal_ways.insert(pos, (track, way));
+            net.bound.insert(pos, target);
+            // On the piece's even edge; side 0 for the trains running along it.
+            let side = side_of(loc.edge);
+            let at = net.even(loc);
             let b =
                 match net.signals.iter().position(|b| {
                     b.at.edge == at.edge && (b.at.position - at.position).abs() < 1.0e-6
@@ -510,21 +545,21 @@ impl Network {
         net
     }
 
-    /// Track observers on the track beside them (`TrackTargetingBehaviour`, as stations are
-    /// placed), each on its piece's even edge; they split no section.
-    pub fn bind_observers(&mut self, tracks: &HashMap<Place, TrackShape>, observers: &[Place]) {
+    /// Track observers on the track they picked (`TrackTargetingBehaviour`), or with none the
+    /// track beside them, each on its piece's even edge; they split no section.
+    pub fn bind_observers(
+        &mut self,
+        tracks: &HashMap<Place, TrackShape>,
+        observers: &[Place],
+        targets: &HashMap<Place, Target>,
+    ) {
         for &pos in observers {
-            let Some(&loc) = target_track(tracks, pos).and_then(|t| self.blocks.get(&t)) else {
+            let own = targets.get(&pos).copied();
+            let Some((target, loc)) = self.bind(tracks, pos, own, PointKind::Observer) else {
                 continue;
             };
-            let at = if loc.edge.is_multiple_of(2) {
-                loc
-            } else {
-                Location {
-                    edge: loc.edge ^ 1,
-                    position: self.graph.length(loc.edge) - loc.position,
-                }
-            };
+            self.bound.insert(pos, target);
+            let at = self.even(loc);
             let mark = Mark::Observer(self.observers.len());
             self.observers.push((pos, at));
             self.mark(at, mark);
@@ -532,6 +567,150 @@ impl Network {
         for m in &mut self.marks {
             m.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
+    }
+
+    /// `loc` on its piece's even edge.
+    fn even(&self, loc: Location) -> Location {
+        if loc.edge.is_multiple_of(2) {
+            loc
+        } else {
+            Location {
+                edge: loc.edge ^ 1,
+                position: self.graph.length(loc.edge) - loc.position,
+            }
+        }
+    }
+
+    /// Where the block at `pos` stands on the graph (`createEdgePoint`'s location, before a
+    /// signal's swap): at its own pick, or with none at the track beside it, the way the port
+    /// gives such a block (a signal or observer: the trains that have it on their right; a
+    /// station: `POSITIVE`, Create's default). The target it is bound by, and the place.
+    fn bind(
+        &self,
+        tracks: &HashMap<Place, TrackShape>,
+        pos: Place,
+        own: Option<Target>,
+        kind: PointKind,
+    ) -> Option<(Target, Location)> {
+        let target = match own {
+            Some(t) => t,
+            None => {
+                let track = target_track(tracks, pos)?;
+                let loc = *self.blocks.get(&track)?;
+                let shape = *tracks.get(&track)?;
+                let front = match kind {
+                    PointKind::Station => true,
+                    // The way along the track the trains it stands for run.
+                    PointKind::Signal | PointKind::Observer => {
+                        let way = self.facing(self.even(loc).edge, track, pos);
+                        let axis = shape.axes()[0];
+                        let toward = f64::from(way[0]) * axis[0] + f64::from(way[1]) * axis[2];
+                        if kind == PointKind::Signal {
+                            toward < 0.0
+                        } else {
+                            toward > 0.0
+                        }
+                    }
+                };
+                Target {
+                    track: track.pos,
+                    front,
+                    bezier: None,
+                }
+            }
+        };
+        let loc = self.target_location(tracks, pos.dim, &target)?;
+        Some((target, loc))
+    }
+
+    /// `TrackGraphHelper.getGraphLocationAt` (straight track, any single axis) or
+    /// `getBezierGraphLocationAt` (a curve point) for `target` in level `dim`: the edge the point
+    /// lies on, running from its back node to its front node (the way the trains it faces run),
+    /// and how far along it. None off the graph, on a junction, or for a curve point off its
+    /// curve.
+    pub fn target_location(
+        &self,
+        tracks: &HashMap<Place, TrackShape>,
+        dim: usize,
+        target: &Target,
+    ) -> Option<Location> {
+        let track = Place {
+            dim,
+            pos: target.track,
+        };
+        let shape = *tracks.get(&track)?;
+        if let Some(b) = target.bezier {
+            let e = *self.curve_edges.get(&(track, b.key))?;
+            let length = self.graph.length(e);
+            let position = (f64::from(b.segment) + 1.0) / 2.0;
+            // A segment off the curve (Create does not bound it) places nothing.
+            if !(0.0..=length).contains(&position) {
+                return None;
+            }
+            return Some(if target.front {
+                Location {
+                    edge: Graph::reverse(e),
+                    position: length - position,
+                }
+            } else {
+                Location { edge: e, position }
+            });
+        }
+        let [axis] = shape.axes() else {
+            return None;
+        };
+        let loc = *self.blocks.get(&track)?;
+        // Toward the front node: against the axis by the step.
+        let s = -target.step();
+        let toward = [axis[0] * s, 0.0, axis[2] * s];
+        let d = self.graph.direction(loc.edge, true);
+        Some(if d[0] * toward[0] + d[2] * toward[2] > 0.0 {
+            loc
+        } else {
+            Location {
+                edge: Graph::reverse(loc.edge),
+                position: self.graph.length(loc.edge) - loc.position,
+            }
+        })
+    }
+
+    /// `TrackTargetingBlockItem.withGraphLocation`: what a `kind` picked at `target` (on track
+    /// `shape`) meets. A curve point skips the junction check. Another point within 0.75 of it
+    /// is `OCCUPIED`, but for a signal within 0.25 of another signal (`canCoexistWith`), which
+    /// the new one joins.
+    pub fn overlap(
+        &self,
+        tracks: &HashMap<Place, TrackShape>,
+        dim: usize,
+        target: &Target,
+        kind: PointKind,
+    ) -> Overlap {
+        let Some(shape) = tracks.get(&Place {
+            dim,
+            pos: target.track,
+        }) else {
+            return Overlap::NoTrack;
+        };
+        if target.bezier.is_none() && shape.axes().len() > 1 {
+            return Overlap::Junction;
+        }
+        let Some(loc) = self.target_location(tracks, dim, target) else {
+            return Overlap::NoTrack;
+        };
+        let occupied = self.marks[loc.edge].iter().any(|&(at, mark)| {
+            let d = (at - loc.position).abs();
+            d <= 0.75 && !(kind == PointKind::Signal && matches!(mark, Mark::Signal(_)) && d < 0.25)
+        });
+        if occupied {
+            Overlap::Occupied
+        } else {
+            Overlap::Valid
+        }
+    }
+
+    /// Whether a train running along `edge` may stop at station `i` (`canApproachFrom`).
+    pub fn approachable(&self, i: usize, edge: usize) -> bool {
+        self.two_way.contains(&i) || self.stations[i].1.edge == edge
     }
 
     /// Whether the train whose wheel points are `points` (front first, all facing its front)
@@ -609,18 +788,6 @@ impl Network {
         n
     }
 
-    /// `TrackTargetingBlockItem.withGraphLocation`'s overlap for a signal picking the straight
-    /// track block `track`: None when it is on no edge (`NO_TRACK`); Some(true) when another
-    /// point stands within 0.75 of its centre (`OCCUPIED`), save a signal at the same place
-    /// (within 0.25, `canCoexistWith`), which the new one joins.
-    pub fn signal_overlap(&self, track: Place) -> Option<bool> {
-        let loc = self.blocks.get(&track)?;
-        Some(self.marks[loc.edge].iter().any(|&(at, mark)| {
-            let d = (at - loc.position).abs();
-            d <= 0.75 && !(matches!(mark, Mark::Signal(_)) && d < 0.25)
-        }))
-    }
-
     /// The way along the track a block beside it at `pos` looks, from the track block `track`
     /// it targets, on even edge `edge`: the edge's way when the block is on its right, else
     /// back (the trains a signal with no pick of its own stands for), snapped to x or z.
@@ -636,14 +803,12 @@ impl Network {
         [(d[0] * s).round() as i32, (d[2] * s).round() as i32]
     }
 
-    /// `TrackTargetingBehaviour.render` for the signal at `pos`: its track block, the way the
-    /// marker's model is turned to (`prepareTrackOverlay`'s `diff`, the track's axis times the
-    /// target direction: against the trains it stands for, as the model's arrow points back
-    /// along it), and how its marker shows (`SignalBoundary.getOverlayFor`: the first block of
-    /// the boundary's first side with one draws it, `DUAL` when the other side has blocks too;
-    /// the rest skip). None when it is on no boundary or skips.
-    pub fn signal_marker(&self, pos: Place) -> Option<(Place, [i32; 2], bool)> {
-        let &(track, way) = self.signal_ways.get(&pos)?;
+    /// `TrackTargetingBehaviour.render` for the signal at `pos`: what it targets and how its
+    /// marker shows (`SignalBoundary.getOverlayFor`: the first block of the boundary's first side
+    /// with one draws it, `DUAL` when the other side has blocks too; the rest skip). None when it
+    /// is on no boundary or skips.
+    pub fn signal_marker(&self, pos: Place) -> Option<(Target, bool)> {
+        let target = *self.bound.get(&pos)?;
         let b = self
             .signals
             .iter()
@@ -653,19 +818,7 @@ impl Network {
             return None;
         }
         let dual = first == 0 && !b.blocks[1].is_empty();
-        Some((track, [-way[0], -way[1]], dual))
-    }
-
-    /// `TrackTargetingBehaviour.render` for the track observer at `pos`: its track block and the
-    /// way it looks.
-    pub fn observer_marker(
-        &self,
-        tracks: &HashMap<Place, TrackShape>,
-        pos: Place,
-    ) -> Option<(Place, [i32; 2])> {
-        let track = target_track(tracks, pos)?;
-        let (_, at) = self.observers.iter().find(|o| o.0 == pos)?;
-        Some((track, self.facing(at.edge, track, pos)))
+        Some((target, dual))
     }
 
     fn mark(&mut self, loc: Location, mark: Mark) {
@@ -1095,9 +1248,14 @@ mod tests {
         let east = Target::pick([5, 64, 0], TrackShape::Xo, [1.0, -0.5, 0.1]).unwrap();
         let west = Target::pick([10, 64, 0], TrackShape::Xo, [-1.0, -0.5, 0.1]).unwrap();
         assert!(!east.front && west.front);
-        assert_eq!(east.travel(TrackShape::Xo), Some([1, 0]));
-        assert_eq!(west.travel(TrackShape::Xo), Some([-1, 0]));
-        assert_eq!(Target::pick([0; 3], TrackShape::Pd, [1.0, 0.0, 0.0]), None);
+        // Diagonal and sloped track take a pick too; a junction does not.
+        assert!(Target::pick([0; 3], TrackShape::Pd, [1.0, 0.0, 1.0]).is_some());
+        assert!(
+            Target::pick([0; 3], TrackShape::Ae, [-1.0, 0.0, 0.0])
+                .unwrap()
+                .front
+        );
+        assert_eq!(Target::pick([0; 3], TrackShape::CrO, [1.0, 0.0, 0.0]), None);
         // North of the track (where the rule of the right would make them westbound) and one
         // further away, and a signal with no pick beside x = 15.
         let targets = HashMap::from([(place([5, 64, -1]), east), (place([10, 64, -3]), west)]);
@@ -1132,19 +1290,11 @@ mod tests {
         assert_eq!(at(5.5).blocks[east_side], [place([5, 64, -1])]);
         assert_eq!(at(10.5).blocks[1 - east_side], [place([10, 64, -3])]);
         assert_eq!(at(15.5).blocks[1 - east_side], [place([15, 64, -1])]);
-        // The marker's model turned against the trains it stands for.
-        assert_eq!(
-            n.signal_marker(place([5, 64, -1])),
-            Some((place([5, 64, 0]), [-1, 0], false))
-        );
-        assert_eq!(
-            n.signal_marker(place([10, 64, -3])),
-            Some((place([10, 64, 0]), [1, 0], false))
-        );
-        assert_eq!(
-            n.signal_marker(place([15, 64, -1])),
-            Some((place([15, 64, 0]), [1, 0], false))
-        );
+        // The marker turned by the pick's way: against the trains it stands for.
+        let marker = |p| n.signal_marker(place(p)).map(|(t, _)| (t.track, t.front));
+        assert_eq!(marker([5, 64, -1]), Some(([5, 64, 0], false)));
+        assert_eq!(marker([10, 64, -3]), Some(([10, 64, 0], true)));
+        assert_eq!(marker([15, 64, -1]), Some(([15, 64, 0], true)));
     }
 
     #[test]

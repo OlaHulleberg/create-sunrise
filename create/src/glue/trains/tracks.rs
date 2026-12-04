@@ -7,12 +7,13 @@
 //! (`BezierConnection.spawnItems`). Any other block in the off hand paves too: slabs, full
 //! blocks and walls (under the rails only), each placed where the block is free.
 //!
-//! The signal item picks its track first (`TrackTargetingBlockItem.useOn`): a click on straight
-//! track keeps the track and the way the player looked on the stack, and the signal placed next,
-//! within 16 blocks, keeps them in its block entity (`TargetTrack`, `TargetDirection`), which
-//! the railway reads as it is placed and loaded. Create's highlight of the picked track
-//! (`TrackTargetingClient`) is not drawn, and a pick on diagonal, sloped or curved track is
-//! refused as invalid (the port binds signals to straight track along x or z only).
+//! The station, signal and track observer items pick their track first
+//! (`TrackTargetingBlockItem.useOn`): a click on track (straight, diagonal or sloped) keeps the
+//! track and the way the player looked on the stack; a click on a curve keeps the curve point,
+//! sent by the client's curve pick (`CurvedTrackSelectionPacket`, `curve_pick`) and checked
+//! here. The block placed next, within reach, keeps the pick in its block entity
+//! (`TargetTrack`, `TargetDirection`, `Bezier`), which the railway reads as it is placed and
+//! loaded. Create's highlight of the picked track (`TrackTargetingClient`) is not drawn.
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
 use super::super::states;
@@ -27,7 +28,7 @@ use crate::platform::{
     OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
-use create_engine::network::{Place, Target};
+use create_engine::network::{Bezier, Overlap, Place, PointKind, Target};
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{self, End, Failure, Request, TrackShape};
 use create_engine::track_curves::Saved;
@@ -62,8 +63,10 @@ pub fn forget() {
 pub fn register(r: &mut dyn Registrar) {
     let item = r.item_key("create:track");
     r.item_part(item, TrackItem);
-    let signal = r.item_key("create:track_signal");
-    r.item_part(signal, SignalItem);
+    for (kind, _, id) in TARGETING {
+        let item = r.item_key(id);
+        r.item_part(item, TargetingItem(kind));
+    }
 }
 
 /// The track shape of `state`, if it is Create's track.
@@ -880,7 +883,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         let state = lv.block(pos);
         match with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten() {
             Some(Block::Track) => set_curves(lv, pos),
-            Some(Block::TrackSignal) => {
+            Some(block @ (Block::TrackSignal | Block::TrackStation | Block::TrackObserver)) => {
                 // Its pick, if it was placed with one (else it binds to the track beside it).
                 let entity = lv.host.block_entity(lv.level, pos);
                 let target = entity
@@ -888,7 +891,10 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                     .and_then(|e| e.data(&*lv.host))
                     .and_then(|d| data_target(pos, &d));
                 let place = Place { dim, pos };
-                with_world(|w| w.railway.set_signal_target(place, target));
+                with_world(|w| w.railway.set_target(place, target));
+                if block != Block::TrackSignal {
+                    continue;
+                }
                 let state = with_world(|w| w.railway.lights.get(&place).copied()).flatten();
                 if let Some(entity) = entity {
                     set_light(lv.host, entity, state.unwrap_or_default());
@@ -950,32 +956,54 @@ pub fn connected_of(data: &Compound) -> Vec<[i32; 3]> {
         .collect()
 }
 
-/// The keys in the signal stack's custom data holding its pick
-/// (`TRACK_TARGETING_ITEM_SELECTED_POS`, `TRACK_TARGETING_ITEM_SELECTED_DIRECTION`).
+/// The keys in a targeting stack's custom data holding its pick
+/// (`TRACK_TARGETING_ITEM_SELECTED_POS`, `TRACK_TARGETING_ITEM_SELECTED_DIRECTION`,
+/// `TRACK_TARGETING_ITEM_BEZIER`: `BezierTrackPointLocation.CODEC`'s `curve_target` and
+/// `segment`).
 const PICK_POS: &str = "create:track_targeting_item_selected_pos";
 const PICK_DIRECTION: &str = "create:track_targeting_item_selected_direction";
-/// The keys in a signal's block entity data (`TrackTargetingBehaviour.write`): its track, from
-/// the signal, and whether it was picked `POSITIVE`.
+const PICK_BEZIER: &str = "create:track_targeting_item_bezier";
+/// The keys in a station's, signal's or observer's block entity data
+/// (`TrackTargetingBehaviour.write`): its track, from the block, whether it was picked
+/// `POSITIVE`, and on a curve its point (`Segment`, and `Key`: the curve's other end from the
+/// block).
 pub const TARGET_TRACK: &str = "TargetTrack";
 pub const TARGET_DIRECTION: &str = "TargetDirection";
+pub const BEZIER: &str = "Bezier";
 
-/// The pick a signal stack holds.
-fn stack_pick(stack: &crate::platform::ItemStack) -> Option<Target> {
-    let c = items::custom(stack);
-    let Some(Tag::IntArray(p)) = c.get(&PICK_POS.into()) else {
+fn int3(t: Option<&Tag>) -> Option<[i32; 3]> {
+    let Some(Tag::IntArray(p)) = t else {
         return None;
     };
     let &[x, y, z] = &p[..] else {
         return None;
     };
+    Some([x, y, z])
+}
+
+/// The pick a targeting stack holds.
+fn stack_pick(stack: &crate::platform::ItemStack) -> Option<Target> {
+    let c = items::custom(stack);
+    let track = int3(c.get(&PICK_POS.into()))?;
     let front = matches!(c.get(&PICK_DIRECTION.into()), Some(Tag::Byte(b)) if *b != 0);
+    let bezier = match c.get(&PICK_BEZIER.into()) {
+        Some(Tag::Compound(b)) => Some(Bezier {
+            key: int3(b.get(&"curve_target".into()))?,
+            segment: match b.get(&"segment".into()) {
+                Some(Tag::Int(s)) => *s,
+                _ => return None,
+            },
+        }),
+        _ => None,
+    };
     Some(Target {
-        track: [x, y, z],
+        track,
         front,
+        bezier,
     })
 }
 
-/// Sets (or clears) the pick on `stack`, the signal stack `player` holds in `hand`.
+/// Sets (or clears) the pick on `stack`, the targeting stack `player` holds in `hand`.
 fn set_stack_pick(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
@@ -983,11 +1011,18 @@ fn set_stack_pick(
     mut stack: crate::platform::ItemStack,
     pick: Option<Target>,
 ) {
+    let bezier = pick.and_then(|t| t.bezier).map(|b| {
+        Tag::compound([
+            ("curve_target", Tag::IntArray(b.key.to_vec())),
+            ("segment", Tag::Int(b.segment)),
+        ])
+    });
     items::set_custom(
         &mut stack,
         &[
             (PICK_POS, pick.map(|t| Tag::IntArray(t.track.to_vec()))),
             (PICK_DIRECTION, pick.map(|t| Tag::Byte(i8::from(t.front)))),
+            (PICK_BEZIER, bezier),
         ],
     );
     let _ = items::set_held(lv.host, player, hand, Some(stack));
@@ -1009,19 +1044,46 @@ fn clicked_pos(
     }
 }
 
-/// The pick kept in a signal's block entity data, if it has one.
+/// The pick kept in a station's, signal's or observer's block entity data, if it has one.
 pub fn data_target(pos: [i32; 3], data: &Compound) -> Option<Target> {
-    let Some(Tag::IntArray(t)) = data.get(&TARGET_TRACK.into()) else {
-        return None;
-    };
-    let &[x, y, z] = &t[..] else {
-        return None;
-    };
+    let track = checked_add(pos, int3(data.get(&TARGET_TRACK.into()))?)?;
     let front = matches!(data.get(&TARGET_DIRECTION.into()), Some(Tag::Byte(b)) if *b != 0);
+    let bezier = match data.get(&BEZIER.into()) {
+        Some(Tag::Compound(b)) => Some(Bezier {
+            key: checked_add(pos, int3(b.get(&"Key".into()))?)?,
+            segment: match b.get(&"Segment".into()) {
+                Some(Tag::Int(s)) => *s,
+                _ => return None,
+            },
+        }),
+        _ => None,
+    };
     Some(Target {
-        track: checked_add(pos, [x, y, z])?,
+        track,
         front,
+        bezier,
     })
+}
+
+/// A pick as the block entity at `pos` keeps it (`TargetTrack`, `TargetDirection`, `Bezier`).
+fn target_data(pos: [i32; 3], target: &Target) -> Option<Compound> {
+    let mut data = Compound::from([
+        (
+            TARGET_TRACK.into(),
+            Tag::IntArray(checked_sub(target.track, pos)?.to_vec()),
+        ),
+        (TARGET_DIRECTION.into(), Tag::Byte(i8::from(target.front))),
+    ]);
+    if let Some(b) = target.bezier {
+        data.insert(
+            BEZIER.into(),
+            Tag::compound([
+                ("Segment", Tag::Int(b.segment)),
+                ("Key", Tag::IntArray(checked_sub(b.key, pos)?.to_vec())),
+            ]),
+        );
+    }
+    Some(data)
 }
 
 /// A `create.track_target.*` line on the action bar, coloured as Create's.
@@ -1051,27 +1113,81 @@ fn click_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str, volume: f32, p
     );
 }
 
-fn within_signal_reach(track: [i32; 3], placed: [i32; 3]) -> bool {
+/// `selectedPos.closerThan(placedPos, reach)`: 16, or on a curve `maxTrackPlacementLength + 16`.
+fn within_reach(target: &Target, placed: [i32; 3]) -> bool {
+    let reach = if target.bezier.is_some() {
+        i64::from(track::MAX_PLACEMENT_LENGTH) + 16
+    } else {
+        16
+    };
     let mut sum = 0i64;
-    for i in 0..3 {
-        let d = i64::from(track[i]) - i64::from(placed[i]);
-        if d.abs() >= 16 {
+    for (t, p) in target.track.into_iter().zip(placed) {
+        let d = i64::from(t) - i64::from(p);
+        if d.abs() >= reach {
             return false;
         }
         sum += d * d;
     }
-    sum < 16 * 16
+    sum < reach * reach
 }
 
-/// `TrackTargetingBlockItem.useOn` with a signal, on the server: sneaking with a pick clears
-/// it; a click on track picks it and the way the player looks along it (refused on a junction,
-/// where another point stands, or off the graph); with no pick nothing is placed; else the
-/// signal goes where the click places it if the pick is within 16 blocks, keeping it (None: the
-/// block item places it).
-fn use_signal(
+/// The kind of point, the block and the item of each targeting item (`TrackTargetingBlockItem`,
+/// `ofType`).
+const TARGETING: [(PointKind, Block, &str); 3] = [
+    (
+        PointKind::Station,
+        Block::TrackStation,
+        "create:track_station",
+    ),
+    (PointKind::Signal, Block::TrackSignal, "create:track_signal"),
+    (
+        PointKind::Observer,
+        Block::TrackObserver,
+        "create:track_observer",
+    ),
+];
+
+/// The kind of point the item `item` places, if it is a targeting item.
+fn targeting_kind(host: &dyn Host, item: crate::platform::ItemKey) -> Option<PointKind> {
+    TARGETING.iter().find_map(|(kind, _, id)| {
+        let id = crate::platform::Identifier::parse(id).ok()?;
+        (host.item_key(&id) == Some(item)).then_some(*kind)
+    })
+}
+
+/// Whether `item` is a station, signal or track observer item (`TrackTargetingBlockItem`).
+pub fn is_targeting_item(host: &dyn Host, item: crate::platform::ItemKey) -> bool {
+    targeting_kind(host, item).is_some()
+}
+
+/// The pick and its check (`withGraphLocation`) for a `kind` on the track at `pos` (`shape`):
+/// the message key of a refusal, else the pick.
+fn check_pick(
+    lv: &ServerLevel<'_>,
+    kind: PointKind,
+    target: Option<Target>,
+) -> Result<Target, &'static str> {
+    let Some(target) = target else {
+        return Err("no_junctions");
+    };
+    let dim = lv.dim;
+    let overlap = with_world(|w| w.railway.net.overlap(&w.railway.tracks, dim, &target, kind))
+        .unwrap_or(Overlap::NoTrack);
+    match overlap.feedback() {
+        Some(key) => Err(key),
+        None => Ok(target),
+    }
+}
+
+/// `TrackTargetingBlockItem.useOn` on the server: sneaking with a pick clears it; a click on
+/// track picks it and the way the player looks along it (refused on a junction, where another
+/// point stands, or off the graph); with no pick nothing is placed; else the block goes where the
+/// click places it if the pick is within reach, keeping it (None: the block item places it).
+fn use_targeting(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     event: &UseOnEvent<'_>,
+    kind: PointKind,
 ) -> Option<InteractionResult> {
     let pos = event.pos;
     let picked = stack_pick(event.stack);
@@ -1083,29 +1199,20 @@ fn use_signal(
     }
     let here = lv.block_state(pos)?;
     if let Some(shape) = shape_of(&*lv.host, here) {
-        let deny = |lv: &mut ServerLevel<'_>, key: &str| {
-            say_target(lv, player, key, Some("red"));
-            click_sound(lv, pos, "create:deny", 0.5, 1.0);
-            Some(InteractionResult::Fail)
-        };
-        if shape.is_junction() {
-            return deny(lv, "no_junctions");
-        }
         let look = player.entity().view_vector(&*lv.host)?;
-        let Some(target) = Target::pick(pos, shape, look) else {
-            return deny(lv, "invalid");
-        };
-        let dim = lv.dim;
-        let overlap = with_world(|w| w.railway.net.signal_overlap(Place { dim, pos })).flatten();
-        match overlap {
-            None => return deny(lv, "invalid"),
-            Some(true) => return deny(lv, "occupied"),
-            Some(false) => {}
+        match check_pick(lv, kind, Target::pick(pos, shape, look)) {
+            Err(key) => {
+                say_target(lv, player, key, Some("red"));
+                click_sound(lv, pos, "create:deny", 0.5, 1.0);
+                return Some(InteractionResult::Fail);
+            }
+            Ok(target) => {
+                set_stack_pick(lv, player, event.hand, event.stack.clone(), Some(target));
+                say_target(lv, player, "set", None);
+                click_sound(lv, pos, "create:controller_click", 1.0, 1.0);
+                return Some(InteractionResult::SuccessServer);
+            }
         }
-        set_stack_pick(lv, player, event.hand, event.stack.clone(), Some(target));
-        say_target(lv, player, "set", None);
-        click_sound(lv, pos, "create:controller_click", 1.0, 1.0);
-        return Some(InteractionResult::SuccessServer);
     }
     let Some(target) = picked else {
         say_target(lv, player, "missing", Some("red"));
@@ -1114,7 +1221,7 @@ fn use_signal(
     let Some(placed) = clicked_pos(lv, here, pos, event.face) else {
         return Some(InteractionResult::Fail);
     };
-    if !within_signal_reach(target.track, placed) {
+    if !within_reach(&target, placed) {
         say_target(lv, player, "too_far", Some("red"));
         return Some(InteractionResult::Fail);
     }
@@ -1123,11 +1230,118 @@ fn use_signal(
     None
 }
 
-/// The signal item (`TrackTargetingBlockItem`).
-struct SignalItem;
+/// The channel of a curve pick sent by a client (`CurvedTrackSelectionPacket`).
+pub const CURVE_PICK: &str = "create:select_curved_track";
+
+/// A client's curve pick: the track block, the curve's other end, `front`, the segment and the
+/// hotbar slot.
+pub fn encode_curve_pick(
+    track: [i32; 3],
+    key: [i32; 3],
+    front: bool,
+    segment: i32,
+    slot: i32,
+) -> Vec<u8> {
+    let mut w = crate::platform::wire::Writer::new();
+    for v in track.into_iter().chain(key) {
+        w.put(&v);
+    }
+    w.put(&front);
+    w.put(&segment);
+    w.put(&slot);
+    w.into_bytes()
+}
+
+/// A curve pick as sent: track block, other end, `front`, segment, slot.
+type CurvePickMessage = ([i32; 3], [i32; 3], bool, i32, i32);
+
+fn decode_curve_pick(data: &[u8]) -> Option<CurvePickMessage> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let mut v = [0i32; 6];
+    for x in &mut v {
+        *x = r.take().ok()?;
+    }
+    let front: bool = r.take().ok()?;
+    let segment: i32 = r.take().ok()?;
+    let slot: i32 = r.take().ok()?;
+    r.rest()
+        .is_empty()
+        .then_some(([v[0], v[1], v[2]], [v[3], v[4], v[5]], front, segment, slot))
+}
+
+/// `CurvedTrackSelectionPacket` on the server (`BlockEntityConfigurationPacket.handle`, then
+/// `applySettings`): from a player not spectating or in adventure, for a loaded track block
+/// entity within `maxTrackPlacementLength + 16` of them, with the targeting item still in the
+/// selected slot. Sneaking with a pick clears it; else the curve point is checked as a station's
+/// (a signal's for the signal item; `type` is `STATION` for every other targeting item) and
+/// kept on the stack.
+pub fn curve_pick_message(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    data: &[u8],
+) {
+    let Some((pos, key, front, segment, slot)) = decode_curve_pick(data) else {
+        return;
+    };
+    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    if lv.host.block_entity(lv.level, pos).is_none() {
+        return;
+    }
+    let Some(state) = lv.block_state(pos) else {
+        return;
+    };
+    if shape_of(&*lv.host, state).is_none() {
+        return;
+    }
+    if usize::try_from(slot).ok() != player.selected_slot(&*lv.host) {
+        return;
+    }
+    let Some(stack) = items::held(&*lv.host, player, Hand::Main) else {
+        return;
+    };
+    if targeting_kind(&*lv.host, stack.item()).is_none() {
+        return;
+    }
+    if player.entity().is_shift_key_down(&*lv.host) == Some(true) && stack_pick(&stack).is_some() {
+        say_target(&mut lv, player, "clear", None);
+        set_stack_pick(&mut lv, player, Hand::Main, stack, None);
+        click_sound(&mut lv, pos, "create:controller_click", 1.0, 0.5);
+        return;
+    }
+    let kind = if targeting_kind(&*lv.host, stack.item()) == Some(PointKind::Signal) {
+        PointKind::Signal
+    } else {
+        PointKind::Station
+    };
+    let target = Target {
+        track: pos,
+        front,
+        bezier: Some(Bezier { key, segment }),
+    };
+    match check_pick(&lv, kind, Some(target)) {
+        Err(key) => {
+            say_target(&mut lv, player, key, Some("red"));
+            click_sound(&mut lv, pos, "create:deny", 0.5, 1.0);
+        }
+        Ok(target) => {
+            set_stack_pick(&mut lv, player, Hand::Main, stack, Some(target));
+            say_target(&mut lv, player, "set", None);
+            click_sound(&mut lv, pos, "create:controller_click", 1.0, 1.0);
+        }
+    }
+}
+
+/// A station, signal or track observer item (`TrackTargetingBlockItem`).
+struct TargetingItem(PointKind);
 
 #[crate::platform::sunrise_part]
-impl ItemPart for SignalItem {
+impl ItemPart for TargetingItem {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let host = match host {
             HostSide::Server(host) => host,
@@ -1157,12 +1371,12 @@ impl ItemPart for SignalItem {
             .id(&*host)
             .map(str::to_owned)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
-        use_signal(&mut lv, player, event)
+        use_targeting(&mut lv, player, event, self.0)
     }
 
     /// The rest of `useOn` once the block is placed: the pick into its block entity
-    /// (`BLOCK_ENTITY_DATA`: `TargetTrack` from the signal, `TargetDirection`), off the stack, and
-    /// `track_target.success`.
+    /// (`BLOCK_ENTITY_DATA`: `TargetTrack` from the block, `TargetDirection`, `Bezier`), off the
+    /// stack, and `track_target.success`.
     fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
         let Some(player) = event.placer else {
             return;
@@ -1170,7 +1384,10 @@ impl ItemPart for SignalItem {
         let Some((dim, target)) = PLACING.with_borrow_mut(|m| m.remove(&player.uuid())) else {
             return;
         };
-        if event.state.block() != states::key(Block::TrackSignal) {
+        let Some(&(_, block, _)) = TARGETING.iter().find(|t| t.0 == self.0) else {
+            return;
+        };
+        if event.state.block() != states::key(block) {
             return;
         }
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
@@ -1186,20 +1403,19 @@ impl ItemPart for SignalItem {
         let Some(entity) = lv.host.block_entity(lv.level, pos) else {
             return;
         };
-        let Some(rel) = checked_sub(target.track, pos) else {
+        let (Some(mut data), Some(target_data)) =
+            (entity.data(&*lv.host), target_data(pos, &target))
+        else {
             return;
         };
-        let data = Compound::from([
-            (TARGET_TRACK.into(), Tag::IntArray(rel.to_vec())),
-            (TARGET_DIRECTION.into(), Tag::Byte(i8::from(target.front))),
-        ]);
-        if entity.merge_data(&mut *lv.host, data).is_err() {
+        without_pick(&mut data);
+        for (k, v) in target_data {
+            data.insert(k, v);
+        }
+        if entity.replace_data(&mut *lv.host, data).is_err() {
             return;
         }
-        with_world(|w| {
-            w.railway
-                .set_signal_target(Place { dim, pos }, Some(target))
-        });
+        with_world(|w| w.railway.set_target(Place { dim, pos }, Some(target)));
         for hand in [crate::platform::Hand::Main, crate::platform::Hand::Off] {
             if let Some(stack) = items::held(&*lv.host, player, hand)
                 && stack_pick(&stack).is_some()
@@ -1208,6 +1424,25 @@ impl ItemPart for SignalItem {
             }
         }
         say_target(&mut lv, player, "success", Some("green"));
+    }
+}
+
+/// Create takes the pick off the stack before the block is placed (`stack.remove`), so the
+/// block entity keeps no copy of it in its components.
+fn without_pick(data: &mut Compound) {
+    let Some(Tag::Compound(components)) = data.get_mut(&"components".into()) else {
+        return;
+    };
+    if let Some(Tag::Compound(custom)) = components.get_mut(&"minecraft:custom_data".into()) {
+        for key in [PICK_POS, PICK_DIRECTION, PICK_BEZIER] {
+            custom.remove(&key.into());
+        }
+        if custom.is_empty() {
+            components.remove(&"minecraft:custom_data".into());
+        }
+    }
+    if components.is_empty() {
+        data.remove(&"components".into());
     }
 }
 
@@ -1352,9 +1587,14 @@ impl BlockEntityPart for TrackEntity {
         let Some(state) = level.block_state(&*host, pos) else {
             return;
         };
-        let ours = [Block::Track, Block::TrackSignal]
-            .into_iter()
-            .any(|b| state.block() == states::key(b));
+        let ours = [
+            Block::Track,
+            Block::TrackSignal,
+            Block::TrackStation,
+            Block::TrackObserver,
+        ]
+        .into_iter()
+        .any(|b| state.block() == states::key(b));
         if !ours {
             return;
         }
@@ -1367,6 +1607,24 @@ impl BlockEntityPart for TrackEntity {
             return;
         };
         LOADED.with_borrow_mut(|l| l.push((dim, pos)));
+    }
+
+    /// A track's curves as its client gets them, for the curve pick (`TRACKS_WITH_TURNS`).
+    fn block_entity_data_received(
+        &self,
+        event: &mut crate::platform::BlockEntityDataReceivedEvent<'_>,
+    ) {
+        if !event.tag.contains_key(&CURVES.into()) {
+            return;
+        }
+        let Some(pos) = event
+            .subject
+            .with_view(|v| (v.state().block() == states::key(Block::Track)).then(|| v.position()))
+            .flatten()
+        else {
+            return;
+        };
+        super::curve_pick::received(pos, event.tag);
     }
 
     fn block_entity_update_tag(
@@ -1598,8 +1856,9 @@ mod tests {
     use super::{
         CONNECTED, Compound, End, TARGET_DIRECTION, TARGET_TRACK, Tag, TrackShape, connected_of,
         connected_to_nbt, curve_cell, curve_cost, data_target, decompose, end_of, end_to_nbt,
-        expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, within_signal_reach,
+        expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, target_data, within_reach,
     };
+    use super::{decode_curve_pick, encode_curve_pick};
 
     #[test]
     fn paving_costs_what_creates_track_paver_charges() {
@@ -1724,14 +1983,64 @@ mod tests {
     }
 
     #[test]
-    fn signal_reach_is_strictly_less_than_sixteen_blocks() {
-        assert!(!within_signal_reach([i32::MAX; 3], [i32::MIN; 3]));
+    fn a_curve_pick_is_kept_from_the_block_and_read_back() {
+        let target = create_engine::network::Target {
+            track: [10, 64, -3],
+            front: true,
+            bezier: Some(create_engine::network::Bezier {
+                key: [18, 64, 5],
+                segment: 7,
+            }),
+        };
+        let pos = [12, 65, -1];
+        let data = target_data(pos, &target).unwrap();
+        // `Bezier.Key` and `TargetTrack` from the block, as `TrackTargetingBehaviour.write`.
+        let Some(Tag::Compound(b)) = data.get(&super::BEZIER.into()) else {
+            panic!("no Bezier");
+        };
+        assert_eq!(b.get(&"Key".into()), Some(&Tag::IntArray(vec![6, -1, 6])));
+        assert_eq!(b.get(&"Segment".into()), Some(&Tag::Int(7)));
+        assert_eq!(data_target(pos, &data), Some(target));
+    }
+
+    #[test]
+    fn a_curve_pick_message_is_read_whole_or_not_at_all() {
+        let bytes = encode_curve_pick([1, 2, 3], [4, 5, 6], true, 9, 2);
+        assert_eq!(
+            decode_curve_pick(&bytes),
+            Some(([1, 2, 3], [4, 5, 6], true, 9, 2))
+        );
+        assert_eq!(decode_curve_pick(&bytes[..bytes.len() - 1]), None);
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(decode_curve_pick(&longer), None);
+    }
+
+    #[test]
+    fn reach_is_strictly_less_than_sixteen_blocks_or_a_curve_length_more() {
+        let straight = |track| create_engine::network::Target {
+            track,
+            front: false,
+            bezier: None,
+        };
+        assert!(!within_reach(&straight([i32::MAX; 3]), [i32::MIN; 3]));
         for track in [[16, 0, 0], [10, 10, 8]] {
-            assert!(!within_signal_reach(track, [0; 3]));
+            assert!(!within_reach(&straight(track), [0; 3]));
         }
         for track in [[15, 0, 0], [9, 9, 9]] {
-            assert!(within_signal_reach(track, [0; 3]));
+            assert!(within_reach(&straight(track), [0; 3]));
         }
+        // A curve point reaches `maxTrackPlacementLength + 16`.
+        let reach = create_engine::track::MAX_PLACEMENT_LENGTH + 16;
+        let curve = |track| create_engine::network::Target {
+            bezier: Some(create_engine::network::Bezier {
+                key: [0; 3],
+                segment: 0,
+            }),
+            ..straight(track)
+        };
+        assert!(within_reach(&curve([reach - 1, 0, 0]), [0; 3]));
+        assert!(!within_reach(&curve([reach, 0, 0]), [0; 3]));
     }
 
     #[test]

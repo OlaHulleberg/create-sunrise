@@ -55,6 +55,8 @@ pub struct View {
     pub assembling: bool,
     /// Its track is straight (`edgePoint.isOrthogonal`): a train can be made there.
     pub orthogonal: bool,
+    /// It picked a curve point (`edgePoint.isOnCurve`).
+    pub on_curve: bool,
     pub bogeys: i32,
     /// The last failure: its lang key, arguments and carriage (-1 none).
     pub failure: Option<(String, Vec<String>, i32)>,
@@ -70,6 +72,7 @@ impl View {
         put_str(&mut out, &self.name);
         out.push(u8::from(self.assembling));
         out.push(u8::from(self.orthogonal));
+        out.push(u8::from(self.on_curve));
         put_i32(&mut out, self.bogeys);
         match &self.failure {
             None => out.push(0),
@@ -111,6 +114,7 @@ impl View {
         let name = r.str()?;
         let assembling = r.bool()?;
         let orthogonal = r.bool()?;
+        let on_curve = r.bool()?;
         let bogeys = r.i32()?;
         let failure = match r.u8()? {
             0 => None,
@@ -152,6 +156,7 @@ impl View {
             name,
             assembling,
             orthogonal,
+            on_curve,
             bogeys,
             failure,
             train,
@@ -309,6 +314,7 @@ fn view(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<View> {
         name,
         assembling,
         orthogonal: assembly::has_track(dim, pos),
+        on_curve: assembly::on_curve(dim, pos),
         bogeys,
         failure: assembly::failure(dim, pos),
         train,
@@ -1065,7 +1071,9 @@ fn draw_station(
 /// `updateAssemblyTooltip`: why a train can't be made or taken apart here, else what the
 /// button does.
 fn assembly_tip(host: &dyn ClientHost, view: &View, plain: &str, tips: &mut Vec<String>) {
-    let why = if !view.orthogonal {
+    let why = if view.on_curve {
+        Some("create.station.no_assembly_curve")
+    } else if !view.orthogonal {
         Some("create.station.no_assembly_diagonal")
     } else if view
         .train
@@ -1489,6 +1497,7 @@ mod tests {
             name: "Depot".into(),
             assembling: false,
             orthogonal: true,
+            on_curve: false,
             bogeys: 0,
             failure: Some((
                 "create.train_assembly.too_many_bogeys".into(),

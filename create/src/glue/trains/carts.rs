@@ -2054,34 +2054,33 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
             ))
         })
         .collect();
-    let free: HashSet<_> = blocks
-        .iter()
-        .map(|(p, _)| *p)
-        .filter(|&p| {
-            lv.block_state(p)
-                .and_then(|state| lv.host.block_state_string(state))
-                .is_some_and(|id| crate::glue::is_air(&id))
-        })
-        .collect();
-    actors::expect_cart_held(lv, key, on.held.as_ref(), place, |p| free.contains(&p));
+    let planned: HashSet<_> = blocks.iter().map(|(p, _)| *p).collect();
+    actors::expect_cart_held(lv, key, on.held.as_ref(), place, |p| planned.contains(&p));
     // `Contraption.stop`: its actors stop before what it held goes back, their cracks gone and
     // deployers letting go of what they broke (the deployers' state is the staged held data).
     let mut carried = on.carried;
     carried.glue = on.glue;
     actors::cancel_actors(lv, key, &mut carried);
-    let mut placed = HashMap::new();
+    // `addBlocksToWorld` (`Contraption.java:1104-1206`), as every contraption puts its blocks
+    // back: sturdy blocks fitted first, then brittle ones; what is in the way breaks, and a block
+    // that can't land drops (delivered with the cart's other drops).
+    let numbered: Vec<([i32; 3], u32)> = blocks
+        .iter()
+        .map(|&(p, s)| (p, crate::glue::contraptions::num(s)))
+        .collect();
+    let (written, dropped) =
+        crate::glue::contraptions::put_back_blocks_keeping_drops(lv, &numbered);
     let mut drops = Vec::new();
+    let mut placed = HashMap::new();
     for (p, state) in blocks {
-        // A write that reports success can still leave another block standing (its own
-        // neighbour update replaced it): that cell is not placed, and its item drops.
-        if free.contains(&p)
-            && lv.set_state(p, state, update_all())
-            && lv
-                .block_state(p)
-                .is_some_and(|actual| actual.block() == state.block())
-        {
+        if written.contains(&p) {
             placed.insert(p, state.block());
-        } else if let Some(item) = lv.host.block_item(state.block()) {
+        }
+    }
+    for (p, state) in dropped {
+        if let Some(item) =
+            crate::glue::contraptions::unnum(state).and_then(|s| lv.host.block_item(s.block()))
+        {
             drops.push((p, ItemStack::of(item)));
         }
     }

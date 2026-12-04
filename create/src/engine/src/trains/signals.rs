@@ -149,12 +149,13 @@ impl Railway {
         }
     }
 
-    /// The track and way the signal at `pos` picked (`TargetTrack`, `TargetDirection`), read from
-    /// its block entity when it is placed or loaded; the graph is built again when it changes.
-    pub fn set_signal_target(&mut self, pos: Place, target: Option<crate::network::Target>) {
+    /// What the station, signal or track observer at `pos` picked (`TargetTrack`,
+    /// `TargetDirection`, `Bezier`), read from its block entity when it is placed or loaded; the
+    /// graph is built again when it changes.
+    pub fn set_target(&mut self, pos: Place, target: Option<crate::network::Target>) {
         let old = match target {
-            Some(t) => self.signal_targets.insert(pos, t),
-            None => self.signal_targets.remove(&pos),
+            Some(t) => self.targets.insert(pos, t),
+            None => self.targets.remove(&pos),
         };
         if old != target {
             self.dirty = true;

@@ -10,10 +10,33 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::platform::{Compound, MapDecoration, MapInfo, PlayerRef, ServerHost, Tag};
-use create_engine::network::{Place, target_track};
+use create_engine::network::Place;
 use create_engine::station_map::Marker;
 use std::cell::RefCell;
 use std::collections::HashMap;
+
+/// `TrackTargetingBehaviour.getPositionForMapMarker` for the station at `source`: its track
+/// block, or on a curve the block holding its point (the graph built first, as it binds them).
+fn map_marker_position(
+    w: &mut create_engine::world::CreateWorld,
+    source: Place,
+) -> Option<[i32; 3]> {
+    w.ensure_railway();
+    let target = w.railway.net.bound.get(&source)?;
+    let Some(b) = target.bezier else {
+        return Some(target.track);
+    };
+    let curve = w
+        .dims
+        .get(source.dim)?
+        .track_curves
+        .at
+        .get(&target.track)
+        .and_then(|list| list.iter().find(|c| c.to == b.key));
+    Some(curve.map_or(target.track, |c| {
+        create_engine::track_target::curve_marker_block(&c.curve, b.segment)
+    }))
+}
 
 /// Server to client: every map id's markers (each one's decoration place), sent whole on join,
 /// after a load and after a change.
@@ -50,10 +73,7 @@ pub fn toggle(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::
     let source = Place { dim, pos };
     let Some((target, name)) = with_world(|w| {
         let name = w.railway.stations.get(&source)?.clone();
-        Some((
-            target_track(&w.railway.tracks, source).map(|t| t.pos)?,
-            name,
-        ))
+        Some((map_marker_position(w, source)?, name))
     })
     .flatten() else {
         return false;
@@ -135,10 +155,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
         .map(|(id, source)| {
             let found = with_world(|w| {
                 let name = w.railway.stations.get(&source)?.clone();
-                Some((
-                    target_track(&w.railway.tracks, source).map(|t| t.pos)?,
-                    name,
-                ))
+                Some((map_marker_position(w, source)?, name))
             })
             .flatten();
             (id, source, found)

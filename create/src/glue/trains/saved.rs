@@ -866,12 +866,13 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         .collect();
     data.insert("Signals".into(), Tag::IntArray(signals));
 
-    let mut targets: Vec<_> = r.signal_targets.iter().collect();
+    let mut targets: Vec<_> = r.targets.iter().collect();
     targets.sort_by_key(|(p, _)| **p);
     let targets = targets
         .into_iter()
         .filter_map(|(p, t)| {
             let [d, x, y, z] = palette.place(*p)?;
+            let b = t.bezier;
             Some([
                 d,
                 x,
@@ -881,11 +882,16 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
                 t.track[1],
                 t.track[2],
                 i32::from(t.front),
+                i32::from(b.is_some()),
+                b.map_or(0, |b| b.key[0]),
+                b.map_or(0, |b| b.key[1]),
+                b.map_or(0, |b| b.key[2]),
+                b.map_or(0, |b| b.segment),
             ])
         })
         .flatten()
         .collect();
-    data.insert("SignalTargets".into(), Tag::IntArray(targets));
+    data.insert("Targets".into(), Tag::IntArray(targets));
 
     let mut observers: Vec<_> = r.observers.iter().collect();
     observers.sort_by_key(|(p, _)| **p);
@@ -990,13 +996,28 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
             w.railway.add_signal(at, kind, row[5] != 0);
         }
     }
+    // Saved before stations and observers kept their pick: signals' picks, on straight track.
     for row in int_rows(data, "SignalTargets").as_chunks::<8>().0 {
         if let Some(at) = place(&row[..4]) {
             let target = Target {
                 track: [row[4], row[5], row[6]],
                 front: row[7] != 0,
+                bezier: None,
             };
-            w.railway.set_signal_target(at, Some(target));
+            w.railway.set_target(at, Some(target));
+        }
+    }
+    for row in int_rows(data, "Targets").as_chunks::<13>().0 {
+        if let Some(at) = place(&row[..4]) {
+            let target = Target {
+                track: [row[4], row[5], row[6]],
+                front: row[7] != 0,
+                bezier: (row[8] != 0).then_some(create_engine::network::Bezier {
+                    key: [row[9], row[10], row[11]],
+                    segment: row[12],
+                }),
+            };
+            w.railway.set_target(at, Some(target));
         }
     }
     for row in int_rows(data, "Observers").as_chunks::<6>().0 {

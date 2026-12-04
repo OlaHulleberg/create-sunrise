@@ -825,6 +825,51 @@ pub(crate) fn put_back_blocks_with_flags(
     land_blocks(&mut Cells { lv, flags }, blocks)
 }
 
+/// [`put_back_blocks`], the moving blocks that drop handed back (their cells and states) for the
+/// caller to deliver instead of dropped where they are.
+pub(crate) fn put_back_blocks_keeping_drops(
+    lv: &mut ServerLevel<'_>,
+    blocks: &[Cell],
+) -> (std::collections::HashSet<[i32; 3]>, Vec<Cell>) {
+    let flags = super::server::update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
+    let mut keeping = Keeping {
+        cells: Cells { lv, flags },
+        dropped: Vec::new(),
+    };
+    let written = land_blocks(&mut keeping, blocks);
+    (written, keeping.dropped)
+}
+
+/// A level a structure lands in, keeping the moving blocks that drop.
+struct Keeping<'a, 'b> {
+    cells: Cells<'a, 'b>,
+    dropped: Vec<Cell>,
+}
+
+impl Landing for Keeping<'_, '_> {
+    fn brittle(&self, state: u32) -> bool {
+        self.cells.brittle(state)
+    }
+    fn cell(&self, p: [i32; 3]) -> Dest {
+        self.cells.cell(p)
+    }
+    fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
+        self.cells.fit(p, state)
+    }
+    fn with_waterlogged(&self, state: u32, water: bool) -> u32 {
+        self.cells.with_waterlogged(state, water)
+    }
+    fn destroy(&mut self, p: [i32; 3]) -> bool {
+        self.cells.destroy(p)
+    }
+    fn set(&mut self, p: [i32; 3], state: u32) -> bool {
+        self.cells.set(p, state)
+    }
+    fn drop_block(&mut self, p: [i32; 3], state: u32) {
+        self.dropped.push((p, state));
+    }
+}
+
 /// What a destination cell holds before a moving block lands there, read once.
 struct Dest {
     free: bool,

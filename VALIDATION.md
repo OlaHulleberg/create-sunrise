@@ -83,6 +83,42 @@ the moving-click path, not on seats. Not tried: a player disconnecting and rejoi
 structure, sounds
 (no audio device), and `./run.sh fuzz check` against a server. Opening carried storage on a moving structure is not ported.
 
+## Stations, signals and observers bind to their own pick, curves included (branch `t3/track-targeting-curves`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player creative on the harness's headless Weston, the mod
+staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=track-targeting-curves`). The world: straight track
+along x at z 170 (x 150 to 180), along z at x 188 (z 178 to 195), and a curve laid between (180,101,170) and
+(188,101,178) with the track item. Trains were glued and assembled with `create_debug station`. Debug lines
+(`CREATE_DEBUG_LOG`) were used during the runs and removed before the commit. The runs used the head before its
+last change (a refresh that builds the railway's graph marks it unsaved, as the trains' tick does); the checks below
+were run on the final head.
+Screenshots: `/root/hz/shots/t3-track-targeting-curves/`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (524 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1411 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (62 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (174 tests) |
+
+| Case | Result |
+|---|---|
+| A station item used on straight track, then on the ground two blocks away | "Targeted track selected", then "Successfully bound to targeted track"; the block entity holds `TargetTrack` and `TargetDirection` and no copy of the stack's pick in its components |
+| A station item, then an observer item, used with the crosshair on the curve | The curve was picked over the ground under it (`looking-at` read a miss), the server took the pick ("Targeted track selected") and the placed blocks hold `Bezier {Segment, Key}` (segments 9 and 16). The station's overlay and the observer's marker lie on the curve, turned along it (`03-curve-station-observer.png`) |
+| At first the curve pick did nothing | The client has no entity view vector on `814d486` (debug line, removed); the look now comes from the player's rotation (`Entity.calculateViewVector`) |
+| At first a picked station drew no overlay | With no trains and no signals the railway was idle and its graph never built, so nothing was bound; the station and marker refreshes and the map marker now build it first, as assembly does |
+| A train assembled at a station picked on straight track looking east (assembly direction west), sent to the curve station | It ran onto the curve and stopped with its front 5.09 along the curve edge, by the station's point at 5.0 (`(9 + 1) / 2`) (`04-train-at-curve-station.png`) |
+| First, a train with controls one way, assembled at a station picked looking west (assembly direction east), sent to stations east of it | It did not move: its schedule was set, it found no route (`nav` none, debug line, removed), and its front stood on the station's edge running west, toward the track's dead end |
+| The train sent on from the curve station to a station on the z track | It passed the observer on the curve, which powered (`05-observer-powered.png`) |
+| A filled map used on the curve station | Its marker is drawn at the bend, at the curve's point, not at the curve's first block (`06-map-marker.png`) |
+| Save, quit and open the world again | The train stood at its station; the picks (`TargetTrack`, `TargetDirection`, `Bezier`) were kept; the overlays and the map marker were drawn as before (`07-reloaded-overlays.png`, `08-reloaded-map.png`) |
+| A cart assembler on rails carrying oak planks with a lever on top (glued), rolled east, then back west over the assembler unpowered, with dirt in the planks' cell and cobblestone in the lever's | Put back as other contraptions are: the planks broke the dirt and landed, the lever met the cobblestone and dropped; the dirt and the lever lay as items by the assembler, the cobblestone stayed |
+
 ## Any fluid id in tanks and pipes; packager transactions (branch `t3/burn-down-lane-11-fluids`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged

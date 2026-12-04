@@ -284,6 +284,7 @@ impl Subsystem for Trains {
             super::station_screen::CHANNEL => {
                 super::station_screen::client_message(host, player, data);
             }
+            tracks::CURVE_PICK => tracks::curve_pick_message(host, player, data),
             super::schedule_screen::CHANNEL => {
                 super::schedule_screen::client_message(host, player, data);
             }
@@ -324,6 +325,15 @@ impl Subsystem for Trains {
 
     fn client_chunk_unload(&self, chunk: [i32; 2]) {
         super::station_draw::chunk_unloaded(chunk);
+        super::curve_pick::chunk_unloaded(chunk);
+    }
+
+    fn interaction_key(
+        &self,
+        host: &mut dyn crate::platform::ClientHost,
+        event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
+    ) -> crate::platform::Flow {
+        super::curve_pick::interaction_key(host, event)
     }
 
     /// `TrackBlock.RenderProperties.getExtraPositions`: `TrackBlockEntity.connections`' keys.
@@ -401,6 +411,7 @@ impl Subsystem for Trains {
     }
 
     fn client_reset(&self) {
+        super::curve_pick::reset();
         super::station_draw::client_reset();
         super::station_map::client_reset();
         super::relocate::client_reset();
@@ -587,9 +598,12 @@ pub fn send_train_clear(lv: &mut ServerLevel<'_>, id: u32) {
     net::send_to_players(lv.host, &players, TRAIN_CHANNEL, &id.to_le_bytes());
 }
 
-/// The graph as the world has it now (built again only if track changed).
+/// The graph as the world has it now (built again only if track changed, and then saved, as
+/// the trains' tick does).
 pub fn railway_ready() {
-    with_world(|w| w.ensure_railway());
+    if with_world(|w| w.ensure_railway()) == Some(true) {
+        railway_data::mark_unsaved();
+    }
 }
 
 /// The trains and signals: nothing without trains unless track or a signal changed; the graph

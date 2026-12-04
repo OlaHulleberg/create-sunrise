@@ -6,9 +6,12 @@
 //! green.
 //!
 //! The server keeps what clients need in the station's block entity data (`KEY`), refreshed
-//! every ten ticks and when its train comes or goes. The station keeps no facing along its track
-//! here (Create's `TrackTargetingBehaviour.targetDirection`, set from the placing player's
-//! look): the flag is turned by the assembly direction last used, else the track's positive way.
+//! every ten ticks and when its train comes or goes. The flag is turned to the way the station
+//! picked (`resolveFlagAngle`: the track's axis times `targetDirection`); a station with no pick
+//! of its own (placed by a command, or saved before stations kept one) turns it by the assembly
+//! direction last used, else the track's positive way. Markers stand where the pick is, turned
+//! as `prepareTrackOverlay` turns them on straight, sloped or curved track, the server working
+//! out the pose.
 //! The flag's sounds (`CONTRAPTION_DISASSEMBLE` as it starts up, `CONTRAPTION_ASSEMBLE` as it
 //! settles down) play from the station's client tick (`StationBlockEntity.tick`), whether or not
 //! it is drawn.
@@ -19,7 +22,9 @@ use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost,
     Compound, Tag,
 };
+use create_engine::network::{Place, Target};
 use create_engine::track::TrackShape;
+use create_engine::track_target::{OverlayPose, curve_pose, straight_pose};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -67,6 +72,8 @@ struct Shown {
     /// light can't be read; the station's own cell is dark inside its block): packed as the
     /// draw context takes it.
     light: [i32; 2],
+    /// Its marker's pose on the track (`prepareTrackOverlay`).
+    pose: Option<OverlayPose>,
 }
 
 impl Shown {
@@ -79,6 +86,7 @@ impl Shown {
             ("n".into(), Tag::Int(self.length)),
             ("b".into(), Tag::IntArray(self.bogeys.clone())),
             ("l".into(), Tag::IntArray(self.light.to_vec())),
+            ("o".into(), pose_to_nbt(self.pose)),
         ])
     }
 
@@ -103,6 +111,7 @@ impl Shown {
             light: ints("l")
                 .and_then(|l| Some([*l.first()?, *l.get(1)?]))
                 .unwrap_or([0xF0, 0xF0]),
+            pose: pose_of(c.get(&"o".into())),
         })
     }
 }
@@ -110,14 +119,112 @@ impl Shown {
 /// A station by level and position.
 type At = (usize, [i32; 3]);
 
-/// A station as the railway has it: its block, its track and shape, whether a train stands at
-/// it, its assembly direction.
+/// A station as the railway has it: its block, its target, its track's shape and its marker's
+/// pose, whether it picked its target, whether a train stands at it, its assembly direction.
 type Station = (
     [i32; 3],
-    Option<([i32; 3], TrackShape)>,
+    Option<(Target, TrackShape, Option<OverlayPose>)>,
+    bool,
     bool,
     Option<[i32; 3]>,
 );
+
+/// The marker's pose for `target` in level `dim` (`prepareTrackOverlay`): on its curve, or on
+/// its straight track block.
+pub fn target_pose(
+    w: &create_engine::world::CreateWorld,
+    dim: usize,
+    target: &Target,
+) -> Option<OverlayPose> {
+    match target.bezier {
+        None => straight_pose(
+            *w.railway.tracks.get(&Place {
+                dim,
+                pos: target.track,
+            })?,
+            target.front,
+        ),
+        Some(b) => {
+            let c = w.dims.get(dim)?.track_curves.at.get(&target.track)?;
+            let c = c.iter().find(|c| c.to == b.key)?;
+            curve_pose(target.track, &c.curve, target)
+        }
+    }
+}
+
+fn pose_to_nbt(pose: Option<OverlayPose>) -> Tag {
+    let Some(p) = pose else {
+        return Tag::List(Vec::new());
+    };
+    let v = [
+        p.offset[0],
+        p.offset[1],
+        p.offset[2],
+        p.yaw,
+        p.pitch,
+        p.lift[0],
+        p.lift[1],
+        p.lift[2],
+        if p.flip { 1.0 } else { 0.0 },
+    ];
+    Tag::List(
+        v.iter()
+            .map(|f| Tag::Float((*f as f32).to_bits()))
+            .collect(),
+    )
+}
+
+fn pose_of(tag: Option<&Tag>) -> Option<OverlayPose> {
+    let Some(Tag::List(list)) = tag else {
+        return None;
+    };
+    let v: Vec<f64> = list
+        .iter()
+        .map(|t| match t {
+            Tag::Float(b) => Some(f64::from(crate::glue::finite_f32(f32::from_bits(*b)))),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let &[ox, oy, oz, yaw, pitch, lx, ly, lz, flip] = &v[..] else {
+        return None;
+    };
+    Some(OverlayPose {
+        offset: [ox, oy, oz],
+        yaw,
+        pitch,
+        lift: [lx, ly, lz],
+        flip: flip != 0.0,
+    })
+}
+
+/// A marker `m` on the track `track` blocks from the drawn block, posed as `prepareTrackOverlay`
+/// poses it.
+fn draw_posed(
+    draw: &mut dyn BlockEntityDrawContext,
+    m: crate::platform::ModelRef,
+    track: [i32; 3],
+    pose: &OverlayPose,
+) {
+    let c = [0.5, 0.5, 0.5];
+    draw.push();
+    draw.translate([
+        (f64::from(track[0]) + pose.offset[0]) as f32,
+        (f64::from(track[1]) + pose.offset[1]) as f32,
+        (f64::from(track[2]) + pose.offset[2]) as f32,
+    ]);
+    draw.rotate_about([0.0, 1.0, 0.0], pose.yaw as f32, c);
+    draw.rotate_about([1.0, 0.0, 0.0], pose.pitch as f32, c);
+    draw.translate([
+        pose.lift[0] as f32,
+        pose.lift[1] as f32,
+        pose.lift[2] as f32,
+    ]);
+    if pose.flip {
+        draw.rotate_about([0.0, 1.0, 0.0], 180.0, c);
+    }
+    let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
+    draw.pop();
+}
 
 thread_local! {
     /// The server's: what each station's data last said, and each station's last assembly
@@ -147,16 +254,17 @@ pub fn forget() {
     MARKS.with_borrow_mut(HashMap::clear);
 }
 
-/// A marker as the data carries it: track offset, way, kind, light.
-type Marker = ([i32; 3], [i32; 2], u8, i32);
+/// A marker as the data carries it: track offset, pose, kind, light.
+type Marker = ([i32; 3], OverlayPose, u8, i32);
 
-/// A marker as the railway finds it: track block, way, kind.
-type Pointing = ([i32; 3], [i32; 2], u8);
+/// A marker as the railway finds it: track block, pose, kind.
+type Pointing = ([i32; 3], OverlayPose, u8);
 
 /// Each signal's and track observer's marker (`TrackTargetingBehaviour.render` from
 /// `SignalRenderer`, `TrackObserverRenderer`) written into its data where it changed; a signal
 /// that skips (`OverlayState.SKIP`) carries none.
 pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
+    super::railway::railway_ready();
     let dim = lv.dim;
     let marks: Vec<([i32; 3], Option<Pointing>)> = with_world(|w| {
         let r = &w.railway;
@@ -164,14 +272,15 @@ pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
             let m = r
                 .net
                 .signal_marker(*p)
-                .map(|(t, d, dual)| (t.pos, d, u8::from(dual)));
+                .and_then(|(t, dual)| Some((t.track, target_pose(w, dim, &t)?, u8::from(dual))));
             (p.pos, m)
         });
         let observers = r.observers.keys().filter(|p| p.dim == dim).map(|p| {
             let m = r
                 .net
-                .observer_marker(&r.tracks, *p)
-                .map(|(t, d)| (t.pos, d, 2));
+                .bound
+                .get(p)
+                .and_then(|t| Some((t.track, target_pose(w, dim, t)?, 2)));
             (p.pos, m)
         });
         signals.chain(observers).collect()
@@ -194,7 +303,7 @@ pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
         let value = match shown {
             Some((t, d, k, l)) => Tag::compound([
                 ("t", Tag::IntArray(t.to_vec())),
-                ("d", Tag::IntArray(d.to_vec())),
+                ("o", pose_to_nbt(Some(d))),
                 ("k", Tag::Byte(k as i8)),
                 ("l", Tag::Int(l)),
             ]),
@@ -216,8 +325,11 @@ pub fn draw_mark(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, n
         Some(Tag::IntArray(v)) => v.clone(),
         _ => Vec::new(),
     };
-    let (t, d) = (ints("t"), ints("d"));
-    let (&[tx, ty, tz], &[dx, dz]) = (&t[..], &d[..]) else {
+    let t = ints("t");
+    let &[tx, ty, tz] = &t[..] else {
+        return;
+    };
+    let Some(pose) = pose_of(c.get(&"o".into())) else {
         return;
     };
     let name = match c.get(&"k".into()) {
@@ -232,13 +344,7 @@ pub fn draw_mark(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, n
     if let Some(Tag::Int(l)) = c.get(&"l".into()) {
         draw.set_light(*l as u32);
     }
-    draw.push();
-    draw.translate([tx as f32, ty as f32, tz as f32]);
-    // `prepareTrackOverlay` on straight track: turned to the way it looks (`getModelAngles`).
-    let yaw = (dx as f32).atan2(dz as f32).to_degrees();
-    draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.5, 0.0, 0.5]);
-    let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
-    draw.pop();
+    draw_posed(draw, m, [tx, ty, tz], &pose);
     draw.set_light(lit);
 }
 
@@ -248,6 +354,7 @@ pub fn client_reset() {
 
 /// Each station's data written again where it changed.
 pub fn refresh(lv: &mut ServerLevel<'_>) {
+    super::railway::railway_ready();
     let dim = lv.dim;
     let stations: Vec<Station> = with_world(|w| {
         let r = &w.railway;
@@ -255,18 +362,22 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
             .keys()
             .filter(|p| p.dim == dim)
             .map(|p| {
-                let target = create_engine::network::target_track(&r.tracks, *p)
-                    .map(|t| (t.pos, r.tracks[&t]));
+                let target = r.net.bound.get(p).and_then(|t| {
+                    let shape = *r.tracks.get(&Place { dim, pos: t.track })?;
+                    Some((*t, shape, target_pose(w, dim, t)))
+                });
+                let picked = r.targets.contains_key(p);
                 let present = r.present_train(*p).is_some();
-                (p.pos, target, present, r.assembling.get(p).copied())
+                (p.pos, target, picked, present, r.assembling.get(p).copied())
             })
             .collect()
     })
     .unwrap_or_default();
-    for (pos, target, present, assembling) in stations {
-        let Some((track, shape)) = target else {
+    for (pos, target, picked, present, assembling) in stations {
+        let Some((target, shape, pose)) = target else {
             continue;
         };
+        let track = target.track;
         if !lv.is_loaded(pos) {
             continue;
         }
@@ -274,6 +385,16 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
             Some(d) => {
                 DIRS.with_borrow_mut(|m| m.insert((dim, pos), [d[0], d[2]]));
                 [d[0], d[2]]
+            }
+            // `resolveFlagAngle`: the nearest way to the axis times the step.
+            None if picked => {
+                let axis = shape.axes()[0];
+                let s = target.step();
+                if (axis[0] * s).abs() >= (axis[2] * s).abs() {
+                    [(axis[0] * s).signum() as i32, 0]
+                } else {
+                    [0, (axis[2] * s).signum() as i32]
+                }
             }
             None => DIRS.with_borrow(|m| m.get(&(dim, pos)).copied()).unwrap_or(
                 if shape == TrackShape::Xo {
@@ -302,6 +423,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
             assembling: assembling.is_some(),
             length,
             bogeys,
+            pose,
         };
         let same = SENT.with_borrow(|m| m.get(&(dim, pos)) == Some(&shown));
         if same {
@@ -528,21 +650,19 @@ pub fn draw(
         let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
         draw.pop();
     }
-    let along = [s.dir[0] as f32, s.dir[1] as f32];
     draw.set_light(s.light[1] as u32);
-    draw.push();
-    draw.translate([s.track[0] as f32, s.track[1] as f32, s.track[2] as f32]);
     if !assembly {
-        // The station's marker on its track, turned along it.
-        if let Some(m) = model(host, OVERLAY) {
-            let yaw = along[0].atan2(along[1]).to_degrees();
-            draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.5, 0.0, 0.5]);
-            let _ = draw.terrain_model(m, crate::platform::TerrainModelOptions::default());
+        // The station's marker on its track.
+        if let Some(m) = model(host, OVERLAY)
+            && let Some(pose) = &s.pose
+        {
+            draw_posed(draw, m, s.track, pose);
         }
-        draw.pop();
         keep(draw, pos, nbt);
         return;
     }
+    draw.push();
+    draw.translate([s.track[0] as f32, s.track[1] as f32, s.track[2] as f32]);
     // `prepareAssemblyOverlay`: turned to the assembly direction, one block on per step.
     let angle = y_rot(s.dir);
     draw.rotate_about([0.0, 1.0, 0.0], angle, [0.5, 0.5, 0.5]);
