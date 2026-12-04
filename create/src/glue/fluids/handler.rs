@@ -10,7 +10,7 @@
 use super::super::world::{level_of, with_world};
 use crate::glue::journal::StoreJournal;
 use crate::platform::{
-    BlockCapabilityOffer, BlockEntityRef, BlockSide, BlockState, Compound, Components,
+    BlockCapabilityOffer, BlockEntityRef, BlockSide, BlockState, Components, Compound,
     FluidResource, FluidStack, Host, LevelHost, Overanswered, ResourceHandler, ServerHost, Tag,
     TransactionContext, TransactionError,
 };

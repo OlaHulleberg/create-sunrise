@@ -5,86 +5,143 @@
 //! frogport or postbox (`PackagePortAutomationInventoryWrapper` over its 18 slots): packages not
 //! for it go in (to be sent), packages for it (its address) come out.
 //!
-//! Their state is the engine's, which a transaction cannot roll back, so what automation sees
-//! lives in the block entity's slots, which the game journals: a packager's slot 0 mirrors its
-//! held box and its slot 1 takes a package put in; a port's 18 slots mirror its packages. The
-//! mirrors are written whenever the engine's state changes (`sync`). A handler's slot writes
-//! give no `contents_changed` (the game gives none for a mod's own storage writes), so the
-//! blocks a handler wrote are looked at again at the start of their level's next tick
-//! (`reconcile`), when the move has committed or been rolled back, and the engine learns what
-//! automation did: a packager's emptied slot 0 is its box taken (`extractItem`), a package in
-//! its slot 1 is unpacked (`unwrapBox`); a port's slots that differ from what was last written
-//! are its packages now. A broken block drops what
-//! its slots hold, so the engine drops only what is not mirrored.
+//! A packager's handler writes its held box at once under the packager's [`PackagerJournal`];
+//! a package put in waits beside it until the outermost transaction commits, and is unpacked
+//! then (`unwrapBox`), so an abort leaves the packager as it was. A port's packages are its
+//! menu's 18 slots, which the game journals; at the commit the engine learns what automation
+//! changed (`port_contents_changed`): the slots that differ from what was last written are its
+//! packages now. A broken port drops what its slots hold, so the engine drops only what is not
+//! in them.
 
-use super::{Block, ServerLevel, body, center, drop_stack, inv, unwrap, with};
+use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
+use crate::glue::world::level_id;
 use crate::platform::{
-    BlockEntityItemError, BlockEntityRef, BlockSide, HostTransaction, ItemResource, ItemStack,
-    ModContainer, Overanswered, ResourceHandler, ServerHost, TransactionContext, TransactionError,
+    BlockEntityItemError, BlockSide, HostTransaction as _, ItemResource, ItemStack, LevelRef,
+    ModContainer, Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
+    TransactionContext, TransactionError,
 };
 use create_engine::package;
+use create_engine::port::PackagerImage;
 use std::cell::RefCell;
 use std::collections::HashMap;
-
-/// The held box's mirror.
-const HELD: u32 = 0;
-/// A package put in, unpacked at the commit.
-const INCOMING: u32 = 1;
+use std::sync::Arc;
 
 /// A block by its level and position.
 type At = (usize, [i32; 3]);
 
 thread_local! {
-    /// What each packager's slot 0 was last set to: the held box, or none.
-    static MIRRORED: RefCell<HashMap<At, Option<ItemStack>>> = RefCell::new(HashMap::new());
     /// What each port's slots were last set to.
     static PORTS: RefCell<HashMap<At, Vec<Option<ItemStack>>>> = RefCell::new(HashMap::new());
-    /// The packagers and ports a handler wrote since their level last looked (`reconcile`).
-    static WRITTEN: RefCell<Vec<At>> = const { RefCell::new(Vec::new()) };
+    /// Each packager's journal while a transaction holds it.
+    static JOURNALS: RefCell<HashMap<At, Arc<PackagerJournal>>> = RefCell::new(HashMap::new());
+    /// Packagers loaded from a world an older port saved, whose two slots may still hold its
+    /// copy of the held box and a package put in: looked at in `reconcile`.
+    static LOADED: RefCell<Vec<At>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Marks the block at `pos` as written by a handler, to be looked at in `reconcile`.
-fn written(dim: usize, pos: [i32; 3]) {
-    WRITTEN.with_borrow_mut(|w| {
-        if !w.contains(&(dim, pos)) {
-            w.push((dim, pos));
-        }
-    });
+/// A packager loaded from its saved data (`chunk_load`): its slots are looked at once.
+pub(super) fn loaded(dim: usize, pos: [i32; 3]) {
+    LOADED.with_borrow_mut(|l| l.push((dim, pos)));
 }
 
-/// What automation did to this level's packagers and ports since the last tick (their
-/// handlers' writes, committed or rolled back by now).
+/// The packagers this level loaded: a world saved by an older port kept the held box in slot 0
+/// (it is the saved `HeldBox` too, so the slot is only emptied) and a package put in, not yet
+/// unpacked, in slot 1 (unpacked now, or dropped when it no longer fits).
 pub(super) fn reconcile(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    if WRITTEN.with_borrow(Vec::is_empty) {
+    if LOADED.with_borrow(Vec::is_empty) {
         return;
     }
-    let mine: Vec<[i32; 3]> = WRITTEN.with_borrow_mut(|w| {
-        let mine = w.iter().filter(|x| x.0 == dim).map(|x| x.1).collect();
-        w.retain(|x| x.0 != dim);
+    let mine: Vec<[i32; 3]> = LOADED.with_borrow_mut(|l| {
+        let mine = l.iter().filter(|x| x.0 == dim).map(|x| x.1).collect();
+        l.retain(|x| x.0 != dim);
         mine
     });
     for pos in mine {
-        let (packager, port) = with(dim, |pk| {
-            (pk.packagers.contains_key(&pos), pk.ports.contains_key(&pos))
-        });
-        if packager {
-            contents_changed(lv, pos);
-        } else if port {
-            port_contents_changed(lv, pos);
+        let Some(e) = lv.host.block_entity(lv.level, pos) else {
+            continue;
+        };
+        let slots: Vec<Option<ItemStack>> = (0..2)
+            .map(|i| e.item_slot(&*lv.host, i).ok().flatten())
+            .collect();
+        if slots.iter().all(Option::is_none) {
+            continue;
         }
+        let cleared = lv
+            .host
+            .transaction(|h, tx| {
+                for i in 0..2 {
+                    e.set_item_slot(h, tx, i, None).map_err(|_| ())?;
+                }
+                Ok::<(), ()>(())
+            })
+            .is_ok();
+        if let (true, Some(incoming)) = (cleared, slots[1].clone()) {
+            unpack(lv, dim, pos, incoming);
+        }
+    }
+}
+
+/// `insertItem` (not simulated): the package unpacked; one that no longer fits drops.
+fn unpack(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3], incoming: ItemStack) {
+    if with(dim, |pk| pk.packager(pos).can_unwrap()) && unwrap(lv, dim, pos, &incoming, false) {
+        super::stock::stock_check(lv, dim, pos);
+    } else {
+        drop_stack(lv, center(pos), incoming);
     }
 }
 
 pub(super) fn reset() {
-    MIRRORED.with_borrow_mut(HashMap::clear);
     PORTS.with_borrow_mut(HashMap::clear);
-    WRITTEN.with_borrow_mut(Vec::clear);
+    JOURNALS.with_borrow_mut(HashMap::clear);
+    LOADED.with_borrow_mut(Vec::clear);
 }
 
-/// The packagers' slots (two) and the ports' (18), reached by no face through the game's own
-/// handler (`provide` answers for them first). A port's are its menu's (`PackagePortMenu`): the
-/// game counts the players with it open.
+/// A packager's held box and the package put in, in the host's transactions.
+struct PackagerJournal {
+    at: At,
+}
+
+impl PackagerJournal {
+    /// The journal of the packager at `at`; those no transaction holds are dropped.
+    fn of(at: At) -> Arc<PackagerJournal> {
+        JOURNALS.with_borrow_mut(|m| {
+            m.retain(|_, j| Arc::strong_count(j) > 1);
+            Arc::clone(
+                m.entry(at)
+                    .or_insert_with(|| Arc::new(PackagerJournal { at })),
+            )
+        })
+    }
+}
+
+impl SnapshotJournal for PackagerJournal {
+    type Snapshot = PackagerImage<ItemStack>;
+
+    fn create_snapshot(&self) -> PackagerImage<ItemStack> {
+        with(self.at.0, |pk| pk.tx_image(self.at.1))
+    }
+
+    fn revert_to_snapshot(&self, snapshot: PackagerImage<ItemStack>) {
+        with(self.at.0, |pk| pk.tx_revert(self.at.1, snapshot));
+    }
+
+    fn on_root_commit(&self, original: PackagerImage<ItemStack>, host: &mut dyn ServerHost) {
+        let (dim, pos) = self.at;
+        let Some(incoming) = with(dim, |pk| pk.tx_commit(pos, original)) else {
+            return;
+        };
+        let dimension = level_id(dim).unwrap_or_default();
+        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+            unpack(&mut lv, dim, pos, incoming);
+        }
+    }
+}
+
+/// The ports' 18 slots, reached by no face through the game's own handler (`provide` answers for
+/// them first): its menu's (`PackagePortMenu`), the game counting the players with it open. A
+/// packager keeps the two slots worlds saved by an older port may hold something in
+/// (`reconcile`).
 pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
     for &b in Block::ALL
         .iter()
@@ -128,16 +185,6 @@ pub(super) fn port_unmirrored(dim: usize, pos: [i32; 3], items: Vec<ItemStack>) 
         .collect()
 }
 
-/// Whether the box the packager at `pos` holds is in its slot 0 (a broken one drops it).
-pub(super) fn mirrored(dim: usize, pos: [i32; 3]) -> bool {
-    MIRRORED.with_borrow(|m| m.get(&(dim, pos)).is_some_and(Option::is_some))
-}
-
-/// Forgets a packager gone.
-pub(super) fn forget(dim: usize, pos: [i32; 3]) {
-    MIRRORED.with_borrow_mut(|m| m.remove(&(dim, pos)));
-}
-
 fn same(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     match (a, b) {
         (None, None) => true,
@@ -146,14 +193,8 @@ fn same(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     }
 }
 
-/// Writes each packager's held box into its slot 0, and each port's packages into its slots,
-/// where they changed since last written.
+/// Writes each port's packages into its slots, where they changed since last written.
 pub(super) fn sync(lv: &mut ServerLevel<'_>) {
-    sync_packagers(lv);
-    sync_ports(lv);
-}
-
-fn sync_ports(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let ports: Vec<([i32; 3], Vec<Option<ItemStack>>)> = with(dim, |pk| {
         pk.ports
@@ -239,70 +280,6 @@ pub(super) fn port_contents_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-fn sync_packagers(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let held: Vec<([i32; 3], Option<ItemStack>)> = with(dim, |pk| {
-        pk.packagers
-            .iter()
-            .map(|(p, k)| (*p, k.held.as_ref().map(|b| b.stack.clone())))
-            .collect()
-    });
-    for (pos, box_) in held {
-        let last = MIRRORED.with_borrow(|m| m.get(&(dim, pos)).cloned());
-        if last
-            .as_ref()
-            .is_some_and(|l| same(l.as_ref(), box_.as_ref()))
-        {
-            continue;
-        }
-        let Some(e) = lv.host.block_entity(lv.level, pos) else {
-            continue;
-        };
-        let written = lv
-            .host
-            .transaction(|h, tx| e.set_item_slot(h, tx, HELD, box_.clone()).map_err(|_| ()))
-            .is_ok();
-        if written {
-            MIRRORED.with_borrow_mut(|m| m.insert((dim, pos), box_));
-        }
-    }
-}
-
-/// `contents_changed` of a packager: automation took its box, or put a package in.
-pub(super) fn contents_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let dim = lv.dim;
-    let Some(e) = lv.host.block_entity(lv.level, pos) else {
-        return;
-    };
-    let slot = |host: &dyn crate::platform::Host, i: u32| e.item_slot(host, i).ok().flatten();
-    let now = slot(&*lv.host, HELD);
-    let last = MIRRORED.with_borrow(|m| m.get(&(dim, pos)).cloned().flatten());
-    if now.is_none() && last.is_some() {
-        // `extractItem`: the box went.
-        let taken = with(dim, |pk| inv::take_box(pk, pos));
-        MIRRORED.with_borrow_mut(|m| m.insert((dim, pos), None));
-        if let (Some(t), Some(l)) = (&taken, &last)
-            && !same(Some(&t.stack), Some(l))
-        {
-            crate::create_log!("[create] packager {pos:?}: its box changed as automation took it");
-        }
-    }
-    let Some(incoming) = slot(&*lv.host, INCOMING) else {
-        return;
-    };
-    let cleared = lv
-        .host
-        .transaction(|h, tx| e.set_item_slot(h, tx, INCOMING, None).map_err(|_| ()))
-        .is_ok();
-    if !cleared {
-        return;
-    }
-    // `insertItem` (not simulated): unpacked; one that no longer fits drops.
-    if !(with(dim, |pk| pk.packager(pos).can_unwrap()) && unwrap(lv, dim, pos, &incoming, false)) {
-        drop_stack(lv, center(pos), incoming);
-    }
-}
-
 /// The handler `side` asks a packager or a port for.
 pub(crate) fn provide(
     side: BlockSide,
@@ -316,7 +293,7 @@ pub(crate) fn provide(
     });
     let (level, pos) = (side.level, side.pos);
     if packager {
-        Some(Box::new(PackagerItems { level, pos, dim }))
+        Some(Box::new(PackagerItems { pos, dim }))
     } else if port {
         Some(Box::new(PortItems { level, pos, dim }))
     } else {
@@ -327,7 +304,7 @@ pub(crate) fn provide(
 /// `PackagePortAutomationInventoryWrapper` over the port's 18 slots: in, a package not for it,
 /// into an empty slot; out, a package for it.
 struct PortItems {
-    level: crate::platform::LevelRef,
+    level: LevelRef,
     pos: [i32; 3],
     dim: usize,
 }
@@ -338,6 +315,25 @@ impl PortItems {
             .item_slot(host, i as u32)
             .ok()
             .flatten()
+    }
+
+    /// At the outermost commit the engine learns what this transaction wrote to the slots.
+    fn committed(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+    ) -> Result<(), TransactionError<Overanswered>> {
+        let Some(dimension) = level_id(self.dim) else {
+            return Ok(());
+        };
+        let pos = self.pos;
+        RootCommitJournal::new(move |host: &mut dyn ServerHost| {
+            if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+                port_contents_changed(&mut lv, pos);
+            }
+        })
+        .update_snapshots(host, tx)?;
+        Ok(())
     }
 
     /// Whether the port's slots are mirrored (its engine state is known to them).
@@ -399,7 +395,7 @@ impl ResourceHandler<ItemResource> for PortItems {
         };
         match e.set_item_slot(host, tx, index as u32, Some(stack)) {
             Ok(_) => {
-                written(self.dim, self.pos);
+                self.committed(host, tx)?;
                 Ok(1)
             }
             Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
@@ -438,7 +434,7 @@ impl ResourceHandler<ItemResource> for PortItems {
         let n = held.count().min(amount);
         match e.set_item_slot(host, tx, index as u32, held.shrink(n)) {
             Ok(_) => {
-                written(self.dim, self.pos);
+                self.committed(host, tx)?;
                 Ok(n)
             }
             Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
@@ -449,18 +445,27 @@ impl ResourceHandler<ItemResource> for PortItems {
 
 /// `PackagerItemHandler`: one slot, the held box.
 struct PackagerItems {
-    level: crate::platform::LevelRef,
     pos: [i32; 3],
     dim: usize,
 }
 
 impl PackagerItems {
-    fn entity(&self, host: &dyn crate::platform::Host) -> Option<BlockEntityRef> {
-        host.block_entity(self.level, self.pos)
+    fn held(&self) -> Option<ItemStack> {
+        with(self.dim, |pk| {
+            pk.packagers
+                .get(&self.pos)
+                .and_then(|k| k.held.as_ref().map(|b| b.stack.clone()))
+        })
     }
 
-    fn slot(&self, host: &dyn crate::platform::Host, i: u32) -> Option<ItemStack> {
-        self.entity(host)?.item_slot(host, i).ok().flatten()
+    /// Joins `tx` before a write to the packager.
+    fn enlist(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+    ) -> Result<(), TransactionError<Overanswered>> {
+        PackagerJournal::of((self.dim, self.pos)).update_snapshots(host, tx)?;
+        Ok(())
     }
 }
 
@@ -468,11 +473,11 @@ impl ResourceHandler<ItemResource> for PackagerItems {
     fn size(&self, _host: &mut dyn ServerHost) -> usize {
         1
     }
-    fn resource(&self, host: &mut dyn ServerHost, _index: usize) -> Option<ItemResource> {
-        self.slot(&*host, HELD).map(|s| ItemResource::of(&s))
+    fn resource(&self, _host: &mut dyn ServerHost, _index: usize) -> Option<ItemResource> {
+        self.held().map(|s| ItemResource::of(&s))
     }
-    fn amount(&self, host: &mut dyn ServerHost, _index: usize) -> u32 {
-        self.slot(&*host, HELD).map_or(0, |s| s.count())
+    fn amount(&self, _host: &mut dyn ServerHost, _index: usize) -> u32 {
+        self.held().map_or(0, |s| s.count())
     }
     fn capacity(
         &self,
@@ -486,7 +491,8 @@ impl ResourceHandler<ItemResource> for PackagerItems {
         r.to_stack(1)
             .is_some_and(|s| package::is_package(&body::item_id(&*host, &s)))
     }
-    /// `insertItem`: one package, while nothing is held or queued, its contents fitting behind.
+    /// `insertItem`: one package, while nothing is held or queued, its contents fitting behind;
+    /// unpacked when the outermost transaction commits.
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
@@ -495,6 +501,9 @@ impl ResourceHandler<ItemResource> for PackagerItems {
         resource: &ItemResource,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
         if amount == 0 {
             return Ok(0);
         }
@@ -504,40 +513,20 @@ impl ResourceHandler<ItemResource> for PackagerItems {
         if !package::is_package(&body::item_id(&*host, &stack)) {
             return Ok(0);
         }
-        let free = with(self.dim, |pk| {
-            let k = pk.packager(self.pos);
-            k.held.is_none() && k.queue.is_empty() && k.can_unwrap()
-        });
-        if !free || self.slot(&*host, HELD).is_some() || self.slot(&*host, INCOMING).is_some() {
+        if !with(self.dim, |pk| pk.takes_package(self.pos)) {
             return Ok(0);
         }
-        let Some(dimension) = self
-            .level
-            .dimension()
-            .id(&*host)
-            .map(str::to_owned)
-            .map(|d| d.to_string())
-        else {
-            return Ok(0);
-        };
+        let dimension = level_id(self.dim).unwrap_or_default();
         let fits = match ServerLevel::new(host, &dimension) {
             Some(mut lv) => unwrap(&mut lv, self.dim, self.pos, &stack, true),
             None => false,
         };
-        let Some(e) = self.entity(&*host) else {
-            return Ok(0);
-        };
         if !fits {
             return Ok(0);
         }
-        match e.set_item_slot(host, tx, INCOMING, Some(stack)) {
-            Ok(_) => {
-                written(self.dim, self.pos);
-                Ok(1)
-            }
-            Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
-            Err(_) => Ok(0),
-        }
+        self.enlist(host, tx)?;
+        with(self.dim, |pk| pk.tx_put(self.pos, stack));
+        Ok(1)
     }
     /// `extractItem`: the held box, not while the tray moves.
     fn extract_at(
@@ -548,26 +537,122 @@ impl ResourceHandler<ItemResource> for PackagerItems {
         resource: &ItemResource,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
         if amount == 0 || with(self.dim, |pk| pk.packager(self.pos).animation_ticks != 0) {
             return Ok(0);
         }
-        let Some(held) = self.slot(&*host, HELD) else {
+        let Some(held) = self.held() else {
             return Ok(0);
         };
         if !resource.matches(&held) {
             return Ok(0);
         }
-        let Some(e) = self.entity(&*host) else {
-            return Ok(0);
-        };
-        let n = held.count().min(amount);
-        match e.set_item_slot(host, tx, HELD, held.shrink(n)) {
-            Ok(_) => {
-                written(self.dim, self.pos);
-                Ok(n)
-            }
-            Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
-            Err(_) => Ok(0),
-        }
+        self.enlist(host, tx)?;
+        with(self.dim, |pk| pk.tx_take(self.pos));
+        Ok(held.count().min(amount))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Identifier;
+    use crate::platform::prelude::ItemsHost as _;
+    use crate::platform::testing::FakeHost;
+
+    const POS: [i32; 3] = [3, 64, 3];
+    const PACKAGE: &str = "create:cardboard_package_12x12";
+
+    fn host() -> FakeHost {
+        let mut host = FakeHost::new();
+        host.registries
+            .resolve_items([Identifier::parse(PACKAGE).unwrap()])
+            .unwrap();
+        host
+    }
+
+    fn package(host: &FakeHost) -> ItemStack {
+        ItemStack::of(host.item_key(&Identifier::parse(PACKAGE).unwrap()).unwrap())
+    }
+
+    /// A packager at `POS` of level 0 holding `held`, nothing told.
+    fn packager(held: Option<ItemStack>) -> PackagerItems {
+        reset();
+        with(0, |pk| {
+            *pk = Default::default();
+            pk.packager(POS).held = held.map(super::super::parcel);
+        });
+        PackagerItems { pos: POS, dim: 0 }
+    }
+
+    fn held() -> Option<ItemStack> {
+        with(0, |pk| {
+            pk.packagers[&POS].held.as_ref().map(|b| b.stack.clone())
+        })
+    }
+
+    fn told() -> Vec<[i32; 3]> {
+        with(0, |pk| std::mem::take(&mut pk.changed))
+    }
+
+    #[test]
+    fn a_root_abort_gives_back_the_box_a_committed_nested_take_took() {
+        let mut host = host();
+        let box_ = package(&host);
+        let handler = packager(Some(box_.clone()));
+        let r = host.transaction(|host, _| {
+            let inner = host.transaction(|host, tx| {
+                Ok::<_, ()>(
+                    handler
+                        .extract_at(host, tx, 0, &ItemResource::of(&box_), 1)
+                        .unwrap(),
+                )
+            });
+            assert_eq!(inner, Ok(1));
+            assert_eq!(held(), None);
+            Err::<(), _>(())
+        });
+        assert_eq!(r, Err(TransactionError::Aborted(())));
+        assert_eq!(held(), Some(box_));
+        assert!(told().is_empty());
+    }
+
+    #[test]
+    fn a_committed_take_is_told_once_and_takes_nothing_twice() {
+        let mut host = host();
+        let box_ = package(&host);
+        let handler = packager(Some(box_.clone()));
+        let r = host.transaction(|host, tx| {
+            let resource = ItemResource::of(&box_);
+            Ok::<_, ()>((
+                handler.extract_at(host, tx, 0, &resource, 1).unwrap(),
+                handler.extract_at(host, tx, 0, &resource, 1).unwrap(),
+            ))
+        });
+        assert_eq!(r, Ok((1, 0)));
+        assert_eq!(held(), None);
+        assert_eq!(told(), [POS]);
+    }
+
+    #[test]
+    fn a_package_put_in_waits_for_the_commit_and_an_abort_forgets_it() {
+        let mut host = host();
+        let box_ = package(&host);
+        let handler = packager(None);
+        let at = (0, POS);
+        let r = host.transaction(|host, tx| {
+            PackagerJournal::of(at).update_snapshots(host, tx).unwrap();
+            with(0, |pk| pk.tx_put(POS, box_.clone()));
+            // While one waits, the packager takes no other.
+            let again = handler
+                .insert_at(host, tx, 0, &ItemResource::of(&box_), 1)
+                .unwrap();
+            Err::<(), _>(again)
+        });
+        assert_eq!(r, Err(TransactionError::Aborted(0)));
+        assert!(with(0, |pk| pk.takes_package(POS)));
+        assert!(told().is_empty());
     }
 }

@@ -155,7 +155,11 @@ fn known_kind(kind: &Compound) -> Option<ItemStack> {
 
 /// `Container.canPlaceItem` of a toolbox's slots (`ToolboxInventory.isItemValid`), for hoppers,
 /// droppers and the game's own inserts.
-pub(crate) fn can_place_item(entity: &crate::platform::ModBlockEntity, slot: usize, stack: &ItemStack) -> bool {
+pub(crate) fn can_place_item(
+    entity: &crate::platform::ModBlockEntity,
+    slot: usize,
+    stack: &ItemStack,
+) -> bool {
     let kinds = read_kinds(entity.nbt.get(&"Compartments".into()));
     let kind = kinds
         .get(slot / STACKS_PER_COMPARTMENT)

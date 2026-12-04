@@ -62,9 +62,11 @@ impl CreateWorld {
                 .depots
                 .get(&pos)
                 .map(|h| Image::Depot(*h, d.depot_incoming.get(&pos).cloned().unwrap_or_default())),
-            Store::Tank => d.tanks.multis.get(&pos).map(|m| {
-                Image::Tank(m.tank, d.boilers.get(&pos).map(|b| b.data.gathered_supply))
-            }),
+            Store::Tank => {
+                d.tanks.multis.get(&pos).map(|m| {
+                    Image::Tank(m.tank, d.boilers.get(&pos).map(|b| b.data.gathered_supply))
+                })
+            }
         }
     }
 
@@ -675,11 +677,17 @@ mod tests {
         let mut w = tank_world();
         let before = tank_of(&w);
         let outer = w.tx_snapshot(0, Store::Tank, TANK);
-        assert_eq!(w.tx_drain_tank(0, TANK, 1000), Some((crate::tank::Fluid::Water, 1000)));
+        assert_eq!(
+            w.tx_drain_tank(0, TANK, 1000),
+            Some((crate::tank::Fluid::Water, 1000))
+        );
         // A nested write commits into the outer frame, which keeps its older snapshot.
         let inner = w.tx_snapshot(0, Store::Tank, TANK);
         assert_eq!(w.tx_fill_tank(0, TANK, crate::tank::Fluid::Lava, 500), 0);
-        assert_eq!(w.tx_drain_tank(0, TANK, 5000), Some((crate::tank::Fluid::Water, 2000)));
+        assert_eq!(
+            w.tx_drain_tank(0, TANK, 5000),
+            Some((crate::tank::Fluid::Water, 2000))
+        );
         drop(inner);
         assert_eq!(tank_of(&w).amount, 0);
         // A save meanwhile writes the tank as last committed.

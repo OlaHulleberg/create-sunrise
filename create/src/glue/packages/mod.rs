@@ -962,10 +962,7 @@ fn block_moved(
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
             if let Some(p) = pk.packagers.remove(&pos) {
-                // A box in its slot drops with the block (`automation`).
-                let held = p.held.filter(|_| !automation::mirrored(dim, pos));
-                automation::forget(dim, pos);
-                for b in held.into_iter().chain(p.sliding) {
+                for b in p.held.into_iter().chain(p.sliding) {
                     drops.push((center(pos), b.stack));
                 }
                 for (b, n) in p.queue {
@@ -1917,7 +1914,7 @@ struct PackageBlock;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for PackageBlock {
-    /// A packager's slots changed: automation took its box or put a package in (`automation`).
+    /// A port's slots changed: its menu took or gave a package (`automation`).
     fn contents_changed(
         &self,
         host: &mut dyn ServerHost,
@@ -1936,15 +1933,8 @@ impl BlockPart for PackageBlock {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
-        let (packager, port) = with(lv.dim, |pk| {
-            (pk.packagers.contains_key(&pos), pk.ports.contains_key(&pos))
-        });
-        if packager {
-            automation::contents_changed(&mut lv, pos);
-        } else if port {
+        if with(lv.dim, |pk| pk.ports.contains_key(&pos)) {
             automation::port_contents_changed(&mut lv, pos);
-        }
-        if packager || port {
             automation::sync(&mut lv);
         }
     }
@@ -2960,6 +2950,7 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
         for c in list(data, "packagers") {
             let Some(pos) = pos_of(&c) else { continue };
             let s = ints(c.get(&"State".into()));
+            automation::loaded(dim, pos);
             let k = pk.packager(pos);
             k.address = text(c.get(&"SignAddress".into()));
             k.powered = s.first().is_some_and(|v| *v != 0);

@@ -222,6 +222,16 @@ pub struct Packaging<P> {
     pub unsaved: Vec<(i32, i32)>,
     /// Packagers and ports whose contents or animation changed (what comparators read).
     pub changed: Vec<[i32; 3]>,
+    /// The package automation put into each packager in a transaction not yet committed.
+    pending: HashMap<[i32; 3], P>,
+}
+
+/// What a transaction may change of a packager through automation (`PackagerItemHandler`): its
+/// held box and the package put in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackagerImage<P> {
+    held: Option<Parcel<P>>,
+    pending: Option<P>,
 }
 
 impl<P> Default for Packaging<P> {
@@ -237,6 +247,7 @@ impl<P> Default for Packaging<P> {
             redstone: Vec::new(),
             unsaved: Vec::new(),
             changed: Vec::new(),
+            pending: HashMap::new(),
         }
     }
 }
@@ -271,6 +282,62 @@ impl<P: Clone> Packaging<P> {
             self.active.push(pos);
         }
         self.touch(pos);
+    }
+
+    /// `PackagerItemHandler.insertItem`'s guard: nothing held or queued, not animating, and no
+    /// package put in yet.
+    pub fn takes_package(&self, pos: [i32; 3]) -> bool {
+        self.packagers
+            .get(&pos)
+            .is_none_or(|k| k.can_unwrap() && k.queue.is_empty())
+            && !self.pending.contains_key(&pos)
+    }
+
+    /// A package automation put in: unpacked when the outermost transaction commits.
+    pub fn tx_put(&mut self, pos: [i32; 3], package: P) {
+        self.pending.insert(pos, package);
+    }
+
+    /// `PackagerItemHandler.extractItem`: the held box, not while the tray moves; told at the
+    /// commit.
+    pub fn tx_take(&mut self, pos: [i32; 3]) -> Option<Parcel<P>> {
+        self.packagers.get_mut(&pos)?.take()
+    }
+
+    pub fn tx_image(&self, pos: [i32; 3]) -> PackagerImage<P> {
+        PackagerImage {
+            held: self.packagers.get(&pos).and_then(|k| k.held.clone()),
+            pending: self.pending.get(&pos).cloned(),
+        }
+    }
+
+    pub fn tx_revert(&mut self, pos: [i32; 3], image: PackagerImage<P>) {
+        if let Some(k) = self.packagers.get_mut(&pos) {
+            k.held = image.held;
+        }
+        match image.pending {
+            Some(p) => self.pending.insert(pos, p),
+            None => self.pending.remove(&pos),
+        };
+    }
+
+    /// The outermost commit from `original`: a box taken is told as `setStackInSlot` does
+    /// (`notifyUpdate`) and lets the queue go on; the package put in is given back, to unpack
+    /// (`unwrapBox`, `triggerStockCheck`).
+    pub fn tx_commit(&mut self, pos: [i32; 3], original: PackagerImage<P>) -> Option<P> {
+        let taken =
+            original.held.is_some() && self.packagers.get(&pos).is_some_and(|k| k.held.is_none());
+        if taken {
+            self.touch(pos);
+            if self
+                .packagers
+                .get(&pos)
+                .is_some_and(|k| !k.queue.is_empty())
+            {
+                self.activate(pos);
+            }
+        }
+        self.pending.remove(&pos)
     }
 
     /// The port at `pos`, made when missing.
@@ -701,5 +768,42 @@ mod tests {
         assert!(t.flipped);
         assert!(pk.chains.conveyors[&[0, 0, 0]].travel_ports.is_empty());
         assert_eq!(pk.chains.conveyors[&[4, 0, 0]].travel_ports.len(), 1);
+    }
+
+    #[test]
+    fn a_reverted_take_and_put_leave_the_packager_as_it_was_and_tell_no_one() {
+        const AT: [i32; 3] = [1, 64, 1];
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT).held = Some(parcel("a"));
+        let before = pk.tx_image(AT);
+        assert!(!pk.takes_package(AT));
+        assert_eq!(pk.tx_take(AT), Some(parcel("a")));
+        assert!(pk.takes_package(AT));
+        pk.tx_put(AT, 7);
+        assert!(!pk.takes_package(AT));
+        pk.tx_revert(AT, before.clone());
+        assert_eq!(pk.tx_image(AT), before);
+        assert!(pk.changed.is_empty() && pk.unsaved.is_empty());
+    }
+
+    #[test]
+    fn a_committed_take_is_told_and_the_package_put_in_is_given_back() {
+        const AT: [i32; 3] = [1, 64, 1];
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT).held = Some(parcel("a"));
+        pk.packager(AT).queue.push_back((parcel("b"), 1));
+        let before = pk.tx_image(AT);
+        pk.tx_take(AT);
+        pk.tx_put(AT, 7);
+        assert_eq!(pk.tx_commit(AT, before), Some(7));
+        assert!(pk.changed.contains(&AT) && pk.active.contains(&AT));
+        // A queued box goes before another package comes in.
+        assert!(!pk.takes_package(AT));
+
+        // The tray moving keeps its box.
+        let mut pk = Packaging::<u32>::default();
+        pk.packager(AT).held = Some(parcel("a"));
+        pk.packager(AT).animation_ticks = 3;
+        assert_eq!(pk.tx_take(AT), None);
     }
 }
