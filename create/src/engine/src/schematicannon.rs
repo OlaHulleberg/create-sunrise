@@ -7,8 +7,9 @@
 //! a neighbour), or it waits for items, fuel or a loaded target (then at its shot rate). The
 //! ticks it sleeps through are the ones where Create only counts its cooldown down (`settle`).
 
+use crate::glue::Glue;
 use crate::pos::checked_add;
-use crate::schematic::{Mirror, Rotation, SchematicData, Structure, transform};
+use crate::schematic::{Mirror, Nbt, Rotation, SUPER_GLUE, SchematicData, Structure, transform};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -154,6 +155,8 @@ pub enum Requirement {
     Invalid,
     /// Items consumed.
     Items(Vec<(String, u32)>),
+    /// One use of a damageable item (`ItemUseType.DAMAGE`): the item loses one point of durability.
+    Damage(String),
 }
 
 impl Requirement {
@@ -161,7 +164,7 @@ impl Requirement {
     pub fn first_stack(&self) -> Option<(&str, u32)> {
         match self {
             Self::Items(items) => items.first().map(|(item, count)| (item.as_str(), *count)),
-            Self::Empty | Self::Invalid => None,
+            Self::Empty | Self::Invalid | Self::Damage(_) => None,
         }
     }
 }
@@ -624,6 +627,40 @@ pub struct PlacedEntity {
     pub mirror: Mirror,
 }
 
+impl PlacedEntity {
+    /// The glue area a `create:super_glue` entity of the template holds once placed, none for any
+    /// other entity. `StructureTemplate.placeEntities` loads it at its place (`From` and `To` are
+    /// read relative to it), `SuperGlueEntity.rotate` swaps its x and z extents for a quarter turn
+    /// and `moveTo` (`setPos`) centres the box on the entity in x and z with its floor at the
+    /// entity's y; the blocks whose centres `SuperGlueEntity.contains` finds in it.
+    pub fn glue(&self) -> Option<Glue> {
+        if self.nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
+            return None;
+        }
+        let corner = |key| self.nbt.get(key).map_or([0.0; 3], Nbt::doubles3);
+        let (from, to) = (corner("From"), corner("To"));
+        let mut size = [0, 1, 2].map(|i| (to[i] - from[i]).abs());
+        if matches!(
+            self.rotation,
+            Rotation::Clockwise90 | Rotation::Counterclockwise90
+        ) {
+            size.swap(0, 2);
+        }
+        let half = |i: usize| if i == 1 { 0.0 } else { size[i] / 2.0 };
+        let low = [0, 1, 2].map(|i| self.pos[i] - half(i));
+        let high = [0, 1, 2].map(|i| self.pos[i] - half(i) + size[i]);
+        if !low.iter().chain(&high).all(|v| v.is_finite()) {
+            return None;
+        }
+        // A block is in the box when its centre is: `low <= p + 0.5 < high`.
+        let min = low.map(|v| (v - 0.5).ceil() as i32);
+        let max = high.map(|v| (v - 0.5).ceil() as i32 - 1);
+        (0..3)
+            .all(|i| min[i] <= max[i])
+            .then_some(Glue { min, max })
+    }
+}
+
 /// What a cannon reaches of the game.
 pub trait CannonWorld {
     fn blueprint(&mut self) -> Blueprint;
@@ -646,6 +683,9 @@ pub trait CannonWorld {
     fn spot(&mut self, pos: [i32; 3]) -> Spot;
     /// `grabItemsFromAttachedInventories` of a consumed item.
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool;
+    /// `grabItemsFromAttachedInventories` of a `DAMAGE` use: a damageable stack of `item` in an
+    /// inventory beside the cannon takes one point of damage.
+    fn grab_damage(&mut self, item: &str, simulate: bool) -> bool;
     /// `LaunchedItem.place`.
     fn place(&mut self, pos: [i32; 3], state: u32);
     /// `LaunchedItem.ForBlockState.place`: `placeSchematicBlock` with the launched stack and
@@ -733,28 +773,40 @@ pub struct Cannon {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checklist {
     pub required: Vec<(String, u32)>,
+    /// `damageRequired`: the uses of damageable items.
+    pub damage_required: Vec<(String, u32)>,
     pub gathered: Vec<(String, u32)>,
     pub not_loaded: bool,
+}
+
+fn count(list: &mut Vec<(String, u32)>, item: &str, n: u32) {
+    match list.iter_mut().find(|(i, _)| i == item) {
+        Some(e) => e.1 += n,
+        None => list.push((item.to_owned(), n)),
+    }
 }
 
 impl Checklist {
     /// `require`: each consumed item counted.
     pub fn require(&mut self, r: &Requirement) {
-        let Requirement::Items(items) = r else { return };
-        for (item, n) in items {
-            if item == "minecraft:air" {
-                continue;
+        match r {
+            Requirement::Items(items) => {
+                for (item, n) in items.iter().filter(|(i, _)| i != "minecraft:air") {
+                    count(&mut self.required, item, *n);
+                }
             }
-            match self.required.iter_mut().find(|(i, _)| i == item) {
-                Some(e) => e.1 += n,
-                None => self.required.push((item.clone(), *n)),
+            Requirement::Damage(item) if item != "minecraft:air" => {
+                count(&mut self.damage_required, item, 1);
             }
+            _ => {}
         }
     }
 
     /// `collect`: a stack of a required item is counted as gathered.
     pub fn collect(&mut self, item: &str, n: u32) {
-        if !self.required.iter().any(|(i, _)| i == item) {
+        if !self.required.iter().any(|(i, _)| i == item)
+            && !self.damage_required.iter().any(|(i, _)| i == item)
+        {
             return;
         }
         match self.gathered.iter_mut().find(|(i, _)| i == item) {
@@ -763,23 +815,42 @@ impl Checklist {
         }
     }
 
+    /// `getRequiredAmount`: what was required of `item`, and for its damage uses as many items as
+    /// `max_damage` points of durability fit them in.
+    fn required_amount(&self, item: &str, max_damage: u32) -> u32 {
+        let amount = |list: &[(String, u32)]| list.iter().find(|(i, _)| i == item).map(|e| e.1);
+        amount(&self.required).unwrap_or(0)
+            + amount(&self.damage_required).map_or(0, |n| n.div_ceil(max_damage.max(1)))
+    }
+
     /// `createWrittenBook`'s order: the items still missing (with what is missing), then the
-    /// completed ones (with what was required), each sorted by `name` lowercased.
-    pub fn entries(&self, name: impl Fn(&str) -> String) -> (Counts, Counts) {
-        let mut keys: Vec<&(String, u32)> = self.required.iter().collect();
-        keys.sort_by_key(|(i, _)| name(i).to_lowercase());
+    /// completed ones (with what was required), each sorted by `name` lowercased. `max_damage` is
+    /// an item's durability.
+    pub fn entries(
+        &self,
+        name: impl Fn(&str) -> String,
+        max_damage: impl Fn(&str) -> u32,
+    ) -> (Counts, Counts) {
+        let mut keys: Vec<&str> = self.required.iter().map(|(i, _)| i.as_str()).collect();
+        for (item, _) in &self.damage_required {
+            if !keys.contains(&item.as_str()) {
+                keys.push(item);
+            }
+        }
+        keys.sort_by_key(|i| name(i).to_lowercase());
         let mut missing = Vec::new();
         let mut done = Vec::new();
-        for (item, n) in keys {
+        for item in keys {
+            let n = self.required_amount(item, max_damage(item));
             let have = self
                 .gathered
                 .iter()
                 .find(|(i, _)| i == item)
                 .map_or(0, |e| e.1);
-            if *n > have {
-                missing.push((item.clone(), n - have));
+            if n > have {
+                missing.push((item.to_owned(), n - have));
             } else {
-                done.push((item.clone(), *n));
+                done.push((item.to_owned(), n));
             }
         }
         (missing, done)
@@ -1014,7 +1085,7 @@ impl Cannon {
                 }
             }
             for (r, _) in &l.entities {
-                if !matches!(r, Requirement::Items(_)) {
+                if matches!(r, Requirement::Empty | Requirement::Invalid) {
                     break;
                 }
                 c.require(r);
@@ -1136,27 +1207,39 @@ impl Cannon {
             return true;
         }
         // `grabItemsFromAttachedInventories`: a creative crate supplies everything.
-        if let Requirement::Items(items) = requirement
-            && !self.creative
-        {
-            for (item, count) in items {
-                if !w.grab(item, *count, true) {
-                    if self.options.skip_missing {
-                        self.status = Status::Skipping;
-                        if self.missing.is_some() {
-                            self.missing = None;
-                            self.state = State::Running;
-                        }
-                        return true;
+        if !self.creative {
+            let absent = match requirement {
+                Requirement::Items(items) => items
+                    .iter()
+                    .find(|(item, count)| !w.grab(item, *count, true))
+                    .map(|(item, _)| item),
+                Requirement::Damage(item) => (!w.grab_damage(item, true)).then_some(item),
+                Requirement::Empty | Requirement::Invalid => None,
+            };
+            if let Some(item) = absent {
+                if self.options.skip_missing {
+                    self.status = Status::Skipping;
+                    if self.missing.is_some() {
+                        self.missing = None;
+                        self.state = State::Running;
                     }
-                    self.missing = Some(item.clone());
-                    self.state = State::Paused;
-                    self.status = Status::MissingBlock;
-                    return false;
+                    return true;
                 }
+                self.missing = Some(item.clone());
+                self.state = State::Paused;
+                self.status = Status::MissingBlock;
+                return false;
             }
-            for (item, count) in items {
-                w.grab(item, *count, false);
+            match requirement {
+                Requirement::Items(items) => {
+                    for (item, count) in items {
+                        w.grab(item, *count, false);
+                    }
+                }
+                Requirement::Damage(item) => {
+                    w.grab_damage(item, false);
+                }
+                Requirement::Empty | Requirement::Invalid => {}
             }
         }
         self.state = State::Running;
@@ -1408,10 +1491,80 @@ mod tests {
         c.collect("minecraft:stone", 1);
         c.collect("minecraft:glass", 9);
         let name = |i: &str| i.trim_start_matches("minecraft:").to_owned();
-        let (missing, done) = c.entries(name);
+        let (missing, done) = c.entries(name, |_| 0);
         assert_eq!(missing, vec![("minecraft:stone".to_owned(), 3)]);
         assert_eq!(done, vec![("minecraft:dirt".to_owned(), 2)]);
         assert!(c.gathered.iter().all(|(i, _)| i != "minecraft:glass"));
+    }
+
+    #[test]
+    fn damage_uses_are_listed_as_the_items_their_durability_adds_up_to() {
+        let mut c = Checklist::default();
+        for _ in 0..100 {
+            c.require(&Requirement::Damage("create:super_glue".into()));
+        }
+        c.require(&Requirement::Items(vec![("minecraft:stone".into(), 3)]));
+        c.require(&Requirement::Items(vec![("create:super_glue".into(), 1)]));
+        c.collect("create:super_glue", 2);
+        let name = |i: &str| i.trim_start_matches("minecraft:").to_owned();
+        let (missing, done) = c.entries(name, |_| 99);
+        // 100 uses of 99 points need two glue items, and one more is consumed outright.
+        assert_eq!(missing, vec![("create:super_glue".to_owned(), 1)]);
+        assert_eq!(done, vec![]);
+        assert_eq!(
+            c.required,
+            vec![
+                ("minecraft:stone".to_owned(), 3),
+                ("create:super_glue".to_owned(), 1)
+            ]
+        );
+        let mut only = Checklist::default();
+        only.require(&Requirement::Damage("create:super_glue".into()));
+        only.collect("create:super_glue", 1);
+        let (missing, done) = only.entries(|i| i.to_owned(), |_| 99);
+        assert_eq!(
+            (missing, done),
+            (vec![], vec![("create:super_glue".to_owned(), 1)])
+        );
+    }
+
+    fn glue_entity(pos: [f64; 3], rotation: Rotation) -> PlacedEntity {
+        let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
+        PlacedEntity {
+            nbt: Nbt::compound([
+                ("id", Nbt::String(SUPER_GLUE.into())),
+                ("From", doubles([-1.0, 0.0, -0.5])),
+                ("To", doubles([1.0, 1.0, 0.5])),
+            ]),
+            pos,
+            block_pos: pos.map(|v| v.floor() as i32),
+            rotation,
+            mirror: Mirror::None,
+        }
+    }
+
+    #[test]
+    fn a_printed_glue_box_is_centred_on_its_place_and_turned_with_the_template() {
+        // Two blocks long in x, one in z, about (11, 20.5) with its floor at y 64.
+        let glue = |rotation| glue_entity([11.0, 64.0, 20.5], rotation).glue();
+        assert_eq!(
+            glue(Rotation::None),
+            Some(Glue::span([10, 64, 20], [11, 64, 20]))
+        );
+        assert_eq!(
+            glue(Rotation::Clockwise180),
+            Some(Glue::span([10, 64, 20], [11, 64, 20]))
+        );
+        for turn in [Rotation::Clockwise90, Rotation::Counterclockwise90] {
+            assert_eq!(glue(turn), Some(Glue::span([10, 64, 19], [10, 64, 20])));
+        }
+        let mut armor_stand = glue_entity([0.0; 3], Rotation::None);
+        armor_stand.nbt = Nbt::compound([("id", Nbt::String("minecraft:armor_stand".into()))]);
+        assert_eq!(armor_stand.glue(), None);
+        assert_eq!(
+            glue_entity([f64::NAN, 0.0, 0.0], Rotation::None).glue(),
+            None
+        );
     }
 
     #[test]
@@ -1808,6 +1961,8 @@ mod tests {
         landed_stack: Option<(String, u32)>,
         structure: Structure,
         entries: Vec<Entry>,
+        entities: Vec<(Requirement, PlacedEntity)>,
+        placed_entities: Vec<PlacedEntity>,
         loads: u32,
         fired: Vec<u64>,
         now: u64,
@@ -1844,7 +1999,7 @@ mod tests {
         fn load(&mut self, d: &SchematicData) -> Loaded {
             self.loads += 1;
             Loaded {
-                entities: Vec::new(),
+                entities: self.entities.clone(),
                 printer: Printer::load(&self.structure, d.anchor.unwrap(), d.rotation, d.mirror),
                 entries: self.entries.clone(),
                 air: air(),
@@ -1868,6 +2023,12 @@ mod tests {
                 self.items.insert(item.to_owned(), have - count);
             }
             true
+        }
+        fn grab_damage(&mut self, item: &str, simulate: bool) -> bool {
+            self.grab(item, 1, simulate)
+        }
+        fn place_entity(&mut self, entity: &PlacedEntity) {
+            self.placed_entities.push(entity.clone());
         }
         fn place(&mut self, pos: [i32; 3], state: u32) {
             self.blocks.insert(pos, state);
@@ -1913,6 +2074,8 @@ mod tests {
             landed_stack: None,
             structure: s,
             entries: vec![entry(5, false)],
+            entities: Vec::new(),
+            placed_entities: Vec::new(),
             loads: 0,
             fired: Vec::new(),
             now: 0,
@@ -1981,6 +2144,59 @@ mod tests {
         c.tick(land_at, &mut f);
         assert_eq!(f.landed_stack, Some(first));
         assert_eq!(f.blocks.get(&[10, 0, 0]), Some(&5));
+    }
+
+    #[test]
+    fn a_cannon_wears_a_super_glue_down_for_each_glue_box_it_launches() {
+        let mut f = fake(2);
+        let glue = glue_entity([11.0, 0.0, 0.5], Rotation::None);
+        f.structure.entities.push(crate::schematic::EntityInfo {
+            pos: [1.0, 0.0, 0.5],
+            block_pos: [1, 0, 0],
+            nbt: glue.nbt.clone(),
+        });
+        f.entities.push((
+            Requirement::Damage("create:super_glue".into()),
+            glue.clone(),
+        ));
+        f.items.insert("create:super_glue".into(), 5);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        assert_eq!(
+            c.checklist.damage_required,
+            vec![("create:super_glue".to_owned(), 1)]
+        );
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 200);
+        assert_eq!((c.state, c.status), (State::Stopped, Status::Finished));
+        assert_eq!(f.items["create:super_glue"], 4);
+        assert_eq!(f.placed_entities, vec![glue]);
+    }
+
+    #[test]
+    fn a_cannon_without_a_super_glue_waits_on_its_glue_box() {
+        let mut f = fake(1);
+        let glue = glue_entity([10.0, 0.0, 0.5], Rotation::None);
+        f.structure.entities.push(crate::schematic::EntityInfo {
+            pos: [0.0, 0.0, 0.5],
+            block_pos: [0, 0, 0],
+            nbt: glue.nbt.clone(),
+        });
+        f.entities
+            .push((Requirement::Damage("create:super_glue".into()), glue));
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 200);
+        assert_eq!(
+            (c.state, c.status, c.missing.as_deref()),
+            (
+                State::Paused,
+                Status::MissingBlock,
+                Some("create:super_glue")
+            )
+        );
+        assert!(f.placed_entities.is_empty());
     }
 
     #[test]

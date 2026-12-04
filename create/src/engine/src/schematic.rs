@@ -56,6 +56,18 @@ impl Nbt {
             _ => None,
         }
     }
+    /// `VecHelper.readNBT`: a list of doubles as a vector, each missing or non-double axis 0.
+    pub fn doubles3(&self) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        if let Nbt::List(l) = self {
+            for (o, v) in out.iter_mut().zip(l) {
+                if let Nbt::Double(bits) = v {
+                    *o = f64::from_bits(*bits);
+                }
+            }
+        }
+        out
+    }
     /// An exact coordinate triple in the file, without defaulting missing or invalid axes.
     fn coords3(&self) -> Option<[i32; 3]> {
         match self {
