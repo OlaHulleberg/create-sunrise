@@ -16,6 +16,18 @@ pub struct Slot {
     pub matches: bool,
     /// A pick must leave it where it is (`isNotReplaceableByPickAction`: an enchanted stack).
     pub kept: bool,
+    /// Something is in it that can't be read or copied: it is kept, and never written.
+    pub opaque: bool,
+}
+
+impl Slot {
+    /// A filled slot that can't be read.
+    pub const OPAQUE: Slot = Slot {
+        empty: false,
+        matches: false,
+        kept: true,
+        opaque: true,
+    };
 }
 
 /// What a pick does to the inventory.
@@ -31,7 +43,8 @@ pub enum Pick {
         into: usize,
         displaced: Option<usize>,
     },
-    /// Nothing: not in the inventory, and no infinite materials.
+    /// Nothing: not in the inventory, and no infinite materials, or the hotbar slot it would
+    /// take holds a stack that can't be read.
     Nothing,
 }
 
@@ -56,19 +69,23 @@ pub fn pick(slots: &[Slot], selected: usize, infinite: bool) -> Pick {
     let selected = selected.min(HOTBAR - 1);
     let main = &slots[..slots.len().min(MAIN)];
     if let Some(i) = main.iter().position(|s| !s.empty && s.matches) {
-        return if i < HOTBAR {
-            Pick::Select(i)
+        if i < HOTBAR {
+            return Pick::Select(i);
+        }
+        let into = suitable_hotbar_slot(main, selected);
+        return if main[into].opaque {
+            Pick::Nothing
         } else {
-            Pick::Swap {
-                from: i,
-                into: suitable_hotbar_slot(main, selected),
-            }
+            Pick::Swap { from: i, into }
         };
     }
     if !infinite {
         return Pick::Nothing;
     }
     let into = suitable_hotbar_slot(main, selected);
+    if main.get(into).is_some_and(|s| s.opaque) {
+        return Pick::Nothing;
+    }
     let displaced = if main.get(into).is_none_or(|s| s.empty) {
         None
     } else {
@@ -99,16 +116,19 @@ mod tests {
         empty: false,
         matches: false,
         kept: false,
+        opaque: false,
     };
     const SAME: Slot = Slot {
         empty: false,
         matches: true,
         kept: false,
+        opaque: false,
     };
     const ENCHANTED: Slot = Slot {
         empty: false,
         matches: false,
         kept: true,
+        opaque: false,
     };
 
     #[test]
@@ -156,6 +176,24 @@ mod tests {
             pick(&inv(&full), 5, true),
             Pick::Add {
                 into: 5,
+                displaced: Some(9)
+            }
+        );
+    }
+
+    #[test]
+    fn an_unreadable_stack_is_never_written() {
+        let mut fill: Vec<_> = (0..HOTBAR).map(|i| (i, ENCHANTED)).collect();
+        fill[2] = (2, Slot::OPAQUE);
+        fill.push((20, SAME));
+        assert_eq!(pick(&inv(&fill), 2, false), Pick::Nothing);
+        assert_eq!(pick(&inv(&fill[..HOTBAR]), 2, true), Pick::Nothing);
+        let mut fill: Vec<_> = (0..HOTBAR).map(|i| (i, OTHER)).collect();
+        fill[0] = (0, Slot::OPAQUE);
+        assert_eq!(
+            pick(&inv(&fill), 0, true),
+            Pick::Add {
+                into: 1,
                 displaced: Some(9)
             }
         );

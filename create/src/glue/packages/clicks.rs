@@ -7,8 +7,8 @@ use super::entity;
 use crate::glue::keys;
 use crate::glue::net;
 use crate::platform::{
-    ClientHost, CrosshairTarget, EntityReach, EntityRef, Flow, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, ItemStack, PlayerRef, ServerHost,
+    ClientHost, CrosshairTarget, EntityReach, EntityRef, Flow, HostTransaction as _,
+    InteractionKey, InteractionKeyMappingTriggeredEvent, ItemStack, PlayerRef, ServerHost,
 };
 use create_engine::package_entity::MissTime;
 use create_engine::pick::{self, Pick, Slot};
@@ -91,43 +91,58 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     try_pick(host, player, stack);
 }
 
-/// `ServerGamePacketListenerImpl.tryPickItem`.
+/// `ServerGamePacketListenerImpl.tryPickItem`. A slot whose stack can't be read is never
+/// written, and the writes of a swap or an add stand together or not at all.
 fn try_pick(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
     let Some(stacks) = player.with_inventory(&*host, |inv| {
         (0..pick::MAIN as u32)
-            .map(|i| inv.get(i).and_then(|v| v.project()))
+            .map(|i| inv.get(i).map(|v| v.project()))
             .collect::<Vec<_>>()
     }) else {
         return;
     };
     let slots: Vec<Slot> = stacks
         .iter()
-        .map(|s| Slot {
-            empty: s.is_none(),
-            matches: s.as_ref().is_some_and(|s| s.is_stackable_with(&stack)),
-            kept: s
-                .as_ref()
-                .is_some_and(|s| crate::glue::items::filters::enchanted(&*host, s)),
+        .map(|s| match s {
+            None => Slot {
+                empty: true,
+                ..Slot::default()
+            },
+            Some(None) => Slot::OPAQUE,
+            Some(Some(s)) => Slot {
+                empty: false,
+                matches: s.is_stackable_with(&stack),
+                kept: crate::glue::items::filters::enchanted(&*host, s),
+                opaque: false,
+            },
         })
         .collect();
+    let owned = |i: usize| stacks[i].clone().flatten();
     let selected = player.selected_slot(&*host).unwrap_or(0);
     let infinite = player.has_infinite_materials(&*host) == Some(true);
-    match pick::pick(&slots, selected, infinite) {
+    let (into, writes) = match pick::pick(&slots, selected, infinite) {
         Pick::Select(i) => {
             player.set_selected_slot(host, i);
+            return;
         }
-        Pick::Swap { from, into } => {
-            let _ = player.set_inventory_slot(host, into as u32, stacks[from].clone());
-            let _ = player.set_inventory_slot(host, from as u32, stacks[into].clone());
-            player.set_selected_slot(host, into);
+        Pick::Swap { from, into } => (into, vec![(into, owned(from)), (from, owned(into))]),
+        Pick::Add { into, displaced } => (
+            into,
+            displaced
+                .map(|free| (free, owned(into)))
+                .into_iter()
+                .chain([(into, Some(stack))])
+                .collect::<Vec<_>>(),
+        ),
+        Pick::Nothing => return,
+    };
+    let written = host.transaction(|host, _| {
+        for (slot, s) in writes {
+            player.set_inventory_slot(host, slot as u32, s)?;
         }
-        Pick::Add { into, displaced } => {
-            if let Some(free) = displaced {
-                let _ = player.set_inventory_slot(host, free as u32, stacks[into].clone());
-            }
-            let _ = player.set_inventory_slot(host, into as u32, Some(stack));
-            player.set_selected_slot(host, into);
-        }
-        Pick::Nothing => {}
+        Ok::<_, crate::platform::PlayerDataRefusal>(())
+    });
+    if written.is_ok() {
+        player.set_selected_slot(host, into);
     }
 }

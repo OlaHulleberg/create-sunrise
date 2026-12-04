@@ -21,7 +21,7 @@
 //! inventory; broken by a player, an explosion or a machine of the port's, its drop keeps them.
 //! While a toolbox's menu is open, a slot it would refill or take from is let go instead
 //! (`isOpenInContainer`), and out of creative the pick-block key equips an item a toolbox in reach
-//! holds (`onPickItem`, from a block; the server's pick names no entity's item).
+//! holds (`onPickItem`, from a block or an entity).
 //!
 //! The loot table copies the saved container slots, compartment kinds and id to the item.
 //! `pre_remove_side_effects` suppresses the container's separate spill: breaking keeps the
@@ -1048,29 +1048,33 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     }
 }
 
-/// `ToolboxHandlerClient.onPickItem` for a block, out of creative: the block's own item.
+/// `ToolboxHandlerClient.onPickItem`, out of creative: a block's own item, or an entity's picked
+/// item (`EntityRef::pick_result`; a package's box comes through `packages`).
 pub(crate) fn pick_item(
     host: &mut dyn ServerHost,
     event: &mut crate::platform::PlayerPickItemEvent<'_>,
 ) -> Flow {
-    if event.from_entity {
-        return Flow::Continue;
-    }
     let Some(player) = host.player(event.player) else {
         return Flow::Continue;
     };
-    let mut dimension = String::new();
-    let Some(lv) = level_of(host, player, &mut dimension) else {
-        return Flow::Continue;
+    let result = if event.from_entity {
+        let Ok(id) = u32::try_from(event.entity_id) else {
+            return Flow::Continue;
+        };
+        let Some(level) = player.level(&*host) else {
+            return Flow::Continue;
+        };
+        crate::platform::EntityRef::new(level.epoch(), id).pick_result(&*host)
+    } else {
+        let mut dimension = String::new();
+        let Some(lv) = level_of(host, player, &mut dimension) else {
+            return Flow::Continue;
+        };
+        lv.block_state(event.pos)
+            .and_then(|state| lv.host.block_item(state.block()))
+            .and_then(|i| ItemStack::new(i, 1))
     };
-    let Some(state) = lv.block_state(event.pos) else {
-        return Flow::Continue;
-    };
-    let Some(result) = lv
-        .host
-        .block_item(state.block())
-        .and_then(|i| ItemStack::new(i, 1))
-    else {
+    let Some(result) = result else {
         return Flow::Continue;
     };
     if pick_from_toolboxes(host, player, &result) {

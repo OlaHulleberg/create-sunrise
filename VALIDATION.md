@@ -54,7 +54,7 @@ Temporary DEBUG lines (removed before the commit) logged the interaction keys, `
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (522 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1410 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1411 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 
@@ -72,9 +72,11 @@ Temporary DEBUG lines (removed before the commit) logged the interaction keys, `
 | Survival pick, the box in the main inventory (slot 20), dirt and stone in slots 1 and 2 | The box moves to slot 3, which is selected; slot 20 is empty (`survival_pick_selects_hotbar_box.png`); picking again from slot 1 selects slot 3 |
 | Survival pick on the dedicated server, the box in slot 14 | The box moves to slot 2, selected |
 | `entity_size` for a package placed (ids 395, 467) and one loaded from disk, keyed on the ids `spawn` returned, the package kind and an unresolved kind | Never asked, on either thread |
+| A package with a minecart summoned 0.3 blocks into it, then an oak boat (follow-up) | The cart moves from x 2.8 to 2.97 and the boat from z 0.5 to 0.29 within 2 s; a cart and a boat summoned away from the package stay where they were |
+| Survival middle click on a cow (follow-up) | `player_pick_item` is told with the cow's id, and its pick result (the spawn egg) goes to the toolbox lookup |
 | A survival player standing in a nether portal, with `entity_travel_to_dimension` canceled for players | The overlay and the wait play (`portal_wait_overlay_2s.png`); the cancel comes when the wait ends, so it can't stand in for the cooldown |
 
-Not run: a pick next to a toolbox holding the box, a full hotbar of enchanted stacks, and the swing (`swing_hand`) during
+Not run: a pick next to a toolbox holding the box or a picked entity's item, a full hotbar of enchanted stacks, and the swing (`swing_hand`) during
 the wait.
 
 ## Seats on moving structures, deployers put back whole, the packager's plop (branch `t3/moving-structure-deployer-seats-storage`) in game on Dev `814d486`

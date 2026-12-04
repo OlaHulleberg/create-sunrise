@@ -62,9 +62,10 @@ API, and remove it once the API has it and the port uses it.
   it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
   uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
 - **What another entity's `isPushable` says** (`Entity.isPushable`), **and a general entity type's own**: a package
-  pushes and is pushed by living entities and other packages only, not by boats or minecarts. At Dev `814d486` no
+  pushes living entities, other packages and vanilla's minecarts and boats (known by kind), but not a modded entity
+  that answers `isPushable` itself, and carts and boats don't push it back from their own ticks. At Dev `814d486` no
   `EntityRef` read answers `isPushable`, and `declare_general_entity` takes pickable, fire immunity and piston reaction
-  but no pushable flag, so vanilla's carts and boats don't push a package from their own ticks. Create uses: vanilla `LivingEntity.pushEntities`
+  but no pushable flag. Create uses: vanilla `LivingEntity.pushEntities`
   ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave

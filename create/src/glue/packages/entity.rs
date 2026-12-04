@@ -842,7 +842,8 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
             .into_iter()
             .find(|p| p.entity() == o)
             .is_some_and(|p| p.is_spectator(&*host) == Some(true));
-        if !(package || living) || spectator {
+        let vehicle = !package && !living && cart_or_boat(&*host, o);
+        if !(package || living || vehicle) || spectator {
             continue;
         }
         // Met by anything but a package, it is no longer its thrower's (`push`: "no nudging").
@@ -880,12 +881,21 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
         // What it met pushes it in turn (`this.push(o)`), when it pushes at all: a package
         // pushes from its own tick.
         if !package
+            && !vehicle
             && pe::pushed_by(false, &me, &other)
             && let Some(n) = pe::nudge(op, at)
         {
             nudge_pair(host, e, o, n);
         }
     }
+}
+
+/// A minecart or a boat, which vanilla's `isPushable` answers true for
+/// (`AbstractMinecart`, `AbstractBoat`).
+fn cart_or_boat(host: &dyn ServerHost, o: EntityRef) -> bool {
+    host.minecart(o).is_some()
+        || o.kind(host)
+            .is_some_and(|k| host.entity_type_in_tag(&k.name(host), "minecraft:boat"))
 }
 
 /// `Entity.push(Entity)` of `b` by `a`: `b` takes `n`, `a` its opposite, each unless it carries
