@@ -1,10 +1,9 @@
 //! A player hanging from a chain conveyor (`ChainConveyorRidingHandler`,
-//! `ServerChainConveyorHandler`, `ServerSpeedProvider`, `PlayerSkyhookRenderer`). The rider's
+//! `ServerChainConveyorHandler`, `PlayerSkyhookRenderer`). The rider's
 //! client moves itself along the chain and tells its server, which keeps who hangs for each
 //! client to draw.
 
 use crate::chain_conveyor::{Stats, connection_stats, crossed, wrap_angle};
-use crate::chase::ExpChase;
 use crate::ejector::rotate_y;
 use crate::place::{mth_cos, mth_sin};
 use std::collections::BTreeMap;
@@ -242,70 +241,6 @@ impl Hanging {
     }
 }
 
-/// `tickrateSyncTimer` (Create's default).
-pub const SYNC_INTERVAL: u32 = 20;
-
-/// `ServerSpeedProvider.serverTick`: whether clients are sent a beat this tick.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SpeedBeat(u32);
-
-impl SpeedBeat {
-    pub fn tick(&mut self) -> bool {
-        self.0 += 1;
-        if self.0 > SYNC_INTERVAL {
-            self.0 = 0;
-            return true;
-        }
-        false
-    }
-}
-
-/// `ServerSpeedProvider` on the client: the server's speed as a share of the client's, from
-/// how many client ticks pass between the server's beats.
-#[derive(Clone, Copy, Debug)]
-pub struct ServerSpeed {
-    modifier: ExpChase,
-    now: f64,
-    timer: i32,
-    initialized: bool,
-}
-
-impl Default for ServerSpeed {
-    fn default() -> Self {
-        ServerSpeed {
-            modifier: ExpChase::starting_at(0.0, 0.0),
-            now: 0.0,
-            timer: 0,
-            initialized: false,
-        }
-    }
-}
-
-impl ServerSpeed {
-    /// `clientTick` (not while a single-player game is paused).
-    pub fn tick(&mut self) {
-        self.now += 1.0;
-        self.timer += 1;
-    }
-
-    /// The server's beat (`Packet.handle`).
-    pub fn beat(&mut self) {
-        if !self.initialized {
-            self.initialized = true;
-            self.timer = 0;
-            return;
-        }
-        let target = SYNC_INTERVAL as f32 / self.timer.max(1) as f32;
-        self.modifier.chase(target.min(1.0), 0.25, self.now);
-        self.timer = -1;
-    }
-
-    /// `get`.
-    pub fn get(&mut self) -> f32 {
-        self.modifier.shown(self.now)
-    }
-}
-
 /// A model part's local pose: position (texels), rotation (radians), scale.
 pub type Pose = [f32; 9];
 
@@ -326,6 +261,18 @@ fn rad(deg: f32) -> f32 {
 /// `setHangingPose`: from the posed head and the bind poses of the body, arms and legs (in
 /// [`PARTS`] order), their hanging poses. `left` is whether the hanging arm is the left one;
 /// `time` is client ticks with the partial tick.
+/// Whether a player may hang from a chain. A dedicated server kicks a floating player who can't
+/// fly; Create's riding packet resets the floating counters, which the API can't (`API_GAPS.md`).
+pub fn may_ride(dedicated_server: bool, may_fly: bool) -> bool {
+    !dedicated_server || may_fly
+}
+
+/// The hanging arm's pitch, yaw and roll in `setHangingPose`.
+pub fn hanging_arm(left: bool) -> [f32; 3] {
+    let side = if left { -1.0 } else { 1.0 };
+    [-rad(150.0), 0.0, side * rad(15.0)]
+}
+
 pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
     let [
         mut head,
@@ -368,8 +315,7 @@ pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
     let (ox, oy) = (hanging[X], hanging[Y]);
     let pivot_x = ox * cos - oy * sin + side * 4.5;
     let pivot_y = ox * sin + oy * cos + 2.0;
-    hanging[X_ROT] = -rad(150.0);
-    hanging[Z_ROT] = side * rad(15.0);
+    [hanging[X_ROT], hanging[4], hanging[Z_ROT]] = hanging_arm(left);
 
     turn(other);
     other[Z_ROT] = side * -rad(20.0) + 0.5 * body_swing + limb_swing;
@@ -398,6 +344,13 @@ pub fn hanging_pose(left: bool, time: f32, parts: [Pose; 6]) -> [Pose; 6] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_dedicated_server_refuses_riders_who_cannot_fly() {
+        assert!(may_ride(false, false));
+        assert!(may_ride(true, true));
+        assert!(!may_ride(true, false));
+    }
 
     fn conveyors(speed: f32) -> impl Fn([i32; 3]) -> Option<View> {
         move |p| match p {
@@ -511,21 +464,6 @@ mod tests {
         assert!(!h.stop(7));
         h.renew(8);
         assert!(h.stop(8));
-    }
-
-    #[test]
-    fn the_client_measures_the_servers_speed_between_beats() {
-        let mut s = ServerSpeed::default();
-        assert_eq!(s.get(), 0.0);
-        s.beat();
-        let mut beat = SpeedBeat::default();
-        for _ in 0..200 {
-            if beat.tick() {
-                s.beat();
-            }
-            s.tick();
-        }
-        assert!((s.get() - 1.0).abs() < 1e-3, "{}", s.get());
     }
 
     #[test]

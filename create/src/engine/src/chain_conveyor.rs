@@ -14,6 +14,11 @@ use std::collections::{HashMap, VecDeque};
 
 /// `chainConveyorCapacity`.
 pub const CAPACITY: usize = 20;
+/// The way a conveyor turns at `speed` (`onSpeedChanged`): it keeps `previous` while stopped.
+pub fn reversed(speed: f32, previous: bool) -> bool {
+    if speed == 0.0 { previous } else { speed < 0.0 }
+}
+
 /// `loopThresholdCrossed` on a wheel turning the `reversed` way: whether a position moving from
 /// `previous` to `position` passed `angle`.
 pub fn crossed(reversed: bool, position: f32, previous: f32, angle: f32) -> bool {
@@ -467,8 +472,8 @@ impl<P: Clone> Chains<P> {
             return;
         };
         c.speed = speed;
-        let reversed = speed < 0.0;
-        if speed != 0.0 && reversed != c.reversed {
+        let reversed = reversed(speed, c.reversed);
+        if reversed != c.reversed {
             c.reversed = reversed;
             Self::prepare(pos, c);
             // Packages travelling toward another conveyor now travel from it.

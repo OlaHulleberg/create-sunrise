@@ -521,6 +521,10 @@ impl Subsystem for Packages {
             riding::client_message(host, player, data);
             return true;
         }
+        if channel == riding::UNHOOK {
+            chain_unhooked(host, player, data);
+            return true;
+        }
         if channel != create_engine::client::CHANNEL || data != b"sync" || !present() {
             return false;
         }
@@ -545,7 +549,7 @@ impl Subsystem for Packages {
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         if port_screen::server_message(host, channel, data)
             || frog_target::server_message(channel)
-            || riding::server_message(channel, data)
+            || riding::server_message(host, channel, data)
         {
             return true;
         }
@@ -2317,6 +2321,61 @@ fn chain_command(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3], on: bool) -
     }
 }
 
+/// `ChainConveyorConnectionPacket` with `connect` false: a chain taken off with a wrench, its
+/// chains handed back outside creative.
+fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
+    let Some(ints) = data.first_chunk::<24>() else {
+        return;
+    };
+    let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+    let (pos, k) = ([v(0), v(1), v(2)], [v(3), v(4), v(5)]);
+    let target = [pos[0] + k[0], pos[1] + k[1], pos[2] + k[2]];
+    if !riding::configurable(&*host, player, pos, MAX_CHAIN_LENGTH + 16.0) {
+        return;
+    }
+    let length: f64 = k.iter().map(|&d| f64::from(d).powi(2)).sum();
+    if length >= (MAX_CHAIN_LENGTH + 1.0).powi(2) {
+        return;
+    }
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    if block_of(lv.block(pos)) != Some(Block::ChainConveyor)
+        || block_of(lv.block(target)) != Some(Block::ChainConveyor)
+    {
+        return;
+    }
+    if !chain_command(&mut lv, pos, target, false).starts_with("unchained ") {
+        return;
+    }
+    if !super::items::creative(&*lv.host, player) {
+        let mut cost = chain::chain_cost(k).max(0) as u32;
+        while cost > 0 {
+            let n = cost.min(64);
+            if let Some(s) = body::new_stack(&*lv.host, "minecraft:iron_chain", n) {
+                super::items::give_back(&mut *lv.host, player, s);
+            }
+            cost -= n;
+        }
+    }
+    let Some(at) = player.entity().position(&*lv.host) else {
+        return;
+    };
+    let at = at.map(|c| c.floor() + 0.5);
+    let _ = lv.level.play_sound(
+        &mut *lv.host,
+        "minecraft:block.chain.break",
+        at,
+        SoundSource::Blocks,
+        1.0,
+        1.0,
+        None,
+    );
+}
+
 /// A packager's, port's or conveyor's state, for tests.
 fn describe(lv: &ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> String {
     let id = |s: &ItemStack| body::item_id(&*lv.host, s);
@@ -2542,7 +2601,7 @@ fn draw_conveyor(
     let Some((&rev, rest)) = ints.split_first() else {
         return;
     };
-    let reversed = rev != 0;
+    let reversed = create_engine::chain_conveyor::reversed(speed, rev != 0);
     frog_target::seen(
         pos,
         reversed,

@@ -413,26 +413,36 @@ player hearing the click sound.
 ## Riding a chain conveyor (branch `t3/chain-conveyor-player-riding`) in game on Dev `814d486`
 
 A use on a chain conveyor's wheel or chain with a wrench in either hand gets on
-(`ChainConveyorInteractionHandler.onUse`, `ChainConveyorRidingHandler`); the rules are
-`create_engine::chain_riding`, the glue `create/src/glue/packages/riding.rs`. Other players draw the rider
-hanging by one arm through `living_model_posed` (`PlayerSkyhookRenderer.afterSetupAnim`).
+(`ChainConveyorInteractionHandler.onUse`, `ChainConveyorRidingHandler`); a sneaking use takes the chain off
+(`ChainConveyorConnectionPacket`). The rules are `create_engine::chain_riding` and `create_engine::server_speed`, the
+glue `create/src/glue/packages/riding.rs`. Each client picks the arm a rider hangs by in `humanoid_setup_anim`
+(`PlayerSkyhookRenderer.afterSetupAnim`), raises that hand with a registered arm pose (`get_arm_pose`,
+`arm_pose_transform`) so its wrench is drawn in it, and hangs the body from it in `living_model_posed`. A dedicated
+server refuses the ride to a player who can't fly (see `API_GAPS.md`).
 
-Runs on 2026-12-04 with the harness (`HZ_ID=chain-riding`, headless Weston, GPU renderer): the mod staged by
+Two rounds on 2026-12-04 with the harness (`HZ_ID=chain-riding`, headless Weston, GPU renderer): the mod staged by
 `cargo-sunrise-mod-814d486 run`, a dedicated server, two clients joined as survival players (the second with
 `HZ_ID=chain-riding-2` pointed at the first instance's server). Two conveyors 8 blocks apart at y 72 joined with
 `/create_debug chain`, a creative motor (16 rpm) under the first. Screenshots in
 `/root/hz/shots/chain-riding/`.
 
-Checks: in `create/`, `fmt --check`, `clippy --all-targets -D warnings`, `test` (489 glue tests),
+Checks: in `create/`, `fmt --check`, `clippy --all-targets -D warnings`, `test` (500 glue tests),
 `cargo-sunrise-mod-814d486 check`, `build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`,
-`fmt --check`, clippy, `test` (1318 engine tests, including the nine `chain_riding` tests); `tools/create-data`
-fmt, clippy, 61 tests and `registry --check`; `tools/create-fuzz/rust` fmt, clippy and 173 tests. All pass.
+`fmt --check`, clippy, `test` (1326 engine tests, including the `chain_riding` and `server_speed` tests); `tools/create-data`
+fmt, clippy, 63 tests and `registry --check`; `tools/create-fuzz/rust` fmt, clippy and 173 tests. All pass.
 
 | Case | Result |
 |---|---|
 | Wrench in the main hand, use on the chain from the ground (`02-aim.png`) | Pass. The action bar reads "Press Left Shift to dismount" (`mount.onboard`); the player is pulled up under the chain (y 67 → 69.8) and moves along it at about 0.89 blocks a second (16 rpm / 360 × 20), then goes onto the far wheel (`04-riding.png`) |
-| The same ride with the server's `allow-flight` off (the default) | **Fail: the server kicks the rider** within 12 seconds of joining (a few seconds into the ride) ("kicked for floating too long", "Flying is not enabled on this server"). Create's packet zeroes `aboveGroundTickCount`; no mod API write reaches it. Every other row ran with `allow-flight = true` |
-| The second client watches, front view, rider still on the chain (`14-still-front.png`) | Pass for the body: the right (main) arm is raised to the chain, the body, head and legs hang below it and swing; a worn chestplate follows the pose. **The wrench is drawn at the waist**, where vanilla's pose puts the hand: the held item does not follow the `living_model_posed` edit |
+| The same ride with the server's `allow-flight` off (the default), first build | Fail: the server kicks the rider a few seconds into the ride ("kicked for floating too long", "Flying is not enabled on this server"). Create's packet zeroes `aboveGroundTickCount`; no mod API write reaches it. The rows above and below marked first build ran with `allow-flight = true` |
+| Probe: `set_on_ground(true)` on the rider every server tick, `allow-flight` off, survival | Fail: the write answered Ok on all 101 ticks of the log and the server kicked the rider anyway, about five seconds in. The probe was removed |
+| Singleplayer survival world (a copy of the server's), no probe | Pass: rode the loop for over 70 seconds without a kick |
+| The same world opened to LAN (`/publish`), the second client joined as a survival guest, no probe | Pass: the guest rode for 65 seconds and the owner about four minutes, neither kicked |
+| Dedicated server, `allow-flight` off, survival rider | Pass: the ride is refused. The action bar reads "Chain riding needs flight on a dedicated server" (`r2-refused.png`), the rider drops back to the ground without damage and isn't kicked for the 40 seconds watched; the watcher draws them standing (`r2-refused-watcher.png`) |
+| Dedicated server, `allow-flight` off, creative rider | Pass: rode for 70 seconds without a kick; the watcher draws them hanging with the wrench raised (`r2-dedz-1.png`) |
+| Watcher on the LAN guest's client, the owner riding with the wrench in the main hand (`r2-cz-3.png`), then in the off hand (`r2-offz-2.png`) | Pass: the hanging pose is drawn, so `humanoid_setup_anim` fires for remote players. The wrench is in the raised hand and nothing is drawn at the waist |
+| Sneaking use with a wrench on the chain, survival | Pass: the chain comes off (`Chains: [I; 0]`) and 3 iron chains come back, `getChainCost` of an 8-block chain. Riding again afterwards and dismounting by sneaking still work |
+| First build: the second client watches, front view, rider still on the chain (`14-still-front.png`) | Pass for the body: the right (main) arm is raised to the chain, the body, head and legs hang below it and swing; a worn chestplate follows the pose. The wrench was drawn at the waist; the arm pose added since puts it in the raised hand (below) |
 | Side views while moving (`10-side.png`, `13-still-side.png`) | The hanging pose is drawn |
 | Sneak while riding | Pass. The ride ends (the player drops to y 65) and the watcher draws them standing again (`15-dismounted.png`) |
 | Switch the hotbar off the wrench while riding | Pass. The ride ends and the player drops |

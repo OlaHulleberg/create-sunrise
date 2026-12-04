@@ -49,6 +49,7 @@ impl Hooks for Create {
         states::register(r);
         persist::register(r);
         glue::trains::portal::register(r);
+        glue::packages::riding::register(r);
 
         for &block in create_engine::Block::ALL.iter() {
             r.block_part(states::key(block), CreateBlock);
@@ -571,6 +572,30 @@ impl Hooks for Create {
         event: &mut crate::platform::LivingModelPosedEvent<'_>,
     ) {
         glue::packages::riding::living_model_posed(event);
+    }
+
+    fn humanoid_setup_anim(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::HumanoidSetupAnimEvent<'_>,
+    ) {
+        glue::packages::riding::humanoid_setup_anim(host, event);
+    }
+
+    fn get_arm_pose(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::GetArmPoseEvent<'_>,
+    ) -> Option<crate::platform::ArmPose> {
+        glue::packages::riding::get_arm_pose(host, event)
+    }
+
+    fn arm_pose_transform(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::ArmPoseTransformEvent<'_>,
+    ) {
+        glue::packages::riding::arm_pose_transform(event);
     }
 
     fn living_travel_moved(

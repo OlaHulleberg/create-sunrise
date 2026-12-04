@@ -14,6 +14,14 @@ API, and remove it once the API has it and the port uses it.
 
 ## Entities and movement
 
+- **Resetting a server player's floating counters** (`ServerGamePacketListenerImpl.aboveGroundTickCount`,
+  `aboveGroundVehicleTickCount`), and **reading the server's `allow-flight`**: a player hanging from a chain conveyor
+  floats, and a dedicated server kicks a player who can't fly a few seconds into it ("kicked for floating too
+  long"). `EntityRef::set_on_ground(true)` each server tick doesn't stop it (tried on Dev `814d486`). Singleplayer and
+  LAN games don't kick. Create zeroes both counters with each riding packet
+  ([`ServerboundChainConveyorRidingPacket.java:40-41`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainConveyor/ServerboundChainConveyorRidingPacket.java#L40-L41)).
+  Meanwhile a dedicated server refuses the ride to a player who can't fly, with a message, even where `allow-flight`
+  is on, since the port can't read it. Not filed.
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

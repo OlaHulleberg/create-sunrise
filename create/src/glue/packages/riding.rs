@@ -10,21 +10,27 @@ use super::super::server::ServerLevel;
 use super::frog_target::{self, Point};
 use super::{CHAINS, block_of};
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    ClientHost, Flow, Hand, InteractionKey, InteractionKeyMappingTriggeredEvent, MainHand,
-    PartPose, PlayerRef, ServerHost, SoundPlay, Tag, Text,
+    ArmPose, ArmPoseTransformEvent, ClientHost, CustomArmPose, Dist, Flow, GetArmPoseEvent, Hand,
+    HumanoidPart, HumanoidRenderState, HumanoidSetupAnimEvent, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, PartPose, PlayerRef, Registrar, ServerHost, SoundPlay,
+    Tag, Text,
 };
-use create_engine::chain_riding::{
-    self as rules, Hanging, Rider, Riding, ServerSpeed, SpeedBeat, Step, View,
-};
+use create_engine::chain_riding::{self as rules, Hanging, Rider, Riding, Step, View};
+use create_engine::server_speed::{ServerSpeed, SpeedBeat};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Client to server: the conveyor ridden and whether the ride ended
 /// (`ServerboundChainConveyorRidingPacket`); server to client: the hanging players' entity ids
-/// and arms (`ClientboundChainConveyorRidingPacket`).
+/// (`ClientboundChainConveyorRidingPacket`).
 pub(super) const CHANNEL: &str = "create:chain_riding";
+/// Client to server: a sneaking wrench takes a chain off (`ChainConveyorConnectionPacket` with
+/// `connect` false): the conveyor and the chain's offset to the other.
+pub(super) const UNHOOK: &str = "create:chain_unhook";
+/// Server to client: the ride is refused, as the server would kick the rider for floating.
+pub(super) const REFUSED: &str = "create:chain_riding_refused";
 /// Server to client: the server's tick beat (`ServerSpeedProvider.Packet`).
 pub(super) const BEAT: &str = "create:server_speed";
 
@@ -33,6 +39,9 @@ const RIDEABLE: &str = "create:wrench";
 
 /// `maxRange` of the riding packet: twice `maxChainConveyorLength` (Create's default 32).
 const MAX_RANGE: f64 = 64.0;
+
+/// The hanging arm's pose, so the item it holds is drawn in its hand.
+static HANGING_ARM: OnceLock<CustomArmPose> = OnceLock::new();
 
 thread_local! {
     static SERVER: RefCell<Server> = RefCell::new(Server::default());
@@ -51,8 +60,12 @@ struct Client {
     speed: ServerSpeed,
     ticks: u64,
     paused: bool,
-    /// The hanging players by entity id, and whether each hangs by its left arm.
-    hanging: HashMap<u32, bool>,
+    /// The hanging players by entity id, and whether each hangs by its left arm once drawn.
+    hanging: HashMap<u32, Option<bool>>,
+}
+
+pub(crate) fn register(r: &mut dyn Registrar) {
+    let _ = HANGING_ARM.set(r.register_arm_pose("create:chain_hanging", false, false));
 }
 
 pub(super) fn reset_server() {
@@ -71,13 +84,11 @@ fn holds_rideable(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
 
 /// `afterSetupAnim`'s arm: the main arm, or the other one when the main hand holds no
 /// rideable item.
-fn hangs_left(host: &dyn crate::platform::Host, entity: crate::platform::EntityRef) -> bool {
-    let main_left = entity.main_arm(host) == Some(MainHand::Left);
-    let rideable = host
-        .living(entity)
-        .and_then(|l| l.hand_item(host, Hand::Main))
+fn hangs_left(host: &dyn ClientHost, humanoid: &HumanoidRenderState<'_>) -> bool {
+    let rideable = humanoid
+        .main_hand
         .is_some_and(|s| s.item().name(host) == RIDEABLE);
-    main_left ^ !rideable
+    humanoid.main_arm_left ^ !rideable
 }
 
 fn sneaking(host: &dyn ClientHost, player: PlayerRef) -> bool {
@@ -109,8 +120,7 @@ fn view(host: &dyn ClientHost, pos: [i32; 3]) -> Option<View> {
     };
     Some(View {
         speed,
-        // `onSpeedChanged` turns the client's conveyor too.
-        reversed: if speed == 0.0 { reversed } else { speed < 0.0 },
+        reversed: create_engine::chain_conveyor::reversed(speed, reversed),
         connections,
     })
 }
@@ -160,8 +170,8 @@ fn stop(host: &mut dyn ClientHost) {
 }
 
 /// `ChainConveyorInteractionHandler.onUse`: a chain point under the crosshair with a wrench in
-/// either hand gets on (a sneaking use would take the chain off, which isn't ported); with a
-/// frogport in the main hand, it is chosen for the frogport.
+/// either hand gets on, or with sneaking takes the chain off; with a frogport in the main hand,
+/// it is chosen for the frogport.
 pub(super) fn interaction_key(
     host: &mut dyn ClientHost,
     event: &mut InteractionKeyMappingTriggeredEvent,
@@ -176,10 +186,15 @@ pub(super) fn interaction_key(
         return Flow::Continue;
     };
     if holds_rideable(host, player) {
-        if sneaking(host, player) {
-            return Flow::Continue;
+        if !sneaking(host, player) {
+            embark(host, point);
+        } else if let Some(k) = point.connection {
+            let mut m = Vec::with_capacity(24);
+            for v in point.conveyor.into_iter().chain(k) {
+                m.extend(v.to_le_bytes());
+            }
+            net::send_to_server(host, UNHOOK, &m);
         }
-        embark(host, point);
         return Flow::Cancel;
     }
     if frog_target::use_on_chain(host) {
@@ -188,8 +203,7 @@ pub(super) fn interaction_key(
     Flow::Continue
 }
 
-/// `ChainConveyorRidingHandler.clientTick`, `ServerSpeedProvider.clientTick`, and the arm each
-/// hanging player hangs by (`afterSetupAnim`), for drawing.
+/// `ChainConveyorRidingHandler.clientTick` and `ServerSpeedProvider.clientTick`.
 pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let paused = host.is_paused();
     CLIENT.with_borrow_mut(|c| {
@@ -199,15 +213,6 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             c.ticks += 1;
         }
     });
-    // A client reads only its own player's hand; the others' arms come from the server.
-    if let Some(me) = host.local_player()
-        && let id = me.entity().id()
-        && CLIENT.with_borrow(|c| c.hanging.contains_key(&id))
-    {
-        let left = hangs_left(&*host, me.entity());
-        CLIENT.with_borrow_mut(|c| c.hanging.insert(id, left));
-    }
-
     let Some(mut riding) = CLIENT.with_borrow(|c| c.riding) else {
         return;
     };
@@ -269,30 +274,94 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     }
 }
 
-/// The server's messages on [`CHANNEL`] and [`BEAT`].
-pub(super) fn server_message(channel: &str, data: &[u8]) -> bool {
+/// The server's messages on [`CHANNEL`], [`REFUSED`] and [`BEAT`].
+pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     if channel == BEAT {
         CLIENT.with_borrow_mut(|c| c.speed.beat());
+        return true;
+    }
+    if channel == REFUSED {
+        if CLIENT.with_borrow_mut(|c| c.riding.take()).is_some() {
+            let _ = host.set_overlay_message(
+                Text::literal("Chain riding needs flight on a dedicated server"),
+                false,
+            );
+            chain_hit(host, 0.75, 0.35);
+        }
         return true;
     }
     if channel != CHANNEL {
         return false;
     }
-    let hanging = data
-        .as_chunks::<5>()
-        .0
-        .iter()
-        .map(|b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]), b[4] != 0))
-        .collect();
-    CLIENT.with_borrow_mut(|c| c.hanging = hanging);
+    CLIENT.with_borrow_mut(|c| {
+        let old = std::mem::take(&mut c.hanging);
+        c.hanging = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .map(|id| (id, old.get(&id).copied().flatten()))
+            .collect();
+    });
     true
+}
+
+/// Whether a player is drawn hanging: `setHangingPose` leaves a paused game's models alone.
+fn hangs(entity: u32) -> bool {
+    CLIENT.with_borrow(|c| !c.paused && c.hanging.contains_key(&entity))
+}
+
+/// `PlayerSkyhookRenderer.afterSetupAnim`'s arm, from the hands this draw holds; the hanging arm
+/// drops by three texels before its item is placed.
+pub(crate) fn humanoid_setup_anim(host: &dyn ClientHost, event: &mut HumanoidSetupAnimEvent<'_>) {
+    if !hangs(event.entity_id) {
+        return;
+    }
+    let left = hangs_left(host, event.humanoid);
+    CLIENT.with_borrow_mut(|c| c.hanging.insert(event.entity_id, Some(left)));
+    let arm = if left {
+        HumanoidPart::LeftArm
+    } else {
+        HumanoidPart::RightArm
+    };
+    if let Some([[x, y, z], _]) = event.parts.get(arm) {
+        event.parts.set_position(arm, [x, y - 3.0, z]);
+    }
+}
+
+/// The hand a hanging player hangs by holds its wrench up.
+pub(crate) fn get_arm_pose(host: &dyn ClientHost, event: &GetArmPoseEvent<'_>) -> Option<ArmPose> {
+    let pose = *HANGING_ARM.get()?;
+    if !hangs(event.entity_id) {
+        return None;
+    }
+    let left = hangs_left(host, event.humanoid);
+    let hand = if left == event.humanoid.main_arm_left {
+        Hand::Main
+    } else {
+        Hand::Off
+    };
+    (event.hand == hand).then_some(ArmPose::Custom(pose))
+}
+
+/// `setHangingPose`'s hanging arm.
+pub(crate) fn arm_pose_transform(event: &mut ArmPoseTransformEvent<'_>) {
+    if HANGING_ARM.get() != Some(&event.pose) {
+        return;
+    }
+    let angles = rules::hanging_arm(!event.right_arm);
+    if event.right_arm {
+        event.angles.right = angles;
+    } else {
+        event.angles.left = angles;
+    }
 }
 
 /// `HumanoidModelMixin` at the return of `setupAnim` (`PlayerSkyhookRenderer.afterSetupAnim`):
 /// a hanging player's body, arms and legs hang from its hand.
 pub(crate) fn living_model_posed(event: &mut crate::platform::LivingModelPosedEvent<'_>) {
     let Some((left, time)) = CLIENT.with_borrow(|c| {
-        let left = *c.hanging.get(&event.entity.id)?;
+        let left = (*c.hanging.get(&event.entity.id)?)?;
         (!c.paused).then_some((left, c.ticks as f32 + event.entity.partial))
     }) else {
         return;
@@ -324,6 +393,36 @@ pub(crate) fn living_model_posed(event: &mut crate::platform::LivingModelPosedEv
     }
 }
 
+/// `BlockEntityConfigurationPacket.handle`'s guards: a player who may build, with the block's
+/// box within reach of its eyes and `max_range` more (`canInteractWithBlock`).
+pub(super) fn configurable(
+    host: &dyn crate::platform::Host,
+    player: PlayerRef,
+    pos: [i32; 3],
+    max_range: f64,
+) -> bool {
+    if player.is_spectator(host) != Some(false) || player.may_build(host) != Some(true) {
+        return false;
+    }
+    let entity = player.entity();
+    let range = host
+        .living(entity)
+        .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
+        .unwrap_or(4.5)
+        + max_range;
+    let Some(eye) = entity.eye_position(host) else {
+        return false;
+    };
+    let d: f64 = (0..3)
+        .map(|i| {
+            let lo = f64::from(pos[i]);
+            let c = eye[i].clamp(lo, lo + 1.0);
+            (eye[i] - c).powi(2)
+        })
+        .sum();
+    d < range * range
+}
+
 /// `ServerboundChainConveyorRidingPacket` (`BlockEntityConfigurationPacket.handle`): from a
 /// player who may build, within reach of a loaded chain conveyor; its fall is forgotten.
 pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
@@ -333,29 +432,10 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let stop = rest.first().is_some_and(|b| *b != 0);
     let v = |i: usize| i32::from_le_bytes(ints[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
     let pos = [v(0), v(1), v(2)];
-    if player.is_spectator(&*host) != Some(false) || player.may_build(&*host) != Some(true) {
+    if !configurable(&*host, player, pos, MAX_RANGE) {
         return;
     }
     let entity = player.entity();
-    let range = host
-        .living(entity)
-        .and_then(|l| l.attribute_value(&*host, "minecraft:block_interaction_range"))
-        .unwrap_or(4.5)
-        + MAX_RANGE;
-    let Some(eye) = entity.eye_position(&*host) else {
-        return;
-    };
-    // `canInteractWithBlock`: the block's box within reach of the eyes.
-    let d: f64 = (0..3)
-        .map(|i| {
-            let lo = f64::from(pos[i]);
-            let c = eye[i].clamp(lo, lo + 1.0);
-            (eye[i] - c).powi(2)
-        })
-        .sum();
-    if d >= range * range {
-        return;
-    }
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return;
     };
@@ -363,6 +443,15 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         return;
     };
     if block_of(lv.block(pos)) != Some(create_engine::Block::ChainConveyor) {
+        return;
+    }
+    if !stop
+        && !rules::may_ride(
+            host.dist() == Dist::DedicatedServer,
+            player.may_fly(&*host) == Some(true),
+        )
+    {
+        net::send_to_player(host, player, REFUSED, &[]);
         return;
     }
     let _ = entity.reset_fall_distance(host);
@@ -379,15 +468,13 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
 }
 
-/// `ClientboundChainConveyorRidingPacket` to every player: who hangs, and by which arm (a client
-/// can't read another player's hands).
+/// `ClientboundChainConveyorRidingPacket` to every player: who hangs.
 fn sync(host: &mut dyn ServerHost) {
     let uuids: Vec<u128> = SERVER.with_borrow(|s| s.hanging.players().collect());
-    let mut m = Vec::with_capacity(uuids.len() * 5);
+    let mut m = Vec::with_capacity(uuids.len() * 4);
     for u in uuids {
         if let Some(p) = host.player(u) {
             m.extend(p.entity().id().to_le_bytes());
-            m.push(u8::from(hangs_left(&*host, p.entity())));
         }
     }
     let players = host.players().server_players();
