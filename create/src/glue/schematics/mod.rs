@@ -991,9 +991,20 @@ impl CannonWorld for World<'_, '_> {
     fn place_entity(&mut self, e: &cn::PlacedEntity) {
         if let Some(glue) = e.glue() {
             let dim = self.lv.dim;
-            super::world::with_world(|w| w.dims[dim].glue.push(glue));
-            let (x, z) = glue.column();
-            persist::mark_unsaved(dim, [x, z]);
+            // An area the dimension already holds is not added again.
+            let added = super::world::with_world(|w| {
+                let areas = &mut w.dims[dim].glue;
+                let new = !areas.contains(&glue);
+                if new {
+                    areas.push(glue);
+                }
+                new
+            })
+            .unwrap_or(false);
+            if added {
+                let (x, z) = glue.column();
+                persist::mark_unsaved(dim, [x, z]);
+            }
             return;
         }
         let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
@@ -1346,6 +1357,13 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         .map(|p| entry(lv, p, data.rotation, data.mirror))
         .collect();
     let mut entities = Vec::new();
+    // The blocks the print covers: the template's corners turned and mirrored, at the anchor.
+    let corners = [[0; 3], structure.size.map(|v| (v - 1).max(0))]
+        .map(|c| sch::transform(c, data.mirror, data.rotation, [0; 3]));
+    let covers: ([i32; 3], [i32; 3]) = (
+        std::array::from_fn(|i| corners[0][i].min(corners[1][i]).saturating_add(anchor[i])),
+        std::array::from_fn(|i| corners[0][i].max(corners[1][i]).saturating_add(anchor[i])),
+    );
     // The printer and placed records have the same entity indexes, even after filtering.
     structure.entities.retain(|e| {
         // Glue is no spawned entity: the print places it whatever the player's access, and
@@ -1374,16 +1392,24 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         let Some(block_pos) = checked_add(block, anchor) else {
             return false;
         };
-        entities.push((
-            requirement,
-            cn::PlacedEntity {
-                nbt,
-                pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
-                block_pos,
-                rotation: data.rotation,
-                mirror: data.mirror,
-            },
-        ));
+        let placed = cn::PlacedEntity {
+            nbt,
+            pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
+            block_pos,
+            rotation: data.rotation,
+            mirror: data.mirror,
+        };
+        // A glue box is cropped to the print (a file may hold a box of any size and place), and
+        // one with nothing left costs and places nothing.
+        let placed = if glue {
+            let Some(cropped) = placed.glue_cropped(covers.0, covers.1) else {
+                return false;
+            };
+            cropped
+        } else {
+            placed
+        };
+        entities.push((requirement, placed));
         true
     });
     let printer = Printer::load(&structure, anchor, data.rotation, data.mirror);

@@ -88,6 +88,15 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 
 
 
+## A printed glue box is cropped to the print (#771 follow-up, branch `cs-integrator-print-glue`)
+
+Ola's review: a file's glue box (`From`, `To`, `pos`) was trusted, so a hand-edited upload could hold one area covering the whole dimension, and a huge `pos` overflowed the block-number cast. `load` now crops each glue entity to the blocks the print covers (the template's corners, turned and mirrored, at the anchor) in `f64`, before any cast, and replaces it by a canonical `id`/`From`/`To` entity; one with nothing left (or one block) is dropped before it costs a `Damage` use or reaches the checklist. A print whose area is already in the dimension does not add it again. A saved flight now holds only that canonical form.
+
+| Case | Result |
+|---|---|
+| Engine test: `To` 1e12, `pos` very negative, huge, `MIN`, NaN, an edge-only box, an honest turned box | Cropped to the print, or dropped, no panic; the honest box is unchanged by its crop. |
+| In game | See below. |
+
 ## A printed schematic places its super glue (#771, branch `cs-integrator-print-glue`)
 
 In game on Dev `814d486`: the host world opened to LAN, a second client as a non-op creative guest. A 4 by 2 by 3 area (planks, one stone, one cobblestone, one bricks) with three glue boxes (two blocks long, and one standing two high), converted and uploaded by the guest with "Convert and upload". Each print was a schematicannon with a chest of planks, stone, bricks and cobblestone, one super glue, and gunpowder, then the printed area saved with `create_debug schematic save` and read back (blocks, and glue boxes with the blocks each covers).

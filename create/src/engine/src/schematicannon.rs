@@ -634,6 +634,13 @@ impl PlacedEntity {
     /// and `moveTo` (`setPos`) centres the box on the entity in x and z with its floor at the
     /// entity's y; the blocks whose centres `SuperGlueEntity.contains` finds in it.
     pub fn glue(&self) -> Option<Glue> {
+        self.glue_within([i32::MIN; 3], [i32::MAX; 3])
+    }
+
+    /// `glue`, cropped to the blocks `min..=max` (the print's) before any of it is a block
+    /// number: a file's box may be as large and as far off as an `f64` allows. None when nothing
+    /// of it, or only one block, is left (`SuperGlueEntity.collectCropped`).
+    pub fn glue_within(&self, min: [i32; 3], max: [i32; 3]) -> Option<Glue> {
         if self.nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
             return None;
         }
@@ -652,12 +659,54 @@ impl PlacedEntity {
         if !low.iter().chain(&high).all(|v| v.is_finite()) {
             return None;
         }
-        // A block is in the box when its centre is: `low <= p + 0.5 < high`.
-        let min = low.map(|v| (v - 0.5).ceil() as i32);
-        let max = high.map(|v| (v - 0.5).ceil() as i32 - 1);
-        (0..3)
-            .all(|i| min[i] <= max[i])
-            .then_some(Glue { min, max })
+        // A block is in the box when its centre is: `low <= p + 0.5 < high`. The box is cropped
+        // to the blocks in `f64`, so the casts below stay inside an `i32`.
+        let low = [0, 1, 2].map(|i| low[i].max(f64::from(min[i])));
+        let high = [0, 1, 2].map(|i| high[i].min(f64::from(max[i]) + 1.0));
+        if !(0..3).all(|i| low[i] < high[i]) {
+            return None;
+        }
+        let first = low.map(|v| (v - 0.5).ceil() as i64);
+        let last = high.map(|v| (v - 0.5).ceil() as i64 - 1);
+        if !(0..3).all(|i| first[i] <= last[i]) {
+            return None;
+        }
+        // Both are inside the print's blocks, so inside an `i32`.
+        let glue = Glue {
+            min: first.map(|v| v as i32),
+            max: last.map(|v| v as i32),
+        };
+        glue.more_than_one().then_some(glue)
+    }
+
+    /// This glue entity cropped to the blocks `min..=max`, saved as only its box: `id`, `From`
+    /// and `To` (the box turned back as the file holds it) at the box's own place. None when it
+    /// is no glue, or nothing of it is left.
+    pub fn glue_cropped(&self, min: [i32; 3], max: [i32; 3]) -> Option<PlacedEntity> {
+        let glue = self.glue_within(min, max)?;
+        let mut size = [0, 1, 2].map(|i| f64::from(glue.max[i] - glue.min[i] + 1));
+        if matches!(
+            self.rotation,
+            Rotation::Clockwise90 | Rotation::Counterclockwise90
+        ) {
+            size.swap(0, 2);
+        }
+        let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
+        Some(PlacedEntity {
+            nbt: Nbt::compound([
+                ("id", Nbt::String(SUPER_GLUE.into())),
+                ("From", doubles([0.0; 3])),
+                ("To", doubles(size)),
+            ]),
+            pos: [
+                (f64::from(glue.min[0]) + f64::from(glue.max[0]) + 1.0) / 2.0,
+                f64::from(glue.min[1]),
+                (f64::from(glue.min[2]) + f64::from(glue.max[2]) + 1.0) / 2.0,
+            ],
+            block_pos: self.block_pos,
+            rotation: self.rotation,
+            mirror: self.mirror,
+        })
     }
 }
 
@@ -2151,6 +2200,51 @@ mod tests {
         c.tick(land_at, &mut f);
         assert_eq!(f.landed_stack, Some(first));
         assert_eq!(f.blocks.get(&[10, 0, 0]), Some(&5));
+    }
+
+    #[test]
+    fn a_glue_box_from_a_file_is_cropped_to_the_print_before_it_is_placed() {
+        let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
+        let huge = |pos: [f64; 3], to: [f64; 3], rotation| PlacedEntity {
+            nbt: Nbt::compound([
+                ("id", Nbt::String(SUPER_GLUE.into())),
+                ("From", doubles([-to[0]; 3])),
+                ("To", doubles(to)),
+            ]),
+            pos,
+            block_pos: [0; 3],
+            rotation,
+            mirror: Mirror::None,
+        };
+        let (min, max) = ([10, 64, 20], [13, 65, 22]);
+        // Reaching far past the print on every side: it fills the print and no more.
+        let big = huge([11.0, 64.0, 21.0], [1.0e12; 3], Rotation::None);
+        assert_eq!(big.glue_within(min, max), Some(Glue::span(min, max)));
+        let kept = big.glue_cropped(min, max).unwrap();
+        assert_eq!(kept.glue(), Some(Glue::span(min, max)));
+        // Far off, or past what an `i32` holds, or not a number: nothing of it is in the print.
+        for pos in [
+            [-1.0e300, 64.0, 21.0],
+            [1.0e300, 1.0e300, 1.0e300],
+            [f64::MIN, f64::MIN, f64::MIN],
+            [f64::NAN, 64.0, 21.0],
+        ] {
+            let far = huge(pos, [1.0, 0.5, 0.5], Rotation::Clockwise90);
+            assert_eq!(far.glue_within(min, max), None);
+            assert_eq!(far.glue_cropped(min, max), None);
+            // Not even a huge box that reaches the print, and no cast overflows.
+            let _ = huge(pos, [1.0e300; 3], Rotation::None).glue_within(min, max);
+        }
+        // A box that reaches only one block of the print is not glue.
+        let edge = huge([9.0, 64.0, 21.0], [1.0, 0.5, 0.5], Rotation::None);
+        assert_eq!(edge.glue_within(min, max), None);
+        // An honest box, turned a quarter, is the same after its crop.
+        let honest = glue_entity([11.0, 64.0, 20.5], Rotation::Clockwise90);
+        let whole = honest.glue().unwrap();
+        assert_eq!(
+            honest.glue_cropped(whole.min, whole.max).unwrap().glue(),
+            Some(whole)
+        );
     }
 
     #[test]
