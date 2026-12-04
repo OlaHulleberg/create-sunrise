@@ -375,6 +375,7 @@ impl Subsystem for Trains {
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         super::carriage_draw::submit_custom_geometry(host, event);
+        super::structure_renderer::submit_carried_boards(host, event);
     }
 
     fn prepare_render_buffers(

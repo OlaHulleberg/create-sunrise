@@ -13,6 +13,39 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), single-player creative
+(`hz814.sh`, `HZ_ID=carried-boards`), the mod staged by `cargo-sunrise-mod-814d486 run`. Text was put on the boards with a
+name tag while a creative motor turned them at 64 rpm through a cogwheel, then the motor and cog were removed. Shots in
+`/root/hz/shots/t3/carried-boards-brass-tunnels/`. A temporary DEBUG line (removed before the commit) logged each frame's
+cart rider position.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (515 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1382 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+
+`tools/create-data compile` and `tools/create-fuzz` were not run: neither they nor their outputs are touched.
+
+| Case | Result |
+|---|---|
+| A train (two bogeys, controls, a 4 x 1 board reading `TRAIN`) sent between stations, a fixed camera beside the track | The text stays on the board's top line in each frame as the carriage passes (`train_moving_frames_10_13_bright.png`, brightened crops of `train_move_10..13.png`). At rest in daylight its brightest glyph pixel is (184, 174, 164) over the board's (61, 61, 63) (`train_rest.png`), as #785's plain line at .85 alpha read (186, 175, 165), where opaque read (211, 198, 186) |
+| A minecart contraption (cart assembler, planks, a 1 x 1 board reading `CART`) on straight rail, pushed west past a fixed camera | The text stays on the board's face as the cart runs (`cart_moving_frames_1_5_bright.png`) |
+| The cart's rider position from `EntityRef::position_at(partial)` in the world pass, against the renderer's last `EntityRenderState.position` (DEBUG line, two runs) | Equal in 2027 of 2045 frames; in the other 18 the renderer's last position was 0.0007 to 0.26 blocks behind along the cart's run (`cart_position_debug_log.txt`) |
+| A 1 x 1 board reading `SPIN` on a turning mechanical bearing, seen through a spyglass from 80.5 blocks | The text turns with the board (`bearing_board_80_blocks_1.png`); before, carried boards were cut at 64 blocks |
+| A brass tunnel row across three belts: a T (a depot beside it), then two straight tunnels, all connected (`ConnectedLeft`/`ConnectedRight`) | The T's top takes the joined tile, open toward the straight tunnel, which keeps its plain top and its border: a seam (`tunnel_mixed_row.png`, `tunnel_seam_zoom.png`). Create joins the whole row, as a connected straight tunnel has distribution. Not fixed: the straight tunnel would need the sheet only while connected, and no rule tile keeps the plain sprite for a lone one (the sheet's lone tile carries the distribution mark, 35 of 256 pixels differ from the plain top) |
+
+Not run: a cart on a curve or slope (its turn is the replayed pose's, unit-tested by
+`a_cart_board_stands_where_its_block_is_replayed`), an elevator's or a clockwork bearing's board, a carriage cut by a
+portal, and the frame time with many boards.
+
 ## The stock keeper's request screen as a mod menu (branch `t3/stock-keeper-mod-menu-jei`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged
