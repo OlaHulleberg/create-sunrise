@@ -14,9 +14,9 @@
 //! An arm clicked with goggles wears them; a dancing arm's body takes Create's rainbow (tinted
 //! copies of its partials, made by `create-data prepare`). A charged ejector fires when a mob
 //! stands on it (`block_step_on`, acted on at the level's tick) or a player
-//! does (their client asks, `create:ejector_trigger`), throwing them along its arc.
-//!
-//! Left out: the elytra a launched player deploys.
+//! does (their client asks, `create:ejector_trigger`), throwing them along its arc. A thrown
+//! player wearing an elytra looks up along the ejector and starts gliding there and on the
+//! server (its client asks, `create:ejector_elytra`).
 
 use super::super::net;
 use super::super::server::ServerLevel;
@@ -229,6 +229,21 @@ impl Subsystem for Arms {
         channel: &str,
         data: &[u8],
     ) -> bool {
+        if channel == super::client::EJECTOR_ELYTRA {
+            // `EjectorElytraPacket.handle`: an ejector where the client says takes the player's
+            // glider on the server too.
+            let Some([x, y, z]) = ejector_trigger_pos(data) else {
+                return true;
+            };
+            if let Some(dimension) = player.dimension(&*host).map(|d| d.to_string())
+                && let Some(lv) = ServerLevel::new(host, &dimension)
+                && matches!(info_at(&lv, [x, y, z]), Some((Block::WeightedEjector, _)))
+                && let Some(living) = lv.host.living(player.entity())
+            {
+                living.start_gliding(&mut *lv.host);
+            }
+            return true;
+        }
         if channel != super::client::EJECTOR_TRIGGER {
             return false;
         }
