@@ -246,9 +246,12 @@ impl Subsystem for Fluids {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // Builder's tea and the potion exist only in tanks (`VirtualFluid`): their look files
-        // have no `world`, so they declare nothing themselves.
+        // have no `world`, so they declare nothing themselves. Their flowing forms are virtual
+        // fluids of their own, with no block and no bucket.
         r.declare_fluid("create:tea");
         r.declare_fluid("create:potion");
+        r.declare_fluid("create:flowing_tea");
+        r.declare_fluid("create:flowing_potion");
         // The tanks' `FLUIDS`, ahead of the game's (they are the kinetic type's).
         let kind = r.block_entity_type_key(super::kinetics::TYPE);
         r.block_entity_capability_before_game(&crate::platform::FLUIDS, &kind, handler::offer);
