@@ -217,12 +217,94 @@ fn output(host: &dyn ReloadContext, o: &Value) -> Option<Output> {
     })
 }
 
-/// A recipe's fluid (`FluidIngredient` or a result): its fluid by id or tag, and amount.
+/// A recipe's fluid ingredient (`SizedFluidIngredient`): a fluid by id, or a tag, any fluid in
+/// it matching (`SizedFluidIngredient.test`), its members read now (`tags`, `fluids`).
+pub fn recipe_ingredient(
+    host: &dyn ReloadContext,
+    json: &Value,
+) -> Option<(tank::Ingredient, u32)> {
+    ingredient_with(json, |tag| tag_fluids(host, tag))
+}
+
+fn ingredient_with(
+    json: &Value,
+    members: impl FnOnce(&str) -> Vec<String>,
+) -> Option<(tank::Ingredient, u32)> {
+    if let Some(tag) = json["tag"].as_str() {
+        let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
+        let tag = tank::learn_tag(tag, members(tag));
+        return Some((tank::Ingredient::Tag(tag), amount));
+    }
+    recipe_fluid(json).map(|(f, n)| (tank::Ingredient::Fluid(f), n))
+}
+
+/// The ids of the fluids in tag `tag`: none for a tag the game doesn't bind (`Missing`), and
+/// read again with a later level tick while its tags are unavailable ([`read_pending_tags`]).
+fn tag_fluids(host: &dyn ReloadContext, tag: &str) -> Vec<String> {
+    let read = read_tag(
+        host.tags(),
+        &|f| host.fluid_key_id(f).map(str::to_owned),
+        tag,
+    );
+    if read.is_none() {
+        PENDING_TAGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tag.to_owned());
+    }
+    read.unwrap_or_default()
+}
+
+fn read_tag(
+    tags: &dyn crate::platform::Tags,
+    id: &dyn Fn(crate::platform::FluidKey) -> Option<String>,
+    tag: &str,
+) -> Option<Vec<String>> {
+    let Some(key) = Identifier::parse(tag).ok().and_then(|t| tags.key(&t)) else {
+        return Some(Vec::new());
+    };
+    match tags.fluids(key.typed()) {
+        crate::platform::TagMembers::Members(fluids) => {
+            Some(fluids.into_iter().filter_map(id).collect())
+        }
+        crate::platform::TagMembers::Missing => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+static PENDING_TAGS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Reads the recipe fluid tags whose members were unavailable when the recipes were read.
+pub(crate) fn read_pending_tags(host: &dyn crate::platform::Host) {
+    let mut pending = PENDING_TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_empty() {
+        return;
+    }
+    pending.retain(|tag| {
+        match read_tag(
+            host.tags(),
+            &|f| {
+                use crate::glue::names::Named as _;
+                Some(f.name(host)).filter(|n| !n.is_empty())
+            },
+            tag,
+        ) {
+            Some(members) => {
+                tank::learn_tag(tag, members);
+                false
+            }
+            None => true,
+        }
+    });
+}
+
+/// A recipe's fluid stack (a result, or an ingredient naming one fluid): its fluid by id, and
+/// amount.
 pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
     let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
     let id = json["fluid"]
         .as_str()
-        .or_else(|| json["tag"].as_str())
         .or_else(|| json["id"].as_str())
         .or_else(|| json["fluids"].as_str())?;
     // A potion fluid named by its components (`neoforge:components`: the potion and its
@@ -244,7 +326,7 @@ pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
             amount,
         ));
     }
-    Some((tank::Fluid::of_id(id)?, amount))
+    Some((tank::Fluid::of_registry_id(id)?, amount))
 }
 
 fn read_book(host: &dyn ReloadContext, kind: &str) -> Book {
@@ -399,7 +481,7 @@ fn read_potion_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
                 results: Vec::new(),
                 time: 0,
                 heat: basin::HeatReq::Heated,
-                fluids: vec![(from, 1000)],
+                fluids: vec![(tank::Ingredient::Fluid(from), 1000)],
                 fluid_results: vec![(to, 1000)],
             });
         }
@@ -417,7 +499,7 @@ fn read_basin(host: &dyn ReloadContext, kind: &str) -> Vec<basin::Recipe> {
             let mut fluids = Vec::new();
             for i in json["ingredients"].as_array()? {
                 if i.get("amount").is_some() {
-                    fluids.push(recipe_fluid(i)?);
+                    fluids.push(recipe_ingredient(host, i)?);
                 } else {
                     ingredients.push(ingredient(host, i)?);
                 }
@@ -513,7 +595,10 @@ fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
         let Some(items) = json["ingredients"].get(0).and_then(|i| ingredient(host, i)) else {
             continue;
         };
-        let Some((fluid, amount)) = json["ingredients"].get(1).and_then(recipe_fluid) else {
+        let Some((fluid, amount)) = json["ingredients"]
+            .get(1)
+            .and_then(|i| recipe_ingredient(host, i))
+        else {
             continue;
         };
         let Some(made) = json["results"].get(0).and_then(|o| result(host, o)) else {
@@ -554,14 +639,14 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
                     let second = ingredients.and_then(|i| i.get(1));
                     let fluid = second
                         .filter(|i| i.get("amount").is_some())
-                        .and_then(recipe_fluid);
+                        .and_then(|i| recipe_ingredient(host, i));
                     let with = second
                         .filter(|i| i.get("amount").is_none())
                         .and_then(|i| ingredient(host, i));
                     Some(Step {
                         kind: step["type"].as_str()?.to_string(),
                         with,
-                        fluid: fluid.map(|(f, n)| (f.id().to_string(), n)),
+                        fluid: fluid.map(|(f, n)| (f.key(), n)),
                         keep_held: step["keep_held_item"].as_bool().unwrap_or(false),
                         time: step["processing_time"].as_i64().unwrap_or(0) as i32,
                     })
@@ -647,4 +732,36 @@ pub fn craft(lv: &ServerLevel<'_>, grid: &[Option<String>], size: usize) -> Opti
         super::stacks::id(host, &made.output),
         made.output.count().min(64) as u8,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recipe_names_any_fluid_by_id_or_by_a_tag_of_any_fluids() {
+        use crate::platform::serde_json::json;
+        let members = |tag: &str| match tag {
+            "c:lane_test_oils" => vec!["lane_test:oil".to_owned(), "minecraft:water".to_owned()],
+            _ => Vec::new(),
+        };
+        let oil = tank::Fluid::of_registry_id("lane_test:oil").unwrap();
+        assert_eq!(
+            ingredient_with(&json!({"fluid": "lane_test:oil", "amount": 250}), members),
+            Some((tank::Ingredient::Fluid(oil), 250))
+        );
+        let (tag, n) =
+            ingredient_with(&json!({"tag": "c:lane_test_oils", "amount": 100}), members).unwrap();
+        assert_eq!(n, 100);
+        assert!(tag.test(oil) && tag.test(tank::Fluid::Water));
+        assert!(tag.test(tank::Fluid::of_key("minecraft:water#0a00").unwrap()));
+        assert!(!tag.test(tank::Fluid::Lava));
+        let (empty, _) =
+            ingredient_with(&json!({"tag": "c:lane_test_none", "amount": 1}), members).unwrap();
+        assert!(!empty.test(tank::Fluid::Water));
+        assert_eq!(
+            recipe_fluid(&json!({"tag": "c:lane_test_oils", "amount": 1})),
+            None
+        );
+    }
 }

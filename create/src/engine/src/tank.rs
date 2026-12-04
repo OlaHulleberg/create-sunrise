@@ -8,8 +8,8 @@ use crate::potion::Contents;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-/// The fluids a tank can hold: vanilla's, Create's honey and chocolate, milk, Create's virtual
-/// builder's tea and potions (`AllFluids.TEA`, `AllFluids.POTION`).
+/// A fluid a tank holds (`FluidStack` without its amount): any registered fluid with its
+/// components. Vanilla's, Create's and milk have their own names; any other is [`Fluid::Other`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fluid {
     Water,
@@ -24,6 +24,218 @@ pub enum Fluid {
     /// A potion (`PotionFluid`): its whole contents and the bottle it came from. A regular
     /// water bottle is plain water (`PotionFluidHandler.getFluidFromPotion`).
     Potion(Potion),
+    /// Any other fluid, or one of the above with components of its own
+    /// (`FluidStack.isSameFluidSameComponents`).
+    Other(Other),
+}
+
+/// A fluid by its key: its id, then `#` and the hex of its canonical component patch when it
+/// has one (as the glue names an item with components). Interned, so `Fluid` stays `Copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Other {
+    key: &'static str,
+}
+
+/// What the game says of a fluid that isn't one of the named ones, learned by the glue: its
+/// bucket (`Fluid.getBucket`), whether it has a block to be placed as (`createLegacyBlock`), and
+/// whether it is in the water, lava and milk tags (`FluidTags.WATER`, `FluidTags.LAVA`,
+/// `Tags.Fluids.MILK`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub bucket: Option<String>,
+    pub placeable: bool,
+    pub water: bool,
+    pub lava: bool,
+    pub milk: bool,
+}
+
+/// How many fluids with components of their own are kept apart before more are refused
+/// (handlers then take none of them), so no stream of component patches grows memory without
+/// end. Plain ids are not bounded here: any well-formed id met in a save, a packet or a filter
+/// is kept.
+pub const MAX_PATCHED: usize = 4096;
+
+/// Whether a new key with component hex `hex` is kept, `patched` such keys being kept already.
+fn admits(patched: usize, hex: &str) -> bool {
+    hex.is_empty() || patched < MAX_PATCHED
+}
+
+fn others() -> std::sync::MutexGuard<'static, HashSet<&'static str>> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<HashSet<&'static str>>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn facts() -> std::sync::MutexGuard<'static, HashMap<String, &'static Facts>> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<HashMap<String, &'static Facts>>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn names() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps what the game says of fluid `id` (no components), for [`Fluid::bucket`],
+/// [`Fluid::of_bucket`], [`Fluid::placeable`] and the effects and reactions that go by tag.
+pub fn learn(id: &str, f: Facts) {
+    let mut all = facts();
+    if all.get(id).is_some_and(|h| **h == f) {
+        return;
+    }
+    all.insert(id.to_owned(), Box::leak(Box::new(f)));
+}
+
+/// Keeps fluid `id`'s name as a client's lang gives it, for [`Fluid::name`].
+pub fn learn_name(id: &str, name: String) {
+    names().insert(id.to_owned(), name);
+}
+
+/// The ids of the fluids interned as [`Fluid::Other`] so far, each once; their count only
+/// grows.
+pub fn other_ids() -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = others()
+        .iter()
+        .map(|k| k.split_once('#').map_or(*k, |k| k.0))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// How many fluids have been interned as [`Fluid::Other`].
+pub fn others_count() -> usize {
+    others().len()
+}
+
+/// What the glue learned of fluid `id` (no components); none before it met the fluid.
+pub fn facts_of(id: &str) -> Option<&'static Facts> {
+    facts().get(id).copied()
+}
+
+impl Other {
+    /// Its key: the id, `#` and the components' hex when it has any.
+    pub fn key(self) -> &'static str {
+        self.key
+    }
+    /// Its registry id.
+    pub fn id(self) -> &'static str {
+        self.key.split_once('#').map_or(self.key, |k| k.0)
+    }
+    /// The hex of its component patch, when it has one.
+    pub fn components(self) -> Option<&'static str> {
+        self.key.split_once('#').map(|k| k.1)
+    }
+}
+
+/// A recipe's fluid ingredient (`FluidIngredient`): one fluid, or any fluid in a tag, tested
+/// against a tank's fluid (`SizedFluidIngredient.test`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ingredient {
+    Fluid(Fluid),
+    Tag(FluidTag),
+}
+
+/// A fluid tag a recipe names, its members as the glue learned them ([`learn_tag`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FluidTag {
+    name: &'static str,
+}
+
+fn tags() -> std::sync::MutexGuard<'static, HashMap<&'static str, Vec<String>>> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<HashMap<&'static str, Vec<String>>>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the ids of the fluids in tag `name`, in the tag's order, as the game gives them.
+pub fn learn_tag(name: &str, members: Vec<String>) -> FluidTag {
+    let tag = FluidTag::of(name);
+    tags().insert(tag.name, members);
+    tag
+}
+
+impl FluidTag {
+    /// The tag of name `name` (`c:honey`), interned; its members none until learned.
+    pub fn of(name: &str) -> FluidTag {
+        let mut all = tags();
+        let name = match all.get_key_value(name) {
+            Some((k, _)) => *k,
+            None => {
+                let k: &'static str = Box::leak(name.to_owned().into_boxed_str());
+                all.insert(k, Vec::new());
+                k
+            }
+        };
+        FluidTag { name }
+    }
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+    /// Its fluids, without components: the port's own one in it ([`Fluid::of_tag`]), then the
+    /// game's in the tag's order.
+    pub fn fluids(self) -> Vec<Fluid> {
+        let mut out: Vec<Fluid> = Fluid::of_tag(self.name).into_iter().collect();
+        for f in tags()
+            .get(self.name)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Fluid::of_registry_id(id))
+        {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
+    }
+    /// `FluidState.is(TagKey)`: whether the fluid, its components aside, is in the tag.
+    pub fn holds(self, fluid: Fluid) -> bool {
+        let fluid = fluid.without_components();
+        Fluid::of_tag(self.name) == Some(fluid)
+            || tags()
+                .get(self.name)
+                .is_some_and(|m| m.iter().any(|f| f == fluid.id()))
+    }
+}
+
+impl Ingredient {
+    /// One fluid matches with exactly its components; a tag ignores them, as Create's do.
+    pub fn test(self, fluid: Fluid) -> bool {
+        match self {
+            Ingredient::Fluid(f) => f == fluid,
+            Ingredient::Tag(t) => t.holds(fluid),
+        }
+    }
+    /// The fluids it is made of (`getFluids`): the one, or the tag's.
+    pub fn fluids(self) -> Vec<Fluid> {
+        match self {
+            Ingredient::Fluid(f) => vec![f],
+            Ingredient::Tag(t) => t.fluids(),
+        }
+    }
+    /// Its key: a fluid's ([`Fluid::key`]), or `#` and a tag's name.
+    pub fn key(self) -> String {
+        match self {
+            Ingredient::Fluid(f) => f.key(),
+            Ingredient::Tag(t) => format!("#{}", t.name),
+        }
+    }
+    pub fn of_key(key: &str) -> Option<Ingredient> {
+        match key.strip_prefix('#') {
+            Some(tag) => Some(Ingredient::Tag(FluidTag::of(tag))),
+            None => Fluid::of_key(key).map(Ingredient::Fluid),
+        }
+    }
 }
 
 /// A potion fluid's components (`PotionFluid.of`): its `PotionContents` (custom effects, colour
@@ -151,19 +363,63 @@ impl Fluid {
     ];
 
     /// How it is saved and sent whole: its id, a potion as its filled bottle
-    /// (`minecraft:splash_potion|<contents>`, [`potion_item`]).
+    /// (`minecraft:splash_potion|<contents>`, [`potion_item`]), another fluid with components
+    /// as its [`Other::key`].
     pub fn key(self) -> String {
         match self {
             Fluid::Potion(p) => p.item(),
+            Fluid::Other(o) => o.key.to_owned(),
             f => f.id().to_owned(),
         }
     }
-    /// A fluid saved by [`Fluid::key`].
+    /// A fluid saved by [`Fluid::key`]: a named fluid, a potion, or any other fluid id (with
+    /// its components' hex after `#`).
     pub fn of_key(key: &str) -> Option<Fluid> {
-        Fluid::ALL.into_iter().find(|f| f.id() == key).or_else(|| {
-            key.contains('|')
-                .then(|| Potion::of_item(key).map(Fluid::Potion))?
-        })
+        if key.contains('|') {
+            return Potion::of_item(key).map(Fluid::Potion);
+        }
+        Fluid::named(key)
+    }
+    /// The fluid of registry id `id` with no components; None for what isn't an id.
+    pub fn of_registry_id(id: &str) -> Option<Fluid> {
+        if id.contains('#') {
+            return None;
+        }
+        Fluid::named(id)
+    }
+    /// Fluid `key` ([`Other::key`]): one of the named fluids when it is one without
+    /// components, else interned as [`Fluid::Other`].
+    fn named(key: &str) -> Option<Fluid> {
+        if let Some(f) = Fluid::ALL.into_iter().find(|f| f.id() == key) {
+            return Some(f);
+        }
+        let (id, hex) = key.split_once('#').unwrap_or((key, ""));
+        let (ns, path) = id.split_once(':')?;
+        let valid_ns = |c: char| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.');
+        if ns.is_empty()
+            || path.is_empty()
+            || !ns.chars().all(valid_ns)
+            || !path.chars().all(|c| valid_ns(c) || c == '/')
+            || (key.contains('#') && (hex.is_empty() || hex.len() % 2 != 0))
+            || !hex.chars().all(|c| c.is_ascii_hexdigit())
+            || id == Fluid::POTION_ID
+            || id == "minecraft:empty"
+        {
+            return None;
+        }
+        let mut all = others();
+        let key = match all.get(key) {
+            Some(k) => *k,
+            None => {
+                if !admits(all.iter().filter(|k| k.contains('#')).count(), hex) {
+                    return None;
+                }
+                let k: &'static str = Box::leak(key.to_owned().into_boxed_str());
+                all.insert(k);
+                k
+            }
+        };
+        Some(Fluid::Other(Other { key }))
     }
     /// A fluid by the number old saves gave it (255 none): the fixed fluids, then the
     /// registered potions three bottles each.
@@ -185,21 +441,55 @@ impl Fluid {
             Fluid::Milk => "minecraft:milk",
             Fluid::Tea => "create:tea",
             Fluid::Potion(_) => Fluid::POTION_ID,
+            Fluid::Other(o) => o.id(),
         }
     }
-    /// A recipe's fluid by id or by its tag (`c:honey`, `c:milk`, `minecraft:water`...).
-    pub fn of_id(id: &str) -> Option<Fluid> {
-        Some(match id {
+    /// `FluidHelper.isWater`: water, still or flowing (`convertToStill`), whatever its
+    /// components.
+    pub fn is_water(self) -> bool {
+        matches!(self.id(), "minecraft:water" | "minecraft:flowing_water")
+    }
+    /// Whether it is in the water tag (`FluidTags.WATER`): water, or another fluid the game
+    /// puts there.
+    pub fn water_tagged(self) -> bool {
+        match self.without_components() {
+            Fluid::Water => true,
+            Fluid::Other(o) => facts_of(o.id()).is_some_and(|f| f.water),
+            _ => false,
+        }
+    }
+    /// Whether it is in the lava tag (`FluidTags.LAVA`).
+    pub fn lava_tagged(self) -> bool {
+        match self.without_components() {
+            Fluid::Lava => true,
+            Fluid::Other(o) => facts_of(o.id()).is_some_and(|f| f.lava),
+            _ => false,
+        }
+    }
+    /// Whether it is in the milk tag (`Tags.Fluids.MILK`).
+    pub fn milk_tagged(self) -> bool {
+        match self.without_components() {
+            Fluid::Milk => true,
+            Fluid::Other(o) => facts_of(o.id()).is_some_and(|f| f.milk),
+            _ => false,
+        }
+    }
+    /// The port's own fluid that vanilla, NeoForge or Create puts in tag `tag`, whatever the
+    /// game's tag holds: on Dev `814d486` `c:milk` holds nothing, though NeoForge's milk
+    /// (`enableMilkFluid`) is in it (as [`Fluid::milk_tagged`] has it).
+    pub fn of_tag(tag: &str) -> Option<Fluid> {
+        Some(match tag {
             "minecraft:water" | "c:water" => Fluid::Water,
             "minecraft:lava" | "c:lava" => Fluid::Lava,
-            "create:honey" | "c:honey" => Fluid::Honey,
-            "create:chocolate" | "c:chocolate" => Fluid::Chocolate,
-            "minecraft:milk" | "c:milk" => Fluid::Milk,
-            "create:tea" | "c:tea" => Fluid::Tea,
+            "c:honey" => Fluid::Honey,
+            "c:chocolate" => Fluid::Chocolate,
+            "c:milk" => Fluid::Milk,
+            "c:tea" => Fluid::Tea,
             _ => return None,
         })
     }
-    /// The bucket that holds it; none for tea and potions (virtual fluids).
+    /// The bucket that holds it; none for tea and potions (virtual fluids), nor for a fluid
+    /// with components (a bucket keeps none), nor another fluid the game gives none.
     pub fn bucket(self) -> Option<&'static str> {
         Some(match self {
             Fluid::Water => "minecraft:water_bucket",
@@ -208,10 +498,25 @@ impl Fluid {
             Fluid::Chocolate => "create:chocolate_bucket",
             Fluid::Milk => "minecraft:milk_bucket",
             Fluid::Tea | Fluid::Potion(_) => return None,
+            Fluid::Other(o) => {
+                o.components().is_none().then_some(())?;
+                return facts_of(o.id()).and_then(|f| f.bucket.as_deref());
+            }
         })
     }
+    /// The fluid a filled bucket holds: a named fluid's, or another the glue learned.
     pub fn of_bucket(item: &str) -> Option<Fluid> {
-        Fluid::ALL.into_iter().find(|f| f.bucket() == Some(item))
+        Fluid::ALL
+            .into_iter()
+            .find(|f| f.bucket() == Some(item))
+            .or_else(|| {
+                let id = facts()
+                    .iter()
+                    .filter(|(_, f)| f.bucket.as_deref() == Some(item))
+                    .map(|(id, _)| id.clone())
+                    .min()?;
+                Fluid::of_registry_id(&id)
+            })
     }
     /// Its name (en_us).
     pub fn name(self) -> String {
@@ -223,15 +528,31 @@ impl Fluid {
             Fluid::Milk => "Milk".into(),
             Fluid::Tea => "Builder's Tea".into(),
             Fluid::Potion(p) => p.name(),
+            Fluid::Other(o) => names()
+                .get(o.id())
+                .cloned()
+                .unwrap_or_else(|| o.id().to_owned()),
         }
     }
     /// Whether it can be let out into the world as a source block: water, lava, honey and
-    /// chocolate (milk, tea and potions have no block).
+    /// chocolate, and another fluid with a block (milk, tea and potions have none), whatever
+    /// its components (`canBePlacedInLevel` asks the fluid's type).
     pub fn placeable(self) -> bool {
-        matches!(
-            self,
-            Fluid::Water | Fluid::Lava | Fluid::Honey | Fluid::Chocolate
-        )
+        match self {
+            Fluid::Water | Fluid::Lava | Fluid::Honey | Fluid::Chocolate => true,
+            Fluid::Other(o) => match Fluid::of_registry_id(o.id()) {
+                Some(Fluid::Other(_)) | None => facts_of(o.id()).is_some_and(|f| f.placeable),
+                Some(f) => f.placeable(),
+            },
+            _ => false,
+        }
+    }
+    /// The same fluid without components: what the world holds of it.
+    pub fn without_components(self) -> Fluid {
+        match self {
+            Fluid::Other(o) => Fluid::of_registry_id(o.id()).unwrap_or(self),
+            f => f,
+        }
     }
 }
 
@@ -1388,7 +1709,6 @@ mod tests {
     #[test]
     fn builders_tea_and_potions_have_registry_ids() {
         assert_eq!(Fluid::Tea.id(), "create:tea");
-        assert_eq!(Fluid::of_id("create:tea"), Some(Fluid::Tea));
         assert_eq!(Fluid::of_key("create:tea"), Some(Fluid::Tea));
         let swift = Fluid::Potion(Potion::of("minecraft:swiftness", Bottle::Splash).unwrap());
         assert_eq!(swift.id(), "create:potion");
@@ -1422,6 +1742,118 @@ mod tests {
         assert_eq!(Codes::fluid(&codes.keys, c), Some(custom));
         assert_ne!(custom, swift);
         assert_eq!(Fluid::of_key(&custom.key()), Some(custom));
+    }
+
+    #[test]
+    fn a_tank_holds_any_fluid_id_and_keeps_it_apart_from_others() {
+        let oil = Fluid::of_key("lane_test:oil").unwrap();
+        assert!(matches!(oil, Fluid::Other(_)));
+        assert_eq!(
+            (oil.id(), oil.key()),
+            ("lane_test:oil", "lane_test:oil".to_owned())
+        );
+        assert_eq!(Fluid::of_key("lane_test:oil"), Some(oil));
+        // A named fluid is never another fluid of the same id; with components it is.
+        assert_eq!(Fluid::of_key("minecraft:water"), Some(Fluid::Water));
+        let tagged_water = Fluid::of_key("minecraft:water#0a00").unwrap();
+        assert_ne!(tagged_water, Fluid::Water);
+        assert_eq!(tagged_water.without_components(), Fluid::Water);
+        assert!(tagged_water.is_water() && tagged_water.placeable());
+        assert_eq!(tagged_water.bucket(), None);
+        for bad in [
+            "",
+            "oil",
+            "minecraft:empty",
+            "create:potion",
+            "a:b#zz",
+            "a:b#",
+            "a:b#abc",
+            "A:b",
+        ] {
+            assert_eq!(Fluid::of_key(bad), None, "{bad}");
+        }
+        let mut t = Tank::default();
+        assert_eq!(t.fill_amount(oil, 500, CAPACITY), 500);
+        assert_eq!(t.fill_amount(Fluid::Water, 500, CAPACITY), 0);
+        assert_eq!(t.fill_amount(oil, 500, CAPACITY), 500);
+        assert_eq!(t.drain_amount(2000), Some((oil, 1000)));
+        // Saved and sent by its key, beside the named fluids' old numbers.
+        let mut codes = Codes::default();
+        let c = codes.code(Some(oil));
+        assert!(c >= FIRST_KEYED);
+        assert_eq!(Codes::fluid(&codes.keys, c), Some(oil));
+        assert_eq!(codes.code(Some(Fluid::Lava)), 1);
+    }
+
+    #[test]
+    fn fluids_with_components_of_their_own_are_kept_apart_up_to_a_bound() {
+        assert!(admits(MAX_PATCHED - 1, "0a00"));
+        assert!(!admits(MAX_PATCHED, "0a00"));
+        assert!(admits(MAX_PATCHED, ""));
+    }
+
+    #[test]
+    fn two_fluids_with_one_bucket_answer_the_first_by_id() {
+        let bucket = Some("lane_test:shared_bucket".to_owned());
+        for id in [
+            "lane_test:shared_b",
+            "lane_test:shared_a",
+            "lane_test:shared_c",
+        ] {
+            learn(
+                id,
+                Facts {
+                    bucket: bucket.clone(),
+                    ..Facts::default()
+                },
+            );
+        }
+        for _ in 0..8 {
+            assert_eq!(
+                Fluid::of_bucket("lane_test:shared_bucket"),
+                Fluid::of_key("lane_test:shared_a")
+            );
+        }
+    }
+
+    #[test]
+    fn another_fluid_s_bucket_block_and_tags_are_what_the_glue_learned() {
+        let goo = Fluid::of_key("lane_test:goo").unwrap();
+        assert!(!goo.placeable() && goo.bucket().is_none() && !goo.water_tagged());
+        assert_eq!(goo.name(), "lane_test:goo");
+        learn(
+            "lane_test:goo",
+            Facts {
+                bucket: Some("lane_test:goo_bucket".into()),
+                placeable: true,
+                water: true,
+                ..Facts::default()
+            },
+        );
+        assert!(goo.placeable() && goo.water_tagged() && !goo.is_water());
+        assert_eq!(goo.bucket(), Some("lane_test:goo_bucket"));
+        assert_eq!(Fluid::of_bucket("lane_test:goo_bucket"), Some(goo));
+        assert_eq!(
+            crate::open_end::effect(goo),
+            Some(crate::open_end::Effect::Extinguish)
+        );
+        learn_name("lane_test:goo", "Goo".into());
+        assert_eq!(goo.name(), "Goo");
+        assert!(goo.placeable());
+    }
+
+    #[test]
+    fn the_boiler_takes_water_still_or_flowing_with_any_components() {
+        use crate::fluid_handler::boiler_takes;
+        assert!(boiler_takes(Fluid::Water));
+        assert!(boiler_takes(
+            Fluid::of_key("minecraft:flowing_water").unwrap()
+        ));
+        assert!(boiler_takes(Fluid::of_key("minecraft:water#0a00").unwrap()));
+        assert!(!boiler_takes(Fluid::Lava));
+        assert!(!boiler_takes(
+            Fluid::of_key("lane_test:water_like").unwrap()
+        ));
     }
 
     #[test]

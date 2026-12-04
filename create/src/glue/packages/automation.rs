@@ -14,13 +14,14 @@
 //! in them.
 
 use super::{Block, ServerLevel, body, center, drop_stack, unwrap, with};
-use crate::glue::world::level_id;
+use crate::glue::world::{level_id, with_world};
 use crate::platform::{
     BlockEntityItemError, BlockSide, HostTransaction as _, ItemResource, ItemStack, LevelRef,
     ModContainer, Overanswered, ResourceHandler, RootCommitJournal, ServerHost, SnapshotJournal,
     TransactionContext, TransactionError,
 };
 use create_engine::package;
+use create_engine::port::Committed;
 use create_engine::port::PackagerImage;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -128,12 +129,19 @@ impl SnapshotJournal for PackagerJournal {
 
     fn on_root_commit(&self, original: PackagerImage<ItemStack>, host: &mut dyn ServerHost) {
         let (dim, pos) = self.at;
-        let Some(incoming) = with(dim, |pk| pk.tx_commit(pos, original)) else {
+        let here = with_world(|w| w.block_at(dim, pos))
+            .flatten()
+            .is_some_and(super::is_packager);
+        let Some(committed) = with(dim, |pk| pk.tx_commit(pos, original, here)) else {
             return;
         };
         let dimension = level_id(dim).unwrap_or_default();
-        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
-            unpack(&mut lv, dim, pos, incoming);
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return;
+        };
+        match committed {
+            Committed::Unpack(incoming) => unpack(&mut lv, dim, pos, incoming),
+            Committed::Drop(at, incoming) => drop_stack(&mut lv, at, incoming),
         }
     }
 }

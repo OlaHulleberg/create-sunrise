@@ -13,6 +13,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Any fluid id in tanks and pipes; packager transactions (branch `t3/burn-down-lane-11-fluids`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged
+by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=lane11-fluids`), in a single-player creative world. The
+fluid the engine has no name for was a world fluid `create:lane_test_oil` (water sprite, tint `0xFF202020`, a
+bucket), declared in a `data/create/sunrise/fluid/` file only for the run and not committed. Debug lines were used
+during the runs and removed before the commit.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (517 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1395 engine tests: 1394 + 1) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (174 tests) |
+
+| Case | Result |
+|---|---|
+| An open pipe end in a pool of `create:lane_test_oil`, a pump, a fluid tank | The tank filled: `FluidName "create:lane_test_oil"`, 4640 then 8000 mB; the pump's pipes carried the same id |
+| One source block of the oil before the pipe's open end | The source was taken (air) and the tank got 1000 mB. `FluidStates::definition` on `814d486` answers `TankOnly` for a mod's world fluid (`create:honey` too, while `minecraft:water` is `World`), but `legacy_block` of the fluid's source state gives its block (`create:lane_test_oil`, debug line, removed), so the source block comes from `legacy_block` alone |
+| A `create:honey` source in glass before a pipe's open end, a pump (16 rpm), a pipe and a tank | The source was taken (air), the tank held 1000 mB of honey (`honey-pumped-into-tank.png`). The pipes' `instanceof LiquidBlock` check answered true for `create:honey` and `minecraft:water` through `legacy_block` (debug line, removed). At first the pipe at the open end took no pressure: the pipes took Create's own honey (and chocolate) block for a solid one, so a pump's search found no end there; water and the oil were open ends. Fixed: Create's other blocks are open ends as any block is (`isOpenEnd`). A fresh honey rig after the fix: the open end pulled, and the spout took 1000 mB of honey |
+| The oil rig's pump turned to push from the tank out of an open end into air | An oil source (`create:lane_test_oil[level=0]`) was placed at the open end, flowing below it; the tank went 8000 → 7000 mB (`reverse-pump-places-oil.png`) |
+| A filling recipe naming fluid tag `c:lane_test_oils` (oak planks + 25 mB → dark oak planks), the tag holding only `create:lane_test_oil`; both from throwaway files not committed. A pump fed a spout from an oil source; 2 oak planks dropped on the depot below | The spout took 1000 mB of oil, then filled both: the depot held 2 dark oak planks and the spout 950 mB (`spout-fills-by-fluid-tag.png`, chat) |
+| What `c:milk`, `c:honey` hold on `814d486` (debug line, removed) | `c:milk` nothing; `c:honey` `create:flowing_honey`, `create:honey`. The port's own fluids count as members of the tags vanilla, NeoForge and Create put them in (`Fluid::of_tag`), beside the game's |
+| `create:mixing/chocolate` (`c:milk`): a milk bucket into a basin over a kindled blaze burner, a mixer at 64 rpm, sugar and cocoa beans dropped in | 250 mB of milk became 250 mB of chocolate in the basin's output (`chocolate-from-milk-tag.png`, chat). At 16 rpm the mixer did not start (below `MEDIUM_SPEED`, as in Create) |
+| `create:filling/honey_bottle` (`c:honey`): a glass bottle dropped on a depot under the honey spout | A honey bottle; the spout went 1000 → 750 mB (`honey-bottle-by-spout.png`, chat) |
+| `/reload` | The other fluids' facts were learned again (debug count of `source_block` calls, removed); the tank kept 7000 mB of oil |
+| A hose pulley (128 rpm) over a 3×3 oil pool, a pump (16 rpm), a pipe and a tank | The pool drained completely; the tank held 8000 mB and the hose 1000 (`oil-tank-full.png`) |
+| The tank's window, at noon | The fill drawn dark with the oil's tint (`oil-tank-window-day.png`); the client resolved the id to its fluid key (debug line, removed) |
+| A chest of 16 cobblestone and 5 oak planks behind a packager, a redstone pulse, a hopper under it into a second packager facing a chest | The package went through the hopper into the second packager and unpacked into the chest: 16 cobblestone and 5 oak planks (`packager-unpacked-into-chest.png`, chat) |
+| `/loot insert` of dirt into the second packager (twice); a hopper of 3 dirt above it | "Dropped 0 items" both times; the hopper kept its 3 dirt and the packager no `Items`. The same `/loot insert` into the chest beside it: "Dropped 1 [Dirt]" (`packager-unpacked-into-chest.png`). Not compared with the build before this change |
+| The world quit and relaunched twice | The tank still held 8000 mB `create:lane_test_oil` (`FluidName`, `Tank_fluids`) |
+
+`tools/create-data compile` was not run (no Create jar in this container; nothing generated changed). Screenshots
+are in `/root/hz/shots/t3/burn-down-lane-11-fluids/`. Not tried in game: a packager broken inside one transaction
+(engine tests for the abort and for the commit into a packager gone), a dedicated server or a second client, and another mod's `.smod` (the fluid came from this mod's data under an id the
+engine does not name). Particles of a fluid the engine does not name are not drawn
+(`API_GAPS.md`, a fluid's still sprite and tint).
+
 ## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), single-player creative

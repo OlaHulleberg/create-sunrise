@@ -4,9 +4,10 @@
 //! below gives) is mixed in a cycle of the mixer's head, its results going to the nine outputs.
 
 use crate::fan::Heat;
+use crate::fluid_handler::fill_variety;
 use crate::gauge::MEDIUM_SPEED;
 use crate::processing::{Output, Rng, Slot, insert_stacked};
-use crate::tank::Fluid;
+use crate::tank::{Fluid, Ingredient};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// `BasinBlockEntity`'s fluid tanks: two inputs and two outputs of a bucket each.
@@ -16,24 +17,6 @@ pub const TANK: u32 = 1000;
 pub struct Tanks {
     pub input: [Option<(Fluid, u32)>; 2],
     pub output: [Option<(Fluid, u32)>; 2],
-}
-
-/// Puts up to `amount` of `fluid` in one of `tanks` (one holding it, else an empty one): what
-/// went in.
-pub fn fill(tanks: &mut [Option<(Fluid, u32)>; 2], fluid: Fluid, amount: u32) -> u32 {
-    let i = tanks
-        .iter()
-        .position(|t| t.is_some_and(|(f, _)| f == fluid))
-        .or_else(|| tanks.iter().position(Option::is_none));
-    let Some(i) = i else {
-        return 0;
-    };
-    let have = tanks[i].map_or(0, |t| t.1);
-    let took = amount.min(TANK - have);
-    if took > 0 {
-        tanks[i] = Some((fluid, have + took));
-    }
-    took
 }
 
 /// Takes up to `amount` from the first non-empty tank: the fluid and how much.
@@ -151,7 +134,7 @@ pub struct Recipe {
     pub time: i32,
     pub heat: HeatReq,
     /// Fluid ingredients and results (`FluidIngredient`, `FluidStack`).
-    pub fluids: Vec<(Fluid, u32)>,
+    pub fluids: Vec<(Ingredient, u32)>,
     pub fluid_results: Vec<(Fluid, u32)>,
 }
 
@@ -218,7 +201,7 @@ pub fn apply(
         for &(fluid, amount) in &recipe.fluids {
             let t = (0..4).find(|&t| {
                 tank(tanks, t).is_some_and(|(f, n)| {
-                    !(simulate && n <= drained[t]) && f == fluid && n >= amount
+                    !(simulate && n <= drained[t]) && fluid.test(f) && n >= amount
                 })
             })?;
             if !simulate {
@@ -260,11 +243,12 @@ pub fn apply(
                 }
             }
         }
+        // `forceFill` on the outputs' `CombinedTankWrapper` with `enforceVariety`.
         for &(fluid, amount) in &fluid_results {
             let filled = if simulate {
-                fill(&mut tanks.output.clone(), fluid, amount)
+                fill_variety(&mut tanks.output.clone(), fluid, amount)
             } else {
-                fill(&mut tanks.output, fluid, amount)
+                fill_variety(&mut tanks.output, fluid, amount)
             };
             if filled != amount {
                 return None;
@@ -368,7 +352,7 @@ enum Variant {
 enum Abstract {
     Universal,
     Items(Vec<String>),
-    Fluid(Fluid),
+    Fluid(Ingredient),
 }
 
 /// `RecipeTrie` over a slice of recipes: each is stored under the sorted ids of its distinct
@@ -428,7 +412,9 @@ impl RecipeTrie {
                             Abstract::Items(items) => {
                                 items.iter().cloned().map(Variant::Item).collect()
                             }
-                            Abstract::Fluid(fluid) => vec![Variant::Fluid(*fluid)],
+                            Abstract::Fluid(fluid) => {
+                                fluid.fluids().into_iter().map(Variant::Fluid).collect()
+                            }
                         };
                         for variant in variants {
                             ingredients.entry(variant).or_default().push(id);
@@ -458,7 +444,13 @@ impl RecipeTrie {
             .iter()
             .chain(&tanks.input)
             .flatten()
-            .map(|&(fluid, _)| Variant::Fluid(fluid));
+            // `getVariants` goes by `FluidStack.getFluid`, which a tag's members are.
+            .flat_map(|&(fluid, _)| {
+                [
+                    Variant::Fluid(fluid),
+                    Variant::Fluid(fluid.without_components()),
+                ]
+            });
         for variant in items.chain(fluids) {
             if let Some(ids) = self.ingredients.get(&variant) {
                 pool.extend(ids);
@@ -831,7 +823,10 @@ mod tests {
             results: vec![],
             time: 0,
             heat: HeatReq::None,
-            fluids: vec![(Fluid::Water, 600), (Fluid::Water, 600)],
+            fluids: vec![
+                (Ingredient::Fluid(Fluid::Water), 600),
+                (Ingredient::Fluid(Fluid::Water), 600),
+            ],
             fluid_results: vec![],
         };
         let mut slots: Vec<Slot> = vec![None; SLOTS];
@@ -858,6 +853,68 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_ingredient_takes_any_fluid_in_the_tag() {
+        // `SizedFluidIngredient.test` (BasinRecipe.java:121): any fluid in `c:milk`, another
+        // mod's and one with components included.
+        let milks = crate::tank::learn_tag(
+            "c:lane_test_milks",
+            vec!["minecraft:milk".into(), "lane_test:goat_milk".into()],
+        );
+        let r = Recipe {
+            id: "create:mixing/chocolate".into(),
+            ingredients: vec![vec!["minecraft:sugar".into()]],
+            results: vec![],
+            time: 0,
+            heat: HeatReq::None,
+            fluids: vec![(Ingredient::Tag(milks), 250)],
+            fluid_results: vec![(Fluid::Chocolate, 250)],
+        };
+        let goat = Fluid::of_registry_id("lane_test:goat_milk").unwrap();
+        let goat_with = Fluid::of_key("lane_test:goat_milk#0a00").unwrap();
+        for (milk, takes) in [(goat, true), (goat_with, true), (Fluid::Honey, false)] {
+            let mut slots: Vec<Slot> = vec![None; SLOTS];
+            slots[0] = Some(("minecraft:sugar".into(), 1));
+            let mut tanks = Tanks::default();
+            fill_variety(&mut tanks.input, milk, 250);
+            assert_eq!(
+                matching(std::slice::from_ref(&r), &slots, &tanks, &cx(Heat::None)),
+                if takes { vec![0] } else { vec![] },
+                "{milk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chocolate_takes_milk_through_the_milk_tag_the_game_leaves_empty() {
+        // data/create/recipe/mixing/chocolate.json names `c:milk`, which holds nothing on Dev
+        // `814d486`; NeoForge's milk is in it all the same.
+        let milk = crate::tank::learn_tag("c:milk", Vec::new());
+        let r = Recipe {
+            id: "create:mixing/chocolate".into(),
+            ingredients: vec![
+                vec!["minecraft:sugar".into()],
+                vec!["minecraft:cocoa_beans".into()],
+            ],
+            results: vec![],
+            time: 0,
+            heat: HeatReq::Heated,
+            fluids: vec![(Ingredient::Tag(milk), 250)],
+            fluid_results: vec![(Fluid::Chocolate, 250)],
+        };
+        let mut slots: Vec<Slot> = vec![None; SLOTS];
+        slots[0] = Some(("minecraft:sugar".into(), 1));
+        slots[1] = Some(("minecraft:cocoa_beans".into(), 1));
+        let mut tanks = Tanks::default();
+        fill_variety(&mut tanks.input, Fluid::Milk, 250);
+        assert_eq!(
+            matching(std::slice::from_ref(&r), &slots, &tanks, &cx(Heat::Kindled)),
+            vec![0]
+        );
+        assert!(run(&mut slots, &mut tanks, &r, Heat::Kindled, false));
+        assert_eq!(tanks.output[0], Some((Fluid::Chocolate, 250)));
+    }
+
+    #[test]
     fn chocolate_takes_milk_from_a_tank_and_fills_an_output() {
         // data/create/recipe/mixing/chocolate.json: sugar, cocoa beans, 250 milk -> 250 chocolate.
         let r = Recipe {
@@ -869,7 +926,7 @@ mod tests {
             results: vec![],
             time: 0,
             heat: HeatReq::Heated,
-            fluids: vec![(Fluid::Milk, 250)],
+            fluids: vec![(Ingredient::Fluid(Fluid::Milk), 250)],
             fluid_results: vec![(Fluid::Chocolate, 250)],
         };
         let mut slots: Vec<Slot> = vec![None; SLOTS];
@@ -886,7 +943,7 @@ mod tests {
             ),
             "no milk"
         );
-        assert_eq!(fill(&mut tanks.input, Fluid::Milk, 400), 400);
+        assert_eq!(fill_variety(&mut tanks.input, Fluid::Milk, 400), 400);
         assert_eq!(
             matching(std::slice::from_ref(&r), &slots, &tanks, &cx(Heat::Kindled)),
             vec![0]
@@ -1180,7 +1237,10 @@ mod admits_tests {
             }],
             time: 0,
             heat: HeatReq::None,
-            fluids: fluids.to_vec(),
+            fluids: fluids
+                .iter()
+                .map(|&(f, n)| (Ingredient::Fluid(f), n))
+                .collect(),
             fluid_results: vec![],
         }
     }
@@ -1306,5 +1366,12 @@ mod admits_tests {
             .collect();
         // The first lazy tick is tick 1, then every 11th: the 21st is tick 220, then 231 apart.
         assert_eq!(due, [220, 451]);
+    }
+
+    #[test]
+    fn a_result_over_a_tank_s_worth_spills_into_the_second_output() {
+        let mut out = [None, None];
+        assert_eq!(fill_variety(&mut out, Fluid::Honey, 1500), 1500);
+        assert_eq!(out, [Some((Fluid::Honey, 1000)), Some((Fluid::Honey, 500))]);
     }
 }

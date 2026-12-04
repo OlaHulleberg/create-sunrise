@@ -1419,9 +1419,7 @@ fn attr_line(host: &dyn Host, kind: &str, value: Option<String>) -> filter_scree
         "has_fluid" => (
             name.to_owned(),
             value.as_deref().map(|f| {
-                create_engine::tank::Fluid::ALL
-                    .into_iter()
-                    .find(|x| x.id() == f)
+                create_engine::tank::Fluid::of_registry_id(f)
                     .map_or_else(|| f.to_owned(), |x| x.name())
             }),
             false,

@@ -49,9 +49,11 @@ fn sides(level: &dyn LevelHost, state: BlockState) -> u8 {
         .fold(0, |m, d| m | d.bit())
 }
 
-/// What the block at `p` is to a pipe (`FluidPipeBlock.canConnectTo`), as the pipes see it
-/// (`pipes::pipe_cell`); anything a pipe doesn't join is solid here.
-fn cell(level: &dyn LevelHost, p: [i32; 3]) -> Cell {
+/// What the block at `p`, entered by way `toward` from the pipe, is to a pipe
+/// (`FluidPipeBlock.canConnectTo`), as the pipes see it (`pipes::pipe_cell_toward`): Create's
+/// fluid stores by whether their `FLUIDS` answers on that face; anything a pipe doesn't join is
+/// solid here.
+fn cell(level: &dyn LevelHost, p: [i32; 3], toward: Dir) -> Cell {
     let Some((block, info, state)) = create_block(level, p) else {
         let text = level
             .block_state(p)
@@ -73,7 +75,13 @@ fn cell(level: &dyn LevelHost, p: [i32; 3]) -> Cell {
         | Block::CreativeFluidTank
         | Block::Spout
         | Block::ItemDrain
-        | Block::Basin => Cell::Tank,
+        | Block::Basin => {
+            if create_engine::fluid_handler::answers(block, Some(toward.opposite()), None) {
+                Cell::Tank
+            } else {
+                Cell::Solid
+            }
+        }
         Block::GlassFluidPipe => axis(info.axis),
         Block::FluidValve => axis(
             info.facing
@@ -117,7 +125,7 @@ impl BlockPart for Placement {
         let nearest = looking[0];
         let horizontal = horizontal_direction(yaw);
         let clicked = Dir::ALL[c.face as usize];
-        let joins = |d: Dir| fluids::connects(cell(level, offset(pos, d)), d);
+        let joins = |d: Dir| fluids::connects(cell(level, offset(pos, d), d), d);
         let neighbours = Neighbours(&|p| states::level_info_at(level, p));
         let shaft = |d: Dir| neighbours.has_shaft_towards(offset(pos, d), d.opposite());
         let state = event.state;
@@ -126,7 +134,7 @@ impl BlockPart for Placement {
         let placed = match block {
             // FluidPipeBlock.getStateForPlacement: `updateBlockState` preferring the view.
             Block::FluidPipe => {
-                let s = fluids::pipe_sides(0, |d| cell(level, offset(pos, d)), nearest);
+                let s = fluids::pipe_sides(0, |d| cell(level, offset(pos, d), d), nearest);
                 let mut props: Vec<(&str, &str)> = Dir::ALL
                     .into_iter()
                     .map(|d| (dir_name(d), flag(s & d.bit() != 0)))

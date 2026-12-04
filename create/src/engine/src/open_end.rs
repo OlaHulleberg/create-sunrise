@@ -157,7 +157,7 @@ fn provide(s: &mut impl Space, fluid: Fluid, simulate: bool) -> bool {
     }
     let there = s.fluid();
     if let Some((f, source)) = there
-        && f != Some(fluid)
+        && f != Some(fluid.without_components())
     {
         s.spill(fluid, f, source);
         return false;
@@ -165,13 +165,13 @@ fn provide(s: &mut impl Space, fluid: Fluid, simulate: bool) -> bool {
     if there.is_some_and(|(_, source)| source) {
         return false;
     }
-    if waterlog && fluid != Fluid::Water {
+    if waterlog && fluid.without_components() != Fluid::Water {
         return false;
     }
     if simulate {
         return true;
     }
-    if s.evaporates() && fluid == Fluid::Water {
+    if s.evaporates() && fluid.water_tagged() {
         s.fizz();
         return true;
     }
@@ -210,6 +210,7 @@ fn remove_from_space(s: &mut impl Space, simulate: bool) -> Option<(Fluid, u32)>
 /// `handlePipeFlowCollisionFallback`: the block a pipe where flows of `a` and `b` meet becomes
 /// once broken (none: it is only broken).
 pub fn flow_collision(a: Fluid, b: Fluid) -> Option<&'static str> {
+    let (a, b) = (a.without_components(), b.without_components());
     let lava_with = |f: Fluid| match f {
         Fluid::Honey => Some("create:limestone"),
         Fluid::Chocolate => Some("create:scoria"),
@@ -238,15 +239,16 @@ pub enum Effect {
     Potion,
 }
 
-/// The handler `OpenPipeEffectHandler.REGISTRY` has for `fluid`, if any.
+/// The handler `OpenPipeEffectHandler.REGISTRY` has for `fluid`, if any: by the water, lava
+/// and milk tags (`AllOpenPipeEffectHandlers.registerDefaults`), tea and potions by their fluid.
 pub fn effect(fluid: Fluid) -> Option<Effect> {
     Some(match fluid {
-        Fluid::Water => Effect::Extinguish,
-        Fluid::Lava => Effect::Ignite,
-        Fluid::Milk => Effect::Cure,
         Fluid::Tea => Effect::Haste,
         Fluid::Potion(_) => Effect::Potion,
-        Fluid::Honey | Fluid::Chocolate => return None,
+        f if f.water_tagged() => Effect::Extinguish,
+        f if f.lava_tagged() => Effect::Ignite,
+        f if f.milk_tagged() => Effect::Cure,
+        _ => return None,
     })
 }
 
@@ -269,6 +271,7 @@ pub fn area(out: [i32; 3], down: bool) -> ([f64; 3], [f64; 3]) {
 /// `handlePipeSpillCollisionFallback`: the block a pipe letting `pipe` out into the world fluid
 /// `world` (a source or flowing) puts there, if any.
 pub fn spill(pipe: Fluid, world: Fluid, source: bool) -> Option<&'static str> {
+    let pipe = pipe.without_components();
     // `AllFluids.getLavaInteraction`.
     let lava_with = |f: Fluid| match f {
         Fluid::Honey => Some("create:limestone"),
@@ -276,7 +279,7 @@ pub fn spill(pipe: Fluid, world: Fluid, source: bool) -> Option<&'static str> {
         _ => None,
     };
     let mut state = match (pipe, world, source) {
-        (Fluid::Water, Fluid::Lava, true) => Some("minecraft:obsidian"),
+        (p, Fluid::Lava, true) if p.water_tagged() => Some("minecraft:obsidian"),
         (Fluid::Water, Fluid::Lava, false) => Some("minecraft:cobblestone"),
         (Fluid::Lava, Fluid::Water, true) => Some("minecraft:stone"),
         (Fluid::Lava, Fluid::Water, false) => Some("minecraft:cobblestone"),

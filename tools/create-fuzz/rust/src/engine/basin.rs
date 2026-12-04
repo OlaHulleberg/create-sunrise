@@ -228,9 +228,9 @@ impl Run {
         // `tryEmptyItemIntoBE`: all of it into an input tank, or nothing; in survival the
         // container is left in the hand.
         if let Some(e) = crate::fluid_recipes::contents(&s.item) {
-            let mut inputs = tanks.input;
-            if basin::fill(&mut inputs, e.fluid, e.amount) == e.amount {
-                tanks.input = inputs;
+            let mut filled = tanks;
+            if filled.fill_handler(e.fluid, e.amount) == e.amount {
+                tanks = filled;
                 self.w.set_basin_fluids(0, pos, tanks);
                 if !self.creative {
                     super::fluid_machines::emptied_hand(
@@ -894,11 +894,9 @@ impl Run {
             true
         } else {
             let mut tanks = self.basin_tanks(target);
-            let mut input = tanks.input;
-            if basin::fill(&mut input, fluid, amount) != amount {
+            if tanks.fill_handler(fluid, amount) != amount {
                 return false;
             }
-            tanks.input = input;
             self.w.set_basin_fluids(0, target, tanks);
             true
         }

@@ -652,9 +652,9 @@ impl Filler {
             self.infinity_frontier.push_back((root, 0));
             self.soft_reset(root, now);
         }
-        let evaporate = ultra_warm && fluid == Fluid::Water;
+        let evaporate = ultra_warm && fluid.water_tagged();
         if (!FILL_INFINITE && self.infinite) || evaporate || !PLACE_SOURCES {
-            let same = level.space(root).fluid().map(|f| f.0) == Some(fluid);
+            let same = level.space(root).fluid().map(|f| f.0) == Some(fluid.without_components());
             if !same && !evaporate && PLACE_SOURCES {
                 return false;
             }

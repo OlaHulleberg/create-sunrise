@@ -290,13 +290,14 @@ fn fluid_particle(keys: &Keys, fluid: Fluid) -> Option<ParticleOptions> {
         _ => 0xFF_FFFF,
     };
     let [r, g, b] = [16, 8, 0].map(|s| 0.8 * ((tint >> s) & 0xFF) as f32 / 255.0);
-    let sprite = still_sprite(fluid);
+    let sprite = still_sprite(fluid)?;
     Some(ParticleOptions::item(keys.item, vec![sprite.into()]).with_color([r, g, b, 1.0]))
 }
 
-/// The fluid's still sprite (`IClientFluidTypeExtensions.getStillTexture`).
-fn still_sprite(fluid: Fluid) -> &'static str {
-    match fluid {
+/// The fluid's still sprite (`IClientFluidTypeExtensions.getStillTexture`); none for another
+/// mod's fluid, whose sprite the API doesn't name.
+fn still_sprite(fluid: Fluid) -> Option<&'static str> {
+    Some(match fluid.without_components() {
         Fluid::Water => "block/water_still",
         Fluid::Lava => "block/lava_still",
         Fluid::Honey => "create:fluid/honey_still",
@@ -304,7 +305,8 @@ fn still_sprite(fluid: Fluid) -> &'static str {
         Fluid::Milk => "create:fluid/milk_still",
         Fluid::Tea => "create:fluid/tea_still",
         Fluid::Potion(_) => "create:fluid/potion_still",
-    }
+        Fluid::Other(_) => return None,
+    })
 }
 
 /// `FluidFX.getDrippingParticle`: the game's dripping water or lava, else the fluid particle.

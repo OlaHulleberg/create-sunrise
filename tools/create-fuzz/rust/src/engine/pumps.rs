@@ -11,9 +11,11 @@ use create_engine::{
     tank::Fluid,
 };
 impl Run {
+    /// The glue's `pipe_cell_toward`: Create's fluid stores join by whether their `FLUIDS`
+    /// answers on the face toward the pipe.
     pub(super) fn pipe_cell_toward(&self, p: Pos, toward: Dir) -> Cell {
         if self.w.table.get(self.at(p)).is_some() {
-            return self.pipe_cell(p);
+            return self.pipe_cell_side(p, toward);
         }
         let state = self.name(self.at(p));
         let (name, props) = parse_state(&state);
@@ -165,7 +167,8 @@ impl Host for Run {
     fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
         create_engine::fluids::notifies_pipe_neighbours(
             self.w.block_at(0, pos),
-            Fluid::of_id(&parse_state(&self.name(self.at(pos))).0).is_some_and(|f| f.placeable()),
+            crate::fluid_recipes::named_fluid(&parse_state(&self.name(self.at(pos))).0)
+                .is_some_and(|f| f.placeable()),
         )
     }
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {

@@ -237,13 +237,11 @@ fn fill_whole(lv: &ServerLevel<'_>, t: FluidTarget, fluid: Fluid, amount: u32) -
         .flatten()
         .unwrap_or(false),
         FluidTarget::Basin(p) => {
-            // Into its inputs (its outputs forbid insertion).
+            // Through its handler, into its inputs (its outputs forbid insertion).
             let mut tanks = super::basin::basin_tanks(dim, p);
-            let mut input = tanks.input;
-            if basin::fill(&mut input, fluid, amount) != amount {
+            if tanks.fill_handler(fluid, amount) != amount {
                 return false;
             }
-            tanks.input = input;
             with_world(|w| w.set_basin_fluids(dim, p, tanks));
             true
         }

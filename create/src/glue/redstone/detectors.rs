@@ -418,10 +418,7 @@ fn capability_tanks(
             continue;
         };
         let capacity = handler.capacity(&mut *lv.host, i, Some(&r));
-        let fluid = r
-            .fluid()
-            .key()
-            .and_then(|k| create_engine::tank::Fluid::of_id(&k.name(&*lv.host)));
+        let fluid = crate::glue::fluids::handler::fluid_of(&*lv.host, &r);
         // `drain(fluidInTank, SIMULATE)`: taken in a transaction that is then dropped.
         let drained = match lv.host.transaction(|host, tx| {
             Err::<(), u32>(handler.extract_at(host, tx, i, &r, amount).unwrap_or(0))

@@ -11,7 +11,6 @@ use super::saved;
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
 use create_engine::spout::{self, Filling};
-use create_engine::tank::Fluid;
 use create_engine::{belt, sequenced};
 
 /// `count` of `item`; a potion named with its contents (`tank::potion_item`, as a filled water
@@ -34,15 +33,20 @@ pub(super) fn item_name(host: &dyn crate::platform::Host, stack: &ItemStack) -> 
 fn sequenced_filling(
     item: &str,
     progress: Option<&sequenced::Progress>,
-) -> Option<(sequenced::Assembly, Fluid, u32)> {
+) -> Option<(sequenced::Assembly, create_engine::tank::Ingredient, u32)> {
     let (a, step) = processing::sequenced_for(item, progress, "create:filling", None)?;
     let (fluid, amount) = step.fluid?;
-    Some((a, Fluid::of_id(&fluid)?, amount))
+    Some((a, create_engine::tank::Ingredient::of_key(&fluid)?, amount))
 }
 
 /// The step as the one filling recipe the spout may run: `item` with the step's fluid becomes
 /// the assembly's transitional item.
-fn step_filling(item: &str, a: &sequenced::Assembly, fluid: Fluid, amount: u32) -> [Filling; 1] {
+fn step_filling(
+    item: &str,
+    a: &sequenced::Assembly,
+    fluid: create_engine::tank::Ingredient,
+    amount: u32,
+) -> [Filling; 1] {
     [Filling {
         item: item.to_string(),
         fluid,
@@ -82,8 +86,10 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
         .and_then(|_| processing::sequenced_on_depot(lv, depot, "create:filling", None))
         .and_then(|(a, progress, step)| {
             let (fluid, amount) = step.fluid?;
-            let fluid = Fluid::of_id(&fluid)?;
-            (s.fluid.map(|f| f.0) == Some(fluid)).then_some((a, progress, fluid, amount))
+            let fluid = create_engine::tank::Ingredient::of_key(&fluid)?;
+            s.fluid
+                .is_some_and(|f| fluid.test(f.0))
+                .then_some((a, progress, fluid, amount))
         });
     let filled = recipes::with(|r| {
         let item = held.as_ref().map(|h| h.0.as_str());

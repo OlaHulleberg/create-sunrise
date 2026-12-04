@@ -147,6 +147,13 @@ API, and remove it once the API has it and the port uses it.
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
   cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
   ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
+- **A fluid's still sprite and tint, by fluid** (`IClientFluidTypeExtensions.getStillTexture`, `getTintColor`): pipes,
+  spouts and drains pour and drip no particles for a fluid the port doesn't name (another mod's), since an
+  `ItemParticleOption` needs the sprite's name. `FluidModel` (`register_fluid_models`) only sets sprites,
+  `fluid_box` draws a stack without naming its sprite, `fluid_name` gives only the name, and
+  `FluidTypeProperties` has no sprite or tint. Create uses: its fluid particle reads the stack's still texture and
+  tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
+  [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). Not filed.
 
 ## Blocks and world
 

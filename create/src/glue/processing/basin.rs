@@ -351,10 +351,10 @@ pub fn use_basin(
         .unwrap_or_else(|| stacks::id(&*lv.host, stack));
     let mut tanks = basin_tanks(dim, pos);
     let emptying = crate::glue::fluids::clicks::emptying(&held);
-    // `tryEmptyItemIntoBE`: all of it into an input tank, or nothing.
+    // `tryEmptyItemIntoBE`: all of it through the basin's handler (into its inputs), or nothing.
     if let Some(e) = &emptying {
-        let mut inputs = tanks.input;
-        if basin::fill(&mut inputs, e.fluid, e.amount) == e.amount {
+        let mut filled = tanks;
+        if filled.fill_handler(e.fluid, e.amount) == e.amount {
             if !creative {
                 let left = e
                     .leftover
@@ -373,8 +373,7 @@ pub fn use_basin(
                     }
                 }
             }
-            tanks.input = inputs;
-            with_world(|w| w.set_basin_fluids(dim, pos, tanks));
+            with_world(|w| w.set_basin_fluids(dim, pos, filled));
             return true;
         }
     }

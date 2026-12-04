@@ -10,6 +10,8 @@
 
 use super::super::world::{level_of, with_world};
 use crate::glue::journal::StoreJournal;
+use crate::glue::names::Named as _;
+use crate::platform::HostBlockStates as _;
 use crate::platform::{
     BlockCapabilityOffer, BlockEntityRef, BlockSide, BlockState, Components, Compound,
     FluidResource, FluidStack, Host, LevelHost, Overanswered, ResourceHandler, RootCommitJournal,
@@ -57,11 +59,16 @@ pub(crate) fn offer(
     }
 }
 
-/// The engine's fluid for `resource`; none for a fluid no Create tank holds.
+/// The engine's fluid for `resource` (`FluidStack` with its components); none for a fluid the
+/// game holds unresolved or with components the engine can't name.
 pub(crate) fn fluid_of(host: &dyn Host, resource: &FluidResource) -> Option<Fluid> {
     let stack = resource.to_stack(1);
     let key = stack.key()?;
-    let components = stack.components.as_deref().map(Components::as_nbt);
+    let components = stack
+        .components
+        .as_deref()
+        .map(Components::as_nbt)
+        .filter(|c| !c.is_empty());
     if host.fluid_key(Fluid::POTION_ID) == Some(key) {
         let c = components?;
         let contents = c
@@ -78,15 +85,120 @@ pub(crate) fn fluid_of(host: &dyn Host, resource: &FluidResource) -> Option<Flui
         };
         return Some(Fluid::Potion(Potion::new(contents, bottle)));
     }
-    if components.is_some_and(|c| !c.is_empty()) {
+    let named = Fluid::ALL
+        .into_iter()
+        .find(|f| host.fluid_key(f.id()) == Some(key));
+    let id = match named {
+        Some(f) => f.id().to_owned(),
+        None => key.name(host),
+    };
+    if id.is_empty() {
         return None;
     }
-    Fluid::ALL
-        .into_iter()
-        .find(|f| host.fluid_key(f.id()) == Some(key))
+    learn(host, &id);
+    let Some(c) = components else {
+        return Fluid::of_registry_id(&id);
+    };
+    let bytes = canonical(&Tag::Compound(c.clone()))
+        .to_network_bytes()
+        .ok()?;
+    let mut name = id;
+    name.push('#');
+    for b in bytes {
+        name.push_str(&format!("{b:02x}"));
+    }
+    Fluid::of_key(&name)
 }
 
-/// `amount` of the engine's `fluid` as the game's stack (`PotionFluid.of` for a potion).
+/// `tag` with each compound's entries put in by name, so that equal patches encode alike.
+fn canonical(tag: &Tag) -> Tag {
+    match tag {
+        Tag::Compound(c) => {
+            let mut entries: Vec<_> = c.iter().collect();
+            entries.sort_by_key(|(k, _)| k.to_string_lossy());
+            let mut out = Compound::new();
+            for (k, v) in entries {
+                out.insert(k.clone(), canonical(v));
+            }
+            Tag::Compound(out)
+        }
+        Tag::List(l) => Tag::List(l.iter().map(canonical).collect()),
+        t => t.clone(),
+    }
+}
+
+/// Keeps what the game says of fluid `id` in the engine (`tank::learn`): its bucket, whether
+/// it has a block, and its water, lava and milk tags.
+pub(crate) fn learn(host: &dyn Host, id: &str) {
+    if create_engine::tank::facts_of(id).is_none() {
+        learn_again(host, id);
+    }
+}
+
+fn learn_again(host: &dyn Host, id: &str) {
+    if Fluid::of_registry_id(id).is_some_and(|f| !matches!(f, Fluid::Other(_))) {
+        return;
+    }
+    let Some(key) = host.fluid_key(id) else {
+        return;
+    };
+    let bucket = key
+        .bucket(&host.block_states())
+        .map(|b| b.name(host))
+        .filter(|b| !b.is_empty());
+    let placeable = super::source_block(host, key).is_some();
+    let tags = host.tags();
+    let tagged = |tag: &str| {
+        crate::platform::Identifier::parse(tag)
+            .ok()
+            .and_then(|t| tags.key(&t))
+            .and_then(|t| key.is_in_tag(tags, t.typed()))
+            .unwrap_or(false)
+    };
+    create_engine::tank::learn(
+        id,
+        create_engine::tank::Facts {
+            bucket,
+            placeable,
+            water: tagged("minecraft:water"),
+            lava: tagged("minecraft:lava"),
+            milk: tagged("c:milk"),
+        },
+    );
+}
+
+thread_local! {
+    /// How many of the engine's other fluids [`learn_others`] was last brought up to.
+    static LEARNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Learns the facts of the other fluids the engine met without a host (a save loaded).
+/// Learns them all again with the next level tick: the server's data (tags, buckets) loaded
+/// again.
+pub(crate) fn relearn() {
+    RELEARN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static RELEARN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn learn_others(host: &dyn Host) {
+    let again = RELEARN.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let n = create_engine::tank::others_count();
+    if !again && LEARNED.get() == n {
+        return;
+    }
+    for id in create_engine::tank::other_ids() {
+        if again {
+            learn_again(host, id);
+        } else {
+            learn(host, id);
+        }
+    }
+    LEARNED.set(n);
+}
+
+/// `amount` of the engine's `fluid` as the game's stack (`PotionFluid.of` for a potion, another
+/// fluid with its components).
 pub(crate) fn stack_of(host: &dyn Host, fluid: Fluid, amount: u32) -> Option<FluidStack> {
     let mut stack = FluidStack::new(host.fluid_key(fluid.id())?, amount);
     if let Fluid::Potion(p) = fluid {
@@ -100,6 +212,17 @@ pub(crate) fn stack_of(host: &dyn Host, fluid: Fluid, amount: u32) -> Option<Flu
             Bottle::Lingering => "lingering",
         };
         c.insert(BOTTLE_TYPE.into(), Tag::String(bottle.into()));
+        stack.components = Some(Box::new(Components::from(c)));
+    }
+    if let Fluid::Other(o) = fluid
+        && let Some(hex) = o.components()
+    {
+        let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
+            .collect();
+        let Ok((Tag::Compound(c), _)) = Tag::from_network_bytes(&bytes?, None) else {
+            return None;
+        };
         stack.components = Some(Box::new(Components::from(c)));
     }
     Some(stack)
@@ -407,9 +530,59 @@ mod tests {
         for fluid in [Fluid::Water, potion] {
             assert_eq!(fluid_of(&host, &of(&host, fluid)), Some(fluid));
         }
+        // Water with components of its own is another fluid than water, and keeps them.
         let mut honeyed = stack_of(&host, Fluid::Water, 1).unwrap();
         honeyed.components = stack_of(&host, potion, 1).unwrap().components;
-        assert_eq!(fluid_of(&host, &FluidResource::of(&honeyed)), None);
+        let fluid = fluid_of(&host, &FluidResource::of(&honeyed)).unwrap();
+        assert!(matches!(fluid, Fluid::Other(_)) && fluid.is_water());
+        assert_ne!(fluid, Fluid::Water);
+        let back = stack_of(&host, fluid, 1).unwrap();
+        assert!(back.same_fluid_same_components(&honeyed));
+        assert_eq!(fluid_of(&host, &FluidResource::of(&back)), Some(fluid));
+    }
+
+    #[test]
+    fn a_tank_takes_a_fluid_with_components_apart_from_the_plain_one() {
+        let mut w = world();
+        w.drain_tank(0, TANK, 3000);
+        with_test_world(w, || {
+            let mut host = host();
+            let plain = of(&host, Fluid::Water);
+            let mut tagged = stack_of(&host, Fluid::Water, 1).unwrap();
+            tagged.components = Some(Box::new(Components::from(Compound::from([
+                ("b".into(), Tag::Int(2)),
+                ("a".into(), Tag::String("x".into())),
+            ]))));
+            let tagged = FluidResource::of(&tagged);
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>((
+                    tank().insert_at(host, tx, 0, &plain, 700).unwrap(),
+                    tank().insert_at(host, tx, 0, &tagged, 100).unwrap(),
+                ))
+            });
+            assert_eq!(r, Ok((700, 0)));
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>(tank().extract_at(host, tx, 0, &plain, 1000).unwrap())
+            });
+            assert_eq!(r, Ok(700));
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>(tank().insert_at(host, tx, 0, &tagged, 100).unwrap())
+            });
+            assert_eq!(r, Ok(100));
+            let held_fluid = held().0.unwrap();
+            assert!(matches!(held_fluid, Fluid::Other(o) if o.components().is_some()));
+            assert_eq!(tank().resource(&mut host, 0), Some(tagged));
+            // The same patch built in another order is the same fluid.
+            let mut again = stack_of(&host, Fluid::Water, 1).unwrap();
+            again.components = Some(Box::new(Components::from(Compound::from([
+                ("a".into(), Tag::String("x".into())),
+                ("b".into(), Tag::Int(2)),
+            ]))));
+            assert_eq!(
+                fluid_of(&host, &FluidResource::of(&again)),
+                Some(held_fluid)
+            );
+        });
     }
 
     #[test]
