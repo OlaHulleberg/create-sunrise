@@ -38,6 +38,55 @@ tag reads both `create:flowing_tea` and `create:tea`; a tank of builder's tea st
 (its contents keyed by the source, not the new flowing id); a potion tank still reads its own contents; and a
 datapack fluid ingredient naming `create:flowing_tea` now resolves.
 
+## Punching and picking a package (branch `close-gaps-entities-client`) in game on Dev `814d486`
+
+Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged by
+`cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=gapsA-entities-client`): a single-player world in creative and
+survival, then a survival join on the instance's dedicated server (op, then creative for the punch). Clicks were the
+client's own mouse buttons (`mouse left down`/`up`, `mouse middle click`) aimed at a 12x12 package on a stone floor.
+Temporary DEBUG lines (removed before the commit) logged the interaction keys, `client_attack_target`,
+`player_pick_item`, `entity_travel_to_dimension` and `entity_size`. Shots in
+`/root/hz/shots/close-gaps-entities-client/`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (522 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1415 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+
+`tools/create-data` and `tools/create-fuzz` were not run: neither they nor their outputs are touched.
+
+| Case | Result |
+|---|---|
+| Creative, a held left click on a package with stone behind it, before the change | The package breaks and the next tick's held attack mines the stone behind it (33 of 35 left after 1.5 s; `unfixed_before_punch.png`) |
+| The same, after the change, single player | The floor stays whole for the wait (289 of 289 at 0.2, 0.4 and 0.6 s), then mining resumes (288 at 0.8 s; `punch_before.png`, `punch_after_held_1_6s.png`); a 0.3 s hold leaves it whole |
+| The same on the dedicated server | 289 for 0.45 s, then 288 (`dedicated_creative_punch_after.png`) |
+| Vanilla's own wait in survival: a held click into the air, then onto a torch; a click into the air, released, then a held click on a torch | Held: the torch stands for about 0.4 s. Released: it breaks at once, so the wait ends on release as the port's does |
+| Middle click on a package | The client's `PickBlock` fired with the package under the crosshair; `player_pick_item` was not told, and the hotbar was unchanged, before the change |
+| Creative pick, dirt held in slot 1 | The box goes to slot 2, which is selected |
+| Survival pick, the box not carried | Nothing changes |
+| Survival pick, the box in the main inventory (slot 20), dirt and stone in slots 1 and 2 | The box moves to slot 3, which is selected; slot 20 is empty (`survival_pick_selects_hotbar_box.png`); picking again from slot 1 selects slot 3 |
+| Survival pick on the dedicated server, the box in slot 14 | The box moves to slot 2, selected |
+| Third follow-up (the pick reads the main inventory through the player's inventory menu, `MenuRef::slot` and `slot_backing`; a DEBUG line logged each slot's state, removed before the commit): survival, dirt and stone in hotbar slots 0 and 1, the box in slot 20 | The menu reads the two stacks, the box at index 20 and every other slot empty, none unreadable; the box moves to hotbar slot 2, which is selected, and slot 20 is empty |
+| Creative, dirt in slot 0, the selected slot 2 empty | The box goes into slot 2 (`getSuitableHotbarSlot` keeps an empty selected slot) |
+| `entity_size` for a package placed (ids 395, 467) and one loaded from disk, keyed on the ids `spawn` returned, the package kind and an unresolved kind | Never asked, on either thread |
+| A package with a minecart summoned 0.3 blocks into it, then an oak boat (follow-up) | The cart moves from x 2.8 to 2.97 and the boat from z 0.5 to 0.29 within 2 s; a cart and a boat summoned away from the package stay where they were |
+| Second follow-up (vehicles' own ticks; DEBUG lines logged each push, `cart_tick` and `boat_tick`, removed before the commit): a minecart summoned 0.3 blocks from a package, on stone | Each tick the cart takes 0.05 and the package 0.0125 the other way (`AbstractMinecart.push`); in 2 s the cart moves from x 100.8 to 101.25 and the package from 100.5 to 100.26 |
+| An empty minecart sent along rails at 0.6 into a package standing on them | At speed² 0.0137 the cart's tick boards it (`startRiding` Ok); it rides on with the cart (both at x 108.94 two seconds later) |
+| An empty oak boat summoned 0.8 blocks into a package | The boat pushes it once (0.045), then boards it: one passenger, the package riding at the boat's spot |
+| An oak chest boat carrying a pig, 0.8 blocks into a package | Known as a chest boat (one seat, full), so its tick pushes instead of boarding; the package moves from x 100.5 to 99.78 while the boat, carrying the pig, stays |
+| The same chest boat beside a package on a slab (its bottom at 100.5, the boat's at 100) | No boat push (`AbstractBoat.push`'s bottom check); the package moves only by the pig riding it, a living entity's push |
+| Survival middle click on a cow (follow-up) | `player_pick_item` is told with the cow's id, and its pick result (the spawn egg) goes to the toolbox lookup |
+| A survival player standing in a nether portal, with `entity_travel_to_dimension` canceled for players | The overlay and the wait play (`portal_wait_overlay_2s.png`); the cancel comes when the wait ends, so it can't stand in for the cooldown |
+
+Not run: a pick next to a toolbox holding the box or a picked entity's item, a full hotbar of enchanted stacks, a pick
+with a menu slot that can't be read (no click reaches the pick with another menu open; the engine's tests cover it), and the swing (`swing_hand`) during
+the wait.
+
 ## Seats on moving structures, deployers put back whole, the packager's plop (branch `t3/moving-structure-deployer-seats-storage`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged by

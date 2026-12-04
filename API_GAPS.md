@@ -21,7 +21,9 @@ API, and remove it once the API has it and the port uses it.
   LAN games don't kick. Create zeroes both counters with each riding packet
   ([`ServerboundChainConveyorRidingPacket.java:40-41`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainConveyor/ServerboundChainConveyorRidingPacket.java#L40-L41)).
   Meanwhile a dedicated server refuses the ride to a player who can't fly, with a message, even where `allow-flight`
-  is on, since the port can't read it. Not filed.
+  is on, since the port can't read it. At Dev `814d486` nothing else stops the kick: `player_kicked` is told after it,
+  `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
+  Not filed.
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
@@ -53,17 +55,23 @@ API, and remove it once the API has it and the port uses it.
   and 2/16 up whatever the style. The port's own checks (in-wall, standing on and pushing packages, the blocks it is
   in, placing) use the style's box.
   Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
-- **A general entity's pick result** (`Entity.getPickedResult`): `pickable` gives no middle-click item and
-  `entity_pick_result` only reads, so picking a package doesn't give its box. Create uses: overrides NeoForge's
-  `IEntityExtension.getPickedResult` ([`PackageEntity.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L112)). Not filed.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
   blocks don't act on it: a fire block doesn't set it burning, a magma block doesn't hurt it, a cobweb doesn't slow
   it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
   uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
-- **What another entity's `isPushable` says** (`Entity.isPushable`): a package pushes and is pushed by living
-  entities and other packages only, not by boats or minecarts. Create uses: vanilla `LivingEntity.pushEntities`
+- **What another entity's `isPushable` says** (`Entity.isPushable`), **what kind of vehicle it is, and a general entity
+  type's own pushable flag**: a package pushes and is pushed by living entities and other packages, and plays
+  vanilla's minecarts and boats from both sides, boarding them as their own ticks would. It knows a vanilla boat by
+  `minecraft:boat` and a vanilla chest boat or the chest raft by type name, and counts one seat for those and two for
+  the rest. Carts it knows through `ServerHost::minecart`, but `MinecartRef::kind` names only vanilla's seven, so it
+  boards only a vanilla `Minecart`. At Dev `814d486` no `EntityRef` read says whether an entity is an `AbstractBoat`
+  or an `AbstractChestBoat`, what its `getMaxPassengers` is, whether a cart `isRideable`, or what its `isPushable`
+  answers. So a modded boat or other pushable entity is skipped safely: the package neither pushes it nor boards it,
+  and a modded cart is pushed but never takes it in. `declare_general_entity` takes pickable, fire immunity and piston
+  reaction but no pushable flag. Create uses: vanilla
+  `LivingEntity.pushEntities`
   ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
@@ -82,7 +90,9 @@ API, and remove it once the API has it and the port uses it.
   ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
-  block can be sent through it. Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
+  block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
+  once the portal's wait is over, so the player still gets the portal's overlay and wait (checked in game on Dev
+  `814d486`). Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
   `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). Not filed.
 
 ## Contraptions
@@ -106,7 +116,8 @@ API, and remove it once the API has it and the port uses it.
 ## Rendering
 
 - **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
-  sets no shadow, so a package casts none. Create uses: sets vanilla's `shadowRadius` to 0.5
+  sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
+  `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
   ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
 - **A block's face-skip rule that reads a block entity or `blocksMotion`** (Dev 2's data rules, `skip_rendering` and
   `hides_neighbor_face`, are static per block state, and their facts are `is_air`, `can_occlude`, `is_solid_render` and
@@ -171,13 +182,10 @@ API, and remove it once the API has it and the port uses it.
 
 ## Client
 
-- **The client's attack miss time** (`Minecraft.missTime`): after the local player punches a package, Create waits
-  10 ticks before the next swing, so a creative player's held click doesn't go on to break the block behind it;
-  nothing in the API writes it. Create uses: a mixin accessor on vanilla `Minecraft`
-  ([`PackageClientInteractionHandler.java:32`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageClientInteractionHandler.java#L32)). Not filed.
 - **A machine's graphics adapter, driver/backend and graphics mode, and its memory and CPU**: nothing in the API
   names the GPU, renderer or backend version, reads vanilla's graphics mode, the process's used and total memory, or
-  the CPU model and frequency, so `/create debuginfo` has no Graphics section and its System Information has no
+  the CPU model and frequency (`ClientGraphicsOptions` has no graphics mode, `render_capabilities` gives only device
+  features and limits), so `/create debuginfo` has no Graphics section and its System Information has no
   `Memory`, `Total Memory` or `CPU` lines. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend,
   the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
   ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),

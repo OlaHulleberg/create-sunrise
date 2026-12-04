@@ -6,9 +6,10 @@
 //! (`centerPackage`). A hit breaks it open; fire burns it; an empty hand takes it back. A package
 //! item dropped into the world becomes one (`createEntity`), as does one placed against a block
 //! or thrown with a bow's draw; sneaking opens it into the inventory. Spawn eggs in it hatch.
+//! Punching and picking it are `clicks`.
 //!
-//! See `API_GAPS.md` for what the API leaves out (its box's size, its pick result, other
-//! blocks' contacts, its shadow).
+//! See `API_GAPS.md` for what the API leaves out (its box's size, other blocks' contacts, its
+//! shadow).
 
 use super::body;
 use crate::glue::items;
@@ -21,15 +22,15 @@ use crate::platform::{
     EntityRef, EntityRenderState, EntityRenderer, EntitySpawn, EntityTypeKey,
     GeneralEntityCategory, GeneralEntityHurtEvent, GeneralEntityTickEvent, GeneralSavePolicy, Hand,
     Holder, Host, HostSide, HostTransaction as _, InteractionResult, ItemDisplayContext, ItemKey,
-    ItemPart, OnEntityItemUpdateEvent, ParticleKey, ParticleOptions, PlayerRef, Registrar,
-    ReleaseUsingEvent, RemovalReason, ServerHost, SoundSource, SpawnBody, Tag, TagKey,
+    ItemPart, MinecartKind, OnEntityItemUpdateEvent, ParticleKey, ParticleOptions, PlayerRef,
+    Registrar, ReleaseUsingEvent, RemovalReason, ServerHost, SoundSource, SpawnBody, Tag, TagKey,
     UseAnimation, UseAnimationEvent, UseDurationEvent, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::collider::{Aabb, overlaps};
 use create_engine::kinetics::Dir;
 use create_engine::package;
-use create_engine::package_entity::{self as pe, Hit, Hurt};
+use create_engine::package_entity::{self as pe, Hit, Hurt, VehicleAct};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -803,18 +804,20 @@ fn travel(
 }
 
 /// `LivingEntity.pushEntities` from both sides: the package nudges what it meets
-/// (`Entity.push(Entity)`), and what it meets nudges it back when `push` lets it
-/// (a package's bottom under its top; anything else standing no higher than it).
+/// (`o.push(this)`), and what it meets pushes it back from its own tick (`this.push(o)` from a
+/// living entity or a moving cart, `boat.push(this)` from a boat), or takes it in (a cart's
+/// `pushAndPickupEntities`, a boat's tick).
 fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRef, size: [f32; 2]) {
     let Some(at) = e.position(&*host) else {
         return;
     };
     let me = pe::body_box(at, size);
+    let reach = grown(&me, 0.2, 0.0);
     let mut found = Vec::new();
     let _ = level.visit_entities_in(
         &*host,
-        [me[0], me[1], me[2]],
-        [me[3], me[4], me[5]],
+        [reach[0], reach[1], reach[2]],
+        [reach[3], reach[4], reach[5]],
         &mut |o| {
             if o != e {
                 found.push(o);
@@ -823,68 +826,254 @@ fn push(host: &mut dyn ServerHost, level: crate::platform::LevelRef, e: EntityRe
         },
     );
     for o in found {
-        let package = is_package(&*host, o);
-        let other = if package {
+        if is_package(&*host, o) {
             match body_of(host, o) {
-                Some(b) if overlaps(&b, &me) => Some(b),
-                _ => continue,
+                Some(b) if overlaps(&b, &me) => meet_package(host, e, at, &me, o, &b),
+                _ => {}
             }
-        } else {
-            None
+            continue;
+        }
+        if is_spectator(&*host, o) {
+            continue;
+        }
+        let Some([lo, hi]) = o.bounding_box(&*host) else {
+            continue;
         };
-        let living = host
+        let other = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
+        if host
             .living(o)
-            .is_some_and(|l| l.alive(&*host) == Some(true));
-        let spectator = host
-            .players()
-            .server_players()
-            .into_iter()
-            .find(|p| p.entity() == o)
-            .is_some_and(|p| p.is_spectator(&*host) == Some(true));
-        if !(package || living) || spectator {
-            continue;
-        }
-        // Met by anything but a package, it is no longer its thrower's (`push`: "no nudging").
-        if !package {
-            let mut s = state_of(host, e);
-            if s.tossed_by.take().is_some() {
-                set_state(host, e, s);
+            .is_some_and(|l| l.alive(&*host) == Some(true))
+        {
+            if overlaps(&other, &me) {
+                meet_living(host, e, at, &me, o, &other);
             }
-        }
-        if e.is_passenger_of_same_vehicle(&*host, o) == Some(true)
-            || o.no_physics(&*host) == Some(true)
-            || e.no_physics(&*host) == Some(true)
-        {
-            continue;
-        }
-        let Some(op) = o.position(&*host) else {
-            continue;
-        };
-        let other = match other {
-            Some(b) => b,
-            None => match o.bounding_box(&*host) {
-                Some([a, b]) => [a[0], a[1], a[2], b[0], b[1], b[2]],
-                None => continue,
-            },
-        };
-        // The package's own `pushEntities`: `o.push(this)`.
-        let o_takes = if package {
-            pe::pushed_by(true, &other, &me)
-        } else {
-            true
-        };
-        if o_takes && let Some(n) = pe::nudge(at, op) {
-            nudge_pair(host, o, e, n);
-        }
-        // What it met pushes it in turn (`this.push(o)`), when it pushes at all: a package
-        // pushes from its own tick.
-        if !package
-            && pe::pushed_by(false, &me, &other)
-            && let Some(n) = pe::nudge(op, at)
-        {
-            nudge_pair(host, e, o, n);
+        } else if host.minecart(o).is_some() {
+            meet_cart(host, e, at, &me, o, &other);
+        } else if let Some(chest) = boat(&*host, o) {
+            meet_boat(host, e, at, &me, size, o, &other, chest);
         }
     }
+}
+
+/// Another package: each pushes from its own tick, so only `other.push(this)`.
+fn meet_package(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    o: EntityRef,
+    other: &Aabb,
+) {
+    if pe::pushed_by(true, other, me)
+        && apart(&*host, e, o)
+        && let Some(op) = o.position(&*host)
+        && let Some(n) = pe::nudge(at, op)
+    {
+        nudge_pair(host, o, e, n);
+    }
+}
+
+/// A living entity: `o.push(this)` from the package's tick, `this.push(o)` from its own.
+fn meet_living(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    o: EntityRef,
+    other: &Aabb,
+) {
+    untoss(host, e);
+    if !apart(&*host, e, o) {
+        return;
+    }
+    let Some(op) = o.position(&*host) else {
+        return;
+    };
+    if let Some(n) = pe::nudge(at, op) {
+        nudge_pair(host, o, e, n);
+    }
+    pushed_back(host, e, at, me, o, op, other);
+}
+
+/// A minecart: `cart.push(this)` (`AbstractMinecart.push`) from the package's tick, and the
+/// cart's `pushAndPickupEntities` with the package in its box grown by 0.2 across.
+fn meet_cart(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    o: EntityRef,
+    other: &Aabb,
+) {
+    let Some(op) = o.position(&*host) else {
+        return;
+    };
+    if overlaps(other, me)
+        && e.vehicle(&*host) != Some(o)
+        && o.no_physics(&*host) != Some(true)
+        && e.no_physics(&*host) != Some(true)
+        && let Some((cart, package)) = pe::cart_push(op, at)
+    {
+        let _ = o.push(host, cart);
+        let _ = e.push(host, package);
+    }
+    if !overlaps(&grown(other, 0.2, 0.0), me) {
+        return;
+    }
+    let rideable = host
+        .minecart(o)
+        .is_some_and(|m| m.kind(&*host) == Some(MinecartKind::Rideable));
+    let speed = o
+        .delta_movement(&*host)
+        .map_or(0.0, |v| v[0] * v[0] + v[2] * v[2]);
+    let carries = o.is_vehicle(&*host) == Some(true);
+    let riding = e.is_passenger(&*host) == Some(true);
+    match pe::cart_tick(rideable, speed, carries, riding) {
+        VehicleAct::Board => {
+            let _ = e.start_riding(host, o, false);
+        }
+        VehicleAct::Push => {
+            untoss(host, e);
+            if apart(&*host, e, o) {
+                pushed_back(host, e, at, me, o, op, other);
+            }
+        }
+        VehicleAct::Nothing => {}
+    }
+}
+
+/// A boat: `boat.push(this)` from the package's tick, and the boat's tick with the package in
+/// its box grown by 0.2 across and shrunk by 0.01 up and down.
+#[allow(clippy::too_many_arguments)]
+fn meet_boat(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    size: [f32; 2],
+    o: EntityRef,
+    other: &Aabb,
+    chest: bool,
+) {
+    if overlaps(other, me) {
+        boat_push(host, e, at, me, o, other);
+    }
+    if !overlaps(&grown(other, 0.2, -0.01), me) || o.vehicle(&*host) == Some(e) {
+        return;
+    }
+    let steers = o
+        .controlling_passenger(&*host)
+        .is_some_and(|p| is_player(&*host, p.entity()));
+    let passengers = crate::glue::passengers(o, &*host).map_or(usize::MAX, |p| p.len());
+    let riding = e.is_passenger(&*host) == Some(true);
+    let refused = e.kind(&*host).is_some_and(|k| {
+        host.entity_type_in_tag(&k.name(&*host), "minecraft:cannot_be_pushed_onto_boats")
+    });
+    let act = pe::boat_tick(
+        steers,
+        passengers,
+        pe::boat_seats(chest),
+        riding,
+        f64::from(size[0]),
+        other[3] - other[0],
+    );
+    if act == VehicleAct::Board && !refused {
+        let _ = e.start_riding(host, o, false);
+    } else {
+        boat_push(host, e, at, me, o, other);
+    }
+}
+
+/// `AbstractBoat.push(this)`: only a package whose bottom is no higher than the boat's.
+fn boat_push(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    o: EntityRef,
+    other: &Aabb,
+) {
+    if pe::boat_pushes(me, other)
+        && apart(&*host, e, o)
+        && let Some(op) = o.position(&*host)
+        && let Some(n) = pe::nudge(at, op)
+    {
+        nudge_pair(host, o, e, n);
+    }
+}
+
+/// `PackageEntity.push(o)`: only by what stands no higher than the package.
+fn pushed_back(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    at: [f64; 3],
+    me: &Aabb,
+    o: EntityRef,
+    op: [f64; 3],
+    other: &Aabb,
+) {
+    if pe::pushed_by(false, me, other)
+        && let Some(n) = pe::nudge(op, at)
+    {
+        nudge_pair(host, e, o, n);
+    }
+}
+
+/// Met by anything but a package, it is no longer its thrower's (`push`: "no nudging").
+fn untoss(host: &mut dyn ServerHost, e: EntityRef) {
+    let mut s = state_of(host, e);
+    if s.tossed_by.take().is_some() {
+        set_state(host, e, s);
+    }
+}
+
+/// `Entity.push(Entity)`'s guard: neither rides with the other nor passes through blocks.
+fn apart(host: &dyn ServerHost, e: EntityRef, o: EntityRef) -> bool {
+    e.is_passenger_of_same_vehicle(host, o) != Some(true)
+        && o.no_physics(host) != Some(true)
+        && e.no_physics(host) != Some(true)
+}
+
+fn is_player(host: &dyn ServerHost, o: EntityRef) -> bool {
+    host.players()
+        .server_players()
+        .into_iter()
+        .any(|p| p.entity() == o)
+}
+
+fn is_spectator(host: &dyn ServerHost, o: EntityRef) -> bool {
+    host.players()
+        .server_players()
+        .into_iter()
+        .find(|p| p.entity() == o)
+        .is_some_and(|p| p.is_spectator(host) == Some(true))
+}
+
+/// A boat, and whether it carries a chest (`AbstractChestBoat`): the boats of `minecraft:boat`,
+/// and vanilla's chest boats and chest raft by type, which no tag names.
+fn boat(host: &dyn ServerHost, o: EntityRef) -> Option<bool> {
+    let name = o.kind(host)?.name(host);
+    if host.entity_type_in_tag(&name, "minecraft:boat") {
+        Some(false)
+    } else if name
+        .strip_prefix("minecraft:")
+        .is_some_and(|n| n.ends_with("_chest_boat") || n.ends_with("_chest_raft"))
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn grown(b: &Aabb, across: f64, up: f64) -> Aabb {
+    [
+        b[0] - across,
+        b[1] - up,
+        b[2] - across,
+        b[3] + across,
+        b[4] + up,
+        b[5] + across,
+    ]
 }
 
 /// `Entity.push(Entity)` of `b` by `a`: `b` takes `n`, `a` its opposite, each unless it carries
