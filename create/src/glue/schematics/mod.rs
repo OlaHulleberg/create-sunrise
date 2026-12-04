@@ -20,8 +20,10 @@
 //! The cannon prints as Create's does: belts with their connector from the end that lays them
 //! (`launchBelt`, each segment cased as the schematic's belt block entity's `Casing`), the
 //! second half of doors, tall plants and beds (`setPlacedBy`), and the schematic's entities
-//! last (`launchEntity`: item frames and armor stands with what they hold and wear); a book or a
-//! clipboard in its book slot becomes the print's material checklist (`tickPaperPrinter`).
+//! last (`launchEntity`: item frames and armor stands with what they hold and wear; super glue
+//! as a glue area of the world's own, wearing down a super glue item: `ItemUseType.DAMAGE`); a
+//! book or a clipboard in its book slot becomes the print's material checklist
+//! (`tickPaperPrinter`).
 //! A printed block merges the schematic's block entity data into the placed block entity
 //! (`prepareBlockEntityData`: blocks tagged `create:safe_nbt`, such as signs, banners, placards
 //! and links, and copycats; not a chest's items). Then `setPlacedBy` runs with the launched stack
@@ -985,8 +987,26 @@ impl CannonWorld for World<'_, '_> {
 
     /// `ForEntity.place` (`StructureTemplate.placeEntities`' entity): its data without its
     /// UUID, at its place, turned and mirrored with the template (its yaw; a hanging entity's
-    /// facing and block), spawned.
+    /// facing and block), spawned; a super glue entity becomes a glue area.
     fn place_entity(&mut self, e: &cn::PlacedEntity) {
+        if let Some(glue) = e.glue() {
+            let dim = self.lv.dim;
+            // An area the dimension already holds is not added again.
+            let added = super::world::with_world(|w| {
+                let areas = &mut w.dims[dim].glue;
+                let new = !areas.contains(&glue);
+                if new {
+                    areas.push(glue);
+                }
+                new
+            })
+            .unwrap_or(false);
+            if added {
+                let (x, z) = glue.column();
+                persist::mark_unsaved(dim, [x, z]);
+            }
+            return;
+        }
         let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
             return;
         };
@@ -1035,6 +1055,49 @@ impl CannonWorld for World<'_, '_> {
             .lv
             .level
             .summon(&mut *self.lv.host, kind.as_str(), e.pos, nbt);
+    }
+
+    /// `grabItemsFromAttachedInventories` for `ItemUseType.DAMAGE`: the first damageable stack of
+    /// `item` takes a point of damage and is put back unless that breaks it (`damage > maxDamage`).
+    fn grab_damage(&mut self, item: &str, simulate: bool) -> bool {
+        let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
+        let host = &mut *self.lv.host;
+        for inv in invs {
+            for index in 0..inv.size(host) {
+                let Some(r) = inv.resource(host, index) else {
+                    continue;
+                };
+                if r.item().name(&*host) != item
+                    || !r.damageable(&*host)
+                    || inv.amount(host, index) == 0
+                {
+                    continue;
+                }
+                if simulate {
+                    return true;
+                }
+                let max_damage = host.max_damage(r.item()).unwrap_or(0);
+                let worn = host.transaction(|h, tx| {
+                    if inv.extract_at(h, tx, index, &r, 1).map_err(|_| ())? != 1 {
+                        return Err(());
+                    }
+                    let mut stack = r.to_stack(1).ok_or(())?;
+                    stack.set_damage(stack.damage() + 1);
+                    if stack.damage() <= max_damage {
+                        let resource = ItemResource::of(&stack);
+                        let put = if inv.amount(h, index) == 0 {
+                            inv.insert_at(h, tx, index, &resource, 1)
+                        } else {
+                            inv.insert(h, tx, &resource, 1)
+                        };
+                        put.map_err(|_| ())?;
+                    }
+                    Ok::<(), ()>(())
+                });
+                return worn.is_ok();
+            }
+        }
+        false
     }
 
     fn place(&mut self, pos: [i32; 3], state: u32) {
@@ -1294,12 +1357,34 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         .map(|p| entry(lv, p, data.rotation, data.mirror))
         .collect();
     let mut entities = Vec::new();
+    // The blocks the print covers: the template's corners turned and mirrored, at the anchor.
+    let corners = [[0; 3], structure.size.map(|v| (v - 1).max(0))]
+        .map(|c| sch::transform(c, data.mirror, data.rotation, [0; 3]));
+    let covers: ([i32; 3], [i32; 3]) = (
+        std::array::from_fn(|i| corners[0][i].min(corners[1][i]).saturating_add(anchor[i])),
+        std::array::from_fn(|i| corners[0][i].max(corners[1][i]).saturating_add(anchor[i])),
+    );
     // The printer and placed records have the same entity indexes, even after filtering.
     structure.entities.retain(|e| {
-        let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
-            return false;
+        // Glue is no spawned entity: the print places it whatever the player's access, and
+        // `SuperGlueEntity.getRequiredItems` wears down the `create:super_glue` item.
+        let glue = e.nbt.get("id").and_then(sch::Nbt::text) == Some(sch::SUPER_GLUE);
+        let (nbt, requirement) = if glue {
+            (
+                e.nbt.clone(),
+                Requirement::Damage(sch::SUPER_GLUE.to_owned()),
+            )
+        } else {
+            let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
+                return false;
+            };
+            if access.entities(&*lv.host, &mut nbt).is_none() {
+                return false;
+            }
+            let requirement = entity_requirement(&nbt);
+            (body::to_engine(&Tag::Compound(nbt)), requirement)
         };
-        if access.entities(&*lv.host, &mut nbt).is_none() || !e.pos.iter().all(|p| p.is_finite()) {
+        if !e.pos.iter().all(|p| p.is_finite()) {
             return false;
         }
         let pos = sch::transform_vec(e.pos, data.mirror, data.rotation, [0; 3]);
@@ -1307,17 +1392,24 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         let Some(block_pos) = checked_add(block, anchor) else {
             return false;
         };
-        let requirement = entity_requirement(&nbt);
-        entities.push((
-            requirement,
-            cn::PlacedEntity {
-                nbt: body::to_engine(&Tag::Compound(nbt)),
-                pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
-                block_pos,
-                rotation: data.rotation,
-                mirror: data.mirror,
-            },
-        ));
+        let placed = cn::PlacedEntity {
+            nbt,
+            pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
+            block_pos,
+            rotation: data.rotation,
+            mirror: data.mirror,
+        };
+        // A glue box is cropped to the print (a file may hold a box of any size and place), and
+        // one with nothing left costs and places nothing.
+        let placed = if glue {
+            let Some(cropped) = placed.glue_cropped(covers.0, covers.1) else {
+                return false;
+            };
+            cropped
+        } else {
+            placed
+        };
+        entities.push((requirement, placed));
         true
     });
     let printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
@@ -2062,6 +2154,13 @@ fn checklist_entry(host: &dyn Host, item: &str, amount: u32, unfinished: bool) -
     )
 }
 
+/// `new ItemStack(item).getMaxDamage()`.
+fn max_damage(host: &dyn Host, item: &str) -> u32 {
+    packages::body::item_key(host, item)
+        .and_then(|key| host.max_damage(key))
+        .unwrap_or(0)
+}
+
 /// `MaterialChecklist.createWrittenBook`: five entries a page, the missing ones first, each
 /// page ending in a blue (or green) ">>>" when another follows.
 fn checklist_book(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> {
@@ -2077,7 +2176,7 @@ fn checklist_book(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> {
     }
     // Sorted by the English name (the server has no other: `display::item_name`).
     let name = super::display::item_name;
-    let (missing, done) = c.entries(name);
+    let (missing, done) = c.entries(name, |item| max_damage(host, item));
     let mut page: Vec<Tag> = Vec::new();
     let mut written = 0;
     for (list, unfinished, more) in [(&missing, true, "blue"), (&done, false, "dark_green")] {
@@ -2150,7 +2249,7 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
             icon: None,
         });
     }
-    let (missing, done) = c.entries(name);
+    let (missing, done) = c.entries(name, |item| max_damage(host, item));
     let mut written = 0;
     for (list, finished) in [(&missing, false), (&done, true)] {
         for (item, n) in list {

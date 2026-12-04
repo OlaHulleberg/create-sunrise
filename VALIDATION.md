@@ -101,6 +101,34 @@ In game on Dev `814d486`: the host world opened to LAN, a second client as a cre
 | Loading the file at the table or printing it | Not run; the file's entities were read back instead. |
 
 
+## A printed glue box is cropped to the print (#771 follow-up, branch `cs-integrator-print-glue`)
+
+Ola's review: a file's glue box (`From`, `To`, `pos`) was trusted, so a hand-edited upload could hold one area covering the whole dimension, and a huge `pos` overflowed the block-number cast. `load` now crops each glue entity to the blocks the print covers (the template's corners, turned and mirrored, at the anchor) in `f64`, before any cast, and replaces it by a canonical `id`/`From`/`To` entity; one with nothing left (or one block) is dropped before it costs a `Damage` use or reaches the checklist. A print whose area is already in the dimension does not add it again. A saved flight now holds only that canonical form.
+
+| Case | Result |
+|---|---|
+| Engine test: `To` 1e12, `pos` very negative, huge, `MIN`, NaN, an edge-only box, an honest turned box | Cropped to the print, or dropped, no panic; the honest box is unchanged by its crop. |
+| In game: the three honest boxes printed again by a cannon (guest upload) | Same three boxes as before (2 blocks each), no turn. |
+| In game: the uploaded file hand-edited so every glue entity's `To` is 1e12 | The print landed two glue boxes, both inside the print (x 154..158, y 157..159, z 72..75: the whole print, and its upper layer), none beyond it. The third entity, now identical to one already placed, was not added again. |
+| Instant print | Not run: it needs Alt, which the control tool cannot press, and `create_debug schematic save ... instant` only saves a file. A flight across save and reload also not run. |
+
+## A printed schematic places its super glue (#771, branch `cs-integrator-print-glue`)
+
+In game on Dev `814d486`: the host world opened to LAN, a second client as a non-op creative guest. A 4 by 2 by 3 area (planks, one stone, one cobblestone, one bricks) with three glue boxes (two blocks long, and one standing two high), converted and uploaded by the guest with "Convert and upload". Each print was a schematicannon with a chest of planks, stone, bricks and cobblestone, one super glue, and gunpowder, then the printed area saved with `create_debug schematic save` and read back (blocks, and glue boxes with the blocks each covers).
+
+| Case | Result |
+|---|---|
+| The guest's upload | The file holds all three glue entries, cropped to the area. |
+| Print, no turn | The 24 blocks and all three glue boxes landed; the box over the stone covers the stone, the one over the bricks covers the bricks. The glue item read `damage: 3`: one point per box. |
+| Turned 90, 180, 270 degrees clockwise, mirrored front-back, mirrored left-right | Each landed with all three boxes, and in each the first box covers the stone and the second covers the bricks, in the turned or mirrored positions of those blocks. |
+| Cannon with no glue | Placed the 24 blocks, then paused on "missingBlock" naming `create:super_glue`, and stayed paused. |
+| Same, with skip-missing on | Placed the blocks and finished; no glue box was placed. |
+| A creative crate beside the cannon | Placed the blocks and all three glue boxes. |
+| Instant print as an ordinary creative player, and as an op | Not run: the instant print is the schematic's Print tool, chosen with Alt and the scroll wheel, which `sunrise-ctl` cannot press. |
+| The material checklist (book) listing the glue | Not run in game; covered by the engine test. |
+| A cannon flight in the air across a save and reload | Not run. |
+| Another entity, such as an armor stand, printing as before | Not run. |
+
 ## A broken basin and deployer drop their items as Create does (#737, branch `cs-integrator-removal-drops`)
 
 In game on Dev `814d486`, with the game's tick frozen and stepped one at a time. Items were read back one tick after the block was broken with `setblock ... destroy`, as offsets from the block.
