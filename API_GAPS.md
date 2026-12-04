@@ -96,21 +96,17 @@ API, and remove it once the API has it and the port uses it.
   ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
   [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
   read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
-- **`Block.shouldRenderFace` off the server thread** (a neighbour's face occlusion shape, `skipRendering` and
-  `hidesNeighborFace`): a table cloth's corners can't be culled by their neighbours as the chunk is built. Each
-  corner is drawn unless its side or the next one clockwise is culled, so it needs that answer for two faces. The
-  terrain routes can carry the corners: `add_section_geometry` reads a cloth's neighbours (`context.level()`, a
-  `BlockAndTintGetter`), and `ClientHost::set_block_extra_models` culls a quad by its own cull side. Quads and
-  shading are there too: `RenderAssets::baked_model` gives a host a model's quads (UVs within the sprite, `facing`,
-  `shade`), and `BlockAndTintGetter::shade(face)` gives the directional shading. Nothing at Dev `814d486` says
-  whether a face is culled: `BlockAndTintGetter` gives only states, fluids, light, shade and tints, and
-  `BlockStates` has no face occlusion shape. So the server estimates the culled sides when a cloth is placed or a
-  neighbour changes (beside another cloth or a carpet, or a full sturdy face by `block_face_sturdy`), keeps them as
-  `Cull` in the cloth's block entity data and update tag, and the block entity draws the corners
-  (`create:part_table_cloth_<kind>`, `decor/cloth.rs`). Create uses: `TableClothModel` adding the corner partials'
-  quads, with their UVs moved onto the cloth's own sprite, to each side's quads of the baked model, culled by
-  `Block.shouldRenderFace` in `gatherModelData` against the cloth's one-pixel occlusion shape
-  (`AllShapes.TABLE_CLOTH_OCCLUSION`)
+- **Whether a block's face is culled (`Block.shouldRenderFace`: a neighbour's face occlusion shape, `skipRendering`
+  and `hidesNeighborFace`)**: a table cloth's corners can't be culled by their neighbours as Create culls them. Each
+  corner is drawn unless its side or the next one clockwise is culled, so it needs that answer for two faces. At Dev
+  `814d486` no read gives it: section geometry's `BlockAndTintGetter` gives only states, fluids, light, shade and
+  tints; `BlockStates` has no face occlusion shape; `ClientHost::set_block_extra_models` culls a quad only by its own
+  cull side. So the server estimates the culled sides when a cloth is placed or a neighbour changes (beside another
+  cloth or a carpet, or a full sturdy face by `block_face_sturdy`), keeps them as `Cull` in the cloth's block entity
+  data and update tag, and the block entity draws the corners (`create:part_table_cloth_<kind>`, `decor/cloth.rs`).
+  Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
+  to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
+  cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
   ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
 - **Editing a humanoid's final pose after vanilla's animation** (`HumanoidModel.setupAnim`): a skyhook rider can't hold
   its riding pose. Create uses: Create mixin `HumanoidModelMixin` at the return of `HumanoidModel.setupAnim`
