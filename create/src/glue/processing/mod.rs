@@ -22,7 +22,6 @@
 //! slots are `filtering`'s.
 //!
 //! Left out, the API having no way yet:
-//! - A toolbox's one item kind per compartment: `ModContainer` has no per-slot insert check.
 //! - Create's own damage types (`create:crush`): a native mod's are not registered, so the
 //!   crushing wheels deal vanilla's cramming.
 //!
