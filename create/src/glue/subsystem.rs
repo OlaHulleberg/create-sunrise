@@ -475,6 +475,23 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
+    /// A dying entity's whole drop list, after its loot tables and extra drops.
+    fn living_drops(
+        &self,
+        _host: &mut dyn ServerHost,
+        _event: &mut crate::platform::LivingDropsEvent<'_>,
+    ) -> Flow {
+        Flow::Continue
+    }
+
+    /// An entity's loot table reads an enchantment's level.
+    fn enchanted_entity_loot(
+        &self,
+        _host: &mut dyn ServerHost,
+        _event: &mut crate::platform::EnchantedEntityLootEvent<'_>,
+    ) {
+    }
+
     /// `Hooks::entity_mount`: an entity mounts or dismounts.
     fn entity_mount(&self, _host: &mut dyn ServerHost, _event: &mut EntityMountEvent<'_>) -> Flow {
         Flow::Continue

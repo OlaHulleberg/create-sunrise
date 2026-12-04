@@ -4,10 +4,339 @@
     "hardness": 3.0,
     "explosion_resistance": 6.0,
     "requires_tool": true,
-    "sounds": "minecraft:netherite_block",
-    "occludes": false
+    "sounds": "minecraft:netherite_block"
   },
   "item": true,
+  "shapes": {
+    "properties": [
+      "open",
+      "visible",
+      "facing",
+      "hinge"
+    ],
+    "values": {
+      "false,false,north,left": [
+        [
+          -0.8125,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.0
+        ]
+      ],
+      "false,true,north,left": [
+        [
+          0.0,
+          0.0,
+          0.8125,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,north,left": [
+        [
+          -0.8125,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,true,north,left": [
+        [
+          -0.8125,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.0
+        ]
+      ],
+      "false,false,north,right": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.8125,
+          1.0,
+          1.0
+        ]
+      ],
+      "false,true,north,right": [
+        [
+          0.0,
+          0.0,
+          0.8125,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,north,right": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.8125,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,true,north,right": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.8125,
+          1.0,
+          1.0
+        ]
+      ],
+      "false,false,south,left": [
+        [
+          0.8125,
+          0.0,
+          0.0,
+          1.8125,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,true,south,left": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,false,south,left": [
+        [
+          0.8125,
+          0.0,
+          0.0,
+          1.8125,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,true,south,left": [
+        [
+          0.8125,
+          0.0,
+          0.0,
+          1.8125,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,false,south,right": [
+        [
+          -0.8125,
+          0.0,
+          0.0,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,true,south,right": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,false,south,right": [
+        [
+          -0.8125,
+          0.0,
+          0.0,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,true,south,right": [
+        [
+          -0.8125,
+          0.0,
+          0.0,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,false,west,left": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.0,
+          1.0,
+          1.8125
+        ]
+      ],
+      "false,true,west,left": [
+        [
+          0.8125,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,west,left": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.0,
+          1.0,
+          1.8125
+        ]
+      ],
+      "true,true,west,left": [
+        [
+          0.8125,
+          0.0,
+          0.8125,
+          1.0,
+          1.0,
+          1.8125
+        ]
+      ],
+      "false,false,west,right": [
+        [
+          0.8125,
+          0.0,
+          -0.8125,
+          1.0,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,true,west,right": [
+        [
+          0.8125,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,west,right": [
+        [
+          0.8125,
+          0.0,
+          -0.8125,
+          1.0,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,true,west,right": [
+        [
+          0.8125,
+          0.0,
+          -0.8125,
+          1.0,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,false,east,left": [
+        [
+          0.0,
+          0.0,
+          -0.8125,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,true,east,left": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.1875,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,east,left": [
+        [
+          0.0,
+          0.0,
+          -0.8125,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "true,true,east,left": [
+        [
+          0.0,
+          0.0,
+          -0.8125,
+          0.1875,
+          1.0,
+          0.1875
+        ]
+      ],
+      "false,false,east,right": [
+        [
+          0.0,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.8125
+        ]
+      ],
+      "false,true,east,right": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.1875,
+          1.0,
+          1.0
+        ]
+      ],
+      "true,false,east,right": [
+        [
+          0.0,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.8125
+        ]
+      ],
+      "true,true,east,right": [
+        [
+          0.0,
+          0.0,
+          0.8125,
+          0.1875,
+          1.0,
+          1.8125
+        ]
+      ]
+    }
+  },
   "state_properties": {
     "visible": {
       "type": "boolean"

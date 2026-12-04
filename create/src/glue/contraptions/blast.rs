@@ -26,8 +26,7 @@ impl ServerLevel<'_> {
     /// The mysterious cuckoo clock's surprise at its progress 50: `level.destroyBlock(pos,
     /// false)` (the break effects, no drops), then `level.explode(.., 3, false,
     /// ExplosionInteraction.BLOCK)` at its centre (blocks broken as the
-    /// `block_explosion_drop_decay` rule says). The damage is vanilla's explosion: Create's
-    /// `cuckoo_surprise` damage type is not carried.
+    /// `block_explosion_drop_decay` rule says), with Create's `cuckoo_surprise` damage type.
     pub fn cuckoo_surprise(&mut self, pos: [i32; 3]) {
         if !self.destroy_block(pos, false) {
             crate::create_log!("[create] the cuckoo clock at {pos:?} could not be broken");
@@ -41,7 +40,10 @@ impl ServerLevel<'_> {
             3.0,
             false,
             ExplosionInteraction::Block,
-            ExplosionSettings::default(),
+            ExplosionSettings {
+                damage_type: Some("create:cuckoo_surprise".into()),
+                ..Default::default()
+            },
         );
         if let Err(e) = done {
             crate::create_log!("[create] an explosion at {center:?} failed: {e:?}");

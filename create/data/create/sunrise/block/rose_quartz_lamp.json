@@ -7,6 +7,15 @@
     "map_color": 42
   },
   "item": true,
+  "state_light": {
+    "properties": [
+      "powering"
+    ],
+    "values": {
+      "false": 0,
+      "true": 15
+    }
+  },
   "state_properties": {
     "activate": {
       "type": "boolean"

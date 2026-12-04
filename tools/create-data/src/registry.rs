@@ -414,6 +414,7 @@ fn kept(path: &str) -> bool {
             "data/create/worldgen/",
             "data/create/neoforge/biome_modifier/",
             "data/create/enchantment/",
+            "data/create/damage_type/",
         ]
         .iter()
         .any(|prefix| path.starts_with(prefix))
@@ -475,13 +476,31 @@ fn c_tag_files(files: &BTreeMap<String, Vec<u8>>, blocks: bool) -> Vec<(String, 
     out
 }
 
+/// The one jar tag the port changes: `c:tea` requires the flowing id Create's virtual fluid has in
+/// Java, but `declare_fluid` cannot give a tank-only fluid here, so the port replaces it and names
+/// `create:flowing_tea` optional, leaving the source `create:tea` to bind. The jar's other fluid,
+/// item and enchantment tags bind as they are. `(path, contents)`.
+fn port_tags() -> Vec<(String, Value)> {
+    vec![(
+        "data/c/tags/fluid/tea.json".into(),
+        json!({
+            "replace": true,
+            "values": [
+                { "id": "create:flowing_tea", "required": false },
+                "create:tea"
+            ]
+        }),
+    )]
+}
+
 /// The mod's own file that keeps a data file of the jar layer from loading: a data map removes
 /// the jar's entries (layers of data maps merge, and the host reads a data map's `remove` list),
 /// any other file fails a load condition (the top layer's file is the one read): Create's own
 /// condition form, `neoforge:mod_loaded`, naming a mod id no mod has. `None` where the mod cannot: tags merge and have no removal in
 /// 26.3, and a mod's files stay in its own namespace (the jar's `data/neoforge/data_maps` load).
 fn left_out(path: &str, bytes: &[u8]) -> Option<Value> {
-    // Create's damage types load as the jar has them: `EntityRef::hurt` takes a data-driven type.
+    // Create's damage types are data (`kept`), not omission overlays: `EntityRef::hurt` takes a
+    // data-driven type.
     if !path.starts_with("data/create/")
         || path.contains("/tags/")
         || path.starts_with("data/create/damage_type/")
@@ -708,6 +727,9 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
             out.insert(path, crate::pretty(&doc));
         }
     }
+    for (path, doc) in port_tags() {
+        out.insert(path, crate::pretty(&doc));
+    }
     Ok(out)
 }
 
@@ -865,7 +887,9 @@ mod tests {
             ),
         ]);
         let overlays = data_overlays(&files).unwrap();
-        assert_eq!(overlays.len(), 2);
+        assert_eq!(overlays.len(), 3);
+        assert!(!overlays.contains_key("data/create/tags/item/raw.json"));
+        assert!(overlays.contains_key("data/c/tags/fluid/tea.json"));
         let recipe: Value =
             serde_json::from_slice(&overlays["data/create/recipe/shaft.json"]).unwrap();
         assert_eq!(recipe["ingredient"], "minecraft:iron_chain");
@@ -897,6 +921,29 @@ mod tests {
         assert!(left_out("data/create/tags/item/x.json", b"{}").is_none());
         assert!(left_out("data/create/damage_type/crush.json", b"{}").is_none());
         assert!(left_out("data/neoforge/data_maps/block/waxables.json", b"{}").is_none());
+    }
+
+    #[test]
+    fn the_tea_tag_names_the_flowing_form_optional() {
+        assert_eq!(
+            port_tags(),
+            vec![(
+                "data/c/tags/fluid/tea.json".to_owned(),
+                json!({
+                    "replace": true,
+                    "values": [
+                        { "id": "create:flowing_tea", "required": false },
+                        "create:tea"
+                    ]
+                })
+            )]
+        );
+    }
+
+    #[test]
+    fn keeps_damage_types() {
+        assert!(kept("data/create/damage_type/crush.json"));
+        assert!(kept("data/create/damage_type/mechanical_saw.json"));
     }
 
     #[test]

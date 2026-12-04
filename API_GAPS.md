@@ -127,9 +127,11 @@ API, and remove it once the API has it and the port uses it.
   [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
   [`StationMarker.java:96`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
 - **A tank-only fluid's flowing form** (`declare_fluid` gives no flowing id, and `declare_world_fluid` always adds a
-  liquid block): Create's `c:tea` fluid tag requires `create:flowing_tea`, so it can't bind. Create uses: Registrate
-  `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
-  ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)). Not filed.
+  liquid block): the ids `create:flowing_tea` and `create:flowing_potion` don't exist, so content naming them finds
+  nothing. Create uses: Registrate `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
+  ([`AllFluids.java:66`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/AllFluids.java#L66)).
+  The port's `c:tea` tag uses `replace: true` and names `create:flowing_tea` optional so the source binds; the
+  replace goes when the flowing id can be declared. Not filed.
 - **The level of a block entity's update tag** (`BlockEntityUpdateTagEvent` has the position and the entity, no level or
   dimension, and `ModBlockEntity` cannot name its level without a host): the `/tick freeze` flag a turning block's
   update tag carries is the freeze of any level, not of the block's own, so a frozen level draws the parts of a

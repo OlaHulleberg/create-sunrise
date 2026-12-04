@@ -105,6 +105,43 @@ Screenshots under `shots/t3/capability-journal-tanks-packages-toolbox/` (copied 
 Not done: another mod's pipe or tank (none installed). The port's abort is checked in game only (`itemprobe`): the test
 host has no block entity item slots. Pumps reach no other block's `FLUIDS`, and Create's other fluid holders (basins,
 spouts, drains, hoses) don't answer `FLUIDS` here: both are port work still to do.
+## Data and declarations the port did not ship (branch `t3/gaps-c-data-declarations`) in game on Dev `814d486`
+
+The data the port did not ship is now produced by `tools/create-data`: its damage types
+(`data/create/damage_type`), the one fluid tag the port has to change (`c:tea`, with `create:flowing_tea` optional),
+the rose quartz lamp's `state_light`, and the sliding doors', stock link's, nixie tubes' and fluid valve's shapes.
+The cuckoo clock's blast
+carries `create:cuckoo_surprise`, and a crushed mob's drops are stilled and read two extra looting levels. The jar's
+other fluid, item and damage-type tags bind as they are, so the port does not copy them.
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, a new creative world (single player, cheats on) on the
+harness's headless Weston with the GPU renderer (Intel BMG G21, Vulkan, DiscreteGpu), the mod built and staged by
+`cargo-sunrise-mod-814d486 run`:
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1310 engine tests, including `a_crushed_death_reads_looting_two_higher`) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass (`814d486a73` SDK) |
+| `create/` | `cargo-sunrise-mod-814d486 build` | Pass (native library and `.smod`, staged into the game) |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check` and `cargo +1.99.1 clippy --locked --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (63 tests) |
+| `tools/create-data/` | `cargo run --locked -- registry --out ../../create --check` | Pass (3675 data overlays) |
+
+| Case | Result |
+|---|---|
+| Rose quartz lamp light | A lamp enclosed in stone read block light 0 with `powering=false`; a redstone block beside it set `powered=true,powering=true` and the same cell read block light 15 (`f`). Screenshot `rose-quartz-lamp-powered.png`. |
+| Capacity in an enchanting table | A backtank in a table with 15 bookshelves: its clues were `minecraft:protection 1`, `minecraft:protection 2`, `create:capacity 2` at costs 3/13/30. With no bookshelves the same backtank only got vanilla armour enchantments, as Capacity's `min_cost` of 15 needs the table's power. Screenshot `enchant-table-capacity.png`. |
+| Potato Recovery in an enchanting table | A potato cannon in the same table offered `minecraft:power 1`, `minecraft:unbreaking 2` and `create:potato_recovery 1` at costs 7/13/30. Screenshot `enchant-table-potato-recovery.png`. |
+| Damage-type tags | With full diamond armour, `create:cuckoo_surprise` 8 removed 1.407 health; with Blast Protection IV it removed 0.448, so the jar's `is_explosion` tag binds. `create:crush` 4 removed 4.0 through the same armour (`bypasses_armor`), `create:fan_fire` 4 removed 4.0 without and 0.8 with Fire Protection IV (`is_fire`). The jar's `data/minecraft/tags/damage_type` files therefore bind, and the port ships no copies. |
+| Death message from a Create damage type | `/damage @s 100 create:crush` in survival killed the player: the death screen and chat said "Player07776 was processed by Crushing Wheels" (jar's `death.attack.create.crush`), and the death event's cause was `create:crush`. `/damage @s 1 create:mechanical_saw` and `create:cuckoo_surprise` were accepted; `create:nope` was refused as an unknown `minecraft:damage_type`. Screenshot `death-crush.png`. |
+| Cuckoo clock blast | A turning `create:mysterious_cuckoo_clock` at 18:34 exploded at the surprise's progress 50 and killed the player standing beside it: death cause `create:cuckoo_surprise`, "Player07776 was blown up by tampered cuckoo clock". Screenshot `death-cuckoo-surprise.png`. |
+| Crushed-mob drops | Ten cows killed by `/damage ... create:crush` dropped 19 leather and 30 beef, with both item entities at the exact death point `(-60.5, 120, 4.5)` (no scatter): the stilled drop motion and the two looting levels. A cow summoned into a turning crushing-wheel pair was killed by the wheels in about five seconds. |
+| The tea fluid tag | A temporary `tags_updated` DEBUG line read `c:tea -> Members([create:flowing_tea, create:tea])` at `ServerDataLoad` and at the client's `ClientPacketReceived` on both main `5103c9db` and this head. The port's `replace: true` tag is the only copy it ships; the jar's `c:honey`, `c:chocolate`, `create:bottomless/allow` and fan-catalyst fluid tags bind as they are. |
+| The `in_enchanting_table` warning | The same DEBUG line read `in_enchanting_table -> Members([..., create:capacity, create:potato_recovery])` at `ServerDataLoad` and `ClientPacketReceived` on main and this head. The startup warning comes from the world-gen preload's early tag snapshot, before the datapack enchantment registry entries are attached; the authoritative snapshots have both Create enchantments and the table offers them. |
+| The multi-property shapes | The blocks loaded without a declaration warning. A sliding door's upper half answered the crosshair at `face: east`, `x = -47.8125` (the panel's sliding side, not the iron-door template's z-side); a fluid valve with `facing=up, axis_along_first=false` answered at `x = -43.0`, the full pole end of `FLUID_VALVE`; a wall nixie tube answered at `(-45.667, 101.895, 2.0)`, inside `NIXIE_TUBE_WALL`. |
 
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 

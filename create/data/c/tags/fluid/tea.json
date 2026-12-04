@@ -1,0 +1,10 @@
+{
+  "replace": true,
+  "values": [
+    {
+      "id": "create:flowing_tea",
+      "required": false
+    },
+    "create:tea"
+  ]
+}
