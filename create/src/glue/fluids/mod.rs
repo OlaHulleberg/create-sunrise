@@ -860,23 +860,36 @@ pub(crate) fn still(
 }
 
 /// The block state that holds `fluid` in the world at `level` (`0` a source, `14` what a taken
-/// source leaves): its block by its id for the named fluids, another fluid's by
-/// `createLegacyBlock` of its default state, `level` set where the block has one.
+/// source leaves): `createLegacyBlock` of its source with `LiquidBlock.LEVEL` set.
 fn fluid_block(lv: &ServerLevel<'_>, fluid: Fluid, level: &str) -> Option<BlockState> {
-    use crate::platform::{HostBlockStates as _, HostFluidStates as _};
     let fluid = fluid.without_components();
     if !matches!(fluid, Fluid::Other(_)) {
         return state_with(lv, fluid.id(), &[("level", level)]);
     }
-    let states = lv.host.fluid_states();
-    let key = lv.host.fluid_key(fluid.id())?;
-    let Some(crate::platform::FluidDefinition::World { default, .. }) = states.definition(key)
-    else {
-        return None;
-    };
-    let block = states.legacy_block(default)?;
-    let meta = lv.host.block_states();
-    Some(block.with(&meta, "level", level).unwrap_or(block))
+    let host: &dyn crate::platform::Host = &*lv.host;
+    let block = source_block(host, host.fluid_key(fluid.id())?, fluid.id())?;
+    block.with(&host.block_states(), "level", level).ok()
+}
+
+/// `fluid.defaultFluidState().createLegacyBlock()` for the fluid `key` named `id`. On Dev
+/// `814d486` a mod's world fluid reads as tank-only (`FluidStates::definition`), so its block is
+/// also looked for by its id, taken when its default state holds a source of the fluid.
+pub(crate) fn source_block(
+    host: &dyn crate::platform::Host,
+    key: crate::platform::FluidKey,
+    id: &str,
+) -> Option<BlockState> {
+    use crate::platform::{HostBlockStates as _, HostFluidStates as _};
+    let fs = host.fluid_states();
+    if let Some(crate::platform::FluidDefinition::World { default, .. }) = fs.definition(key)
+        && let Some(b) = fs.legacy_block(default)
+    {
+        return Some(b);
+    }
+    let states = host.block_states();
+    let block = BlockState::of(&states, host.block_key(id)?, &[]).ok()?;
+    let f = block.fluid_state(&states)?;
+    (f.fluid == key && f.is_source()).then_some(block)
 }
 
 fn offset(p: [i32; 3], d: create_engine::kinetics::Dir) -> [i32; 3] {

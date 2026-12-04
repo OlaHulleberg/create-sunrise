@@ -11,12 +11,12 @@
 use super::super::world::{level_of, with_world};
 use crate::glue::journal::StoreJournal;
 use crate::glue::names::Named as _;
+use crate::platform::HostBlockStates as _;
 use crate::platform::{
     BlockCapabilityOffer, BlockEntityRef, BlockSide, BlockState, Components, Compound,
     FluidResource, FluidStack, Host, LevelHost, Overanswered, ResourceHandler, RootCommitJournal,
     ServerHost, SnapshotJournal as _, Tag, TransactionContext, TransactionError,
 };
-use crate::platform::{HostBlockStates as _, HostFluidStates as _};
 use create_engine::Block;
 use create_engine::fluid_handler::{Reached, answers};
 use create_engine::kinetics::Dir;
@@ -142,10 +142,7 @@ pub(crate) fn learn(host: &dyn Host, id: &str) {
         .bucket(&host.block_states())
         .map(|b| b.name(host))
         .filter(|b| !b.is_empty());
-    let placeable = matches!(
-        host.fluid_states().definition(key),
-        Some(crate::platform::FluidDefinition::World { .. })
-    );
+    let placeable = super::source_block(host, key, id).is_some();
     let tags = host.tags();
     let tagged = |tag: &str| {
         crate::platform::Identifier::parse(tag)
