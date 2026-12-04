@@ -36,9 +36,10 @@
 //! beehives. Smart observers and threshold switches read the tanks of every fluid handler
 //! (`fluid_handler_tanks`) and an observer the flows in a pipe (`pipe_inflows`).
 //!
-//! Fluid tanks and creative fluid tanks answer `FLUIDS` (`handler`), their contents journaled in
-//! the host's transactions. Pumps move fluid between Create's own blocks and open ends only:
-//! they reach no other block's `FLUIDS` handler (a cauldron's, another mod's tank).
+//! Tanks, creative tanks, basins, spouts, item drains and hose pulleys answer `FLUIDS`
+//! (`handler`), their contents journaled in the host's transactions. Pumps reach other blocks'
+//! `FLUIDS` handlers too (`reach`): another mod's tank. A cauldron has no block entity, so it is
+//! an open end to them, which draws a full one and fills none (`VanillaFluidTargets`).
 
 mod carried;
 pub(crate) mod clicks;
@@ -57,6 +58,7 @@ pub(crate) use open_end::drink_potion;
 pub(crate) mod pipes;
 mod place;
 pub(crate) mod plumbing;
+mod reach;
 mod rims;
 mod saved;
 mod spouted;
@@ -106,7 +108,7 @@ pub(crate) fn pipe_inflows(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Fl
 
 /// The tanks of the fluid handler of Create's block at `pos` as a smart observer or threshold
 /// switch reads them (`IFluidHandler.getTanks`); None for a block with none. A tank (its whole
-/// multiblock) or a boiler (`BoilerFluidHandler`: one empty tank of 10000 that gives nothing), a
+/// multiblock) or a boiler (`BoilerFluidHandler`: one empty tank of `BOILER_CAPACITY` that gives nothing), a
 /// creative tank (always full), a basin's outputs then inputs (`CombinedTankWrapper`), a spout's,
 /// drain's and hose pulley's tank, a portable fluid interface's contraption's tanks.
 pub(crate) fn fluid_handler_tanks(
@@ -114,51 +116,26 @@ pub(crate) fn fluid_handler_tanks(
     pos: [i32; 3],
 ) -> Option<Vec<create_engine::observe::TankSlot>> {
     use create_engine::observe::TankSlot;
-    let (block, _) = info_at(lv, pos)?;
     let dim = lv.dim;
-    match block {
-        Block::FluidTank => with_world(|w| {
-            if w.is_boiler(dim, pos) {
-                let boiler = TankSlot {
-                    drains: false,
-                    ..TankSlot::of(None, 10000)
-                };
-                return Some(vec![boiler]);
-            }
-            let (_, m) = w.dims[dim].tanks.get(pos)?;
-            let held = m.tank.fluid.map(|f| (f, m.tank.amount));
-            Some(vec![TankSlot::of(held, m.capacity())])
+    match info_at(lv, pos)?.0 {
+        Block::FluidTank
+        | Block::CreativeFluidTank
+        | Block::Basin
+        | Block::Spout
+        | Block::ItemDrain => with_world(|w| {
+            let reached = w.reach_fluids(dim, pos)?;
+            // A boiler's tank gives nothing.
+            let drains = !matches!(reached, create_engine::fluid_handler::Reached::Boiler(_));
+            let tanks = reached
+                .tanks()
+                .into_iter()
+                .map(|(held, capacity)| TankSlot {
+                    drains,
+                    ..TankSlot::of(held, capacity)
+                });
+            Some(tanks.collect())
         })
         .flatten(),
-        Block::CreativeFluidTank => with_world(|w| {
-            let d = &w.dims[dim];
-            let cap = d
-                .creative_tanks
-                .get(pos)
-                .map_or(create_engine::tank::CAPACITY, |(_, m)| m.capacity());
-            let fluid = d.plumbing.creative_fluid(pos).flatten();
-            Some(vec![TankSlot::of(fluid.map(|f| (f, cap)), cap)])
-        })
-        .flatten(),
-        Block::Basin => {
-            let t = super::processing::basin_tanks(dim, pos);
-            let cap = create_engine::basin::TANK;
-            Some(
-                t.output
-                    .iter()
-                    .chain(&t.input)
-                    .map(|f| TankSlot::of(*f, cap))
-                    .collect(),
-            )
-        }
-        Block::Spout => with_world(|w| {
-            let fluid = w.dims[dim].spouts.get(&pos).and_then(|s| s.fluid);
-            vec![TankSlot::of(fluid, create_engine::spout::CAPACITY)]
-        }),
-        Block::ItemDrain => with_world(|w| {
-            let fluid = w.dims[dim].drains.get(&pos).and_then(|s| s.fluid);
-            vec![TankSlot::of(fluid, create_engine::drain::CAPACITY)]
-        }),
         Block::HosePulley => with_world(|w| {
             let tank = w.dims[dim].plumbing.hoses.get(&pos).map(|h| h.tank);
             let fluid = tank.and_then(|t| t.fluid.map(|f| (f, t.amount)));

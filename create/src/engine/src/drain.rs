@@ -205,7 +205,7 @@ mod tests {
             kept: u32,
         }
         impl Host for World {
-            fn cell(&self, p: [i32; 3], _: Dir) -> Cell {
+            fn cell(&mut self, p: [i32; 3], _: Dir) -> Cell {
                 match p {
                     [0, 0, 0] | [4, 0, 0] => Cell::Tank,
                     [1, 0, 0] | [3, 0, 0] => Cell::Pipe(Dir::East.bit() | Dir::West.bit()),
@@ -219,7 +219,7 @@ mod tests {
             fn time(&self) -> i64 {
                 self.clock
             }
-            fn tank_fluids(&self, f: Face) -> Vec<Fluid> {
+            fn tank_fluids(&mut self, f: Face) -> Vec<Fluid> {
                 if f.connected() == [0, 0, 0] {
                     self.drain.fluid.map(|(f, _)| vec![f]).unwrap_or_default()
                 } else {
@@ -293,7 +293,7 @@ mod tests {
                 world.drain.held = None;
             }
             world.clock = clock;
-            transport.prepare(&world);
+            transport.prepare(&mut world);
             for x in 1..=3 {
                 transport.tick_pipe(&mut world, [x, 0, 0]);
             }

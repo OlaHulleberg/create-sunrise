@@ -50,6 +50,7 @@ pub mod equipment;
 pub mod factory;
 pub mod fan;
 pub mod filter;
+pub mod fluid_handler;
 pub mod fluids;
 pub mod funnel;
 pub mod gantry;

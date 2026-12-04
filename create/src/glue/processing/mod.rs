@@ -73,7 +73,6 @@ pub(crate) use spoutput::turn as basin_turn;
 // What the other subsystems call: fluids (the spout on a belt
 // or depot runs a sequenced assembly's filling step, pumps reach basins' tanks), logistics (a
 // stack's sequenced progress onto and off a belt).
-pub use basin::basin_tanks;
 pub use press::{sequenced_for, sequenced_on_belt, sequenced_on_depot, sequenced_step_on_depot};
 pub use stacks::{sequenced_progress, set_sequenced_progress};
 

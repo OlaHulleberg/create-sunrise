@@ -23,14 +23,14 @@ impl Face {
 }
 /// World reads and fluid capabilities, including OpenEndedPipe's owned tank.
 pub trait Host {
-    fn cell(&self, pos: Pos, toward: Dir) -> Cell;
+    fn cell(&mut self, pos: Pos, toward: Dir) -> Cell;
     fn loaded(&self, _pos: Pos) -> bool {
         true
     }
     fn speed(&self, pos: Pos) -> f32;
     fn time(&self) -> i64;
-    fn tank_fluids(&self, face: Face) -> Vec<Fluid>;
-    fn notifies_pipe_neighbours(&self, pos: Pos) -> bool {
+    fn tank_fluids(&mut self, face: Face) -> Vec<Fluid>;
+    fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
         !matches!(
             self.cell(pos, Dir::Down),
             Cell::Pipe(_) | Cell::Axis(..) | Cell::Pump(_)
@@ -166,7 +166,7 @@ impl Transport {
     }
     /// FluidPropagator.propagateChangedPipe: stop at pumps, walk past the
     /// configured reach only through pipes which still carry pressure.
-    pub fn propagate_changed_pipe(&mut self, host: &impl Host, start: Pos) {
+    pub fn propagate_changed_pipe(&mut self, host: &mut impl Host, start: Pos) {
         let mut queue = VecDeque::from([(0, start)]);
         let mut visited = HashSet::new();
         while let Some((distance, pos)) = queue.pop_front() {
@@ -227,7 +227,7 @@ impl Transport {
         });
     }
 
-    pub fn prepare(&mut self, host: &impl Host) {
+    pub fn prepare(&mut self, host: &mut impl Host) {
         self.pipes
             .retain(|p, _| sides(host.cell(*p, Dir::Down)) != 0);
         self.pumps
@@ -266,7 +266,13 @@ impl Transport {
     }
     /// PumpBlockEntity.distributePressureTo: BFS constructs the directed graph;
     /// the recursive endpoint search retains all successful faces by distance.
-    pub fn distribute_pressure_to(&mut self, host: &impl Host, pos: Pos, side: Dir, pull: bool) {
+    pub fn distribute_pressure_to(
+        &mut self,
+        host: &mut impl Host,
+        pos: Pos,
+        side: Dir,
+        pull: bool,
+    ) {
         let speed = host.speed(pos).abs();
         if speed == 0. {
             return;
@@ -419,7 +425,7 @@ impl Transport {
             }
         }
     }
-    fn determine_source(&mut self, host: &impl Host, face: Face) {
+    fn determine_source(&mut self, host: &mut impl Host, face: Face) {
         if self.connection(face).is_none_or(|c| c.source.is_some())
             || !host.loaded(face.connected())
         {
@@ -436,7 +442,7 @@ impl Transport {
         self.connection_mut(face).unwrap().set_source(source);
     }
     /// `PipeConnection.manageSource`.
-    fn manage_source(&mut self, host: &impl Host, face: Face) {
+    fn manage_source(&mut self, host: &mut impl Host, face: Face) {
         self.determine_source(host, face);
         if let Some(Source::Handler(h)) = self.connection(face).and_then(|c| c.source.as_ref()) {
             h.manage();
@@ -444,7 +450,7 @@ impl Transport {
     }
     /// PumpBlockEntity.onSpeedChanged invokes updatePressureChange immediately,
     /// including when an earlier kinetic entity attaches before this pipe's turn.
-    fn refresh_pump_pressure(&mut self, host: &impl Host) {
+    fn refresh_pump_pressure(&mut self, host: &mut impl Host) {
         let changed: Vec<_> = self
             .pumps
             .iter()
@@ -820,7 +826,7 @@ mod tests {
         rpm: Option<f32>,
     }
     impl Host for World {
-        fn cell(&self, p: Pos, _: Dir) -> Cell {
+        fn cell(&mut self, p: Pos, _: Dir) -> Cell {
             self.cells.get(&p).copied().unwrap_or(Cell::Solid)
         }
         fn time(&self) -> i64 {
@@ -829,7 +835,7 @@ mod tests {
         fn speed(&self, _: Pos) -> f32 {
             self.rpm.unwrap_or(32.)
         }
-        fn tank_fluids(&self, face: Face) -> Vec<Fluid> {
+        fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
             self.tanks
                 .get(&face.connected())
                 .filter(|(_, n)| *n > 0)
@@ -891,7 +897,7 @@ mod tests {
             .insert([-1, 0, 0], Cell::Pipe(Dir::East.bit() | Dir::West.bit()));
         world.cells.insert([-2, 0, 0], Cell::Open);
         let mut transport = register(&world);
-        transport.distribute_pressure_to(&world, [0, 0, 0], Dir::West, true);
+        transport.distribute_pressure_to(&mut world, [0, 0, 0], Dir::West, true);
         transport.pumps.get_mut(&[0, 0, 0]).unwrap().speed = 32.;
         let face = Face {
             pos: [-1, 0, 0],
@@ -923,11 +929,11 @@ mod tests {
         transport.begin_tick();
         // A LiquidBlock's scheduled tick changes it to air during this tick.
         transport.changed.push(Change::Block([-1, 0, 0]));
-        transport.prepare(&world);
+        transport.prepare(&mut world);
         assert_eq!(transport.connection(face).unwrap().pressure(), [32., 0.]);
         assert_eq!(transport.pipes[&face.pos].phase, UpdatePhase::Idle);
         transport.begin_tick();
-        transport.prepare(&world);
+        transport.prepare(&mut world);
         assert_eq!(transport.connection(face).unwrap().pressure(), [0., 0.]);
         assert_eq!(transport.pipes[&face.pos].phase, UpdatePhase::WaitForPumps);
     }
@@ -949,7 +955,7 @@ mod tests {
             .add_pressure(true, 32.);
         transport.changed.push(Change::Block([0, 1, 0]));
         transport.begin_tick();
-        transport.prepare(&world);
+        transport.prepare(&mut world);
         assert_eq!(transport.pipes[&[0, 0, 0]].phase, UpdatePhase::Idle);
         assert_eq!(
             transport
@@ -978,10 +984,10 @@ mod tests {
         ]);
         let mut transport = register(&world);
         transport.pumps.get_mut(&[0, 0, 0]).unwrap().pending = 0;
-        transport.distribute_pressure_to(&world, [0, 0, 0], Dir::West, true);
+        transport.distribute_pressure_to(&mut world, [0, 0, 0], Dir::West, true);
         transport.pipes.get_mut(&[-1, 0, 0]).unwrap().phase = UpdatePhase::Idle;
         transport.changed.push(Change::Pipe([1, 0, 0]));
-        transport.prepare(&world);
+        transport.prepare(&mut world);
         assert_eq!(
             transport
                 .connection(Face {
@@ -1190,7 +1196,7 @@ mod tests {
             pump.speed = 128.;
             pump.pending = 0;
         }
-        transport.distribute_pressure_to(&host, [2, 4, 0], Dir::East, false);
+        transport.distribute_pressure_to(&mut host, [2, 4, 0], Dir::East, false);
         let mut world = crate::world::CreateWorld::new(crate::world::StateTable::new(
             10,
             [("create:shaft", [("axis", "x")].into_iter())].into_iter(),
@@ -1200,7 +1206,7 @@ mod tests {
         world.dims[0].fluid_transport = transport;
         world.column_unloaded(0, 0, -1);
         let mut transport = std::mem::take(&mut world.dims[0].fluid_transport);
-        transport.prepare(&host);
+        transport.prepare(&mut host);
         for pos in [[2, 4, 0], [3, 4, 0], [4, 4, 0]] {
             transport.tick_pipe(&mut host, pos);
         }
@@ -1227,8 +1233,8 @@ mod tests {
             ([2, 0, 0], Cell::Pump(Dir::East)),
         ]);
         let mut live = register(&world);
-        live.distribute_pressure_to(&world, [0, 0, 0], Dir::East, false);
-        live.distribute_pressure_to(&world, [2, 0, 0], Dir::West, true);
+        live.distribute_pressure_to(&mut world, [0, 0, 0], Dir::East, false);
+        live.distribute_pressure_to(&mut world, [2, 0, 0], Dir::West, true);
         let mut restored = Transport::default();
         for (&pos, pipe) in &live.pipes {
             restored.pipes.insert(
@@ -1239,7 +1245,7 @@ mod tests {
         for pos in [[0, 0, 0], [1, 0, 0], [2, 0, 0]] {
             restored.register(pos, world.cell(pos, Dir::Down), world.speed(pos));
         }
-        restored.prepare(&world);
+        restored.prepare(&mut world);
         for pos in [[0, 0, 0], [1, 0, 0], [2, 0, 0]] {
             restored.tick_pipe(&mut world, pos);
         }
@@ -1275,8 +1281,8 @@ mod tests {
             ([2, 0, 0], Cell::Pump(Dir::East)),
         ]);
         let mut transport = register(&world);
-        transport.distribute_pressure_to(&world, [0, 0, 0], Dir::East, false);
-        transport.distribute_pressure_to(&world, [2, 0, 0], Dir::West, true);
+        transport.distribute_pressure_to(&mut world, [0, 0, 0], Dir::East, false);
+        transport.distribute_pressure_to(&mut world, [2, 0, 0], Dir::West, true);
         assert_eq!(
             transport
                 .connection(Face {
@@ -1309,7 +1315,7 @@ mod tests {
         }
         world.cells.insert([18, 0, 0], Cell::Tank);
         let mut transport = register(&world);
-        transport.distribute_pressure_to(&world, [0, 0, 0], Dir::East, false);
+        transport.distribute_pressure_to(&mut world, [0, 0, 0], Dir::East, false);
         assert_eq!(
             transport
                 .connection(Face {
@@ -1357,7 +1363,7 @@ mod tests {
                 if forget == Some(tick) {
                     transport.connection_mut(target).unwrap().source = None;
                 }
-                transport.prepare(&world);
+                transport.prepare(&mut world);
                 for p in [[-1, 0, 0], [0, 0, 0], [1, 0, 0]] {
                     transport.tick_pipe(&mut world, p);
                 }
@@ -1392,7 +1398,7 @@ mod tests {
         transport.pumps.get_mut(&[0, 0, 0]).unwrap().speed = 32.;
         let mut first = None;
         for tick in 0..30 {
-            transport.prepare(&world);
+            transport.prepare(&mut world);
             for p in [[-1, 0, 0], [0, 0, 0], [1, 0, 0]] {
                 transport.tick_pipe(&mut world, p);
             }

@@ -11,6 +11,7 @@ use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
+use create_engine::journal::Store;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 
 const TANK: &str = "FluidTank";
@@ -219,7 +220,15 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                 .or_default()
                 .insert(SMART_PIPE.into(), Tag::Compound(c));
         }
-        let hoses = plumbing.hoses.iter().map(|(p, h)| (p, h.offset, h.tank));
+        let hoses = plumbing.hoses.iter().map(|(p, h)| {
+            let held = h.tank.fluid.map(|f| (f, h.tank.amount));
+            let held = w.committed_fluid(dim, Store::Hose, *p, held);
+            let tank = Tank {
+                fluid: held.map(|h| h.0),
+                amount: held.map_or(0, |h| h.1),
+            };
+            (p, h.offset, tank)
+        });
         let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, s.0, s.1));
         for (p, offset, tank) in hoses.chain(staged).filter(|(p, _, _)| here(p)) {
             let mut c = fluid_tank(tank.fluid.map(|f| (f, tank.amount)), None);
@@ -252,13 +261,15 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
         }
         let d = &w.dims[dim];
         for (p, s) in d.spouts.iter().filter(|(p, _)| here(p)) {
-            let c = fluid_tank(s.fluid, Some(s.processing));
+            let held = w.committed_fluid(dim, Store::Spout, *p, s.fluid);
+            let c = fluid_tank(held, Some(s.processing));
             out.entry(*p)
                 .or_default()
                 .insert(SPOUT.into(), Tag::Compound(c));
         }
         for (p, dr) in d.drains.iter().filter(|(p, _)| here(p)) {
-            let mut c = fluid_tank(dr.fluid, Some(dr.processing));
+            let held = w.committed_fluid(dim, Store::Drain, *p, dr.fluid);
+            let mut c = fluid_tank(held, Some(dr.processing));
             if let Some(h) = &dr.held {
                 c.insert(
                     "HeldItem".into(),

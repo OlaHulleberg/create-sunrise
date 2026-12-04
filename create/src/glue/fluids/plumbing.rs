@@ -71,7 +71,7 @@ pub(super) fn source(
     }
     let mut hose = with_world(|w| w.dims[dim].plumbing.hoses.remove(&pos)).flatten()?;
     let now = lv.game_time();
-    let out = hose.drain(&mut HoseLevel(lv), pos, amount, true, now);
+    let out = hose.drain(&mut HoseLevel(lv, None), pos, amount, true, now);
     put_hose(dim, pos, hose);
     Some(out)
 }
@@ -93,7 +93,7 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], moved: u32, fluid: F
     };
     let now = lv.game_time();
     let took = hose
-        .drain(&mut HoseLevel(lv), pos, moved, false, now)
+        .drain(&mut HoseLevel(lv, None), pos, moved, false, now)
         .map_or(0, |(_, n)| n);
     put_hose(dim, pos, hose);
     with_world(|w| w.mark_unsaved(dim, pos));
@@ -122,7 +122,7 @@ pub(super) fn sink(
         .level
         .dimension_type(&*lv.host)
         .is_some_and(|t| t.water_evaporates);
-    let took = hose.fill(&mut HoseLevel(lv), pos, fluid, amount, hot, now);
+    let took = hose.fill(&mut HoseLevel(lv, None), pos, fluid, amount, hot, now);
     put_hose(dim, pos, hose);
     if took > 0 {
         with_world(|w| w.mark_unsaved(dim, pos));
@@ -152,9 +152,183 @@ pub(super) fn simulate_sink(
         .dimension_type(&*lv.host)
         .is_some_and(|t| t.water_evaporates);
     let now = lv.game_time();
-    let took = hose.fill_action(&mut HoseLevel(lv), pos, fluid, amount, hot, now, true);
+    let took = hose.fill_action(&mut HoseLevel(lv, None), pos, fluid, amount, hot, now, true);
     put_hose(dim, pos, hose);
     Some(took)
+}
+
+/// A hose pulley's `HosePulleyFluidHandler` through `FLUIDS`: it works on the world in the
+/// caller's transaction, which puts back the blocks it filled or drew on an abort.
+pub(super) struct HoseFluids {
+    pub level: crate::platform::LevelRef,
+    pub dim: usize,
+    pub pos: [i32; 3],
+}
+
+impl HoseFluids {
+    /// Runs `f` on the hose taken out of the world, with the level in place; the advancements
+    /// its work earned, whether each was for lava. None while the hose or its level is gone.
+    fn work<T>(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        f: impl FnOnce(&mut HoseLevel<'_, '_>, &mut create_engine::hose::Hose, bool, i64) -> T,
+    ) -> Option<(T, Vec<bool>)> {
+        let dimension = self.level.dimension().id(&*host).map(str::to_owned)?;
+        let mut lv = ServerLevel::new(host, &dimension)?;
+        let (dim, pos) = (self.dim, self.pos);
+        let mut hose = with_world(|w| w.dims[dim].plumbing.hoses.remove(&pos)).flatten()?;
+        let hot = lv
+            .level
+            .dimension_type(&*lv.host)
+            .is_some_and(|t| t.water_evaporates);
+        let now = lv.game_time();
+        let mut level = HoseLevel(&mut lv, Some(Vec::new()));
+        let out = f(&mut level, &mut hose, hot, now);
+        let worked = level.1.take().unwrap_or_default();
+        put_hose(dim, pos, hose);
+        Some((out, worked))
+    }
+
+    /// `getFluidInTank`: its tank's, else what the world below would give (`getDrainableFluid`).
+    fn held(&self, host: &mut dyn crate::platform::ServerHost) -> Option<(Fluid, u32)> {
+        let pos = self.pos;
+        self.work(host, |level, hose, _, now| {
+            if let Some(f) = hose.tank.fluid.filter(|_| hose.tank.amount > 0) {
+                return Some((f, hose.tank.amount));
+            }
+            let root = hose.root(pos);
+            let searching = hose.drainer.searching();
+            let f = hose.drainer.drainable(level, pos, root, now);
+            f.filter(|_| !searching)
+                .map(|f| (f, create_engine::tank::BUCKET))
+        })?
+        .0
+    }
+
+    /// Enlists the hose in `tx` and has its work's advancements wait for the commit.
+    fn write<T>(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        tx: &crate::platform::TransactionContext,
+        f: impl FnOnce(&mut HoseLevel<'_, '_>, &mut create_engine::hose::Hose, bool, i64) -> T,
+    ) -> Result<Option<T>, crate::platform::TransactionError<crate::platform::Overanswered>> {
+        crate::glue::journal::StoreJournal::enlist(
+            host,
+            tx,
+            self.dim,
+            create_engine::journal::Store::Hose,
+            self.pos,
+        )?;
+        let Some((out, worked)) = self.work(host, f) else {
+            return Ok(None);
+        };
+        if !worked.is_empty() {
+            let (level, pos) = (self.level, self.pos);
+            super::handler::at_commit(host, tx, move |host| {
+                let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
+                    return;
+                };
+                let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+                    return;
+                };
+                for lava in &worked {
+                    crate::glue::advancements::award_placer(&mut lv, pos, "hose_pulley");
+                    if *lava {
+                        crate::glue::advancements::award_placer(&mut lv, pos, "hose_pulley_lava");
+                    }
+                }
+            })?;
+        }
+        Ok(Some(out))
+    }
+}
+
+impl crate::platform::ResourceHandler<crate::platform::FluidResource> for HoseFluids {
+    fn size(&self, _host: &mut dyn crate::platform::ServerHost) -> usize {
+        1
+    }
+    fn resource(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        index: usize,
+    ) -> Option<crate::platform::FluidResource> {
+        let (fluid, amount) = self.held(host).filter(|_| index == 0)?;
+        let stack = super::handler::stack_of(&*host, fluid, amount)?;
+        Some(crate::platform::FluidResource::of(&stack))
+    }
+    fn amount(&self, host: &mut dyn crate::platform::ServerHost, index: usize) -> u32 {
+        let held = self.held(host).filter(|_| index == 0);
+        held.filter(|(f, _)| super::handler::stack_of(&*host, *f, 1).is_some())
+            .map_or(0, |h| h.1)
+    }
+    fn capacity(
+        &self,
+        _host: &mut dyn crate::platform::ServerHost,
+        index: usize,
+        _resource: Option<&crate::platform::FluidResource>,
+    ) -> u32 {
+        if index == 0 {
+            create_engine::hose::CAPACITY
+        } else {
+            0
+        }
+    }
+    fn is_valid(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        index: usize,
+        resource: &crate::platform::FluidResource,
+    ) -> bool {
+        index == 0 && super::handler::fluid_of(&*host, resource).is_some()
+    }
+    /// `HosePulleyFluidHandler.fill`.
+    fn insert_at(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        tx: &crate::platform::TransactionContext,
+        index: usize,
+        resource: &crate::platform::FluidResource,
+        amount: u32,
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(crate::platform::TransactionError::InvalidContext);
+        }
+        let Some(fluid) = super::handler::fluid_of(&*host, resource) else {
+            return Ok(0);
+        };
+        if index != 0 || amount == 0 || !fluid.placeable() {
+            return Ok(0);
+        }
+        let pos = self.pos;
+        let took = self.write(host, tx, |level, hose, hot, now| {
+            hose.fill(level, pos, fluid, amount, hot, now)
+        })?;
+        Ok(took.unwrap_or(0))
+    }
+    /// `HosePulleyFluidHandler.drain(resource)`.
+    fn extract_at(
+        &self,
+        host: &mut dyn crate::platform::ServerHost,
+        tx: &crate::platform::TransactionContext,
+        index: usize,
+        resource: &crate::platform::FluidResource,
+        amount: u32,
+    ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(crate::platform::TransactionError::InvalidContext);
+        }
+        let Some(fluid) = super::handler::fluid_of(&*host, resource) else {
+            return Ok(0);
+        };
+        if index != 0 || amount == 0 {
+            return Ok(0);
+        }
+        let pos = self.pos;
+        let out = self.write(host, tx, |level, hose, _, now| {
+            hose.drain_of(level, pos, amount, Some(fluid), false, now)
+        })?;
+        Ok(out.flatten().map_or(0, |d| d.1))
+    }
 }
 
 /// A hose taken out to work on the world goes back, ticking if it has something to do.
@@ -166,11 +340,17 @@ fn put_hose(dim: usize, pos: [i32; 3], hose: create_engine::hose::Hose) {
     });
 }
 
-/// The world as a hose pulley sees it, through the level in place.
-struct HoseLevel<'l, 'a>(&'l mut ServerLevel<'a>);
+/// The world as a hose pulley sees it, through the level in place; with a list, the hose
+/// works for a handler in a transaction, and its advancements wait in it for the commit
+/// (whether each was lava).
+struct HoseLevel<'l, 'a>(&'l mut ServerLevel<'a>, Option<Vec<bool>>);
 
 impl create_engine::hose::Level for HoseLevel<'_, '_> {
     fn hose_worked(&mut self, hose: [i32; 3], lava: bool) {
+        if let Some(worked) = &mut self.1 {
+            worked.push(lava);
+            return;
+        }
         crate::glue::advancements::award_placer(self.0, hose, "hose_pulley");
         if lava {
             crate::glue::advancements::award_placer(self.0, hose, "hose_pulley_lava");
@@ -348,7 +528,7 @@ fn tick_hoses(lv: &mut ServerLevel<'_>) {
         else {
             continue;
         };
-        let level = HoseLevel(lv);
+        let level = HoseLevel(lv, None);
         hose.speed_changed(&level, pos, speed, now);
         settle_hose(dim, pos, hose, true);
     }
@@ -358,7 +538,7 @@ fn tick_hoses(lv: &mut ServerLevel<'_>) {
             continue;
         };
         let (block, moving) = (hose.offset.ceil() as i32, hose.moving);
-        hose.tick(&mut HoseLevel(lv), pos, now);
+        hose.tick(&mut HoseLevel(lv, None), pos, now);
         let moved = hose.offset.ceil() as i32 != block || hose.moving != moving;
         with_world(|w| {
             if moved {
