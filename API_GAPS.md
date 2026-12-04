@@ -73,10 +73,11 @@ API, and remove it once the API has it and the port uses it.
   `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
   ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
 - **A hook-lent item entity stack left past its item's stack limit** (`item_after_vertical_collision` lends the
-  stack, and a changed hook output is validated against the limit): an item summoned holding more than one stack that
-  lands in a basin keeps one stack once the basin took from it, and the rest lies beside it as further items, where
-  Create keeps it as the one entity. Machines that take from an item they read in the level take in place
-  (`ItemPlace::ItemEntity`) and keep the rest. Create uses: calls vanilla `ItemEntity.setItem`
+  stack, and a changed hook output is validated against the limit; the entity holds nothing while the hook runs, so
+  `ItemPlace::ItemEntity` takes none of it in place): an item summoned holding more than one stack that lands on a
+  basin, saw, millstone, belt, depot, chute, funnel or item drain keeps one stack once the machine took from it, and
+  the rest lies beside it as further items, where Create keeps it as the one entity. Machines that take from an item
+  they read in the level take in place and keep the rest. Create uses: calls vanilla `ItemEntity.setItem`
   ([`BasinBlock.java:149`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlock.java#L149), `updateEntityAfterFallOn`). Not filed.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal

@@ -1733,6 +1733,16 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
                 }
                 _ => continue,
             };
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for b in blocks.iter() {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(at[i] + f64::from(b.at[i]) - 16.0);
+                    hi[i] = hi[i].max(at[i] + f64::from(b.at[i]) + 17.0);
+                }
+            }
+            if ray_box(ray.0, ray.1, lo, hi).is_none() {
+                continue;
+            }
             for b in blocks.iter().filter(|b| !controls_only || is_controls(b)) {
                 let min = [0, 1, 2].map(|i| at[i] + f64::from(b.at[i]));
                 let boxes = if controls_only {
@@ -1901,6 +1911,7 @@ pub(crate) fn simple_click(
     })?;
     let parsed: HashMap<[i32; 3], Named> = blocks
         .iter()
+        .filter(|(o, _)| (0..3).all(|i| (o[i] - local[i]).abs() <= 1))
         .filter_map(|(o, s)| Some((*o, read(*s)?)))
         .collect();
     let block = |p: [i32; 3]| {

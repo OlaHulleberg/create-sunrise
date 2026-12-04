@@ -99,7 +99,7 @@ fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 }
 
 /// `SimpleBlockMovingInteraction.handlePlayerInteraction` for `kind` on the block at `at`,
-/// reading the structure's blocks with `block`.
+/// reading the structure's blocks with `block`, which is asked only for blocks next to `at`.
 pub fn click<'a>(
     kind: Simple,
     at: [i32; 3],

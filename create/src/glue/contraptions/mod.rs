@@ -31,9 +31,11 @@
 //! elevator) are clicked through the client's own raycast of what it draws, turned back into the
 //! structure's frame (`ContraptionHandlerClient`: `draw::use_key`, `draw::scroll`): contraption
 //! controls, levers, wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`); a
-//! click on any other of its blocks does nothing. Not ported yet: opening mounted storage,
-//! deployers' and depots' clicks, and clicks on a clock's hands; a minecart's contraption (drawn
-//! by display entities) takes contraption controls with `/create_debug controls`.
+//! click on any other of its blocks does nothing.
+//!
+//! Not ported yet: opening mounted storage, deployers' and depots' clicks, and clicks on a
+//! clock's hands; a minecart's contraption (drawn by display entities) takes contraption
+//! controls with `/create_debug controls`.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and

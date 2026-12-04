@@ -4370,6 +4370,9 @@ pub(super) fn click_moving_controls(
     })
     .flatten();
     let key = gantry.unwrap_or(anchor);
+    if !in_click_reach(lv, player, key) {
+        return;
+    }
     if click_simple(lv, player, anchor, key, local) {
         return;
     }
@@ -4410,7 +4413,7 @@ fn with_structure_blocks<R>(
 
 /// `ContraptionInteractionPacket.handle` for a lever, a wooden door, trapdoor or fence gate at
 /// offset `local` of the moving structure keyed at `key`, which the anchor at `anchor` draws:
-/// within reach, the block changes in the structure and for its clients
+/// the block changes in the structure and for its clients
 /// (`SimpleBlockMovingInteraction`), the sound plays at the player for the others, and the
 /// player swings. False when that block is none of these.
 fn click_simple(
@@ -4431,9 +4434,6 @@ fn click_simple(
     let Some(outcome) = super::draw::simple_click(&*lv.host, local, &states) else {
         return false;
     };
-    if !in_click_reach(lv, player, key, &blocks) {
-        return true;
-    }
     let block_states = lv.host.block_states();
     let changed: Vec<([i32; 3], crate::platform::BlockState)> = outcome
         .flips
@@ -4481,38 +4481,80 @@ fn click_simple(
 }
 
 /// `ContraptionInteractionPacket.handle`'s reach: the player within their block interaction
-/// range, plus 10 and the structure's larger horizontal or vertical size, of where its offset 0
-/// is now (3 less without a line of sight to it).
+/// range, plus 10 and the larger of the structure's x and y size, of its entity (3 less
+/// without a line of sight to it). A bearing's or cart's size is the circle it sweeps
+/// (`Contraption.expandBoundsAroundAxis`).
 fn in_click_reach(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     key: [i32; 3],
-    blocks: &[([i32; 3], u32)],
 ) -> bool {
-    let Some((holder, carried, place)) = take_carried(lv, key) else {
+    let dim = lv.dim;
+    let turning = with_world(|w| w.dims[dim].windmills.contains_key(&key)).unwrap_or(false);
+    let (origin, blocks, swept) = if turning {
+        let Some(facing) = super::create_info(lv.block(key)).and_then(|(_, i)| i.facing) else {
+            return false;
+        };
+        let Some(blocks) = with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect())
+        else {
+            return false;
+        };
+        let step = facing.offset();
+        let axis = (0..3).find(|&i| step[i] != 0).unwrap_or(1);
+        (add(key, step).map(f64::from), blocks, Some(axis))
+    } else if let Some(blocks) =
+        with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect::<Vec<_>>())
+    {
+        let Some((holder, carried, place)) = take_carried(lv, key) else {
+            return false;
+        };
+        let origin = place([0; 3]).map(f64::from);
+        put_carried(lv, key, holder, carried);
+        (origin, blocks, None)
+    } else if let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, key) {
+        (pos, blocks, Some(1))
+    } else {
         return false;
     };
-    let origin = place([0; 3]).map(|v| f64::from(v) + 0.5);
-    put_carried(lv, key, holder, carried);
     let host = &*lv.host;
-    let Some(feet) = player.entity().position(host) else {
+    let (Some(feet), Some(eyes)) = (
+        player.entity().position(host),
+        player.entity().eye_position(host),
+    ) else {
         return false;
     };
-    let extent = |i: usize| {
-        let (lo, hi) = blocks
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for o in &blocks {
+        for i in 0..3 {
+            lo[i] = lo[i].min(o[i]);
+            hi[i] = hi[i].max(o[i] + 1);
+        }
+    }
+    if let Some(axis) = swept {
+        let r2 = blocks
             .iter()
-            .fold((i32::MAX, i32::MIN), |(lo, hi), (o, _)| {
-                (lo.min(o[i]), hi.max(o[i]))
-            });
-        f64::from(hi - lo + 1)
-    };
+            .map(|o| {
+                (0..3)
+                    .filter(|&i| i != axis)
+                    .map(|i| o[i] * o[i])
+                    .sum::<i32>()
+            })
+            .max()
+            .unwrap_or(0);
+        let radius = f64::from(r2).sqrt().ceil() as i32;
+        for i in (0..3).filter(|&i| i != axis) {
+            lo[i] = -radius - 1;
+            hi[i] = radius + 2;
+        }
+    }
     let range = host
         .living(player.entity())
         .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
         .unwrap_or(4.5);
-    let mut d = range + 10.0 + extent(0).max(extent(1));
-    let eyes = [feet[0], feet[1] + 1.62, feet[2]];
-    if lv.level.line_of_sight(host, eyes, origin) == Some(false) {
+    let mut d = range + 10.0 + f64::from((hi[0] - lo[0]).max(hi[1] - lo[1]));
+    let target = [origin[0], origin[1] + 0.85, origin[2]];
+    if lv.level.line_of_sight(host, eyes, target) == Some(false) {
         d -= 3.0;
     }
     let dist: f64 = (0..3).map(|i| (feet[i] - origin[i]).powi(2)).sum();
