@@ -122,14 +122,6 @@ API, and remove it once the API has it and the port uses it.
   ([`StationBlock.java:112`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationBlock.java#L112),
   [`MapItemSavedDataMixin.java:33`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L33),
   [`StationMarker.java:96`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/station/StationMarker.java#L96)). Not filed.
-- **Throwing a stack from a block entity's removal** (`BlockRemovalEffects` can only spawn a still stack): a broken
-  deployer's stacks drop from where its fake player stands but are not thrown about, with the default pickup delay.
-  Create uses: calls vanilla `Player.drop(stack, true, false)` on its fake player ([`DeployerBlockEntity.java:466`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerBlockEntity.java#L466)). Not filed.
-- **Popping a stack from a block entity's removal** (`BlockRemovalEffects` scatters as `Containers.dropItemStack`
-  does, over a wider box, or places a still stack): a broken basin's items waiting at its spout appear at the
-  block's middle, where Create scatters them a quarter block each way. Create uses: calls vanilla
-  `Block.popResource` ([`BasinBlockEntity.java:228`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlockEntity.java#L228)). Not filed.
-
 - **A tank-only fluid's flowing form** (`declare_fluid` gives no flowing id, and `declare_world_fluid` always adds a
   liquid block): Create's `c:tea` fluid tag requires `create:flowing_tea`, so it can't bind. Create uses: Registrate
   `virtualFluid`, a source and a flowing `VirtualFluid` with no block or bucket
