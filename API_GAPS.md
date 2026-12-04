@@ -72,11 +72,6 @@ API, and remove it once the API has it and the port uses it.
   20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
   `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
   ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
-- **A stack past its item's stack limit written back to an item entity** (`ItemEntity.setItem` takes any count; a mod's
-  stack write past the limit is refused, `StackWriteError::CountExceeded`): an item summoned holding more than one
-  stack keeps one stack once a machine took from it, and the rest lies beside it as further items, where Create keeps
-  it as the one entity. Create uses: calls vanilla `ItemEntity.setItem`
-  ([`BasinBlock.java:149`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/basin/BasinBlock.java#L149), `updateEntityAfterFallOn`). Not filed.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in

@@ -4360,9 +4360,6 @@ pub(super) fn click_moving_controls(
     local: [i32; 3],
     target: Option<i32>,
 ) {
-    if super::lifts::elevator_controls_clicked(lv, player, anchor, local, target) {
-        return;
-    }
     let dim = lv.dim;
     let gantry = with_world(|w| {
         w.dims[dim]
@@ -4372,13 +4369,198 @@ pub(super) fn click_moving_controls(
             .map(|g| g.start)
     })
     .flatten();
-    toggle_controls(
-        lv,
-        Some(player),
-        gantry.unwrap_or(anchor),
-        None,
-        Some(local),
-    );
+    let key = gantry.unwrap_or(anchor);
+    if !in_click_reach(lv, player, key) {
+        return;
+    }
+    if click_simple(lv, player, anchor, key, local) {
+        return;
+    }
+    if super::lifts::elevator_controls_clicked(lv, player, anchor, local, target) {
+        return;
+    }
+    toggle_controls(lv, Some(player), key, None, Some(local));
+}
+
+/// The blocks of the moving structure keyed at `key` (a piston, a gantry carriage's start, a
+/// bearing or windmill, a rope or elevator pulley), for `f` to read or change.
+fn with_structure_blocks<R>(
+    dim: usize,
+    key: [i32; 3],
+    f: impl FnOnce(&mut Vec<([i32; 3], u32)>) -> R,
+) -> Option<R> {
+    with_world(|w| {
+        let d = &mut w.dims[dim];
+        if let Some(m) = d.pistons.get_mut(&key) {
+            return Some(f(&mut m.blocks));
+        }
+        if let Some(g) = d.gantries.iter_mut().find(|g| g.start == key) {
+            return Some(f(&mut g.blocks));
+        }
+        if let Some(m) = d.windmills.get_mut(&key) {
+            return Some(f(&mut m.blocks));
+        }
+        if let Some(p) = d.lifts.pulleys.get_mut(&key) {
+            return Some(f(&mut p.blocks));
+        }
+        if let Some(e) = d.lifts.elevators.get_mut(&key) {
+            return Some(f(&mut e.blocks));
+        }
+        None
+    })
+    .flatten()
+}
+
+/// `ContraptionInteractionPacket.handle` for a lever, a wooden door, trapdoor or fence gate at
+/// offset `local` of the moving structure keyed at `key`, which the anchor at `anchor` draws:
+/// the block changes in the structure and for its clients
+/// (`SimpleBlockMovingInteraction`), the sound plays at the player for the others, and the
+/// player swings. False when that block is none of these.
+fn click_simple(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    anchor: [i32; 3],
+    key: [i32; 3],
+    local: [i32; 3],
+) -> bool {
+    let dim = lv.dim;
+    let Some(blocks) = with_structure_blocks(dim, key, |b| b.clone()) else {
+        return false;
+    };
+    let states: Vec<([i32; 3], crate::platform::BlockState)> = blocks
+        .iter()
+        .filter_map(|(o, s)| Some((*o, super::unnum(*s)?)))
+        .collect();
+    let Some(outcome) = super::draw::simple_click(&*lv.host, local, &states) else {
+        return false;
+    };
+    let block_states = lv.host.block_states();
+    let changed: Vec<([i32; 3], crate::platform::BlockState)> = outcome
+        .flips
+        .iter()
+        .filter_map(|f| {
+            let (_, s) = states.iter().find(|(o, _)| *o == f.at)?;
+            let value = if f.value { "true" } else { "false" };
+            Some((f.at, s.with(&block_states, f.property, value).ok()?))
+        })
+        .collect();
+    with_structure_blocks(dim, key, |b| {
+        for (at, s) in &changed {
+            if let Some(e) = b.iter_mut().find(|(o, _)| o == at) {
+                e.1 = super::num(*s);
+            }
+        }
+    });
+    mark_pos_unsaved(dim, key);
+    for (at, s) in &changed {
+        if let Some(text) = lv.host.block_state_string(*s) {
+            super::draw::restate(lv, anchor, *at, &text);
+        }
+    }
+    if let Some((sound, pitch)) = outcome.sound
+        && let Some(feet) = player.entity().position(&*lv.host)
+    {
+        let roll = lv
+            .level
+            .with_random(&mut *lv.host, |r| r.next_float())
+            .unwrap_or(0.0);
+        let _ = lv.level.play_sound(
+            &mut *lv.host,
+            sound,
+            feet.map(|v| v.floor() + 0.5),
+            crate::platform::SoundSource::Blocks,
+            create_engine::moving_use::VOLUME,
+            pitch.value(roll),
+            Some(player),
+        );
+    }
+    if let Some(l) = lv.host.living(player.entity()) {
+        let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+    }
+    true
+}
+
+/// `ContraptionInteractionPacket.handle`'s reach: the player within their block interaction
+/// range, plus 10 and the larger of the structure's x and y size, of its entity (3 less
+/// without a line of sight to it). A bearing's or cart's size is the circle it sweeps
+/// (`Contraption.expandBoundsAroundAxis`).
+fn in_click_reach(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    key: [i32; 3],
+) -> bool {
+    let dim = lv.dim;
+    let turning = with_world(|w| w.dims[dim].windmills.contains_key(&key)).unwrap_or(false);
+    let (origin, blocks, swept) = if turning {
+        let Some(facing) = super::create_info(lv.block(key)).and_then(|(_, i)| i.facing) else {
+            return false;
+        };
+        let Some(blocks) = with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect())
+        else {
+            return false;
+        };
+        let step = facing.offset();
+        let axis = (0..3).find(|&i| step[i] != 0).unwrap_or(1);
+        (add(key, step).map(f64::from), blocks, Some((axis, step)))
+    } else if let Some(blocks) =
+        with_structure_blocks(dim, key, |b| b.iter().map(|(o, _)| *o).collect::<Vec<_>>())
+    {
+        let Some((holder, carried, place)) = take_carried(lv, key) else {
+            return false;
+        };
+        let origin = place([0; 3]).map(f64::from);
+        put_carried(lv, key, holder, carried);
+        (origin, blocks, None)
+    } else if let Some((pos, blocks)) = crate::glue::trains::cart_blocks(lv, key) {
+        (pos, blocks, Some((1, [0; 3])))
+    } else {
+        return false;
+    };
+    let host = &*lv.host;
+    let (Some(feet), Some(eyes)) = (
+        player.entity().position(host),
+        player.entity().eye_position(host),
+    ) else {
+        return false;
+    };
+    // `Contraption.bounds` starts as the unit cube at the anchor.
+    let anchor = swept.map_or([0; 3], |(_, a)| a);
+    let mut lo = anchor;
+    let mut hi = anchor.map(|v| v + 1);
+    for o in &blocks {
+        for i in 0..3 {
+            lo[i] = lo[i].min(o[i]);
+            hi[i] = hi[i].max(o[i] + 1);
+        }
+    }
+    if let Some((axis, _)) = swept {
+        let r2 = blocks
+            .iter()
+            .map(|o| {
+                (0..3)
+                    .filter(|&i| i != axis)
+                    .map(|i| o[i] * o[i])
+                    .sum::<i32>()
+            })
+            .max()
+            .unwrap_or(0);
+        let radius = f64::from(r2).sqrt().ceil() as i32;
+        for i in (0..3).filter(|&i| i != axis) {
+            lo[i] = -radius - 1;
+            hi[i] = radius + 2;
+        }
+    }
+    let range = host
+        .living(player.entity())
+        .and_then(|l| l.attribute_value(host, "minecraft:block_interaction_range"))
+        .unwrap_or(4.5);
+    let mut d = range + 10.0 + f64::from((hi[0] - lo[0]).max(hi[1] - lo[1]));
+    let target = [origin[0], origin[1] + 0.85, origin[2]];
+    if lv.level.line_of_sight(host, eyes, target) == Some(false) {
+        d -= 3.0;
+    }
+    let dist: f64 = (0..3).map(|i| (feet[i] - origin[i]).powi(2)).sum();
+    dist <= d * d
 }
 
 /// Where the moving contraption keyed at `key` keeps what it carries.

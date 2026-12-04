@@ -282,15 +282,11 @@ impl BlockPart for CopycatBlock {
     /// `CopycatBlock.getFriction`: the material's, at the copycat's position (`getMaterial`:
     /// air without a block entity, the copycat base without a material).
     fn friction(&self, level: crate::platform::LevelSide<'_>, event: &mut FrictionEvent) {
-        let (level, server) = states::level_view(level);
+        let (level, _) = states::level_view(level);
         let pos = [event.pos.x, event.pos.y, event.pos.z];
-        let material = match level.block_entity(pos) {
-            None => level.block_state_id(AIR),
-            Some(_) => {
-                super::shown::material(server, pos).or_else(|| level.block_state_id(cc::BASE))
-            }
-        };
-        if let Some(f) = material.and_then(|m| level.friction(pos, m, event.entity)) {
+        if let Some(f) =
+            level_material(level, pos).and_then(|m| level.friction(pos, m, event.entity))
+        {
             event.friction = f;
         }
     }
@@ -453,7 +449,22 @@ fn predict(host: &mut dyn ClientHost, event: &UseItemOnEvent<'_>) -> Option<Inte
 
 /// The material a copycat's block entity shows (`CopycatBlockEntity.getMaterial`), the copycat
 /// base when it holds none.
-fn shown_material(nbt: &Compound) -> String {
+/// `CopycatBlock.getMaterial` through a read-only level: the material its block entity shows
+/// (the copycat base without one), air without a block entity.
+pub(super) fn level_material(
+    level: &dyn crate::platform::LevelHost,
+    pos: [i32; 3],
+) -> Option<BlockState> {
+    let Some(entity) = level.block_entity(pos) else {
+        return level.block_state_id(AIR);
+    };
+    let text = level
+        .block_entity_data(entity)
+        .map_or_else(|| cc::BASE.to_owned(), |nbt| shown_material(&nbt));
+    level.block_state_id(&text)
+}
+
+pub(super) fn shown_material(nbt: &Compound) -> String {
     match nbt.get(&MATERIAL.into()) {
         Some(Tag::String(s)) => Some(s.to_string_lossy()).filter(|s| !s.is_empty()),
         _ => None,
@@ -610,11 +621,6 @@ impl CopycatEntity {
         } else {
             host.block_state_id(&text)
         };
-        super::shown::set_client(event.pos, material.filter(|_| !text.is_empty()));
-        // `getSoundType` on this client: the material's.
-        super::sound::set_client(event.pos, &text, || {
-            material.and_then(|m| crate::platform::HostBlockStates::block_states(host).sound(m))
-        });
         let Some(material) = material else {
             return;
         };

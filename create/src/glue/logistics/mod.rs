@@ -914,9 +914,7 @@ impl BlockPart for LogisticsBlock {
         let Some(mut lv) = level_of(host, event.dimension) else {
             return Flow::Continue;
         };
-        let before = event.stack.clone();
-        item_landed(&mut lv, event.block_pos, event.item_pos, event.stack);
-        lv.set_lent(event.entity, event.item_pos, &before, event.stack);
+        lv.land(event, item_landed);
         Flow::Continue
     }
 

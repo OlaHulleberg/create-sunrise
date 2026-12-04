@@ -24,12 +24,18 @@
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
 //! - A moving structure's blocks have no step sounds or sprint particles (`contacts`).
-//! - A moving block cannot be clicked, and riders cannot sit on a moving structure's seats
-//!   (`Contraption.seats`): there is no moving entity to pick or ride. Contraption controls on a
-//!   structure an anchor draws (piston, gantry, pulley, bearing, windmill, elevator) are clicked
-//!   and scrolled through the client's own raycast of what it draws, turned back into the
-//!   structure's frame (`draw::use_key`, `draw::scroll`); on a minecart's contraption (drawn by
-//!   display entities) with `/create_debug controls`.
+//! - Riders cannot sit on a moving structure's seats (`Contraption.seats`): there is no moving
+//!   entity to ride.
+//!
+//! The blocks of a structure an anchor draws (piston, gantry, pulley, bearing, windmill,
+//! elevator) are clicked through the client's own raycast of what it draws, turned back into the
+//! structure's frame (`ContraptionHandlerClient`: `draw::use_key`, `draw::scroll`): contraption
+//! controls, levers, wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`); a
+//! click on any other of its blocks does nothing.
+//!
+//! Not ported yet: opening mounted storage, deployers' and depots' clicks, and clicks on a
+//! clock's hands; a minecart's contraption (drawn by display entities) takes contraption
+//! controls with `/create_debug controls`.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and

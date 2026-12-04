@@ -30,7 +30,6 @@
 
 mod body;
 mod parts;
-mod shown;
 mod sound;
 pub(crate) use parts::helper_target;
 
@@ -267,13 +266,9 @@ impl Subsystem for Copycats {
 
     fn world_closed(&self) {
         COPYCATS.with_borrow_mut(HashMap::clear);
-        sound::reset_server();
-        shown::reset_server();
     }
 
     fn client_reset(&self) {
-        sound::reset_client();
-        shown::reset_client();
         RELIGHT.with_borrow_mut(Vec::clear);
     }
 
@@ -426,8 +421,6 @@ fn tick(lv: &mut ServerLevel<'_>) {
     for (pos, old, new) in changes {
         let (was, is) = (block(old), block(new));
         if was.is_some() && was != is {
-            sound::set_server(dim, pos, None);
-            shown::set_server(dim, pos, None);
             let item = with(dim, |d| d.copycats.remove(&pos)).and_then(|c| c.item);
             if let Some(item) = item {
                 let [x, y, z] = center(pos);
@@ -458,10 +451,6 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let material = with(lv.dim, |d| d.copycats.get(&pos).and_then(|c| c.material));
-    // `getSoundType`: the material's.
-    let sound = material.and_then(|m| lv.host.block_states().sound(m));
-    sound::set_server(lv.dim, pos, sound);
-    shown::set_server(lv.dim, pos, material);
     let (text, special) = match material {
         Some(m) => {
             let special = match body::candidate(&*lv.host, lv.level, m, pos)

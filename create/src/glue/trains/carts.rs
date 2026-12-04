@@ -524,6 +524,22 @@ pub(crate) fn take_cart_carried(
     Some((rider, on.carried.clone(), Box::new(place)))
 }
 
+/// Where the structure on the cart at `key` is and the offsets of its blocks.
+pub(crate) fn cart_blocks(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+) -> Option<([f64; 3], Vec<[i32; 3]>)> {
+    let (pos, rider) = CARTS.with_borrow(|c| {
+        c.known.values().find_map(|known| {
+            (known.dim == lv.dim && known.pos.map(|v| v.floor() as i32) == key)
+                .then_some(known.rider.map(|r| (known.pos, r)))
+                .flatten()
+        })
+    })?;
+    let on = payload(lv.host, rider)?;
+    Some((pos, on.m.blocks.iter().map(|(o, _)| *o).collect()))
+}
+
 /// What [`take_cart_carried`] took, changed by its controls, goes back to the same rider.
 pub(crate) fn put_cart_carried(
     lv: &mut ServerLevel<'_>,

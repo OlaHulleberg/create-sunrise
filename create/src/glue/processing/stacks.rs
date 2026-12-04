@@ -6,8 +6,8 @@ use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedStack as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{
-    Compound, EntityRef, Hand, Host, HostTransaction, Identifier, ItemEntityRef, ItemKey,
-    ItemStack, PlayerRef, ServerHost, Tag,
+    Compound, EntityRef, Hand, Host, HostTransaction, Identifier, ItemAfterVerticalCollisionEvent,
+    ItemEntityRef, ItemKey, ItemStack, PlayerRef, ServerHost, Tag,
 };
 use create_engine::processing::Slot;
 
@@ -349,11 +349,13 @@ impl ServerLevel<'_> {
         })
     }
 
-    /// Changes a dropped item: its stack (None: it is gone) and its motion. What a taker left
-    /// of its stack past its item's stack limit lies beside it ([`Remainder`]).
+    /// Changes a dropped item: its stack (None: it is gone) and its motion
+    /// (`ItemEntity.setItem`). What a taker left of the same stack stays in it, past its item's
+    /// stack limit too: what was taken comes out of the live stack. Any other stack past the
+    /// limit lies beside it ([`Remainder`]).
     pub fn set_dropped(&mut self, d: &Dropped, stack: Option<ItemStack>, motion: [f64; 3]) {
         // What it has, over the limit or not, is not written again.
-        if stack.as_ref() != Some(&d.stack) {
+        if stack.as_ref() != Some(&d.stack) && !self.take_from_dropped(d, stack.as_ref()) {
             let rest = Remainder::of(&*self.host, stack);
             for p in rest.past {
                 self.spawn_stack(d.at, p, motion);
@@ -371,6 +373,48 @@ impl ServerLevel<'_> {
         if motion != d.velocity {
             let _ = d.entity.set_delta_movement(&mut *self.host, motion);
         }
+    }
+
+    /// Takes what a taker took of a dropped item's stack out of the stack in place, when it
+    /// left some of the same stack; false when it left another stack, more or none.
+    fn take_from_dropped(&mut self, d: &Dropped, left: Option<&ItemStack>) -> bool {
+        use crate::platform::HostTransaction as _;
+        let Some(left) = left else {
+            return false;
+        };
+        let (had, kept) = (d.stack.count(), left.count());
+        let mut same = d.stack.clone();
+        if kept == 0 || kept >= had || same.set_count(kept).is_err() || same != *left {
+            return false;
+        }
+        let place = crate::platform::ItemPlace::ItemEntity { id: d.entity.id() };
+        let taken = had - kept;
+        let resource = crate::platform::ItemResource::of(&d.stack);
+        self.host
+            .transaction(|host, tx| match place.extract(host, tx, &resource, taken) {
+                Ok(n) if n == taken => Ok(()),
+                _ => Err(()),
+            })
+            .is_ok()
+    }
+
+    /// `updateEntityAfterFallOn` for an item landing on the block at `event.block_pos`: `take`
+    /// takes from the stack the hook lends, and its remainder goes back through the hook
+    /// ([`Self::set_lent`]). An item past its stack limit is left alone here: the hook's stack
+    /// is validated against the limit and the item holds nothing while the hook runs, so the take
+    /// waits for the end of the item's tick ([`take_landed`]) and comes out of the item in place.
+    /// Create takes before the item moves on; this takes after its tick.
+    pub fn land(&mut self, event: &mut ItemAfterVerticalCollisionEvent<'_>, take: LandingTake) {
+        if let Some(s) = event.stack.as_ref()
+            && s.count() > u32::from(limit(&*self.host, &id(&*self.host, s)))
+        {
+            let landed = (self.dim, event.block_pos, take);
+            LANDED.with_borrow_mut(|l| l.insert(event.entity, landed));
+            return;
+        }
+        let before = event.stack.clone();
+        take(self, event.block_pos, event.item_pos, event.stack);
+        self.set_lent(event.entity, event.item_pos, &before, event.stack);
     }
 
     /// The stack a landing hook lends the item entity `entity` at `at`
@@ -400,11 +444,43 @@ impl ServerLevel<'_> {
     }
 }
 
-/// What an item entity keeps of the stack a taker left of it (`ItemEntity.setItem` with the
-/// rest). The game refuses a stack past its item's stack limit (`StackWriteError::CountExceeded`)
-/// and the item then keeps all it had, so what the taker took would be a copy. Only an item
-/// summoned holding more than one stack leaves such a rest: it keeps one stack, and the rest
-/// lies beside it as further items.
+/// A machine's take from an item landing on it: the level, the block it landed on, where the
+/// item is, and its stack, left as the machine leaves it.
+pub type LandingTake = fn(&mut ServerLevel<'_>, [i32; 3], [f64; 3], &mut Option<ItemStack>);
+
+/// A landed item's level index, the block it landed on and the machine's take.
+type Landed = (usize, [i32; 3], LandingTake);
+
+thread_local! {
+    /// Items past their stack limit that landed on a machine this tick, by entity: the level's
+    /// index, the block and the machine's take ([`ServerLevel::land`]).
+    static LANDED: std::cell::RefCell<std::collections::HashMap<u32, Landed>> =
+        std::cell::RefCell::default();
+}
+
+/// After the item entity `entity`'s tick in `dimension`: the take [`ServerLevel::land`] left
+/// for it, out of the item in place ([`ServerLevel::set_dropped`]).
+pub fn take_landed(host: &mut dyn ServerHost, dimension: &str, entity: u32) {
+    let Some((dim, pos, take)) = LANDED.with_borrow_mut(|l| l.remove(&entity)) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, dimension) else {
+        return;
+    };
+    let Some(d) = lv.dropped(entity).filter(|_| lv.dim == dim) else {
+        return;
+    };
+    let mut stack = Some(d.stack.clone());
+    take(&mut lv, pos, d.at, &mut stack);
+    lv.set_dropped(&d, stack, d.velocity);
+}
+
+/// What an item entity keeps of a new stack (`ItemEntity.setItem`) that isn't a part of the
+/// one it had, or that a landing hook lends. The game refuses a stack written past its item's
+/// stack limit (`StackWriteError::CountExceeded`), and a hook-lent stack is validated, so the
+/// item would keep all it had and what the taker took would be a copy. Only an item summoned
+/// holding more than one stack leaves such a rest: it keeps one stack, and the rest lies beside
+/// it as further items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remainder {
     /// What the item keeps: None when nothing is left.

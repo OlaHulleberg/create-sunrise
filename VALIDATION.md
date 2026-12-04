@@ -216,6 +216,13 @@ warnings`, `cargo +1.99.1 test` (507 glue tests) and `cargo +1.99.1 test -p crea
 A dropped, thrown or placed package is now Create's package entity (`create:package`, a general entity row), not an
 item: `create/src/engine/src/package_entity.rs` holds its rules, `create/src/glue/packages/entity.rs` its glue.
 
+## Copycat sounds and friction by level, clicks on moving blocks, machines keep an over-limit rest (branch `t3/copycat-contraption-port-gaps`) in game on Dev `814d486`
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, a creative single-player world (`cc_test`) on the harness's
+headless Weston with the GPU renderer, the mod built and staged by `cargo-sunrise-mod-814d486 run`
+(`hz814.sh`, `HZ_ID=copycat-contraption`), `CREATE_DEBUG_LOG` on with temporary DEBUG lines (removed before the
+commit).
+
 | Check | Command | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
@@ -314,6 +321,32 @@ section, and a teleport to the spot it is at doesn't move it to the new one.
 Not done: a chain conveyor's drop (`Out::Fell`; hanging a package on a chain isn't ported), an ejector with a package
 on its plate, and a dedicated server with a second player were not tried. Fans, crushing wheels, saws, drills and
 deployers were not audited for packages (Create's own entity paths there). `./run.sh fuzz check` was not run.
+
+| `create/` | `cargo +1.99.1 test` | Pass (489 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1315 engine tests, including the six `moving_use` tests) |
+| `create/` | `cargo-sunrise-mod-814d486 check`, `build`, `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+
+| Case | Result |
+|---|---|
+| Top-half copycat steps at (2, 82, 2): ice in the overworld, white wool in the Nether, standing and walking on each | Friction read from the block entity on both sides: overworld `minecraft:ice` 0.98 (server and client), Nether `minecraft:white_wool` 0.6 (server and client); a neighbour without a material reads `create:copycat_base` 0.6. Step sounds `block.glass.place` (overworld) and `block.wool.place` (Nether) |
+| Breaking the Nether copycat (creative) | Break sound read with the block entity still there: `block.wool.place` |
+| Mining the overworld ice copycat in survival | 23 hit sounds `block.glass.hit`, break sound glass |
+| `ItemPlace::ItemEntity` + `extract` of 1 from an item summoned with 99 cobblestone (limit 64; a summon of 128 is clamped to 1 by the game) | 99 → 98, `/data get entity` shows `count: 98` |
+| An andesite funnel on a chest with room for 10 cobblestone, a 99-cobblestone item dropped in | The chest took 10; one item entity keeps `count: 89` (before: 64 kept and 25 beside) |
+| A mechanical bearing turning at 16 rpm with a floor lever on its axis, right-clicked from the side | Client picked offset (0, 2, 0); server in reach; `powered` true, then false on the second click (pitch 0.6, then 0.5); the anchor's `Contraption.States` and `Rev` (4 → 5) and the saved structure changed |
+| A glued column on a turning bearing: oak fence gate, oak trapdoor, oak door, each clicked | Gate and trapdoor `open=true` (trapdoor sounds); the door's two halves `open=true` (`wooden_door.open`); all in the anchor's data and the saved structure |
+| A click on the structure's planks while holding wool | Nothing sent, nothing placed (`outcome=None`) |
+| After review: a 13-block glued arm along +z on a bearing at 1 rpm (`creative_motor{ScrollValue:1}`), a floor lever 11 blocks out, the player 4 blocks past the lever's circle at 345° and a stone wall between them and the bearing | Clicked as the arm came round at 347.7°: `powered` false → true (and back on a second pass). Server reach with Create's swept bounds: x and z −13..14, y 1..3, `d` 39 (5 + 10 + 27 − 3 without line of sight), distance 15.4, in reach; the earlier offset-extent reach would have been 14 and refused it |
+| After review: 99 ender pearls (limit 16) landing on an empty depot, with an in-place `ItemPlace::ItemEntity` take tried in `set_lent` | The extract inside the landing hook took 0 (`Err(Aborted(Ok(0)))`): the entity's stack is lent to the hook. The depot holds 16; the rest lay as 16, 16, 16, 16, 16 and 3 |
+| Second review: the take of an item past its stack limit deferred from `item_after_vertical_collision` to `entity_tick_post` (`ServerLevel::land`, `take_landed`); 99 ender pearls landing on an empty depot and on an empty basin | Depot holds 16 and basin 16; on each the rest stays one entity of `count: 83`. Each later tick is deferred again and takes nothing more. 10 cobblestone landing on another depot are taken in the hook as before (no deferral) |
+
+Logs and shots under `shots/t3/copycat-contraption-port-gaps/`: `copycat_e7_debug.log`, `contraption_click_debug.log`,
+`bearing_reach_debug.log`, `depot_inplace_probe_debug.log`, `landing_after_tick_debug.log`, `nether_wool_step.png`, `moving_lever_on.png`,
+`moving_gate_trapdoor_door_open.png`, `bearing_arm_top.png`.
+
+Not tried: a sliding (train) door's double on a moving structure (unit-tested only), a dedicated server with a second
+player hearing the click sound.
 
 ## A removal and a collision keyed by level (branch `cs-dimension-keyed-lookups`) in game on Dev `814d486`
 
