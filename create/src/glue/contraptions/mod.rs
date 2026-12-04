@@ -314,7 +314,8 @@ impl Subsystem for Contraptions {
         superglue::tick(lv);
     }
 
-    /// A click on contraption controls riding a moving structure (`CONTROLS_CHANNEL`).
+    /// A click on a block of a moving structure (`CONTROLS_CHANNEL`) or of a cart's
+    /// (`CART_CHANNEL`): `ContraptionInteractionPacket`.
     fn client_message(
         &self,
         host: &mut dyn ServerHost,
@@ -322,19 +323,23 @@ impl Subsystem for Contraptions {
         channel: &str,
         data: &[u8],
     ) -> bool {
-        if channel != draw::CONTROLS_CHANNEL {
+        if channel != draw::CONTROLS_CHANNEL && channel != draw::CART_CHANNEL {
             return false;
         }
-        let Some((anchor, local, target)) = draw::decode_click(data) else {
-            return true;
-        };
         let Some(dimension) = player
             .level(&*host)
             .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
         else {
             return true;
         };
-        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return true;
+        };
+        if channel == draw::CART_CHANNEL {
+            if let Some((rider, local)) = draw::decode_cart_click(data) {
+                actors::click_cart(&mut lv, player, rider, local);
+            }
+        } else if let Some((anchor, local, target)) = draw::decode_click(data) {
             actors::click_moving_controls(&mut lv, player, anchor, local, target);
         }
         true

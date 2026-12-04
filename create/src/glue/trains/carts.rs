@@ -512,13 +512,7 @@ pub(crate) fn take_cart_carried(
     create_engine::actors::Carried,
     crate::glue::contraptions::actors::Place,
 )> {
-    let rider = CARTS.with_borrow(|c| {
-        c.known.values().find_map(|known| {
-            (known.dim == lv.dim && known.pos.map(|v| v.floor() as i32) == key)
-                .then_some(known.rider)
-                .flatten()
-        })
-    })?;
+    let rider = rider_at(lv, key)?;
     let on = payload(lv.host, rider)?;
     let place = move |o: [i32; 3]| [key[0] + o[0], key[1] + o[1], key[2] + o[2]];
     Some((rider, on.carried.clone(), Box::new(place)))
@@ -538,6 +532,89 @@ pub(crate) fn cart_blocks(
     })?;
     let on = payload(lv.host, rider)?;
     Some((pos, on.m.blocks.iter().map(|(o, _)| *o).collect()))
+}
+
+/// The block of the cart whose contraption's rider is entity `rider` on this level.
+pub(crate) fn cart_key_of(lv: &ServerLevel<'_>, rider: u32) -> Option<[i32; 3]> {
+    CARTS.with_borrow(|c| {
+        c.known.values().find_map(|known| {
+            (known.dim == lv.dim && known.rider.is_some_and(|r| r.id() == rider))
+                .then(|| known.pos.map(|v| v.floor() as i32))
+        })
+    })
+}
+
+/// The rider carrying the contraption of the cart in block `key`.
+fn rider_at(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<EntityRef> {
+    CARTS.with_borrow(|c| {
+        c.known.values().find_map(|known| {
+            (known.dim == lv.dim && known.pos.map(|v| v.floor() as i32) == key)
+                .then_some(known.rider)
+                .flatten()
+        })
+    })
+}
+
+/// The blocks of the structure on the cart in block `key`, with their states, by offset.
+pub(crate) fn cart_states(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+) -> Option<Vec<([i32; 3], BlockState)>> {
+    let rider = rider_at(lv, key)?;
+    let on = payload(lv.host, rider)?;
+    Some(
+        on.m.blocks
+            .iter()
+            .filter_map(|(o, s)| Some((*o, super::car_state(*s)?)))
+            .collect(),
+    )
+}
+
+/// The blocks of the structure on the cart in block `key` at these offsets are now these states
+/// (`setContraptionBlockData`): its rider keeps them, and its clients get them.
+pub(crate) fn set_cart_states(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    changed: &[([i32; 3], BlockState)],
+) {
+    let Some(rider) = rider_at(lv, key) else {
+        return;
+    };
+    let Some(mut on) = payload(lv.host, rider) else {
+        return;
+    };
+    let m = Arc::make_mut(&mut on);
+    for (at, s) in changed {
+        if let Some(e) = m.m.blocks.iter_mut().find(|(o, _)| o == at) {
+            e.1 = super::car_id(*s);
+        }
+    }
+    save_rider(lv.host, rider, on);
+}
+
+/// `f` on what the block entities of the structure on the cart in block `key` hold, lent under
+/// the key it gives `f` as its actors' ticks lend it; kept by its rider again after, and sent
+/// to its clients.
+pub(crate) fn with_cart_held<R>(
+    lv: &mut ServerLevel<'_>,
+    key: [i32; 3],
+    f: impl FnOnce(&mut ServerLevel<'_>, [i32; 3]) -> R,
+) -> Option<R> {
+    use crate::glue::contraptions::actors;
+    let rider = rider_at(lv, key)?;
+    let mut on = payload(lv.host, rider)?;
+    let (dim, lent) = (lv.dim, held_key(on.cart));
+    actors::lend_storage(dim, lent, on.storage.clone());
+    actors::storage_from_nbt(lv, lent, on.held.as_ref());
+    let r = f(lv, lent);
+    let back = actors::lent_back(dim, lent);
+    let held = actors::held_to_nbt(lv, lent);
+    let m = Arc::make_mut(&mut on);
+    m.storage = back;
+    m.held = held;
+    save_rider(lv.host, rider, on);
+    actors::mark_dirty(dim, lent);
+    Some(r)
 }
 
 /// What [`take_cart_carried`] took, changed by its controls, goes back to the same rider.

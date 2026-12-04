@@ -1660,24 +1660,27 @@ fn ray_box(eye: [f64; 3], target: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Opt
 
 /// The block a client's ray meets on a structure it draws.
 struct Picked {
+    /// The anchor that draws it; a cart's, where its actors keep their state.
     anchor: [i32; 3],
+    /// The entity drawing it: a cart's contraption rider.
+    cart: Option<u32>,
     local: [i32; 3],
     /// Whether it is contraption controls.
     controls: bool,
     /// Where the ray meets it, from the block's corner in the structure's own frame.
     hit: [f64; 3],
+    /// The structure's blocks by offset, as this client draws them.
+    blocks: Vec<([i32; 3], BlockState)>,
 }
 
 /// `ContraptionHandlerClient.getRayInputs` and `rayTraceContraption`: the nearest block on a
-/// structure this client draws (gliding, turning or an elevator) whose outline shape
-/// (`getShape`) the player's ray (as far as they reach, or to the block the crosshair is on)
-/// meets, its ray turned back into the structure's own frame; with `controls_only`, the nearest
-/// contraption controls block, as a whole block. None while the crosshair is on an entity.
+/// structure this client draws (gliding, turning, a clock's hands, an elevator or a cart's)
+/// whose outline shape (`getShape`) the player's ray (as far as they reach, or to the block the
+/// crosshair is on) meets, its ray turned back into the structure's own frame; with
+/// `controls_only`, the nearest contraption controls block of an anchor's structure, as a whole
+/// block. None while the crosshair is on an entity.
 fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     use crate::platform::CrosshairTarget;
-    if SHOWN.with_borrow(HashMap::is_empty) {
-        return None;
-    }
     let (player, camera) = (host.local_player()?, host.camera()?);
     if player.is_spectator(host) == Some(true) {
         return None;
@@ -1704,13 +1707,80 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     }
     let target: [f64; 3] = std::array::from_fn(|i| eye[i] + look[i] * reach);
     let level = player.level(host);
+    let now = level.and_then(|l| l.game_time(host)).map(|t| t as f64);
+    let mut best: Option<(f64, Picked)> = None;
+    // The structure's blocks (offset 0 at `at`), met by the ray in its own frame.
+    let mut consider = |anchor: [i32; 3],
+                        cart: Option<u32>,
+                        blocks: &[Drawn],
+                        at: [f64; 3],
+                        ray: ([f64; 3], [f64; 3])| {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for b in blocks {
+            for i in 0..3 {
+                lo[i] = lo[i].min(at[i] + f64::from(b.at[i]) - 16.0);
+                hi[i] = hi[i].max(at[i] + f64::from(b.at[i]) + 17.0);
+            }
+        }
+        if ray_box(ray.0, ray.1, lo, hi).is_none() {
+            return;
+        }
+        let mut found = None;
+        for b in blocks.iter().filter(|b| !controls_only || is_controls(b)) {
+            let min = [0, 1, 2].map(|i| at[i] + f64::from(b.at[i]));
+            let boxes = if controls_only {
+                vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            } else {
+                let Some(level) = level else { continue };
+                let pos = min.map(|v| v.floor() as i32);
+                let kind = crate::platform::BlockShapeKind::Outline;
+                crate::glue::block_shape(level, host, b.state, pos, kind).unwrap_or_default()
+            };
+            for bx in boxes {
+                let lo = [0, 1, 2].map(|i| min[i] + bx[i]);
+                let hi = [0, 1, 2].map(|i| min[i] + bx[i + 3]);
+                if let Some(t) = ray_box(ray.0, ray.1, lo, hi)
+                    && best.as_ref().is_none_or(|x| t < x.0)
+                    && found
+                        .as_ref()
+                        .is_none_or(|x: &(f64, &Drawn, [f64; 3])| t < x.0)
+                {
+                    let hit = [0, 1, 2].map(|i| ray.0[i] + (ray.1[i] - ray.0[i]) * t - min[i]);
+                    found = Some((t, b, hit));
+                }
+            }
+        }
+        if let Some((t, b, hit)) = found {
+            best = Some((
+                t,
+                Picked {
+                    anchor,
+                    cart,
+                    local: b.at.map(|v| v.round() as i32),
+                    controls: is_controls(b),
+                    hit,
+                    blocks: blocks
+                        .iter()
+                        .map(|b| (b.at.map(|v| v.round() as i32), b.state))
+                        .collect(),
+                },
+            ));
+        }
+    };
+    // A turn by `angle` about `axis` through the anchor's centre, undone.
+    let unturn = |anchor: [i32; 3], axis: Axis, angle: f32| {
+        let c = anchor.map(|v| f64::from(v) + 0.5);
+        move |p: [f64; 3]| {
+            let r = [0, 1, 2].map(|i| p[i] - c[i]);
+            let t = create_engine::actors::turn_vec(r, axis, -f64::from(angle));
+            [0, 1, 2].map(|i| t[i] + c[i])
+        }
+    };
     SHOWN.with_borrow(|s| {
-        let mut best: Option<(f64, Picked)> = None;
         for (anchor, shown) in s {
-            // Offset 0 of the structure in the world, and the ray in its own frame.
-            let (blocks, at, ray) = match (&shown.shape, shown.drawn_at, shown.turned) {
+            match (&shown.shape, shown.drawn_at, shown.turned) {
                 (Shape::Glide { blocks, .. } | Shape::Elevator { blocks, .. }, Some(at), _) => {
-                    (blocks, at, (eye, target))
+                    consider(*anchor, None, blocks, at, (eye, target));
                 }
                 (
                     Shape::Turn {
@@ -1726,66 +1796,73 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
                 ) => {
                     // Without actors its angle is drawn by `spin`: the angle now, as `submit`.
                     let Some((axis, angle)) = turned.or_else(|| {
-                        let now = level?.game_time(host)? as f64;
-                        let t = rpm * 0.3 * (now - since) as f32;
+                        let t = rpm * 0.3 * (now? - since) as f32;
                         let held = limit.map_or(t, |l| t.clamp(-l, l));
                         Some((axis_enum(*axis), (angle + held) % 360.0))
                     }) else {
                         continue;
                     };
-                    let c = anchor.map(|v| f64::from(v) + 0.5);
-                    let back = |p: [f64; 3]| {
-                        let r = [0, 1, 2].map(|i| p[i] - c[i]);
-                        let t = create_engine::actors::turn_vec(r, axis, -f64::from(angle));
-                        [0, 1, 2].map(|i| t[i] + c[i])
-                    };
-                    (blocks, anchor.map(f64::from), (back(eye), back(target)))
+                    let back = unturn(*anchor, axis, angle);
+                    consider(
+                        *anchor,
+                        None,
+                        blocks,
+                        anchor.map(f64::from),
+                        (back(eye), back(target)),
+                    );
                 }
-                _ => continue,
-            };
-            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-            for b in blocks.iter() {
-                for i in 0..3 {
-                    lo[i] = lo[i].min(at[i] + f64::from(b.at[i]) - 16.0);
-                    hi[i] = hi[i].max(at[i] + f64::from(b.at[i]) + 17.0);
-                }
-            }
-            if ray_box(ray.0, ray.1, lo, hi).is_none() {
-                continue;
-            }
-            for b in blocks.iter().filter(|b| !controls_only || is_controls(b)) {
-                let min = [0, 1, 2].map(|i| at[i] + f64::from(b.at[i]));
-                let boxes = if controls_only {
-                    vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
-                } else {
-                    let Some(level) = level else { continue };
-                    let pos = min.map(|v| v.floor() as i32);
-                    let kind = crate::platform::BlockShapeKind::Outline;
-                    crate::glue::block_shape(level, host, b.state, pos, kind).unwrap_or_default()
-                };
-                for bx in boxes {
-                    let lo = [0, 1, 2].map(|i| min[i] + bx[i]);
-                    let hi = [0, 1, 2].map(|i| min[i] + bx[i + 3]);
-                    if let Some(t) = ray_box(ray.0, ray.1, lo, hi)
-                        && best.as_ref().is_none_or(|x| t < x.0)
+                (
+                    Shape::Clock {
+                        hour,
+                        minute,
+                        axis,
+                        angles,
+                        speeds,
+                        since,
+                    },
+                    ..,
+                ) => {
+                    let Some(now) = now else { continue };
+                    // Each hand at its own angle (`ClockworkContraption`: two structures).
+                    for (blocks, angle, rate) in
+                        [(hour, angles.0, speeds.0), (minute, angles.1, speeds.1)]
                     {
-                        let hit = [0, 1, 2].map(|i| ray.0[i] + (ray.1[i] - ray.0[i]) * t - min[i]);
-                        let local = b.at.map(|v| v.round() as i32);
-                        best = Some((
-                            t,
-                            Picked {
-                                anchor: *anchor,
-                                local,
-                                controls: is_controls(b),
-                                hit,
-                            },
-                        ));
+                        let here = (angle + rate * (now - since) as f32) % 360.0;
+                        let back = unturn(*anchor, axis_enum(*axis), here);
+                        consider(
+                            *anchor,
+                            None,
+                            blocks,
+                            anchor.map(f64::from),
+                            (back(eye), back(target)),
+                        );
                     }
                 }
+                _ => {}
             }
         }
-        best.map(|b| b.1)
-    })
+    });
+    if !controls_only {
+        // A cart's structure, as `OrientedContraptionEntity.applyLocalTransforms` turns it about
+        // its pivot (its anchor block's centre), undone.
+        super::super::trains::for_each_cart(|id, anchor, pivot, turns, blocks| {
+            let back = |p: [f64; 3]| {
+                let mut v = [0, 1, 2].map(|i| p[i] - pivot[i]);
+                for (axis, degrees) in turns {
+                    v = create_engine::actors::turn_vec(v, axis_enum(*axis), -f64::from(*degrees));
+                }
+                v.map(|x| x + 0.5)
+            };
+            consider(
+                anchor,
+                Some(id),
+                blocks,
+                [0.0; 3],
+                (back(eye), back(target)),
+            );
+        });
+    }
+    best.map(|b| b.1)
 }
 
 /// The elevator drawn by `anchor`: its floors, the floor it is called to and the contacts it
@@ -1816,75 +1893,128 @@ fn elevator_of<R>(
 /// (`ContraptionControlsMovingInteraction`); on an elevator it asks for the floor the controls
 /// show when that is not the one called (`elevatorInteraction`: the button pressed only then).
 /// On a lever, a wooden door, trapdoor or fence gate it plays the block's sound here and goes to
-/// the server, which changes the block ([`simple_click`]).
+/// the server, which changes the block ([`simple_click`]); on a deployer or a depot it goes to
+/// the server, which swaps the stacks. A cart's structure's clicks go on [`CART_CHANNEL`].
 pub fn use_key(
     host: &mut dyn ClientHost,
     event: &mut crate::platform::InteractionKeyMappingTriggeredEvent,
 ) -> crate::platform::Flow {
     use crate::platform::{Flow, Hand, InteractionKey};
+    use create_engine::moving_use::Interactor;
     if event.key != InteractionKey::Use || event.hand != Hand::Main || event.cancelled {
         return Flow::Continue;
     }
     let Some(p) = pick(&*host, false) else {
         return Flow::Continue;
     };
-    let mut ints: Vec<i32> = p.anchor.iter().chain(&p.local).copied().collect();
     event.cancelled = true;
+    let send = |host: &mut dyn ClientHost, extra: Option<i32>| {
+        let (channel, ints): (&str, Vec<i32>) = match p.cart {
+            Some(id) => (
+                CART_CHANNEL,
+                std::iter::once(id as i32).chain(p.local).collect(),
+            ),
+            None => (
+                CONTROLS_CHANNEL,
+                p.anchor
+                    .iter()
+                    .chain(&p.local)
+                    .copied()
+                    .chain(extra)
+                    .collect(),
+            ),
+        };
+        let data: Vec<u8> = ints.iter().flat_map(|v| v.to_le_bytes()).collect();
+        super::super::net::send_to_server(host, channel, &data);
+    };
     if !p.controls {
         event.swing_hand = false;
-        let blocks = SHOWN.with_borrow(|s| {
-            let shown = s.get(&p.anchor)?;
-            let (Shape::Turn { blocks, .. }
-            | Shape::Glide { blocks, .. }
-            | Shape::Elevator { blocks, .. }) = &shown.shape
-            else {
-                return None;
-            };
-            Some(
-                blocks
-                    .iter()
-                    .map(|b| (b.at.map(|v| v.round() as i32), b.state))
-                    .collect::<Vec<_>>(),
-            )
-        });
-        let outcome = blocks.and_then(|b| simple_click(&*host, p.local, &b));
-        if let Some(o) = outcome {
-            if let Some((sound, pitch)) = o.sound
-                && let Some(feet) = host
-                    .local_player()
-                    .and_then(|me| me.entity().position(&*host))
-            {
-                let roll = CLICK_RNG.with_borrow_mut(|r| r.next_float());
-                let at = feet.map(|v| v.floor() + 0.5);
-                let play =
-                    crate::platform::SoundPlay::at(sound, crate::platform::SoundSource::Blocks, at)
+        match interactor_of(&*host, p.local, &p.blocks) {
+            Some(Interactor::Simple(_)) => {
+                if let Some(o) = simple_click(&*host, p.local, &p.blocks) {
+                    if let Some((sound, pitch)) = o.sound
+                        && let Some(feet) = host
+                            .local_player()
+                            .and_then(|me| me.entity().position(&*host))
+                    {
+                        let roll = CLICK_RNG.with_borrow_mut(|r| r.next_float());
+                        let at = feet.map(|v| v.floor() + 0.5);
+                        let play = crate::platform::SoundPlay::at(
+                            sound,
+                            crate::platform::SoundSource::Blocks,
+                            at,
+                        )
                         .with_volume(create_engine::moving_use::VOLUME)
                         .with_pitch(pitch.value(roll));
-                host.play_local_sound(&play, 0);
+                        host.play_local_sound(&play, 0);
+                    }
+                    send(host, None);
+                }
             }
-            let data: Vec<u8> = ints.iter().flat_map(|v| v.to_le_bytes()).collect();
-            super::super::net::send_to_server(host, CONTROLS_CHANNEL, &data);
+            Some(Interactor::Deployer | Interactor::Depot) => send(host, None),
+            _ => {}
         }
         return Flow::Cancel;
     }
-    let elevator = elevator_of(p.anchor, |view, _| {
-        actor_draw::with_controls(p.anchor, p.local, |a| {
-            let sel = view.select(&mut a.index);
-            (sel.target_y != view.target).then(|| {
-                a.press();
-                sel.target_y
+    let elevator = p.cart.map_or_else(
+        || {
+            elevator_of(p.anchor, |view, _| {
+                actor_draw::with_controls(p.anchor, p.local, |a| {
+                    let sel = view.select(&mut a.index);
+                    (sel.target_y != view.target).then(|| {
+                        a.press();
+                        sel.target_y
+                    })
+                })
             })
-        })
-    });
+        },
+        |_| None,
+    );
     match elevator {
-        Some(Some(y)) => ints.push(y),
-        Some(None) => {}
-        None => actor_draw::with_controls(p.anchor, p.local, |a| a.press()),
+        Some(Some(y)) => send(host, Some(y)),
+        Some(None) => send(host, None),
+        None => {
+            actor_draw::with_controls(p.anchor, p.local, |a| a.press());
+            send(host, None);
+        }
     }
-    let data: Vec<u8> = ints.iter().flat_map(|v| v.to_le_bytes()).collect();
-    super::super::net::send_to_server(host, CONTROLS_CHANNEL, &data);
     event.swing_hand = true;
     Flow::Cancel
+}
+
+/// The `MovingInteractionBehaviour` of the block at `local` among `blocks`.
+fn interactor_of(
+    host: &dyn Host,
+    local: [i32; 3],
+    blocks: &[([i32; 3], BlockState)],
+) -> Option<create_engine::moving_use::Interactor> {
+    let state = blocks.iter().find(|(o, _)| *o == local)?.1;
+    let text = host.block_state_string(state)?;
+    let (name, _) = states::split(&text);
+    let block = states::id(state)
+        .and_then(super::create_info)
+        .map(|(b, _)| b);
+    create_engine::moving_use::interactor(name, block, |tag| {
+        crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
+    })
+}
+
+/// The channel a client's click on a block of a cart's structure goes to the server on: the
+/// cart's contraption rider's entity id and the block's offset in its structure, four ints.
+pub const CART_CHANNEL: &str = "create:cart_contraption_click";
+
+/// A cart click's rider and offset.
+pub fn decode_cart_click(data: &[u8]) -> Option<(u32, [i32; 3])> {
+    let v: Vec<i32> = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| i32::from_le_bytes(*b))
+        .collect();
+    match v[..] {
+        [id, x, y, z] => Some((id as u32, [x, y, z])),
+        _ => None,
+    }
 }
 
 thread_local! {
@@ -1934,7 +2064,8 @@ pub(crate) fn simple_click(
 }
 
 /// The block at offset `local` of the structure the anchor at `anchor` draws is now `text`: its
-/// clients draw it so (`setContraptionBlockData`, which sends the new block to them).
+/// clients draw it so (`setContraptionBlockData`, which sends the new block to them). A clock's
+/// minute hand is its second list.
 pub(super) fn restate(lv: &mut ServerLevel<'_>, anchor: [i32; 3], local: [i32; 3], text: &str) {
     let Some(entity) = lv.host.block_entity(lv.level, anchor) else {
         return;
@@ -1945,19 +2076,55 @@ pub(super) fn restate(lv: &mut ServerLevel<'_>, anchor: [i32; 3], local: [i32; 3
     let Some(Tag::Compound(c)) = data.get_mut(&KEY.into()) else {
         return;
     };
-    let Some(Tag::IntArray(at)) = c.get(&"Blocks".into()) else {
+    let found = ["", "2"].into_iter().find_map(|suffix| {
+        let Some(Tag::IntArray(at)) = c.get(&format!("Blocks{suffix}").as_str().into()) else {
+            return None;
+        };
+        Some((suffix, at.chunks(3).position(|o| o == local)?))
+    });
+    let Some((suffix, i)) = found else {
         return;
     };
-    let Some(i) = at.chunks(3).position(|o| o == local) else {
-        return;
-    };
-    let Some(Tag::List(list)) = c.get_mut(&"States".into()) else {
+    let Some(Tag::List(list)) = c.get_mut(&format!("States{suffix}").as_str().into()) else {
         return;
     };
     let Some(slot) = list.get_mut(i) else {
         return;
     };
     *slot = Tag::String(text.into());
+    c.insert(
+        "Rev".into(),
+        Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
+    );
+    let _ = entity.replace_data(&mut *lv.host, data);
+}
+
+/// What the block entities of contraption `key`, which the anchor at `anchor` draws, hold
+/// changed: its clients draw them anew (`Contraption.updateTags`).
+pub(super) fn reshow_entities(lv: &mut ServerLevel<'_>, anchor: [i32; 3], key: [i32; 3]) {
+    let mut shown = super::actors::shown_entities(lv, key);
+    let Some(entity) = lv.host.block_entity(lv.level, anchor) else {
+        return;
+    };
+    let Some(mut data) = entity.data(&*lv.host) else {
+        return;
+    };
+    let Some(Tag::Compound(c)) = data.get_mut(&KEY.into()) else {
+        return;
+    };
+    for suffix in ["", "2"] {
+        let Some(Tag::IntArray(at)) = c.get(&format!("Blocks{suffix}").as_str().into()) else {
+            continue;
+        };
+        let list: Vec<Tag> = at
+            .chunks(3)
+            .map(|o| {
+                let o = [o[0], o[1], o[2]];
+                Tag::Compound(shown.remove(&o).unwrap_or_default())
+            })
+            .collect();
+        c.insert(format!("Entities{suffix}").as_str().into(), Tag::List(list));
+    }
     c.insert(
         "Rev".into(),
         Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),

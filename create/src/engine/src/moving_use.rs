@@ -4,6 +4,10 @@
 //! are in the tag), and the wooden trapdoors and fence gates (both `TrapdoorMovingInteraction`).
 //! The click cycles the block's `powered` or `open` in the structure and plays the sound at the
 //! player; doors and trapdoors change the structure's collision (`updateColliders`).
+//!
+//! The other behaviours Create registers on its own blocks are here too: contraption controls
+//! (`ContraptionControlsMovingInteraction`), a deployer's (`DeployerMovingInteraction`) and a
+//! depot's (`MountedDepotInteractionBehaviour`).
 
 /// A block of the structure as the rule reads it: its id and its state's properties.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +51,64 @@ pub fn simple(name: &str, in_tag: impl Fn(&str) -> bool) -> Option<Simple> {
     }
     None
 }
+
+/// A block's `MovingInteractionBehaviour` (`Contraption.interactors`), which
+/// `AbstractContraptionEntity.handlePlayerInteraction` asks before its mounted storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interactor {
+    Simple(Simple),
+    Controls,
+    Deployer,
+    Depot,
+}
+
+/// The behaviour of the block `name` (`block` when it is Create's): Create's own blocks by their
+/// registration (`AllBlocks`: `interactionBehaviour`), then [`simple`]'s.
+pub fn interactor(
+    name: &str,
+    block: Option<crate::Block>,
+    in_tag: impl Fn(&str) -> bool,
+) -> Option<Interactor> {
+    match block {
+        Some(crate::Block::ContraptionControls) => Some(Interactor::Controls),
+        Some(crate::Block::Deployer) => Some(Interactor::Deployer),
+        Some(crate::Block::Depot) => Some(Interactor::Depot),
+        _ => simple(name, in_tag).map(Interactor::Simple),
+    }
+}
+
+/// What `DeployerMovingInteraction` does with a click on a riding deployer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployerClick {
+    /// A wrench: its mode turns over (`Mode` in its data).
+    Mode(crate::deployer::Mode),
+    /// Anything else, an empty hand too: the player's stack and the deployer's swap.
+    Swap,
+}
+
+/// `DeployerMovingInteraction.handlePlayerInteraction` for a deployer in `mode`.
+pub fn deployer_click(wrench: bool, mode: crate::deployer::Mode) -> DeployerClick {
+    use crate::deployer::Mode;
+    if wrench {
+        DeployerClick::Mode(if mode == Mode::Punch {
+            Mode::Use
+        } else {
+            Mode::Punch
+        })
+    } else {
+        DeployerClick::Swap
+    }
+}
+
+/// `MountedDepotInteractionBehaviour`: the depot's stack and the player's swap, unless both are
+/// empty (a click that changes nothing, still handled).
+pub fn depot_swaps(depot_empty: bool, hand_empty: bool) -> bool {
+    !(depot_empty && hand_empty)
+}
+
+/// `AllSoundEvents.DEPOT_PLOP` (`ITEM_FRAME_ADD_ITEM` at .25 and 1.25), played at the depot's
+/// block where it is now.
+pub const DEPOT_PLOP: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 1.25);
 
 /// A sound's pitch: as given, or `random.nextFloat() * 0.1 + 0.9`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,6 +310,51 @@ mod tests {
             })
         };
         click(kind, at, &read)
+    }
+
+    #[test]
+    fn create_blocks_take_their_own_behaviours_first() {
+        use crate::Block;
+        let none = |_: &str| false;
+        assert_eq!(
+            interactor("create:deployer", Some(Block::Deployer), none),
+            Some(Interactor::Deployer)
+        );
+        assert_eq!(
+            interactor("create:depot", Some(Block::Depot), none),
+            Some(Interactor::Depot)
+        );
+        assert_eq!(
+            interactor("create:contraption_controls", Some(Block::ContraptionControls), none),
+            Some(Interactor::Controls)
+        );
+        assert_eq!(
+            interactor("minecraft:lever", None, none),
+            Some(Interactor::Simple(Simple::Lever))
+        );
+        assert_eq!(interactor("minecraft:chest", None, none), None);
+    }
+
+    #[test]
+    fn a_wrench_turns_a_deployer_over_and_anything_else_swaps() {
+        use crate::deployer::Mode;
+        assert_eq!(
+            deployer_click(true, Mode::Use),
+            DeployerClick::Mode(Mode::Punch)
+        );
+        assert_eq!(
+            deployer_click(true, Mode::Punch),
+            DeployerClick::Mode(Mode::Use)
+        );
+        assert_eq!(deployer_click(false, Mode::Punch), DeployerClick::Swap);
+    }
+
+    #[test]
+    fn a_depot_swaps_unless_both_are_empty() {
+        assert!(!depot_swaps(true, true));
+        assert!(depot_swaps(false, true));
+        assert!(depot_swaps(true, false));
+        assert!(depot_swaps(false, false));
     }
 
     #[test]
