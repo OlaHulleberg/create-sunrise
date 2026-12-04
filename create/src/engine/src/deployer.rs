@@ -644,8 +644,8 @@ pub fn fake_position(pos: [i32; 3], facing: Dir, activated: bool) -> [f64; 3] {
 }
 
 /// `DeployerBlockEntity.discardPlayer` of a removed deployer: what its fake player drops, its
-/// inventory (`dropAll`: the hand, then each slot) and then its overflow, each from 0.3 below its
-/// eyes (`Player.drop`).
+/// inventory (`dropAll`: the hand, then each slot) and then its overflow, each thrown
+/// (`thrown_drop`).
 pub fn discarded(d: &Deployer, overflow: Vec<Stack>) -> Vec<Stack> {
     let mut out: Vec<Stack> = d.held_stack().into_iter().collect();
     out.extend(d.inventory.iter().map(|(_, s)| s.clone()));
@@ -653,8 +653,21 @@ pub fn discarded(d: &Deployer, overflow: Vec<Stack>) -> Vec<Stack> {
     out
 }
 
-/// How far below the fake player's eyes a stack it drops starts (`Player.drop`).
-pub const DROP_BELOW_EYES: f64 = 0.3;
+/// Where a stack the fake player at `eyes` throws starts and how fast it flies
+/// (`Player.drop(stack, true, false)`, `LivingEntity.createItemStackToDrop`): 0.3F below its eyes,
+/// thrown `power * 0.5` along `angle * TAU` with a rise of 0.2F, from two `nextFloat` draws.
+pub fn thrown_drop(eyes: [f64; 3], power: f32, angle: f32) -> ([f64; 3], [f64; 3]) {
+    let power = power * 0.5;
+    let angle = angle * (std::f32::consts::PI * 2.0);
+    (
+        [eyes[0], eyes[1] - f64::from(0.3_f32), eyes[2]],
+        [
+            f64::from(-crate::place::mth_sin(angle) * power),
+            f64::from(0.2_f32),
+            f64::from(crate::place::mth_cos(angle) * power),
+        ],
+    )
+}
 
 /// The block the fake player reaches (`activate`'s `clickedPos`): two ahead of the deployer.
 pub fn clicked(pos: [i32; 3], facing: Dir) -> [i32; 3] {
@@ -902,6 +915,18 @@ fn take<'a>(data: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thrown_drop_starts_below_the_eyes_and_flies_along_the_drawn_angle() {
+        // Angle a quarter turn: sin 1, cos ~0 (the table's cos of 90 degrees is a hair above 0).
+        let (at, motion) = thrown_drop([4.5, 70.5, -2.5], 1.0, 0.25);
+        assert_eq!(at, [4.5, 70.5 - f64::from(0.3_f32), -2.5]);
+        assert!((motion[0] + 0.5).abs() < 1e-3);
+        assert_eq!(motion[1], f64::from(0.2_f32));
+        assert!(motion[2].abs() < 1e-3 && motion[2] >= 0.0);
+        // No power: it drops straight up from the spot.
+        assert_eq!(thrown_drop([0.0; 3], 0.0, 0.7).1[0], 0.0);
+    }
 
     fn cog() -> Recipe {
         Recipe {
