@@ -6,7 +6,9 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, face_of, flag, prop, with, with_props};
 use crate::glue::names::Named as _;
-use crate::platform::{BlockShapeKind, BlockState, SupportType};
+use crate::platform::{
+    BlockPart, BlockShapeKind, BlockState, LevelHost, LevelTicksHost, SupportType, UpdateShapeEvent,
+};
 use create_engine::Block;
 use create_engine::decor::{self, Side};
 use create_engine::kinetics::{Axis, Dir};
@@ -21,11 +23,22 @@ pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
     };
     let host = &*lv.host;
     let text = super::state_text(host, state);
-    let (name, props) = states::split(&text);
-    let get = |k: &str| props.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
     let empty = crate::glue::block_shape(lv.level, host, state, p, BlockShapeKind::Collision)
         .is_none_or(|s| s.is_empty());
     let bracket = with(lv.dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
+    let full_face = lv
+        .level
+        .block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full)
+        == Some(true);
+    side_of(d, &text, empty, bracket, full_face)
+}
+
+/// A girder side from the neighbour's state text and what the level says of it: `empty` (its
+/// shape has no box), `bracket` (a bracket on it facing `d`) and `full_face` (a full face
+/// toward `pos`).
+fn side_of(d: Dir, text: &str, empty: bool, bracket: bool, full_face: bool) -> Side {
+    let (name, props) = states::split(text);
+    let get = |k: &str| props.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
     let placard_toward = name == "create:placard"
         && get("facing")
             .and_then(super::dir_named)
@@ -52,14 +65,23 @@ pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
         }),
         toward: bracket || placard_toward,
         holds,
-        full_face: lv
-            .level
-            .block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full)
-            == Some(true),
+        full_face,
         empty,
         chute_down: (name == "create:chute" && get("facing") == Some("down"))
             || name == "create:smart_chute",
     }
+}
+
+/// [`side`] from a shape update's level view. None when the view cannot read the neighbour's
+/// shape: the state is then left as it was.
+fn side_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3], d: Dir) -> Option<Side> {
+    let p = add(pos, d);
+    let state = level.block_state(p)?;
+    let text = level.state_string(state).unwrap_or_default();
+    let empty = level.collision_shape(p)?.is_empty();
+    let full_face = level.block_face_sturdy(p, face_of(d.opposite()), SupportType::Full)?;
+    let bracket = with(dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
+    Some(side_of(d, &text, empty, bracket, full_face))
 }
 
 /// A girdable track (`create:track`) above beside `pos` across `d`'s axis, running along it
@@ -79,6 +101,36 @@ pub(super) fn track_beside(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool 
         lv.block_state(p).is_some_and(|s| {
             s.block().name(&*lv.host) == "create:track"
                 && prop(&*lv.host, s, "shape").as_deref() == Some(want)
+        })
+    })
+}
+
+/// [`track_beside`] from a shape update's level view.
+fn track_beside_at(level: &dyn LevelHost, pos: [i32; 3], d: Dir) -> bool {
+    let axis = d.axis();
+    if axis == Axis::Y {
+        return false;
+    }
+    let across = if axis == Axis::X { Axis::Z } else { Axis::X };
+    let want = if axis == Axis::X { "xo" } else { "zo" };
+    [true, false].into_iter().any(|positive| {
+        let p = add(
+            [pos[0], pos[1] + 1, pos[2]],
+            Dir::from_axis(across, positive),
+        );
+        level.block_state(p).is_some_and(|s| {
+            level.state_block(s) == Some("create:track")
+                && level
+                    .state_string(s)
+                    .and_then(|text| {
+                        let (_, props) = states::split(&text);
+                        props
+                            .iter()
+                            .find(|(k, _)| *k == "shape")
+                            .map(|(_, v)| (*v).to_owned())
+                    })
+                    .as_deref()
+                    == Some(want)
         })
     })
 }
@@ -142,7 +194,7 @@ pub(super) fn place(lv: &mut ServerLevel<'_>, pos: [i32; 3], clicked: Dir) {
 }
 
 /// A girder or encased shaft shapes itself again after its neighbours changed: every side, as
-/// `updateShape` for each (the hook doesn't say which neighbour it was).
+/// `updateFromNeighbourShapes` does for a placement or a lost bracket.
 pub(super) fn reshape(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -186,6 +238,72 @@ pub(super) fn reshape(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             }
         }
         _ => {}
+    }
+}
+
+/// A girder's or encased shaft's shape after the neighbour on one side changed
+/// (`GirderBlock.updateShape`, `GirderEncasedShaftBlock.updateShape`).
+pub(super) struct GirderPart;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for GirderPart {
+    fn update_shape(
+        &self,
+        level: &mut dyn LevelTicksHost,
+        event: &mut UpdateShapeEvent,
+    ) -> Option<BlockState> {
+        let view: &dyn LevelHost = level;
+        let (block, info) = states::level_info(view, event.state)?;
+        let dim = super::super::world::level_index(event.dimension.key().id())?;
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let changed = Dir::ALL[event.direction as usize];
+        let text = view.state_string(event.state).unwrap_or_default();
+        let (_, own) = states::split(&text);
+        let props = |k: &str| own.iter().any(|(a, v)| *a == k && *v == "true");
+        let set = |props: &[(&str, &str)]| {
+            props
+                .iter()
+                .try_fold(event.state, |s, (k, v)| view.state_with_property(s, k, v))
+        };
+        let next = match block {
+            Block::MetalGirder => {
+                let [a, b] = [true, false].map(|p| Dir::from_axis(changed.axis(), p));
+                let [sa, sb] = [side_at(view, dim, pos, a)?, side_at(view, dim, pos, b)?];
+                let side = |d: Dir| if d == a { sa } else { sb };
+                let g = decor::update_shape(
+                    girder_of(&info, &props),
+                    changed,
+                    side,
+                    |d| side(d).air || side(d).empty,
+                    |d| track_beside_at(view, pos, d),
+                );
+                set(&[
+                    ("axis", axis_name(g.axis)),
+                    ("x", flag(g.x)),
+                    ("z", flag(g.z)),
+                    ("top", flag(g.top)),
+                    ("bottom", flag(g.bottom)),
+                ])?
+            }
+            Block::MetalGirderEncasedShaft if changed.axis() == Axis::Y => {
+                let held = side_at(view, dim, pos, changed)?;
+                let (top, bottom) = decor::encased_vertical(
+                    (props("top"), props("bottom")),
+                    changed,
+                    &held,
+                    held.air || held.empty,
+                );
+                set(&[("top", flag(top)), ("bottom", flag(bottom))])?
+            }
+            Block::MetalGirderEncasedShaft => event.state,
+            _ => return None,
+        };
+        // Answering skips the block's own `updateShape`, so its water tick is scheduled here
+        // (`Fluids.WATER.getTickDelay`: 5).
+        if props("waterlogged") {
+            level.schedule_fluid_tick(pos, "minecraft:water", 5);
+        }
+        Some(next)
     }
 }
 
