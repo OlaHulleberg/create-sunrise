@@ -9,8 +9,10 @@
 //!
 //! A contraption's chests, barrels, vaults and toolboxes ride with their items (the
 //! contraptions subsystem's mounted storage), which a furnace cart burns coal from, and its glue
-//! goes back with it, turned as its blocks are. Its contraption controls ride it: set off, they
-//! turn their kind of actor off (`/create_debug controls` clicks them, at the cart's block). Couplings are drawn by clients (`coupling_draw`). The assembler's movement
+//! goes back with it, turned as its blocks are. Its blocks take clicks as a moving structure's
+//! do (`contraptions::draw::use_key`): its contraption controls turn their kind of actor off
+//! (`/create_debug controls` clicks them too, at the cart's block), its levers, doors, deployers
+//! and depots work. Couplings are drawn by clients (`coupling_draw`). The assembler's movement
 //! mode is set on its value box (`interaction::values`), or `/create_debug carts mode`.
 //!
 //! A contraption's actors (drills, saws, harvesters, ploughs, rollers, deployers) work as it

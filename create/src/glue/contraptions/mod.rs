@@ -24,18 +24,21 @@
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
 //! - A moving structure's blocks have no step sounds or sprint particles (`contacts`).
-//! - Riders cannot sit on a moving structure's seats (`Contraption.seats`): there is no moving
-//!   entity to ride.
+//! - Opening a moving structure's chests and barrels (`MountedItemStorage.handleInteraction`'s
+//!   chest menu over the carried items): a mod's menu slots can only show a held stack's or an
+//!   entity's items (`MenuSlotPlace`), and a chest menu a mod opens moves nothing on a click.
 //!
-//! The blocks of a structure an anchor draws (piston, gantry, pulley, bearing, windmill,
-//! elevator) are clicked through the client's own raycast of what it draws, turned back into the
-//! structure's frame (`ContraptionHandlerClient`: `draw::use_key`, `draw::scroll`): contraption
-//! controls, levers, wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`); a
-//! click on any other of its blocks does nothing.
+//! The blocks of a structure an anchor draws (piston, gantry, pulley, bearing, windmill, a
+//! clock's hands, elevator) and of a cart's are clicked through the client's own raycast of what
+//! it draws, turned back into the structure's frame (`ContraptionHandlerClient`: `draw::use_key`,
+//! `draw::scroll`), and reach their `MovingInteractionBehaviour`: contraption controls, levers,
+//! wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`), a deployer (a wrench
+//! turns its mode, anything else swaps the player's stack with its) and a depot (its stack and
+//! the player's swap). A click on any other of its blocks does nothing.
 //!
-//! Not ported yet: opening mounted storage, deployers' and depots' clicks, and clicks on a
-//! clock's hands; a minecart's contraption (drawn by display entities) takes contraption
-//! controls with `/create_debug controls`.
+//! Not ported yet: sitting on a moving structure's seats (`Contraption.seats`,
+//! `addSittingPassenger`); a stand-in the server moves to the seat, as a carriage's seats have
+//! (`trains::riding`), would carry the rider.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and

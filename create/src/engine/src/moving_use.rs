@@ -325,7 +325,11 @@ mod tests {
             Some(Interactor::Depot)
         );
         assert_eq!(
-            interactor("create:contraption_controls", Some(Block::ContraptionControls), none),
+            interactor(
+                "create:contraption_controls",
+                Some(Block::ContraptionControls),
+                none
+            ),
             Some(Interactor::Controls)
         );
         assert_eq!(
