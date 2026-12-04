@@ -10,10 +10,26 @@ use super::{info_at, mark_touched};
 use crate::glue::contraptions::actors;
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
-use crate::platform::{BlockClick, Direction, HostBlockStates, ItemStack, Tag};
+use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::Dir;
+
+/// The container above the chute at `pos` tells it when its contents change
+/// (`watch_contents`); true when the watch holds. Repeating it is harmless, and a chute whose
+/// block entity was replaced watches again at its next look.
+fn watch_above(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return false;
+    };
+    entity
+        .watch_contents(
+            &mut *lv.host,
+            BlockPos::new(pos[0], pos[1] + 1, pos[2]),
+            true,
+        )
+        .is_ok()
+}
 
 /// The chute or smart chute at `pos`, with whether it is powered.
 pub fn chute_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Block, bool)> {
@@ -698,7 +714,8 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
             }
             continue;
         }
-        // Create's own containers say when they change; others are looked at again later.
+        // Create's own containers say when they change; any other is watched
+        // (`VersionedInventoryTrackerBehaviour` looks, a version at a time).
         let tells = psi
             || matches!(
                 info_at(lv, above),
@@ -707,6 +724,7 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
                     _
                 )) | Some((Block::SmartChute, _))
             );
+        let watched = !tells && watch_above(lv, pos);
         let smart = block == Block::SmartChute;
         let filter = smart
             .then(|| with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten())
@@ -749,6 +767,11 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
                     let p = &mut w.dims[dim].chute_pulls;
                     if tells {
                         p.sleep(pos);
+                    } else if watched {
+                        // Its notice wakes it at once; the retry still covers storage the API's
+                        // writes give no notice for (a mod's own).
+                        p.sleep(pos);
+                        p.retry(pos, time);
                     } else {
                         p.retry(pos, time);
                     }

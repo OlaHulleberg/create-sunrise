@@ -109,21 +109,23 @@ pub const CHUTE_AMOUNT: u32 = 16;
 /// `SmartChuteBlockEntity.getExtractionAmount` with the filter's default count (64, "up to"):
 /// the filter's count is set on a value board, not ported, so always up to 64.
 pub const SMART_AMOUNT: u32 = 64;
-/// How often an empty chute under a container that does not tell when it changes (a vanilla
-/// chest) looks into it again, in ticks. Create looks every tick, waiting on an inventory version
-/// a vanilla container lacks; a funnel's `defaultExtractionTimer` here. Containers of Create's
-/// own blocks (vaults, depots) wake the chute when their contents change instead.
+/// How often an empty chute under a container that is not Create's looks into it again, in
+/// ticks: a watched one wakes it when it changes, but storage a mod provides itself changes with
+/// no notice. Create looks every tick, waiting on an inventory version a vanilla container lacks;
+/// a funnel's `defaultExtractionTimer` here.
 pub const RETRY: i64 = 8;
 
 /// Empty chutes that may take from the inventory above them (`handleInputFromAbove`): those to
 /// look now (placed, emptied, a neighbour or the inventory changed), those to look again later
-/// (under a container that does not tell when it changes; all wait `RETRY`, so the queue stays in
-/// time order and only its front is looked at), and those asleep until their inventory changes.
-/// Chutes with nothing above them are in none: they cost nothing.
+/// (under a container that is not Create's; all wait `RETRY`, so the queue stays in time order
+/// and only its front is looked at), and those asleep until their inventory changes. Chutes with
+/// nothing above them are in none: they cost nothing.
 #[derive(Default)]
 pub struct Pulls {
     now: Vec<[i32; 3]>,
     later: std::collections::VecDeque<([i32; 3], i64)>,
+    /// The chutes in `later`: each waits there once.
+    waiting: std::collections::HashSet<[i32; 3]>,
     asleep: Vec<[i32; 3]>,
 }
 
@@ -140,15 +142,19 @@ impl Pulls {
         }
     }
 
-    /// Nothing to take now from a container that won't: look again `RETRY` ticks after `now`.
+    /// Nothing to take now from a container that won't: look again `RETRY` ticks after `now`,
+    /// unless it already waits to.
     pub fn retry(&mut self, chute: [i32; 3], now: i64) {
-        self.later.push_back((chute, now + RETRY));
+        if self.waiting.insert(chute) {
+            self.later.push_back((chute, now + RETRY));
+        }
     }
 
     /// The chutes to look at in the tick at `time`, each once.
     pub fn take_due(&mut self, time: i64) -> Vec<[i32; 3]> {
         while self.later.front().is_some_and(|l| l.1 <= time) {
             let (c, _) = self.later.pop_front().expect("a front");
+            self.waiting.remove(&c);
             self.now.push(c);
         }
         if self.now.is_empty() {
@@ -179,6 +185,7 @@ impl Pulls {
     pub fn forget(&mut self, chute: [i32; 3]) {
         self.asleep.retain(|c| *c != chute);
         self.later.retain(|c| c.0 != chute);
+        self.waiting.remove(&chute);
     }
 
     /// A column left the level.
@@ -187,6 +194,7 @@ impl Pulls {
         self.now.retain(|p| !out(p));
         self.asleep.retain(|p| !out(p));
         self.later.retain(|p| !out(&p.0));
+        self.waiting.retain(|p| !out(p));
     }
 
     /// Whether no chute waits for anything (for tests).
@@ -602,6 +610,22 @@ mod tests {
         p.retry([5, 64, 0], 10);
         p.forget([5, 64, 0]);
         assert!(p.is_idle());
+    }
+
+    #[test]
+    fn a_chute_woken_while_it_waits_still_waits_once() {
+        let mut p = Pulls::default();
+        let c = [0, 64, 0];
+        p.sleep(c);
+        p.retry(c, 0);
+        // Its watched chest changed: it looks now, and finds nothing again.
+        p.wake(c);
+        assert_eq!(p.take_due(3), [c]);
+        p.sleep(c);
+        p.retry(c, 3);
+        assert_eq!(p.take_due(8), [c]);
+        assert!(p.is_idle());
+        assert!(p.take_due(11).is_empty());
     }
 
     #[test]

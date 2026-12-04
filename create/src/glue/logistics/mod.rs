@@ -16,9 +16,9 @@
 //!   and items landing on basins, saws and item drains are the processing and fluids
 //!   subsystems'. A sequenced assembly's progress on a stack (processing's `stacks`) goes with
 //!   it onto and off a belt (`belt_stack`).
-//! - Containers that are not Create's (vanilla's, other mods') say nothing to Create when they
-//!   change (`contents_changed` reaches only a block's own parts), so a chute under one looks
-//!   again every `RETRY` ticks.
+//! - Containers that are not Create's (vanilla's, other mods') are watched
+//!   (`block_entity_watch_contents`): a chute under one looks again as soon as its contents
+//!   change, and every `RETRY` ticks for storage whose writes give no notice.
 //! - An arm's points and an ejector's target are chosen with their items as in Create
 //!   (`arms::select_point`, `arms::select_ejector_target`), outlined on their chooser's client,
 //!   and dropped by left-clicking them (`arms::left_click`).
@@ -989,6 +989,17 @@ impl BlockPart for LogisticsBlock {
         let Some(lv) = level_of(host, &dimension) else {
             return;
         };
+        // A chute watching the container above it (`watch_contents`) looks into it again; the
+        // container's own parts heard the notice already.
+        if let Some(observer) = event.observer {
+            if let Some(at) = observer.position(&*lv.host)
+                && chute::chute_at(&lv, at).is_some()
+            {
+                let dim = lv.dim;
+                with_world(|w| w.dims[dim].chute_pulls.wake(at));
+            }
+            return;
+        }
         contents_changed(&lv, [event.pos.x, event.pos.y, event.pos.z]);
     }
 }
