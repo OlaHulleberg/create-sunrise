@@ -387,6 +387,7 @@ impl Subsystem for Contraptions {
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         superglue::render(host, event);
+        draw::submit_carried_boards(host, event);
     }
 
     fn prepare_render_buffers(

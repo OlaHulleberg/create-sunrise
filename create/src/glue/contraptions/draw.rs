@@ -700,6 +700,9 @@ struct Shown {
     /// The axis and angle a turning structure with actors or controls was last drawn at (for
     /// clicks).
     turned: Option<(Axis, f32)>,
+    /// The phases of the spins a kept turning structure (each hand of a clock) was last drawn
+    /// with: each turns to `phase + rate * animation_time`.
+    spun: Vec<f64>,
     /// An elevator's column's floors (`namesList`), and the call and floors its controls were
     /// last set to show (`syncControlDisplays`).
     floors: Vec<create_engine::elevator::Floor>,
@@ -794,9 +797,11 @@ fn is_controls(b: &Drawn) -> bool {
     )
 }
 
-/// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
-/// Whether a tank or boiler in it is still easing to its level, so that what is drawn is not
-/// kept (the other block entities draw the same each frame, or say so themselves).
+/// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest);
+/// `boards_in_world`: its display boards' text is drawn in the world
+/// ([`submit_carried_boards`]), not here. Whether a tank or boiler in it is still easing to its
+/// level, so that what is drawn is not kept (the other block entities draw the same each frame,
+/// or say so themselves).
 pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -804,6 +809,7 @@ pub(crate) fn draw_blocks(
     blocks: &[Drawn],
     actors: Option<&Frame<'_>>,
     lighting: Lighting,
+    boards_in_world: bool,
 ) -> bool {
     let mut animated = false;
     let own = draw.light();
@@ -827,7 +833,9 @@ pub(crate) fn draw_blocks(
         draw.translate(b.at);
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
-        if let (Some((block, _)), Some(entity)) = (b.create, &b.entity) {
+        if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
+            && !(boards_in_world && block == create_engine::Block::DisplayBoard)
+        {
             animated |= draw_carried(host, draw, anchor, b, block, entity);
         }
         draw.block(b.state);
@@ -1188,6 +1196,173 @@ fn draw_bearing_top(
     }
 }
 
+/// A turning structure's turn since `since` at `now`, that turn held where a sequenced turn's
+/// `limit` runs out, and the angle it is at.
+fn turn_at(
+    angle: f32,
+    since: f64,
+    rate: f32,
+    limit: Option<f32>,
+    now: f64,
+) -> (f32, Option<f32>, f32) {
+    let turned = rate * (now - since) as f32;
+    let held = limit.map(|l| turned.clamp(-l, l));
+    (turned, held, (angle + held.unwrap_or(turned)) % 360.0)
+}
+
+/// How far a gliding structure has gone at `now`, free and held at the ends of its range.
+fn glide_at(
+    offset: f32,
+    per_tick: f32,
+    since: f64,
+    clamp: Option<(f32, f32)>,
+    now: f64,
+) -> (f32, f32) {
+    let free = offset + per_tick * (now - since) as f32;
+    let at = clamp.map_or(free, |(lo, hi)| free.clamp(lo, hi));
+    (free, at)
+}
+
+/// An elevator's height between ticks, and where offset 0 of its structure is from `pos`.
+fn elevator_at(e: &Elevator, prev_y: f64, pos: [i32; 3], partial: f32) -> (f64, [f32; 3]) {
+    let y = prev_y + (e.y - prev_y) * f64::from(partial);
+    let origin = [
+        (e.anchor[0] - pos[0]) as f32,
+        (y - f64::from(pos[1])) as f32,
+        (e.anchor[2] - pos[2]) as f32,
+    ];
+    (y, origin)
+}
+
+/// `FlapDisplayRenderer` in `renderBlockEntities` for the display boards on the structures
+/// drawn here, within 64 blocks: their text as world text in its colour and alpha, placed where
+/// the structure is this frame (a kept turn where the game spins it: `phase + rate *
+/// animation_time`), lit by the world's light at the board or full bright when glowing.
+pub(crate) fn submit_carried_boards(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+) {
+    let view = event.view;
+    let now = view.game_time as f64 + f64::from(view.partial_tick);
+    let anim = view.animation_time;
+    let cam = view.camera.position;
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let carried = super::actors::SHOWN_CARRIED;
+    let mut boards: Vec<(WorldPose, BlockState, Compound, [f32; 3])> = Vec::new();
+    SHOWN.with_borrow(|s| {
+        for (anchor, shown) in s {
+            if level.block_state(host, *anchor).is_none() {
+                continue;
+            }
+            let mut add = |pose: WorldPose, blocks: &[Drawn]| {
+                for b in blocks {
+                    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
+                        continue;
+                    }
+                    if let Some(Tag::Compound(c)) =
+                        b.entity.as_ref().and_then(|e| e.get(&carried.into()))
+                    {
+                        boards.push((pose, b.state, c.clone(), b.at));
+                    }
+                }
+            };
+            let spun = |i: usize, rate: f32| {
+                shown
+                    .spun
+                    .get(i)
+                    .map(|phase| ((phase + anim * f64::from(rate)) % 360.0) as f32)
+            };
+            match &shown.shape {
+                Shape::Turn {
+                    blocks,
+                    axis,
+                    angle,
+                    since,
+                    rpm,
+                    limit,
+                } => {
+                    let rate = rpm * 0.3;
+                    let here = spun(0, rate)
+                        .unwrap_or_else(|| turn_at(*angle, *since, rate, *limit, now).2);
+                    add(WorldPose::turned(*anchor, *axis, here), blocks);
+                }
+                Shape::Clock {
+                    hour,
+                    minute,
+                    axis,
+                    angles,
+                    speeds,
+                    since,
+                } => {
+                    for (i, (blocks, angle, rate)) in
+                        [(hour, angles.0, speeds.0), (minute, angles.1, speeds.1)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let here =
+                            spun(i, rate).unwrap_or_else(|| angle + rate * (now - since) as f32);
+                        add(WorldPose::turned(*anchor, *axis, here), blocks);
+                    }
+                }
+                Shape::Glide {
+                    blocks,
+                    origin,
+                    dir,
+                    offset,
+                    per_tick,
+                    since,
+                    clamp,
+                    ..
+                } => {
+                    let at = glide_at(*offset, *per_tick, *since, *clamp, now).1;
+                    let shift = [0, 1, 2].map(|i| origin[i] + dir[i] * at);
+                    add(WorldPose::translated(*anchor, shift), blocks);
+                }
+                Shape::Elevator {
+                    blocks, e, prev_y, ..
+                } => {
+                    let origin = elevator_at(e, *prev_y, *anchor, view.partial_tick).1;
+                    add(WorldPose::translated(*anchor, origin), blocks);
+                }
+            }
+        }
+    });
+    for (pose, state, c, at) in boards {
+        let cell = pose.cell(at);
+        let d2: f64 = (0..3)
+            .map(|i| (cam[i] - f64::from(cell[i]) - 0.5).powi(2))
+            .sum();
+        if d2 > 4096.0 {
+            continue;
+        }
+        let draw = &mut *event.draw;
+        let texts = {
+            let draw = &*draw;
+            crate::glue::display::client::carried_board_texts(
+                host,
+                state,
+                &c,
+                view.game_time,
+                |s| draw.text_width(&crate::platform::Text::literal(s)),
+            )
+        };
+        let Some(texts) = texts else {
+            continue;
+        };
+        let light = crate::glue::display::client::light_at(host, &level, cell);
+        let base = pose.local * create_engine::math::Mat4::from_translation(at.into());
+        crate::glue::display::client::draw_world_texts(
+            draw,
+            pose.anchor.map(f64::from),
+            &base,
+            &texts,
+            light,
+        );
+    }
+}
+
 /// Draws the anchor's structure and its bearing top, if it has one.
 fn submit(
     host: &dyn ClientHost,
@@ -1213,6 +1388,7 @@ fn submit(
                     shape,
                     drawn_at: None,
                     turned: None,
+                    spun: Vec::new(),
                     floors: Vec::new(),
                     synced: None,
                 },
@@ -1239,13 +1415,11 @@ fn submit(
                 limit,
             } => {
                 let rate = rpm * 0.3;
-                let turned = rate * (now - since) as f32;
-                // A sequenced turn is held where its limit runs out.
-                let held = limit.map(|l| turned.clamp(-l, l));
-                let here = (angle + held.unwrap_or(turned)) % 360.0;
+                let (turned, held, here) = turn_at(*angle, *since, rate, *limit, now);
                 let world_pose = WorldPose::turned(pos, *axis, here);
                 if view.is_some() || held.is_some() {
                     // Actors and sequenced turns need a fresh pose every frame.
+                    shown.spun.clear();
                     let frame = if let Some(view) = &view {
                         let axis = axis_enum(*axis);
                         let stopped = held.is_some_and(|h| h != turned);
@@ -1276,14 +1450,16 @@ fn submit(
                         blocks,
                         frame.as_ref(),
                         Lighting::Sampled(world_pose),
+                        true,
                     );
                     draw.pop();
                 } else {
                     // A steady turn is kept and spun by the game, which lights it where it turns.
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
+                    shown.spun = vec![phase];
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host, true);
                     draw.still();
                     if !animated {
                         draw.keep();
@@ -1299,17 +1475,19 @@ fn submit(
                 since,
             } => {
                 let mut animated = false;
+                shown.spun.clear();
                 for (is_hour, blocks, angle, rate) in [
                     (true, hour, angles.0, speeds.0),
                     (false, minute, angles.1, speeds.1),
                 ] {
                     let here = angle + rate * (now - since) as f32;
                     let phase = (f64::from(here) - anim * f64::from(rate)) % 360.0;
+                    shown.spun.push(phase);
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
-                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host, true);
                     draw.still();
                 }
                 if !animated {
@@ -1326,11 +1504,7 @@ fn submit(
                 clamp,
                 rope,
             } => {
-                let free = offset + per_tick * (now - since) as f32;
-                let mut at = free;
-                if let Some((lo, hi)) = clamp {
-                    at = at.clamp(*lo, *hi);
-                }
+                let (free, at) = glide_at(*offset, *per_tick, *since, *clamp, now);
                 let shift = [0, 1, 2].map(|i| origin[i] + dir[i] * at);
                 shown.drawn_at = Some([0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(shift[i])));
                 // Held at an end of its range, it doesn't move.
@@ -1356,6 +1530,7 @@ fn submit(
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, shift)),
+                    true,
                 );
                 draw.pop();
                 // The magnet and rope down to it.
@@ -1370,12 +1545,7 @@ fn submit(
                 target,
                 ..
             } => {
-                let y = prev_y + (e.y - prev_y) * f64::from(draw.partial());
-                let origin = [
-                    (e.anchor[0] - pos[0]) as f32,
-                    (y - f64::from(pos[1])) as f32,
-                    (e.anchor[2] - pos[2]) as f32,
-                ];
+                let (y, origin) = elevator_at(e, *prev_y, pos, draw.partial());
                 shown.drawn_at = Some([0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(origin[i])));
                 let floors = super::lifts::floors_of(data);
                 if floors != shown.floors {
@@ -1409,6 +1579,7 @@ fn submit(
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, origin)),
+                    true,
                 );
                 draw.pop();
                 // The magnet a block over its anchor, and the belt up to the pulley.
