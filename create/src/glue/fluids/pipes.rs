@@ -1,7 +1,6 @@
 //! Pipes and pumps (`FluidPropagator`, `FluidNetwork`), boilers and steam engines, and tank
 //! blocks' states.
 
-use super::super::processing;
 use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::{all, flag, info_at, plumbing, replaceable, state_with};
@@ -14,14 +13,15 @@ use create_engine::kinetics::Dir;
 use create_engine::tank::Fluid;
 
 /// What a block is to the pipes (`FluidPropagator`): a pipe and its open sides, a pump and its
-/// facing, a tank, open space a pipe may end in, or neither.
-pub(super) fn pipe_cell(lv: &ServerLevel<'_>, p: [i32; 3]) -> Cell {
+/// facing, a fluid handler, open space a pipe may end in, or neither.
+pub(super) fn pipe_cell(lv: &mut ServerLevel<'_>, p: [i32; 3]) -> Cell {
     pipe_cell_toward(lv, p, None)
 }
 
 /// [`pipe_cell`] of the block at `p` entered by way `toward` from a pipe: open space is an open
-/// end only as `FluidPropagator.isOpenEnd` says, by its face toward the pipe.
-pub(super) fn pipe_cell_toward(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> Cell {
+/// end only as `FluidPropagator.isOpenEnd` says, by its face toward the pipe. A block whose
+/// `FLUIDS` answers on that face is a fluid handler (`FluidPropagator.hasFluidCapability`).
+pub(super) fn pipe_cell_toward(lv: &mut ServerLevel<'_>, p: [i32; 3], toward: Option<Dir>) -> Cell {
     if !lv.is_loaded(p) {
         return Cell::Solid;
     }
@@ -29,9 +29,19 @@ pub(super) fn pipe_cell_toward(lv: &ServerLevel<'_>, p: [i32; 3], toward: Option
         return match block {
             Block::FluidPipe => Cell::Pipe(pipe_sides_at(lv, p)),
             Block::MechanicalPump => info.facing.map_or(Cell::Solid, Cell::Pump),
-            Block::FluidTank | Block::Spout | Block::ItemDrain | Block::Basin => Cell::Tank,
+            Block::FluidTank | Block::Spout | Block::ItemDrain | Block::Basin => {
+                let side = toward.map(Dir::opposite);
+                if create_engine::fluid_handler::answers(block, side, None) {
+                    Cell::Tank
+                } else {
+                    Cell::Solid
+                }
+            }
             b => plumbing::plumbing_cell(lv, b, &info, p).unwrap_or(Cell::Solid),
         };
+    }
+    if super::reach::handler(lv, p, toward.map(Dir::opposite)).is_some() {
+        return Cell::Tank;
     }
     if lv.block_state(p).is_some_and(|state| {
         fluids::vanilla_target(
@@ -110,9 +120,10 @@ pub(super) fn connect_pipe(lv: &mut ServerLevel<'_>, pos: [i32; 3], preferred: O
         return;
     };
     let previous = pipe_sides_of(lv, state);
+    let cells = Dir::ALL.map(|d| pipe_cell_toward(lv, super::offset(pos, d), Some(d)));
     let sides = fluids::pipe_sides(
         previous,
-        |d| pipe_cell(lv, super::offset(pos, d)),
+        |d| cells[d as usize],
         preferred.unwrap_or(Dir::North),
     );
     if sides == previous && preferred.is_none() {
@@ -166,7 +177,7 @@ pub(crate) fn tick_pipes(lv: &mut ServerLevel<'_>) {
             with_world(|w| w.speed(dim, p)).flatten().unwrap_or(0.),
         );
     }
-    transport.prepare(&TransportHost(lv));
+    transport.prepare(&mut TransportHost(lv));
     put_transport(dim, transport);
 }
 
@@ -225,7 +236,7 @@ impl Host for TransportHost<'_, '_> {
     fn time(&self) -> i64 {
         self.0.game_time()
     }
-    fn cell(&self, p: [i32; 3], d: Dir) -> Cell {
+    fn cell(&mut self, p: [i32; 3], d: Dir) -> Cell {
         pipe_cell_toward(self.0, p, Some(d))
     }
     fn loaded(&self, p: [i32; 3]) -> bool {
@@ -236,7 +247,7 @@ impl Host for TransportHost<'_, '_> {
             .flatten()
             .unwrap_or(0.)
     }
-    fn notifies_pipe_neighbours(&self, pos: [i32; 3]) -> bool {
+    fn notifies_pipe_neighbours(&mut self, pos: [i32; 3]) -> bool {
         create_engine::fluids::notifies_pipe_neighbours(
             info_at(self.0, pos).map(|(b, _)| b),
             self.0
@@ -246,16 +257,23 @@ impl Host for TransportHost<'_, '_> {
         )
     }
 
-    fn tank_fluids(&self, face: Face) -> Vec<Fluid> {
-        if !self.0.is_loaded(face.connected()) {
+    fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
+        let lv = &mut *self.0;
+        let pos = face.connected();
+        if !lv.is_loaded(pos) {
             return Vec::new();
         }
-        super::fluid_handler_tanks(self.0, face.connected())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|slot| slot.amount > 0)
-            .filter_map(|slot| slot.fluid)
-            .collect()
+        if let Some(tanks) = super::fluid_handler_tanks(lv, pos) {
+            return tanks
+                .into_iter()
+                .filter(|slot| slot.amount > 0)
+                .filter_map(|slot| slot.fluid)
+                .collect();
+        }
+        match super::reach::handler(lv, pos, Some(face.side.opposite())) {
+            Some(h) => super::reach::fluids(lv, &h),
+            None => Vec::new(),
+        }
     }
     fn offer(
         &mut self,
@@ -286,25 +304,14 @@ impl Host for TransportHost<'_, '_> {
         if !matches!(source, Source::Handler(_)) {
             return None;
         }
-        let offer = if let Some(offer) = plumbing::source(lv, pos, n, fluid) {
-            offer
-        } else if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
-            let mut t = processing::basin_tanks(dim, pos);
-            t.drain_combined(n, fluid)
-        } else {
-            with_world(|w| {
-                if w.is_boiler(dim, pos) {
-                    return None;
-                }
-                if let Some(d) = w.dims[dim].drains.get(&pos) {
-                    return d.fluid.map(|(f, k)| (f, k.min(n)));
-                }
-                w.tank(dim, pos)
-                    .and_then(|(_, m)| m.tank.fluid.map(|f| (f, m.tank.amount.min(n))))
-            })
-            .flatten()
-        };
-        offer.filter(|(f, _)| fluid.is_none_or(|wanted| wanted == *f))
+        if let Some(offer) = plumbing::source(lv, pos, n, fluid) {
+            return offer.filter(|(f, _)| fluid.is_none_or(|wanted| wanted == *f));
+        }
+        if let Some(offer) = with_world(|w| w.drain_fluids(dim, pos, fluid, n, false)).flatten() {
+            return offer;
+        }
+        let handler = super::reach::handler(lv, pos, Some(face.side.opposite()))?;
+        super::reach::drain(lv, &handler, fluid, n, false)
     }
     fn drain(&mut self, face: Face, source: &mut Source, fluid: Fluid, n: u32) -> u32 {
         let lv = &mut *self.0;
@@ -331,22 +338,21 @@ impl Host for TransportHost<'_, '_> {
         if plumbing::source(lv, pos, n, Some(fluid)).is_some() {
             return plumbing::take(lv, pos, n, fluid);
         }
-        if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
-            let mut t = processing::basin_tanks(dim, pos);
-            let took = t.drain_combined(n, Some(fluid)).map_or(0, |(_, n)| n);
-            with_world(|w| w.set_basin_fluids(dim, pos, t));
+        let took = with_world(|w| {
+            let took = w.drain_fluids(dim, pos, Some(fluid), n, true)?;
+            if took.is_some() {
+                w.fluid_store_changed(dim, pos);
+            }
+            Some(took.map_or(0, |(_, n)| n))
+        })
+        .flatten();
+        if let Some(took) = took {
             return took;
         }
-        with_world(|w| {
-            if let Some(d) = w.dims[dim].drains.get_mut(&pos) {
-                let took = create_engine::drain::drain(d, n).map_or(0, |(_, n)| n);
-                w.dims[dim].analog_checks.push(pos);
-                took
-            } else {
-                w.drain_tank(dim, pos, n).map_or(0, |(_, n)| n)
-            }
-        })
-        .unwrap_or(0)
+        match super::reach::handler(lv, pos, Some(face.side.opposite())) {
+            Some(h) => super::reach::drain(lv, &h, Some(fluid), n, true).map_or(0, |d| d.1),
+            None => 0,
+        }
     }
     fn fill(
         &mut self,
@@ -373,30 +379,18 @@ impl Host for TransportHost<'_, '_> {
             );
         }
         if execute {
-            return fill_end(lv, pos, fluid, n);
+            return fill_end(lv, face, fluid, n);
         }
         if let Some(took) = plumbing::simulate_sink(lv, pos, fluid, n) {
             return took;
         }
-        if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
-            let mut t = processing::basin_tanks(dim, pos);
-            return create_engine::basin::fill(&mut t.input, fluid, n);
+        if let Some(took) = with_world(|w| w.fill_fluids(dim, pos, fluid, n, false)).flatten() {
+            return took;
         }
-        with_world(|w| {
-            if w.dims[dim].plumbing.creative.contains_key(&pos) {
-                return n;
-            }
-            if let Some(took) = w.simulate_fill_boiler(dim, pos, fluid, n) {
-                return took;
-            }
-            if let Some(s) = w.dims[dim].spouts.get(&pos) {
-                return create_engine::spout::fill(&mut s.clone(), fluid, n);
-            }
-            w.tank(dim, pos).map_or(0, |(_, m)| {
-                m.tank.clone().fill_amount(fluid, n, m.capacity())
-            })
-        })
-        .unwrap_or(0)
+        match super::reach::handler(lv, pos, Some(face.side.opposite())) {
+            Some(h) => super::reach::fill(lv, &h, fluid, n, false),
+            None => 0,
+        }
     }
     fn identity(&self, face: Face) -> [i32; 3] {
         with_world(|w| w.tank(self.0.dim, face.connected()).map(|(p, _)| p))
@@ -408,42 +402,30 @@ impl Host for TransportHost<'_, '_> {
     }
 }
 
-/// Up to `n` mB of `fluid` into end `to` of `pump`'s pipes in front: a hose pulley's or creative
-/// tank's sink, a basin's inputs, a boiler's supply, a spout's tank, a tank's, or an open end's
-/// space (a source placed per bucket, `provideFluidToSpace`). How much it took.
-fn fill_end(lv: &mut ServerLevel<'_>, pos: [i32; 3], fluid: Fluid, n: u32) -> u32 {
+/// Up to `n` mB of `fluid` into the fluid handler `face` meets: a hose pulley's or creative
+/// tank's sink, a portable fluid interface's, one of Create's stores
+/// (`create_engine::fluid_handler`) or another block's `FLUIDS`. How much it took.
+fn fill_end(lv: &mut ServerLevel<'_>, face: Face, fluid: Fluid, n: u32) -> u32 {
     let dim = lv.dim;
+    let pos = face.connected();
     if let Some(took) = plumbing::sink(lv, pos, fluid, n) {
         return took;
     }
-    if info_at(lv, pos).map(|(b, _)| b) == Some(Block::Basin) {
-        // A basin takes into its inputs.
-        let mut t = processing::basin_tanks(dim, pos);
-        let took = create_engine::basin::fill(&mut t.input, fluid, n);
+    let took = with_world(|w| {
+        let took = w.fill_fluids(dim, pos, fluid, n, true)?;
         if took > 0 {
-            with_world(|w| w.set_basin_fluids(dim, pos, t));
+            w.fluid_store_changed(dim, pos);
         }
+        Some(took)
+    })
+    .flatten();
+    if let Some(took) = took {
         return took;
     }
-    with_world(|w| {
-        // A boiler takes all the water as supply, none into its tank
-        // (`BoilerFluidHandler.fill`).
-        if let Some(took) = w.fill_boiler(dim, pos, fluid, n) {
-            return took;
-        }
-        // A tank block fills its tank (by its controller).
-        match w.dims[dim].spouts.get_mut(&pos) {
-            Some(s) => {
-                let took = create_engine::spout::fill(s, fluid, n);
-                if took > 0 {
-                    w.dims[dim].analog_checks.push(pos);
-                }
-                took
-            }
-            None => w.fill_tank(dim, pos, fluid, n),
-        }
-    })
-    .unwrap_or(0)
+    match super::reach::handler(lv, pos, Some(face.side.opposite())) {
+        Some(h) => super::reach::fill(lv, &h, fluid, n, true),
+        None => 0,
+    }
 }
 
 pub(super) fn chunk_load(dim: usize, data: &Compound) {

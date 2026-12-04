@@ -1002,6 +1002,23 @@ impl Hose {
         simulate: bool,
         now: i64,
     ) -> Option<(Fluid, u32)> {
+        self.drain_of(level, pos, max, None, simulate, now)
+    }
+
+    /// `drainInternal` with a `resource` (`drain(FluidStack)`) when `only` names one: nothing
+    /// while its tank holds another fluid, or when the world would give another.
+    pub fn drain_of(
+        &mut self,
+        level: &mut impl Level,
+        pos: [i32; 3],
+        max: u32,
+        only: Option<Fluid>,
+        simulate: bool,
+        now: i64,
+    ) -> Option<(Fluid, u32)> {
+        if only.is_some_and(|o| self.tank.fluid.is_some_and(|f| f != o) && self.tank.amount > 0) {
+            return None;
+        }
         let from_tank = |t: &mut Tank, simulate: bool| {
             let f = t.fluid?;
             let n = t.amount.min(max);
@@ -1028,9 +1045,14 @@ impl Hose {
         if self.tank.fluid.is_some_and(|f| f != fluid) && self.tank.amount > 0 {
             return from_tank(&mut self.tank, simulate);
         }
+        if only.is_some_and(|o| o != fluid) {
+            return None;
+        }
         let available = BUCKET + self.tank.amount;
         let drained = max.min(available);
         if !simulate {
+            // Java sets only a non-empty leftover, so a full drain keeps the tank's old contents
+            // and gives them again; the port empties it.
             let left = available - drained;
             self.tank = Tank {
                 fluid: (left > 0).then_some(fluid),

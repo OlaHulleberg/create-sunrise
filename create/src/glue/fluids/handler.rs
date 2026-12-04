@@ -1,30 +1,30 @@
-//! Create's tanks through `FLUIDS`, for other mods' pipes, dispensers and buckets
-//! (`FluidTankBlockEntity.registerCapabilities`): each block of a tank answers with its
-//! controller's one tank (`handlerForCapability`). A boiler's is `BoilerFluidHandler`: it holds
-//! nothing, takes any amount of water as supply and gives nothing. A creative tank's
-//! (`CreativeSmartFluidTank`) takes anything and loses it, and gives its fluid without running
-//! out. A tank's contents are the engine's, written at once under the controller's
-//! [`StoreJournal`]: an abort puts them back, and clients, comparators and saves hear of them at
-//! the commit.
+//! Create's fluid stores through `FLUIDS`, for other mods' pipes, dispensers and buckets: a
+//! fluid tank's block answers with its controller's one tank (`handlerForCapability`), a
+//! boiler's with `BoilerFluidHandler`, a creative tank's with `CreativeSmartFluidTank`, a basin's
+//! with its outputs then inputs, a spout's (but from below) and an item drain's (but from above)
+//! with their tank, a hose pulley's (only on its pipe side) with `HosePulleyFluidHandler`
+//! (`registerCapabilities` of each). The rules are `create_engine::fluid_handler`'s. Contents are
+//! the engine's, written at once under the store's [`StoreJournal`]: an abort puts them back
+//! (the game puts back the blocks a hose pulley filled or drew), and clients, comparators and
+//! saves hear of them at the commit.
 
 use super::super::world::{level_of, with_world};
 use crate::glue::journal::StoreJournal;
 use crate::platform::{
     BlockCapabilityOffer, BlockEntityRef, BlockSide, BlockState, Components, Compound,
-    FluidResource, FluidStack, Host, LevelHost, Overanswered, ResourceHandler, ServerHost, Tag,
-    TransactionContext, TransactionError,
+    FluidResource, FluidStack, Host, LevelHost, Overanswered, ResourceHandler, RootCommitJournal,
+    ServerHost, SnapshotJournal as _, Tag, TransactionContext, TransactionError,
 };
 use create_engine::Block;
-use create_engine::journal::Store;
+use create_engine::fluid_handler::{Reached, answers};
+use create_engine::kinetics::Dir;
 use create_engine::tank::{Bottle, Fluid, Potion};
 
 const POTION_CONTENTS: &str = "minecraft:potion_contents";
 /// `AllDataComponents.POTION_FLUID_BOTTLE_TYPE`.
 const BOTTLE_TYPE: &str = "create:potion_fluid_bottle_type";
-/// `BoilerFluidHandler.getTankCapacity`.
-const BOILER_CAPACITY: u32 = 10000;
 
-/// Offers the handler of a fluid tank or creative fluid tank; none for other blocks.
+/// Offers the handler of Create's fluid stores that answer through `side`; none for others.
 pub(crate) fn offer(
     _level: &dyn LevelHost,
     side: BlockSide,
@@ -35,16 +35,26 @@ pub(crate) fn offer(
     let Some(id) = super::super::states::id(state) else {
         return;
     };
-    let creative = match with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten() {
-        Some(Block::FluidTank) => false,
-        Some(Block::CreativeFluidTank) => true,
-        _ => return,
+    let Some((block, facing)) =
+        with_world(|w| w.table.get(id).map(|(b, info)| (b, info.facing))).flatten()
+    else {
+        return;
     };
+    let pipe = facing
+        .filter(|_| block == Block::HosePulley)
+        .map(create_engine::hose::pipe_side);
+    if !answers(block, side.side.map(|d| Dir::ALL[d as usize]), pipe) {
+        return;
+    }
     let Some(dim) = level_of(side.level) else {
         return;
     };
-    let pos = side.pos;
-    offer.offer(move || Box::new(TankFluids { dim, pos, creative }));
+    let (level, pos) = (side.level, side.pos);
+    if block == Block::HosePulley {
+        offer.offer(move || Box::new(super::plumbing::HoseFluids { level, dim, pos }));
+    } else {
+        offer.offer(move || Box::new(StoreFluids { dim, pos }));
+    }
 }
 
 /// The engine's fluid for `resource`; none for a fluid no Create tank holds.
@@ -95,69 +105,48 @@ pub(crate) fn stack_of(host: &dyn Host, fluid: Fluid, amount: u32) -> Option<Flu
     Some(stack)
 }
 
-/// What a tank block's handler is now.
-enum Tank {
-    /// Its controller and its tank's contents and capacity.
-    Fluid([i32; 3], create_engine::tank::Tank, u32),
-    Boiler([i32; 3]),
-    /// A creative tank's fluid and capacity.
-    Creative(Option<Fluid>, u32),
-    /// A block of no tank (`new FluidTank(0)`).
-    None,
-}
-
-struct TankFluids {
+/// The handler of a tank, boiler, creative tank, basin, spout or item drain.
+struct StoreFluids {
     dim: usize,
     pos: [i32; 3],
-    creative: bool,
 }
 
-impl TankFluids {
-    fn tank(&self) -> Tank {
-        let (dim, pos) = (self.dim, self.pos);
-        with_world(|w| {
-            if self.creative {
-                return match w.creative_tank(dim, pos) {
-                    Some((_, m)) => {
-                        let fluid = w.dims[dim].plumbing.creative_fluid(pos).flatten();
-                        Tank::Creative(fluid, m.capacity())
-                    }
-                    None => Tank::None,
-                };
-            }
-            match w.dims[dim].tanks.get(pos) {
-                Some((c, _)) if w.is_boiler(dim, pos) => Tank::Boiler(c),
-                Some((c, m)) => Tank::Fluid(c, m.tank, m.capacity()),
-                None => Tank::None,
-            }
-        })
-        .unwrap_or(Tank::None)
+impl StoreFluids {
+    fn reach(&self) -> Option<Reached> {
+        with_world(|w| w.reach_fluids(self.dim, self.pos)).flatten()
     }
 
-    /// `getFluidInTank`: none for a fluid the game has no key for, so its amount reads none too.
-    fn held(&self, host: &dyn Host) -> Option<FluidStack> {
-        let (fluid, amount) = match self.tank() {
-            Tank::Fluid(_, t, _) => t.fluid.map(|f| (f, t.amount)).filter(|h| h.1 > 0),
-            Tank::Creative(f, capacity) => f.map(|f| (f, capacity)),
-            Tank::Boiler(_) | Tank::None => None,
-        }?;
+    /// `getFluidInTank(index)`: none for a fluid the game has no key for, so its amount reads
+    /// none too.
+    fn held(&self, host: &dyn Host, index: usize) -> Option<FluidStack> {
+        let (fluid, amount) = self.reach()?.tanks().get(index)?.0?;
         stack_of(host, fluid, amount)
     }
 }
 
-impl ResourceHandler<FluidResource> for TankFluids {
+/// Enlists the store `reached` writes to in `tx`.
+pub(super) fn enlist(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    dim: usize,
+    pos: [i32; 3],
+    reached: Reached,
+) -> Result<(), TransactionError<Overanswered>> {
+    if let Some((store, at)) = reached.store(pos) {
+        StoreJournal::enlist(host, tx, dim, store, at)?;
+    }
+    Ok(())
+}
+
+impl ResourceHandler<FluidResource> for StoreFluids {
     fn size(&self, _host: &mut dyn ServerHost) -> usize {
-        1
+        self.reach().map_or(0, |r| r.tanks().len())
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<FluidResource> {
-        Some(FluidResource::of(
-            &self.held(&*host).filter(|_| index == 0)?,
-        ))
+        Some(FluidResource::of(&self.held(&*host, index)?))
     }
     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.held(&*host)
-            .filter(|_| index == 0)
-            .map_or(0, |s| s.amount)
+        self.held(&*host, index).map_or(0, |s| s.amount)
     }
     /// `getTankCapacity`, whatever the fluid.
     fn capacity(
@@ -166,26 +155,45 @@ impl ResourceHandler<FluidResource> for TankFluids {
         index: usize,
         _resource: Option<&FluidResource>,
     ) -> u32 {
-        if index != 0 {
-            return 0;
-        }
-        match self.tank() {
-            Tank::Fluid(_, _, capacity) | Tank::Creative(_, capacity) => capacity,
-            Tank::Boiler(_) => BOILER_CAPACITY,
-            Tank::None => 0,
-        }
+        self.reach()
+            .and_then(|r| r.tanks().get(index).map(|t| t.1))
+            .unwrap_or(0)
     }
-    /// `isFluidValid`: a boiler takes only water; a tank, any fluid Create's tanks hold.
+    /// `isFluidValid`: a boiler takes only water; the others any fluid Create holds.
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &FluidResource) -> bool {
-        let fluid = fluid_of(&*host, resource);
-        index == 0
-            && match self.tank() {
-                Tank::Boiler(_) => fluid == Some(Fluid::Water),
-                Tank::Fluid(..) | Tank::Creative(..) => fluid.is_some(),
-                Tank::None => false,
-            }
+        let Some(fluid) = fluid_of(&*host, resource) else {
+            return false;
+        };
+        self.reach().is_some_and(|r| r.valid(index, fluid))
     }
-    /// `fill`.
+    /// `fill`, into whichever of its tanks the handler puts it.
+    fn insert(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        let (Some(fluid), Some(reached)) = (fluid_of(&*host, resource), self.reach()) else {
+            return Ok(0);
+        };
+        if amount == 0 || {
+            let mut r = reached;
+            r.fill(fluid, amount)
+        } == 0
+        {
+            return Ok(0);
+        }
+        enlist(host, tx, self.dim, self.pos, reached)?;
+        let (dim, pos) = (self.dim, self.pos);
+        Ok(with_world(|w| w.fill_fluids(dim, pos, fluid, amount, true))
+            .flatten()
+            .unwrap_or(0))
+    }
+    /// `fill` through tank `index`: a basin's inputs as their own handler, never its outputs.
     fn insert_at(
         &self,
         host: &mut dyn ServerHost,
@@ -197,35 +205,56 @@ impl ResourceHandler<FluidResource> for TankFluids {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        if amount == 0 || index != 0 {
+        let (Some(fluid), Some(reached)) = (fluid_of(&*host, resource), self.reach()) else {
+            return Ok(0);
+        };
+        if amount == 0 || {
+            let mut r = reached;
+            r.fill_at(index, fluid, amount)
+        } == 0
+        {
             return Ok(0);
         }
-        let tank = self.tank();
-        let fluid = match tank {
-            // `CreativeSmartFluidTank.fill`: all of anything, kept nowhere.
-            Tank::Creative(..) => return Ok(amount),
-            Tank::None => return Ok(0),
-            Tank::Boiler(_) | Tank::Fluid(..) => fluid_of(&*host, resource),
-        };
-        let Some(fluid) = fluid else {
-            return Ok(0);
-        };
+        enlist(host, tx, self.dim, self.pos, reached)?;
         let (dim, pos) = (self.dim, self.pos);
-        let controller = match tank {
-            Tank::Boiler(_) if fluid != Fluid::Water => return Ok(0),
-            Tank::Boiler(c) => c,
-            Tank::Fluid(c, mut t, capacity) => {
-                if t.fill_amount(fluid, amount, capacity) == 0 {
-                    return Ok(0);
-                }
-                c
-            }
-            Tank::Creative(..) | Tank::None => return Ok(0),
-        };
-        StoreJournal::enlist(host, tx, dim, Store::Tank, controller)?;
-        Ok(with_world(|w| w.tx_fill_tank(dim, pos, fluid, amount)).unwrap_or(0))
+        Ok(
+            with_world(|w| w.fill_fluids_at(dim, pos, Some(index), fluid, amount, true))
+                .flatten()
+                .unwrap_or(0),
+        )
     }
     /// `drain(resource)`: none of a fluid it does not hold.
+    fn extract(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        let (Some(fluid), Some(reached)) = (fluid_of(&*host, resource), self.reach()) else {
+            return Ok(0);
+        };
+        if amount == 0 || {
+            let mut r = reached;
+            r.drain(Some(fluid), amount)
+        }
+        .is_none()
+        {
+            return Ok(0);
+        }
+        enlist(host, tx, self.dim, self.pos, reached)?;
+        let (dim, pos) = (self.dim, self.pos);
+        Ok(
+            with_world(|w| w.drain_fluids(dim, pos, Some(fluid), amount, true))
+                .flatten()
+                .flatten()
+                .map_or(0, |d| d.1),
+        )
+    }
+    /// `drain(resource)` as the whole handler's, from the tank `index` holds it.
     fn extract_at(
         &self,
         host: &mut dyn ServerHost,
@@ -237,25 +266,36 @@ impl ResourceHandler<FluidResource> for TankFluids {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        if amount == 0 || index != 0 {
-            return Ok(0);
-        }
-        let Some(fluid) = fluid_of(&*host, resource) else {
+        let (Some(fluid), Some(reached)) = (fluid_of(&*host, resource), self.reach()) else {
             return Ok(0);
         };
-        let (dim, pos) = (self.dim, self.pos);
-        match self.tank() {
-            // `CreativeSmartFluidTank.drain`: simulated, so it never runs out.
-            Tank::Creative(Some(f), capacity) if f == fluid => Ok(amount.min(capacity)),
-            Tank::Fluid(c, t, _) if t.fluid == Some(fluid) && t.amount > 0 => {
-                StoreJournal::enlist(host, tx, dim, Store::Tank, c)?;
-                Ok(with_world(|w| w.tx_drain_tank(dim, pos, amount))
-                    .flatten()
-                    .map_or(0, |d| d.1))
-            }
-            _ => Ok(0),
+        if amount == 0 || {
+            let mut r = reached;
+            r.drain_at(index, Some(fluid), amount)
         }
+        .is_none()
+        {
+            return Ok(0);
+        }
+        enlist(host, tx, self.dim, self.pos, reached)?;
+        let (dim, pos) = (self.dim, self.pos);
+        Ok(
+            with_world(|w| w.drain_fluids_at(dim, pos, Some(index), Some(fluid), amount, true))
+                .flatten()
+                .flatten()
+                .map_or(0, |d| d.1),
+        )
     }
+}
+
+/// Runs `award` at the outermost commit of `tx`, so an abort awards nothing.
+pub(super) fn at_commit(
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    award: impl Fn(&mut dyn ServerHost) + 'static,
+) -> Result<(), TransactionError<Overanswered>> {
+    RootCommitJournal::new(award).update_snapshots(host, tx)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -264,6 +304,7 @@ mod tests {
     use crate::glue::world::with_test_world;
     use crate::platform::HostTransaction as _;
     use crate::platform::testing::FakeHost;
+    use create_engine::journal::Store;
     use create_engine::world::{CreateWorld, StateTable};
 
     const TANK: [i32; 3] = [0, 20, 0];
@@ -294,12 +335,8 @@ mod tests {
         FluidResource::of(&stack_of(host, fluid, 1).unwrap())
     }
 
-    fn tank() -> TankFluids {
-        TankFluids {
-            dim: 0,
-            pos: TANK,
-            creative: false,
-        }
+    fn tank() -> StoreFluids {
+        StoreFluids { dim: 0, pos: TANK }
     }
 
     fn held() -> (Option<Fluid>, u32) {
@@ -388,10 +425,9 @@ mod tests {
         with_test_world(w, || {
             let mut host = host();
             let (water, lava) = (of(&host, Fluid::Water), of(&host, Fluid::Lava));
-            let creative = TankFluids {
+            let creative = StoreFluids {
                 dim: 0,
                 pos: CREATIVE,
-                creative: true,
             };
             let capacity = creative.capacity(&mut host, 0, None);
             let r = host.transaction(|host, tx| {
@@ -417,6 +453,99 @@ mod tests {
             let mut host = host();
             assert_eq!(tank().resource(&mut host, 0), None);
             assert_eq!(tank().amount(&mut host, 0), 0);
+        });
+    }
+
+    const BASIN: [i32; 3] = [8, 20, 0];
+    const SPOUT: [i32; 3] = [9, 20, 0];
+    const DRAIN: [i32; 3] = [10, 20, 0];
+
+    /// A basin, a spout and an item drain, empty, nothing told.
+    fn machines() -> CreateWorld {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:basin", vec![]),
+            ("create:spout", vec![]),
+            ("create:item_drain", vec![]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        for (i, p) in [BASIN, SPOUT, DRAIN].into_iter().enumerate() {
+            w.apply_block_change(0, p, 0, 10 + i as u32, false);
+        }
+        w.take_unsaved(0);
+        w
+    }
+
+    fn at(pos: [i32; 3]) -> StoreFluids {
+        StoreFluids { dim: 0, pos }
+    }
+
+    #[test]
+    fn a_basin_fills_its_inputs_and_an_abort_empties_them_again() {
+        with_test_world(machines(), || {
+            let mut host = host();
+            let water = of(&host, Fluid::Water);
+            let r = host.transaction(|host, tx| {
+                let n = at(BASIN).insert(host, tx, &water, 1500).unwrap();
+                assert_eq!(at(BASIN).amount(host, 2), 1000);
+                assert_eq!(at(BASIN).amount(host, 3), 500);
+                Err::<(), _>(n)
+            });
+            assert_eq!(r, Err(TransactionError::Aborted(1500)));
+            assert_eq!(at(BASIN).size(&mut host), 4);
+            assert_eq!(at(BASIN).amount(&mut host, 2), 0);
+            assert!(with_world(|w| w.dims[0].basin_changes.is_empty()).unwrap());
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>(at(BASIN).insert(host, tx, &water, 400).unwrap())
+            });
+            assert_eq!(r, Ok(400));
+            assert_eq!(
+                with_world(|w| w.dims[0].basin_changes.clone()).unwrap(),
+                [BASIN]
+            );
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>(at(BASIN).extract_at(host, tx, 2, &water, 1000).unwrap())
+            });
+            assert_eq!(r, Ok(400));
+            assert_eq!(
+                with_world(|w| w.dims[0].basin_fluids.get(&BASIN).copied()).unwrap(),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn a_spout_takes_and_gives_and_an_item_drain_only_gives() {
+        with_test_world(machines(), || {
+            let mut host = host();
+            let water = of(&host, Fluid::Water);
+            let r = host.transaction(|host, tx| {
+                Ok::<_, ()>((
+                    at(SPOUT).insert(host, tx, &water, 1500).unwrap(),
+                    at(SPOUT).extract(host, tx, &water, 200).unwrap(),
+                    at(DRAIN).insert(host, tx, &water, 200).unwrap(),
+                ))
+            });
+            assert_eq!(r, Ok((1000, 200, 0)));
+            assert_eq!(at(SPOUT).amount(&mut host, 0), 800);
+            with_world(|w| {
+                w.dims[0].drains.get_mut(&DRAIN).unwrap().fluid = Some((Fluid::Water, 600));
+                w.dims[0].analog_checks.clear();
+            });
+            let r = host.transaction(|host, tx| {
+                let n = at(DRAIN).extract(host, tx, &water, 1000).unwrap();
+                // A save meanwhile writes what was last committed.
+                let saved = with_world(|w| {
+                    w.committed_fluid(0, Store::Drain, DRAIN, w.dims[0].drains[&DRAIN].fluid)
+                });
+                assert_eq!(saved, Some(Some((Fluid::Water, 600))));
+                Err::<(), _>(n)
+            });
+            assert_eq!(r, Err(TransactionError::Aborted(600)));
+            assert_eq!(at(DRAIN).amount(&mut host, 0), 600);
+            assert!(with_world(|w| w.dims[0].analog_checks.is_empty()).unwrap());
         });
     }
 }

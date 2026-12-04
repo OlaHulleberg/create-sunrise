@@ -156,19 +156,19 @@ impl Host for Run {
     fn time(&self) -> i64 {
         self.persisted.clock as i64
     }
-    fn cell(&self, p: Pos, d: Dir) -> Cell {
+    fn cell(&mut self, p: Pos, d: Dir) -> Cell {
         self.pipe_cell_toward(p, d)
     }
     fn speed(&self, p: Pos) -> f32 {
         self.w.speed(0, p).unwrap_or(0.)
     }
-    fn notifies_pipe_neighbours(&self, pos: Pos) -> bool {
+    fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
         create_engine::fluids::notifies_pipe_neighbours(
             self.w.block_at(0, pos),
             Fluid::of_id(&parse_state(&self.name(self.at(pos))).0).is_some_and(|f| f.placeable()),
         )
     }
-    fn tank_fluids(&self, face: Face) -> Vec<Fluid> {
+    fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
         let p = face.connected();
         if self.w.is_boiler(0, p) {
             return Vec::new();

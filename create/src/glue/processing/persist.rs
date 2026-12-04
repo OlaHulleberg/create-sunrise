@@ -283,7 +283,8 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
                 .insert(BURNER.into(), Tag::Compound(tag));
         }
         let d = &w.dims[dim];
-        for (p, t) in d.basin_fluids.iter().filter(|(p, _)| mine(p)) {
+        let basins = d.basin_fluids.keys().filter(|p| mine(p));
+        for (p, t) in basins.filter_map(|p| Some((p, w.committed_basin(dim, *p)?))) {
             let tag = Compound::from([
                 ("Input".into(), Tag::List(t.input.map(fluid_tag).to_vec())),
                 ("Output".into(), Tag::List(t.output.map(fluid_tag).to_vec())),

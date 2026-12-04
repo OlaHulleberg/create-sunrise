@@ -134,15 +134,7 @@ pub fn on_depot(
 
 /// Fluid put into the spout's tank: what it took.
 pub fn fill(s: &mut Spout, fluid: Fluid, amount: u32) -> u32 {
-    if s.fluid.is_some_and(|f| f.0 != fluid) {
-        return 0;
-    }
-    let have = s.fluid.map_or(0, |f| f.1);
-    let took = amount.min(CAPACITY - have);
-    if took > 0 {
-        s.fluid = Some((fluid, have + took));
-    }
-    took
+    crate::fluid_handler::fill_tank(&mut s.fluid, CAPACITY, fluid, amount)
 }
 
 /// The ints a column keeps of a spout (`SpoutBlockEntity.write`): x, y, z, its tank's fluid

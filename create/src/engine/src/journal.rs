@@ -22,6 +22,14 @@ pub enum Store {
     Depot,
     /// A fluid tank's `SmartFluidTank`, by its controller, with its boiler's `gatheredSupply`.
     Tank,
+    /// A basin's `inputTank` and `outputTank`.
+    Basin,
+    /// A spout's `SmartFluidTankBehaviour`.
+    Spout,
+    /// An item drain's `internalTank` (its stack is no handler's to write).
+    Drain,
+    /// A hose pulley's `internalTank`, drainer and filler.
+    Hose,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +44,21 @@ pub(crate) enum Image {
     Deployer(crate::deployer::Deployer),
     Depot(Option<crate::depot::Held>, Vec<crate::depot::Incoming>),
     Tank(crate::tank::Tank, Option<u32>),
+    Basin(crate::basin::Tanks),
+    Spout(Option<(crate::tank::Fluid, u32)>),
+    Drain(Option<(crate::tank::Fluid, u32)>),
+    Hose(HoseImage),
+}
+
+/// A hose pulley as a transaction found it; two are the same when what is saved and drawn of
+/// them is (its tank and how far down it is).
+#[derive(Clone, Debug)]
+pub(crate) struct HoseImage(Box<crate::hose::Hose>);
+
+impl PartialEq for HoseImage {
+    fn eq(&self, other: &HoseImage) -> bool {
+        self.0.tank == other.0.tank && self.0.offset == other.0.offset
+    }
 }
 
 /// A store as a host transaction found it before writing to it.
@@ -67,6 +90,15 @@ impl CreateWorld {
                     Image::Tank(m.tank, d.boilers.get(&pos).map(|b| b.data.gathered_supply))
                 })
             }
+            Store::Basin => (self.block_at(dim, pos) == Some(Block::Basin))
+                .then(|| Image::Basin(d.basin_fluids.get(&pos).copied().unwrap_or_default())),
+            Store::Spout => d.spouts.get(&pos).map(|s| Image::Spout(s.fluid)),
+            Store::Drain => d.drains.get(&pos).map(|s| Image::Drain(s.fluid)),
+            Store::Hose => d
+                .plumbing
+                .hoses
+                .get(&pos)
+                .map(|h| Image::Hose(HoseImage(Box::new(h.clone())))),
         }
     }
 
@@ -102,6 +134,7 @@ impl CreateWorld {
             return;
         };
         let saw_here = store == Store::Saw && self.block_at(dim, pos) == Some(Block::MechanicalSaw);
+        let basin_here = self.block_at(dim, pos) == Some(Block::Basin);
         let d = &mut self.dims[dim];
         match image {
             Image::Belt {
@@ -162,6 +195,30 @@ impl CreateWorld {
                     b.data.gathered_supply = supply;
                 }
             }
+            Image::Basin(t) => {
+                if basin_here {
+                    if t == crate::basin::Tanks::default() {
+                        d.basin_fluids.remove(&pos);
+                    } else {
+                        d.basin_fluids.insert(pos, t);
+                    }
+                }
+            }
+            Image::Spout(t) => {
+                if let Some(s) = d.spouts.get_mut(&pos) {
+                    s.fluid = t;
+                }
+            }
+            Image::Drain(t) => {
+                if let Some(s) = d.drains.get_mut(&pos) {
+                    s.fluid = t;
+                }
+            }
+            Image::Hose(h) => {
+                if let Some(live) = d.plumbing.hoses.get_mut(&pos) {
+                    *live = *h.0;
+                }
+            }
             Image::Depot(held, incoming) => {
                 if let Some(h) = d.depots.get_mut(&pos) {
                     *h = held;
@@ -209,13 +266,14 @@ impl CreateWorld {
             }
             Store::Depot => self.dims[dim].depot_changes.push(pos),
             Store::Tank => {
-                let d = &mut self.dims[dim];
                 if let (Some(Image::Tank(was, _)), Image::Tank(tank, _)) = (&original.image, &now)
                     && was != tank
                 {
-                    d.tank_changes.push(pos);
-                    d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+                    self.store_told(dim, Store::Tank, pos);
                 }
+            }
+            Store::Basin | Store::Spout | Store::Drain | Store::Hose => {
+                self.store_told(dim, store, pos)
             }
         }
         true
@@ -223,6 +281,32 @@ impl CreateWorld {
 
     pub(crate) fn tx_committed(&self, dim: usize, store: Store, pos: [i32; 3]) -> Option<&Image> {
         self.dims[dim].tx_committed.get(&(store, pos))
+    }
+
+    /// The basin tanks at `pos` as a save writes them: as last committed.
+    pub fn committed_basin(&self, dim: usize, pos: [i32; 3]) -> Option<crate::basin::Tanks> {
+        match self.tx_committed(dim, Store::Basin, pos) {
+            Some(Image::Basin(t)) => Some(*t),
+            _ => self.dims[dim].basin_fluids.get(&pos).copied(),
+        }
+        .filter(|t| *t != crate::basin::Tanks::default())
+    }
+
+    /// The fluid in the spout (`Store::Spout`), item drain (`Store::Drain`) or hose pulley
+    /// (`Store::Hose`) at `pos` as a save writes it: as last committed; `live` when no
+    /// transaction holds it.
+    pub fn committed_fluid(
+        &self,
+        dim: usize,
+        store: Store,
+        pos: [i32; 3],
+        live: Option<(crate::tank::Fluid, u32)>,
+    ) -> Option<(crate::tank::Fluid, u32)> {
+        match self.tx_committed(dim, store, pos) {
+            Some(Image::Spout(t) | Image::Drain(t)) => *t,
+            Some(Image::Hose(h)) => h.0.tank.fluid.map(|f| (f, h.0.tank.amount)),
+            _ => live,
+        }
     }
 
     /// The saw at `pos` as a save writes it: as last committed.
@@ -272,43 +356,6 @@ impl CreateWorld {
         if d.depots.contains_key(&pos) {
             d.depot_incoming.entry(pos).or_default().push(i);
         }
-    }
-}
-
-impl CreateWorld {
-    /// `FluidTank.fill` on the tank of the block at `pos` in a host transaction: what it took,
-    /// told to no one until the commit. A boiler takes water only, all of it, as supply
-    /// (`BoilerFluidHandler.fill`).
-    pub fn tx_fill_tank(
-        &mut self,
-        dim: usize,
-        pos: [i32; 3],
-        fluid: crate::tank::Fluid,
-        amount: u32,
-    ) -> u32 {
-        if let Some(took) = self.fill_boiler(dim, pos, fluid, amount) {
-            return took;
-        }
-        let Some((_, m)) = self.dims[dim].tanks.get_mut(pos) else {
-            return 0;
-        };
-        let capacity = m.capacity();
-        m.tank.fill_amount(fluid, amount, capacity)
-    }
-
-    /// `FluidTank.drain` on the tank of the block at `pos` in a host transaction: what came out.
-    /// A boiler gives nothing.
-    pub fn tx_drain_tank(
-        &mut self,
-        dim: usize,
-        pos: [i32; 3],
-        amount: u32,
-    ) -> Option<(crate::tank::Fluid, u32)> {
-        if self.is_boiler(dim, pos) {
-            return None;
-        }
-        let (_, m) = self.dims[dim].tanks.get_mut(pos)?;
-        m.tank.drain_amount(amount)
     }
 }
 
@@ -678,15 +725,19 @@ mod tests {
         let before = tank_of(&w);
         let outer = w.tx_snapshot(0, Store::Tank, TANK);
         assert_eq!(
-            w.tx_drain_tank(0, TANK, 1000),
-            Some((crate::tank::Fluid::Water, 1000))
+            w.drain_fluids(0, TANK, None, 1000, true),
+            Some(Some((crate::tank::Fluid::Water, 1000)))
         );
         // A nested write commits into the outer frame, which keeps its older snapshot.
         let inner = w.tx_snapshot(0, Store::Tank, TANK);
-        assert_eq!(w.tx_fill_tank(0, TANK, crate::tank::Fluid::Lava, 500), 0);
         assert_eq!(
-            w.tx_drain_tank(0, TANK, 5000),
-            Some((crate::tank::Fluid::Water, 2000))
+            w.fill_fluids(0, TANK, crate::tank::Fluid::Lava, 500, true)
+                .unwrap_or(0),
+            0
+        );
+        assert_eq!(
+            w.drain_fluids(0, TANK, None, 5000, true),
+            Some(Some((crate::tank::Fluid::Water, 2000)))
         );
         drop(inner);
         assert_eq!(tank_of(&w).amount, 0);
@@ -703,8 +754,16 @@ mod tests {
     fn a_committed_tank_fill_is_told_once_at_the_commit() {
         let mut w = tank_world();
         let snapshot = w.tx_snapshot(0, Store::Tank, TANK);
-        assert_eq!(w.tx_fill_tank(0, TANK, crate::tank::Fluid::Water, 500), 500);
-        assert_eq!(w.tx_fill_tank(0, TANK, crate::tank::Fluid::Water, 500), 500);
+        assert_eq!(
+            w.fill_fluids(0, TANK, crate::tank::Fluid::Water, 500, true)
+                .unwrap_or(0),
+            500
+        );
+        assert_eq!(
+            w.fill_fluids(0, TANK, crate::tank::Fluid::Water, 500, true)
+                .unwrap_or(0),
+            500
+        );
         assert!(w.dims[0].tank_changes.is_empty());
         assert!(w.tx_commit(0, Store::Tank, TANK, snapshot));
         assert_eq!(tank_of(&w).amount, 4000);
@@ -715,8 +774,8 @@ mod tests {
         // A write that changed nothing in the end tells nothing.
         w.dims[0].tank_changes.clear();
         let snapshot = w.tx_snapshot(0, Store::Tank, TANK);
-        w.tx_drain_tank(0, TANK, 1000);
-        w.tx_fill_tank(0, TANK, crate::tank::Fluid::Water, 1000);
+        w.drain_fluids(0, TANK, None, 1000, true);
+        w.fill_fluids(0, TANK, crate::tank::Fluid::Water, 1000, true);
         assert!(!w.tx_commit(0, Store::Tank, TANK, snapshot));
         assert!(w.dims[0].tank_changes.is_empty());
     }
@@ -749,10 +808,57 @@ mod tests {
         let supply = |w: &CreateWorld| w.dims[0].boilers[&tank].data.gathered_supply;
         let before = supply(&w);
         let snapshot = w.tx_snapshot(0, Store::Tank, tank);
-        assert_eq!(w.tx_fill_tank(0, tank, crate::tank::Fluid::Water, 300), 300);
-        assert_eq!(w.tx_drain_tank(0, tank, 300), None);
+        assert_eq!(
+            w.fill_fluids(0, tank, crate::tank::Fluid::Water, 300, true)
+                .unwrap_or(0),
+            300
+        );
+        assert_eq!(w.drain_fluids(0, tank, None, 300, true), Some(None));
         assert_ne!(supply(&w), before);
         w.tx_revert(0, Store::Tank, tank, snapshot);
         assert_eq!(supply(&w), before);
+    }
+
+    #[test]
+    fn a_hose_pulley_s_tank_goes_back_on_an_abort_and_a_save_meanwhile_writes_it_as_committed() {
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![("create:fluid_tank", vec![])];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let hose = [5, 70, 5];
+        let water = crate::tank::Fluid::Water;
+        let mut h = crate::hose::Hose::default();
+        h.tank.fill_amount(water, 500, crate::hose::CAPACITY);
+        w.dims[0].plumbing.hoses.insert(hose, h);
+        let live = |w: &CreateWorld| w.dims[0].plumbing.hoses[&hose].tank.amount;
+        let snapshot = w.tx_snapshot(0, Store::Hose, hose);
+        w.dims[0]
+            .plumbing
+            .hoses
+            .get_mut(&hose)
+            .unwrap()
+            .tank
+            .drain_amount(200);
+        assert_eq!(live(&w), 300);
+        assert_eq!(
+            w.committed_fluid(0, Store::Hose, hose, Some((water, 300))),
+            Some((water, 500))
+        );
+        w.tx_revert(0, Store::Hose, hose, snapshot);
+        assert_eq!(live(&w), 500);
+        assert!(w.take_unsaved(0).is_empty());
+
+        let snapshot = w.tx_snapshot(0, Store::Hose, hose);
+        w.dims[0]
+            .plumbing
+            .hoses
+            .get_mut(&hose)
+            .unwrap()
+            .tank
+            .drain_amount(200);
+        assert!(w.tx_commit(0, Store::Hose, hose, snapshot));
+        assert_eq!(live(&w), 300);
+        assert_eq!(w.take_unsaved(0).len(), 1);
     }
 }
