@@ -638,6 +638,7 @@ mod tests {
                 stalled: false,
                 speed_before_stall: None,
                 derailed: false,
+                crashed: false,
                 backwards: false,
                 presence: vec![vec![Dimensional {
                     dim: 0,

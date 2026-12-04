@@ -108,6 +108,19 @@ impl Train {
         WHEEL_SPACING - distance_between(self.points[2 * b].at(g), self.points[2 * b + 1].at(g))
     }
 
+    /// What `Train.tick` takes the carriage's `maxStress` from once it has moved: its bogey
+    /// spacing less its anchors' distance when it is on two bogeys, and its bogeys' own stress.
+    pub(super) fn carriage_stress(&self, g: &Graph, c: usize) -> f64 {
+        let shape = self.carriages[c];
+        let mut stress = self.bogey_stress(g, shape.first);
+        if shape.two {
+            stress = stress
+                .max(f64::from(shape.bogey_spacing) - self.anchor_diff(g, c))
+                .max(self.bogey_stress(g, shape.first + 1));
+        }
+        stress
+    }
+
     /// The level both ends of carriage `c` are in (`collideWithOtherTrains`), if they are.
     pub(super) fn ends_dim(&self, g: &Graph, c: usize) -> Option<usize> {
         let (lead, trail) = self.ends(c);
@@ -334,8 +347,8 @@ mod tests {
         let (front, back) = (t.points[0].at(g), t.points[1].at(g));
         assert!((front[0] - 101.0).abs() < 1e-4 && (back[0] - 40.0).abs() < 1e-4);
         // Both wheels keep moving what the train does, with no correction for their distance.
-        let (moved, blocked) = t.travel(g, 0.5, &mut Control::Steer(0), false);
-        assert_eq!((moved, blocked), (0.5, false));
+        let (moved, blocked, stress) = t.travel(g, 0.5, &mut Control::Steer(0), false);
+        assert_eq!((moved, blocked, stress), (0.5, false, 0.0));
         let (front, back) = (t.points[0].at(g), t.points[1].at(g));
         assert!((front[0] - 101.5).abs() < 1e-4 && (back[0] - 40.5).abs() < 1e-4);
         // Its level is the first wheel's, not the middle of two levels.

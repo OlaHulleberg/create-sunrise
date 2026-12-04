@@ -41,7 +41,7 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
             let Some(schedule) = &t.schedule else {
                 continue;
             };
-            if t.runtime.paused || !t.train.bound {
+            if t.runtime.paused || !t.train.bound || t.train.derailed {
                 continue;
             }
             let at = Whereabouts {

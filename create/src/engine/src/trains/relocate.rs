@@ -71,8 +71,9 @@ impl Train {
         self.at_station = None;
         self.manual = None;
         self.bound = true;
-        // Back on the track (`train.derailed = false`).
+        // Back on the track (`train.derailed = false`, `train.graph = graph`).
         self.derailed = false;
+        self.crashed = false;
         self.remember(net);
         self.presence.clear();
         self.manage(&net.graph);

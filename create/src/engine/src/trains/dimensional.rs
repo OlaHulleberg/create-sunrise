@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(t.presence[0].len(), 2);
         // The front wheel comes to the end of the second level at 103 and is held there, the
         // carriage being in two levels already.
-        let (_, blocked) = t.travel(g, 5.0, &mut Control::Steer(0), false);
+        let (_, blocked, _) = t.travel(g, 5.0, &mut Control::Steer(0), false);
         assert!(blocked);
         assert_eq!(t.points[0].dim(g), 1);
         assert!((t.points[0].at(g)[0] - 103.0).abs() < 1.0e-9);

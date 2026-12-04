@@ -72,6 +72,20 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
+## Stress derails need a real coupling stress (#750 follow-up, branch `cs-integrator-derail-kinds`)
+
+In game on Dev `814d486`: a track of 21 blocks, the tightest curve the game accepts (radius 8, from (620,500) to (628,508)), an S-bend (4 across, 10 along), a slope (3 up over 12), and two stations (`shots/derail-kinds/`). The train is three two-bogey carriages. The coupling stress was logged from a temporary line in `Train::travel`, not committed.
+
+| Case | Result |
+|---|---|
+| Station A to station B through the curve, the S-bend and the slope at top speed | Arrived on the slope at B. The largest coupling stress was 0.31 (0.34 for a second train over the same track). No stress derail. |
+| Return trip B to A, and two or more laps | Not run, and not this change: after arriving at B, `create_debug station ... go A` returned true and the train stayed (`derailed`, `nav` and `speed` unchanged, `station` still B). Origin/main `afbfd276` on the same rig does exactly the same, so the debug command's second leg does not start with or without this branch. |
+| Portal crossing both ways at top speed | A round trip through the nether link ended with the train back at its station; I did not see it in transit. The engine test for the portal run passes. |
+| Two trains crash (the second runs into the first standing at B) | Both derailed and crashed. |
+| Save, quit, reload (twice) | Both trains read back derailed and crashed, with no station reported while crashed. |
+| Wrench on a crashed train, and on a moving train | Not run: the control tool's crosshair never lands on a carriage (`looking-at` reports no entity), so a wrench click cannot be sent. The change is that a derailed train is no longer refused for the speed its crash left (0.5); a moving train that is not derailed is still refused, as before. |
+| Stress derail with three carriages across a junction | Not run (covered by the engine test). |
+
 ## A handler insert takes the tunnel's slot at the outermost commit (#741 follow-up, branch `cs-integrator-tunnel-commit`)
 
 In game on Dev `814d486`: two parallel belts under a connected brass tunnel pair, a hopper (or a chute fed by a hopper) above one tunnel.

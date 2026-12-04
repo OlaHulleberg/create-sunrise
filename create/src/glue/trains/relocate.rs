@@ -264,7 +264,8 @@ fn say(
 }
 
 /// `carriageWrenched`: the wrench's click on train `train` at `origin`. A moving train can't be
-/// picked (`train.cannot_relocate_moving`).
+/// picked (`train.cannot_relocate_moving`: Create looks at its carriage's movement, and a
+/// derailed train stands where it is, whatever speed its crash left it).
 pub fn wrenched(
     host: &mut dyn ServerHost,
     dim: usize,
@@ -277,7 +278,7 @@ pub fn wrenched(
             .trains
             .iter()
             .find(|t| t.id == train)
-            .map(|t| (t.train.speed != 0.0, t.name.clone()))
+            .map(|t| (!t.train.derailed && t.train.speed != 0.0, t.name.clone()))
     })
     .flatten();
     let Some((moving, name)) = found else {
