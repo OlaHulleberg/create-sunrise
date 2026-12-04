@@ -596,9 +596,10 @@ so a depot or belt asking first sees an empty hand and holds its stack
 on a belt left no empty stack for the belt's next tick to drop (`BeltDeployerCallbacks.java:121-131`,
 `BeltInventory.java:109`).
 
-Still open, outside the cases' sight: a removed deployer's stacks drop still rather than thrown
-(`Player.drop`'s scatter): the removal effects can only spawn a stack (API_GAPS.md). The fake
-player's name is its owner's only while they are online (Create: `UsernameCache`).
+A removed deployer throws its stacks as `Player.drop` scatters them: from the fake player's eyes,
+with a random power and angle, and the 40-tick pickup delay the throw starts with
+(`processing/mod.rs`'s `spill_removed`). The fake player's name is its owner's only while they
+are online (Create: `UsernameCache`).
 
 What matched already: the stroke's progress, a punch's `getDestroyProgress × 16`
 a stroke (stone goes in the third stroke of an iron pickaxe, the pickaxe wears), a fist bump

@@ -13,6 +13,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Ejector elytra, diving boots' swim hold, girder `updateShape` and watched chutes (branch `t3/port-small-movement-block-gaps`) in game on Dev `814d486`
+
+One run on 2026-12-04 of Dev `dev-2026-12-02-814d486`, single player on the harness's headless Weston (GPU renderer),
+the mod staged by `cargo-sunrise-mod-814d486 run` (`hz814.sh`, `HZ_ID=smb2`), a stone platform at y 99. Debug lines
+(`CREATE_DEBUG_LOG`) were used during the run and removed before the commit.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (500 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1333 engine tests, with `a_chute_woken_while_it_waits_still_waits_once`) |
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+
+| Case | Result |
+|---|---|
+| A horizontal girder (axis x), an iron chain set above it, then removed | `top` true with the chain, false once it went (`updateVerticalProperty`, then the empty support shape). The hook's level view read every neighbour's collision shape and sturdy face |
+| A girder encased shaft, an iron chain set below it, then removed | `bottom` true, then false |
+| A girder on z with `x=true`, stone to its east, then the stone removed | `x` kept while the stone stood, false once it went (`isConnected` on neither side) |
+| A waterlogged girder in glass, the glass beside it removed | Water flowed out (`water[level=1]` beside it): the water tick is still scheduled |
+| A chute under a chest over a chest, 3 iron put in the upper chest by `/item replace` | The watch registered from the level tick; the chest's notice woke the chute and the 3 iron were in the lower chest the next tick |
+| Survival, sprinting forward in water 8 deep, without and with copper diving boots | Without: sprinting and swimming (eye height 0.4). With: not sprinting, upright (eye 1.62), walking the floor (`diving-boots-no-swim.png`) |
+| A weighted ejector at 16 rpm, target 19 east and 1 down, survival player stepping on it | Without an elytra: landed at x 22.5 on the target. With one: gliding on the client and the server from the launch, looking east (`toYRot` of its `facing=east`) at pitch -35, and still gliding 3 s later at y 150 (`ejector-elytra-launch.png`, `ejector-elytra-glide.png`) |
+| Walking through a factory panel | Not run: the gauge could not be tuned from the control socket (the stock link answered "Connected to existing network" and the gauge stayed untuned), so none could be placed. This branch changes only the comment there |
+
+Screenshots: `/root/hz/shots/t3-port-small-movement-block-gaps/`.
+
 ## A cart's contraption encoded at save (branch `t3/attachment-codecs-contraption-shape-updates`)
 
 The cart rider's structure attachment now holds the live structure and is encoded by its codec when the rider is

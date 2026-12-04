@@ -1787,8 +1787,9 @@ fn client_segment(
         .belt
 }
 
-/// A belt face at the player's exact foot-centre contact. A client cannot read its
-/// supporting block or receive the contact sweep; do not register overhangs or proximity.
+/// A belt face at the player's exact foot-centre contact, the cell `updateEntityAfterFallOn`
+/// reads (`PlayerRef::supporting_block` would add none). The client gets no box sweep
+/// (`entity_inside` is server-only); do not register overhangs or proximity.
 fn belt_support(
     host: &dyn crate::platform::Host,
     level: crate::platform::LevelRef,

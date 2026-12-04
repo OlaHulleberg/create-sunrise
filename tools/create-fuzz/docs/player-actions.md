@@ -147,8 +147,9 @@ conductor (#298), so its output is always its own strength; stone, a casing and 
 conduct, a sequenced gearshift, a clutch and a shaft do not (`redstone-weak-power-*`, #460).
 A block whose states or sides disagree conducts nothing in the driver. The exact strength is
 passed to set_chain_signal. Strength sweeps remain unchanged.
-Placement beside power retains the documented API_GAPS note for unavailable
-placement-time redstone; no persistent kinetic difference is suppressed.
+Placement beside power reads the signal at placement, as `GearshiftBlock.getStateForPlacement`
+and the same read in a clutch, an adjustable chain gearshift, a sticker and a redstone requester
+do (`logistics/placement.rs`), so no persistent kinetic difference is suppressed.
 
 At the measured exact yaw 45°, pitch 0° tie, Java 1.21.1 has equal absolute
 sin/cos bits (1060439283), whereas the port's cosine is 1060438146 and selects
