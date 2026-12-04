@@ -374,6 +374,37 @@ impl Structure<'_> {
     }
 }
 
+/// What `AbstractContraptionEntity.canCollideWith` reads of a body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Candidate {
+    pub spectator: bool,
+    pub no_physics: bool,
+    /// A `HangingEntity`.
+    pub hanging: bool,
+    pub minecart: bool,
+    /// Super glue or a seat.
+    pub fixture: bool,
+    pub projectile: bool,
+    /// It rides something.
+    pub riding: bool,
+    /// The structure's carrier rides it, directly or not.
+    pub carrying: bool,
+    /// `PushReaction.NORMAL`.
+    pub pushed_normally: bool,
+}
+
+/// `canCollideWith`: whether a structure touches the body; a cart's (`mounted`) lets minecarts
+/// through.
+pub fn can_collide(c: &Candidate, mounted: bool) -> bool {
+    if c.spectator || c.no_physics || c.hanging {
+        return false;
+    }
+    if c.minecart {
+        return !mounted;
+    }
+    !(c.fixture || c.projectile || c.riding || c.carrying) && c.pushed_normally
+}
+
 /// A body touching a structure.
 pub struct Body {
     pub position: V,
@@ -433,6 +464,8 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
     let vertical = s.vertical_rotation();
     let result = collide_many(s.boxes, &obb, motion, body.max_step, !vertical);
 
+    // Create's `temporalCollision` vertical speed (the body's speed cut to the time of impact) is
+    // left out: the host's collider stops the body's move at the boxes itself.
     let temporal_collision = result.temporal != 1.0;
     let motion_response = if temporal_collision {
         scale(normalize(motion), length(motion) * result.temporal)
@@ -484,8 +517,10 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
         if opposed(velocity[0], total[0]) && total[0].abs() > horizontal {
             velocity[0] = 0.0;
         }
+        // Create sets the structure's vertical speed here, its only carry; the host's collider
+        // already carries a body with its boxes, so that speed would carry it twice.
         if opposed(velocity[1], total[1]) && total[1] != 0.0 {
-            velocity[1] = contraption_motion[1];
+            velocity[1] = 0.0;
         }
         if opposed(velocity[2], total[2]) && total[2].abs() > horizontal {
             velocity[2] = 0.0;
@@ -627,7 +662,65 @@ mod tests {
         b.bounds[1] -= 0.25;
         b.bounds[4] -= 0.25;
         let c = touch(&s, &b).unwrap();
-        assert_eq!(c.velocity, Some([0.0, -0.25, 0.0]));
+        assert_eq!(c.velocity, Some([0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_rising_floor_leaves_the_carry_to_the_collider() {
+        let mut s = still(&plain);
+        s.before.0[1] -= 0.125;
+        let c = touch(&s, &standing([0.0, -0.0784, 0.0])).unwrap();
+        assert!(c.on_ground);
+        assert_eq!(c.velocity.map_or(0.0, |v| v[1]), 0.0);
+    }
+
+    #[test]
+    fn can_collide_follows_create() {
+        let mob = Candidate {
+            pushed_normally: true,
+            ..Candidate::default()
+        };
+        assert!(can_collide(&mob, false));
+        assert!(!can_collide(&Candidate::default(), false));
+        for c in [
+            Candidate {
+                spectator: true,
+                ..mob
+            },
+            Candidate {
+                no_physics: true,
+                ..mob
+            },
+            Candidate {
+                hanging: true,
+                ..mob
+            },
+            Candidate {
+                fixture: true,
+                ..mob
+            },
+            Candidate {
+                projectile: true,
+                ..mob
+            },
+            Candidate {
+                riding: true,
+                ..mob
+            },
+            Candidate {
+                carrying: true,
+                ..mob
+            },
+        ] {
+            assert!(!can_collide(&c, false), "{c:?}");
+        }
+        let cart = Candidate {
+            minecart: true,
+            riding: true,
+            ..Candidate::default()
+        };
+        assert!(can_collide(&cart, false));
+        assert!(!can_collide(&cart, true));
     }
 
     #[test]

@@ -283,6 +283,7 @@ impl Subsystem for Colliders {
                     rotation: p.rotation,
                     before: p.before,
                     mounted: matches!(k.1, Owner::Cart(_)),
+                    next: Some(p.next),
                 })
                 .collect()
         });
@@ -567,14 +568,14 @@ pub fn place(
         _ => {
             let list = blocks();
             let boxes = boxes(lv, &list, state, pose, shift);
-            let shape = Arc::new(Shape {
-                boxes: boxes
+            let shape = Arc::new(Shape::new(
+                boxes
                     .iter()
                     .map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
                     .collect(),
                 shift,
-                surfaces: contacts::surfaces(&*lv.host, &list, state),
-            });
+                contacts::surfaces(&*lv.host, &list, state),
+            ));
             let collider = Collider::new(boxes).with_rotation(was_turned);
             if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {
                 crate::create_log!("[create] a moving structure's collider was refused: {e:?}");

@@ -527,6 +527,15 @@ impl Hooks for Create {
         Flow::Continue
     }
 
+    fn living_fall(
+        &self,
+        context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::LivingFallEvent<'_>,
+    ) -> Flow {
+        glue::contraptions::contacts::fall(context.side(), event.entity, &mut event.distance);
+        Flow::Continue
+    }
+
     fn living_travel_moved(
         &self,
         context: &dyn crate::platform::LoopContext,

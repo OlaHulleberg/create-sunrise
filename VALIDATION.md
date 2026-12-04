@@ -345,9 +345,15 @@ the climb's `+0.1` is a `move_by`. A body's own move, noted in `entity_move` bef
 motion it hit with. Clients learn each structure's boxes, its bouncy, slippery and climbable blocks and its turn from
 synced attachments on its carrier, and find the carriers through a synced list on the level: a client's
 `visit_entities_in` does not visit the general-entity stand-ins (an armor stand summoned at a stand-in was visited, the
-stand-in was not). Which bodies it touches is `canCollideWith`: not those without physics, hanging entities, seats,
-projectiles, riders, the carrier's own vehicles or bodies pistons don't push normally (other structures' stand-ins
-read `IgnoreEntity`), and minecarts only when the structure isn't a cart's.
+stand-in was not). Which bodies it touches is `canCollideWith` (`contact::can_collide`): not those without physics,
+hanging entities, seats, projectiles, riders, the carrier's own vehicles or bodies pistons don't push normally (other
+structures' stand-ins read `IgnoreEntity`), and minecarts only when the structure isn't a cart's. A client tells
+projectiles by `#minecraft:impact_projectiles` and the vanilla projectiles outside it, since `projectile()` narrows
+only on the server. Where Create sets a hard collision's vertical speed to the structure's (`:256-262`), the port sets
+0: the SDK's collider already carries the body with its boxes. Create's time-of-impact vertical speed (`:250-256`) is
+left out because the SDK's collider stops the body's move at the boxes. The server marks the bodies touching a
+structure, and those whose next move lands on one (the structure's next pose), and `living_fall` counts no fall for
+them: Create's game never lands a body on a structure, and its pass zeroes `fallDistance` on each tick of contact.
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` with `HZ_ID=collider-contact`
 (headless Weston on the GPU, 1280x720). The server was dedicated (`hz_server_start`) and a survival client joined it
@@ -355,7 +361,8 @@ Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` through `/root/hz/hz814.sh` w
 built from the server console. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged each contact; they were removed
 before the commit. The logs and screenshots are in `/root/hz/shots/t3/collider-box-contact-effects/`. A run on the
 first commit repeated the slime drop and the ladder; a later build with the `canCollideWith` filter ran the rising
-platform, the rejoin and the cart.
+platform, the rejoin and the cart. The review build (vertical speed 0, `living_fall`, kinds by key) ran the rows marked
+"review build" and repeated the slime drop, the cart and the rise with no DEBUG lines.
 
 | Case | Result |
 |---|---|
@@ -363,22 +370,20 @@ platform, the rejoin and the cart.
 | Slime bounce on the server: a pig dropped onto the same kind of platform | It bounces on the server: -1.30 b/t in, +0.73 out, then -0.69 in, +0.36 out (`contact-run4.log`) |
 | Ladder climb: a pulley carrying a stone column with ladders facing south over a 3x3 stone platform, the player facing the ladder holding forward | At 1 rpm the player rises 0.8 blocks every 0.3 s (0.1 b/t, Create's lift) to the top of the column at y 206 (`ladder-climb.png`). At 16 rpm the rise is 0.55 every 0.3 s, which is 0.069 b/t in the world, 0.1 relative to the sinking column (`ladder-descending.png`). Standing in the ladder's cell without pressing forward, the player only rode down with the column; the log shows the lift computed on 255 of 264 ticks without lifting the player. |
 | Slide: a packed ice plate and a stone plate (3x7) on mechanical bearings facing east at 1 rpm; the player on the side going down | On ice the player slides 1.15 blocks downhill in 2.6 s. The log shows `on_ground: false` and the velocity pushed along the slope (about 0.12 b/t) on every contact. On stone the player moves 0.22, with `on_ground: true` and no slide (`ice-slide-off.png`, `stone-stays.png`). On the rising side both players drift toward the axis, and only the ice one is slid (`ice-slide.png`). |
-| Riding down: a stone platform on a pulley at 64 rpm (0.125 b/t) | Over 27 blocks down, health 20, `on_ground` true and vertical speed pinned to -0.125. It stays 20 after the pulley stops (`ride-down-no-damage.png`). |
-| Riding up: the same platform reversed (-64 rpm) from y 192 to 200, the player standing on it | Fifteen rises in three client sessions (one with no contact writes, one with only the fall reset, one with every write) and five more with the socket polling every 30 ms: no tick where the player rose more than 0.2 blocks past the platform (`rA.log` to `rD.log`). With every write the player reads `on_ground` true on the rise; without the writes it reads false the whole way. While the server also wrote a DEBUG line per entity per tick, 5 of 6 rises with the pass showed one-tick hops of 0.25 to 0.38 blocks, some just after the carrier stepped 0.083 then 0.139 instead of 0.125 (`noground2-run.log`, `rejoin-run.log`); 3 rises without writes under the same load had none. A pig with AI rose in even 0.125 b/t steps on the server. |
+| Riding down: a stone platform on a pulley at 64 rpm (0.125 b/t) | Over 27 blocks down, health 20, `on_ground` true and vertical speed pinned to -0.125. It stays 20 after the pulley stops (`ride-down-no-damage.png`). On the review build, with the player's height above the carrier logged each tick, it held -0.62 on 176 of 191 descending ticks; the rest were the start and the stop (`r2-cl.log`). |
+| Riding up (first commit, vertical speed pinned to the structure's): the same platform reversed (-64 rpm) from y 192 to 200, the player standing on it | Twenty rises with no tick where the player rose more than 0.2 blocks past the platform (`rA.log` to `rD.log`), but while the server also wrote a DEBUG line per entity per tick, 5 of 6 rises with the pass showed one-tick hops of 0.25 to 0.38 blocks (`noground2-run.log`, `rejoin-run.log`), and 3 rises without writes had none. The review found the cause: the pinned speed carried the body on top of the SDK's carry. |
+| Riding up, review build (vertical speed 0) | Three rises with the player's height above the carrier logged each tick: -0.49 on 169 of 178 rising ticks, the other 9 the first ticks of each rise, which the no-writes baseline shares (`r2-cl.log`). Two more rises without DEBUG lines, sampled through the socket: no hop past the start and the stop, `on_ground` true on 72 and 73 samples, health 20 (`ride-up-final.png`). |
 | Rejoin: the client quit and joined again while a slime platform kept descending, without restarting the server | The next drop bounces: -0.905 b/t in, +0.531 out, health 20 (`slime-after-rejoin.png`) |
 | Cart: a minecart contraption assembled on vanilla rail with a cart assembler, a slime block on top, and a second minecart 3 blocks away | Both sides read the structure as a cart's (`mounted=true` in `cart-srv.log` and `cart-cl.log`), and the server leaves the other minecart alone. A drop onto the slime bounces: -0.844 b/t in, +0.506 out, health 20 (`cart-slime.png`). |
+| Review build: a pig dropped 20 blocks onto a stone platform descending at 16 rpm, beside the pulley | It lands and rides down with health 10 of 10. The log shows a contact the tick before landing (fall distance reset; 0.754 at the landing) and `living_fall` 0.754 -> 0 (`r2-srv.log`). A first try dropped the pig on the rope pulley block itself, a world block, and it died as it would in Create. |
+| Review build: a pig dropped 22 blocks onto the slime platform descending at 4 rpm | Five bounces, then it settles with health 10. `living_fall` read 33.08 at the settling landing and counted 0: Create's bounce skips the fall reset (`continue` before `fallDistance = 0`), so the distance adds up over the bounces, and the settling landing is the first the game counts; Create's game never lands a body on a structure. That explains the 4 health the first commit's pig lost. |
+| Review build: the player dropped onto the moving slime platform; the cart drop again | -0.966 -> +0.567 b/t, health 20 (`slime-final2.png`); the cart -0.844 -> +0.506, health 20 (`cart-final2.png`) |
 | Falling onto a moving stone platform from 6.3 blocks | The player takes 3 damage. Create does too: `ClientMotionPacket.handle` calls `causeFallDamage(sender.fallDistance)` when the client reports it on the ground. |
 
 Not run: beds (bounce 0.528), sneaking to stop a bounce (unit tested), an item slowed on a platform, a moving cart, a
 train carriage, single player, and the slime sound, which the control socket can't hear.
 
-Three differences from Create remain:
-- **Mobs taking fall damage on a structure.** Create's game never treats a structure as ground, and its pass zeroes
-  `fallDistance` while a body touches one, so a mob never takes fall damage there. Here the collider box is ground to
-  the game, and vanilla's fall handling runs when a mob lands on it. A pig dropped about 20 blocks onto slime bounced
-  twice, then lost 4 health when it settled. `living_fall` gives no way to tell that a landing is on a collider box.
-- **Projectiles on the client.** `projectile()` narrows only on the server, so the client pass also touches arrows the
-  client draws; the server's next update replaces what it wrote.
+One difference from Create remains:
 - **Step sounds and sprint particles.** These come from Create's mixin into `Entity.move` and `spawnSprintParticle`
   (sunrise#1909, still in API_GAPS.md).
 
