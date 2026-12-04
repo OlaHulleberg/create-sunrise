@@ -6,11 +6,13 @@
 //!
 //! Create picks the corners on its client and draws the selection and glue outlines there;
 //! here the clicks are taken on the server (the corner a player picked is the server's), which
-//! tells a player holding the glue of their first corner and the glue areas near them
-//! (`create:glue`), and their client outlines them as Create's does: each area in Create's
-//! passive green, the one looked at highlighted, and the selection from the first corner to the
-//! block looked at, their faces covered with `AllSpecialTextures.GLUE` (the glue's textured
-//! world pipeline, `pipelines`).
+//! tells a player holding the glue of their first corner and the glue areas within the range
+//! Create's clients track them (`create:glue`), and their client outlines the ones near them as
+//! Create's does: each area in Create's passive green, the one looked at highlighted, and the
+//! selection from the first corner to the block looked at, their faces covered with
+//! `AllSpecialTextures.GLUE` (the glue's textured world pipeline, `pipelines`). The same areas
+//! are the glue a client holding the schematic and quill sees in its selection
+//! (`SchematicAndQuillItem.clampGlueBoxes` on the client's level).
 
 use super::super::items::{action_bar, creative, held, sneaking};
 use super::super::persist::mark_unsaved;
@@ -29,8 +31,8 @@ use std::collections::HashMap;
 
 pub const ITEM: &str = "create:super_glue";
 
-/// The glue a player holding super glue sees: their first corner and the areas near them,
-/// from the server to that player.
+/// The glue a player holding super glue or the schematic and quill sees: their first corner and
+/// the areas within the range their client tracks, from the server to that player.
 pub(super) const CHANNEL: &str = "create:glue";
 
 /// `SuperGlueSelectionHandler`'s colours: `PASSIVE`, `HIGHLIGHT`, `FAIL`.
@@ -38,8 +40,15 @@ const PASSIVE: u32 = 0xFF4D_9162;
 const HIGHLIGHT: u32 = 0xFF68_C586;
 const FAIL: u32 = 0xFFC5_B548;
 
-/// What this client was told: its first corner and the glue areas near it.
-type Seen = (Option<[i32; 3]>, Vec<([i32; 3], [i32; 3])>);
+/// What this client was told: its first corner and the glue areas it tracks.
+type Seen = (Option<[i32; 3]>, Vec<glue::Glue>);
+
+/// `SuperGlueSelectionHandler.tick`'s scan (`inflate(32, 16, 32)`).
+const SCAN: [f64; 3] = [32.0, 16.0, 32.0];
+
+/// How far a client sees glue: the entity's tracking range, 10 chunks around the player
+/// (`AllEntityTypes.SUPER_GLUE`, `AllEntityTypes.java:62`), whatever the height.
+const TRACKING: [f64; 3] = [160.0, f64::INFINITY, 160.0];
 
 thread_local! {
     /// Each player's first corner (`firstPos`), by player.
@@ -56,38 +65,32 @@ pub(super) fn client_reset() {
     SEEN.with_borrow_mut(|s| *s = None);
 }
 
-/// `SuperGlueSelectionHandler.tick`'s scan (`inflate(32, 16, 32)`), from the server: each
-/// player of the level holding the glue is told of their first corner and the areas near them,
-/// every half second (and at once when they change, `send_glue`).
+/// Each player of the level holding the glue or the schematic and quill is told of their first
+/// corner and the areas their client tracks, every half second (and at once when they change,
+/// `send_glue`).
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     if lv.game_time() % 10 != 0 {
         return;
     }
     for player in lv.players() {
-        if is_glue(&*lv.host, player) {
+        if sees_glue(&*lv.host, player) {
             send_glue(lv, player);
         }
     }
 }
 
-/// Tells `player` their first corner and the glue areas near them.
+/// Tells `player` their first corner and the glue areas they track.
 fn send_glue(lv: &mut ServerLevel<'_>, player: PlayerRef) {
     let Some(at) = player.entity().position(&*lv.host) else {
         return;
     };
     let first = FIRST.with_borrow(|f| f.get(&player.uuid()).copied());
     let dim = lv.dim;
-    let near = |g: &glue::Glue| {
-        let reach = [32.0, 16.0, 32.0];
-        (0..3).all(|i| {
-            f64::from(g.max[i]) + 1.0 >= at[i] - reach[i] && f64::from(g.min[i]) <= at[i] + reach[i]
-        })
-    };
     let areas: Vec<glue::Glue> = with_world(|w| {
         w.dims[dim]
             .glue
             .iter()
-            .filter(|g| near(g))
+            .filter(|g| g.near(at, TRACKING))
             .copied()
             .collect()
     })
@@ -118,9 +121,22 @@ pub(super) fn from_server(data: &[u8]) {
         .as_chunks::<6>()
         .0
         .iter()
-        .map(|a| ([a[0], a[1], a[2]], [a[3], a[4], a[5]]))
+        .map(|a| glue::Glue {
+            min: [a[0], a[1], a[2]],
+            max: [a[3], a[4], a[5]],
+        })
         .collect();
     SEEN.with_borrow_mut(|s| *s = Some((first, areas)));
+}
+
+/// The glue areas this client was told of: the glue entities its level holds, which
+/// `SuperGlueEntity.collectCropped` finds in the schematic and quill's area.
+pub(crate) fn seen() -> Vec<glue::Glue> {
+    SEEN.with_borrow(|s| {
+        s.as_ref()
+            .map(|(_, areas)| areas.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// `SuperGlueSelectionHandler.tick`'s outlines, while the main hand holds the glue: the glue
@@ -144,27 +160,28 @@ fn outlines(
     let Some((first, areas)) = SEEN.with_borrow(Clone::clone) else {
         return Default::default();
     };
+    let Some(at) = player.entity().position(host) else {
+        return Default::default();
+    };
     let hovered = match host.crosshair_target() {
         Some(CrosshairTarget::Block { pos, .. }) => Some([pos.x, pos.y, pos.z]),
         _ => None,
-    };
-    let inside = |(min, max): &([i32; 3], [i32; 3]), p: [i32; 3]| {
-        (0..3).all(|i| min[i] <= p[i] && p[i] <= max[i])
     };
     let mut lines = Vec::new();
     // `withFaceTextures(GLUE, ..)`: the highlighted area's and the selection's faces.
     let mut faces = Vec::new();
     let camera = host.camera().map(|c| c.position);
     if first.is_none() {
-        let lit = hovered.and_then(|h| areas.iter().position(|a| inside(a, h)));
-        for (i, a) in areas.iter().enumerate() {
+        let areas: Vec<&glue::Glue> = areas.iter().filter(|g| g.near(at, SCAN)).collect();
+        let lit = hovered.and_then(|h| areas.iter().position(|a| a.contains(h)));
+        for (i, a) in areas.into_iter().enumerate() {
             let (colour, width) = if Some(i) == lit {
-                box_faces(&mut faces, *a, HIGHLIGHT, camera);
+                box_faces(&mut faces, (a.min, a.max), HIGHLIGHT, camera);
                 (HIGHLIGHT, 4.0)
             } else {
                 (PASSIVE, 1.5)
             };
-            box_lines(&mut lines, *a, colour, width);
+            box_lines(&mut lines, (a.min, a.max), colour, width);
         }
     }
     if let (Some(f), Some(h)) = (first, hovered) {
@@ -376,6 +393,13 @@ pub(super) fn right_click_block(host: &mut HostSide, event: &mut RightClickBlock
 
 fn is_glue(host: &dyn ServerHost, player: PlayerRef) -> bool {
     held(host, player, Hand::Main).is_some_and(|s| s.item().name(host) == ITEM)
+}
+
+/// Whether the main hand holds what makes a client look at glue: the glue or the quill.
+fn sees_glue(host: &dyn ServerHost, player: PlayerRef) -> bool {
+    is_glue(host, player)
+        || held(host, player, Hand::Main)
+            .is_some_and(|s| s.item().name(host) == crate::glue::schematics::QUILL)
 }
 
 fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
