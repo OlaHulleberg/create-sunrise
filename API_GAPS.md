@@ -39,7 +39,7 @@ API, and remove it once the API has it and the port uses it.
   (`Entity.getVehicleAttachmentPoint`) to vanilla. The API gives a vehicle's passenger point at registration
   (`passenger_attachment`, which the seat uses), but nothing reads the point on the rider, so a part for a vehicle with
   more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
-  placement subtracts it; a moving structure's seats have no rideable entity (`Contraption.seats`). Create uses: overrides
+  placement subtracts it. Create uses: overrides
   vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
 - **`entity_size` for a general entity row** (a Sunrise bug against its documented hook): `Hooks::entity_size`
   (version 3) says every entity asks, of every kind, on both sides, the first time from its constructor and on the
