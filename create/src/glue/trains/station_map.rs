@@ -43,11 +43,12 @@ pub fn toggle(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::
     };
     let dim = lv.dim;
     let source = Place { dim, pos };
-    let Some(target) = with_world(|w| {
-        if !w.railway.stations.contains_key(&source) {
-            return None;
-        }
-        target_track(&w.railway.tracks, source).map(|t| t.pos)
+    let Some((target, name)) = with_world(|w| {
+        let name = w.railway.stations.get(&source)?.clone();
+        Some((
+            target_track(&w.railway.tracks, source).map(|t| t.pos)?,
+            name,
+        ))
     })
     .flatten() else {
         return false;
@@ -58,6 +59,7 @@ pub fn toggle(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &crate::platform::
             map,
             source,
             target,
+            &name,
             center,
             scale,
         )
@@ -122,24 +124,32 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
     if entries.is_empty() {
         return;
     }
-    let updates: Vec<(i32, Place, Option<[i32; 3]>)> = entries
+    type Update = (i32, Place, Option<([i32; 3], String)>);
+    let updates: Vec<Update> = entries
         .into_iter()
         .map(|(id, source)| {
-            let target =
-                with_world(|w| target_track(&w.railway.tracks, source).map(|t| t.pos)).flatten();
-            (id, source, target)
+            let found = with_world(|w| {
+                let name = w.railway.stations.get(&source)?.clone();
+                Some((
+                    target_track(&w.railway.tracks, source).map(|t| t.pos)?,
+                    name,
+                ))
+            })
+            .flatten();
+            (id, source, found)
         })
         .collect();
     let changed = with_world(|w| {
         let mut changed = false;
-        for (id, source, target) in updates {
-            match target {
-                Some(target) => {
+        for (id, source, found) in updates {
+            match found {
+                Some((target, name)) => {
                     changed |= create_engine::station_map::check(
                         &mut w.railway.station_markers,
                         id,
                         source,
                         target,
+                        &name,
                     );
                 }
                 None => {
@@ -165,7 +175,7 @@ pub fn mark_unsaved() {
 }
 
 /// The markers as the railway's saved data holds them: per map, its id and each marker's level,
-/// station block and target (x, y and z). Written every save, an empty list included.
+/// station block, target (x, y and z) and name. Written every save, an empty list included.
 pub fn to_nbt(data: &mut Compound) {
     let maps = with_world(|w| {
         w.railway
@@ -176,18 +186,25 @@ pub fn to_nbt(data: &mut Compound) {
                 let mut ints = Vec::with_capacity(2 + markers.len() * 7);
                 ints.push(*id);
                 ints.push(markers.len() as i32);
-                for m in markers {
-                    ints.extend_from_slice(&[
-                        m.source.dim as i32,
-                        m.source.pos[0],
-                        m.source.pos[1],
-                        m.source.pos[2],
-                        m.target[0],
-                        m.target[1],
-                        m.target[2],
-                    ]);
-                }
-                Tag::IntArray(ints)
+                let names = markers
+                    .iter()
+                    .map(|m| {
+                        ints.extend_from_slice(&[
+                            m.source.dim as i32,
+                            m.source.pos[0],
+                            m.source.pos[1],
+                            m.source.pos[2],
+                            m.target[0],
+                            m.target[1],
+                            m.target[2],
+                        ]);
+                        Tag::String(m.name.as_str().into())
+                    })
+                    .collect();
+                let mut map = Compound::new();
+                map.insert("markers".into(), Tag::IntArray(ints));
+                map.insert("names".into(), Tag::List(names));
+                Tag::Compound(map)
             })
             .collect::<Vec<_>>()
     })
@@ -197,10 +214,30 @@ pub fn to_nbt(data: &mut Compound) {
 
 /// Reads the markers the railway saved.
 pub fn from_nbt(data: &Compound) {
-    let mut maps = HashMap::new();
+    let mut maps: HashMap<i32, Vec<Marker>> = HashMap::new();
     if let Some(Tag::List(list)) = data.get(&"station_markers".into()) {
         for entry in list {
-            let Tag::IntArray(ints) = entry else { continue };
+            // A map written before names has its integer records alone.
+            let (ints, names) = match entry {
+                Tag::IntArray(ints) => (ints.as_slice(), Vec::new()),
+                Tag::Compound(map) => {
+                    let Some(Tag::IntArray(ints)) = map.get(&"markers".into()) else {
+                        continue;
+                    };
+                    let names = match map.get(&"names".into()) {
+                        Some(Tag::List(list)) => list
+                            .iter()
+                            .filter_map(|name| match name {
+                                Tag::String(s) => Some(s.to_string_lossy()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    (ints.as_slice(), names)
+                }
+                _ => continue,
+            };
             let Some(&id) = ints.first() else { continue };
             let Some(&count) = ints.get(1) else { continue };
             let records = ints.get(2..).unwrap_or_default().as_chunks::<7>().0;
@@ -209,18 +246,32 @@ pub fn from_nbt(data: &Compound) {
                 records
                     .iter()
                     .take(count.max(0) as usize)
-                    .map(|r| Marker {
+                    .enumerate()
+                    .map(|(i, r)| Marker {
                         source: Place {
                             dim: r[0].max(0) as usize,
                             pos: [r[1], r[2], r[3]],
                         },
                         target: [r[4], r[5], r[6]],
+                        name: names.get(i).cloned().unwrap_or_default(),
                     })
                     .collect(),
             );
         }
     }
-    with_world(|w| w.railway.station_markers = maps);
+    with_world(|w| {
+        // Markers saved before names take their station's current name.
+        for markers in maps.values_mut() {
+            for marker in markers {
+                if marker.name.is_empty()
+                    && let Some(name) = w.railway.stations.get(&marker.source)
+                {
+                    marker.name = name.clone();
+                }
+            }
+        }
+        w.railway.station_markers = maps;
+    });
 }
 
 /// The marker table for a client: the map ids and their target blocks.
@@ -349,6 +400,7 @@ mod tests {
                                 pos: [10, 64, -4],
                             },
                             target: [12, 64, -4],
+                            name: "Home".into(),
                         },
                         Marker {
                             source: Place {
@@ -356,6 +408,7 @@ mod tests {
                                 pos: [20, 64, 8],
                             },
                             target: [20, 64, 9],
+                            name: "Home".into(),
                         },
                     ],
                 );
@@ -388,6 +441,7 @@ mod tests {
                             pos: [1, 70, 2],
                         },
                         target: [4, 64, 5],
+                        name: "Home".into(),
                     }],
                 );
             });
@@ -404,8 +458,29 @@ mod tests {
                             pos: [1, 70, 2],
                         },
                         target: [4, 64, 5],
+                        name: "Home".into(),
                     }])
                 );
+            });
+        });
+    }
+
+    #[test]
+    fn markers_saved_before_names_take_their_stations_name() {
+        with_test_world(world(), || {
+            let source = Place {
+                dim: 1,
+                pos: [1, 70, 2],
+            };
+            with_world(|w| w.railway.stations.insert(source, "Home".into()));
+            let mut data = Compound::new();
+            data.insert(
+                "station_markers".into(),
+                Tag::List(vec![Tag::IntArray(vec![3, 1, 1, 1, 70, 2, 4, 64, 5])]),
+            );
+            from_nbt(&data);
+            with_world(|w| {
+                assert_eq!(w.railway.station_markers[&3][0].name, "Home");
             });
         });
     }

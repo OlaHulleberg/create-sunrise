@@ -292,8 +292,9 @@ mod tests {
                             pos: [1, 64, 0],
                         },
                         target: [2, 64, 3],
+                        name: "Home".into(),
                     };
-                    with_world(|w| w.railway.station_markers.insert(9, vec![marker]));
+                    with_world(|w| w.railway.station_markers.insert(9, vec![marker.clone()]));
                     mark_unsaved();
                     flush(&mut lv);
                     // The next save is of other railway changes; the markers are written again.

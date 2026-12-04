@@ -291,6 +291,7 @@ impl Hooks for Create {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        glue::lang::install(host);
         glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
         for s in SUBSYSTEMS {
             s.client_tick(host);

@@ -417,18 +417,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(pos) = r.pos() else {
         return;
     };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+    let Some(dimension) = net::configurable(&*host, player, pos, 20.0) else {
         return;
     };
-    let Some(at) = player.entity().position(&*host) else {
-        return;
-    };
-    let d2: f64 = (0..3)
-        .map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2))
-        .sum();
-    if d2 > 10.0 * 10.0 {
-        return;
-    }
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
@@ -503,6 +494,22 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     }
 }
 
+/// `ServerPlayer.closeContainer`, only while the stock keeper's request menu is the open one.
+fn close_request_menu(host: &mut dyn ServerHost, player: PlayerRef) {
+    let open = {
+        let host: &dyn Host = host;
+        player
+            .container_menu(host)
+            .and_then(|m| m.kind(host))
+            .flatten()
+            .as_deref()
+            == Some(MENU)
+    };
+    if open {
+        crate::glue::close_menu(host, player.uuid());
+    }
+}
+
 fn order(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -527,7 +534,7 @@ fn order(
                 None,
             );
         }
-        crate::glue::close_menu(lv.host, player.uuid());
+        close_request_menu(lv.host, player);
         super::for_ticker(pos, || {
             super::program_requester(lv, player, &order, address)
         });

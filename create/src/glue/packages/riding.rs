@@ -9,12 +9,11 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::frog_target::{self, Point};
 use super::{CHAINS, block_of};
-use crate::glue::names::Named as _;
 use crate::platform::{
     ArmPose, ArmPoseTransformEvent, ClientHost, CustomArmPose, Dist, Flow, GetArmPoseEvent, Hand,
-    HumanoidPart, HumanoidRenderState, HumanoidSetupAnimEvent, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, PartPose, PlayerRef, Registrar, ServerHost, SoundPlay,
-    Tag, Text,
+    Host, HumanoidPart, HumanoidRenderState, HumanoidSetupAnimEvent, Identifier, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, ItemStack, PartPose, PlayerRef, Registrar, ServerHost,
+    SoundPlay, Tag, Text,
 };
 use create_engine::chain_riding::{self as rules, Hanging, Rider, Riding, Step, View};
 use create_engine::server_speed::{ServerSpeed, SpeedBeat};
@@ -36,8 +35,8 @@ pub(super) const SERVER_KIND: &str = "create:chain_riding_server";
 /// Server to client: the server's tick beat (`ServerSpeedProvider.Packet`).
 pub(super) const BEAT: &str = "create:server_speed";
 
-/// The item tag `create:chain_rideable` (`#c:tools/wrench`).
-const RIDEABLE: &str = "create:wrench";
+/// The item tag Create checks (`AllItemTags.CHAIN_RIDEABLE`, `#c:tools/wrench`).
+const RIDEABLE: &str = "create:chain_rideable";
 
 /// `maxRange` of the riding packet: twice `maxChainConveyorLength` (Create's default 32).
 const MAX_RANGE: f64 = 64.0;
@@ -67,10 +66,8 @@ struct Client {
     dedicated: bool,
     /// The hanging players by entity id, and whether each hangs by its left arm once drawn.
     hanging: HashMap<u32, Option<bool>>,
-    /// Each hanging player's other arm's roll at its last draw.
-    other_roll: HashMap<u32, f32>,
-    /// The hanging player whose arm poses are being chosen.
-    choosing: Option<u32>,
+    /// The time of the last drawn hanging pose (`setHangingPose`'s clock).
+    time: f32,
 }
 
 pub(crate) fn register(r: &mut dyn Registrar) {
@@ -86,18 +83,27 @@ pub(super) fn reset_client() {
     CLIENT.with_borrow_mut(|c| *c = Client::default());
 }
 
-fn holds_rideable(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
+/// Whether `stack` is in the item tag [`RIDEABLE`].
+pub(super) fn in_rideable_tag(host: &dyn Host, stack: &ItemStack) -> bool {
+    let Ok(tag) = Identifier::parse(RIDEABLE) else {
+        return false;
+    };
+    let tags = host.tags();
+    tags.key(&tag)
+        .and_then(|t| tags.is_in_tag(stack.item(), t.typed()))
+        .unwrap_or(false)
+}
+
+fn holds_rideable(host: &dyn Host, player: PlayerRef) -> bool {
     [Hand::Main, Hand::Off].into_iter().any(|h| {
-        super::super::items::held(host, player, h).is_some_and(|s| s.item().name(host) == RIDEABLE)
+        super::super::items::held(host, player, h).is_some_and(|s| in_rideable_tag(host, &s))
     })
 }
 
 /// `afterSetupAnim`'s arm: the main arm, or the other one when the main hand holds no
 /// rideable item.
 fn hangs_left(host: &dyn ClientHost, humanoid: &HumanoidRenderState<'_>) -> bool {
-    let rideable = humanoid
-        .main_hand
-        .is_some_and(|s| s.item().name(host) == RIDEABLE);
+    let rideable = humanoid.main_hand.is_some_and(|s| in_rideable_tag(host, s));
     humanoid.main_arm_left ^ !rideable
 }
 
@@ -173,10 +179,7 @@ fn embark(host: &mut dyn ClientHost, point: Point) {
 
 /// A ride the server would kick the rider for.
 fn refused(host: &mut dyn ClientHost) {
-    let _ = host.set_overlay_message(
-        Text::literal("Chain riding needs flight on a dedicated server"),
-        false,
-    );
+    let _ = host.set_overlay_message(super::super::lang::needs_flight(), false);
     chain_hit(host, 0.75, 0.35);
 }
 
@@ -327,9 +330,6 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
             .map(|b| u32::from_le_bytes(*b))
             .map(|id| (id, old.get(&id).copied().flatten()))
             .collect();
-        let hanging = std::mem::take(&mut c.hanging);
-        c.other_roll.retain(|id, _| hanging.contains_key(id));
-        c.hanging = hanging;
     });
     true
 }
@@ -349,7 +349,8 @@ pub(crate) fn humanoid_setup_anim(host: &dyn ClientHost, event: &mut HumanoidSet
     let left = hangs_left(host, event.humanoid);
     let time = CLIENT.with_borrow_mut(|c| {
         c.hanging.insert(event.entity_id, Some(left));
-        c.ticks as f32 + event.partial_tick
+        c.time = c.ticks as f32 + event.partial_tick;
+        c.time
     });
     const PARTS: [HumanoidPart; 6] = [
         HumanoidPart::Head,
@@ -372,7 +373,6 @@ pub(crate) fn humanoid_setup_anim(host: &dyn ClientHost, event: &mut HumanoidSet
         let p = posed[k];
         event.parts.set_position(PARTS[k], [p[0], p[1], p[2]]);
     }
-    CLIENT.with_borrow_mut(|c| c.other_roll.insert(event.entity_id, posed[other][5]));
 }
 
 /// A hanging player's hands: the one it hangs by holds its wrench up, the other swings out with
@@ -383,7 +383,6 @@ pub(crate) fn get_arm_pose(host: &dyn ClientHost, event: &GetArmPoseEvent<'_>) -
         return None;
     }
     let other = *OTHER_ARM.get()?;
-    CLIENT.with_borrow_mut(|c| c.choosing = Some(event.entity_id));
     let left = hangs_left(host, event.humanoid);
     let hand = if left == event.humanoid.main_arm_left {
         Hand::Main
@@ -397,17 +396,15 @@ pub(crate) fn get_arm_pose(host: &dyn ClientHost, event: &GetArmPoseEvent<'_>) -
     }))
 }
 
-/// `setHangingPose`'s arms: the hanging one up, the other swung out with the body, as its last
-/// draw had it (the transform is told neither the player nor the time).
+/// `setHangingPose`'s arms: the hanging one up, the other swung out with the body by the last
+/// drawn pose's time (the transform is told neither the player nor the time). The other arm is
+/// the right one exactly when the hanging arm is the left one.
 pub(crate) fn arm_pose_transform(event: &mut ArmPoseTransformEvent<'_>) {
     let angles = if HANGING_ARM.get() == Some(&event.pose) {
         rules::hanging_arm(!event.right_arm)
     } else if OTHER_ARM.get() == Some(&event.pose) {
-        let roll = CLIENT.with_borrow(|c| c.choosing.and_then(|id| c.other_roll.get(&id).copied()));
-        let Some(roll) = roll else {
-            return;
-        };
-        [0.0, 0.0, roll]
+        let time = CLIENT.with_borrow(|c| c.time);
+        [0.0, 0.0, rules::hanging_other_roll(event.right_arm, time)]
     } else {
         return;
     };
