@@ -476,6 +476,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     super::set_exception(lv, pos, None);
     let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &all);
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &all, |p| p == pos);
+    actors::board_seats(lv, pos, pos, &all);
     let refused = take_blocks(lv, pos, &all, air, &failed_storage);
     super::drop_refused_for(lv, pos, pos, &refused, &taken_parts, &mut all, &mut extras);
     super::drop_refused(pos, &refused, &mut hands.hour, None);

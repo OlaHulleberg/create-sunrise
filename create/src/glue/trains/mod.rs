@@ -92,8 +92,8 @@ pub(crate) use cargo::key as cargo_key;
 
 pub use carts::{CONTRAPTION, Carts, assembler_mode, set_assembler_mode};
 pub(crate) use carts::{
-    cart_blocks, cart_key_of, cart_states, put_cart_carried, set_cart_states, take_cart_carried,
-    with_cart_held,
+    cart_blocks, cart_key_of, cart_states, cart_storage, cart_structure, put_cart_carried,
+    set_cart_states, set_cart_storage, take_cart_carried, with_cart_held,
 };
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;

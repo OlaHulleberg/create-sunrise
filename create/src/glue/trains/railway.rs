@@ -95,8 +95,30 @@ impl Subsystem for Trains {
         event: &mut crate::platform::EntityMountEvent<'_>,
     ) -> crate::platform::Flow {
         if !event.mounting && event.vehicle_kind == "minecraft:item_display" {
-            riding::dismounted(host, event.vehicle);
+            riding::dismounted(host, event.vehicle, event.entity);
             crate::glue::contraptions::moving_seats::dismounted(host, event.vehicle);
+        }
+        crate::platform::Flow::Continue
+    }
+
+    /// A seat stand-in of ours came back with its chunk or its rider's file: one no seat holds is
+    /// let off at the level's next tick.
+    fn entity_join_level(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityJoinLevelEvent<'_>,
+    ) -> crate::platform::Flow {
+        use crate::glue::contraptions::moving_seats;
+        if event.kind == "minecraft:item_display"
+            && event.loaded_from_disk
+            && let Some(dim) = level_index(event.dimension)
+            && let Some(tags) = event.subject.tags(&*host)
+        {
+            if tags.contains(riding::TAG) {
+                riding::joined(dim, event.subject);
+            } else if tags.contains(moving_seats::TAG) {
+                moving_seats::joined(dim, event.subject);
+            }
         }
         crate::platform::Flow::Continue
     }

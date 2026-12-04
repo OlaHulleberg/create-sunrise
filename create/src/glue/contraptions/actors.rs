@@ -34,10 +34,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// A storage block's items while its contraption moves: its slots.
-type Stored = Vec<Option<ItemStack>>;
+pub(crate) type Stored = Vec<Option<ItemStack>>;
 
 /// A moving contraption's storage blocks: each one's offset and what it holds.
-type Mounted = Vec<([i32; 3], Stored)>;
+pub(crate) type Mounted = Vec<([i32; 3], Stored)>;
 
 /// A roller's settings: its pave material and its mode.
 type RollerSettings = actors::RollerSettings;
@@ -251,6 +251,24 @@ pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<
         .unwrap_or_default()
 }
 
+/// The storage blocks' items contraption `key` carries in level `dim`.
+pub(crate) fn carried_storage(dim: usize, key: [i32; 3]) -> Option<Mounted> {
+    STORAGE.with_borrow(|m| m.get(&home(dim, key)).cloned())
+}
+
+/// Contraption `key`'s storage blocks' items, written.
+pub(crate) fn set_carried_storage(dim: usize, key: [i32; 3], storage: Mounted) {
+    STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
+}
+
+/// The blocks (offsets and states) of the moving structure keyed at `key` (both of a clock's
+/// hands).
+pub(crate) fn structure_blocks(dim: usize, key: [i32; 3]) -> Option<Vec<([i32; 3], u32)>> {
+    with_structure_blocks(dim, key, |lists| {
+        lists.iter().flat_map(|l| l.iter().copied()).collect()
+    })
+}
+
 /// Whether a stationary interface is connected to contraption `key` (`canTransfer`): what
 /// reaches it reaches the storage lent under `key`.
 pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
@@ -404,9 +422,10 @@ fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored
 fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()> {
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
-    let size = items.size(host);
-    let view: Vec<Option<(crate::platform::ItemResource, u32)>> = (0..size)
-        .map(|i| {
+    let own = own_slots(host, &*items, pos);
+    let view: Vec<Option<(crate::platform::ItemResource, u32)>> = own
+        .iter()
+        .map(|&i| {
             items
                 .resource(host, i)
                 .map(|r| (r, items.amount(host, i)))
@@ -414,8 +433,8 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
         })
         .collect();
     let taken = host.transaction(|host, tx| {
-        extract_exactly(&view, |i, r, n| {
-            items.extract_at(host, tx, i, r, n).map_err(|_| ())
+        extract_exactly(&view, |j, r, n| {
+            items.extract_at(host, tx, own[j], r, n).map_err(|_| ())
         })?;
         Ok::<Stored, ()>(
             view.iter()
@@ -426,6 +445,24 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
     let mut stored = taken.map_err(|_| ())?;
     stored.resize(stored.len().max(STORAGE_SLOTS as usize), None);
     Ok(stored)
+}
+
+/// The indices of `items` (the container's handler as reached at `pos`) that are the slots of
+/// the block at `pos` itself, by its own slot number (`ResourceHandler::backing`): half of a
+/// double chest, which the handler shows whole. A handler that names no backing is all its own.
+fn own_slots(
+    host: &mut dyn ServerHost,
+    items: &dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    pos: [i32; 3],
+) -> Vec<usize> {
+    let mut own: Vec<(usize, usize)> = (0..items.size(host))
+        .filter_map(|i| match items.backing(host, i) {
+            Some(b) => (b.pos == pos).then_some((b.slot, i)),
+            None => Some((i, i)),
+        })
+        .collect();
+    own.sort_unstable();
+    own.into_iter().map(|(_, i)| i).collect()
 }
 
 /// Restore storage only after its block has been placed. Return unaccepted stacks to the caller.
@@ -453,13 +490,15 @@ fn restore_storage_to(
     let Some(items) = items_at(lv, pos) else {
         return stored.into_iter().flatten().collect();
     };
+    let own = own_slots(&mut *lv.host, &*items, pos);
     lv.host
         .transaction(|host, tx| {
             let mut left = Vec::new();
-            for (i, s) in stored.iter().enumerate() {
+            for (j, s) in stored.iter().enumerate() {
                 let Some(stack) = s else {
                     continue;
                 };
+                let i = own.get(j).copied().unwrap_or(j);
                 let resource = crate::platform::ItemResource::of(stack);
                 let refused = insert_all(stack.count(), i, |at, n| {
                     match at {
@@ -876,6 +915,21 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
 // ---------------------------------------------------------------------------------------------
 // Carrying and putting back
 
+/// `Contraption.moveSeat`: whoever sits on a seat among `blocks` rides on with the structure at
+/// `key`.
+pub(super) fn board_seats(
+    lv: &ServerLevel<'_>,
+    key: [i32; 3],
+    origin: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+) {
+    let seats = super::moving_seats::seats_among(
+        &*lv.host,
+        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
+    );
+    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
+}
+
 /// What a contraption takes besides its blocks as it assembles (`Contraption.addBlock`,
 /// `removeBlocksFromWorld`): its actors (`startMoving`), its storage blocks' items, and the glue
 /// that held it, shrunk to it. `origin` is where offset 0 of `blocks` is in the world; `skip`
@@ -889,11 +943,7 @@ pub(super) fn carry(
     skip: impl Fn([i32; 3]) -> bool,
 ) -> (Carried, AssemblyRollback) {
     let (mut carried, original_glue) = carry_extras(lv, origin, blocks, skip);
-    let seats = super::moving_seats::seats_among(
-        &*lv.host,
-        blocks.iter().map(|(o, s)| (*o, super::unnum(*s))),
-    );
-    super::moving_seats::boarding(lv, super::moving_seats::Boarding::Key(key), origin, seats);
+    board_seats(lv, key, origin, blocks);
     for (o, state) in blocks {
         if let Some(a) = super::unnum(*state).and_then(|s| actor_of(&*lv.host, *o, s)) {
             carried.actors.push(a);
@@ -1509,6 +1559,34 @@ fn restore_engine_data(
     }
 }
 
+/// Tank blocks put back in an earlier tick whose notice did not take what they held: a tank
+/// block there takes it now, any other cell forgets it (`Tanks::settle_arriving`).
+pub(super) fn settle_arriving_tanks(lv: &mut ServerLevel<'_>) {
+    let (dim, now) = (lv.dim, lv.game_time());
+    let stale: Vec<[i32; 3]> = with_world(|w| {
+        w.dims[dim]
+            .tanks
+            .arriving
+            .iter()
+            .filter(|(_, a)| a.at < now)
+            .map(|(p, _)| *p)
+            .collect()
+    })
+    .unwrap_or_default();
+    if stale.is_empty() {
+        return;
+    }
+    let tanks: HashSet<[i32; 3]> = stale
+        .into_iter()
+        .filter(|&p| lv.create_block(p) == Some(Block::FluidTank))
+        .collect();
+    with_world(|w| {
+        w.dims[dim]
+            .tanks
+            .settle_arriving(now, |p| tanks.contains(&p))
+    });
+}
+
 fn stage_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
@@ -1516,7 +1594,7 @@ fn stage_held(
     free: impl Fn([i32; 3]) -> bool,
 ) {
     use create_engine::tank;
-    let dim = lv.dim;
+    let (dim, now) = (lv.dim, lv.game_time());
     // Only what staging reads is copied out: each offset, the deployer of a free cell, the tank.
     let Some(list) = HELD.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
@@ -1545,7 +1623,7 @@ fn stage_held(
                     .map(&place)
                     .filter(|&p| free(p))
                     .collect();
-                d.tanks.arriving.extend(tank::restore_mounted(m, at, cells));
+                d.tanks.expect(tank::restore_mounted(m, at, cells), now);
             }
         }
     });
@@ -4399,6 +4477,7 @@ impl Clicked {
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     anchor: [i32; 3],
     local: [i32; 3],
     target: Option<i32>,
@@ -4413,7 +4492,14 @@ pub(super) fn click_moving_controls(
     })
     .flatten();
     let key = gantry.unwrap_or(anchor);
-    click_moving(lv, player, Clicked::Anchored { anchor, key }, local, target);
+    click_moving(
+        lv,
+        player,
+        hand,
+        Clicked::Anchored { anchor, key },
+        local,
+        target,
+    );
 }
 
 /// A player's click on the block at offset `local` of the structure riding the cart whose
@@ -4421,13 +4507,14 @@ pub(super) fn click_moving_controls(
 pub(crate) fn click_cart(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     rider: u32,
     local: [i32; 3],
 ) {
     let Some((key, rider)) = crate::glue::trains::cart_key_of(lv, rider) else {
         return;
     };
-    click_moving(lv, player, Clicked::Cart { key, rider }, local, None);
+    click_moving(lv, player, hand, Clicked::Cart { key, rider }, local, None);
 }
 
 /// `ContraptionInteractionPacket.handle` and `AbstractContraptionEntity.handlePlayerInteraction`:
@@ -4436,6 +4523,7 @@ pub(crate) fn click_cart(
 fn click_moving(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
+    hand: crate::platform::Hand,
     clicked: Clicked,
     local: [i32; 3],
     target: Option<i32>,
@@ -4457,8 +4545,8 @@ fn click_moving(
     };
     let (name, _) = states::split(&text);
     let block = create_info(super::num(state)).map(|(b, _)| b);
-    let seat = block.is_some_and(create_engine::dye::is_seat);
-    let wrench = crate::glue::items::held(&*lv.host, player, crate::platform::Hand::Main)
+    let seat = super::moving_seats::is_seat(&*lv.host, state);
+    let wrench = crate::glue::items::held(&*lv.host, player, hand)
         .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, &s) == "create:wrench");
     if mu::seat_takes(seat, wrench) {
         let owner = match clicked {
@@ -4467,7 +4555,7 @@ fn click_moving(
         };
         let handled = owner.is_some_and(|o| super::moving_seats::click(lv, player, o, local));
         if handled && let Some(l) = lv.host.living(player.entity()) {
-            let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+            let _ = l.swing(&mut *lv.host, hand, true);
         }
         return;
     }
@@ -4488,10 +4576,27 @@ fn click_moving(
         }
         Some(Interactor::Deployer) => click_deployer(lv, player, clicked, local),
         Some(Interactor::Depot) => click_depot(lv, player, clicked, local),
-        None => false,
+        None => {
+            let owner = match clicked {
+                Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
+                Clicked::Cart { rider, .. } => super::colliders::owner_of(rider.id()).map(|o| o.1),
+            };
+            let carrier = match clicked {
+                Clicked::Anchored { .. } => {
+                    owner.and_then(|o| super::colliders::carrier(lv.dim, o))
+                }
+                Clicked::Cart { rider, .. } => Some(rider),
+            };
+            match (owner, carrier) {
+                (Some(owner), Some(carrier)) => {
+                    super::mounted_menu::open(lv, player, owner, carrier, local, &blocks)
+                }
+                _ => false,
+            }
+        }
     };
     if handled && let Some(l) = lv.host.living(player.entity()) {
-        let _ = l.swing(&mut *lv.host, crate::platform::Hand::Main, true);
+        let _ = l.swing(&mut *lv.host, hand, true);
     }
 }
 

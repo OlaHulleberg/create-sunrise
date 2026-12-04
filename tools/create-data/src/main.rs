@@ -496,7 +496,9 @@ fn compile(create: &Path, repo: &Path) {
     // `LinkedControllerItem.getFrequencyItems`, `ScheduleMenu.slots`), and those of the blocks the port gives a
     // container of its own (a hopper's five slots for the schematicannon and table, a 9x4
     // chest's for the toolbox, `PackagePortBlockEntity`'s 18 for the frogport and postbox), and
-    // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`).
+    // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`),
+    // and a moving structure's chest or barrel (`MountedStorageMenus.createGeneric`: three rows,
+    // six for a double chest).
     for (name, slots) in [
         ("filter", 18),
         ("attribute_filter", 2),
@@ -507,6 +509,8 @@ fn compile(create: &Path, repo: &Path) {
         ("toolbox", 36),
         ("package_port", 18),
         ("stock_keeper_request", 0),
+        ("moving_container_3", 27),
+        ("moving_container_6", 54),
     ] {
         write(
             &decl_dir.join(format!("menu/{name}.json")),

@@ -5,7 +5,7 @@
 //! `create.carriage_seat` that the server moves to the seat every tick, gliding between. Getting
 //! off puts the rider where Create does (`ContraptionDismountLocation`); a stand-in with no
 //! rider, or whose train went, goes. Stand-ins are not saved as Create's: one that comes back
-//! with its chunk or a player's file is discarded (`sweep`), its rider let off.
+//! with its chunk or a player's file is discarded (`entity_join_level`), its rider let off.
 //!
 //! A rider, player or mob, whose seat a portal's cutoff takes out of the level they ride in, or
 //! whose carriage has left it, is let off and taken to where the carriage is in the other level
@@ -17,6 +17,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
+use crate::glue::contraptions::moving_seats::{Joined, sitting_pose};
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
@@ -30,28 +31,8 @@ pub const TAG: &str = "create.carriage_seat";
 /// carts before their renderers did.
 const DISPLAYS: &str = "create.carriage";
 
-/// Ticks between sweeps for displays and seat stand-ins that came back with their chunks.
+/// Ticks between sweeps for an older version's displays that came back with their chunks.
 const SWEEP_TICKS: i64 = 40;
-
-thread_local! {
-    /// This opening of the world's number (`session_tag`), 0 before the first stand-in.
-    static SESSION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// The tag every stand-in made since the world opened carries.
-pub(crate) fn session_tag() -> String {
-    let n = SESSION.get();
-    let n = if n == 0 {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.subsec_nanos() | 1);
-        SESSION.set(t);
-        t
-    } else {
-        n
-    };
-    format!("create.s{n:x}")
-}
 
 /// What a seat's rider is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,11 +61,18 @@ struct Seat {
 
 thread_local! {
     static SEATS: RefCell<Vec<Seat>> = const { RefCell::new(Vec::new()) };
+    static JOINED: RefCell<Vec<Joined>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn forget() {
     SEATS.with_borrow_mut(Vec::clear);
-    SESSION.set(0);
+    JOINED.with_borrow_mut(Vec::clear);
+}
+
+/// A stand-in of ours joined level `dim`: one no seat holds (back with its chunk or its rider's
+/// file) is let off at the level's next tick.
+pub(crate) fn joined(dim: usize, stand: EntityRef) {
+    JOINED.with_borrow_mut(|j| j.push((dim, stand, None)));
 }
 
 fn remove(seat: &Seat) {
@@ -265,10 +253,9 @@ pub fn passengers() -> std::collections::HashMap<u32, i32> {
     out
 }
 
-/// Whether the carriage block `at` is a seat (`SeatBlock`), by its state.
+/// Whether the carriage block `at` is a seat (`AllBlockTags.SEATS`, as `Contraption.seats`).
 pub fn is_seat(host: &dyn ServerHost, state: crate::platform::BlockState) -> bool {
-    super::state_parts(host, state)
-        .is_some_and(|(name, _)| name.starts_with("create:") && name.ends_with("_seat"))
+    crate::glue::contraptions::moving_seats::is_seat(host, state)
 }
 
 /// The carriage's frame now in level `dim`, none while it is not in it.
@@ -290,13 +277,7 @@ fn frame(dim: usize, at: Target) -> Option<Frame> {
 fn stand_nbt() -> Compound {
     let mut nbt = Compound::new();
     nbt.insert("teleport_duration".into(), Tag::Int(2));
-    nbt.insert(
-        "Tags".into(),
-        Tag::List(vec![
-            Tag::String(TAG.into()),
-            Tag::String(session_tag().as_str().into()),
-        ]),
-    );
+    nbt.insert("Tags".into(), Tag::List(vec![Tag::String(TAG.into())]));
     nbt
 }
 
@@ -343,6 +324,7 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
         stand.discard(host);
         return false;
     }
+    sitting_pose(host, rider, true);
     let uuid = rider.uuid(host).unwrap_or(0);
     crate::glue::advancements::seated(host, uuid);
     SEATS.with_borrow_mut(|s| {
@@ -373,10 +355,13 @@ fn seat_on(stand: u32) -> Option<Seat> {
 
 /// A rider got off `vehicle`: if it is one of ours, it moves first to where Create lets them off
 /// (`ContraptionDismountLocation`), so the game puts them there.
-pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32) {
+pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32, rider: u32) {
     let Some(s) = seat_on(vehicle) else {
         return;
     };
+    if let Some(rider) = host.entity(rider) {
+        sitting_pose(host, rider, false);
+    }
     if let (Some(f), Some(stand)) = (frame(s.dim, s.at), host.entity(vehicle)) {
         stand.teleport_to(host, f.dismount(s.at.local), None);
         crate::glue::advancements::let_off(host, s.rider, f.dismount(s.at.local));
@@ -413,22 +398,18 @@ pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
 /// use
 /// moves to its seat, and goes when it has no rider or its train is gone.
 pub fn tick(lv: &mut ServerLevel<'_>) {
-    // Stand-ins and displays of ours from before this world opened (saved with their chunk and
-    // back with it) are discarded: those made since carry this opening's tag. The game tells mods
-    // of no entity joining from a save and lists none among a level's entities, so a kill by
-    // selector finds them.
+    // An older version's displays (saved with their chunk and back with it) are discarded.
     if lv.game_time() % SWEEP_TICKS == 0 {
-        let now = session_tag();
-        lv.run_command(&format!(
-            "kill @e[type=minecraft:item_display,tag={TAG},tag=!{now}]"
-        ));
         for kind in ["block_display", "item_display", "text_display"] {
             lv.run_command(&format!("kill @e[type=minecraft:{kind},tag={DISPLAYS}]"));
         }
     }
+    let dim = lv.dim;
+    crate::glue::contraptions::moving_seats::let_off_strays(lv, &JOINED, |id| {
+        SEATS.with_borrow(|s| s.iter().any(|s| s.state == (State::Seated { stand: id })))
+    });
     seat_pending(lv);
     seat_crossing(lv);
-    let dim = lv.dim;
     let seated: Vec<(Seat, u32)> = SEATS.with_borrow(|s| {
         s.iter()
             .filter_map(|s| match s.state {

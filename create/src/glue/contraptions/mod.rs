@@ -32,12 +32,11 @@
 //! wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`), a deployer (a wrench
 //! turns its mode, anything else swaps the player's stack with its) and a depot (its stack and
 //! the player's swap). A click on one of its seats seats the player, unless a wrench is in hand
-//! (`moving_seats`). A click on any other of its blocks does nothing.
+//! (`moving_seats`). A click on a carried chest or barrel opens a chest menu over the items it
+//! carries (`mounted_menu`). A click on any other of its blocks does nothing.
 //!
-//! Not ported yet:
-//! - Opening a moving structure's chests and barrels (`MountedItemStorage.handleInteraction`'s
-//!   chest menu over the carried items); a blockless mod menu whose slots are backed by the
-//!   structure entity's `ENTITY_ITEMS` handler (`MenuSlotPlace::EntityItems`) would show them.
+//! Not ported yet: a carried dispenser's or dropper's 3x3 menu
+//! (`MountedStorageMenus.createGeneric9x9`); they ride as block data, not as carried storage.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and
@@ -113,6 +112,8 @@ mod blast;
 pub mod controller;
 pub mod draw;
 mod lifts;
+mod mounted_menu;
+pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
 pub(crate) mod recorded;
 pub mod seats;
@@ -171,6 +172,7 @@ impl Subsystem for Contraptions {
         lifts::register(r);
         actors::register(r);
         superglue::register(r);
+        mounted_menu::register(r);
     }
 
     fn world_closed(&self) {
@@ -178,6 +180,7 @@ impl Subsystem for Contraptions {
         lifts::forget();
         actors::forget();
         superglue::forget();
+        mounted_menu::forget();
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
@@ -305,6 +308,7 @@ impl Subsystem for Contraptions {
     /// elevators. Their assemblies and stops wait for their own turns in logistics'
     /// block-entity walk ([`assembly_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        actors::settle_arriving_tanks(lv);
         bearings::tick_bearings(lv);
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
@@ -315,6 +319,7 @@ impl Subsystem for Contraptions {
         actors::tick_mounted(lv);
         lifts::tick_lifts(lv);
         superglue::tick(lv);
+        mounted_menu::tick(lv);
     }
 
     /// A click on a block of a moving structure (`CONTROLS_CHANNEL`) or of a cart's
@@ -339,11 +344,11 @@ impl Subsystem for Contraptions {
             return true;
         };
         if channel == draw::CART_CHANNEL {
-            if let Some((rider, local)) = draw::decode_cart_click(data) {
-                actors::click_cart(&mut lv, player, rider, local);
+            if let Some((hand, rider, local)) = draw::decode_cart_click(data) {
+                actors::click_cart(&mut lv, player, hand, rider, local);
             }
-        } else if let Some((anchor, local, target)) = draw::decode_click(data) {
-            actors::click_moving_controls(&mut lv, player, anchor, local, target);
+        } else if let Some(c) = draw::decode_click(data) {
+            actors::click_moving_controls(&mut lv, player, c.hand, c.anchor, c.local, c.target);
         }
         true
     }

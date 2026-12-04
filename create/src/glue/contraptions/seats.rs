@@ -125,6 +125,9 @@ impl Subsystem for Seats {
             && let Some(seat) = host.entity(event.vehicle)
         {
             seat.teleport_to(host, seat::dismount_at(pos), None);
+            if let Some(rider) = host.entity(event.entity) {
+                super::moving_seats::sitting_pose(host, rider, false);
+            }
         }
         Flow::Continue
     }
@@ -221,6 +224,7 @@ pub(crate) fn sit_down(lv: &mut ServerLevel<'_>, pos: [i32; 3], rider: EntityRef
         seat.discard(&mut *lv.host);
         return false;
     }
+    super::moving_seats::sitting_pose(&mut *lv.host, rider, true);
     let player = kind == "minecraft:player";
     SEATS.with_borrow_mut(|s| {
         s.insert(

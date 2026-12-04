@@ -26,7 +26,9 @@ use super::super::subsystem::Subsystem;
 use super::super::world::{level_id, level_index, with_world};
 use super::coupling_draw;
 use super::structure::turned_state;
-use crate::glue::contraptions::actors::{restore_storage, take_storage_at};
+use crate::glue::contraptions::actors::{
+    Mounted as CarriedStorage, restore_storage, take_storage_at,
+};
 use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::found;
 use crate::glue::names::Named as _;
@@ -614,6 +616,32 @@ pub(crate) fn with_cart_held<R>(
     save_rider(lv.host, rider, on);
     actors::mark_dirty(dim, lent);
     Some(r)
+}
+
+/// The blocks (offsets and states) of the contraption `rider` carries.
+pub(crate) fn cart_structure(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+) -> Option<Vec<([i32; 3], u32)>> {
+    Some(payload(host, rider)?.m.blocks.clone())
+}
+
+/// The storage blocks' items of the contraption `rider` carries.
+pub(crate) fn cart_storage(host: &mut dyn ServerHost, rider: EntityRef) -> Option<CarriedStorage> {
+    Some(payload(host, rider)?.storage.clone())
+}
+
+/// The storage blocks' items of the contraption `rider` carries, kept on it.
+pub(crate) fn set_cart_storage(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+    storage: CarriedStorage,
+) -> bool {
+    let Some(mut on) = payload(host, rider) else {
+        return false;
+    };
+    Arc::make_mut(&mut on).storage = storage;
+    save_rider(host, rider, on)
 }
 
 /// What [`take_cart_carried`] took, changed by its controls, goes back to the same rider.
@@ -4498,7 +4526,13 @@ mod tests {
                     ]))]));
                     assert!(save_rider(&mut s, rider, Arc::new(on)));
                     let click = |s: &mut TestServer, id: u32, at: [i32; 3]| {
-                        actors::click_cart(&mut s.level(), player, id, at);
+                        actors::click_cart(
+                            &mut s.level(),
+                            player,
+                            crate::platform::Hand::Main,
+                            id,
+                            at,
+                        );
                         in_hand(s)
                     };
                     let near = (PLAYER, [2.5, 64.0, 0.5]);
