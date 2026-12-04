@@ -51,7 +51,8 @@ pub struct Facts {
 
 /// How many fluids with components of their own are kept apart before more are refused
 /// (handlers then take none of them), so no stream of component patches grows memory without
-/// end. Plain ids are bounded by the registry.
+/// end. Plain ids are not bounded here: any well-formed id met in a save, a packet or a filter
+/// is kept.
 pub const MAX_PATCHED: usize = 4096;
 
 /// Whether a new key with component hex `hex` is kept, `patched` such keys being kept already.
@@ -132,6 +133,99 @@ impl Other {
     /// The hex of its component patch, when it has one.
     pub fn components(self) -> Option<&'static str> {
         self.key.split_once('#').map(|k| k.1)
+    }
+}
+
+/// A recipe's fluid ingredient (`FluidIngredient`): one fluid, or any fluid in a tag, tested
+/// against a tank's fluid (`SizedFluidIngredient.test`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ingredient {
+    Fluid(Fluid),
+    Tag(FluidTag),
+}
+
+/// A fluid tag a recipe names, its members as the glue learned them ([`learn_tag`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FluidTag {
+    name: &'static str,
+}
+
+fn tags() -> std::sync::MutexGuard<'static, HashMap<&'static str, Vec<String>>> {
+    static ALL: std::sync::OnceLock<std::sync::Mutex<HashMap<&'static str, Vec<String>>>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the ids of the fluids in tag `name`, in the tag's order, as the game gives them.
+pub fn learn_tag(name: &str, members: Vec<String>) -> FluidTag {
+    let tag = FluidTag::of(name);
+    tags().insert(tag.name, members);
+    tag
+}
+
+impl FluidTag {
+    /// The tag of name `name` (`c:honey`), interned; its members none until learned.
+    pub fn of(name: &str) -> FluidTag {
+        let mut all = tags();
+        let name = match all.get_key_value(name) {
+            Some((k, _)) => *k,
+            None => {
+                let k: &'static str = Box::leak(name.to_owned().into_boxed_str());
+                all.insert(k, Vec::new());
+                k
+            }
+        };
+        FluidTag { name }
+    }
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+    /// Its fluids, without components, in the tag's order.
+    pub fn fluids(self) -> Vec<Fluid> {
+        tags()
+            .get(self.name)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Fluid::of_registry_id(id))
+            .collect()
+    }
+    /// `FluidState.is(TagKey)`: whether the fluid, its components aside, is in the tag.
+    pub fn holds(self, fluid: Fluid) -> bool {
+        let id = fluid.without_components().id();
+        tags()
+            .get(self.name)
+            .is_some_and(|m| m.iter().any(|f| f == id))
+    }
+}
+
+impl Ingredient {
+    pub fn test(self, fluid: Fluid) -> bool {
+        match self {
+            Ingredient::Fluid(f) => f == fluid,
+            Ingredient::Tag(t) => t.holds(fluid),
+        }
+    }
+    /// The fluids it is made of (`getFluids`): the one, or the tag's.
+    pub fn fluids(self) -> Vec<Fluid> {
+        match self {
+            Ingredient::Fluid(f) => vec![f],
+            Ingredient::Tag(t) => t.fluids(),
+        }
+    }
+    /// Its key: a fluid's ([`Fluid::key`]), or `#` and a tag's name.
+    pub fn key(self) -> String {
+        match self {
+            Ingredient::Fluid(f) => f.key(),
+            Ingredient::Tag(t) => format!("#{}", t.name),
+        }
+    }
+    pub fn of_key(key: &str) -> Option<Ingredient> {
+        match key.strip_prefix('#') {
+            Some(tag) => Some(Ingredient::Tag(FluidTag::of(tag))),
+            None => Fluid::of_key(key).map(Ingredient::Fluid),
+        }
     }
 }
 

@@ -27,7 +27,7 @@ during the runs and removed before the commit.
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test` | Pass (517 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1392 engine tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1394 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (63 tests) |
@@ -37,8 +37,9 @@ during the runs and removed before the commit.
 |---|---|
 | An open pipe end in a pool of `create:lane_test_oil`, a pump, a fluid tank | The tank filled: `FluidName "create:lane_test_oil"`, 4640 then 8000 mB; the pump's pipes carried the same id |
 | One source block of the oil before the pipe's open end | The source was taken (air) and the tank got 1000 mB. `FluidStates::definition` on `814d486` answers `TankOnly` for a mod's world fluid (`create:honey` too, while `minecraft:water` is `World`), but `legacy_block` of the fluid's source state gives its block (`create:lane_test_oil`, debug line, removed), so the source block comes from `legacy_block` alone |
-| A `create:honey` source in glass before a pipe's open end, a pump (16 rpm), a pipe and a tank | The source was taken (air), the tank held 1000 mB of honey (`honey-pumped-into-tank.png`). The pipes' `instanceof LiquidBlock` check answered true for `create:honey` and `minecraft:water` through `legacy_block` (debug line, removed). The pipe at the open end only took pressure once placed again after the pump was replaced by `/setblock` |
+| A `create:honey` source in glass before a pipe's open end, a pump (16 rpm), a pipe and a tank | The source was taken (air), the tank held 1000 mB of honey (`honey-pumped-into-tank.png`). The pipes' `instanceof LiquidBlock` check answered true for `create:honey` and `minecraft:water` through `legacy_block` (debug line, removed). The pipe at the open end only took pressure once placed again after the pump was replaced by `/setblock`; not seen again on a fresh rig, nor when that rig's pump was turned both ways by `/setblock` (pressure followed each time) |
 | The oil rig's pump turned to push from the tank out of an open end into air | An oil source (`create:lane_test_oil[level=0]`) was placed at the open end, flowing below it; the tank went 8000 → 7000 mB (`reverse-pump-places-oil.png`) |
+| A filling recipe naming fluid tag `c:lane_test_oils` (oak planks + 25 mB → dark oak planks), the tag holding only `create:lane_test_oil`; both from throwaway files not committed. A pump fed a spout from an oil source; 2 oak planks dropped on the depot below | The spout took 1000 mB of oil, then filled both: the depot held 2 dark oak planks and the spout 950 mB (`spout-fills-by-fluid-tag.png`, chat) |
 | `/reload` | The other fluids' facts were learned again (debug count of `source_block` calls, removed); the tank kept 7000 mB of oil |
 | A hose pulley (128 rpm) over a 3×3 oil pool, a pump (16 rpm), a pipe and a tank | The pool drained completely; the tank held 8000 mB and the hose 1000 (`oil-tank-full.png`) |
 | The tank's window, at noon | The fill drawn dark with the oil's tint (`oil-tank-window-day.png`); the client resolved the id to its fluid key (debug line, removed) |

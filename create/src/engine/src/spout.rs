@@ -1,7 +1,7 @@
 //! Create's spout (`SpoutBlockEntity`, `FillingBySpout`, `GenericItemFilling`): a one-bucket
 //! tank that fills the container held on the depot or belt two below, one per 20-tick cycle.
 
-use crate::tank::{BUCKET, Codes, Fluid};
+use crate::tank::{BUCKET, Codes, Fluid, Ingredient};
 
 /// `SmartFluidTankBehaviour.single(this, 1000)`.
 pub const CAPACITY: u32 = BUCKET;
@@ -27,7 +27,7 @@ impl Default for Spout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filling {
     pub item: String,
-    pub fluid: Fluid,
+    pub fluid: Ingredient,
     pub amount: u32,
     pub result: String,
 }
@@ -45,7 +45,10 @@ pub const WATER_BOTTLE: &str = "minecraft:potion|minecraft:water";
 /// (`canFillGlassBottleInternally`); else an empty bucket taking a bucket's worth of a fluid
 /// with a bucket. How much it takes and what it becomes.
 pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, String)> {
-    if let Some(r) = recipes.iter().find(|r| r.item == item && r.fluid == fluid) {
+    if let Some(r) = recipes
+        .iter()
+        .find(|r| r.item == item && r.fluid.test(fluid))
+    {
         return Some((r.amount, r.result.clone()));
     }
     if item == "minecraft:glass_bottle" {
@@ -205,6 +208,27 @@ mod tests {
         assert!(held.locked);
     }
 
+    #[test]
+    fn a_filling_recipe_of_a_tag_takes_any_fluid_in_it() {
+        let creosote =
+            crate::tank::learn_tag("c:lane_test_creosote", vec!["lane_test:creosote".into()]);
+        let recipes = [Filling {
+            item: "minecraft:oak_planks".into(),
+            fluid: Ingredient::Tag(creosote),
+            amount: 25,
+            result: "lane_test:treated_planks".into(),
+        }];
+        let oil = Fluid::of_registry_id("lane_test:creosote").unwrap();
+        assert_eq!(
+            filling("minecraft:oak_planks", oil, &recipes),
+            Some((25, "lane_test:treated_planks".into()))
+        );
+        assert_eq!(
+            filling("minecraft:oak_planks", Fluid::Water, &recipes),
+            None
+        );
+    }
+
     /// `o2-spout-fill-recentres`: a glass bottle put on a depot from its edge stops sliding at
     /// 0.4984 (within 1/16 of the centre); the honey spout fills it, and Java's honey bottle is
     /// at 0.5.
@@ -212,7 +236,7 @@ mod tests {
     fn a_filled_stack_is_put_back_at_the_centre() {
         let recipes = [Filling {
             item: "minecraft:glass_bottle".into(),
-            fluid: Fluid::Honey,
+            fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
             result: "minecraft:honey_bottle".into(),
         }];
@@ -303,7 +327,7 @@ mod tests {
         // data/create/recipe/filling/honeyed_apple.json
         let recipes = vec![Filling {
             item: "minecraft:apple".into(),
-            fluid: Fluid::Honey,
+            fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
             result: "create:honeyed_apple".into(),
         }];
@@ -333,7 +357,7 @@ mod tests {
         // data/create/recipe/filling/honey_bottle.json
         let recipes = [Filling {
             item: "minecraft:glass_bottle".into(),
-            fluid: Fluid::Honey,
+            fluid: Ingredient::Fluid(Fluid::Honey),
             amount: 250,
             result: "minecraft:honey_bottle".into(),
         }];

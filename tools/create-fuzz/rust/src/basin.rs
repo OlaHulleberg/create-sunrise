@@ -10,7 +10,11 @@ use crate::{
     scenario::{Change, Placed, Pos, Scenario},
     transport::{Input, Stack},
 };
-use create_engine::{basin, processing::Output, tank::Fluid};
+use create_engine::{
+    basin,
+    processing::Output,
+    tank::{self, Fluid},
+};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +107,12 @@ impl Books {
             fluids: r
                 .fluids
                 .iter()
-                .map(|(f, n)| (Fluid::of_id(f).expect("recipe fluid"), *n))
+                .map(|(f, n)| {
+                    (
+                        tank::Ingredient::Fluid(Fluid::of_id(f).expect("recipe fluid")),
+                        *n,
+                    )
+                })
                 .collect(),
             fluid_results: r
                 .fluid_results

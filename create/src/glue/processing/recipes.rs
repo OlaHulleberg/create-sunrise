@@ -217,12 +217,50 @@ fn output(host: &dyn ReloadContext, o: &Value) -> Option<Output> {
     })
 }
 
-/// A recipe's fluid (`FluidIngredient` or a result): its fluid by id or tag, and amount.
+/// A recipe's fluid ingredient (`SizedFluidIngredient`): a fluid by id, or a tag, any fluid in
+/// it matching (`SizedFluidIngredient.test`), its members read now (`tags`, `fluids`).
+pub fn recipe_ingredient(
+    host: &dyn ReloadContext,
+    json: &Value,
+) -> Option<(tank::Ingredient, u32)> {
+    ingredient_with(json, |tag| tag_fluids(host, tag))
+}
+
+fn ingredient_with(
+    json: &Value,
+    members: impl FnOnce(&str) -> Vec<String>,
+) -> Option<(tank::Ingredient, u32)> {
+    if let Some(tag) = json["tag"].as_str() {
+        let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
+        let tag = tank::learn_tag(tag, members(tag));
+        return Some((tank::Ingredient::Tag(tag), amount));
+    }
+    recipe_fluid(json).map(|(f, n)| (tank::Ingredient::Fluid(f), n))
+}
+
+/// The ids of the fluids in tag `tag`, none when the tags don't give it.
+fn tag_fluids(host: &dyn ReloadContext, tag: &str) -> Vec<String> {
+    let Some(key) = Identifier::parse(tag)
+        .ok()
+        .and_then(|t| host.tags().key(&t))
+    else {
+        return Vec::new();
+    };
+    match host.tags().fluids(key.typed()) {
+        crate::platform::TagMembers::Members(fluids) => fluids
+            .into_iter()
+            .filter_map(|f| host.fluid_key_id(f).map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A recipe's fluid stack (a result, or an ingredient naming one fluid): its fluid by id, and
+/// amount.
 pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
     let amount = u32::try_from(json["amount"].as_u64()?).ok()?;
     let id = json["fluid"]
         .as_str()
-        .or_else(|| json["tag"].as_str())
         .or_else(|| json["id"].as_str())
         .or_else(|| json["fluids"].as_str())?;
     // A potion fluid named by its components (`neoforge:components`: the potion and its
@@ -244,11 +282,7 @@ pub fn recipe_fluid(json: &Value) -> Option<(tank::Fluid, u32)> {
             amount,
         ));
     }
-    // A tag names one of the named fluids' (`c:honey`); an id names any fluid.
-    let by_id = json["tag"].as_str() != Some(id);
-    let fluid = tank::Fluid::of_id(id)
-        .or_else(|| by_id.then(|| tank::Fluid::of_registry_id(id)).flatten())?;
-    Some((fluid, amount))
+    Some((tank::Fluid::of_registry_id(id)?, amount))
 }
 
 fn read_book(host: &dyn ReloadContext, kind: &str) -> Book {
@@ -403,7 +437,7 @@ fn read_potion_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
                 results: Vec::new(),
                 time: 0,
                 heat: basin::HeatReq::Heated,
-                fluids: vec![(from, 1000)],
+                fluids: vec![(tank::Ingredient::Fluid(from), 1000)],
                 fluid_results: vec![(to, 1000)],
             });
         }
@@ -421,7 +455,7 @@ fn read_basin(host: &dyn ReloadContext, kind: &str) -> Vec<basin::Recipe> {
             let mut fluids = Vec::new();
             for i in json["ingredients"].as_array()? {
                 if i.get("amount").is_some() {
-                    fluids.push(recipe_fluid(i)?);
+                    fluids.push(recipe_ingredient(host, i)?);
                 } else {
                     ingredients.push(ingredient(host, i)?);
                 }
@@ -517,7 +551,10 @@ fn read_filling(host: &dyn ReloadContext) -> Vec<spout::Filling> {
         let Some(items) = json["ingredients"].get(0).and_then(|i| ingredient(host, i)) else {
             continue;
         };
-        let Some((fluid, amount)) = json["ingredients"].get(1).and_then(recipe_fluid) else {
+        let Some((fluid, amount)) = json["ingredients"]
+            .get(1)
+            .and_then(|i| recipe_ingredient(host, i))
+        else {
             continue;
         };
         let Some(made) = json["results"].get(0).and_then(|o| result(host, o)) else {
@@ -558,7 +595,7 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
                     let second = ingredients.and_then(|i| i.get(1));
                     let fluid = second
                         .filter(|i| i.get("amount").is_some())
-                        .and_then(recipe_fluid);
+                        .and_then(|i| recipe_ingredient(host, i));
                     let with = second
                         .filter(|i| i.get("amount").is_none())
                         .and_then(|i| ingredient(host, i));
@@ -658,18 +695,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_recipe_names_any_fluid_by_id_and_the_named_ones_by_tag() {
-        let fluid = |j: crate::platform::serde_json::Value| recipe_fluid(&j);
+    fn a_recipe_names_any_fluid_by_id_or_by_a_tag_of_any_fluids() {
+        use crate::platform::serde_json::json;
+        let members = |tag: &str| match tag {
+            "c:lane_test_oils" => vec!["lane_test:oil".to_owned(), "minecraft:water".to_owned()],
+            _ => Vec::new(),
+        };
+        let oil = tank::Fluid::of_registry_id("lane_test:oil").unwrap();
         assert_eq!(
-            fluid(crate::platform::serde_json::json!({"fluid": "othermod:oil", "amount": 250})),
-            Some((tank::Fluid::of_registry_id("othermod:oil").unwrap(), 250))
+            ingredient_with(&json!({"fluid": "lane_test:oil", "amount": 250}), members),
+            Some((tank::Ingredient::Fluid(oil), 250))
         );
+        let (tag, n) =
+            ingredient_with(&json!({"tag": "c:lane_test_oils", "amount": 100}), members).unwrap();
+        assert_eq!(n, 100);
+        assert!(tag.test(oil) && tag.test(tank::Fluid::Water));
+        assert!(tag.test(tank::Fluid::of_key("minecraft:water#0a00").unwrap()));
+        assert!(!tag.test(tank::Fluid::Lava));
+        let (empty, _) =
+            ingredient_with(&json!({"tag": "c:lane_test_none", "amount": 1}), members).unwrap();
+        assert!(!empty.test(tank::Fluid::Water));
         assert_eq!(
-            fluid(crate::platform::serde_json::json!({"tag": "c:honey", "amount": 100})),
-            Some((tank::Fluid::Honey, 100))
-        );
-        assert_eq!(
-            fluid(crate::platform::serde_json::json!({"tag": "c:oil", "amount": 100})),
+            recipe_fluid(&json!({"tag": "c:lane_test_oils", "amount": 1})),
             None
         );
     }
