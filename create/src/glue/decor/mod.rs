@@ -39,7 +39,7 @@ mod doors;
 mod girders;
 mod hatch;
 mod items;
-mod ladders;
+pub(crate) mod ladders;
 mod placard;
 mod place;
 mod saved;

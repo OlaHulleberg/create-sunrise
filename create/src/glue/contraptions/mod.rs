@@ -20,10 +20,11 @@
 //!
 //! Entities stand on moving structures, walk into their sides and ride along as they move and
 //! turn (`colliders`, `ContraptionCollider.collideEntities`); their slime and beds bounce them,
-//! their ice slides them off when tilted and their ladders lift them (`contacts`).
+//! their ice slides them off when tilted and their ladders lift them, and a body sprinting on
+//! them kicks up their particles (`contacts`).
 //!
 //! What the API cannot do, left out (for API_GAPS.md's gaps):
-//! - A moving structure's blocks have no step sounds or sprint particles (`contacts`).
+//! - A moving structure's blocks have no step sounds (`contacts`).
 //!
 //! The blocks of a structure an anchor draws (piston, gantry, pulley, bearing, windmill, a
 //! clock's hands, elevator) and of a cart's are clicked through the client's own raycast of what
@@ -1645,6 +1646,27 @@ mod tests {
                         );
                         assert_eq!(chassis_range(0, [1, 64, 1]), range, "{carried}");
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_block_in_the_brittle_tag_is_brittle() {
+        use crate::glue::trains::test_server::{BARREL, STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_block_in_the_brittle_tag_is_brittle",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place([0, 64, 0], STONE);
+                s.place([1, 64, 0], BARREL);
+                with_test_world(world, || {
+                    assert!(!brittle_at(&s.level(), [0, 64, 0]));
+                    s.tag_block("create:brittle", STONE);
+                    assert!(brittle_at(&s.level(), [0, 64, 0]));
+                    assert!(!brittle_at(&s.level(), [1, 64, 0]));
                 });
             },
         );

@@ -9,9 +9,9 @@ mod platform;
 
 use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
-    ChunkLoadEvent, ChunkUnloadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelUnloadEvent,
-    ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent,
-    EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
+    ChunkLoadEvent, ChunkUnloadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent,
+    ClientLevelUnloadEvent, ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent,
+    EntityJoinLevelEvent, EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
     LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent,
     LevelWriteHost, LivingDropsEvent, MapDecorationsEvent, ModContainerViewersEvent,
@@ -20,8 +20,9 @@ use crate::platform::{
     Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, ServerStoppedEvent,
-    ShouldCheckWeakPowerEvent, StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
+    ServerHost, ServerStoppedEvent, ShouldCheckWeakPowerEvent, StandaloneModelsEvent,
+    TagsUpdatedEvent, WorldSaveStartEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -293,6 +294,7 @@ impl Hooks for Create {
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         glue::lang::install(host);
+        glue::decor::ladders::client_tick(host);
         glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
         for s in SUBSYSTEMS {
             s.client_tick(host);
@@ -313,6 +315,14 @@ impl Hooks for Create {
         event: &mut crate::platform::ClientPickEvent<'_>,
     ) {
         glue::equipment::grip_pick(host, event);
+    }
+
+    fn section_visibility(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut SectionVisibilityEvent<'_>,
+    ) -> Option<SectionVisibility> {
+        glue::decor::ladders::section_visibility(host, event.input)
     }
 
     fn map_decorations(&self, host: &dyn ClientHost, event: &mut MapDecorationsEvent<'_>) {
@@ -928,6 +938,10 @@ impl Hooks for Create {
         for s in SUBSYSTEMS {
             s.screen_closing(host, event);
         }
+    }
+
+    fn client_level_load(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelLoadEvent<'_>) {
+        glue::decor::ladders::level_loaded();
     }
 
     fn client_level_unload(

@@ -4,7 +4,9 @@
 //! player once, as Create's runs on both sides. A client learns each structure's boxes, its
 //! blocks that bounce, slide or climb, and its turn from attachments on its carrier, and finds the
 //! carriers by a list on the level. A body's own move this tick is noted before the collider
-//! stops it, for the motion it hit with.
+//! stops it, for the motion it hit with. A client also learns the structure's blocks with a side
+//! open to the air, and kicks up their particles under the bodies it sees sprinting on them
+//! (`EntityContraptionInteractionMixin.create$onSpawnSprintParticle`).
 
 use super::super::server::ServerLevel;
 use super::super::states;
@@ -30,12 +32,19 @@ pub struct Shape {
     pub boxes: Vec<Aabb>,
     pub shift: [f64; 3],
     pub surfaces: HashMap<[i32; 3], Surface>,
+    /// Its blocks with a side open to the air, by block offset: what a body can stand on.
+    pub looks: HashMap<[i32; 3], BlockState>,
     /// How far from the carrier its boxes reach, turned any way.
     reach: f64,
 }
 
 impl Shape {
-    pub fn new(boxes: Vec<Aabb>, shift: [f64; 3], surfaces: HashMap<[i32; 3], Surface>) -> Shape {
+    pub fn new(
+        boxes: Vec<Aabb>,
+        shift: [f64; 3],
+        surfaces: HashMap<[i32; 3], Surface>,
+        looks: HashMap<[i32; 3], BlockState>,
+    ) -> Shape {
         let reach = boxes
             .iter()
             .flatten()
@@ -46,6 +55,7 @@ impl Shape {
             boxes,
             shift,
             surfaces,
+            looks,
             reach,
         }
     }
@@ -135,7 +145,7 @@ fn read_doubles(c: &Compound, key: &str) -> Result<Vec<f64>, AttachmentError> {
 
 fn encode_shape(
     shape: &Option<Arc<Shape>>,
-    _: &CodecContext,
+    cx: &CodecContext,
     _: bool,
 ) -> Result<Option<Compound>, AttachmentError> {
     let Some(shape) = shape else {
@@ -151,7 +161,27 @@ fn encode_shape(
             f64::from(u8::from(s.climbable)),
         ]);
     }
+    let mut palette: Vec<BlockState> = Vec::new();
+    let mut names = Vec::new();
+    let mut looks = Vec::new();
+    for (o, st) in &shape.looks {
+        let i = match palette.iter().position(|p| p == st) {
+            Some(i) => i,
+            None => {
+                let Some(name) = cx.block_state_string(*st) else {
+                    continue;
+                };
+                palette.push(*st);
+                names.push(Tag::String(name.as_str().into()));
+                palette.len() - 1
+            }
+        };
+        looks.extend_from_slice(o);
+        looks.push(i as i32);
+    }
     Ok(Some(Compound::from([
+        ("Palette".into(), Tag::List(names)),
+        ("Looks".into(), Tag::IntArray(looks)),
         (
             "Boxes".into(),
             doubles(shape.boxes.iter().flatten().copied()),
@@ -162,7 +192,7 @@ fn encode_shape(
     ])))
 }
 
-fn decode_shape(c: &Compound, _: &CodecContext) -> Result<Option<Arc<Shape>>, AttachmentError> {
+fn decode_shape(c: &Compound, cx: &CodecContext) -> Result<Option<Arc<Shape>>, AttachmentError> {
     if c.get(&"Shift".into()).is_none() {
         return Ok(None);
     }
@@ -192,10 +222,34 @@ fn decode_shape(c: &Compound, _: &CodecContext) -> Result<Option<Arc<Shape>>, At
             )
         })
         .collect();
+    let palette: Vec<Option<BlockState>> = match c.get(&"Palette".into()) {
+        Some(Tag::List(l)) => l
+            .iter()
+            .map(|t| match t {
+                Tag::String(name) => Ok(cx.block_state_id(&name.to_string_lossy())),
+                _ => Err(AttachmentError::Decode),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => Vec::new(),
+    };
+    let looks = match c.get(&"Looks".into()) {
+        Some(Tag::IntArray(a)) if a.len() % 4 == 0 => a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|l| {
+                let st = (*palette.get(usize::try_from(l[3]).ok()?)?)?;
+                Some(([l[0], l[1], l[2]], st))
+            })
+            .collect(),
+        None => HashMap::new(),
+        _ => return Err(AttachmentError::Decode),
+    };
     Ok(Some(Arc::new(Shape::new(
         boxes.as_chunks::<6>().0.to_vec(),
         [shift[0], shift[1], shift[2]],
         surfaces,
+        looks,
     ))))
 }
 
@@ -262,6 +316,20 @@ pub fn surfaces(
             let plain = surface.bounce == 0.0 && surface.friction <= 0.6 && !surface.climbable;
             (!plain).then_some((*o, surface))
         })
+        .collect()
+}
+
+/// The states of `blocks` with a side open to the air (none of the structure's blocks there), by
+/// block offset: the blocks `create$onSpawnSprintParticle` can find under a body.
+pub fn looks(
+    blocks: &[([i32; 3], u32)],
+    state: fn(u32) -> Option<BlockState>,
+) -> HashMap<[i32; 3], BlockState> {
+    let cells: HashSet<[i32; 3]> = blocks.iter().map(|(o, _)| *o).collect();
+    blocks
+        .iter()
+        .filter(|(o, _)| contact::open(&cells, *o))
+        .filter_map(|(o, s)| Some((*o, state(*s)?)))
         .collect()
 }
 
@@ -641,6 +709,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let s = shape.structure(p.at, p.rotation, p.before, &surface);
         let mut skip_me = false;
         for e in around(&*host, level, &p, &kinds, &projectile) {
+            kick_up(host, level, &shape, &s, e);
             let kind = e.kind(&*host);
             let mine = e == me;
             if (kind.is_some() && kind == kinds.player && !mine)
@@ -666,6 +735,59 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     }
     TURNED.with_borrow_mut(|t| *t = seen);
     forget_moves(true);
+}
+
+/// `create$onSpawnSprintParticle`: a body running on the structure `s` kicks up particles of
+/// its block under its feet, after vanilla's of the level's block there.
+fn kick_up(
+    host: &mut dyn ClientHost,
+    level: LevelRef,
+    shape: &Shape,
+    s: &Structure<'_>,
+    e: EntityRef,
+) {
+    let runner = contact::Runner {
+        sprinting: e.is_sprinting(&*host) == Some(true),
+        in_water: e.is_in_water(&*host) == Some(true),
+        spectator: e.spectator(&*host) == Some(true),
+        crouching: e.is_crouching(&*host) == Some(true),
+        in_lava: e.is_in_lava(&*host) == Some(true),
+        alive: e.is_alive(&*host) == Some(true),
+    };
+    if !contact::runs(&runner) {
+        return;
+    }
+    let (Some(position), Some([min, max]), Some(velocity)) = (
+        e.position(&*host),
+        e.bounding_box(&*host),
+        e.delta_movement(&*host),
+    ) else {
+        return;
+    };
+    let dimensions = [max[0] - min[0], max[1] - min[1]];
+    let (cell, tint) = contact::under_feet(s, position);
+    let Some(state) = shape.looks.get(&cell) else {
+        return;
+    };
+    let (at, speed) =
+        contact::sprint_particle(position, dimensions, velocity, [next_float(), next_float()]);
+    let _ = level.add_terrain_particle(host, *state, tint, at, speed);
+}
+
+thread_local! {
+    static RANDOM: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
+}
+
+/// `random.nextFloat()`.
+fn next_float() -> f32 {
+    RANDOM.with(|r| {
+        let mut x = r.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        r.set(x);
+        (x >> 40) as f32 / (1u64 << 24) as f32
+    })
 }
 
 /// How far from the client's player carriers are looked for, in blocks.
@@ -709,6 +831,7 @@ mod tests {
                     },
                 ),
             ]),
+            HashMap::new(),
         )));
         let sent = encode_shape(&shape, &ctx, true).unwrap().unwrap();
         assert_eq!(decode_shape(&sent, &ctx).unwrap(), shape);

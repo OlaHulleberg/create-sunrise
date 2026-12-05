@@ -10,12 +10,12 @@ use crate::platform::testing::FakeHost;
 use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidState, Hand,
-    Hooks, Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError,
-    LevelRef, LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef, PushReaction,
-    Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost, SpawnBody,
-    StackWriteError, StartRidingRefusal, StateConstraint, Tags, TransactionContext,
-    TransactionScopeError, TriggerCriterionError,
+    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidKey,
+    FluidState, Hand, Hooks, Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost,
+    LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef,
+    PushReaction, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost,
+    SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, TagKey, TagMembers, Tags,
+    TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -279,6 +279,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
     /// The players a test made spectators.
     pub(in crate::glue) spectators: Vec<EntityRef>,
+    /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
+    block_tags: HashMap<TagKey<BlockKey>, HashSet<BlockKey>>,
     /// The engine's index of the level the fake one stands for: where the mod is told of writes.
     dim: usize,
 }
@@ -341,6 +343,7 @@ impl TestServer {
             held_notices: None,
             standing: Vec::new(),
             spectators: Vec::new(),
+            block_tags: HashMap::new(),
             dim: 0,
         }
     }
@@ -405,6 +408,16 @@ impl TestServer {
 
     pub(in crate::glue) fn state(&self, name: &str) -> BlockState {
         self.block_state_id(name).unwrap()
+    }
+
+    /// Puts the block of state `name` in the block tag `tag`.
+    pub(in crate::glue) fn tag_block(&mut self, tag: &str, name: &str) {
+        let key = TagsHost::tags(&self.fake)
+            .key(&Identifier::parse(tag).unwrap())
+            .unwrap()
+            .typed();
+        let block = self.state(name).block();
+        self.block_tags.entry(key).or_default().insert(block);
     }
 
     pub(in crate::glue) fn place(&mut self, pos: [i32; 3], name: &str) {
@@ -572,10 +585,47 @@ impl Host for TestServer {
     }
 }
 
-/// The fake level's tags are the SDK fake's: no block is in any.
+/// The fake level's tags are the SDK fake's, with the blocks a test tagged.
 impl TagsHost for TestServer {
     fn tags(&self) -> &dyn Tags {
-        TagsHost::tags(&self.fake)
+        self
+    }
+}
+
+impl Tags for TestServer {
+    fn key(&self, id: &Identifier) -> Option<TagKey> {
+        TagsHost::tags(&self.fake).key(id)
+    }
+    fn is_in_tag(&self, item: ItemKey, tag: TagKey<ItemKey>) -> Option<bool> {
+        TagsHost::tags(&self.fake).is_in_tag(item, tag)
+    }
+    fn item_tags(&self, item: ItemKey) -> Option<Vec<Identifier>> {
+        TagsHost::tags(&self.fake).item_tags(item)
+    }
+    fn item_tag_names(&self) -> Option<Vec<Identifier>> {
+        TagsHost::tags(&self.fake).item_tag_names()
+    }
+    fn block_in_tag(&self, block: BlockKey, tag: TagKey<BlockKey>) -> Option<bool> {
+        if self
+            .block_tags
+            .get(&tag)
+            .is_some_and(|b| b.contains(&block))
+        {
+            return Some(true);
+        }
+        TagsHost::tags(&self.fake).block_in_tag(block, tag)
+    }
+    fn fluid_in_tag(&self, fluid: FluidKey, tag: TagKey<FluidKey>) -> Option<bool> {
+        TagsHost::tags(&self.fake).fluid_in_tag(fluid, tag)
+    }
+    fn items(&self, tag: TagKey<ItemKey>) -> TagMembers<ItemKey> {
+        TagsHost::tags(&self.fake).items(tag)
+    }
+    fn fluids(&self, tag: TagKey<FluidKey>) -> TagMembers<FluidKey> {
+        TagsHost::tags(&self.fake).fluids(tag)
+    }
+    fn blocks(&self, tag: TagKey<BlockKey>) -> TagMembers<BlockKey> {
+        TagsHost::tags(&self.fake).blocks(tag)
     }
 }
 

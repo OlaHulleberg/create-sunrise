@@ -10,11 +10,13 @@ use super::{add, block_of, dir_named, prop, use_one, with_props};
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    BlockClick, BlockState, CanSurviveEvent, Hand, InteractionResult, PlayerRef, Registrar,
-    SupportType, UseItemOnEvent,
+    BlockClick, BlockState, CanSurviveEvent, CellVisibility, ClientHost, Hand,
+    HostBlockStates as _, InteractionResult, PlayerRef, Registrar, SectionCell, SectionVisibility,
+    SectionVisibilityInput, SupportType, UseItemOnEvent,
 };
-use create_engine::Block;
 use create_engine::kinetics::Dir;
+use create_engine::{Block, ladder};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Create's metal ladders.
 const LADDERS: [Block; 3] = [
@@ -22,6 +24,71 @@ const LADDERS: [Block; 3] = [
     Block::BrassLadder,
     Block::CopperLadder,
 ];
+
+/// Whether the level the client just made has yet to have its sections asked again.
+static UNASKED: AtomicBool = AtomicBool::new(false);
+
+/// The client made a level: its sections are asked again on the next client tick.
+pub(crate) fn level_loaded() {
+    UNASKED.store(true, Ordering::Relaxed);
+}
+
+/// Works around Sunrise 814d486 not asking `section_visibility` on first meshes, only once
+/// `refresh_render_visibility` has run: each new client level calls it once. Remove when
+/// Sunrise asks on every mesh.
+pub(crate) fn client_tick(host: &mut dyn ClientHost) {
+    if UNASKED.swap(false, Ordering::Relaxed) {
+        host.refresh_render_visibility();
+    }
+}
+
+/// `MetalLadderBlock.skipRendering`'s horizontal sides for every metal ladder in a section about
+/// to mesh: a side beside a block that doesn't block motion goes (`create_engine::ladder`).
+pub(crate) fn section_visibility(
+    host: &dyn ClientHost,
+    input: &SectionVisibilityInput,
+) -> Option<SectionVisibility> {
+    let keys = LADDERS.map(states::key);
+    let states = host.block_states();
+    let excepted = ladder::NOT_BLOCKING_MOTION.map(|name| host.block_key(name));
+    let blocks = |local: [i32; 3]| match input.cell(local) {
+        Ok(SectionCell::State(s)) => states
+            .is_solid(s)
+            .map(|solid| ladder::blocks_motion(solid, excepted.contains(&Some(s.block())))),
+        _ => None,
+    };
+    let mut cells = Vec::new();
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let Ok(SectionCell::State(s)) = input.cell([x, y, z]) else {
+                    continue;
+                };
+                if !keys.contains(&s.block()) {
+                    continue;
+                }
+                let faces = ladder::kept_faces([
+                    blocks([x, y, z - 1]),
+                    blocks([x, y, z + 1]),
+                    blocks([x - 1, y, z]),
+                    blocks([x + 1, y, z]),
+                ]);
+                if faces != ladder::ALL_FACES {
+                    cells.push(CellVisibility::new(
+                        [x as u8, y as u8, z as u8],
+                        true,
+                        true,
+                        faces,
+                    ));
+                }
+            }
+        }
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    SectionVisibility::keep(cells).ok()
+}
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in LADDERS {

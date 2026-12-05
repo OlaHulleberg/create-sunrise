@@ -256,6 +256,114 @@ engine does not name). Particles of a fluid the engine does not name are not dra
 
 Not run in game: a framed map after this change (`decorations` draws held and framed maps alike).
 
+## Sprint particles on moving structures, tags in tests (close-the-gap lane B, branch `t3/close-gap-lane-b-api`) in game on Dev `814d486`
+
+`create$onSpawnSprintParticle` (`EntityContraptionInteractionMixin.java:147-164`) as a client composition: a structure's
+blocks with a side open to the air travel to clients in the carrier's synced shape attachment, and after each client
+tick every body the client sees on a structure that `canSpawnSprintParticle` allows gets one `TerrainParticle` of the
+block 0.2 under its feet (`level_add_terrain_particle`), at Create's position and speed. The box's width and height come
+from `bounding_box`: `dimensions` is server-only. The trains' `TestServer` now answers block tags a test sets, so a block
+in `create:brittle` by tag alone is tested (`a_block_in_the_brittle_tag_is_brittle`).
+
+Runs on 2026-12-04 through `/root/hz/hz814.sh` with `HZ_ID=lane-b-api` (headless Weston, GPU), a dedicated server
+(`hz_server_start`) and a survival client (`hz_join`). Rig from the server console: a 7x7 stone platform glued with
+`create_debug glue`, a rope pulley `[axis=x]` on it and a creative motor `[facing=east]` beside it, descending at
+0.03125 b/t in the air. Temporary DEBUG lines (`CREATE_DEBUG_LOG`) logged each particle; they were removed before the
+commit. Shots and the client log in `/root/hz/shots/t3/close-gap-lane-b-api/`.
+
+| Check | Command | Result |
+|---|---|---|
+| Sprint on the descending platform | `move forward 0.8 --sprint` | 16 particles, each of `minecraft:stone` at the cell under the feet (`[-3, 0, -2]` from the pulley, world block (-44, 7)), speed `[-4 vx, 1.5, 0]` (`sprint-client.log`) |
+| The same, third person | `key f5 tap`, `move forward 0.9 --sprint` | Stone crumbs fly behind the player on the platform with only air under it (`sprint-particles-on-pulley.png`) |
+| Walk, then sprint, on a fresh 11x15 platform | `move forward 0.9`, then `move forward 0.9 --sprint` | Walking: 0 particles; sprinting: 19 |
+| First build | the same sprint | No particles: `dimensions` answered `None` on the client, so the pass returned; fixed by reading the box |
+
+Not run: single player (the slime-platform pulley rig tried there never moved), other
+players or mobs sprinting on a structure, sneaking (unit tested), a turning structure.
+
+Known differences from Create's sprint particle: the shape attachment carries only blocks with a side open to the air,
+so a floor block whose every side is taken by a structure block (one under a carpet) gives no particle where Create's
+gives one; and no block is left out for an `INVISIBLE` render shape (`BlockStates` has no render-shape read) or for its
+own `addRunningEffects`.
+
+### Metal ladder sides through `section_visibility` (review follow-up)
+
+`MetalLadderBlock.skipRendering` skips a horizontal side beside a block that is air or doesn't block motion. 26.3's
+`BlockState` has no `blocksMotion` (`strings` on the jar's `BlockBehaviour$BlockStateBase.class` lists `isSolid`,
+`isSolidRender` and `legacySolid` only); 1.21.1's is `isSolid` without cobwebs and bamboo saplings, ported as
+`create_engine::ladder::blocks_motion` over `BlockStates::is_solid` and the block's key (unit tested). The client's `section_visibility` answer names every metal ladder
+in the section with those sides taken away. Dev `814d486` asked the hook only once `refresh_render_visibility` had run:
+a DEBUG line at the hook's top stayed silent in single player (13,074 sections meshed) and in a joined client, and after
+a refresh at tick 200 every section was asked. So each new client level calls `refresh_render_visibility` once, on
+the first client tick after `client_level_load`.
+
+Same harness and `HZ_ID`, dedicated server and joined client. Temporary DEBUG lines logged the hook and each answer,
+and a temporary env switch turned the answer off; all were removed before the commit. Shots in the same folder.
+
+| Check | Result |
+|---|---|
+| Andesite ladders `[facing=north]` on stone: torch west and glass east; poppy west and air east | Answered on join with no other refresh: faces `43` (north and west gone, east kept beside glass) and `11` (north, west and east gone) |
+| One ladder, one camera, its west neighbour set to air, `light[level=0]`, then `barrier` | Air and light are pixel-identical in the ladder's crop: the light (not solid) skips the side as the air rule does. The barrier (solid) keeps the west rail's side (`C-west-air-light-barrier.png`) |
+| Front view, answer on | Rails and rungs drawn (`ladders-front-masked.png`) |
+
+After the cobweb exception, on a new build (same rig, DEBUG lines again, removed before the commit):
+
+| Check | Result |
+|---|---|
+| A cobweb west of the ladder | Faces `11`: the west side goes, as beside air |
+| Teleported 3,000 blocks away for 15 s and back, same level | The ladders' sections answered again on return with no new refresh (`43`, `11`) |
+| To the nether and back | One refresh per new level; the ladders' sections answered again (`43`, `11`) |
+
+Not run: a bamboo sapling beside a ladder (the same exception, unit tested).
+
+### Bars copycat panels side by side (review follow-ups)
+
+`CopycatPanelBlock.hidesNeighborFace`'s bars case (lines 179-181): two panels holding bars that face the same way
+hide the face between them. A bars panel draws the `copycat_bars` state's baked quads one by one
+(`RenderAssets::block_state_models`, `baked_model`, `BlockEntityDrawContext::quad`, each texture by the name `quad`
+takes, vanilla's without its namespace) and leaves out those culled toward a bars panel of the same facing
+(`create_engine::copycat::bars_hidden_sides`, unit tested; the UV rectangle unit tested). Each quad goes on the
+material's sprite at the same place (`CopycatBarsModel.getCroppedQuads`): the material's particle sprite, or for a
+culled quad of a vertical panel or culled up or down, the sprite of its first unculled quad facing up. The hidden
+sides are worked out on the server and sent in the copycat's block entity data (`Hidden`), and a copycat placed,
+changed or broken shows its six neighbouring copycats again, so a neighbour's change gives the panel new data and
+its kept draw goes. On a moving structure it hides nothing. The whole model is drawn instead only when the state has
+no model or no quad, or none of the quads it doesn't leave out draws; a quad left out otherwise logs one warning
+(`log::warn!`, which the SDK's own crates use; `mod_api` re-exports no logger).
+
+Same harness and `HZ_ID`, dedicated server, joined creative client. Panels given their bars with `interact`.
+Temporary DEBUG lines logged each panel's hidden sides and sprites, and a temporary env switch drew the whole model
+as before; both were removed before the commit. Shots in the same folder.
+
+| Check | Result |
+|---|---|
+| Panels `[facing=north]` at -34, -33 and -30 (y 64, z -7), iron bars | Hidden sides: east for -34, west for -33, none for -30 |
+| The first build | Nothing drew: `quad` refused `minecraft:block/iron_bars` (false for each quad); fixed by the name without `minecraft:` |
+| Same camera, whole model vs quads | The lone panel's crop is pixel-identical. The pair loses the edge faces at its seam and draws as one panel (`bars-pair-whole-vs-quads.png`, `bars-lone-whole-vs-quads.png`) |
+| Break B (-33), then place it again and give it bars | A's (-34) hidden sides go from east to none, and back to east; its end shows, then the seam joins again (`bars-break-place-zoom.png`) |
+| A pair of copper bars panels `[facing=north]` | Drawn on `block/copper_bars`, joined (hidden east and west) |
+| A pair `[facing=up]` side by side along x, a pair `[facing=east]` along z | Hidden east and west; south and north. Each pair joins (`bars-variants.png`) |
+
+After the hidden sides moved to the server (fifth review), on a new build: the server's `show` and every client
+draw of a bars panel logged by temporary DEBUG lines, and an env switch forcing two warnings on each draw; all
+removed before the commit.
+
+| Check | Result |
+|---|---|
+| Join | The server sends east, west and none for -34, -33 and -30; the client draws each bars panel once in 6 s (kept) |
+| Break B (-33) | The server sends A (-34) `Hidden` none; A is drawn once again, with its end showing (`kept-2-broken.png`) |
+| Place B again and give it bars | A and B are sent east and west and drawn once each, joined (`kept-3-placed.png`); then no draw in 5 s idle |
+| The forced warnings (14 asked) | One line in the game log: `[Render thread/WARN]: [create::glue::copycat::parts] create: a bars copycat panel left out a quad` |
+
+Checks after it, all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D
+warnings`, `test` (526), `test -p create-engine` (1425), `build` and the `.smod` check (`made for` 814d486); in
+`tools/create-data` (a doc comment changed), `fmt --check`, `clippy` and `test` (63).
+
+Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
+`clippy --all-targets -- -D warnings`, `test` (523 glue tests, rebased on `5a902a9e`), `test -p create-engine` (1404), `cargo-sunrise-mod-814d486
+build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`, `fmt --check` and `clippy`. `tools/create-data`
+and `tools/create-fuzz` were not run: nothing of theirs changed.
+
 ## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), single-player creative
@@ -1021,8 +1129,8 @@ Not run: beds (bounce 0.528), sneaking to stop a bounce (unit tested), an item s
 train carriage, single player, and the slime sound, which the control socket can't hear.
 
 One difference from Create remains:
-- **Step sounds and sprint particles.** These come from Create's mixin into `Entity.move` and `spawnSprintParticle`
-  (sunrise#1909, still in API_GAPS.md).
+- **Step sounds.** These come from Create's mixin into `Entity.move` (sunrise#1909, still in API_GAPS.md). Sprint
+  particles are ported since (see "Sprint particles on moving structures, tags in tests").
 
 ## Rendering declarations: metal ladder face rules, weathered window sheets, CT schema findings (Part of #294, branch `t3/rendering-declarations-and-draws-port`)
 

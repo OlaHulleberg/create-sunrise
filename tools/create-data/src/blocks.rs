@@ -4151,9 +4151,9 @@ pub fn class_tag_members(all: &[CreateBlock], classes: &[&str]) -> Vec<String> {
 /// Create's neighbour face rules as the declaration's data rules (`skip_rendering`,
 /// `hides_neighbor_face`): `skipRendering` of the connected glass family, the framed and window
 /// panes, the encased cogwheels and the metal ladders, and `hidesNeighborFace` of the metal
-/// scaffolding. What reads a block entity (the copycats' material) or a fact the rules lack (the
-/// metal ladder's `blocksMotion` beside a block that isn't air) isn't expressible and is left out
-/// (API_GAPS.md).
+/// scaffolding. What reads a block entity (the copycats' material) isn't expressible and is left
+/// out (API_GAPS.md); the metal ladder's sides beside a block that isn't solid are taken away at
+/// mesh time by the mod (`decor::ladders::section_visibility`).
 fn insert_face_rules(b: &CreateBlock, props: &mut Map<String, Value>) {
     let connected_glass = "#create:connected_glass";
     match b.java.class.as_deref() {
@@ -4207,7 +4207,8 @@ fn insert_face_rules(b: &CreateBlock, props: &mut Map<String, Value>) {
             );
         }
         // MetalLadderBlock: no neighbour hides its faces (`supportsExternalFaceHiding`); its sides
-        // are skipped beside air (`isAir() || !blocksMotion()`), its top below a `LadderBlock`.
+        // are skipped beside air (the rest of `isAir() || !blocksMotion()` is the mod's), its top
+        // below a `LadderBlock`.
         Some("MetalLadderBlock") => {
             let mut rules = vec![json!({ "faces": "horizontal", "facts": { "is_air": true } })];
             for ladder in [

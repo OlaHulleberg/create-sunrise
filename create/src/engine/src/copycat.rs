@@ -393,6 +393,24 @@ fn axis_name(a: Axis) -> &'static str {
     }
 }
 
+/// The bit of side `d` in a side mask: `1 << ` its place in [`Dir::ALL`].
+pub fn side_bit(d: Dir) -> u8 {
+    1 << Dir::ALL.iter().position(|&x| x == d).unwrap_or(0)
+}
+
+/// `CopycatPanelBlock.hidesNeighborFace` between two panels whose materials are both bars
+/// (`CopycatSpecialCases.isBarsMaterial`): the face between them is hidden when they face the
+/// same way. `neighbours` holds, per side in [`Dir::ALL`]'s order, the facing of a bars panel
+/// there; the answer has a [`side_bit`] per side whose culled faces the panel facing `facing`
+/// leaves out.
+pub fn bars_hidden_sides(facing: Dir, neighbours: [Option<Dir>; 6]) -> u8 {
+    Dir::ALL
+        .iter()
+        .zip(neighbours)
+        .filter(|(_, n)| *n == Some(facing))
+        .fold(0, |sides, (&d, _)| sides | side_bit(d))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,5 +720,17 @@ mod tests {
         ];
         assert_eq!(decode(&encode(&list)), list);
         assert!(decode(&encode(&list)[..20]).is_empty());
+    }
+    #[test]
+    fn bars_panels_hide_the_face_between_them_only_facing_the_same_way() {
+        use Dir::*;
+        let mut n = [None; 6];
+        assert_eq!(bars_hidden_sides(North, n), 0);
+        n[5] = Some(North);
+        n[4] = Some(East);
+        n[1] = Some(North);
+        assert_eq!(bars_hidden_sides(North, n), side_bit(East) | side_bit(Up));
+        assert_eq!(side_bit(Down), 1);
+        assert_eq!(side_bit(East), 1 << 5);
     }
 }
