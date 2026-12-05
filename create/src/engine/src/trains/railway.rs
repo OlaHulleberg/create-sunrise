@@ -30,9 +30,10 @@ pub struct Railway {
     pub partners_gone: Vec<Place>,
     pub stations: HashMap<Place, String>,
     pub signals: HashMap<Place, SignalBlock>,
-    /// The track and way each signal picked with its item (`TrackTargetingBehaviour`), as its
-    /// block entity keeps them; a signal with none binds to the track beside it.
-    pub signal_targets: HashMap<Place, crate::network::Target>,
+    /// What each station, signal and track observer picked with its item
+    /// (`TrackTargetingBehaviour`), as its block entity keeps it; one with none binds to the
+    /// track beside it.
+    pub targets: HashMap<Place, crate::network::Target>,
     /// Stations in assembly mode (`StationBlock.ASSEMBLING`), each with its assembly
     /// direction (a unit along x or z from its track); no train is sent to them.
     pub assembling: HashMap<Place, [i32; 3]>,
@@ -104,7 +105,7 @@ impl Railway {
     /// A track, station or signal at `pos` is gone.
     pub fn remove(&mut self, pos: Place) {
         let signal = self.signals.remove(&pos).is_some();
-        self.signal_targets.remove(&pos);
+        self.targets.remove(&pos);
         if signal && self.lights.remove(&pos).is_some() {
             self.lights_changed.push((pos, None));
         }
@@ -177,11 +178,12 @@ impl Railway {
             &self.portals,
             &stations,
             &signals,
-            &self.signal_targets,
+            &self.targets,
         );
         let mut observers: Vec<Place> = self.observers.keys().copied().collect();
         observers.sort_unstable();
-        self.net.bind_observers(&self.tracks, &observers);
+        self.net
+            .bind_observers(&self.tracks, &observers, &self.targets);
         self.dirty = false;
         self.signals_dirty = true;
         for (dim, c) in curves {

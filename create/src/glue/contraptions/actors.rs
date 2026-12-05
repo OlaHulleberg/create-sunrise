@@ -1373,17 +1373,17 @@ pub(crate) fn has_test_held(dim: usize, key: [i32; 3]) -> bool {
     HELD.with_borrow(|m| m.contains_key(&home(dim, key)))
 }
 
-/// Prepare placement-time state for free destinations only. Other saved state is applied only
-/// after the caller has confirmed placement, not to an already occupied position.
+/// Prepare placement-time state for the cells the cart's blocks are planned for (as
+/// [`expect_back`]). Other saved state is applied only after the caller has confirmed placement.
 pub(crate) fn expect_cart_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     tag: Option<&Tag>,
     place: impl Fn([i32; 3]) -> [i32; 3],
-    free: impl Fn([i32; 3]) -> bool,
+    planned: impl Fn([i32; 3]) -> bool,
 ) {
     storage_from_nbt(lv, key, tag);
-    stage_held(lv, key, &place, &free);
+    stage_held(lv, key, &place, &planned);
 }
 
 /// World drops from carried non-storage block entities, returned to the cart teardown to check.

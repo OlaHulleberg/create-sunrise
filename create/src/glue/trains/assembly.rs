@@ -213,12 +213,27 @@ fn clear_failure(dim: usize, pos: [i32; 3]) {
     FAILURES.with_borrow_mut(|f| f.remove(&(dim, pos)));
 }
 
-/// The straight track a station looks at, and its shape.
-fn station_track(dim: usize, pos: [i32; 3]) -> Option<([i32; 3], TrackShape)> {
+/// The track a station targets, its shape, and the way it picked along it
+/// (`getAssemblyDirection`: the axis times the step) when it picked one; only straight track
+/// along x or z, off any curve (`edgePoint.isOrthogonal`).
+fn station_track(dim: usize, pos: [i32; 3]) -> Option<([i32; 3], TrackShape, Option<[i32; 3]>)> {
     with_world(|w| {
         let r = &w.railway;
-        let target = create_engine::network::target_track(&r.tracks, Place { dim, pos })?;
-        Some((target.pos, r.tracks[&target]))
+        let place = Place { dim, pos };
+        let target = r.net.bound.get(&place)?;
+        let shape = *r.tracks.get(&Place {
+            dim,
+            pos: target.track,
+        })?;
+        if target.bezier.is_some() || !matches!(shape, TrackShape::Xo | TrackShape::Zo) {
+            return None;
+        }
+        let picked = r.targets.contains_key(&place).then(|| {
+            let a = along(shape);
+            let s = if target.front { 1 } else { -1 };
+            [a[0] * s, 0, a[2] * s]
+        });
+        Some((target.track, shape, picked))
     })
     .flatten()
 }
@@ -240,6 +255,18 @@ fn bogey_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<BogeySize> {
 /// Whether the station has a straight track to assemble on (`edgePoint.isOrthogonal`).
 pub fn has_track(dim: usize, pos: [i32; 3]) -> bool {
     station_track(dim, pos).is_some()
+}
+
+/// Whether the station picked a curve point (`edgePoint.isOnCurve`).
+pub fn on_curve(dim: usize, pos: [i32; 3]) -> bool {
+    with_world(|w| {
+        w.railway
+            .net
+            .bound
+            .get(&Place { dim, pos })
+            .is_some_and(|t| t.bezier.is_some())
+    })
+    .unwrap_or(false)
 }
 
 /// The id of the train at the station (`GlobalStation.getPresentTrain`).
@@ -351,9 +378,10 @@ pub fn assembling(dim: usize, pos: [i32; 3]) -> bool {
 }
 
 /// `enterAssemblyMode`: a train standing at the station is taken apart first; the station's
-/// track must be straight (`tryEnterAssemblyMode`). Its assembly direction is the way along
-/// the track bogeys stand on, else the way `player` looks (Create takes it from the look of
-/// the player who placed the station on its track). Trains bound for it look for another way.
+/// track must be straight (`tryEnterAssemblyMode`). Its assembly direction is the way it picked
+/// along its track (`getAssemblyDirection`); a station with no pick of its own takes the way
+/// along the track bogeys stand on, else the way `player` looks. Trains bound for it look for
+/// another way.
 pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<PlayerRef>) -> bool {
     let dim = lv.dim;
     railway_ready();
@@ -365,7 +393,7 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
     {
         return false;
     }
-    let Some((target, shape)) = station_track(dim, pos) else {
+    let Some((target, shape, picked)) = station_track(dim, pos) else {
         return false;
     };
     let along = along(shape);
@@ -381,7 +409,8 @@ pub fn enter_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Pl
             let s = if along[0] != 0 { -r.sin() } else { r.cos() };
             if s < 0.0 { -1 } else { 1 }
         });
-    let direction = with_bogeys.unwrap_or([along[0] * looked, 0, along[2] * looked]);
+    let direction =
+        picked.unwrap_or_else(|| with_bogeys.unwrap_or([along[0] * looked, 0, along[2] * looked]));
     with_world(|w| {
         let r = &mut w.railway;
         r.assembling.insert(Place { dim, pos }, direction);
@@ -424,7 +453,7 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
     let dim = lv.dim;
     let direction =
         with_world(|w| w.railway.assembling.get(&Place { dim, pos }).copied()).flatten()?;
-    let (target, shape) = station_track(dim, pos)?;
+    let (target, shape, _) = station_track(dim, pos)?;
     let mut run = Vec::new();
     let mut bogeys = Vec::new();
     for i in 0..MAX_ASSEMBLY_LENGTH - 1 {
@@ -459,7 +488,7 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     else {
         return false;
     };
-    let Some((target, _)) = station_track(dim, pos) else {
+    let Some((target, _, _)) = station_track(dim, pos) else {
         return false;
     };
     let Some((run, bogeys)) = assembly_track(lv, pos) else {

@@ -193,6 +193,46 @@ impl Curves {
         others
     }
 
+    /// `CurvedTrackDestroyPacket`: `removeConnection` at the track at `from` and at the one at
+    /// `to`, its fake track taken up with it. The curve as drawn from its primary end, for the
+    /// caller's drops; None (and nothing changed) if `from` holds no curve to `to`.
+    pub fn remove_curve(&mut self, from: [i32; 3], to: [i32; 3]) -> Option<Saved> {
+        let list = self.at.get(&from)?;
+        let i = list.iter().position(|c| c.to == to)?;
+        let c = &list[i];
+        let primary = if c.primary {
+            Some((from, to, c.curve.clone(), c.girder))
+        } else {
+            self.at
+                .get(&to)
+                .and_then(|l| l.iter().find(|o| o.to == from && o.primary))
+                .map(|o| (to, from, o.curve.clone(), o.girder))
+        }?;
+        let (pfrom, pto, curve, girder) = primary;
+        self.fake
+            .extend(fake_track_along(&curve).into_iter().map(|p| (p, false)));
+        for (here, there) in [(from, to), (to, from)] {
+            if let Some(l) = self.at.get_mut(&here) {
+                l.retain(|c| c.to != there);
+                if l.is_empty() {
+                    self.at.remove(&here);
+                }
+            }
+            self.changed.push(here);
+        }
+        self.revision += 1;
+        self.lazy
+            .retain(|p, _| self.at.get(p).is_some_and(|l| l.iter().any(|c| c.primary)));
+        Some(Saved {
+            from: pfrom,
+            to: pto,
+            starts: curve.starts,
+            axes: curve.axes,
+            normals: curve.normals,
+            girder,
+        })
+    }
+
     /// `TrackBlockEntity.lazyTick` at rate 100: each loaded track holding a primary curve ticks
     /// (first at its `initialize`, then every 101 ticks), and one that is due lays its primary
     /// curves' fake track again (`manageFakeTracksAlong(connection, false)`) for the glue. A
@@ -361,6 +401,22 @@ mod tests {
         let gone: Vec<[i32; 3]> = c.fake.iter().filter(|f| !f.1).map(|f| f.0).collect();
         assert!(!laid.is_empty());
         assert_eq!(laid, gone);
+    }
+
+    #[test]
+    fn a_curve_taken_up_from_its_far_end_goes_from_both_and_keeps_its_primary_shape() {
+        let mut c = Curves::default();
+        c.add(turn());
+        let revision = c.revision;
+        assert_eq!(c.remove_curve([8, 0, 8], [1, 0, 0]), None);
+        assert_eq!(c.revision, revision);
+        c.fake.clear();
+        assert_eq!(c.remove_curve([8, 0, 8], [0, 0, 0]), Some(turn()));
+        assert!(c.at.is_empty() && c.lazy.is_empty());
+        assert!(c.dropped.is_empty());
+        assert!(!c.fake.is_empty() && c.fake.iter().all(|f| !f.1));
+        assert_eq!(c.revision, revision + 1);
+        assert!(c.changed.contains(&[0, 0, 0]) && c.changed.contains(&[8, 0, 8]));
     }
 
     #[test]

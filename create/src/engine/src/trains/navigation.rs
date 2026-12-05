@@ -234,7 +234,7 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
                 if present.is_some() && !own {
                     penalty += STATION_WITH_TRAIN;
                 }
-                if targets.contains(&i) {
+                if targets.contains(&i) && net.approachable(i, initial) {
                     return Some(Found {
                         distance: pos - start.position,
                         cost: to_node2 + f64::from(penalty),
@@ -267,7 +267,7 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
         if entry.has_destination {
             for &(pos, mark) in &net.marks[e] {
                 let Mark::Station(i) = mark else { continue };
-                if !targets.contains(&i) {
+                if !targets.contains(&i) || !net.approachable(i, e) {
                     continue;
                 }
                 let mut path = Vec::new();
@@ -312,7 +312,7 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
                         if present.is_some() && !own {
                             penalty += STATION_WITH_TRAIN;
                         }
-                        if targets.contains(&i) {
+                        if targets.contains(&i) && net.approachable(i, n) {
                             has_destination = true;
                             break;
                         }
@@ -630,7 +630,10 @@ impl Railway {
                     return None;
                 }
                 Mark::Station(s)
-                    if to_end >= min && pos - start.position >= min && !other_at(s) =>
+                    if to_end >= min
+                        && pos - start.position >= min
+                        && !other_at(s)
+                        && self.net.approachable(s, initial) =>
                 {
                     return Some(s);
                 }
@@ -655,7 +658,10 @@ impl Railway {
                 let len = g.length(e);
                 for &(pos, mark) in &self.net.marks[e] {
                     let Mark::Station(s) = mark else { continue };
-                    if entry.distance >= min && entry.distance - (len - pos) >= min && !other_at(s)
+                    if entry.distance >= min
+                        && entry.distance - (len - pos) >= min
+                        && !other_at(s)
+                        && self.net.approachable(s, e)
                     {
                         return Some(s);
                     }
@@ -668,7 +674,7 @@ impl Railway {
                         Mark::Signal(b) if self.net.signals[b].blocks[side_of(n)].is_empty() => {
                             continue 'next;
                         }
-                        Mark::Station(_) => has_destination = true,
+                        Mark::Station(s) if self.net.approachable(s, n) => has_destination = true,
                         _ => {}
                     }
                 }
@@ -750,6 +756,127 @@ mod tests {
         assert!(
             (front[0] - 30.5).abs() < 0.5 && front[2] == 0.5,
             "{front:?}"
+        );
+    }
+
+    #[test]
+    fn a_picked_station_takes_trains_only_the_way_it_was_picked() {
+        use crate::network::Target;
+        let mut r = straight(40);
+        let station = at([20, 64, 1]);
+        r.add_station(station);
+        // Picked looking west (`POSITIVE` on the x track): trains running west stop there.
+        r.set_target(
+            station,
+            Some(Target {
+                track: [20, 64, 0],
+                front: true,
+                bezier: None,
+            }),
+        );
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let target = r.station_index(station).unwrap();
+        let east = assemble(&mut r, &[[5, 64, 0]], [1.0, 0.0, 0.0]);
+        let west = assemble(&mut r, &[[35, 64, 0]], [-1.0, 0.0, 0.0]);
+        assert!(
+            !r.navigate(east, &[target]),
+            "it can't stop there running east"
+        );
+        assert!(r.navigate(west, &[target]));
+        // A station with no pick of its own still takes trains either way.
+        r.set_target(station, None);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        assert!(r.navigate(east, &[target]));
+    }
+
+    #[test]
+    fn a_station_picked_on_a_curve_stands_on_its_curve() {
+        use crate::network::{Bezier, Overlap, PointKind, Target};
+        let mut r = l_shape();
+        let station = at([5, 64, 4]);
+        r.add_station(station);
+        let picked = Target {
+            track: [2, 64, 0],
+            front: false,
+            bezier: Some(Bezier {
+                key: [10, 64, 8],
+                segment: 3,
+            }),
+        };
+        r.set_target(station, Some(picked));
+        r.ensure(std::iter::once((0, &l_curves())));
+        let i = r.station_index(station).unwrap();
+        let loc = r.net.stations[i].1;
+        assert!(r.net.graph.edges[loc.edge].turn.is_some(), "on the curve");
+        assert!((loc.position - 2.0).abs() < 1e-9, "(segment + 1) / 2 along");
+        // `POSITIVE` is the same point from the curve's other end.
+        let back = Target {
+            front: true,
+            ..picked
+        };
+        let other = r.net.target_location(&r.tracks, 0, &back).unwrap();
+        assert_eq!(other.edge, loc.edge ^ 1);
+        let length = r.net.graph.length(loc.edge);
+        assert!((other.position - (length - 2.0)).abs() < 1e-9);
+        // Another point there is occupied; a segment off the curve is no track.
+        assert_eq!(
+            r.net.overlap(&r.tracks, 0, &picked, PointKind::Signal),
+            Overlap::Occupied
+        );
+        let off = Target {
+            bezier: Some(Bezier {
+                key: [10, 64, 8],
+                segment: 10_000,
+            }),
+            ..picked
+        };
+        assert_eq!(
+            r.net.overlap(&r.tracks, 0, &off, PointKind::Station),
+            Overlap::NoTrack
+        );
+        // A train sent there stops on the curve.
+        let train = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
+        assert!(r.navigate(train, &[i]));
+        let mut events = Vec::new();
+        for _ in 0..1000 {
+            r.tick(&mut events);
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+        }
+        let front = r.trains[train].train.points[0];
+        assert_eq!(front.edge, loc.edge);
+        assert!((front.position - loc.position).abs() < 0.5, "{front:?}");
+    }
+
+    #[test]
+    fn a_diagonal_pick_binds_a_signal_to_diagonal_track() {
+        use crate::network::{PointKind, Target};
+        let mut r = Railway::default();
+        let mut t = HashMap::new();
+        line(&mut t, [0, 64, 0], [1, 0, 1], 12, TrackShape::Pd);
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        let look = [1.0, 0.0, 1.0];
+        let target = Target::pick([6, 64, 6], TrackShape::Pd, look).unwrap();
+        assert!(!target.front);
+        assert_eq!(
+            r.net.overlap(&r.tracks, 0, &target, PointKind::Signal),
+            crate::network::Overlap::NoTrack,
+            "no graph yet"
+        );
+        r.add_signal(at([7, 64, 5]), SignalType::Entry, false);
+        r.set_target(at([7, 64, 5]), Some(target));
+        r.ensure(std::iter::once((0, &Curves::default())));
+        assert_eq!(r.net.signals.len(), 1);
+        let loc = r.net.target_location(&r.tracks, 0, &target).unwrap();
+        let d = r.net.graph.direction(loc.edge, true);
+        assert!(d[0] > 0.0 && d[2] > 0.0, "the way the player looked: {d:?}");
+        let b = &r.net.signals[0];
+        assert_eq!(
+            b.blocks[crate::network::side_of(loc.edge)],
+            [at([7, 64, 5])]
         );
     }
 
