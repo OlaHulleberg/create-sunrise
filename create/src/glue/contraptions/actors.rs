@@ -33,8 +33,46 @@ use create_engine::pos::{checked_add, saturating_sub};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-/// A storage block's items while its contraption moves: its slots.
-pub(crate) type Stored = Vec<Option<ItemStack>>;
+/// A storage block's slots.
+pub(crate) type Slots = Vec<Option<ItemStack>>;
+
+/// A storage block's items while its contraption moves (`MountedItemStorage`): its slots, and
+/// whether its type is `AllMountedItemStorageTypeTags.INTERNAL` (a dispenser's or dropper's),
+/// which keeps it out of the contraption's shared inventory (`MountedStorageManager.isExposed`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Stored {
+    pub(crate) slots: Slots,
+    pub(crate) internal: bool,
+}
+
+impl Stored {
+    /// Whether the contraption's shared inventory reaches these slots (`isExposed`).
+    pub(crate) fn exposed(&self) -> bool {
+        !self.internal
+    }
+}
+
+impl From<Slots> for Stored {
+    fn from(slots: Slots) -> Stored {
+        Stored {
+            slots,
+            internal: false,
+        }
+    }
+}
+
+impl std::ops::Deref for Stored {
+    type Target = Slots;
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+
+impl std::ops::DerefMut for Stored {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.slots
+    }
+}
 
 /// A moving contraption's storage blocks: each one's offset and what it holds.
 pub(crate) type Mounted = Vec<([i32; 3], Stored)>;
@@ -205,16 +243,26 @@ pub(super) fn glued_at(dim: usize, p: [i32; 3]) -> u8 {
 // ---------------------------------------------------------------------------------------------
 // Mounted storage (`MountedStorageManager` for Create's simple item storages)
 
-fn storage_name(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel"
-    )
+/// The item storage type the vanilla block `state` rides as (`AllMountedStorageTypes`: a chest,
+/// barrel, shulker box, dispenser or dropper, by Create's block tags).
+pub(crate) fn vanilla_storage(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+) -> Option<create_engine::mounted_menu::Storage> {
+    let text = host.block_state_string(state)?;
+    create_engine::mounted_menu::storage(states::split(&text).0, |tag| {
+        crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
+    })
 }
 
-/// Whether a block named `name` that has a block entity is a storage block a contraption carries.
-pub(crate) fn is_storage_name(name: &str) -> bool {
-    storage_name(name) || slot_storage(name).is_some()
+/// Whether the block `state` named `name`, if it has a block entity, is a storage block a
+/// contraption carries.
+pub(crate) fn is_storage_block(
+    host: &dyn crate::platform::Host,
+    name: &str,
+    state: crate::platform::BlockState,
+) -> bool {
+    slot_storage(name).is_some() || vanilla_storage(host, state).is_some()
 }
 
 /// The block entity slots of Create's storage blocks that ride as mounted storage
@@ -231,21 +279,17 @@ fn slot_storage(name: &str) -> Option<usize> {
 /// Whether a carried storage block's slots take what actors collect and interfaces bring: a
 /// toolbox's don't (its compartments hold one kind each, `ToolboxInventory.isItemValid`).
 fn takes_any(stored: &Stored) -> bool {
-    stored.len() != create_engine::toolbox::SLOTS
+    stored.exposed() && stored.len() != create_engine::toolbox::SLOTS
 }
 
 /// Lends a contraption's storage (each block's offset and slots) to its actors under `key`
 /// while they tick (a cart keeps its own: `lent_back` gives it back).
-pub(crate) fn lend_storage(
-    dim: usize,
-    key: [i32; 3],
-    storage: Vec<([i32; 3], Vec<Option<ItemStack>>)>,
-) {
+pub(crate) fn lend_storage(dim: usize, key: [i32; 3], storage: Mounted) {
     STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
 }
 
 /// The storage lent under `key`, as the actors left it.
-pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Vec<([i32; 3], Vec<Option<ItemStack>>)> {
+pub(crate) fn lent_back(dim: usize, key: [i32; 3]) -> Mounted {
     STORAGE
         .with_borrow_mut(|m| m.remove(&home(dim, key)))
         .unwrap_or_default()
@@ -292,10 +336,10 @@ pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted,
 }
 
 /// A resolved mounted-storage block at a position: either Create slot storage (vault or
-/// toolbox, with its entity and slot count) or a vanilla container at pos.
+/// toolbox, with its entity and slot count) or a vanilla container at pos, with its type.
 enum StorageTarget {
     Slots(crate::platform::BlockEntityRef, usize),
-    Container([i32; 3]),
+    Container([i32; 3], create_engine::mounted_menu::Storage),
 }
 
 /// The storage block at `pos`, resolved once: one block name lookup, and one block entity lookup
@@ -306,8 +350,9 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
         let entity = lv.host.block_entity(lv.level, pos)?;
         return Some(StorageTarget::Slots(entity, size));
     }
-    if storage_name(&name) && lv.host.block_entity(lv.level, pos).is_some() {
-        return Some(StorageTarget::Container(pos));
+    let kind = vanilla_storage(&*lv.host, lv.block_state(pos)?)?;
+    if lv.host.block_entity(lv.level, pos).is_some() {
+        return Some(StorageTarget::Container(pos, kind));
     }
     None
 }
@@ -324,9 +369,9 @@ fn take_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,
-) -> Result<Stored, ()> {
+) -> Result<Slots, ()> {
     let slots = u32::try_from(size).map_err(|_| ())?;
-    let stored: Stored = (0..slots)
+    let stored: Slots = (0..slots)
         .map(|i| e.item_slot(&*lv.host, i).map_err(|_| ()))
         .collect::<Result<_, _>>()?;
     lv.host
@@ -346,7 +391,7 @@ fn put_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,
-    stored: Stored,
+    stored: Slots,
 ) -> Vec<ItemStack> {
     lv.host
         .transaction(|host, tx| {
@@ -405,21 +450,27 @@ fn extract_exactly<R>(
     Ok(())
 }
 
-/// The items of the chest, trapped chest or barrel at `pos`, taken out of it through its
+/// The items of the storage block at `pos` (a vault's or toolbox's slots, or a vanilla
+/// container's: a chest, barrel, shulker box, dispenser or dropper), taken out of it through its
 /// `ITEMS` handler (it is left empty, so it spills nothing when its block goes). None for any
 /// other block; `Some(Err)` for a storage block whose items could not all be taken, which is
 /// then untouched and must not be handled as any other block. (A vanilla container's slots are
 /// not a mod block entity's own item slots.)
 fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored, ()>> {
-    let pos = match storage_at(lv, pos)? {
-        StorageTarget::Slots(e, size) => return Some(take_slots(lv, e, size)),
-        StorageTarget::Container(pos) => pos,
+    let (pos, kind) = match storage_at(lv, pos)? {
+        StorageTarget::Slots(e, size) => return Some(take_slots(lv, e, size).map(Stored::from)),
+        StorageTarget::Container(pos, kind) => (pos, kind),
     };
-    Some(take_container(lv, pos))
+    Some(take_container(lv, pos, kind))
 }
 
-/// [`take_storage`] of the container at `pos`.
-fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()> {
+/// [`take_storage`] of the container at `pos`, of type `kind`: its slots as its handler has them
+/// (`copyToItemStackHandler`), a chest's or barrel's at least [`STORAGE_SLOTS`].
+fn take_container(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    kind: create_engine::mounted_menu::Storage,
+) -> Result<Stored, ()> {
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
     let own = own_slots(host, &*items, pos);
@@ -436,15 +487,20 @@ fn take_container(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Result<Stored, ()>
         extract_exactly(&view, |j, r, n| {
             items.extract_at(host, tx, own[j], r, n).map_err(|_| ())
         })?;
-        Ok::<Stored, ()>(
+        Ok::<Slots, ()>(
             view.iter()
                 .map(|slot| slot.as_ref().and_then(|(r, n)| r.to_stack(*n)))
                 .collect(),
         )
     });
-    let mut stored = taken.map_err(|_| ())?;
-    stored.resize(stored.len().max(STORAGE_SLOTS as usize), None);
-    Ok(stored)
+    let mut slots = taken.map_err(|_| ())?;
+    if !kind.internal() {
+        slots.resize(slots.len().max(STORAGE_SLOTS as usize), None);
+    }
+    Ok(Stored {
+        slots,
+        internal: kind.internal(),
+    })
 }
 
 /// The indices of `items` (the container's handler as reached at `pos`) that are the slots of
@@ -469,7 +525,7 @@ fn own_slots(
 pub(crate) fn restore_storage(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    stored: Stored,
+    stored: Slots,
 ) -> Vec<ItemStack> {
     match storage_at(lv, pos) {
         Some(target) => restore_storage_to(lv, target, stored),
@@ -481,11 +537,11 @@ pub(crate) fn restore_storage(
 fn restore_storage_to(
     lv: &mut ServerLevel<'_>,
     target: StorageTarget,
-    stored: Stored,
+    stored: Slots,
 ) -> Vec<ItemStack> {
     let pos = match target {
         StorageTarget::Slots(e, size) => return put_slots(lv, e, size, stored),
-        StorageTarget::Container(pos) => pos,
+        StorageTarget::Container(pos, _) => pos,
     };
     let Some(items) = items_at(lv, pos) else {
         return stored.into_iter().flatten().collect();
@@ -1194,7 +1250,7 @@ pub(crate) fn extras_from_nbt(c: &Compound) -> Carried {
 pub(crate) fn take_storage_at(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-) -> Option<Result<Vec<Option<ItemStack>>, ()>> {
+) -> Option<Result<Stored, ()>> {
     take_storage(lv, pos)
 }
 
@@ -1958,7 +2014,7 @@ impl StorageRelease<ItemStack> for ServerStorage<'_, '_> {
         storage_at(&*self.0, p)
     }
 
-    fn restore_storage(&mut self, target: StorageTarget, stored: Stored) -> Vec<ItemStack> {
+    fn restore_storage(&mut self, target: StorageTarget, stored: Slots) -> Vec<ItemStack> {
         restore_storage_to(&mut *self.0, target, stored)
     }
 
@@ -1979,7 +2035,12 @@ pub(crate) fn release_storage(
     let stored = STORAGE
         .with_borrow_mut(|m| m.remove(&home(lv.dim, key)))
         .unwrap_or_default();
-    release_stored(&mut ServerStorage(lv), stored, place, placed);
+    release_stored(&mut ServerStorage(lv), slots_of(stored), place, placed);
+}
+
+/// Each block's offset and its bare slots.
+fn slots_of(stored: Mounted) -> Vec<([i32; 3], Slots)> {
+    stored.into_iter().map(|(o, s)| (o, s.slots)).collect()
 }
 
 /// Splits or drops any carried multiblock fluid tank in `list` whose footprint contains a
@@ -2085,7 +2146,12 @@ pub(crate) fn return_refused_stored(
 ) {
     let back = take_refused(stored, origin, refused);
     if !back.is_empty() {
-        release_stored(&mut ServerStorage(lv), back, |o| add(origin, o), |_| true);
+        release_stored(
+            &mut ServerStorage(lv),
+            slots_of(back),
+            |o| add(origin, o),
+            |_| true,
+        );
     }
 }
 
@@ -2239,6 +2305,7 @@ pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
         m.get(&home(dim, key))
             .map(|list| {
                 list.iter()
+                    .filter(|(_, s)| s.exposed())
                     .flat_map(|(_, s)| s.iter().flatten().cloned())
                     .collect()
             })
@@ -2292,7 +2359,13 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
     let mut blocks: Vec<Tag> = STORAGE.with_borrow(|m| {
         m.get(&home(dim, key)).map_or_else(Vec::new, |list| {
             list.iter()
-                .map(|(o, slots)| Tag::Compound(slots_nbt(o, slots)))
+                .map(|(o, stored)| {
+                    let mut c = slots_nbt(o, stored);
+                    if stored.internal {
+                        c.insert("internal".into(), Tag::Byte(1));
+                    }
+                    Tag::Compound(c)
+                })
                 .collect()
         })
     });
@@ -2374,7 +2447,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
             Some(Tag::Int(n)) => (*n).clamp(0, STORAGE_SLOTS_MAX as i32) as usize,
             _ => STORAGE_SLOTS as usize,
         };
-        let mut slots: Stored = vec![None; size];
+        let mut slots: Slots = vec![None; size];
         for item in items {
             let Tag::Compound(c) = item else { continue };
             let Some(Tag::Int(i)) = c.get(&"Slot".into()) else {
@@ -2385,7 +2458,8 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
             }
         }
         let Some(Tag::Compound(h)) = b.get(&"held".into()) else {
-            stored.push(([x, y, z], slots));
+            let internal = matches!(b.get(&"internal".into()), Some(Tag::Byte(1)));
+            stored.push(([x, y, z], Stored { slots, internal }));
             continue;
         };
         let mut d = BlockData {
@@ -2617,6 +2691,7 @@ impl actors::Probe for Reader<'_, '_> {
                 return 0;
             };
             list.iter()
+                .filter(|(_, s)| s.exposed())
                 .flat_map(|(_, s)| s.iter().flatten())
                 .filter(|stack| filter.is_none_or(|f| item_id(self.lv, stack) == f))
                 .fold(0u32, |n, stack| n.saturating_add(stack.count()))
@@ -3385,7 +3460,7 @@ fn extract_one(
 ) -> Option<ItemStack> {
     STORAGE.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
-        for (_, s) in list.iter_mut() {
+        for (_, s) in list.iter_mut().filter(|(_, s)| s.exposed()) {
             for slot in s.iter_mut() {
                 let Some(stack) = slot.as_ref() else {
                     continue;
@@ -3900,7 +3975,7 @@ pub fn psi_room(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) -> Optio
 fn room_in(list: &[([i32; 3], Stored)], stack: &ItemStack, limit: u32) -> u32 {
     let mut room = 0u32;
     for (_, s) in list.iter().filter(|(_, s)| takes_any(s)) {
-        for slot in s {
+        for slot in s.iter() {
             room = room.saturating_add(match slot {
                 Some(s) if same_stack(s, stack) => limit.saturating_sub(s.count()),
                 Some(_) => 0,
@@ -4000,7 +4075,7 @@ pub fn psi_extract(
     let taken = STORAGE.with_borrow_mut(|m| {
         let list = m.get_mut(&home(dim, key))?;
         let mut out: Option<ItemStack> = None;
-        for (_, s) in list.iter_mut() {
+        for (_, s) in list.iter_mut().filter(|(_, s)| s.exposed()) {
             for slot in s.iter_mut() {
                 let want = amount.saturating_sub(out.as_ref().map_or(0, ItemStack::count));
                 if want == 0 {
@@ -6238,8 +6313,8 @@ mod tests {
                 let mut stack = s.barrel([5, 64, 5], 3);
                 let _ = stack.set_count(200);
                 let storage = vec![
-                    ([0, 0, 0], vec![None; create_engine::toolbox::SLOTS]),
-                    ([1, 0, 0], vec![None; 2]),
+                    ([0, 0, 0], vec![None; create_engine::toolbox::SLOTS].into()),
+                    ([1, 0, 0], vec![None; 2].into()),
                 ];
                 assert_eq!(room_in(&storage, &stack, 64), 2 * 64);
             },
@@ -6565,7 +6640,7 @@ mod tests {
                     assert_eq!(stored.len(), STORAGE_SLOTS as usize);
                     assert_eq!(stored[0], Some(stack.clone()));
                     assert_eq!(s.barrel_slot(pos), None, "the barrel is left empty");
-                    let refused = restore_storage(&mut s.level(), pos, stored);
+                    let refused = restore_storage(&mut s.level(), pos, stored.slots);
                     assert!(refused.is_empty());
                     assert_eq!(s.barrel_slot(pos), Some(&stack));
                 });
@@ -6642,8 +6717,91 @@ mod tests {
                     let (_, stored) = lent_back(0, key).pop().unwrap();
                     assert_eq!(stored.len(), 300);
                     assert_eq!(stored[299], Some(stack.clone()));
-                    assert!(restore_storage(&mut s.level(), pos, stored).is_empty());
+                    assert!(restore_storage(&mut s.level(), pos, stored.slots).is_empty());
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn storage_types_follow_create_s_block_tags() {
+        use crate::glue::trains::test_server::{
+            BARREL, DISPENSER, STONE, TestServer, isolated_assembly,
+        };
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::storage_types_follow_create_s_block_tags",
+            || {
+                use create_engine::mounted_menu::{CHEST_TAG, Storage};
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let (barrel, stone) = (s.state(BARREL), s.state(STONE));
+                assert_eq!(vanilla_storage(&s, barrel), Some(Storage::Simple));
+                assert_eq!(
+                    vanilla_storage(&s, s.state(DISPENSER)),
+                    Some(Storage::Dispenser)
+                );
+                assert_eq!(vanilla_storage(&s, stone), None);
+                s.tag_block(CHEST_TAG, STONE);
+                assert_eq!(vanilla_storage(&s, stone), Some(Storage::Chest));
+                assert!(is_storage_block(&s, "minecraft:stone", stone));
+            },
+        );
+    }
+
+    #[test]
+    fn a_dispenser_rides_as_internal_storage_of_its_own_nine_slots() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_dispenser_rides_as_internal_storage_of_its_own_nine_slots",
+            || {
+                let (key, pos) = ([5, 64, 5], [5, 64, 5]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let stack = s.dispenser(pos, 3);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    carry_storage(&mut lv, key, pos, &[([0, 0, 0], 0)]);
+                    let saved = storage_to_nbt(&lv, key);
+                    let (_, stored) = lent_back(0, key).pop().unwrap();
+                    assert!(stored.internal);
+                    assert_eq!(stored.len(), 9);
+                    assert_eq!(stored[0], Some(stack.clone()));
+                    storage_from_nbt(&lv, key, saved.as_ref());
+                    assert_eq!(
+                        carried_storage(0, key),
+                        Some(vec![([0, 0, 0], stored.clone())])
+                    );
+                    let refused = restore_storage(&mut s.level(), pos, stored.slots);
+                    assert!(refused.is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn internal_storage_is_out_of_the_shared_inventory() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::internal_storage_is_out_of_the_shared_inventory",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let diamond = s.barrel([0, 64, 0], 1);
+                let internal = Stored {
+                    slots: vec![Some(diamond.clone()), None],
+                    internal: true,
+                };
+                let barrel: Stored = vec![None, None].into();
+                let list = vec![([0, 0, 0], internal), ([1, 0, 0], barrel)];
+                assert!(!list[0].1.exposed() && !takes_any(&list[0].1));
+                assert!(list[1].1.exposed() && takes_any(&list[1].1));
+                assert_eq!(room_in(&list, &diamond, 64), 1);
+                let key = [9, 9, 9];
+                lend_storage(0, key, list);
+                assert!(storage_stacks(0, key).is_empty());
+                assert_eq!(extract_one(0, key, |_| true), None);
+                assert_eq!(lent_back(0, key)[0].1[0], Some(diamond));
             },
         );
     }

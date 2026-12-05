@@ -13,6 +13,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Carried shulker boxes, dispensers and droppers, and a train carriage's storage open (branch `t3/mounted-storage-shulker-dispenser-carriage`) in game on Dev `814d486`
+
+The checks ran on the branch rebased onto main at #802. The in-game runs were before that rebase. #802 brought sprint
+particles, ladder and copycat bars faces, and the test server's tag faking. Of this branch's files it touched only
+`contraptions/mod.rs` (contacts) and `trains/test_server.rs` (the same tag faking, whose version this branch now uses). The runs were on 2026-12-05 of Dev `dev-2026-12-02-814d486` on the
+harness's headless Weston, with the mod staged by `hz814.sh` (`HZ_ID=msd-shulker-disp`). There were two setups: a
+single-player creative world, and a dedicated server joined by two survival players. Temporary DEBUG lines followed
+menu opens and closes and were removed before the commit. Screenshots are in
+`/root/hz/shots/t3-mounted-storage-shulker-dispenser-carriage/`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (531 glue tests) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1426 + 1 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (62 tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1 tests) |
+
+| Case | Result |
+|---|---|
+| A red shulker box (5 diamonds in slot 0, 3 emeralds in slot 26) glued on a bearing, the motor added, the box clicked | "Moving Red Shulker Box" opened with three rows (`01-shulker-open.png`). The diamonds were taken |
+| A glued dispenser orbiting on the same bearing (7 gold in slot 0, 2 redstone in slot 8), then the motor removed | Put back turned, with all 9 slots as they were. The shulker box held only the emeralds |
+| A dropper on its own bearing, turning, clicked | "Moving Dropper" opened as a 3x3 on the dispenser background (`02-dropper-open.png`). The iron was taken out and 5 diamonds and 6 redstone put in. Disassembled, the dropper held those and the player the iron |
+| A drill and an empty dispenser on one bearing, the drill mining cobblestone | 3 cobblestone dropped as items in the world, counted by a command (`03-dispenser-with-drill-empty.png` shows only that count), and the dispenser was put back empty: internal storage is out of the shared inventory |
+| A train with a chest (9 diamonds) and a dispenser (3 gold in slot 4) on the deck, the chest clicked | "Moving Chest" opened (`04-carriage-chest-open.png`). The diamonds were taken and 4 iron put in |
+| The same train's dispenser clicked | "Moving Dispenser" opened as a 3x3 (`05-carriage-dispenser-open.png`). The gold was taken |
+| The game quit and opened again, then the train disassembled | The chest held the 4 iron and the dispenser nothing; the player held the 9 diamonds and 3 gold. No dupe |
+| Dedicated server, two players with the turning shulker box open; player A shift-clicked its diamonds out | Player B's menu showed them gone (`06-server-b-sees-a-take.png`) |
+| Both players shift-clicked the box's 20 emeralds at the same moment | A got all 20 and B none |
+| Player A teleported by the server to 7.34 blocks from the box's centre, then to 8.76 | Open at 7.34 (`07-server-open-at-7.34.png`), closed at 8.76. B's menu stayed open |
+| The motor removed while B had the box open | B's menu closed and the box was put back empty |
+
+Not tried in game: two players on a carriage's storage (the carriage's write and rollback were tried by one player
+only), a dispenser or shulker box on a cart (the same carried-storage path as the cart's chest and barrel), the opening
+sounds (the harness has no audio device), and a menu whose slots can't be backed. That menu now closes, as it does when
+the player walks out of reach. The test server has no menu backend, so no test covers it. Differences from Create: putting a stack back inserts it through the
+block's item handler where Create sets the slot, so a shulker box inside a carried shulker box drops instead of going
+back. API_GAPS had no row for any of these.
+
 ## Copper roof and pillar connected textures, packages taken off and hung on chains by hand (branch `t3/lane-17-copper-roof-pillar-chain`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless display (llvmpipe), single-player
@@ -102,11 +145,8 @@ closes an open screen, so the range and disassembly closes were run on the dedic
 Not tried in game: a carriage seat on a train (`riding.rs` uses the same sweep; only stand-ins that come back from disk
 are swept, and a carriage marks its stand-in seated before its next tick), windmills' and clocks' seat boarding (the same
 call as the bearing's), carried storage on a gantry, and the opening and closing sounds (the harness has no audio
-device), and a barrel on a cart (the same path as the cart's chest). A train carriage's chest does not open: only
-anchored structures and carts have a backend. Not done: a carried dispenser's or dropper's 3x3 menu. The port carries
-them as block data, not as mounted storage, and Create tags their storage `create:internal` (kept out of the
-contraption's shared inventory), which the port's storage users don't model yet. Shulker boxes (Create's
-`simple_mounted_storage` tag) are not carried storage in the port either, so they don't open. The contraption
+device), and a barrel on a cart (the same path as the cart's chest). A carriage's chest, a dispenser's or dropper's
+3x3 menu and shulker boxes were left for a follow-up, done in the section above. The contraption
 entities answer `ENTITY_ITEMS` only to back the menu's slots; hoppers and hopper minecarts reach entities through
 `ENTITY_AUTOMATION`, which they don't answer.
 

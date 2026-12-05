@@ -1,7 +1,8 @@
-//! A carried chest's or barrel's menu (`MountedItemStorage.handleInteraction`): clicked on a
-//! moving structure, it opens a chest menu whose slots are the items the structure carries for
-//! that block (`create_engine::mounted_menu`). The slots are backed by the structure entity's
-//! `ENTITY_ITEMS` handler, which reads and writes the carried items in the host's
+//! A carried chest's, barrel's, shulker box's, dispenser's or dropper's menu
+//! (`MountedItemStorage.handleInteraction`): clicked on a moving structure, a cart's or a train
+//! carriage's, it opens a chest menu (a dispenser's 3x3) whose slots are the items the structure
+//! carries for that block (`create_engine::mounted_menu`). The slots are backed by the structure
+//! entity's `ENTITY_ITEMS` handler, which reads and writes the carried items in the host's
 //! transactions; the menu closes once the structure is gone or the player is 8 blocks from the
 //! block, and shows what actors and other players change.
 
@@ -15,32 +16,34 @@ use crate::platform::{
     TransactionError,
 };
 use create_engine::kinetics::Dir;
-use create_engine::mounted_menu::{self as mm, Carried, ChestType};
+use create_engine::mounted_menu::{self as mm, Carried, ChestType, Menu, Storage as Kind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A carried storage block's slots.
-type Stored = Vec<Option<ItemStack>>;
+type Stored = super::actors::Slots;
 
 /// A structure's carried storage blocks: each one's offset and slots.
-type Storage = Vec<([i32; 3], Stored)>;
+type Storage = super::actors::Mounted;
 
 /// A structure's blocks: each one's offset and state.
-type Blocks = Vec<([i32; 3], u32)>;
+type Blocks = Vec<([i32; 3], Option<BlockState>)>;
 
-/// The menu types, by rows (`GENERIC_9x3`, `GENERIC_9x6`).
-const MENUS: [(usize, &str); 2] = [
-    (3, "create:moving_container_3"),
-    (6, "create:moving_container_6"),
+/// The menu types (`GENERIC_9x3`, `GENERIC_9x6`, `GENERIC_3x3`).
+const MENUS: [(Menu, &str); 3] = [
+    (Menu::Rows(3), "create:moving_container_3"),
+    (Menu::Rows(6), "create:moving_container_6"),
+    (Menu::Dispenser, "create:moving_container_3x3"),
 ];
 
-/// Where a structure keeps its carried storage: with its anchor in the level, or on its cart's
-/// rider.
+/// Where a structure keeps its carried storage: with its anchor in the level, on its cart's
+/// rider, or with its train (one storage per carriage, whichever levels it is in).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Source {
     Anchored { dim: usize, key: [i32; 3] },
     Cart { rider: EntityRef },
+    Carriage { train: u32, car: usize },
 }
 
 /// A carried container a player opens: what its menu shows and where.
@@ -50,7 +53,7 @@ struct Opening {
     dimension: String,
     owner: (usize, Owner),
     source: Source,
-    name: String,
+    kind: Kind,
     local: [i32; 3],
     halves: Vec<[i32; 3]>,
     places: Vec<MenuSlotPlace>,
@@ -86,16 +89,20 @@ pub(super) fn register(r: &mut dyn Registrar) {
         colliders::STATIONARY,
         colliders::GANTRY,
         crate::glue::trains::CONTRAPTION,
+        colliders::CARRIAGE,
     ] {
         r.entity_capability(&crate::platform::ENTITY_ITEMS, kind, |_, entity, ()| {
             let source = source_of(entity)?;
             Some(Box::new(CarriedItems { source }) as Box<dyn ResourceHandler<ItemResource>>)
         });
     }
-    for (rows, menu) in MENUS {
+    for (shape, menu) in MENUS {
         let screen = move |_: &dyn crate::platform::ClientHost,
                            _: crate::platform::MenuScreenOpen<'_>| {
-            Some(chest_screen(rows))
+            Some(match shape {
+                Menu::Rows(rows) => chest_screen(rows),
+                Menu::Dispenser => dispenser_screen(),
+            })
         };
         if let Err(e) = r.register_menu_screen(menu, Arc::new(screen)) {
             crate::create_log!("[create] the moving container screen was refused: {e}");
@@ -104,35 +111,50 @@ pub(super) fn register(r: &mut dyn Registrar) {
     }
 }
 
-/// The carried storage the structure entity `entity` (an anchored structure's stand-in, or a
-/// cart's rider) holds.
+/// The carried storage the structure entity `entity` (an anchored structure's stand-in, a
+/// cart's rider or a carriage's stand-in) holds.
 fn source_of(entity: EntityRef) -> Option<Source> {
     match colliders::owner_of(entity.id())? {
         (dim, Owner::Anchor(key, _) | Owner::Gantry(key)) => Some(Source::Anchored { dim, key }),
         (_, Owner::Cart(_)) => Some(Source::Cart { rider: entity }),
-        (_, Owner::Carriage(..)) => None,
+        (_, Owner::Carriage(train, car)) => Some(Source::Carriage { train, car }),
     }
+}
+
+/// The mounted storage key a carriage's items are kept under (no level: one for the train).
+fn carriage_key(train: u32, car: usize) -> [i32; 3] {
+    crate::glue::trains::cargo_key(train, car)
 }
 
 /// The structure's blocks (offsets and states) and its carried storage now.
 fn read(host: &mut dyn ServerHost, source: Source) -> Option<(Blocks, Storage)> {
+    let decode = |blocks: Vec<([i32; 3], u32)>, state: fn(u32) -> Option<BlockState>| {
+        blocks.into_iter().map(|(o, s)| (o, state(s))).collect()
+    };
     match source {
         Source::Anchored { dim, key } => Some((
-            super::actors::structure_blocks(dim, key)?,
+            decode(super::actors::structure_blocks(dim, key)?, super::unnum),
             super::actors::carried_storage(dim, key)?,
         )),
         Source::Cart { rider } => {
             let blocks = crate::glue::trains::cart_structure(host, rider)?;
             let storage = crate::glue::trains::cart_storage(host, rider)?;
             let pending = PENDING.with_borrow(|p| p.get(&rider).cloned());
-            Some((blocks, pending.unwrap_or(storage)))
+            Some((decode(blocks, super::unnum), pending.unwrap_or(storage)))
         }
+        Source::Carriage { train, car } => Some((
+            decode(
+                crate::glue::trains::carriage_blocks(train, car)?,
+                crate::glue::trains::car_state,
+            ),
+            super::actors::carried_storage(0, carriage_key(train, car))?,
+        )),
     }
 }
 
-/// The storage blocks a menu opens (a chest's, a barrel's), in the order the structure keeps
-/// them: the slots of [`CarriedItems`], one after another.
-fn exposed(host: &dyn ServerHost, blocks: &[([i32; 3], u32)], storage: &Storage) -> Vec<usize> {
+/// The storage blocks a menu opens (a chest's, a barrel's, a dispenser's...), in the order the
+/// structure keeps them: the slots of [`CarriedItems`], one after another.
+fn exposed(host: &dyn ServerHost, blocks: &Blocks, storage: &Storage) -> Vec<usize> {
     storage
         .iter()
         .enumerate()
@@ -140,8 +162,8 @@ fn exposed(host: &dyn ServerHost, blocks: &[([i32; 3], u32)], storage: &Storage)
             blocks
                 .iter()
                 .find(|(o, _)| o == at)
-                .and_then(|(_, s)| host.block_state_string(super::unnum(*s)?))
-                .is_some_and(|t| mm::opens(states::split(&t).0))
+                .and_then(|(_, s)| *s)
+                .is_some_and(|s| super::actors::vanilla_storage(host, s).is_some())
         })
         .map(|(i, _)| i)
         .collect()
@@ -159,7 +181,7 @@ fn locate(exposed: &[usize], storage: &Storage, mut index: usize) -> Option<(usi
     None
 }
 
-/// The carried items of a structure's chests and barrels, as one handler.
+/// The carried items of the storage blocks of a structure that open a menu, as one handler.
 struct CarriedItems {
     source: Source,
 }
@@ -197,6 +219,9 @@ impl CarriedItems {
             Source::Cart { rider } => PENDING.with_borrow_mut(|p| {
                 p.insert(rider, storage);
             }),
+            Source::Carriage { train, car } => {
+                super::actors::set_carried_storage(0, carriage_key(train, car), storage);
+            }
         }
         Ok(true)
     }
@@ -297,7 +322,7 @@ impl ResourceHandler<ItemResource> for CarriedItems {
 
 /// A structure's carried storage in the host's transactions: an aborted one puts it back; the
 /// outermost commit saves it (an anchored structure's with its anchor's column, a cart's on its
-/// rider).
+/// rider, a carriage's with the railway).
 struct StorageJournal {
     source: Source,
 }
@@ -321,6 +346,9 @@ impl SnapshotJournal for StorageJournal {
         match self.source {
             Source::Anchored { dim, key } => super::actors::carried_storage(dim, key),
             Source::Cart { rider } => PENDING.with_borrow(|p| p.get(&rider).cloned()),
+            Source::Carriage { train, car } => {
+                super::actors::carried_storage(0, carriage_key(train, car))
+            }
         }
     }
 
@@ -329,7 +357,10 @@ impl SnapshotJournal for StorageJournal {
             (Source::Anchored { dim, key }, Some(s)) => {
                 super::actors::set_carried_storage(dim, key, s);
             }
-            (Source::Anchored { .. }, None) => {}
+            (Source::Carriage { train, car }, Some(s)) => {
+                super::actors::set_carried_storage(0, carriage_key(train, car), s);
+            }
+            (Source::Anchored { .. } | Source::Carriage { .. }, None) => {}
             (Source::Cart { rider }, s) => PENDING.with_borrow_mut(|p| match s {
                 Some(s) => {
                     p.insert(rider, s);
@@ -344,6 +375,7 @@ impl SnapshotJournal for StorageJournal {
     fn on_root_commit(&self, _original: Option<Storage>, host: &mut dyn ServerHost) {
         match self.source {
             Source::Anchored { dim, key } => crate::glue::persist::mark_pos_unsaved(dim, key),
+            Source::Carriage { .. } => crate::glue::trains::mark_railway_unsaved(),
             Source::Cart { rider } => {
                 if let Some(s) = PENDING.with_borrow_mut(|p| p.remove(&rider)) {
                     crate::glue::trains::set_cart_storage(host, rider, s);
@@ -366,6 +398,7 @@ fn carried<'a>(
     Carried {
         at,
         name,
+        storage: super::actors::vanilla_storage(&*lv.host, state),
         facing: prop("facing").and_then(dir),
         kind: prop("type").and_then(ChestType::from_name),
     }
@@ -386,7 +419,7 @@ fn dir(name: &str) -> Option<Dir> {
 /// `MountedItemStorage.handleInteraction`: `player` clicked the carried container at `local` of
 /// the structure `owner` carries (`carrier` its entity, `blocks` its blocks). True when a menu
 /// opened.
-pub(super) fn open(
+pub(crate) fn open(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     owner: Owner,
@@ -410,9 +443,9 @@ pub(super) fn open(
     let Some(&clicked) = carried_blocks.iter().find(|b| b.at == local) else {
         return false;
     };
-    if !mm::opens(clicked.name) {
+    let Some(kind) = clicked.storage else {
         return false;
-    }
+    };
     let halves = mm::halves(clicked, |at| {
         carried_blocks.iter().find(|b| b.at == at).copied()
     });
@@ -434,10 +467,10 @@ pub(super) fn open(
             return false;
         }
     }
-    let Some(rows) = mm::rows(slots.len()) else {
+    let Some(shape) = kind.menu(slots.len()) else {
         return false;
     };
-    let Some((_, menu)) = MENUS.iter().find(|(r, _)| *r == rows) else {
+    let Some((_, menu)) = MENUS.iter().find(|(m, _)| *m == shape) else {
         return false;
     };
     let h: &dyn crate::platform::Host = &*lv.host;
@@ -462,8 +495,9 @@ pub(super) fn open(
         })
         .collect();
     let dim = lv.dim;
-    if let Some(at) = centre(dim, owner, local) {
-        let ((sound, volume, pitch), _) = mm::sounds(&name);
+    if let (Some(at), (Some((sound, volume, pitch)), _)) =
+        (centre(dim, owner, local), kind.sounds())
+    {
         play(lv, sound, at, volume, pitch);
     }
     let opening = Opening {
@@ -471,7 +505,7 @@ pub(super) fn open(
         dimension: lv.dimension.to_owned(),
         owner: (dim, owner),
         source,
-        name,
+        kind,
         local,
         halves,
         places,
@@ -498,14 +532,16 @@ pub(crate) fn opened(
     }) else {
         return;
     };
-    let Some(menu) = event.menu else {
+    // A menu whose slots can't be backed and watched (`isMenuValid`) does not stay open.
+    let Some(menu) = event.menu.or_else(|| {
+        host.player(event.player)
+            .and_then(|p| p.container_menu(&*host))
+    }) else {
         return;
     };
-    if menu.back_slots(host, of.places.clone()).is_err() {
+    let window = menu.container_id(&*host);
+    let Some(window) = window.filter(|_| menu.back_slots(host, of.places.clone()).is_ok()) else {
         let _ = menu.close_container(host);
-        return;
-    }
-    let Some(window) = menu.container_id(&*host) else {
         return;
     };
     let shown = contents(host, of.source, &of.halves).unwrap_or_default();
@@ -641,7 +677,7 @@ impl crate::platform::MenuPart for Closing {
             return;
         };
         let closed = closed.of;
-        let (_, Some((sound, volume, pitch))) = mm::sounds(&closed.name) else {
+        let (_, Some((sound, volume, pitch))) = closed.kind.sounds() else {
             return;
         };
         let (dim, owner) = closed.owner;
@@ -705,16 +741,91 @@ fn chest_screen(rows: usize) -> crate::platform::MenuScreen {
     })
 }
 
+/// `DispenserScreen`: vanilla's `dispenser` background, its 3x3 in the middle, with the player's
+/// inventory under it.
+fn dispenser_screen() -> crate::platform::MenuScreen {
+    let layout = crate::platform::MenuScreenLayout {
+        width: 176.0,
+        height: 166.0,
+        slots: (0..mm::DISPENSER_SLOTS)
+            .map(|i| {
+                Some(crate::platform::ScreenSlot {
+                    position: [62.0 + (i % 3) as f32 * 18.0, 17.0 + (i / 3) as f32 * 18.0],
+                    no_item_icon: None,
+                })
+            })
+            .collect(),
+        inventory_x: 8.0,
+        inventory_y: 84.0,
+        armor_x: 0.0,
+        armor_y: 0.0,
+        offhand_x: 0.0,
+        offhand_y: 0.0,
+        title_label: None,
+        inventory_label: None,
+        own_labels: false,
+        own_background: true,
+        recipe_book: None,
+        recipe_book_toggle: None,
+        recipe_book_big_result: false,
+    };
+    crate::platform::MenuScreen::new(layout).with_draw(move |_host, frame, draw| {
+        let [ox, oy] = frame.origin;
+        draw.sprite(
+            "minecraft:gui/container/dispenser",
+            [0.0, 0.0, 176.0, 166.0],
+            [ox, oy, 176.0, 166.0],
+            None,
+        );
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn an_aborted_transaction_puts_the_carried_items_back() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::HostTransaction as _;
+
+        isolated_assembly(
+            "glue::contraptions::mounted_menu::tests::an_aborted_transaction_puts_the_carried_items_back",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let diamond = s.barrel([0, 64, 0], 1);
+                let (dim, key) = (0, [3, 64, 3]);
+                let before: Storage = vec![([0, 0, 0], vec![None; 27].into())];
+                super::super::actors::set_carried_storage(dim, key, before.clone());
+                let source = Source::Anchored { dim, key };
+                let journal = StorageJournal::of(source);
+                let write = |host: &mut dyn ServerHost, tx: &TransactionContext, keep: bool| {
+                    journal.update_snapshots(host, tx).map_err(|_| ())?;
+                    let mut changed = before.clone();
+                    changed[0].1.slots[0] = Some(diamond.clone());
+                    super::super::actors::set_carried_storage(dim, key, changed);
+                    if keep { Ok(()) } else { Err(()) }
+                };
+                let _ = s.transaction(|host, tx| write(host, tx, false));
+                assert_eq!(
+                    super::super::actors::carried_storage(dim, key),
+                    Some(before.clone())
+                );
+                let _ = s.transaction(|host, tx| write(host, tx, true));
+                assert_ne!(
+                    super::super::actors::carried_storage(dim, key),
+                    Some(before)
+                );
+            },
+        );
+    }
+
+    #[test]
     fn slots_run_through_the_opening_blocks_in_order() {
         let storage: Storage = vec![
-            ([0, 0, 0], vec![None; 27]),
-            ([1, 0, 0], vec![None; 20]),
-            ([2, 0, 0], vec![None; 27]),
+            ([0, 0, 0], vec![None; 27].into()),
+            ([1, 0, 0], vec![None; 20].into()),
+            ([2, 0, 0], vec![None; 27].into()),
         ];
         let exposed = [0, 2];
         assert_eq!(locate(&exposed, &storage, 0), Some((0, 0)));

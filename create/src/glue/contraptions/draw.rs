@@ -2008,16 +2008,13 @@ pub fn use_key(
             }
             Some(Interactor::Deployer | Interactor::Depot) => send(host, None),
             Some(_) => {}
-            // `MountedStorageManager.handlePlayerStorageInteraction`: a carried chest or barrel.
+            // `MountedStorageManager.handlePlayerStorageInteraction`: carried storage that opens.
             None => {
                 let opens = p
                     .blocks
                     .iter()
                     .find(|(o, _)| *o == p.local)
-                    .and_then(|(_, s)| host.block_state_string(*s))
-                    .is_some_and(|t| {
-                        create_engine::mounted_menu::opens(super::super::states::split(&t).0)
-                    });
+                    .is_some_and(|(_, s)| super::actors::vanilla_storage(&*host, *s).is_some());
                 if opens {
                     send(host, None);
                 }

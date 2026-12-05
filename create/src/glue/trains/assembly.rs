@@ -1207,6 +1207,8 @@ mod tests {
         let stone_id = car_id(s.state("minecraft:stone"));
         let barrel_at = [20, 65, 0];
         s.handlerless_barrel(barrel_at);
+        // The fixture's states share one block; only the barrel has a block entity.
+        s.tag_block(create_engine::mounted_menu::SIMPLE_TAG, "minecraft:barrel");
         cars[1][1].1 = car_id(s.state("minecraft:barrel"));
 
         with_test_world(world, || {

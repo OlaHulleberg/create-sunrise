@@ -1,9 +1,11 @@
-//! A player's click on a carried chest or barrel (`MountedItemStorage.handleInteraction`): a
-//! generic chest menu over the items the structure carries for it, titled
-//! `create.contraptions.moving_container` with the block's name, open while the structure lasts
-//! and the player stays within 8 blocks of the block's centre (`isMenuValid`). A double chest
-//! shows both halves (`ChestMountedStorage.getHandlerForMenu`). Create's toolbox, vault and depot
-//! refuse the click (their `handleInteraction` overrides).
+//! The item storage a vanilla block rides as on a moving structure (`AllMountedStorageTypes`),
+//! and a player's click on it (`MountedItemStorage.handleInteraction`): a generic menu over the
+//! items the structure carries for it, titled `create.contraptions.moving_container` with the
+//! block's name, open while the structure lasts and the player stays within 8 blocks of the
+//! block's centre (`isMenuValid`). A double chest shows both halves
+//! (`ChestMountedStorage.getHandlerForMenu`); a dispenser or dropper shows its 3x3
+//! (`DispenserMountedStorage`). Create's toolbox, vault and depot refuse the click (their
+//! `handleInteraction` overrides).
 
 use crate::kinetics::Dir;
 
@@ -18,6 +20,80 @@ pub const ROW: usize = 9;
 
 /// The sound a carried container plays as it opens and as it closes, with its volume and pitch.
 pub type Sound = (&'static str, f32, f32);
+
+/// `AllBlockTags.CHEST_MOUNTED_STORAGE`.
+pub const CHEST_TAG: &str = "create:chest_mounted_storage";
+
+/// `AllBlockTags.SIMPLE_MOUNTED_STORAGE`.
+pub const SIMPLE_TAG: &str = "create:simple_mounted_storage";
+
+/// The item storage type a vanilla block rides as (`AllMountedStorageTypes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storage {
+    /// `CHEST`: a chest or trapped chest.
+    Chest,
+    /// `SIMPLE`: a barrel or shulker box.
+    Simple,
+    /// `DISPENSER`: a dispenser or dropper.
+    Dispenser,
+}
+
+/// The storage type of the block named `name` (`in_tag` tells its block tags), as
+/// `MountedItemStorageType.REGISTRY` finds it: the blocks registered to a type first
+/// (`DISPENSER`'s), then the tags, the last registered first (`CHEST`'s, then `SIMPLE`'s).
+pub fn storage(name: &str, in_tag: impl Fn(&str) -> bool) -> Option<Storage> {
+    if matches!(name, "minecraft:dispenser" | "minecraft:dropper") {
+        Some(Storage::Dispenser)
+    } else if in_tag(CHEST_TAG) {
+        Some(Storage::Chest)
+    } else if in_tag(SIMPLE_TAG) {
+        Some(Storage::Simple)
+    } else {
+        None
+    }
+}
+
+/// The menu a carried storage block opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// `createGeneric`: `GENERIC_9xN` for N rows of 9.
+    Rows(usize),
+    /// `createGeneric9x9`: the dispenser's 3x3.
+    Dispenser,
+}
+
+/// `createGeneric9x9`'s slots.
+pub const DISPENSER_SLOTS: usize = 9;
+
+impl Storage {
+    /// `AllMountedItemStorageTypeTags.INTERNAL` (`DISPENSER`): kept out of the structure's shared
+    /// inventory (`MountedStorageManager.isExposed`), so actors, interfaces and fuel never reach
+    /// it; it still opens when clicked.
+    pub fn internal(self) -> bool {
+        self == Storage::Dispenser
+    }
+
+    /// The menu over `slots` slots (`createMenuProvider`), none for a shape it has no menu for.
+    pub fn menu(self, slots: usize) -> Option<Menu> {
+        match self {
+            Storage::Dispenser => (slots == DISPENSER_SLOTS).then_some(Menu::Dispenser),
+            Storage::Chest | Storage::Simple => rows(slots).map(Menu::Rows),
+        }
+    }
+
+    /// `playOpeningSound` and `playClosingSound`: a chest's are `CHEST_OPEN` and `CHEST_CLOSE`;
+    /// a dispenser is silent; other storage opens with `BARREL_OPEN` and closes silently.
+    pub fn sounds(self) -> (Option<Sound>, Option<Sound>) {
+        match self {
+            Storage::Chest => (
+                Some(("minecraft:block.chest.open", 0.75, 1.0)),
+                Some(("minecraft:block.chest.close", 0.75, 1.0)),
+            ),
+            Storage::Simple => (Some(("minecraft:block.barrel.open", 0.75, 1.0)), None),
+            Storage::Dispenser => (None, None),
+        }
+    }
+}
 
 /// The chest's half (`ChestBlock.TYPE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,37 +122,10 @@ impl ChestType {
     }
 }
 
-/// Whether a carried storage block named `name` opens a menu when clicked: a chest, trapped
-/// chest or barrel (`AllMountedStorageTypes`' chest and simple storage); not Create's toolbox,
-/// vault or depot.
-pub fn opens(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel"
-    )
-}
-
 /// The rows of the chest menu over `slots` slots: 1 to 6 full rows, else none
 /// (`MountedStorageMenus.createGeneric`).
 pub fn rows(slots: usize) -> Option<usize> {
     (slots.is_multiple_of(ROW) && (1..=6).contains(&(slots / ROW))).then_some(slots / ROW)
-}
-
-/// `playOpeningSound` and `playClosingSound`: a chest's are `CHEST_OPEN` and `CHEST_CLOSE`;
-/// other storage opens with `BARREL_OPEN` and closes silently.
-pub fn sounds(name: &str) -> (Sound, Option<Sound>) {
-    if chest(name) {
-        (
-            ("minecraft:block.chest.open", 0.75, 1.0),
-            Some(("minecraft:block.chest.close", 0.75, 1.0)),
-        )
-    } else {
-        (("minecraft:block.barrel.open", 0.75, 1.0), None)
-    }
-}
-
-fn chest(name: &str) -> bool {
-    matches!(name, "minecraft:chest" | "minecraft:trapped_chest")
 }
 
 /// `ChestBlock.getConnectedDirection`: where the other half of a double chest facing `facing`
@@ -96,11 +145,13 @@ pub fn connected(facing: Dir, kind: ChestType) -> Option<Dir> {
     }
 }
 
-/// A carried block as the menu reads it: its offset, id, and a chest's facing and half.
+/// A carried block as the menu reads it: its offset, id, storage type, and a chest's facing and
+/// half.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Carried<'a> {
     pub at: [i32; 3],
     pub name: &'a str,
+    pub storage: Option<Storage>,
     pub facing: Option<Dir>,
     pub kind: Option<ChestType>,
 }
@@ -117,7 +168,7 @@ pub fn halves<'a>(
     let (Some(facing), Some(kind)) = (clicked.facing, clicked.kind) else {
         return alone;
     };
-    if !chest(clicked.name) {
+    if clicked.storage != Some(Storage::Chest) {
         return alone;
     }
     let Some(dir) = connected(facing, kind) else {
@@ -148,6 +199,7 @@ mod tests {
         Carried {
             at,
             name: "minecraft:chest",
+            storage: Some(Storage::Chest),
             facing: Some(facing),
             kind: Some(kind),
         }
@@ -161,10 +213,34 @@ mod tests {
         assert_eq!(rows(0), None);
         assert_eq!(rows(20), None);
         assert_eq!(rows(63), None);
-        assert!(opens("minecraft:barrel"));
-        assert!(!opens("create:item_vault"));
-        assert!(!opens("create:depot"));
-        assert!(!opens("create:brown_toolbox"));
+        assert_eq!(Storage::Simple.menu(27), Some(Menu::Rows(3)));
+        assert_eq!(Storage::Dispenser.menu(9), Some(Menu::Dispenser));
+        assert_eq!(Storage::Dispenser.menu(27), None);
+        assert_eq!(Storage::Chest.menu(9), Some(Menu::Rows(1)));
+    }
+
+    #[test]
+    fn storage_types_by_block_then_tag() {
+        let tags = |tags: &'static [&'static str]| move |t: &str| tags.contains(&t);
+        assert_eq!(
+            storage("minecraft:chest", tags(&[CHEST_TAG])),
+            Some(Storage::Chest)
+        );
+        assert_eq!(
+            storage("minecraft:red_shulker_box", tags(&[SIMPLE_TAG])),
+            Some(Storage::Simple)
+        );
+        assert_eq!(
+            storage("minecraft:odd", tags(&[CHEST_TAG, SIMPLE_TAG])),
+            Some(Storage::Chest)
+        );
+        assert_eq!(
+            storage("minecraft:dropper", tags(&[SIMPLE_TAG])),
+            Some(Storage::Dispenser)
+        );
+        assert_eq!(storage("create:item_vault", tags(&[])), None);
+        assert!(Storage::Dispenser.internal());
+        assert!(!Storage::Simple.internal() && !Storage::Chest.internal());
     }
 
     #[test]
@@ -202,12 +278,13 @@ mod tests {
     }
 
     #[test]
-    fn chests_sound_on_close_and_barrels_do_not() {
-        assert!(sounds("minecraft:chest").1.is_some());
-        assert!(sounds("minecraft:barrel").1.is_none());
+    fn chests_sound_on_close_barrels_do_not_and_dispensers_are_silent() {
+        assert!(Storage::Chest.sounds().1.is_some());
+        assert!(Storage::Simple.sounds().1.is_none());
         assert_eq!(
-            sounds("minecraft:barrel").0.0,
-            "minecraft:block.barrel.open"
+            Storage::Simple.sounds().0.map(|s| s.0),
+            Some("minecraft:block.barrel.open")
         );
+        assert_eq!(Storage::Dispenser.sounds(), (None, None));
     }
 }

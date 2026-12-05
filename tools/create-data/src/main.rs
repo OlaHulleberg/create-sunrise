@@ -497,8 +497,8 @@ fn compile(create: &Path, repo: &Path) {
     // container of its own (a hopper's five slots for the schematicannon and table, a 9x4
     // chest's for the toolbox, `PackagePortBlockEntity`'s 18 for the frogport and postbox), and
     // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`),
-    // and a moving structure's chest or barrel (`MountedStorageMenus.createGeneric`: three rows,
-    // six for a double chest).
+    // and a moving structure's chest, barrel or shulker box (`MountedStorageMenus.createGeneric`:
+    // three rows, six for a double chest) or dispenser (`createGeneric9x9`: its 3x3).
     for (name, slots) in [
         ("filter", 18),
         ("attribute_filter", 2),
@@ -511,6 +511,7 @@ fn compile(create: &Path, repo: &Path) {
         ("stock_keeper_request", 0),
         ("moving_container_3", 27),
         ("moving_container_6", 54),
+        ("moving_container_3x3", 9),
     ] {
         write(
             &decl_dir.join(format!("menu/{name}.json")),

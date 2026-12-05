@@ -14,9 +14,11 @@
 //! `MovementMode`), a windmill's direction, a clock's hand arrangement and a roller's mode are
 //! kept per block (`scroll_options`, saved as `modes`). A stopped piston or pulley its mode keeps
 //! together waits for its speed to change (`waitingForSpeedChange`); pistons and gantries stop
-//! against the world as `ContraptionCollider.collideBlocks` has them. Chests, barrels, item
-//! vaults and toolboxes ride every contraption as mounted storage (saved with it), bearings,
-//! windmills and clocks included.
+//! against the world as `ContraptionCollider.collideBlocks` has them. Chests, barrels, shulker
+//! boxes, dispensers, droppers, item vaults and toolboxes ride every contraption as mounted
+//! storage (saved with it), bearings, windmills and clocks included; a dispenser's and dropper's
+//! are internal (`AllMountedItemStorageTypeTags.INTERNAL`): no actor, interface or fuel reaches
+//! them.
 //!
 //! Entities stand on moving structures, walk into their sides and ride along as they move and
 //! turn (`colliders`, `ContraptionCollider.collideEntities`); their slime and beds bounce them,
@@ -33,11 +35,9 @@
 //! wooden doors, trapdoors and fence gates (`AllInteractionBehaviours`), a deployer (a wrench
 //! turns its mode, anything else swaps the player's stack with its) and a depot (its stack and
 //! the player's swap). A click on one of its seats seats the player, unless a wrench is in hand
-//! (`moving_seats`). A click on a carried chest or barrel opens a chest menu over the items it
-//! carries (`mounted_menu`). A click on any other of its blocks does nothing.
-//!
-//! Not ported yet: a carried dispenser's or dropper's 3x3 menu
-//! (`MountedStorageMenus.createGeneric9x9`); they ride as block data, not as carried storage.
+//! (`moving_seats`). A click on a carried chest, barrel or shulker box opens a chest menu over
+//! the items it carries, a dispenser or dropper its 3x3 (`mounted_menu`), on a train's carriage
+//! too. A click on any other of its blocks does nothing.
 //!
 //! Block entities ride with what they hold (`actors::carry_storage`, Create's
 //! `StructureBlockInfo.nbt`), on bearings, pistons, gantries, pulleys, elevators, carts and
@@ -114,6 +114,7 @@ pub mod controller;
 pub mod draw;
 mod lifts;
 mod mounted_menu;
+pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
 pub(crate) mod recorded;

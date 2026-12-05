@@ -90,6 +90,7 @@ pub(in crate::glue) mod test_server;
 mod tracks;
 
 pub(crate) use cargo::key as cargo_key;
+pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 
 pub use carts::{CONTRAPTION, Carts, assembler_mode, set_assembler_mode};
 pub(crate) use carts::{
@@ -187,6 +188,15 @@ pub fn car_id(state: BlockState) -> u32 {
         p.ids.insert(state, id);
         id
     })
+}
+
+/// The blocks (offsets and state numbers, [`car_state`]) of carriage `car` of train `train`.
+pub(crate) fn carriage_blocks(train: u32, car: usize) -> Option<Vec<([i32; 3], u32)>> {
+    super::world::with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == train)?;
+        t.cars.get(car).cloned()
+    })
+    .flatten()
 }
 
 /// The state numbered `id` on this side.

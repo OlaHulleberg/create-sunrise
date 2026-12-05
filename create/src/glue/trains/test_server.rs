@@ -27,6 +27,7 @@ pub(super) const HEIGHT: i32 = 384;
 
 pub(in crate::glue) const AIR: &str = "minecraft:air";
 pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
+pub(in crate::glue) const DISPENSER: &str = "minecraft:dispenser";
 pub(in crate::glue) const STONE: &str = "minecraft:stone";
 pub(in crate::glue) const SLIME: &str = "minecraft:slime_block";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
@@ -123,7 +124,7 @@ pub(super) const TRACK_TW_TURN: &str = "create:track[shape=tw,turn=true,waterlog
 /// A nether portal block in the plane of x, and in the plane of z.
 pub(super) const PORTAL_X: &str = "minecraft:nether_portal[axis=x]";
 pub(super) const PORTAL_Z: &str = "minecraft:nether_portal[axis=z]";
-const CART_STATES: [(&str, u16); 60] = [
+const CART_STATES: [(&str, u16); 61] = [
     (AIR, 0),
     (BARREL, 0),
     (STONE, 0),
@@ -184,6 +185,7 @@ const CART_STATES: [(&str, u16); 60] = [
     (TRACK_TW_TURN, 11),
     (PORTAL_X, 0),
     (PORTAL_Z, 1),
+    (DISPENSER, 0),
 ];
 
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
@@ -197,7 +199,15 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         (self.attachments)(r);
-        for name in [AIR, BARREL, STONE, SLIME, GRASS, "minecraft:nether_portal"] {
+        for name in [
+            AIR,
+            BARREL,
+            STONE,
+            SLIME,
+            GRASS,
+            DISPENSER,
+            "minecraft:nether_portal",
+        ] {
             r.block_key(name);
         }
         let kind = r
@@ -389,6 +399,8 @@ impl TestServer {
             .collect();
         let mut server = Self::blank(FakeHost::default(), states);
         server.fill = Some(server.state(AIR));
+        // Create's data: a barrel rides as simple mounted storage.
+        server.tag_block(create_engine::mounted_menu::SIMPLE_TAG, BARREL);
         let items = [DIAMOND, COAL, AIR, "create:shaft", "create:belt_connector"]
             .map(|id| Identifier::parse(id).unwrap());
         server.fake.registries.resolve_items(items).unwrap();
@@ -439,6 +451,22 @@ impl TestServer {
             .level
             .block_entity(pos)
             .with_items(1)
+            .items
+            .as_mut()
+            .unwrap()
+            .slots[0] = Some(stack.clone());
+        stack
+    }
+
+    /// A dispenser holding `count` diamonds in its first of 9 slots.
+    pub(in crate::glue) fn dispenser(&mut self, pos: [i32; 3], count: u32) -> ItemStack {
+        self.place(pos, DISPENSER);
+        let item = self.item_key(&Identifier::parse(DIAMOND).unwrap()).unwrap();
+        let stack = ItemStack::new(item, count).unwrap();
+        self.fake
+            .level
+            .block_entity(pos)
+            .with_items(9)
             .items
             .as_mut()
             .unwrap()
