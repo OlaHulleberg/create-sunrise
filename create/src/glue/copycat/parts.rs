@@ -7,7 +7,8 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::level_index;
 use super::{
-    MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with, with_prop,
+    HIDDEN, MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with,
+    with_prop,
 };
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -592,9 +593,11 @@ impl BlockEntityPart for CopycatEntity {
         let nbt = &event.entity.nbt();
         let material = nbt.get(&MATERIAL.into())?.clone();
         let special = nbt.get(&SPECIAL.into()).cloned().unwrap_or(Tag::Byte(0));
+        let hidden = nbt.get(&HIDDEN.into()).cloned().unwrap_or(Tag::Byte(0));
         Some(Compound::from([
             (MATERIAL.into(), material),
             (SPECIAL.into(), special),
+            (HIDDEN.into(), hidden),
         ]))
     }
 
@@ -610,7 +613,9 @@ impl BlockEntityPart for CopycatEntity {
 }
 
 impl CopycatEntity {
-    /// `in_world`: the copycat stands in the client's level, whose neighbours it reads.
+    /// `in_world`: the copycat stands in the client's level, where a bars panel leaves out the
+    /// sides its block entity's `HIDDEN` names (the server's, so a neighbour's change gives it
+    /// new data and the kept draw goes).
     fn submit(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -648,10 +653,9 @@ impl CopycatEntity {
             Drawn::Bars(f) => {
                 let key = states::key(Block::CopycatBars);
                 let props = [("facing", cc::dir_name(f))];
-                let hidden = if in_world {
-                    cc::bars_hidden_sides(f, bars_beside(host, event.pos))
-                } else {
-                    0
+                let hidden = match nbt.get(&HIDDEN.into()) {
+                    Some(&Tag::Byte(b)) if in_world => b as u8,
+                    _ => 0,
                 };
                 let bars = Bars {
                     material,
@@ -663,10 +667,6 @@ impl CopycatEntity {
                     .is_some_and(|state| draw_bars(host, &mut *draw, state, &bars));
                 if !drawn {
                     crate::glue::states::draw_block(&mut *draw, key, &props);
-                }
-                // Neighbours don't invalidate a kept draw, and the hidden sides follow them.
-                if in_world {
-                    return;
                 }
             }
             Drawn::Cut(boxes) => {
@@ -701,23 +701,6 @@ impl CopycatEntity {
     }
 }
 
-/// The facing of each bars copycat panel beside `pos` in the client's level, per side in
-/// `Dir::ALL`'s order.
-fn bars_beside(host: &dyn ClientHost, pos: [i32; 3]) -> [Option<Dir>; 6] {
-    let Some(level) = host.level(host.dimension()) else {
-        return [None; 6];
-    };
-    Dir::ALL.map(|d| {
-        let o = d.offset();
-        let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-        let Some(Shape::Panel(facing)) = shape_of(host, level.block_state(host, at)?) else {
-            return None;
-        };
-        let nbt = host.block_entity(level, at)?.data(host)?;
-        matches!(nbt.get(&SPECIAL.into()), Some(Tag::Byte(1))).then_some(facing)
-    })
-}
-
 /// A bars copycat panel being drawn: its material, whether it faces up or down, the sides
 /// whose culled quads it leaves out (`create_engine::copycat::side_bit`) and its position.
 struct Bars {
@@ -741,7 +724,7 @@ fn warn_bars(what: std::fmt::Arguments<'_>) {
 /// sprite, or for a culled quad of a panel facing up or down or culled up or down, the sprite of
 /// the material's first unculled quad facing up. Each texture goes by the name `quad` takes
 /// (vanilla's without its namespace). False, with nothing drawn, when the state has no model or
-/// no quad, or none of its quads draws.
+/// no quad, or none of the quads it doesn't leave out draws.
 fn draw_bars(
     host: &dyn ClientHost,
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
@@ -767,7 +750,7 @@ fn draw_bars(
             });
         }
     }
-    let (mut quads, mut total) = (Vec::new(), 0);
+    let (mut quads, mut total, mut unhidden) = (Vec::new(), 0, 0);
     for key in keys {
         let Ok(model) = assets.baked_model(key) else {
             warn_bars(format_args!("no baked model for {key:?}"));
@@ -780,6 +763,7 @@ fn draw_bars(
             {
                 continue;
             }
+            unhidden += 1;
             let Some((corners, uv)) = uv_rectangle(q.positions, q.uvs) else {
                 warn_bars(format_args!(
                     "{}'s texture doesn't run along its edges",
@@ -800,7 +784,7 @@ fn draw_bars(
             quads.push((target.unwrap_or(q.sprite), corners, uv, tint & 0xFF_FFFF));
         }
     }
-    if total == 0 {
+    if total == 0 || (unhidden > 0 && quads.is_empty()) {
         return false;
     }
     let tried = quads.len();

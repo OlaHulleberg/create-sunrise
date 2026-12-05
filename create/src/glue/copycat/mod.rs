@@ -59,9 +59,12 @@ const KEY: &str = "create_copycat";
 pub const TYPE: &str = "create:copycat";
 
 /// The block entity data clients draw from: the material's state text (empty for the base) and
-/// its `CopycatSpecialCases` (0 none, 1 bars, 2 trapdoor).
+/// its `CopycatSpecialCases` (0 none, 1 bars, 2 trapdoor), and a bars panel's `HIDDEN` sides.
 const MATERIAL: &str = "Material";
 const SPECIAL: &str = "Special";
+/// A bars panel's sides whose culled faces it leaves out (`create_engine::copycat::side_bit`),
+/// worked out on the server so that a neighbour's change gives its block entity new data.
+const HIDDEN: &str = "Hidden";
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
 
@@ -437,11 +440,46 @@ fn tick(lv: &mut ServerLevel<'_>) {
         }
         list.push(pos);
     }
+    // A bars panel hides its face toward a neighbouring one: each neighbour shows again.
+    let near: Vec<[i32; 3]> = with(dim, |d| {
+        list.iter()
+            .flat_map(|p| {
+                Dir::ALL.map(|side| {
+                    let o = side.offset();
+                    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+                })
+            })
+            .filter(|n| d.copycats.contains_key(n))
+            .collect()
+    });
+    list.extend(near);
     list.sort_unstable();
     list.dedup();
     for pos in list {
         show(lv, pos);
     }
+}
+
+/// The `CopycatSpecialCases` of the copycat material at `pos`, if it holds one.
+fn special_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Special> {
+    let material = with(lv.dim, |d| d.copycats.get(&pos).and_then(|c| c.material))?;
+    body::candidate(&*lv.host, lv.level, material, pos)
+        .as_ref()
+        .map(Special::of)
+}
+
+/// The sides a bars panel at `pos` facing `facing` leaves out: those toward a bars panel facing
+/// the same way (`CopycatPanelBlock.hidesNeighborFace`).
+fn bars_hidden(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> u8 {
+    let beside = Dir::ALL.map(|side| {
+        let o = side.offset();
+        let n = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        match lv.block_state(n).and_then(|st| shape_of(&*lv.host, st)) {
+            Some(Shape::Panel(f)) if special_at(lv, n) == Some(Special::Bars) => Some(f),
+            _ => None,
+        }
+    });
+    cc::bars_hidden_sides(facing, beside)
 }
 
 /// What the copycat at `pos` shows, put in its block entity for its clients, and its light
@@ -451,23 +489,26 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let material = with(lv.dim, |d| d.copycats.get(&pos).and_then(|c| c.material));
-    let (text, special) = match material {
-        Some(m) => {
-            let special = match body::candidate(&*lv.host, lv.level, m, pos)
-                .as_ref()
-                .map(Special::of)
-            {
-                None | Some(Special::None) => 0,
-                Some(Special::Bars) => 1,
-                Some(Special::Trapdoor) => 2,
-            };
-            (lv.host.block_state_string(m).unwrap_or_default(), special)
-        }
-        None => (String::new(), 0),
+    let special = special_at(lv, pos);
+    let text = material
+        .and_then(|m| lv.host.block_state_string(m))
+        .unwrap_or_default();
+    let hidden = match (
+        special,
+        lv.block_state(pos).and_then(|st| shape_of(&*lv.host, st)),
+    ) {
+        (Some(Special::Bars), Some(Shape::Panel(f))) => bars_hidden(lv, pos, f),
+        _ => 0,
+    };
+    let special = match special {
+        None | Some(Special::None) => 0,
+        Some(Special::Bars) => 1,
+        Some(Special::Trapdoor) => 2,
     };
     let data = Compound::from([
         (MATERIAL.into(), Tag::String(text.as_str().into())),
         (SPECIAL.into(), Tag::Byte(special)),
+        (HIDDEN.into(), Tag::Byte(hidden as i8)),
     ]);
     let _ = entity.merge_data(&mut *lv.host, data);
     let _ = lv.level.check_light(&mut *lv.host, pos);

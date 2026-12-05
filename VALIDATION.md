@@ -324,11 +324,12 @@ hide the face between them. A bars panel draws the `copycat_bars` state's baked 
 takes, vanilla's without its namespace) and leaves out those culled toward a bars panel of the same facing
 (`create_engine::copycat::bars_hidden_sides`, unit tested; the UV rectangle unit tested). Each quad goes on the
 material's sprite at the same place (`CopycatBarsModel.getCroppedQuads`): the material's particle sprite, or for a
-culled quad of a vertical panel or culled up or down, the sprite of its first unculled quad facing up. A kept draw
-isn't redrawn when a neighbour changes (the SDK's `keep` doc), and nothing in the API asks a block entity to draw
-again, so a bars panel in the world isn't kept: it is drawn every frame. On a moving structure it reads no neighbours
-and is kept. The whole model is drawn instead only when the state has no model or no quad, or no quad draws; a quad
-left out otherwise logs one warning.
+culled quad of a vertical panel or culled up or down, the sprite of its first unculled quad facing up. The hidden
+sides are worked out on the server and sent in the copycat's block entity data (`Hidden`), and a copycat placed,
+changed or broken shows its six neighbouring copycats again, so a neighbour's change gives the panel new data and
+its kept draw goes. On a moving structure it hides nothing. The whole model is drawn instead only when the state has
+no model or no quad, or none of the quads it doesn't leave out draws; a quad left out otherwise logs one warning
+(`log::warn!`, which the SDK's own crates use; `mod_api` re-exports no logger).
 
 Same harness and `HZ_ID`, dedicated server, joined creative client. Panels given their bars with `interact`.
 Temporary DEBUG lines logged each panel's hidden sides and sprites, and a temporary env switch drew the whole model
@@ -343,8 +344,19 @@ as before; both were removed before the commit. Shots in the same folder.
 | A pair of copper bars panels `[facing=north]` | Drawn on `block/copper_bars`, joined (hidden east and west) |
 | A pair `[facing=up]` side by side along x, a pair `[facing=east]` along z | Hidden east and west; south and north. Each pair joins (`bars-variants.png`) |
 
+After the hidden sides moved to the server (fifth review), on a new build: the server's `show` and every client
+draw of a bars panel logged by temporary DEBUG lines, and an env switch forcing two warnings on each draw; all
+removed before the commit.
+
+| Check | Result |
+|---|---|
+| Join | The server sends east, west and none for -34, -33 and -30; the client draws each bars panel once in 6 s (kept) |
+| Break B (-33) | The server sends A (-34) `Hidden` none; A is drawn once again, with its end showing (`kept-2-broken.png`) |
+| Place B again and give it bars | A and B are sent east and west and drawn once each, joined (`kept-3-placed.png`); then no draw in 5 s idle |
+| The forced warnings (14 asked) | One line in the game log: `[Render thread/WARN]: [create::glue::copycat::parts] create: a bars copycat panel left out a quad` |
+
 Checks after it, all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`, `clippy --all-targets -- -D
-warnings`, `test` (524), `test -p create-engine` (1408), `build` and the `.smod` check (`made for` 814d486); in
+warnings`, `test` (526), `test -p create-engine` (1425), `build` and the `.smod` check (`made for` 814d486); in
 `tools/create-data` (a doc comment changed), `fmt --check`, `clippy` and `test` (63).
 
 Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
