@@ -1,7 +1,7 @@
-//! What carriages carry (`CarriageContraption`'s `MountedStorageManager`): the chests,
-//! barrels, vaults and toolboxes on a carriage keep their items while it is a train, as the
-//! contraptions' mounted storage does (`contraptions::actors`, keyed per carriage), saved with
-//! the train and put back when it is taken apart. A portable storage interface on a carriage
+//! What carriages carry (`CarriageContraption`'s `MountedStorageManager`): the storage blocks
+//! on a carriage keep their items while it is a train, as the contraptions' mounted storage does
+//! (`contraptions::actors`, keyed per carriage), saved with the train and put back when it is
+//! taken apart; a click on one that opens shows its menu (`contraptions::mounted_menu`). A portable storage interface on a carriage
 //! moving slower than a quarter block a tick connects to a stationary one facing it
 //! (`PortableStorageInterfaceMovement` on a carriage: it never stalls the train), so funnels,
 //! chutes and hoppers at a station reach the carriage's storage; every transfer counts as cargo

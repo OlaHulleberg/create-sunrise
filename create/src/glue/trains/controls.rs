@@ -601,8 +601,10 @@ fn use_controls(
 
 /// `ContraptionInteractionPacket.handle`: the clicking player within their reach, 10 and the
 /// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
-/// the carriage's block: its controls (not with a wrench), else a seat to sit on.
-fn click(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target, wrench: bool) {
+/// the carriage's block: its controls (not with a wrench), else a seat to sit on, else carried
+/// storage to open (`handlePlayerStorageInteraction`).
+fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
+    let (host, dim) = (&mut *lv.host, lv.dim);
     let Some((_, pos, spectator, creative)) = server_player(&*host, player) else {
         return;
     };
@@ -629,6 +631,34 @@ fn click(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target, wrench
     // `handlePlayerInteraction`'s seat: the player sits on it (not a spectator).
     if !spectator && state(id).is_some_and(|s| super::riding::is_seat(&*host, s)) {
         super::riding::sit(host, dim, player, at);
+        return;
+    }
+    if !spectator {
+        open_storage(lv, player, at);
+    }
+}
+
+/// A click on a carriage's carried storage block: its menu, the player swinging when it opened.
+fn open_storage(lv: &mut ServerLevel<'_>, player: u128, at: Target) {
+    use crate::glue::contraptions::colliders::{self, Owner};
+    let (Some(p), Some(blocks)) = (
+        lv.host.player(player),
+        super::carriage_blocks(at.train, usize::from(at.car)),
+    ) else {
+        return;
+    };
+    let owner = Owner::Carriage(at.train, usize::from(at.car));
+    let Some(carrier) = colliders::carrier(lv.dim, owner) else {
+        return;
+    };
+    let blocks: Vec<([i32; 3], BlockState)> = blocks
+        .into_iter()
+        .filter_map(|(o, s)| Some((o, super::car_state(s)?)))
+        .collect();
+    if crate::glue::contraptions::open_carried(lv, p, owner, carrier, at.local, &blocks)
+        && let Some(l) = lv.host.living(p.entity())
+    {
+        let _ = l.swing(&mut *lv.host, Hand::Main, true);
     }
 }
 
@@ -698,7 +728,7 @@ pub fn before_trains(lv: &mut ServerLevel<'_>) {
         here
     });
     for (player, _, at, wrench) in clicks {
-        click(lv.host, dim, player, at, wrench);
+        click(lv, player, at, wrench);
     }
     let Some(mut inputs) = INPUTS.with_borrow_mut(|all| {
         let i = all.iter().position(|(d, _)| *d == dim)?;

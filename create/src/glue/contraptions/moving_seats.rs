@@ -406,3 +406,27 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seat_is_a_block_in_create_s_seats_tag() {
+        use crate::glue::trains::test_server::{BARREL, STONE, TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::moving_seats::tests::a_seat_is_a_block_in_create_s_seats_tag",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let (stone, barrel) = (s.state(STONE), s.state(BARREL));
+                assert!(!is_seat(&s, stone));
+                s.tag_block(SEATS, STONE);
+                assert!(is_seat(&s, stone));
+                assert!(!is_seat(&s, barrel));
+                let blocks = [([0, 0, 0], Some(stone)), ([1, 0, 0], Some(barrel))];
+                assert_eq!(seats_among(&s, blocks), vec![[0, 0, 0]]);
+            },
+        );
+    }
+}

@@ -27,8 +27,7 @@ fn axis_named(name: Option<&str>) -> Axis {
 /// move, and for a block whose block entity is not Create's own (moving a block entity's
 /// contents isn't ported: refused rather than emptied); its stickiness, glue (the glue the
 /// world keeps), an extended sticker and a chassis.
-/// For a train's carriages: chests, barrels, vaults, toolboxes (`cargo`) and sliding doors move
-/// too.
+/// For a train's carriages: carried storage blocks (`cargo`) and sliding doors move too.
 pub fn found_carrying(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     found_with(lv, p, true)
 }
@@ -45,7 +44,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     let foreign_entity = lv.host.block_entity(lv.level, p).is_some_and(|e| {
         e.kind(&*lv.host) != kinetics::kind()
             && !(storage
-                && (crate::glue::contraptions::actors::is_storage_name(&name)
+                && (crate::glue::contraptions::actors::is_storage_block(&*lv.host, &name, state)
                     // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
                     || super::doors::is_sliding_door(&name)))
     });

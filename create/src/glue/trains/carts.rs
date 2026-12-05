@@ -7,8 +7,8 @@
 //! ordinary couplings and assembler modes. A cart handle is only a level-scoped live index;
 //! unloading or removing a rider never leaves a second copy of its payload there.
 //!
-//! A contraption's chests, barrels, vaults and toolboxes ride with their items (the
-//! contraptions subsystem's mounted storage), which a furnace cart burns coal from, and its glue
+//! A contraption's storage blocks ride with their items (the contraptions subsystem's mounted
+//! storage), which a furnace cart burns coal from (not a vault's or dispenser's), and its glue
 //! goes back with it, turned as its blocks are. Its blocks take clicks as a moving structure's
 //! do (`contraptions::draw::use_key`): its contraption controls turn their kind of actor off
 //! (`/create_debug controls` clicks them too, at the cart's block), its levers, doors, deployers
@@ -27,7 +27,7 @@ use super::super::world::{level_id, level_index, with_world};
 use super::coupling_draw;
 use super::structure::turned_state;
 use crate::glue::contraptions::actors::{
-    Mounted as CarriedStorage, restore_storage, take_storage_at,
+    Mounted as CarriedStorage, Stored, restore_storage, take_storage_at,
 };
 use crate::glue::contraptions::colliders;
 use crate::glue::contraptions::found;
@@ -333,7 +333,7 @@ struct OnCart {
     m: Mounted,
     link: Option<coupling::Link>,
     /// Its storage blocks' items (`MountedStorageManager`): each block's offset and slots.
-    storage: Vec<([i32; 3], Vec<Option<ItemStack>>)>,
+    storage: CarriedStorage,
     /// The glue that held it (`Contraption.superglue`), in offsets from its anchor.
     glue: Vec<Glue>,
     /// What its other block entities and the engine kept for its blocks
@@ -391,7 +391,7 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         let key = held_key(uuid);
         let mut lent = on.storage.clone();
         if items.is_some() {
-            lent.push((CART_INVENTORY, before.clone()));
+            lent.push((CART_INVENTORY, before.clone().into()));
         }
         actors::lend_storage(dim, key, lent);
         // The block data the cart keeps (its deployers' hands, its tanks) is lent the same way.
@@ -1784,7 +1784,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         initial = coupling::dir_from_y_rot(d[2].atan2(d[0]).to_degrees());
     }
     // `MountedStorageManager`: the storage blocks' items ride with the contraption.
-    let mut storage: Vec<([i32; 3], Vec<Option<ItemStack>>)> = Vec::new();
+    let mut storage: CarriedStorage = Vec::new();
     // A storage block whose items could not be taken stays standing with them, as a block that
     // refuses to go.
     let mut kept_standing = HashSet::new();
@@ -2125,8 +2125,8 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     drops.extend(actors::release_cart_held(lv, key, place, |p| {
         placed.contains_key(&p)
     }));
-    for (o, slots) in on.storage {
-        let p = place(o);
+    for (o, stored) in on.storage {
+        let (p, slots) = (place(o), stored.slots);
         if placed.contains_key(&p) {
             drops.extend(
                 restore_storage(lv, p, slots)
@@ -2298,11 +2298,15 @@ fn encode_payload(
                     Some(Tag::Compound(c))
                 })
                 .collect();
-            Tag::Compound(Compound::from([
+            let mut c = Compound::from([
                 ("Pos".into(), Tag::IntArray(o.to_vec())),
                 ("Size".into(), Tag::Int(slots.len() as i32)),
                 ("Items".into(), Tag::List(items)),
-            ]))
+            ]);
+            if slots.internal {
+                c.insert("Internal".into(), Tag::Byte(1));
+            }
+            Tag::Compound(c)
         })
         .collect();
     if !storage.is_empty() {
@@ -2435,7 +2439,11 @@ fn contraption_of(
                         }
                     }
                 }
-                Some(([*p.first()?, *p.get(1)?, *p.get(2)?], slots))
+                let internal = matches!(get(b, "Internal"), Some(Tag::Byte(1)));
+                Some((
+                    [*p.first()?, *p.get(1)?, *p.get(2)?],
+                    Stored { slots, internal },
+                ))
             })
             .collect(),
         _ => Vec::new(),
@@ -3075,7 +3083,7 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
         .storage
         .iter()
         .enumerate()
-        .filter(|(_, (o, _))| !vault(*o))
+        .filter(|(_, (o, s))| s.exposed() && !vault(*o))
         .find_map(|(block, (_, slots))| {
             let slot = slots.iter().position(|slot| {
                 slot.as_ref().is_some_and(|stack| {
@@ -3981,7 +3989,7 @@ mod tests {
                     cart: nc.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
-                    storage: vec![(storage_at, vec![ItemStack::new(diamond, 3)])],
+                    storage: vec![(storage_at, vec![ItemStack::new(diamond, 3)].into())],
                     glue: Vec::new(),
                     held: Some(empty_handed.clone()),
                     carried: create_engine::actors::Carried {
@@ -4049,7 +4057,7 @@ mod tests {
                     let mut on =
                         (*payload(&mut s, rider).expect("the cart carries blocks")).clone();
                     assert!(on.carried.actors.is_empty());
-                    on.storage = vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)])];
+                    on.storage = vec![([0, 2, 0], vec![ItemStack::new(diamond, 3)].into())];
                     let on = Arc::new(on);
                     assert!(save_rider(&mut s, rider, on.clone()));
 
@@ -4140,7 +4148,7 @@ mod tests {
                 length: 7.0,
                 contraption: true,
             }),
-            storage: vec![([0, 1, 0], vec![None, Some(stack.clone())])],
+            storage: vec![([0, 1, 0], vec![None, Some(stack.clone())].into())],
             glue: vec![Glue::span([0, 1, 0], [1, 2, 3])],
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
@@ -4179,7 +4187,10 @@ mod tests {
         assert!(decoded.m.placed);
         assert_eq!(decoded.cart, 12);
         assert_eq!(decoded.link, on.link);
-        assert_eq!(decoded.storage, vec![([0, 1, 0], vec![None, Some(stack)])]);
+        assert_eq!(
+            decoded.storage,
+            vec![([0, 1, 0], vec![None, Some(stack)].into())]
+        );
         assert_eq!(decoded.glue, on.glue);
         assert_eq!(decoded.held, on.held);
         let mut wrong_rider = body.clone();
@@ -4283,7 +4294,7 @@ mod tests {
                     cart: furnace.uuid,
                     m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
                     link: None,
-                    storage: vec![([0, 1, 0], vec![ItemStack::new(coal, 2), None])],
+                    storage: vec![([0, 1, 0], vec![ItemStack::new(coal, 2), None].into())],
                     glue: Vec::new(),
                     held: None,
                     carried: Default::default(),
