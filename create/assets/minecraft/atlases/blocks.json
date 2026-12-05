@@ -110,6 +110,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:item/package/cardboard"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/andesite_casing_connected"
     },
     {
@@ -123,6 +127,38 @@
     {
       "type": "minecraft:single",
       "resource": "create:block/brass_encased_cogwheel_side_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/copper_shingles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/copper_tiles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/exposed_copper_shingles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/exposed_copper_tiles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/oxidized_copper_shingles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/oxidized_copper_tiles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/weathered_copper_shingles_top_connected"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:block/copper/weathered_copper_tiles_top_connected"
     },
     {
       "type": "minecraft:single",

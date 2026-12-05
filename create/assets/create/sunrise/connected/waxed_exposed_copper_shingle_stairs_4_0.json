@@ -1,0 +1,28 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:waxed_exposed_copper_shingle_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "straight"
+        ],
+        "facing": [
+          "east"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/exposed_copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/exposed_copper_shingles_top_connected",
+  "table": "roof_stair_4_uncovered"
+}

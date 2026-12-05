@@ -1,0 +1,42 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:copper_shingle_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_left"
+        ],
+        "facing": [
+          "east"
+        ]
+      }
+    },
+    {
+      "block": "create:copper_shingle_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_right"
+        ],
+        "facing": [
+          "north"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/copper_shingles_top_connected",
+  "table": "roof_stair_13_uncovered"
+}

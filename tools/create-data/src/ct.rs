@@ -23,12 +23,18 @@
 //! the T and cross shapes take the sheet, since Create keeps the plain top of a straight tunnel
 //! without distribution and a table tile can't name it.
 //!
-//! Left out: copper roofs (`ROOF`: joined by collision heights, stairs mapped by shape), the
-//! crafters' sides (joined by their block entities), the straight brass tunnels' tops, a pillar's
-//! `ConnectedPillarBlock` sides (the port keeps them unset: same pillars join), casings joining
-//! the encased blocks of their casing (`CasingConnectivity`: a casing joins only its own block,
-//! an encased block its own state). The weathered iron window's four sheets, of which Create
-//! picks one at random (`WeatheredIronWindowCTBehaviour`), are a rule each of the same `weight`.
+//! Copper roofs (`ROOF`) join by collision heights (`connect: height`): a neighbour as high
+//! whose sound is copper's, a taller one, or one under a block, its sides tested for the
+//! orthogonal neighbours as `RoofBlockCTBehaviour.connectsTo` does; upright stairs take
+//! `getStairMapping`'s fixed tile. Their copper-sound blocks are the vanilla and Create blocks
+//! listed; another mod's copper-sound block is not joined. Pillars (`ConnectedPillarBlock`) join
+//! only a column level with theirs, by the group the glue publishes for each column.
+//!
+//! Left out: the crafters' sides (joined by their block entities), the straight brass tunnels'
+//! tops, casings joining the encased blocks of their casing (`CasingConnectivity`: a casing joins
+//! only its own block, an encased block its own state). The weathered iron window's four sheets,
+//! of which Create picks one at random (`WeatheredIronWindowCTBehaviour`), are a rule each of the
+//! same `weight`.
 
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +52,10 @@ pub enum CtType {
     Vertical,
     Omni,
     Rectangle,
+    /// `ROOF`: all eight neighbours.
+    Roof,
+    /// `ROOF_STAIR`: one tile, from an upright stair's shape and facing alone.
+    Fixed(u32),
 }
 
 /// `CTContext`.
@@ -69,13 +79,15 @@ impl CtType {
             | Self::HorizontalByTexture
             | Self::Vertical => 2,
             Self::Omni => 8,
-            Self::Rectangle => 4,
+            Self::Rectangle | Self::Roof | Self::Fixed(_) => 4,
         }
     }
 
     /// The name of the type's shared table.
-    fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
+            Self::Fixed(tile) => return format!("roof_stair_{tile}"),
+            Self::Roof => "roof",
             Self::HorizontalKryppers => "horizontal_kryppers",
             Self::Horizontal => "horizontal",
             Self::HorizontalByTexture => "horizontal_by_texture",
@@ -83,6 +95,7 @@ impl CtType {
             Self::Omni => "omni",
             Self::Rectangle => "rectangle",
         }
+        .to_owned()
     }
 
     /// `getTextureIndex`.
@@ -114,8 +127,92 @@ impl CtType {
                 x + y * 4
             }
             Self::Omni => omni(c),
+            Self::Roof => roof(c),
+            Self::Fixed(tile) => tile,
         }
     }
+}
+
+/// `ROOF.getTextureIndex`.
+fn roof(c: Ctx) -> u32 {
+    let up_drops = c.down && !c.up && (c.left || c.right);
+    let down_drops = !c.down && c.up && (c.left || c.right);
+    let left_drops = !c.left && c.right && (c.up || c.down);
+    let right_drops = c.left && !c.right && (c.up || c.down);
+    if up_drops {
+        if left_drops {
+            return if c.bottom_right { 0 } else { 5 };
+        }
+        if right_drops {
+            return if c.bottom_left { 2 } else { 5 };
+        }
+        return 1;
+    }
+    if down_drops {
+        if left_drops {
+            return if c.top_right { 8 } else { 5 };
+        }
+        if right_drops {
+            return if c.top_left { 10 } else { 5 };
+        }
+        return 9;
+    }
+    if left_drops {
+        return 4;
+    }
+    if right_drops {
+        return 6;
+    }
+    if !c.up || !c.down || !c.left || !c.right {
+        return 5;
+    }
+    if c.bottom_left && c.top_right {
+        if c.top_left && !c.bottom_right {
+            return 12;
+        }
+        if c.bottom_right && !c.top_left {
+            return 15;
+        }
+        if !c.bottom_right && !c.top_left {
+            return 7;
+        }
+    }
+    if c.bottom_right && c.top_left {
+        if c.top_right && !c.bottom_left {
+            return 13;
+        }
+        if c.bottom_left && !c.top_right {
+            return 14;
+        }
+        if !c.bottom_left && !c.top_right {
+            return 11;
+        }
+    }
+    5
+}
+
+/// `RoofBlockCTBehaviour.getStairMapping` read by `ROOF_STAIR.getTextureIndex`: an upright
+/// stair's tile by its `shape` and `facing`.
+fn roof_stair(shape: &str, facing: &str) -> u32 {
+    const MAPPING: [[u32; 4]; 4] = [[1, 6, 9, 4], [14, 12, 13, 15], [2, 10, 8, 0], [5, 5, 5, 5]];
+    // `get2DDataValue`, turned counterclockwise for the left shapes.
+    let rot = match facing {
+        "south" => 0,
+        "west" => 1,
+        "north" => 2,
+        _ => 3,
+    };
+    let rot = if shape.ends_with("_left") {
+        (rot + 3) % 4
+    } else {
+        rot
+    };
+    let kind = match shape {
+        "straight" => 0,
+        "inner_left" | "inner_right" => 1,
+        _ => 2,
+    };
+    MAPPING[kind][rot]
 }
 
 /// `OMNIDIRECTIONAL.getTextureIndex`.
@@ -232,6 +329,10 @@ enum Join {
     /// The same block (`state`: the same state) of the same multiblock
     /// (`ConnectivityHandler.isConnected`), by the connection group the glue publishes.
     Group { state: bool },
+    /// `RoofBlockCTBehaviour.connectsTo`: a neighbour whose collision top is level with the
+    /// block's and which sounds as copper (`connects`), or `connectsHigh`: for a bottom slab one
+    /// higher, else one with collision above it, also beside the block on a side's two sides.
+    Roof { bottom_slab: bool },
 }
 
 /// `block`'s faces showing `original` take `sheet` (Create's `_connected` sheet
@@ -329,6 +430,54 @@ fn end_face(axis: char, positive: bool) -> &'static str {
         ('z', true) => "south",
         _ => "north",
     }
+}
+
+/// The blocks whose base sound type is `SoundType.COPPER`, as `/create_debug copper_sounds`
+/// writes them (refreshed as `docs/architecture.md` says). Vanilla's are read from here; Create's
+/// are checked against the port's declarations (`copper_sound`).
+const PROBED_COPPER_SOUNDS: &str = include_str!("copper_sounds.json");
+
+/// The port's block declarations, as `compile` writes them.
+fn declarations() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create/data/create/sunrise/block")
+}
+
+/// The blocks a roof joins at its own height (`RoofBlockCTBehaviour.connects`, a neighbour
+/// whose sound type is `SoundType.COPPER`): vanilla's as probed, and the port's blocks whose
+/// declaration sounds as one of those (its `sounds`, or else its `template`).
+fn copper_sound() -> &'static [String] {
+    static ONCE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(read_copper_sound)
+}
+
+fn read_copper_sound() -> Vec<String> {
+    let probed: Vec<String> = serde_json::from_str(PROBED_COPPER_SOUNDS).unwrap();
+    let vanilla: BTreeSet<String> = probed
+        .into_iter()
+        .filter(|id| id.starts_with("minecraft:"))
+        .collect();
+    let mut out = vanilla.clone();
+    let dir = declarations();
+    let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let sounds = doc["properties"]["sounds"]
+            .as_str()
+            .or_else(|| doc["template"].as_str());
+        if sounds.is_some_and(|s| vanilla.contains(s)) {
+            out.insert(format!("create:{name}"));
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Every block given connected textures, as Create registers them.
@@ -597,13 +746,13 @@ fn plans() -> Vec<Plan> {
             ],
         );
         // `RotatedPillarCTBehaviour`: the pillar's sides and caps turned with its axis, as its
-        // turned `cube_column` model is. Create's `ConnectedPillarBlock` sides (joined only to a
-        // column of the same length) are not kept by the port: same pillars join.
+        // turned `cube_column` model is, joined only within the column's group: a column of the
+        // same pillar level with it (`ConnectedPillarBlock`, `decor::pillars` in the glue).
         let block = format!("{stone}_pillar");
         plan(
             &block,
             &[&block],
-            Join::Block,
+            Join::Group { state: false },
             vec![
                 rule(
                     &pillar,
@@ -762,6 +911,63 @@ fn plans() -> Vec<Plan> {
             .by_texture(),
         ],
     );
+    // `RoofBlockCTBehaviour` on the tops of Create's copper shingles and tiles: an upright
+    // stair takes one tile by its shape (`ROOF_STAIR`), the rest join by height (`ROOF`).
+    for waxed in ["", "waxed_"] {
+        for weather in ["", "exposed_", "weathered_", "oxidized_"] {
+            for (kind, piece) in [("shingles", "shingle"), ("tiles", "tile")] {
+                let top = format!("copper/{weather}copper_roof_top");
+                let sheet = format!("copper/{weather}copper_{kind}_top_connected");
+                let name = format!("{waxed}{weather}copper_{kind}");
+                let slab = format!("{waxed}{weather}copper_{piece}_slab");
+                let stairs = format!("{waxed}{weather}copper_{piece}_stairs");
+                let up = || Faces::Some(vec!["up"]);
+                plan(
+                    &name,
+                    &[
+                        &name,
+                        &format!("{slab}:type=double"),
+                        &format!("{slab}:type=top"),
+                        &format!("{stairs}:half=top"),
+                    ],
+                    Join::Roof { bottom_slab: false },
+                    vec![rule(&top, &sheet, Roof, up()).seams(false)],
+                );
+                plan(
+                    &slab,
+                    &[&format!("{slab}:type=bottom")],
+                    Join::Roof { bottom_slab: true },
+                    vec![rule(&top, &sheet, Roof, up()).seams(false)],
+                );
+                let mut by_tile: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+                for shape in [
+                    "straight",
+                    "inner_left",
+                    "inner_right",
+                    "outer_left",
+                    "outer_right",
+                ] {
+                    for facing in ["north", "south", "west", "east"] {
+                        by_tile
+                            .entry(roof_stair(shape, facing))
+                            .or_default()
+                            .push(format!(
+                                "{stairs}:half=bottom:shape={shape}:facing={facing}"
+                            ));
+                    }
+                }
+                for (tile, states) in by_tile {
+                    let states: Vec<&str> = states.iter().map(String::as_str).collect();
+                    plan(
+                        &format!("{stairs}_{tile}"),
+                        &states,
+                        Join::Block,
+                        vec![rule(&top, &sheet, Fixed(tile), up()).seams(false)],
+                    );
+                }
+            }
+        }
+    }
     out
 }
 
@@ -798,13 +1004,19 @@ pub(super) fn native_assets() -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
     for plan in plans() {
         let group = matches!(plan.join, Join::Group { .. });
         let connect = match plan.join {
-            Join::Block | Join::Casing | Join::Group { state: false } => "block",
-            Join::State | Join::Group { state: true } => "state",
+            Join::Block | Join::Casing | Join::Group { state: false } => json!("block"),
+            Join::State | Join::Group { state: true } => json!("state"),
+            Join::Roof { bottom_slab } => {
+                let high = if bottom_slab { "higher" } else { "above" };
+                let mut height = json!({ "same": true, "side": true, "of": copper_sound() });
+                height[high] = json!(true);
+                json!({ "height": height })
+            }
         };
         for (i, rule) in plan.rules.into_iter().enumerate() {
             let faces = rule_faces(&rule);
             let table = if rule.seams {
-                rule.ty.name().to_owned()
+                rule.ty.name()
             } else {
                 format!("{}_uncovered", rule.ty.name())
             };
@@ -820,7 +1032,8 @@ pub(super) fn native_assets() -> (BTreeMap<String, Vec<u8>>, BTreeSet<String>) {
                         | CtType::HorizontalByTexture => &[("left", L), ("right", R)],
                         CtType::Vertical => &[("up", U), ("down", D)],
                         CtType::Rectangle => &[("up", U), ("right", R), ("down", D), ("left", L)],
-                        CtType::Omni => &[
+                        CtType::Fixed(_) => &[],
+                        CtType::Omni | CtType::Roof => &[
                             ("up", U),
                             ("up_right", UR),
                             ("right", R),
@@ -1036,5 +1249,59 @@ mod tests {
         assert_eq!(CtType::Horizontal.index(side(false, true)), 1);
         assert_eq!(CtType::HorizontalByTexture.index(side(true, false)), 1);
         assert_eq!(CtType::HorizontalByTexture.index(side(true, true)), 3);
+    }
+
+    #[test]
+    fn a_roof_drops_where_one_side_is_open() {
+        let c = |up, down, left, right| Ctx {
+            up,
+            down,
+            left,
+            right,
+            ..Ctx::default()
+        };
+        assert_eq!(roof(c(false, false, false, false)), 5);
+        assert_eq!(roof(c(false, true, true, true)), 1);
+        assert_eq!(roof(c(true, false, true, true)), 9);
+        assert_eq!(roof(c(true, true, false, true)), 4);
+        assert_eq!(roof(c(true, true, true, false)), 6);
+        assert_eq!(roof(c(false, true, false, true)), 5);
+        let corner = Ctx {
+            bottom_right: true,
+            ..c(false, true, false, true)
+        };
+        assert_eq!(roof(corner), 0);
+        let full = Ctx {
+            top_left: true,
+            top_right: true,
+            bottom_left: true,
+            bottom_right: true,
+            ..c(true, true, true, true)
+        };
+        assert_eq!(roof(full), 5);
+        assert_eq!(
+            roof(Ctx {
+                top_left: false,
+                bottom_right: false,
+                ..full
+            }),
+            7
+        );
+    }
+
+    #[test]
+    fn a_roof_stair_takes_its_tile_by_shape_and_facing() {
+        assert_eq!(roof_stair("straight", "south"), 1);
+        assert_eq!(roof_stair("straight", "east"), 4);
+        assert_eq!(roof_stair("inner_right", "north"), 13);
+        assert_eq!(roof_stair("inner_left", "north"), 12);
+        assert_eq!(roof_stair("outer_right", "west"), 10);
+        assert_eq!(roof_stair("outer_left", "south"), 0);
+    }
+
+    #[test]
+    fn copper_sounds_are_the_probe_s() {
+        let probed: Vec<String> = serde_json::from_str(PROBED_COPPER_SOUNDS).unwrap();
+        assert_eq!(copper_sound(), probed.as_slice());
     }
 }

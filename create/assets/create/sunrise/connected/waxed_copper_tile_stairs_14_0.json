@@ -1,0 +1,42 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:waxed_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_left"
+        ],
+        "facing": [
+          "west"
+        ]
+      }
+    },
+    {
+      "block": "create:waxed_copper_tile_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "inner_right"
+        ],
+        "facing": [
+          "south"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/copper_tiles_top_connected",
+  "table": "roof_stair_14_uncovered"
+}

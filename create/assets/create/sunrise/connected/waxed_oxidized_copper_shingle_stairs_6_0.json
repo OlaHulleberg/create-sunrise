@@ -1,0 +1,28 @@
+{
+  "method": "table",
+  "blocks": [
+    {
+      "block": "create:waxed_oxidized_copper_shingle_stairs",
+      "state": {
+        "half": [
+          "bottom"
+        ],
+        "shape": [
+          "straight"
+        ],
+        "facing": [
+          "west"
+        ]
+      }
+    }
+  ],
+  "sprites": [
+    "create:block/copper/oxidized_copper_roof_top"
+  ],
+  "faces": [
+    "up"
+  ],
+  "connect": "block",
+  "sheet": "create:block/copper/oxidized_copper_shingles_top_connected",
+  "table": "roof_stair_6_uncovered"
+}
