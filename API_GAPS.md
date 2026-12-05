@@ -156,7 +156,7 @@ API, and remove it once the API has it and the port uses it.
   which another mod's block hasn't. Create uses: `RoofBlockCTBehaviour.connects` reading `other.getSoundType() !=
   SoundType.COPPER`
   ([`RoofBlockCTBehaviour.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/RoofBlockCTBehaviour.java#L114)).
-  sunrise-org/sunrise#TBD
+  Not filed (drafted).
 - **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
   face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
   to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back

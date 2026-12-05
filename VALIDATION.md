@@ -18,18 +18,21 @@ the builds named in their headings.
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless display (llvmpipe), single-player
 (`hz814.sh`, `HZ_ID=lane17`), the mod staged by `cargo-sunrise-mod-814d486 run`. Shots in
 `/root/hz/shots/t3/lane-17-copper-roof-pillar-chain/`. Temporary DEBUG lines and experiments (removed before the
-commit) logged the client's pick ray and package boxes and drew the chain packages without their rigging.
+commit) logged the client's pick ray and package boxes and drew the chain packages without their rigging. The checks
+below ran again on 2026-12-05 after the rebase onto main at #807, with a smoke run on the harness's headless Weston (GPU
+renderer): the 16 copper shingle and tile 3 x 3s still hipped (`smoke-rebase/roofs.png`), and a package in a survival
+hand hung on a stopped chain by use, leaving the hand (`travelling` 1 to 2; `smoke-rebase/hang_after.png`).
 
 | Check | Command | Result |
 |---|---|---|
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (523 glue tests) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1408 engine tests) |
+| `create/` | `cargo +1.99.1 test` | Pass (529 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1441 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (66 tests) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (65 tests) |
 
 `tools/create-data compile` and `tools/create-fuzz` were not run: neither they nor their outputs are touched.
 
