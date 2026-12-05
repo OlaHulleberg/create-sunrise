@@ -149,6 +149,8 @@ two days, and Weston, udev, ALSA and X client libraries were installed again wit
 | Attack held on the curve in survival with an iron pickaxe | The server answered 0.25 a tick (the stone under it 0.133), the crack grew (`15-survival-dig-crack.png`) and the curve broke after 32 ticks, dropping 12 tracks (23 segments) |
 | The track block under a curve broken (`break` from the side) | The client forgot the curve: the ground where it lay was picked and mined again |
 | A block standing in front of a curve | Picked over the curve and mined (`14-block-before-curve.png`) |
+| Stone under the curve, aimed at through it, attack held | The curve was picked (`looking-at` read a miss) and the attack dug at the curve; the stone stayed. Create does the same: `pickCurves` turns any hit farther than the curve into a miss, and an attack on a picked curve is cancelled |
+| `/gamerule block_drops false`, then the curve dug in survival | The curve broke and dropped nothing |
 | Sneak + wrench on the curve in survival | The curve was taken up and 12 tracks went to the inventory; on the dedicated server the other client saw the particles along the curve (`18-other-sees-wrench-particles.png`) |
 | An observer item used on the curve, watched from the second client | The other client saw the arm swing (`17-other-sees-swing-use-a.png`, `17-other-sees-swing-use-b.png`). A track item's use was tried the same way, but its frames are not clear enough to show the swing |
 
