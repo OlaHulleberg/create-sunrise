@@ -2522,7 +2522,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
             let Some(Tag::Int(i)) = c.get(&"Slot".into()) else {
                 continue;
             };
-            if let Some(slot) = slots.get_mut(*i as usize) {
+            if let Some(slot) = slots.get_mut(usize::from(*i as u8)) {
                 *slot = ItemStack::from_nbt(&*lv.host, c);
             }
         }
@@ -6928,17 +6928,25 @@ mod tests {
 
     #[test]
     fn items_slots_are_unsigned_bytes() {
-        let host = crate::platform::testing::FakeHost::new();
-        let item = |slot: i8| {
-            Tag::Compound(Compound::from([
-                ("Slot".into(), Tag::Byte(slot)),
-                ("id".into(), Tag::String("minecraft:air".into())),
-            ]))
-        };
-        let data = Compound::from([("Items".into(), Tag::List(vec![item(-56)]))]);
-        let slots = items_of(&host, &data, 256);
-        assert_eq!(slots.len(), 256);
-        assert!(slots[..200].iter().all(Option::is_none));
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::items_slots_are_unsigned_bytes",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let lv = s.level();
+                let item = Tag::Compound(Compound::from([
+                    ("Slot".into(), Tag::Byte(-56)),
+                    ("id".into(), Tag::String("minecraft:diamond".into())),
+                    ("count".into(), Tag::Int(1)),
+                ]));
+                let data = Compound::from([("Items".into(), Tag::List(vec![item]))]);
+                let slots = items_of(&*lv.host, &data, 256);
+                assert_eq!(slots.len(), 256);
+                assert!(slots[200].is_some());
+                assert!(slots[..200].iter().all(Option::is_none));
+            },
+        );
     }
 
     #[test]
