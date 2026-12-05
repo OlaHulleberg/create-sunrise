@@ -30,7 +30,7 @@ menu opens and closes and were removed before the commit. Screenshots are in
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (536 glue tests) |
+| `create/` | `cargo +1.99.1 test` | Pass (538 glue tests) |
 | `create/src/engine/` | `cargo +1.99.1 test` | Pass (1442 + 1 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
@@ -50,14 +50,16 @@ menu opens and closes and were removed before the commit. Screenshots are in
 | Both players shift-clicked the box's 20 emeralds at the same moment | A got all 20 and B none |
 | Player A teleported by the server to 7.34 blocks from the box's centre, then to 8.76 | Open at 7.34 (`07-server-open-at-7.34.png`), closed at 8.76. B's menu stayed open |
 | The motor removed while B had the box open | B's menu closed and the box was put back empty |
-| A red shulker box holding a blue shulker box (2 diamonds inside) in slot 3 and 4 emeralds, and a double chest (5 iron in the right half's slot 0, 6 gold in the left half's slot 2), glued on a bearing; the turning box clicked, then the motor removed | "Moving Red Shulker Box" showed the blue box with its diamonds (`08-nested-shulker-open.png`). Put back turned half a turn: the blue box was in slot 3 of the red one with its 2 diamonds, the emeralds in slot 5, and each chest half its own stack in its own slot. No item of theirs dropped |
+| A red shulker box holding a blue shulker box (2 diamonds inside) in slot 3 and 4 emeralds, and a double chest (5 iron in the right half's slot 0, 6 gold in the left half's slot 2), glued on a bearing; the turning box clicked, then the motor removed | "Moving Red Shulker Box" showed the blue box with its diamonds (`08-nested-shulker-open.png`). Put back turned half a turn: the blue box was in slot 3 of the red one with its 2 diamonds, the emeralds in slot 5, and each chest half its own stack in its own slot. No item of theirs dropped. Again after the put-back became a transaction that keeps `Items` only when the block entity loads them back as written: the same nested box (emeralds in slot 26) and a barrel (6 gold in slot 7) came back in their slots, nothing dropped |
 | A train at a station with a postbox joined to it (blank address, holding a package addressed `elsewhere`); on the carriage a chest with a blank-address package and a dispenser with a blank-address package in slot 4 | The postbox took the chest's package and the chest took the `elsewhere` one. The dispenser kept its package through several transfers (`09-carriage-dispenser-keeps-package.png`) and still held it after disassembly. Before the fix the unit test sees the dispenser's package go to the postbox |
 
 Not tried in game: two players on a carriage's storage (the carriage's write and rollback were tried by one player
 only), a dispenser or shulker box on a cart (the same carried-storage path as the cart's chest and barrel), the opening
 sounds (the harness has no audio device), and a menu whose slots can't be backed. When the open event gives a menu
 handle and its slots can't be backed, that menu is closed; with no handle there is nothing to close. The test server
-has no menu backend, so no test covers it. Not ported: Create's `fallback` mounted storage
+has no menu backend, so no test covers it. The put-back's write and rollback run in a host transaction, which the test
+server hands to the SDK's `FakeHost`; that fake has no `replace_data`, so the unit tests cover the check of the
+loaded `Items` (`loads_as_written`), and the game the write. Not ported: Create's `fallback` mounted storage
 (`MountedItemStorageFallbackProvider.java:21-23`), which carries any other block whose item handler's class is exactly
 NeoForge's `ItemStackHandler` (`FallbackMountedStorage.java:30-31`). The mod API doesn't say what a handler's class is,
 so the port can't tell which modded blocks it would cover. API_GAPS had no row for any of these.

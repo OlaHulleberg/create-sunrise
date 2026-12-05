@@ -310,7 +310,10 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                     continue;
                 }
                 let mut put = false;
-                for (_, s) in storage.iter_mut().filter(|(_, s)| s.exposed()) {
+                for (_, s) in storage
+                    .iter_mut()
+                    .filter(|(_, s)| crate::glue::contraptions::actors::takes_any(s))
+                {
                     if let Some(free) = s.iter_mut().find(|x| x.is_none()) {
                         *free = Some(stack.clone());
                         put = true;
@@ -639,9 +642,9 @@ mod tests {
     const POSTBOX: [i32; 3] = [2, 64, 0];
 
     #[test]
-    fn mail_skips_a_carriage_s_dispensers_and_droppers() {
+    fn mail_skips_a_carriage_s_dispensers_droppers_and_toolboxes() {
         isolated_assembly(
-            "glue::packages::station_ports::tests::mail_skips_a_carriage_s_dispensers_and_droppers",
+            "glue::packages::station_ports::tests::mail_skips_a_carriage_s_dispensers_droppers_and_toolboxes",
             || {
                 let (mut s, _world) = TestServer::with_carts(&[], |_| {});
                 let mut outgoing = s.package();
@@ -678,16 +681,22 @@ mod tests {
                     m.insert((0, STATION), vec![port(vec![Some(outgoing.clone()), None])])
                 });
                 let barrel: Stored = vec![None; 27].into();
+                let toolbox: Stored = vec![None; create_engine::toolbox::SLOTS].into();
                 lend_storage(
                     0,
                     key,
-                    vec![([0, 1, 0], dispenser(held.clone())), ([1, 1, 0], barrel)],
+                    vec![
+                        ([0, 1, 0], dispenser(held.clone())),
+                        ([2, 1, 0], toolbox.clone()),
+                        ([1, 1, 0], barrel),
+                    ],
                 );
                 mail_transfer(&mut s.level(), STATION, 7, 1);
                 assert_eq!(postbox(), vec![None, None]);
                 let after = carried_storage(0, key).unwrap();
                 assert_eq!(after[0].1, dispenser(held));
-                assert_eq!(after[1].1.slots[0], Some(outgoing));
+                assert_eq!(after[1].1, toolbox);
+                assert_eq!(after[2].1.slots[0], Some(outgoing));
             },
         );
     }

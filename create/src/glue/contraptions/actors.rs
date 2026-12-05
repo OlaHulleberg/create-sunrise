@@ -278,7 +278,7 @@ fn slot_storage(name: &str) -> Option<usize> {
 
 /// Whether a carried storage block's slots take what actors collect and interfaces bring: a
 /// toolbox's don't (its compartments hold one kind each, `ToolboxInventory.isItemValid`).
-fn takes_any(stored: &Stored) -> bool {
+pub(crate) fn takes_any(stored: &Stored) -> bool {
     stored.exposed() && stored.len() != create_engine::toolbox::SLOTS
 }
 
@@ -576,8 +576,12 @@ fn restore_storage_to(
 }
 
 /// `SimpleMountedStorage.unmount`'s `setStackInSlot` of every slot, with no check of what a
-/// slot takes (a shulker box back inside a shulker box): the block entity's `Items` replaced.
+/// slot takes (a shulker box back inside a shulker box): the block entity's `Items` replaced,
+/// kept only when it loads them back as written. `Slot` is a byte read unsigned, as vanilla's.
 fn set_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], stored: &[Option<ItemStack>]) -> bool {
+    if stored.len() > 256 {
+        return false;
+    }
     let Some(e) = lv.host.block_entity(lv.level, pos) else {
         return false;
     };
@@ -587,12 +591,54 @@ fn set_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], stored: &[Option<ItemStack
         let Some(mut c) = s.to_nbt(&*lv.host) else {
             return false;
         };
-        c.insert("Slot".into(), Tag::Byte(i as i8));
+        c.insert("Slot".into(), Tag::Byte(i as u8 as i8));
         items.push(Tag::Compound(c));
     }
-    let mut data = e.data(&*lv.host).unwrap_or_default();
+    let Some(mut data) = e.data(&*lv.host) else {
+        return false;
+    };
     data.insert("Items".into(), Tag::List(items));
-    e.replace_data(&mut *lv.host, data) == Ok(true)
+    lv.host
+        .transaction(|host, _| {
+            if e.replace_data(host, data) != Ok(true) {
+                return Err(());
+            }
+            if loads_as_written(&*host, e.data(&*host).as_ref(), stored) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        })
+        .is_ok()
+}
+
+/// Whether a block entity's saved `data` holds `stored` in its `Items`, slot for slot. A block
+/// entity keeping its items under another key, or one with a loot table, saves no such list.
+fn loads_as_written(
+    host: &dyn ServerHost,
+    data: Option<&Compound>,
+    stored: &[Option<ItemStack>],
+) -> bool {
+    data.filter(|d| d.contains_key(&"Items".into()))
+        .is_some_and(|d| items_of(host, d, stored.len()) == stored)
+}
+
+/// The `size` slots a block entity's saved `Items` hold.
+fn items_of(host: &dyn ServerHost, data: &Compound, size: usize) -> Slots {
+    let mut slots = vec![None; size];
+    let Some(Tag::List(items)) = data.get(&"Items".into()) else {
+        return slots;
+    };
+    for item in items {
+        let Tag::Compound(c) = item else { continue };
+        let Some(Tag::Byte(i)) = c.get(&"Slot".into()) else {
+            continue;
+        };
+        if let Some(slot) = slots.get_mut(usize::from(*i as u8)) {
+            *slot = ItemStack::from_nbt(host, c);
+        }
+    }
+    slots
 }
 
 /// How many of `n` items neither `insert` into slot `Some(slot)` nor then into any slot (`None`,
@@ -6841,6 +6887,58 @@ mod tests {
                 assert_eq!(d.entity_kind.as_deref(), Some("minecraft:dispenser"));
             },
         );
+    }
+
+    #[test]
+    fn items_are_kept_only_when_the_block_entity_loads_them_as_written() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::items_are_kept_only_when_the_block_entity_loads_them_as_written",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let diamond = s.barrel([0, 64, 0], 1);
+                let stored = vec![None, Some(diamond.clone())];
+                let mut c = diamond.to_nbt(&s).unwrap();
+                c.insert("Slot".into(), Tag::Byte(1));
+                let items = |list| Compound::from([("Items".into(), Tag::List(list))]);
+                let written = items(vec![Tag::Compound(c.clone())]);
+                assert!(loads_as_written(&s, Some(&written), &stored));
+                let elsewhere = Compound::from([(
+                    "Inventory".into(),
+                    Tag::List(vec![Tag::Compound(c.clone())]),
+                )]);
+                assert!(!loads_as_written(&s, Some(&elsewhere), &stored));
+                assert!(!loads_as_written(&s, None, &stored));
+                c.insert("Slot".into(), Tag::Byte(0));
+                assert!(!loads_as_written(
+                    &s,
+                    Some(&items(vec![Tag::Compound(c)])),
+                    &stored
+                ));
+                assert!(!loads_as_written(&s, Some(&items(Vec::new())), &stored));
+                assert!(loads_as_written(
+                    &s,
+                    Some(&items(Vec::new())),
+                    &[None, None]
+                ));
+            },
+        );
+    }
+
+    #[test]
+    fn items_slots_are_unsigned_bytes() {
+        let host = crate::platform::testing::FakeHost::new();
+        let item = |slot: i8| {
+            Tag::Compound(Compound::from([
+                ("Slot".into(), Tag::Byte(slot)),
+                ("id".into(), Tag::String("minecraft:air".into())),
+            ]))
+        };
+        let data = Compound::from([("Items".into(), Tag::List(vec![item(-56)]))]);
+        let slots = items_of(&host, &data, 256);
+        assert_eq!(slots.len(), 256);
+        assert!(slots[..200].iter().all(Option::is_none));
     }
 
     #[test]
