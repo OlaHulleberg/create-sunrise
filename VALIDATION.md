@@ -327,7 +327,7 @@ material's sprite at the same place (`CopycatBarsModel.getCroppedQuads`): the ma
 culled quad of a vertical panel or culled up or down, the sprite of its first unculled quad facing up. The hidden
 sides are worked out on the server and sent in the copycat's block entity data (`Hidden`), and a copycat placed,
 changed or broken shows its six neighbouring copycats again, so a neighbour's change gives the panel new data and
-its kept draw goes. On a moving structure it hides nothing. The whole model is drawn instead only when the state has
+its kept draw goes. On a moving structure it hides the sides toward the bars panels riding with it (below). The whole model is drawn instead only when the state has
 no model or no quad, or none of the quads it doesn't leave out draws; a quad left out otherwise logs one warning
 (`log::warn!`, which the SDK's own crates use; `mod_api` re-exports no logger).
 
@@ -363,6 +363,32 @@ Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-m
 `clippy --all-targets -- -D warnings`, `test` (523 glue tests, rebased on `5a902a9e`), `test -p create-engine` (1404), `cargo-sunrise-mod-814d486
 build` and the `.smod` check (`made for` 814d486); in `create/src/engine/`, `fmt --check` and `clippy`. `tools/create-data`
 and `tools/create-fuzz` were not run: nothing of theirs changed.
+
+### Bars copycat panels on moving structures (#802 follow-up, branch `t3/carried-bars-copycats`)
+
+Before a moving structure takes its blocks, a new `Subsystem::carry_begin` hook gets every position it will take.
+The copycat subsystem works out each carried bars panel's hidden sides from the neighbours riding with it. `carry_out`
+stores the mask as `CopycatHidden` beside the carried material, and the moving-structure draw reads it from `Carried`.
+A copycat placed, changed or broken now re-shows only the neighbours that are bars panels, so other copycats around it
+aren't sent new data or redrawn.
+
+Same harness, `HZ_ID` and server. Temporary DEBUG lines (removed before the commit) logged each `carry_begin`'s masks on
+the server and the carried draw's mask on the client. Shots in `/root/hz/shots/t3/close-gap-lane-b-api/`.
+
+| Check | Result |
+|---|---|
+| A creative motor, a mechanical bearing at (-19,65,-22), stone at y 66 for x -19..-16, iron bars panels `[facing=north]` at -19 and -18 (a pair) and -16 (alone) at y 67, z -22; glued, then assembled by placing the motor again | The server's `carry_begin` took 7 positions with masks east for -19 and west for -18, none for -16 |
+| The client's carried draws while it turned | Hidden `0b100000`, `0b010000` and `0b000000` for the three panels |
+| Looking up at the turning structure | The pair draws as one panel with no frame between them, and the lone panel keeps its whole frame (`carried-bars-1.png`) |
+
+Not checked in game on its own: that a copycat that isn't a bars panel beside a changed one gets no new `show`.
+
+After the game run, `bars_panel` checks the copycat's material before its block state, so positions that aren't
+copycats skip the state read. The tests that carry blocks without registered keys need this too.
+
+Checks on the final tree (Rust 1.99.1), all pass: in `create/`, `cargo-sunrise-mod-814d486 check`, `fmt --check`,
+`clippy --all-targets -- -D warnings`, `test` (526), `test -p create-engine` (1425), `build` and the `.smod` check
+(`made for` 814d486); in `create/src/engine/`, `fmt --check` and `clippy`.
 
 ## Carried display boards in the world's text, brass tunnel seam (#785 follow-ups, branch `t3/carried-boards-brass-tunnels`) in game on Dev `814d486`
 

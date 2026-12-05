@@ -215,6 +215,16 @@ pub trait Subsystem: Sync {
         &[]
     }
 
+    /// A moving structure is about to take the blocks at `positions` away, each then through
+    /// [`carry_out`](Self::carry_out): what this subsystem keeps for one may depend on which of
+    /// its neighbours ride with it.
+    fn carry_begin(
+        &self,
+        _lv: &mut ServerLevel<'_>,
+        _positions: &std::collections::HashSet<[i32; 3]>,
+    ) {
+    }
+
     /// A moving structure takes Create block `block` at `pos` away (`Contraption.addBlock`
     /// keeps its block entity's NBT in `StructureBlockInfo.nbt`): what this subsystem keeps for
     /// it goes into `out` under the subsystem's own keys and leaves its tables, so the block's

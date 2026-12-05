@@ -1227,6 +1227,7 @@ pub(crate) fn carry_storage(
     let mut failed = HashSet::new();
     let mut stored = Vec::new();
     let mut held = Vec::new();
+    begin_carry(lv, origin, blocks.iter().map(|(o, _)| *o));
     for (o, _) in blocks {
         let p = add(origin, *o);
         // A storage block whose items could not be taken stays as it is: it is no plain block
@@ -1345,6 +1346,11 @@ pub(crate) fn carry_held(
     let dim = lv.dim;
     let mut taken_parts = TakenParts::new();
     let mut held = Vec::new();
+    begin_carry(
+        lv,
+        origin,
+        blocks.iter().map(|(o, _)| *o).filter(|o| *o != [0, 0, 0]),
+    );
     for (o, _) in blocks.iter().filter(|(o, _)| *o != [0, 0, 0]) {
         let p = add(origin, *o);
         if is_storage(lv, p) {
@@ -1448,6 +1454,19 @@ fn take_shown_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData>
         entity_kind: entity_kind(lv, e),
         ..BlockData::default()
     })
+}
+
+/// Each subsystem is told which world positions a structure at `origin` is about to take
+/// (`offsets` from it), before any is taken.
+fn begin_carry(
+    lv: &mut ServerLevel<'_>,
+    origin: [i32; 3],
+    offsets: impl Iterator<Item = [i32; 3]>,
+) {
+    let positions: HashSet<[i32; 3]> = offsets.map(|o| add(origin, o)).collect();
+    for s in super::super::SUBSYSTEMS {
+        s.carry_begin(lv, &positions);
+    }
 }
 
 /// What the block entity at `pos` held, taken out of it and the engine's tables before its

@@ -7,9 +7,10 @@ use super::super::server::ServerLevel;
 use super::super::states;
 use super::super::world::level_index;
 use super::{
-    HIDDEN, MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of, shown, with,
-    with_prop,
+    CARRIED_HIDDEN, HIDDEN, MATERIAL, SPECIAL, body, center, copycat_block, set_material, shape_of,
+    shown, with, with_prop,
 };
+use crate::glue::contraptions::actors::SHOWN_CARRIED;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
@@ -615,7 +616,7 @@ impl BlockEntityPart for CopycatEntity {
 impl CopycatEntity {
     /// `in_world`: the copycat stands in the client's level, where a bars panel leaves out the
     /// sides its block entity's `HIDDEN` names (the server's, so a neighbour's change gives it
-    /// new data and the kept draw goes).
+    /// new data and the kept draw goes); riding a structure, those its `CARRIED_HIDDEN` names.
     fn submit(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -653,8 +654,16 @@ impl CopycatEntity {
             Drawn::Bars(f) => {
                 let key = states::key(Block::CopycatBars);
                 let props = [("facing", cc::dir_name(f))];
-                let hidden = match nbt.get(&HIDDEN.into()) {
-                    Some(&Tag::Byte(b)) if in_world => b as u8,
+                let hidden = if in_world {
+                    nbt.get(&HIDDEN.into())
+                } else {
+                    match nbt.get(&SHOWN_CARRIED.into()) {
+                        Some(Tag::Compound(c)) => c.get(&CARRIED_HIDDEN.into()),
+                        _ => None,
+                    }
+                };
+                let hidden = match hidden {
+                    Some(&Tag::Byte(b)) => b as u8,
                     _ => 0,
                 };
                 let bars = Bars {

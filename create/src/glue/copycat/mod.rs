@@ -49,7 +49,7 @@ use create_engine::Block;
 use create_engine::copycat::{self as cc, Shape, Special};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// The key of a column's copycats in its saved data.
@@ -83,6 +83,8 @@ struct Dim {
     changes: Vec<([i32; 3], u32, u32)>,
     /// Copycats whose block entity must show its material again.
     shown: Vec<[i32; 3]>,
+    /// The bars panels a structure is taking: their sides toward bars panels riding with them.
+    carried_hidden: HashMap<[i32; 3], u8>,
 }
 
 thread_local! {
@@ -152,6 +154,9 @@ pub struct Copycats;
 /// keeps.
 const CARRIED_MATERIAL: &str = "CopycatMaterial";
 const CARRIED_ITEM: &str = "CopycatItem";
+/// A carried bars panel's sides toward a carried bars panel facing the same way: the `HIDDEN`
+/// of the structure it rides.
+pub(super) const CARRIED_HIDDEN: &str = "CopycatHidden";
 
 /// `CopycatBlockEntity.writeSafe`: the material and consumed item without its component patch.
 /// Use the same field names that `save_entities` and `load_entity` own.
@@ -179,12 +184,33 @@ impl Subsystem for Copycats {
         }
     }
 
+    /// The bars panels about to ride: the sides each hides toward one that rides with it
+    /// (`hidesNeighborFace` in the structure's own world), kept for its `carry_out`.
+    fn carry_begin(&self, lv: &mut ServerLevel<'_>, positions: &HashSet<[i32; 3]>) {
+        let hidden: Vec<([i32; 3], u8)> = positions
+            .iter()
+            .filter_map(|&p| {
+                let f = bars_panel(lv, p)?;
+                let mask = bars_hidden(lv, p, f, |n| positions.contains(&n));
+                (mask != 0).then_some((p, mask))
+            })
+            .collect();
+        with(lv.dim, |d| d.carried_hidden = hidden.into_iter().collect());
+    }
+
     /// A copycat's material and the item it took ride with it (`CopycatBlockEntity.write`), the
-    /// material turned with the structure (`CopycatBlockEntity.transform`).
+    /// material turned with the structure (`CopycatBlockEntity.transform`), and a bars panel's
+    /// sides toward the bars panels riding with it.
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _b: Block, out: &mut Compound) {
-        let Some(c) = with(lv.dim, |d| d.copycats.remove(&pos)) else {
+        let (c, hidden) = with(lv.dim, |d| {
+            (d.copycats.remove(&pos), d.carried_hidden.remove(&pos))
+        });
+        let Some(c) = c else {
             return;
         };
+        if let Some(mask) = hidden {
+            out.insert(CARRIED_HIDDEN.into(), Tag::Byte(mask as i8));
+        }
         let host = &*lv.host;
         if let Some(m) = c.material.and_then(|m| host.block_state_string(m)) {
             out.insert(CARRIED_MATERIAL.into(), Tag::String(m.as_str().into()));
@@ -440,7 +466,8 @@ fn tick(lv: &mut ServerLevel<'_>) {
         }
         list.push(pos);
     }
-    // A bars panel hides its face toward a neighbouring one: each neighbour shows again.
+    // A bars panel hides its face toward a neighbouring one: each bars panel beside a change
+    // shows again.
     let near: Vec<[i32; 3]> = with(dim, |d| {
         list.iter()
             .flat_map(|p| {
@@ -452,6 +479,10 @@ fn tick(lv: &mut ServerLevel<'_>) {
             .filter(|n| d.copycats.contains_key(n))
             .collect()
     });
+    let near: Vec<[i32; 3]> = near
+        .into_iter()
+        .filter(|&n| bars_panel(lv, n).is_some())
+        .collect();
     list.extend(near);
     list.sort_unstable();
     list.dedup();
@@ -468,16 +499,29 @@ fn special_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Special> {
         .map(Special::of)
 }
 
+/// The facing of the copycat panel at `pos` if its material is bars.
+fn bars_panel(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
+    if special_at(lv, pos) != Some(Special::Bars) {
+        return None;
+    }
+    match lv.block_state(pos).and_then(|st| shape_of(&*lv.host, st)) {
+        Some(Shape::Panel(f)) => Some(f),
+        _ => None,
+    }
+}
+
 /// The sides a bars panel at `pos` facing `facing` leaves out: those toward a bars panel facing
-/// the same way (`CopycatPanelBlock.hidesNeighborFace`).
-fn bars_hidden(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> u8 {
+/// the same way (`CopycatPanelBlock.hidesNeighborFace`), of the neighbours `counts` takes in.
+fn bars_hidden(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    counts: impl Fn([i32; 3]) -> bool,
+) -> u8 {
     let beside = Dir::ALL.map(|side| {
         let o = side.offset();
         let n = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-        match lv.block_state(n).and_then(|st| shape_of(&*lv.host, st)) {
-            Some(Shape::Panel(f)) if special_at(lv, n) == Some(Special::Bars) => Some(f),
-            _ => None,
-        }
+        counts(n).then(|| bars_panel(lv, n)).flatten()
     });
     cc::bars_hidden_sides(facing, beside)
 }
@@ -497,7 +541,7 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         special,
         lv.block_state(pos).and_then(|st| shape_of(&*lv.host, st)),
     ) {
-        (Some(Special::Bars), Some(Shape::Panel(f))) => bars_hidden(lv, pos, f),
+        (Some(Special::Bars), Some(Shape::Panel(f))) => bars_hidden(lv, pos, f, |_| true),
         _ => 0,
     };
     let special = match special {
