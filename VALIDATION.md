@@ -119,6 +119,42 @@ Screenshots: `/root/hz/shots/t3-track-targeting-curves/`.
 | Save, quit and open the world again | The train stood at its station; the picks (`TargetTrack`, `TargetDirection`, `Bezier`) were kept; the overlays and the map marker were drawn as before (`07-reloaded-overlays.png`, `08-reloaded-map.png`) |
 | A cart assembler on rails carrying oak planks with a lever on top (glued), rolled east, then back west over the assembler unpowered, with dirt in the planks' cell and cobblestone in the lever's | Put back as other contraptions are: the planks broke the dirt and landed, the lever met the cobblestone and dropped; the dirt and the lever lay as items by the assembler, the cobblestone stayed |
 
+### Review fixes: the curve's outline, dig and wrench, the marker preview, swings for others
+
+Runs on 2026-12-04 and 2026-12-05 of the same Dev build and harness, in the same world (`tt1`), plus a curve laid
+between (150,101,210) and (158,101,218) for the tests that take it up. The swings and the wrench's particles were
+seen from a second client: a dedicated server (`hz_server_start`) with two clients joined (`HZ_ID=track-targeting-curves`
+and a second instance from the same staged app). Debug lines (`CREATE_DEBUG_LOG`) were used and removed before the
+commit; the last single-player run (the outline, and F1) used the final head. The machine restarted between the
+two days, and Weston, udev, ALSA and X client libraries were installed again with apt.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (524 glue tests) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1415 engine tests) |
+| `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+
+`tools/create-data/` and `tools/create-fuzz/` were not run again; this change does not touch them.
+
+| Case | Result |
+|---|---|
+| The crosshair on the curve, empty hand, then a track in hand | The picked segment's box is drawn black, then red (`10-outline-highlight-observer.png`, `11-red-outline-turn-start.png`); F1 hides it (`19-final-outline.png`, `20-final-f1-no-outline.png`) |
+| An observer item, the crosshair on a segment the curve station holds, then on a free one | The server answered "occupied" and nothing was drawn; on segment 13 it answered free and the observer's marker was drawn there, beside the one on segment 16 (`10-outline-highlight-observer.png`). On the dedicated server the check was asked and answered there too |
+| A track item used on the curve | "Cannot start connection from a Turn" in red (`11-red-outline-turn-start.png`) |
+| Attack held on the curve in creative | The crack (`13-dig-crack.png`), the swing and, after 8 ticks, the curve gone from both ends (`turn=false` at both) |
+| Attack held on the curve in survival with an iron pickaxe | The server answered 0.25 a tick (the stone under it 0.133), the crack grew (`15-survival-dig-crack.png`) and the curve broke after 32 ticks, dropping 12 tracks (23 segments) |
+| The track block under a curve broken (`break` from the side) | The client forgot the curve: the ground where it lay was picked and mined again |
+| A block standing in front of a curve | Picked over the curve and mined (`14-block-before-curve.png`) |
+| Sneak + wrench on the curve in survival | The curve was taken up and 12 tracks went to the inventory; on the dedicated server the other client saw the particles along the curve (`18-other-sees-wrench-particles.png`) |
+| An observer item used on the curve, watched from the second client | The other client saw the arm swing (`17-other-sees-swing-use-a.png`, `17-other-sees-swing-use-b.png`). A track item's use was tried the same way, but its frames are not clear enough to show the swing |
+
+Not tried: sounds (no audio device), girder curves, and whether a rebuilt graph from the map marker is saved (that path
+now marks the railway unsaved as the other paths do, untested in game).
+
 ## Any fluid id in tanks and pipes; packager transactions (branch `t3/burn-down-lane-11-fluids`) in game on Dev `814d486`
 
 Runs on 2026-12-04 of Dev `dev-2026-12-02-814d486` on the harness's headless Weston (GPU renderer), the mod staged

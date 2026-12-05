@@ -107,16 +107,146 @@ pub fn curve_marker_block(curve: &Curve, segment: i32) -> [i32; 3] {
     ]
 }
 
+/// `BezierConnection.spawnDestroyParticles`' points: at each segment, 14/16 to either side
+/// of the curve; on a girder curve also half a block below each.
+pub fn destroy_particle_points(curve: &Curve, girder: bool) -> (Vec<Vec3>, Vec<Vec3>) {
+    let (mut track, mut girders) = (Vec::new(), Vec::new());
+    for i in 0..=curve.segments {
+        let t = f64::from(curve.segment_t(i));
+        let (p, side) = (curve.position(t), curve.side(t));
+        for offset in [1.0, -1.0] {
+            let v = add(p, scale(side, f64::from(14.0f32 / 16.0) * offset));
+            track.push(v);
+            if girder {
+                girders.push([v[0], v[1] - 0.5, v[2]]);
+            }
+        }
+    }
+    (track, girders)
+}
+
+/// An affine map: a 3×3 matrix (rows) and a move.
+#[derive(Clone, Copy)]
+struct Affine {
+    m: [[f64; 3]; 3],
+    t: Vec3,
+}
+
+impl Affine {
+    const ID: Affine = Affine {
+        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        t: [0.0; 3],
+    };
+
+    fn apply(&self, p: Vec3) -> Vec3 {
+        let r = |i: usize| self.m[i][0] * p[0] + self.m[i][1] * p[1] + self.m[i][2] * p[2];
+        [r(0) + self.t[0], r(1) + self.t[1], r(2) + self.t[2]]
+    }
+
+    /// `self` after `then`: `then` is applied to a point first (`PoseStack`'s order).
+    fn then(self, then: Affine) -> Affine {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = (0..3).map(|k| self.m[i][k] * then.m[k][j]).sum();
+            }
+        }
+        Affine {
+            m,
+            t: self.apply(then.t),
+        }
+    }
+
+    fn translate(v: Vec3) -> Affine {
+        Affine { t: v, ..Affine::ID }
+    }
+
+    fn scale(s: f64) -> Affine {
+        Affine {
+            m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]],
+            t: [0.0; 3],
+        }
+    }
+
+    /// A turn by `deg` about x (0) or y (1) through `pivot` (`rotate_about`).
+    fn turn_about(axis: usize, deg: f64, pivot: Vec3) -> Affine {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        let m = if axis == 0 {
+            [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]]
+        } else {
+            [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]]
+        };
+        Affine::translate(pivot)
+            .then(Affine { m, t: [0.0; 3] })
+            .then(Affine::translate(scale(pivot, -1.0)))
+    }
+}
+
+/// `TrackTargetingBehaviour.render` of an overlay on the track at `track`: `prepareTrackOverlay`'s
+/// `pose`, then the model grown by `scale` about its bottom centre. The model's origin in the
+/// world, and its row-major 3×4 transform with no move (the origin places it).
+pub fn overlay_transform(track: [i32; 3], pose: &OverlayPose, scale_by: f64) -> (Vec3, [f32; 12]) {
+    let c = [0.5, 0.5, 0.5];
+    let base = [
+        f64::from(track[0]) + pose.offset[0],
+        f64::from(track[1]) + pose.offset[1],
+        f64::from(track[2]) + pose.offset[2],
+    ];
+    let mut a = Affine::translate(base)
+        .then(Affine::turn_about(1, pose.yaw, c))
+        .then(Affine::turn_about(0, pose.pitch, c))
+        .then(Affine::translate(pose.lift));
+    if pose.flip {
+        a = a.then(Affine::turn_about(1, 180.0, c));
+    }
+    a = a
+        .then(Affine::translate([0.5, 0.0, 0.5]))
+        .then(Affine::scale(scale_by))
+        .then(Affine::translate([-0.5, 0.0, -0.5]));
+    let mut m = [0.0f32; 12];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i * 4 + j] = a.m[i][j] as f32;
+        }
+    }
+    (a.t, m)
+}
+
 /// A curve segment under the crosshair (`BezierPointSelection`): the track block whose curve it
-/// is, the curve's other end (`curveTarget`), the segment, where it is (`vec`) and the way the
-/// curve runs there (`direction`).
+/// is, the curve's other end (`curveTarget`), the segment, where it is (`vec`), its model angles
+/// (`angles`: pitch and yaw, in degrees) and the way the curve runs there (`direction`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurvePick {
     pub track: [i32; 3],
     pub key: [i32; 3],
     pub segment: i32,
     pub at: Vec3,
+    pub angles: [f64; 2],
     pub direction: Vec3,
+}
+
+/// `TrackBlockOutline.drawCurveSelection`: the edges of the picked segment's box, lifted by
+/// 0.125, turned by its angles (about x, then y) and set on its point, in world space.
+pub fn selection_edges(pick: &CurvePick) -> Vec<[Vec3; 2]> {
+    let [lo, hi] = SEGMENT_BOX;
+    let corner = |i: usize| {
+        let local = [
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        ];
+        let turned = rotate(rotate(local, pick.angles[0], 0), pick.angles[1], 1);
+        add(add(pick.at, [0.0, 0.125, 0.0]), turned)
+    };
+    let mut edges = Vec::with_capacity(12);
+    for i in 0..8usize {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                edges.push([corner(i), corner(i | bit)]);
+            }
+        }
+    }
+    edges
 }
 
 /// Catnip's `VecHelper.rotate` about x (0) or y (1).
@@ -253,6 +383,7 @@ pub fn pick_curves<'a>(
                 key,
                 segment: i as i32,
                 at: anchor,
+                angles: [pitch, yaw],
                 direction: normalize(diff),
             });
         }
@@ -291,6 +422,76 @@ mod tests {
             pick_curves(origin, target, 1.0, [([0, 64, 0], [8, 64, 7], &c)]),
             None
         );
+    }
+
+    #[test]
+    fn the_selection_box_lies_along_the_picked_segment() {
+        let pick = CurvePick {
+            track: [0, 64, 0],
+            key: [8, 64, 7],
+            segment: 0,
+            at: [10.0, 64.0, 20.0],
+            angles: [0.0, 90.0],
+            direction: [1.0, 0.0, 0.0],
+        };
+        let edges = selection_edges(&pick);
+        assert_eq!(edges.len(), 12);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in edges.iter().flatten() {
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        // Turned a quarter about y: 2.75 long across z, 1 wide along x, at the point lifted.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(near(lo[0], 9.5) && near(hi[0], 10.5), "{lo:?} {hi:?}");
+        assert!(near(lo[1], 64.0) && near(hi[1], 64.25), "{lo:?} {hi:?}");
+        assert!(near(lo[2], 18.625) && near(hi[2], 21.375), "{lo:?} {hi:?}");
+    }
+
+    #[test]
+    fn the_overlay_turns_about_the_block_centre_then_grows_from_its_bottom_centre() {
+        let pose = OverlayPose {
+            offset: [0.0; 3],
+            yaw: 90.0,
+            pitch: 0.0,
+            lift: [0.0; 3],
+            flip: false,
+        };
+        let (origin, m) = overlay_transform([10, 64, 20], &pose, 1.0);
+        let at = |p: Vec3| {
+            let r = |i: usize| {
+                f64::from(m[i * 4]) * p[0]
+                    + f64::from(m[i * 4 + 1]) * p[1]
+                    + f64::from(m[i * 4 + 2]) * p[2]
+            };
+            [r(0) + origin[0], r(1) + origin[1], r(2) + origin[2]]
+        };
+        let near = |a: Vec3, b: Vec3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
+        assert!(
+            near(at([1.0, 0.0, 0.5]), [10.5, 64.0, 20.0]),
+            "{:?}",
+            at([1.0, 0.0, 0.5])
+        );
+        assert!(near(at([0.5, 0.5, 0.5]), [10.5, 64.5, 20.5]));
+        // Grown about the bottom centre, which stays put.
+        let (origin, m) = overlay_transform([0, 0, 0], &OverlayPose { yaw: 0.0, ..pose }, 2.0);
+        assert!(near(origin, [-0.5, 0.0, -0.5]) && (f64::from(m[5]) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_destroyed_curve_scatters_two_points_a_segment_beside_it() {
+        let c = quarter();
+        let (track, girders) = destroy_particle_points(&c, true);
+        assert_eq!(track.len(), 2 * (c.segments + 1));
+        assert_eq!(girders.len(), track.len());
+        let mid = add(track[0], track[1]);
+        let p = c.position(0.0);
+        assert!((0..3).all(|i| (mid[i] / 2.0 - p[i]).abs() < 1e-5));
+        let d = sub(track[0], track[1]);
+        assert!((dot(d, d).sqrt() - 1.75).abs() < 1e-5);
+        assert!((girders[0][1] - (track[0][1] - 0.5)).abs() < 1e-9);
     }
 
     #[test]

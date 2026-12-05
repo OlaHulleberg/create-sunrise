@@ -280,6 +280,15 @@ impl Curve {
         levels
     }
 
+    /// `Bezierator.next`'s `normal`: the way across the track at `t`, the face normal crossed
+    /// with the way along it.
+    pub fn side(&self, t: f64) -> Vec3 {
+        let derivative = normalize(self.derivative(t));
+        let [fn1, fn2] = self.normals;
+        let face = if fn1 == fn2 { fn1 } else { slerp(t, fn1, fn2) };
+        normalize(cross(face, derivative))
+    }
+
     /// `getNormal(t)`: the track's up, between the ends' normals.
     pub fn normal(&self, t: f64) -> Vec3 {
         let derivative = normalize(self.derivative(t));

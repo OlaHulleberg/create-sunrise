@@ -16,12 +16,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// `TrackTargetingBehaviour.getPositionForMapMarker` for the station at `source`: its track
-/// block, or on a curve the block holding its point (the graph built first, as it binds them).
+/// block, or on a curve the block holding its point (the graph built first, as it binds them,
+/// and saved again once built).
 fn map_marker_position(
     w: &mut create_engine::world::CreateWorld,
     source: Place,
 ) -> Option<[i32; 3]> {
-    w.ensure_railway();
+    if w.ensure_railway() {
+        super::railway_data::mark_unsaved();
+    }
     let target = w.railway.net.bound.get(&source)?;
     let Some(b) = target.bezier else {
         return Some(target.track);

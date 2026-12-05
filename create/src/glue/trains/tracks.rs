@@ -33,6 +33,7 @@ use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{self, End, Failure, Request, TrackShape};
 use create_engine::track_curves::Saved;
 use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
+use create_engine::track_target::OverlayPose;
 use create_engine::trains::SignalState;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -733,21 +734,46 @@ fn drop_curves(lv: &mut ServerLevel<'_>) {
     let dropped =
         with_world(|w| std::mem::take(&mut w.dims[dim].track_curves.dropped)).unwrap_or_default();
     for s in dropped {
-        let curve = s.curve();
-        for i in (0..curve.segments).step_by(2) {
-            let p = curve.position(f64::from(curve.segment_t(i)));
-            let at = [p[0], p[1] + f64::from(3.0f32 / 16.0), p[2]];
-            let ids: &[&str] = if s.girder {
-                &["create:track", "create:metal_girder", "create:metal_girder"]
-            } else {
-                &["create:track"]
-            };
-            for id in ids {
-                if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, 1) {
-                    let _ = lv
-                        .level
-                        .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
-                }
+        spawn_curve_items(lv, &s);
+    }
+}
+
+/// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing.
+fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
+    let drops = lv.level.game_rule(&*lv.host, "minecraft:block_drops");
+    if matches!(drops, Ok(Some(crate::platform::GameRuleValue::Bool(false)))) {
+        return;
+    }
+    let curve = s.curve();
+    for i in (0..curve.segments).step_by(2) {
+        let p = curve.position(f64::from(curve.segment_t(i)));
+        let at = [p[0], p[1] + f64::from(3.0f32 / 16.0), p[2]];
+        let ids: &[&str] = if s.girder {
+            &["create:track", "create:metal_girder", "create:metal_girder"]
+        } else {
+            &["create:track"]
+        };
+        for id in ids {
+            if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, 1) {
+                let _ = lv
+                    .level
+                    .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+            }
+        }
+    }
+}
+
+/// `BezierConnection.addItemsToPlayer`: a track for every two segments, rounded up, and two
+/// metal girders for each on a girder curve, into `player`'s inventory in stacks of 64.
+fn give_curve_items(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, s: &Saved) {
+    let tracks = (s.curve().segments as u32).div_ceil(2);
+    let girders = if s.girder { tracks * 2 } else { 0 };
+    for (id, mut left) in [("create:track", tracks), ("create:metal_girder", girders)] {
+        while left > 0 {
+            let n = left.min(64);
+            left -= n;
+            if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, n) {
+                items::give_back(&mut *lv.host, player, stack);
             }
         }
     }
@@ -982,7 +1008,7 @@ fn int3(t: Option<&Tag>) -> Option<[i32; 3]> {
 }
 
 /// The pick a targeting stack holds.
-fn stack_pick(stack: &crate::platform::ItemStack) -> Option<Target> {
+pub(super) fn stack_pick(stack: &crate::platform::ItemStack) -> Option<Target> {
     let c = items::custom(stack);
     let track = int3(c.get(&PICK_POS.into()))?;
     let front = matches!(c.get(&PICK_DIRECTION.into()), Some(Tag::Byte(b)) if *b != 0);
@@ -1148,7 +1174,7 @@ const TARGETING: [(PointKind, Block, &str); 3] = [
 ];
 
 /// The kind of point the item `item` places, if it is a targeting item.
-fn targeting_kind(host: &dyn Host, item: crate::platform::ItemKey) -> Option<PointKind> {
+pub(super) fn targeting_kind(host: &dyn Host, item: crate::platform::ItemKey) -> Option<PointKind> {
     TARGETING.iter().find_map(|(kind, _, id)| {
         let id = crate::platform::Identifier::parse(id).ok()?;
         (host.item_key(&id) == Some(item)).then_some(*kind)
@@ -1290,6 +1316,7 @@ pub fn curve_pick_message(
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    swing_for_others(&mut lv, player);
     if lv.host.block_entity(lv.level, pos).is_none() {
         return;
     }
@@ -1335,6 +1362,395 @@ pub fn curve_pick_message(
             click_sound(&mut lv, pos, "create:controller_click", 1.0, 1.0);
         }
     }
+}
+
+/// The client's `player.swing(MAIN_HAND)` with a curve picked, which tells the server: the
+/// others see the arm swing (the player's own client swung it already).
+fn swing_for_others(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef) {
+    if let Some(living) = lv.host.living(player.entity()) {
+        let _ = living.swing(&mut *lv.host, Hand::Main, false);
+    }
+}
+
+/// The channel of a client's use of a track on a curve (`CurvedTrackInteraction.onClickInput`:
+/// `track.turn_start` and a swing, which its client tells the server of).
+pub const CURVE_TURN_START: &str = "create:curve_turn_start";
+
+/// A track item used on a curve: its swing, for the others, if the player holds track.
+pub fn turn_start_message(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    data: &[u8],
+) {
+    if !data.is_empty() {
+        return;
+    }
+    let Some(dimension) = player
+        .level(&*host)
+        .and_then(|l| l.dimension().id(&*host).map(str::to_owned))
+    else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let holds_track = items::held(&*lv.host, player, Hand::Main)
+        .and_then(|s| lv.host.item_block(s.item()))
+        .and_then(|b| crate::glue::block_in_tag(lv.host.tags(), b, "create:tracks"))
+        == Some(true);
+    if holds_track {
+        swing_for_others(&mut lv, player);
+    }
+}
+
+/// The channel of each tick a client digs at a curve (`CurvedTrackInteraction.clientTick`): the
+/// track block, asked; the dig's progress a tick, answered.
+pub const CURVE_DIG: &str = "create:curve_dig";
+
+/// A tick of digging at the curves of the track at `pos`: the player's swing for all to see
+/// (the client's `player.swing`, which the server never hears of here), and the answer of
+/// `BlockState.getDestroyProgress` for the track, which only the server can read
+/// (`PlayerRef::destroy_progress`), for a survival player's dig.
+pub fn curve_dig_message(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    data: &[u8],
+) {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let Ok(pos) = r.take::<[i32; 3]>() else {
+        return;
+    };
+    if !r.rest().is_empty() {
+        return;
+    }
+    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
+        return;
+    };
+    let Some(lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let Some(state) = lv.block_state(pos) else {
+        return;
+    };
+    if shape_of(&*lv.host, state).is_none() {
+        return;
+    }
+    if let Some(living) = lv.host.living(player.entity()) {
+        let _ = living.swing(&mut *lv.host, Hand::Main, true);
+    }
+    let level = lv.level;
+    let Some(progress) = player.destroy_progress(&mut *lv.host, level, pos, state) else {
+        return;
+    };
+    let mut w = crate::platform::wire::Writer::new();
+    w.put(&pos);
+    w.put(&progress);
+    crate::glue::net::send_to_player(lv.host, player, CURVE_DIG, &w.into_bytes());
+}
+
+/// A dig's answer: the track block and the progress a tick.
+pub fn decode_curve_dig(data: &[u8]) -> Option<([i32; 3], f32)> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let pos = r.take().ok()?;
+    let progress = r.take().ok()?;
+    r.rest().is_empty().then_some((pos, progress))
+}
+
+/// The channel of a client's curve taken up (`CurvedTrackDestroyPacket`).
+pub const CURVE_DESTROY: &str = "create:destroy_curved_track";
+
+/// A curve taken up: the track block, the curve's other end, where its sound plays (the block
+/// holding the picked point) and whether by wrench.
+pub fn encode_curve_destroy(
+    track: [i32; 3],
+    key: [i32; 3],
+    sound: [i32; 3],
+    wrench: bool,
+) -> Vec<u8> {
+    let mut w = crate::platform::wire::Writer::new();
+    for v in track.into_iter().chain(key).chain(sound) {
+        w.put(&v);
+    }
+    w.put(&wrench);
+    w.into_bytes()
+}
+
+/// A curve taken up as sent: track block, other end, sound block, wrench.
+type CurveDestroyMessage = ([i32; 3], [i32; 3], [i32; 3], bool);
+
+fn decode_curve_destroy(data: &[u8]) -> Option<CurveDestroyMessage> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let mut v = [0i32; 9];
+    for x in &mut v {
+        *x = r.take().ok()?;
+    }
+    let wrench: bool = r.take().ok()?;
+    r.rest().is_empty().then_some((
+        [v[0], v[1], v[2]],
+        [v[3], v[4], v[5]],
+        [v[6], v[7], v[8]],
+        wrench,
+    ))
+}
+
+/// The channel the server tells the clients near a curve taken up of its particles
+/// (`spawnDestroyParticles`' `sendParticles`): the block state's own particle, as each client
+/// draws it.
+pub const CURVE_PARTICLES: &str = "create:curve_destroy_particles";
+
+/// `CurvedTrackDestroyPacket` on the server (`BlockEntityConfigurationPacket.handle`, then
+/// `applySettings`): from a player not spectating or in adventure, for a loaded track block
+/// entity within `maxTrackPlacementLength + 16` of them. The curve goes from both its ends and
+/// the graph; with the wrench its items go to the player (`addItemsToPlayer`) and the wrench's
+/// sound plays, else they drop (`spawnItems`), both but in creative; then its particles and the
+/// track's break sound.
+pub fn curve_destroy_message(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    data: &[u8],
+) {
+    let Some((pos, key, sound, wrench)) = decode_curve_destroy(data) else {
+        return;
+    };
+    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let Some(dimension) = crate::glue::net::configurable(&*host, player, pos, reach) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    swing_for_others(&mut lv, player);
+    if lv.host.block_entity(lv.level, pos).is_none() {
+        return;
+    }
+    let Some(state) = lv.block_state(pos) else {
+        return;
+    };
+    if shape_of(&*lv.host, state).is_none() {
+        return;
+    }
+    let dim = lv.dim;
+    let Some(removed) = with_world(|w| w.dims[dim].track_curves.remove_curve(pos, key)).flatten()
+    else {
+        return;
+    };
+    let creative = items::creative(&*lv.host, player);
+    let at = sound.map(|v| f64::from(v) + 0.5);
+    if wrench {
+        let pitch = lv
+            .level
+            .with_random(&mut *lv.host, |r| r.next_float())
+            .map_or(0.75, |f| f * 0.5 + 0.5);
+        lv.level.play_sound(
+            &mut *lv.host,
+            "create:wrench_remove",
+            at,
+            crate::platform::SoundSource::Blocks,
+            1.0,
+            pitch,
+            None,
+        );
+        if !creative {
+            give_curve_items(&mut lv, player, &removed);
+        }
+    } else if !creative {
+        spawn_curve_items(&mut lv, &removed);
+    }
+    send_destroy_particles(&mut lv, &removed);
+    let Some(s) = HostBlockStates::block_states(&*lv.host).sound(state) else {
+        return;
+    };
+    lv.level.play_sound(
+        &mut *lv.host,
+        s.break_sound.as_str(),
+        at,
+        crate::platform::SoundSource::Blocks,
+        (s.volume + 1.0) / 2.0,
+        s.pitch * 0.8,
+        None,
+    );
+}
+
+/// `spawnDestroyParticles`: the points, to the players within 32 blocks of the curve's start.
+fn send_destroy_particles(lv: &mut ServerLevel<'_>, s: &Saved) {
+    let (track, girders) =
+        create_engine::track_target::destroy_particle_points(&s.curve(), s.girder);
+    let from = s.from.map(f64::from);
+    let near: Vec<crate::platform::PlayerRef> = lv
+        .players()
+        .into_iter()
+        .filter(|p| {
+            p.entity().position(&*lv.host).is_some_and(|q| {
+                (0..3).map(|i| (q[i] - from[i]).powi(2)).sum::<f64>() < 32.0 * 32.0
+            })
+        })
+        .collect();
+    if near.is_empty() {
+        return;
+    }
+    let flat = |v: &[[f64; 3]]| v.iter().flatten().copied().collect::<Vec<f64>>();
+    let mut w = crate::platform::wire::Writer::new();
+    w.put(&s.from);
+    w.put(&flat(&track));
+    w.put(&flat(&girders));
+    crate::glue::net::send_to_players(lv.host, &near, CURVE_PARTICLES, &w.into_bytes());
+}
+
+/// A curve taken up's particles as sent: the track block, then the track's and the girders'
+/// points.
+type CurveParticles = ([i32; 3], Vec<[f64; 3]>, Vec<[f64; 3]>);
+
+/// Reads [`CurveParticles`].
+pub fn decode_curve_particles(data: &[u8]) -> Option<CurveParticles> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let from: [i32; 3] = r.take().ok()?;
+    let track: Vec<f64> = r.take().ok()?;
+    let girders: Vec<f64> = r.take().ok()?;
+    let points = |v: Vec<f64>| -> Option<Vec<[f64; 3]>> {
+        v.len()
+            .is_multiple_of(3)
+            .then(|| v.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
+    };
+    if !r.rest().is_empty() {
+        return None;
+    }
+    Some((from, points(track)?, points(girders)?))
+}
+
+/// The channel of the client's highlight check (`TrackTargetingClient.clientTick`'s
+/// `withGraphLocation`), asked and answered.
+pub const TARGET_CHECK: &str = "create:track_target_check";
+
+/// A highlight check: the kind (station 0, signal 1, observer 2) and the target.
+pub fn encode_target_check(kind: PointKind, t: &Target) -> Vec<u8> {
+    let mut w = crate::platform::wire::Writer::new();
+    w.put(&point_kind_byte(kind));
+    put_target(&mut w, t);
+    w.into_bytes()
+}
+
+fn point_kind_byte(kind: PointKind) -> u8 {
+    match kind {
+        PointKind::Station => 0,
+        PointKind::Signal => 1,
+        PointKind::Observer => 2,
+    }
+}
+
+fn put_target(w: &mut crate::platform::wire::Writer, t: &Target) {
+    w.put(&t.track);
+    w.put(&t.front);
+    let b = t.bezier.unwrap_or(Bezier {
+        key: [0; 3],
+        segment: -1,
+    });
+    w.put(&t.bezier.is_some());
+    w.put(&b.key);
+    w.put(&b.segment);
+}
+
+fn take_target(r: &mut crate::platform::wire::Reader<'_>) -> Option<Target> {
+    let track: [i32; 3] = r.take().ok()?;
+    let front: bool = r.take().ok()?;
+    let has: bool = r.take().ok()?;
+    let key: [i32; 3] = r.take().ok()?;
+    let segment: i32 = r.take().ok()?;
+    Some(Target {
+        track,
+        front,
+        bezier: has.then_some(Bezier { key, segment }),
+    })
+}
+
+/// A highlight check as asked: the kind and the target.
+fn decode_target_check(data: &[u8]) -> Option<(PointKind, Target)> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let kind = match r.take::<u8>().ok()? {
+        0 => PointKind::Station,
+        1 => PointKind::Signal,
+        2 => PointKind::Observer,
+        _ => return None,
+    };
+    let target = take_target(&mut r)?;
+    r.rest().is_empty().then_some((kind, target))
+}
+
+/// The answer: the target asked about, and the marker's pose when it is free (`feedback` none).
+pub fn decode_target_answer(data: &[u8]) -> Option<(PointKind, Target, Option<OverlayPose>)> {
+    let mut r = crate::platform::wire::Reader::new(data);
+    let kind = match r.take::<u8>().ok()? {
+        0 => PointKind::Station,
+        1 => PointKind::Signal,
+        2 => PointKind::Observer,
+        _ => return None,
+    };
+    let target = take_target(&mut r)?;
+    let valid: bool = r.take().ok()?;
+    let pose = if valid {
+        let v: [f64; 8] = r.take().ok()?;
+        let flip: bool = r.take().ok()?;
+        Some(OverlayPose {
+            offset: [v[0], v[1], v[2]],
+            yaw: v[3],
+            pitch: v[4],
+            lift: [v[5], v[6], v[7]],
+            flip,
+        })
+    } else {
+        None
+    };
+    r.rest().is_empty().then_some((kind, target, pose))
+}
+
+/// `withGraphLocation` for the client's highlight, on the server's graph: the answer, with the
+/// marker's pose when the point is free. Only for a player holding a targeting item, within
+/// `maxTrackPlacementLength + 16` of the track.
+pub fn target_check_message(
+    host: &mut dyn ServerHost,
+    player: crate::platform::PlayerRef,
+    data: &[u8],
+) {
+    let Some((kind, target)) = decode_target_check(data) else {
+        return;
+    };
+    let reach = f64::from(track::MAX_PLACEMENT_LENGTH + 16);
+    let Some(dimension) = crate::glue::net::configurable(&*host, player, target.track, reach)
+    else {
+        return;
+    };
+    let Some(lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let holds = items::held(&*lv.host, player, Hand::Main)
+        .and_then(|s| targeting_kind(&*lv.host, s.item()));
+    if holds != Some(kind) {
+        return;
+    }
+    super::railway::railway_ready();
+    let dim = lv.dim;
+    let pose = check_pick(&lv, kind, Some(target))
+        .ok()
+        .and_then(|t| with_world(|w| super::station_draw::target_pose(w, dim, &t)).flatten());
+    let mut w = crate::platform::wire::Writer::new();
+    w.put(&point_kind_byte(kind));
+    put_target(&mut w, &target);
+    w.put(&pose.is_some());
+    if let Some(p) = pose {
+        let v = [
+            p.offset[0],
+            p.offset[1],
+            p.offset[2],
+            p.yaw,
+            p.pitch,
+            p.lift[0],
+            p.lift[1],
+            p.lift[2],
+        ];
+        w.put(&v);
+        w.put(&p.flip);
+    }
+    crate::glue::net::send_to_player(lv.host, player, TARGET_CHECK, &w.into_bytes());
 }
 
 /// A station, signal or track observer item (`TrackTargetingBlockItem`).

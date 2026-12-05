@@ -264,8 +264,18 @@ type Pointing = ([i32; 3], OverlayPose, u8);
 /// `SignalRenderer`, `TrackObserverRenderer`) written into its data where it changed; a signal
 /// that skips (`OverlayState.SKIP`) carries none.
 pub fn refresh_marks(lv: &mut ServerLevel<'_>) {
-    super::railway::railway_ready();
     let dim = lv.dim;
+    let any = with_world(|w| {
+        let r = &w.railway;
+        r.signals
+            .keys()
+            .chain(r.observers.keys())
+            .any(|p| p.dim == dim)
+    });
+    if any != Some(true) {
+        return;
+    }
+    super::railway::railway_ready();
     let marks: Vec<([i32; 3], Option<Pointing>)> = with_world(|w| {
         let r = &w.railway;
         let signals = r.signals.keys().filter(|p| p.dim == dim).map(|p| {
@@ -354,8 +364,11 @@ pub fn client_reset() {
 
 /// Each station's data written again where it changed.
 pub fn refresh(lv: &mut ServerLevel<'_>) {
-    super::railway::railway_ready();
     let dim = lv.dim;
+    if with_world(|w| w.railway.stations.keys().any(|p| p.dim == dim)) != Some(true) {
+        return;
+    }
+    super::railway::railway_ready();
     let stations: Vec<Station> = with_world(|w| {
         let r = &w.railway;
         r.stations
@@ -536,7 +549,7 @@ pub fn chunk_unloaded(chunk: [i32; 2]) {
     FLAGS.with_borrow_mut(|m| m.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (chunk[0], chunk[1])));
 }
 
-fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ModelRef> {
+pub(super) fn model(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ModelRef> {
     let id = crate::platform::Identifier::parse(id).ok()?;
     host.render_assets().model(&id).ok()
 }

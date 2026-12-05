@@ -3,15 +3,21 @@
 //! the curve segment under the crosshair at each pick (nearer than the vanilla hit, which then
 //! becomes a miss), and a use on it: a track in hand says a curve can't start there; a station,
 //! signal or observer item sends the pick to the server (`useOnCurve`,
-//! `CurvedTrackSelectionPacket`); an attack does nothing.
+//! `CurvedTrackSelectionPacket`); a wrench with sneak takes the curve up
+//! (`CurvedTrackDestroyPacket`); an attack digs at it (`clientTick`). The picked segment's outline
+//! (`TrackBlockOutline.drawCurveSelection`) and a targeting item's marker where it would go
+//! (`TrackTargetingClient`) are drawn.
 
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    ClientHost, ClientPickEvent, Compound, CrosshairTarget, Flow, Hand, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, Text,
+    ClientHost, ClientPickEvent, Compound, CrosshairTarget, Flow, Hand, HostBlockStates as _,
+    InteractionKey, InteractionKeyMappingTriggeredEvent, LightCoords, LightLayer, ModelInstance,
+    Overlay, Text, WorldDepth, WorldLine,
 };
 use create_engine::bezier::Curve;
-use create_engine::track_target::{CurvePick, pick_curves};
+use create_engine::network::{Bezier, PointKind, Target};
+use create_engine::processing::Rng;
+use create_engine::track_target::{CurvePick, OverlayPose, pick_curves, selection_edges};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -22,12 +28,48 @@ thread_local! {
     static TURNS: RefCell<Turns> = RefCell::new(HashMap::new());
     /// The last pick's curve segment (`TrackBlockOutline.result`).
     static RESULT: RefCell<Option<CurvePick>> = const { RefCell::new(None) };
+    /// The dig at a curve under way (`CurvedTrackInteraction`'s `break*` fields).
+    static DIG: RefCell<Dig> = const { RefCell::new(Dig::IDLE) };
+    /// The client's randoms for the dig's particles.
+    static RNG: RefCell<Rng> = RefCell::new(Rng::new(0x5EED_C0DE));
+    /// The marker last asked about (`TrackTargetingClient.last*`) and the server's answer: its
+    /// pose when the point is free.
+    static HOVER: RefCell<Option<Hover>> = const { RefCell::new(None) };
+}
+
+/// `breakPos`, `breakProgress`, `breakTicks` and `breakTimeout`, and the server's last answer
+/// of the track's dig progress a tick (`getDestroyProgress`).
+struct Dig {
+    pos: Option<[i32; 3]>,
+    progress: f32,
+    ticks: u32,
+    timeout: u32,
+    per_tick: Option<([i32; 3], f32)>,
+}
+
+impl Dig {
+    const IDLE: Dig = Dig {
+        pos: None,
+        progress: 0.0,
+        ticks: 0,
+        timeout: 0,
+        per_tick: None,
+    };
+}
+
+/// A marker asked about and its answer.
+struct Hover {
+    kind: PointKind,
+    target: Target,
+    pose: Option<OverlayPose>,
 }
 
 /// The world closed: nothing is drawn or picked.
 pub fn reset() {
     TURNS.with_borrow_mut(HashMap::clear);
     RESULT.set(None);
+    DIG.set(Dig::IDLE);
+    HOVER.set(None);
 }
 
 /// The track block at `pos` got data with its curves: they are kept, or dropped with none.
@@ -61,6 +103,22 @@ fn look(host: &dyn ClientHost, entity: crate::platform::EntityRef) -> Option<[f6
     Some(create_engine::place::look_angle(yaw, pitch))
 }
 
+/// `TrackBlockEntity.removeFromCurveInteraction`: a track block gone takes its curves out of the
+/// pick (the client hears of no block entity data once the block entity is gone).
+fn forget_broken(host: &dyn ClientHost) {
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    TURNS.with_borrow_mut(|t| {
+        t.retain(|pos, _| {
+            level
+                .block_state(host, *pos)
+                .and_then(|s| crate::glue::block_in_tag(host.tags(), s.block(), "create:tracks"))
+                != Some(false)
+        });
+    });
+}
+
 /// `pickCurves` at the end of each pick, for the local player as the camera: the reach is the
 /// block interaction range; a curve segment nearer than the pick's hit replaces it with a miss.
 pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
@@ -75,6 +133,7 @@ pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
     let Some(look) = look(host, entity) else {
         return;
     };
+    forget_broken(host);
     let living = host.living(entity);
     let attr = |id: &str, or: f64| {
         living
@@ -146,6 +205,7 @@ pub fn interaction_key(
                 style.color = Some("red".to_owned());
                 let line = Text::translate("create.track.turn_start", Vec::new()).with_style(style);
                 let _ = host.set_overlay_message(line, false);
+                crate::glue::net::send_to_server(host, super::tracks::CURVE_TURN_START, &[]);
                 event.swing_hand = true;
                 return Flow::Cancel;
             }
@@ -171,9 +231,302 @@ pub fn interaction_key(
                 event.swing_hand = true;
                 return Flow::Cancel;
             }
+            let wrench = crate::platform::Identifier::parse("create:wrench")
+                .ok()
+                .and_then(|id| host.item_key(&id));
+            if wrench == Some(item) && player.entity().is_shift_key_down(&*host) == Some(true) {
+                take_up(host, &found, true);
+                reset_dig(host);
+                event.swing_hand = true;
+                return Flow::Cancel;
+            }
             Flow::Continue
         }
         InteractionKey::Attack => Flow::Cancel,
         _ => Flow::Continue,
     }
+}
+
+/// `CurvedTrackDestroyPacket` of the picked curve: its sound plays at the block holding the
+/// picked point.
+fn take_up(host: &mut dyn ClientHost, found: &CurvePick, wrench: bool) {
+    let sound = found.at.map(|v| v.floor() as i32);
+    let data = super::tracks::encode_curve_destroy(found.track, found.key, sound, wrench);
+    crate::glue::net::send_to_server(host, super::tracks::CURVE_DESTROY, &data);
+}
+
+/// `resetBreakProgress`: the crack goes and the dig starts over.
+fn reset_dig(host: &mut dyn ClientHost) {
+    let pos = DIG.with_borrow_mut(|d| {
+        let pos = d.pos.take();
+        d.progress = 0.0;
+        d.ticks = 0;
+        pos
+    });
+    let (Some(pos), Some(player)) = (pos, host.local_player()) else {
+        return;
+    };
+    let id = player.entity().id() as i32;
+    if let Some(level) = host.level(host.dimension()) {
+        let _ = level.set_client_break_progress(host, id, pos, -1);
+    }
+}
+
+/// The server's answer of a dig's progress a tick at `pos`.
+pub fn dig_answered(data: &[u8]) {
+    if let Some(answer) = super::tracks::decode_curve_dig(data) {
+        DIG.with_borrow_mut(|d| d.per_tick = Some(answer));
+    }
+}
+
+/// `CurvedTrackInteraction.clientTick` and `TrackTargetingClient.clientTick`.
+pub fn tick(host: &mut dyn ClientHost) {
+    dig(host);
+    hover(host);
+}
+
+/// `CurvedTrackInteraction.clientTick`: with attack held on a picked curve, the track's hit
+/// sound every four ticks, the dig's progress (an eighth a tick in creative, else an eighth of
+/// the track's progress a tick as the server answers it), a particle of the track at the picked
+/// point, the crack and the swing (the server swings, for all to see); once whole the curve is
+/// taken up. Two ticks without, and the dig starts over.
+fn dig(host: &mut dyn ClientHost) {
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    if player.may_build(&*host) != Some(true) {
+        return;
+    }
+    let found = RESULT.with_borrow(|r| *r);
+    if let Some(found) = found
+        && crate::glue::keys::down(&*host, "key.attack")
+    {
+        let pos = found.track;
+        DIG.with_borrow_mut(|d| d.pos = Some(pos));
+        let Some(level) = host.level(host.dimension()) else {
+            return;
+        };
+        let state = level.block_state(&*host, pos);
+        let Some(state) = state.filter(|s| host.block_states().is_air(*s) == Some(false)) else {
+            reset_dig(host);
+            return;
+        };
+        let ticks = DIG.with_borrow(|d| d.ticks);
+        if ticks.is_multiple_of(4)
+            && let Some(sound) = host.block_states().sound(state)
+        {
+            let at = found.at.map(|v| v.floor() + 0.5);
+            let play = crate::platform::SoundPlay::at(
+                sound.hit.as_str(),
+                crate::platform::SoundSource::Blocks,
+                at,
+            )
+            .with_volume((sound.volume + 1.0) / 8.0)
+            .with_pitch(sound.pitch * 0.5);
+            host.play_local_sound(&play, 0);
+        }
+        let creative = player.is_creative(&*host) == Some(true);
+        let progress = DIG.with_borrow_mut(|d| {
+            d.ticks += 1;
+            d.timeout = 2;
+            d.progress += if creative {
+                0.125
+            } else {
+                d.per_tick
+                    .filter(|(p, _)| *p == pos)
+                    .map_or(0.0, |(_, f)| f / 8.0)
+            };
+            d.progress
+        });
+        let at = RNG.with_borrow_mut(|r| {
+            found
+                .at
+                .map(|v| v + f64::from((r.next_float() - 0.5) * 2.0 * 0.25))
+        });
+        let _ = level.add_terrain_particle(host, state, pos, at, [0.0; 3]);
+        let id = player.entity().id() as i32;
+        let _ = level.set_client_break_progress(host, id, pos, (progress * 10.0) as i32 - 1);
+        let mut w = crate::platform::wire::Writer::new();
+        w.put(&pos);
+        crate::glue::net::send_to_server(host, super::tracks::CURVE_DIG, &w.into_bytes());
+        if progress >= 1.0 {
+            take_up(host, &found, false);
+            reset_dig(host);
+        }
+        return;
+    }
+    let expired = DIG.with_borrow_mut(|d| {
+        if d.timeout == 0 {
+            return false;
+        }
+        d.timeout -= 1;
+        d.timeout == 0
+    });
+    if expired {
+        reset_dig(host);
+    }
+}
+
+/// A curve taken up's particles, from the server (`spawnDestroyParticles`): the track's own
+/// block particle at each point, the girders' (`metal_girder`) at theirs.
+pub fn destroy_particles(host: &mut dyn ClientHost, data: &[u8]) {
+    let Some((pos, track, girders)) = super::tracks::decode_curve_particles(data) else {
+        return;
+    };
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let girder = host.block_state_id("create:metal_girder");
+    let Some(state) = level.block_state(&*host, pos).filter(|s| {
+        crate::glue::block_in_tag(host.tags(), s.block(), "create:tracks") == Some(true)
+    }) else {
+        return;
+    };
+    for at in track {
+        let _ = level.add_terrain_particle(host, state, pos, at, [0.0; 3]);
+    }
+    if let Some(g) = girder {
+        for at in girders {
+            let _ = level.add_terrain_particle(host, g, pos, at, [0.0; 3]);
+        }
+    }
+}
+
+/// `TrackTargetingClient.clientTick`: with a station, signal or observer item in hand, the point
+/// it would go on (its own pick, else the picked curve, else the track under the crosshair),
+/// asked of the server whenever it changes.
+fn hover(host: &mut dyn ClientHost) {
+    let target = hovered(&*host);
+    let Some((kind, target)) = target else {
+        HOVER.set(None);
+        return;
+    };
+    let same = HOVER.with_borrow(|h| {
+        h.as_ref()
+            .is_some_and(|h| h.kind == kind && h.target == target)
+    });
+    if same {
+        return;
+    }
+    HOVER.set(Some(Hover {
+        kind,
+        target,
+        pose: None,
+    }));
+    let data = super::tracks::encode_target_check(kind, &target);
+    crate::glue::net::send_to_server(host, super::tracks::TARGET_CHECK, &data);
+}
+
+fn hovered(host: &dyn ClientHost) -> Option<(PointKind, Target)> {
+    let player = host.local_player()?;
+    let stack = host.living(player.entity())?.hand_item(host, Hand::Main)?;
+    let kind = super::tracks::targeting_kind(host, stack.item())?;
+    if let Some(t) = super::tracks::stack_pick(&stack) {
+        return Some((kind, t));
+    }
+    let look = look(host, player.entity())?;
+    if let Some(found) = RESULT.with_borrow(|r| *r) {
+        let d = found.direction;
+        return Some((
+            kind,
+            Target {
+                track: found.track,
+                front: look[0] * d[0] + look[1] * d[1] + look[2] * d[2] < 0.0,
+                bezier: Some(Bezier {
+                    key: found.key,
+                    segment: found.segment,
+                }),
+            },
+        ));
+    }
+    let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
+        return None;
+    };
+    let shape = super::tracks::shape_of(host, state)?;
+    Some((kind, Target::pick([pos.x, pos.y, pos.z], shape, look)?))
+}
+
+/// The server's answer to a marker asked about: kept if still the one asked.
+pub fn hover_answered(data: &[u8]) {
+    let Some((kind, target, pose)) = super::tracks::decode_target_answer(data) else {
+        return;
+    };
+    HOVER.with_borrow_mut(|h| {
+        if let Some(h) = h
+            && h.kind == kind
+            && h.target == target
+        {
+            h.pose = pose;
+        }
+    });
+}
+
+/// `TrackTargetingClient.render`: the marker at its pose, grown by a sixteenth from its bottom
+/// centre, in the track's light.
+pub fn submit_custom_geometry(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+) {
+    let Some((kind, track, pose)) = HOVER.with_borrow(|h| {
+        let h = h.as_ref()?;
+        Some((h.kind, h.target.track, h.pose?))
+    }) else {
+        return;
+    };
+    let id = match kind {
+        PointKind::Station => super::station_draw::OVERLAY,
+        PointKind::Signal => super::station_draw::SIGNAL,
+        PointKind::Observer => super::station_draw::OBSERVER,
+    };
+    let Some(model) = super::station_draw::model(host, id) else {
+        return;
+    };
+    let light = host
+        .level(host.dimension())
+        .and_then(|l| {
+            let b = l.brightness(host, LightLayer::Block, track)?;
+            let s = l.brightness(host, LightLayer::Sky, track)?;
+            LightCoords::new(b.clamp(0, 15) as u8, s.clamp(0, 15) as u8)
+        })
+        .unwrap_or(LightCoords::FULL_BRIGHT);
+    let (origin, m) =
+        create_engine::track_target::overlay_transform(track, &pose, 1.0 + 1.0 / 16.0);
+    let instance = ModelInstance::new(origin, m, 0xFFFF_FFFF, light, Overlay::NONE);
+    let _ = event.draw.draw_model_instances(model, &[instance]);
+}
+
+/// `TrackBlockOutline.drawCurveSelection`: the picked segment's box, red with a track in hand
+/// (where a curve can't start), else black; none with the GUI hidden or for a spectator.
+pub fn prepare_render_buffers(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
+) {
+    let Some(found) = RESULT.with_borrow(|r| *r) else {
+        return;
+    };
+    if host.hud_mode() != crate::platform::HudMode::AllVisible {
+        return;
+    }
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    if player.is_spectator(host) != Some(false) {
+        return;
+    }
+    let holds_track = host
+        .living(player.entity())
+        .and_then(|l| l.hand_item(host, Hand::Main))
+        .and_then(|s| host.item_block(s.item()))
+        .and_then(|b| crate::glue::block_in_tag(host.tags(), b, "create:tracks"))
+        == Some(true);
+    let color = if holds_track {
+        0x66FF_4020
+    } else {
+        0x6600_0000
+    };
+    let lines: Vec<WorldLine> = selection_edges(&found)
+        .into_iter()
+        .map(|[a, b]| WorldLine::new(a, b, color, 2.0, WorldDepth::Tested))
+        .collect();
+    crate::glue::subsystem::prepare_lines(event, &lines);
 }

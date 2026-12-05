@@ -285,6 +285,10 @@ impl Subsystem for Trains {
                 super::station_screen::client_message(host, player, data);
             }
             tracks::CURVE_PICK => tracks::curve_pick_message(host, player, data),
+            tracks::CURVE_TURN_START => tracks::turn_start_message(host, player, data),
+            tracks::CURVE_DESTROY => tracks::curve_destroy_message(host, player, data),
+            tracks::CURVE_DIG => tracks::curve_dig_message(host, player, data),
+            tracks::TARGET_CHECK => tracks::target_check_message(host, player, data),
             super::schedule_screen::CHANNEL => {
                 super::schedule_screen::client_message(host, player, data);
             }
@@ -302,6 +306,9 @@ impl Subsystem for Trains {
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
             super::station_map::CHANNEL => super::station_map::from_server(data),
+            tracks::CURVE_DIG => super::curve_pick::dig_answered(data),
+            tracks::CURVE_PARTICLES => super::curve_pick::destroy_particles(host, data),
+            tracks::TARGET_CHECK => super::curve_pick::hover_answered(data),
             _ => return false,
         }
         true
@@ -313,6 +320,7 @@ impl Subsystem for Trains {
         super::relocate::client_tick(host);
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
+        super::curve_pick::tick(host);
     }
 
     fn map_decorations(
@@ -387,14 +395,16 @@ impl Subsystem for Trains {
     ) {
         super::carriage_draw::submit_custom_geometry(host, event);
         super::structure_renderer::submit_carried_boards(host, event);
+        super::curve_pick::submit_custom_geometry(host, event);
     }
 
     fn prepare_render_buffers(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         super::relocate::prepare_render_buffers(event);
+        super::curve_pick::prepare_render_buffers(host, event);
     }
 
     /// A station's flag moving and an invalid signal's blink (`SignalRenderer`) are drawn every
