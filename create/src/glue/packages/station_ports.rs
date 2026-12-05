@@ -294,7 +294,7 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
     for car in 0..cars {
         let key = crate::glue::trains::cargo_key(train, car);
         let mut storage = crate::glue::contraptions::actors::lent_back(dim, key);
-        if storage.is_empty() {
+        if !storage.iter().any(|(_, s)| s.exposed()) {
             crate::glue::contraptions::actors::lend_storage(dim, key, storage);
             continue;
         }
@@ -310,7 +310,7 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
                     continue;
                 }
                 let mut put = false;
-                for (_, s) in storage.iter_mut() {
+                for (_, s) in storage.iter_mut().filter(|(_, s)| s.exposed()) {
                     if let Some(free) = s.iter_mut().find(|x| x.is_none()) {
                         *free = Some(stack.clone());
                         put = true;
@@ -330,7 +330,7 @@ fn mail_transfer(lv: &mut ServerLevel<'_>, station: [i32; 3], train: u32, cars: 
             }
         }
         // Export to the station.
-        for (_, s) in storage.iter_mut() {
+        for (_, s) in storage.iter_mut().filter(|(_, s)| s.exposed()) {
             for slot in s.iter_mut() {
                 let Some(stack) = slot.clone() else { continue };
                 if !is_package(lv, &stack) {
@@ -627,4 +627,68 @@ fn load(lv: &mut ServerLevel<'_>) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::contraptions::actors::{Stored, carried_storage, lend_storage};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    const STATION: [i32; 3] = [0, 64, 0];
+    const POSTBOX: [i32; 3] = [2, 64, 0];
+
+    #[test]
+    fn mail_skips_a_carriage_s_dispensers_and_droppers() {
+        isolated_assembly(
+            "glue::packages::station_ports::tests::mail_skips_a_carriage_s_dispensers_and_droppers",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let mut outgoing = s.package();
+                body::set_address(&mut outgoing, Some("elsewhere"));
+                let mut home = s.package();
+                body::set_address(&mut home, Some("home"));
+                let key = crate::glue::trains::cargo_key(7, 0);
+                let dispenser = |slots: Vec<Option<ItemStack>>| Stored {
+                    slots,
+                    internal: true,
+                };
+                let port = |buffer| StationPort {
+                    pos: POSTBOX,
+                    address: "home".into(),
+                    buffer,
+                    primed: false,
+                };
+                let postbox = || PORTS.with_borrow(|m| m[&(0, STATION)][0].buffer.clone());
+
+                let mut held = vec![None; 9];
+                held[0] = Some(home.clone());
+                PORTS.with_borrow_mut(|m| {
+                    m.insert((0, STATION), vec![port(vec![Some(outgoing.clone())])])
+                });
+                lend_storage(0, key, vec![([0, 1, 0], dispenser(held.clone()))]);
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox(), vec![Some(outgoing.clone())]);
+                assert_eq!(
+                    carried_storage(0, key),
+                    Some(vec![([0, 1, 0], dispenser(held.clone()))])
+                );
+
+                PORTS.with_borrow_mut(|m| {
+                    m.insert((0, STATION), vec![port(vec![Some(outgoing.clone()), None])])
+                });
+                let barrel: Stored = vec![None; 27].into();
+                lend_storage(
+                    0,
+                    key,
+                    vec![([0, 1, 0], dispenser(held.clone())), ([1, 1, 0], barrel)],
+                );
+                mail_transfer(&mut s.level(), STATION, 7, 1);
+                assert_eq!(postbox(), vec![None, None]);
+                let after = carried_storage(0, key).unwrap();
+                assert_eq!(after[0].1, dispenser(held));
+                assert_eq!(after[1].1.slots[0], Some(outgoing));
+            },
+        );
+    }
 }

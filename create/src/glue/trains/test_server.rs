@@ -64,6 +64,7 @@ pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false
 pub(super) const MINECART: &str = "minecraft:minecart";
 const DIAMOND: &str = "minecraft:diamond";
 pub(super) const COAL: &str = "minecraft:coal";
+const PACKAGE: &str = "create:cardboard_package_12x12";
 pub(in crate::glue) const CONTROLS: &str = "create:contraption_controls";
 pub(in crate::glue) const ROLLER: &str = "create:mechanical_roller[facing=north]";
 pub(in crate::glue) const FLUID_TANK: &str = "create:fluid_tank";
@@ -401,8 +402,15 @@ impl TestServer {
         server.fill = Some(server.state(AIR));
         // Create's data: a barrel rides as simple mounted storage.
         server.tag_block(create_engine::mounted_menu::SIMPLE_TAG, BARREL);
-        let items = [DIAMOND, COAL, AIR, "create:shaft", "create:belt_connector"]
-            .map(|id| Identifier::parse(id).unwrap());
+        let items = [
+            DIAMOND,
+            COAL,
+            AIR,
+            "create:shaft",
+            "create:belt_connector",
+            PACKAGE,
+        ]
+        .map(|id| Identifier::parse(id).unwrap());
         server.fake.registries.resolve_items(items).unwrap();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
@@ -441,6 +449,11 @@ impl TestServer {
     pub(in crate::glue) fn handlerless_barrel(&mut self, pos: [i32; 3]) {
         self.place(pos, BARREL);
         self.fake.level.block_entity(pos);
+    }
+
+    /// A package box with no address.
+    pub(in crate::glue) fn package(&self) -> ItemStack {
+        ItemStack::of(self.item_key(&Identifier::parse(PACKAGE).unwrap()).unwrap())
     }
 
     pub(in crate::glue) fn barrel(&mut self, pos: [i32; 3], count: u32) -> ItemStack {

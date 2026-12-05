@@ -547,6 +547,9 @@ fn restore_storage_to(
         return stored.into_iter().flatten().collect();
     };
     let own = own_slots(&mut *lv.host, &*items, pos);
+    if own.len() == stored.len() && set_items(lv, pos, &stored) {
+        return Vec::new();
+    }
     lv.host
         .transaction(|host, tx| {
             let mut left = Vec::new();
@@ -570,6 +573,26 @@ fn restore_storage_to(
             Ok::<Vec<ItemStack>, ()>(left)
         })
         .unwrap_or_else(|_| stored.into_iter().flatten().collect())
+}
+
+/// `SimpleMountedStorage.unmount`'s `setStackInSlot` of every slot, with no check of what a
+/// slot takes (a shulker box back inside a shulker box): the block entity's `Items` replaced.
+fn set_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], stored: &[Option<ItemStack>]) -> bool {
+    let Some(e) = lv.host.block_entity(lv.level, pos) else {
+        return false;
+    };
+    let mut items = Vec::new();
+    for (i, s) in stored.iter().enumerate() {
+        let Some(s) = s else { continue };
+        let Some(mut c) = s.to_nbt(&*lv.host) else {
+            return false;
+        };
+        c.insert("Slot".into(), Tag::Byte(i as i8));
+        items.push(Tag::Compound(c));
+    }
+    let mut data = e.data(&*lv.host).unwrap_or_default();
+    data.insert("Items".into(), Tag::List(items));
+    e.replace_data(&mut *lv.host, data) == Ok(true)
 }
 
 /// How many of `n` items neither `insert` into slot `Some(slot)` nor then into any slot (`None`,
@@ -6775,6 +6798,47 @@ mod tests {
                     let refused = restore_storage(&mut s.level(), pos, stored.slots);
                     assert!(refused.is_empty());
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_dispenser_saved_before_it_rode_as_storage_goes_back_with_its_data() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_dispenser_saved_before_it_rode_as_storage_goes_back_with_its_data",
+            || {
+                let key = [5, 64, 5];
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let lv = s.level();
+                let mut stack = Compound::new();
+                stack.insert("Slot".into(), Tag::Byte(4));
+                stack.insert("id".into(), Tag::String("minecraft:diamond".into()));
+                stack.insert("count".into(), Tag::Int(3));
+                let data =
+                    Compound::from([("Items".into(), Tag::List(vec![Tag::Compound(stack)]))]);
+                let held = Compound::from([
+                    ("data".into(), Tag::Compound(data.clone())),
+                    ("kind".into(), Tag::String("minecraft:dispenser".into())),
+                ]);
+                let block = Compound::from([
+                    ("pos".into(), Tag::IntArray(vec![0, 1, 0])),
+                    ("size".into(), Tag::Int(0)),
+                    ("items".into(), Tag::List(Vec::new())),
+                    ("held".into(), Tag::Compound(held)),
+                ]);
+                let old = Tag::List(vec![Tag::Compound(block)]);
+                storage_from_nbt(&lv, key, Some(&old));
+                assert_eq!(carried_storage(0, key), None);
+                assert_eq!(storage_to_nbt(&lv, key), Some(old));
+                let list = HELD.with_borrow_mut(|m| m.remove(&home(0, key))).unwrap();
+                let [(at, d)] = &list[..] else {
+                    panic!("one held block");
+                };
+                assert_eq!(*at, [0, 1, 0]);
+                assert_eq!(d.data, Some(data));
+                assert_eq!(d.entity_kind.as_deref(), Some("minecraft:dispenser"));
             },
         );
     }

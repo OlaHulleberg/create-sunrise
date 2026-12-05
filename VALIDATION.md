@@ -15,9 +15,11 @@ the builds named in their headings.
 
 ## Carried shulker boxes, dispensers and droppers, and a train carriage's storage open (branch `t3/mounted-storage-shulker-dispenser-carriage`) in game on Dev `814d486`
 
-The checks ran on the branch rebased onto main at #802. The in-game runs were before that rebase. #802 brought sprint
-particles, ladder and copycat bars faces, and the test server's tag faking. Of this branch's files it touched only
-`contraptions/mod.rs` (contacts) and `trains/test_server.rs` (the same tag faking, whose version this branch now uses). The runs were on 2026-12-05 of Dev `dev-2026-12-02-814d486` on the
+The checks ran on the branch rebased onto main at #801, after the fixes from #808's review. The first in-game runs
+were before the rebase onto #802 (sprint particles, ladder and copycat bars faces, the test server's tag faking; of this
+branch's files it touched only `contraptions/mod.rs` and `trains/test_server.rs`). The review's cases (the last
+three rows) ran on the branch with its fixes, rebased onto #807 (`HZ_ID=msd-review`); #801 touches none of its files
+but VALIDATION.md. The earlier runs were on 2026-12-05 of Dev `dev-2026-12-02-814d486` on the
 harness's headless Weston, with the mod staged by `hz814.sh` (`HZ_ID=msd-shulker-disp`). There were two setups: a
 single-player creative world, and a dedicated server joined by two survival players. Temporary DEBUG lines followed
 menu opens and closes and were removed before the commit. Screenshots are in
@@ -28,11 +30,11 @@ menu opens and closes and were removed before the commit. Screenshots are in
 | `create/` | `cargo-sunrise-mod-814d486 check` | Pass |
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (531 glue tests) |
-| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1426 + 1 engine tests) |
+| `create/` | `cargo +1.99.1 test` | Pass (536 glue tests) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1442 + 1 engine tests) |
 | `create/` | `cargo-sunrise-mod-814d486 build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | `create/src/engine/` | `fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (62 tests) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass (65 tests) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1 tests) |
 
 | Case | Result |
@@ -48,13 +50,17 @@ menu opens and closes and were removed before the commit. Screenshots are in
 | Both players shift-clicked the box's 20 emeralds at the same moment | A got all 20 and B none |
 | Player A teleported by the server to 7.34 blocks from the box's centre, then to 8.76 | Open at 7.34 (`07-server-open-at-7.34.png`), closed at 8.76. B's menu stayed open |
 | The motor removed while B had the box open | B's menu closed and the box was put back empty |
+| A red shulker box holding a blue shulker box (2 diamonds inside) in slot 3 and 4 emeralds, and a double chest (5 iron in the right half's slot 0, 6 gold in the left half's slot 2), glued on a bearing; the turning box clicked, then the motor removed | "Moving Red Shulker Box" showed the blue box with its diamonds (`08-nested-shulker-open.png`). Put back turned half a turn: the blue box was in slot 3 of the red one with its 2 diamonds, the emeralds in slot 5, and each chest half its own stack in its own slot. No item of theirs dropped |
+| A train at a station with a postbox joined to it (blank address, holding a package addressed `elsewhere`); on the carriage a chest with a blank-address package and a dispenser with a blank-address package in slot 4 | The postbox took the chest's package and the chest took the `elsewhere` one. The dispenser kept its package through several transfers (`09-carriage-dispenser-keeps-package.png`) and still held it after disassembly. Before the fix the unit test sees the dispenser's package go to the postbox |
 
 Not tried in game: two players on a carriage's storage (the carriage's write and rollback were tried by one player
 only), a dispenser or shulker box on a cart (the same carried-storage path as the cart's chest and barrel), the opening
-sounds (the harness has no audio device), and a menu whose slots can't be backed. That menu now closes, as it does when
-the player walks out of reach. The test server has no menu backend, so no test covers it. Differences from Create: putting a stack back inserts it through the
-block's item handler where Create sets the slot, so a shulker box inside a carried shulker box drops instead of going
-back. API_GAPS had no row for any of these.
+sounds (the harness has no audio device), and a menu whose slots can't be backed. When the open event gives a menu
+handle and its slots can't be backed, that menu is closed; with no handle there is nothing to close. The test server
+has no menu backend, so no test covers it. Not ported: Create's `fallback` mounted storage
+(`MountedItemStorageFallbackProvider.java:21-23`), which carries any other block whose item handler's class is exactly
+NeoForge's `ItemStackHandler` (`FallbackMountedStorage.java:30-31`). The mod API doesn't say what a handler's class is,
+so the port can't tell which modded blocks it would cover. API_GAPS had no row for any of these.
 
 ## Copper roof and pillar connected textures, packages taken off and hung on chains by hand (branch `t3/lane-17-copper-roof-pillar-chain`) in game on Dev `814d486`
 

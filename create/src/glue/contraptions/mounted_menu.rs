@@ -533,10 +533,7 @@ pub(crate) fn opened(
         return;
     };
     // A menu whose slots can't be backed and watched (`isMenuValid`) does not stay open.
-    let Some(menu) = event.menu.or_else(|| {
-        host.player(event.player)
-            .and_then(|p| p.container_menu(&*host))
-    }) else {
+    let Some(menu) = event.menu else {
         return;
     };
     let window = menu.container_id(&*host);
@@ -794,28 +791,40 @@ mod tests {
             || {
                 let (mut s, _world) = TestServer::with_carts(&[], |_| {});
                 let diamond = s.barrel([0, 64, 0], 1);
-                let (dim, key) = (0, [3, 64, 3]);
                 let before: Storage = vec![([0, 0, 0], vec![None; 27].into())];
-                super::super::actors::set_carried_storage(dim, key, before.clone());
-                let source = Source::Anchored { dim, key };
-                let journal = StorageJournal::of(source);
-                let write = |host: &mut dyn ServerHost, tx: &TransactionContext, keep: bool| {
-                    journal.update_snapshots(host, tx).map_err(|_| ())?;
-                    let mut changed = before.clone();
-                    changed[0].1.slots[0] = Some(diamond.clone());
-                    super::super::actors::set_carried_storage(dim, key, changed);
-                    if keep { Ok(()) } else { Err(()) }
-                };
-                let _ = s.transaction(|host, tx| write(host, tx, false));
-                assert_eq!(
-                    super::super::actors::carried_storage(dim, key),
-                    Some(before.clone())
-                );
-                let _ = s.transaction(|host, tx| write(host, tx, true));
-                assert_ne!(
-                    super::super::actors::carried_storage(dim, key),
-                    Some(before)
-                );
+                let sources = [
+                    (
+                        Source::Anchored {
+                            dim: 0,
+                            key: [3, 64, 3],
+                        },
+                        [3, 64, 3],
+                    ),
+                    (Source::Carriage { train: 4, car: 1 }, carriage_key(4, 1)),
+                ];
+                for (source, key) in sources {
+                    super::super::actors::set_carried_storage(0, key, before.clone());
+                    let journal = StorageJournal::of(source);
+                    let write = |host: &mut dyn ServerHost, tx: &TransactionContext, keep: bool| {
+                        journal.update_snapshots(host, tx).map_err(|_| ())?;
+                        let mut changed = before.clone();
+                        changed[0].1.slots[0] = Some(diamond.clone());
+                        super::super::actors::set_carried_storage(0, key, changed);
+                        if keep { Ok(()) } else { Err(()) }
+                    };
+                    let _ = s.transaction(|host, tx| write(host, tx, false));
+                    assert_eq!(
+                        super::super::actors::carried_storage(0, key),
+                        Some(before.clone()),
+                        "{source:?}"
+                    );
+                    let _ = s.transaction(|host, tx| write(host, tx, true));
+                    assert_ne!(
+                        super::super::actors::carried_storage(0, key),
+                        Some(before.clone()),
+                        "{source:?}"
+                    );
+                }
             },
         );
     }
