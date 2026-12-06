@@ -4,10 +4,10 @@
 //!
 //! A send the connection cannot take now (backpressure) waits in an outbox, per player in the
 //! order sent, and goes first at the next level tick. Create sends through the connection and has
-//! no such queue, so its bound is the port's own: past [`MAX_WAITING`] bytes the player's stream
-//! is broken, so their client is disconnected and what waited is dropped; joining again, it
-//! learns the world as any new client does. A send of a whole state (`send_latest_to_players`)
-//! replaces the one of the same state still waiting.
+//! no such queue, so its bounds are the port's own: past [`MAX_WAITING`] bytes for a player, or
+//! [`MAX_WAITING_ALL`] for everyone, the biggest backlog's stream can't be kept in order, so that
+//! player is disconnected and what waited for them is dropped. A send of a whole state
+//! (`send_latest_to_players`) replaces the one of the same state still waiting.
 
 use super::subsystem::Subsystem;
 use crate::platform::{
@@ -130,34 +130,76 @@ pub fn register(r: &mut dyn Registrar, systems: &'static [&'static dyn Subsystem
 /// one that stopped reading costs the server a bounded amount for as long as it stays.
 const MAX_WAITING: usize = 4 * MAX_BODY;
 
-/// A send waiting for its player's connection, with the state it carries whole, if any: the
-/// channel and the sender's key, joined.
+/// The most bytes that may wait for everyone: eight players at the cap. Past it, backlogs are
+/// building server-wide and the biggest goes first.
+const MAX_WAITING_ALL: usize = 8 * MAX_WAITING;
+
+/// A send waiting for its player's connection: its bytes and the key of the whole state it
+/// carries, if any (the channel and the sender's key, joined); both none once a later send of
+/// the same state replaced it.
 struct Waiting {
-    bytes: PayloadBytes,
+    bytes: Option<PayloadBytes>,
     state: Option<Vec<u8>>,
 }
 
-/// What waits for one player, oldest first, and its size.
+impl Waiting {
+    /// What it holds, the slot included.
+    fn held(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.bytes.as_ref().map_or(0, |b| b.0.len())
+            + self.state.as_ref().map_or(0, Vec::len)
+    }
+}
+
+/// What waits for one player, oldest first, with all it holds and the place of the latest send
+/// of each state. Places count every send queued, so the front's is `head`.
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Waiting>,
+    head: usize,
     bytes: usize,
+    latest: HashMap<Vec<u8>, usize>,
 }
 
 impl Queue {
-    fn push(&mut self, w: Waiting) {
-        if let Some(state) = &w.state {
-            let bytes = &mut self.bytes;
-            self.waiting.retain(|old| {
-                let stale = old.state.as_ref() == Some(state);
-                if stale {
-                    *bytes -= old.bytes.0.len();
-                }
-                !stale
-            });
+    fn push(&mut self, bytes: PayloadBytes, state: Option<Vec<u8>>) {
+        if let Some(key) = &state {
+            let place = self.head + self.waiting.len();
+            if let Some(old) = self.latest.insert(key.clone(), place) {
+                let old = &mut self.waiting[old - self.head];
+                let before = old.held();
+                old.bytes = None;
+                old.state = None;
+                self.bytes -= before - old.held();
+            }
         }
-        self.bytes += w.bytes.0.len();
+        let w = Waiting {
+            bytes: Some(bytes),
+            state,
+        };
+        self.bytes += w.held();
         self.waiting.push_back(w);
+    }
+
+    /// The oldest send still live, the replaced ones before it dropped.
+    fn front(&mut self) -> Option<&PayloadBytes> {
+        while self.waiting.front().is_some_and(|w| w.bytes.is_none()) {
+            self.pop();
+        }
+        self.waiting.front().and_then(|w| w.bytes.as_ref())
+    }
+
+    fn pop(&mut self) {
+        let Some(w) = self.waiting.pop_front() else {
+            return;
+        };
+        if let Some(key) = &w.state
+            && self.latest.get(key) == Some(&self.head)
+        {
+            self.latest.remove(key);
+        }
+        self.head += 1;
+        self.bytes -= w.held();
     }
 }
 
@@ -166,49 +208,57 @@ thread_local! {
     static OUTBOX: RefCell<HashMap<u128, Queue>> = RefCell::new(HashMap::new());
 }
 
-fn try_send(
-    host: &mut dyn ServerHost,
-    player: PlayerRef,
-    bytes: PayloadBytes,
-) -> Result<(), PayloadBytes> {
-    let kept = PayloadBytes(bytes.0.clone());
-    match player.send_payload(host, &id(), bytes) {
-        Err(PayloadSendError::Backpressure) => Err(kept),
-        // A player who left, or a client without Create, just misses it.
-        _ => Ok(()),
-    }
+/// Whether the connection took `bytes`. A player who left, or a client without Create, just
+/// misses it.
+fn try_send(host: &mut dyn ServerHost, player: PlayerRef, bytes: &PayloadBytes) -> bool {
+    let sent = player.send_payload(host, &id(), PayloadBytes(bytes.0.clone()));
+    !matches!(sent, Err(PayloadSendError::Backpressure))
 }
 
-fn send(host: &mut dyn ServerHost, player: PlayerRef, w: Waiting) {
+fn send(host: &mut dyn ServerHost, player: PlayerRef, bytes: PayloadBytes, state: Option<Vec<u8>>) {
     let key = player.uuid();
     let waiting = OUTBOX.with_borrow(|o| o.get(&key).is_some_and(|q| !q.waiting.is_empty()));
-    let w = if waiting {
-        w
-    } else {
-        match try_send(host, player, w.bytes) {
-            Ok(()) => return,
-            Err(bytes) => Waiting { bytes, ..w },
-        }
-    };
-    let over = OUTBOX.with_borrow_mut(|o| {
-        let q = o.entry(key).or_default();
-        q.push(w);
-        (q.bytes > MAX_WAITING).then(|| o.remove(&key).map_or(0, |q| q.bytes))
-    });
-    if let Some(dropped) = over {
-        // The single-player owner can't be disconnected: their client goes on without it.
+    if !waiting && try_send(host, player, &bytes) {
+        return;
+    }
+    OUTBOX.with_borrow_mut(|o| o.entry(key).or_default().push(bytes, state));
+    trim(host);
+}
+
+/// Disconnects players, the biggest backlog first, and drops what waited for them, until each
+/// backlog is within `MAX_WAITING` and all within `MAX_WAITING_ALL`. A player who can't be
+/// disconnected (the single-player owner) keeps theirs, and it leaves the total: their
+/// connection is local, so only their own memory is at stake.
+fn trim(host: &mut dyn ServerHost) {
+    let mut kept: Vec<u128> = Vec::new();
+    loop {
+        let biggest = OUTBOX.with_borrow(|o| {
+            let rest = || o.iter().filter(|(k, _)| !kept.contains(k));
+            let total: usize = rest().map(|(_, q)| q.bytes).sum();
+            rest()
+                .max_by_key(|(_, q)| q.bytes)
+                .filter(|(_, q)| q.bytes > MAX_WAITING || total > MAX_WAITING_ALL)
+                .map(|(&k, _)| k)
+        });
+        let Some(uuid) = biggest else {
+            return;
+        };
         let reason = Text::literal("Create: the connection fell too far behind the server");
-        let disconnected = player.disconnect(host, reason).unwrap_or(false);
-        crate::create_log!(
-            "[create] {dropped} bytes waited for {key:032x}: dropped (disconnected: {disconnected})"
-        );
+        let disconnected = host
+            .player(uuid)
+            .is_some_and(|p| p.disconnect(host, reason).unwrap_or(false));
+        if disconnected {
+            let dropped = OUTBOX.with_borrow_mut(|o| o.remove(&uuid).map_or(0, |q| q.bytes));
+            crate::create_log!("[create] {dropped} bytes waited for {uuid:032x}: disconnected");
+        } else {
+            kept.push(uuid);
+        }
     }
 }
 
 /// Sends `data` on `channel` to `player`'s client, after whatever already waits for them.
 pub fn send_to_player(host: &mut dyn ServerHost, player: PlayerRef, channel: &str, data: &[u8]) {
-    let bytes = encode(channel, data);
-    send(host, player, Waiting { bytes, state: None });
+    send(host, player, encode(channel, data), None);
 }
 
 /// Sends `data` on `channel` to each of `players`.
@@ -234,9 +284,7 @@ pub fn send_latest_to_players(
 ) {
     let state = [channel.as_bytes(), &[0], key].concat();
     for &p in players {
-        let bytes = encode(channel, data);
-        let state = Some(state.clone());
-        send(host, p, Waiting { bytes, state });
+        send(host, p, encode(channel, data), Some(state.clone()));
     }
 }
 
@@ -250,13 +298,11 @@ pub fn flush(host: &mut dyn ServerHost) {
         let Some(player) = host.player(uuid) else {
             return false;
         };
-        while let Some(Waiting { bytes, state }) = queue.waiting.pop_front() {
-            let len = bytes.0.len();
-            if let Err(bytes) = try_send(host, player, bytes) {
-                queue.waiting.push_front(Waiting { bytes, state });
+        while let Some(bytes) = queue.front() {
+            if !try_send(host, player, bytes) {
                 return true;
             }
-            queue.bytes -= len;
+            queue.pop();
         }
         false
     });
@@ -265,7 +311,9 @@ pub fn flush(host: &mut dyn ServerHost) {
         for (k, q) in std::mem::take(o) {
             let queue = outbox.entry(k).or_default();
             for w in q.waiting {
-                queue.push(w);
+                if let Some(bytes) = w.bytes {
+                    queue.push(bytes, w.state);
+                }
             }
         }
         *o = outbox;
@@ -328,12 +376,14 @@ mod tests {
         TextFormError,
     };
 
-    /// One player's connection: it takes `room` more bytes, then pushes back.
+    /// The players' connections: together they take `room` more bytes, then push back. `owner`
+    /// can't be disconnected, as the single-player owner.
     struct Link {
-        player: PlayerRef,
+        players: Vec<PlayerRef>,
+        owner: Option<u128>,
         room: usize,
-        delivered: Vec<(String, Vec<u8>)>,
-        disconnects: u32,
+        delivered: Vec<(u128, String, Vec<u8>)>,
+        disconnected: Vec<u128>,
     }
 
     crate::platform::__mod_api_impl_host_areas!(Link, except(players));
@@ -354,13 +404,13 @@ mod tests {
     impl BackendMut for Link {}
     impl PlayersHost for Link {
         fn player(&self, uuid: u128) -> Option<PlayerRef> {
-            (uuid == self.player.uuid()).then_some(self.player)
+            self.players.iter().copied().find(|p| p.uuid() == uuid)
         }
     }
     impl PayloadsBackendMut for Link {
         fn player_send_payload(
             &mut self,
-            _: PlayerRef,
+            player: PlayerRef,
             id: &PayloadId,
             bytes: PayloadBytes,
         ) -> Result<PayloadAccepted, PayloadSendError> {
@@ -369,7 +419,8 @@ mod tests {
                 return Err(PayloadSendError::Backpressure);
             }
             self.room -= bytes.0.len();
-            self.delivered.push(decode(&bytes.0).unwrap());
+            let (channel, data) = decode(&bytes.0).unwrap();
+            self.delivered.push((player.uuid(), channel, data));
             Ok(PayloadAccepted::Queued)
         }
         fn player_send_bundled_payloads(
@@ -381,65 +432,114 @@ mod tests {
         }
     }
     impl PlayerSessionBackendMut for Link {
-        fn player_disconnect(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
-            self.disconnects += 1;
+        fn player_disconnect(&mut self, player: PlayerRef, _: Text) -> Result<bool, TextFormError> {
+            if self.owner == Some(player.uuid()) {
+                return Ok(false);
+            }
+            self.disconnected.push(player.uuid());
             Ok(true)
         }
     }
 
-    /// A connection that takes nothing yet.
-    fn stalled() -> Link {
+    /// Connections for players 1 to `n` that take nothing yet.
+    fn stalled(n: u128) -> Link {
         clear();
         let mut fixture = FakeHost::new();
-        fixture.join(1, 1);
+        for uuid in 1..=n {
+            fixture.join(uuid, uuid as u32);
+        }
         Link {
-            player: fixture.player(1).unwrap(),
+            players: (1..=n).map(|uuid| fixture.player(uuid).unwrap()).collect(),
+            owner: None,
             room: 0,
             delivered: Vec::new(),
-            disconnects: 0,
+            disconnected: Vec::new(),
         }
+    }
+
+    /// 64 KiB: sixty-four of them waiting, with their channel and slots, pass `MAX_WAITING`.
+    const CHUNK: [u8; 64 * 1024] = [7; 64 * 1024];
+
+    fn bytes_to(host: &Link, uuid: u128) -> usize {
+        host.delivered
+            .iter()
+            .filter(|(to, _, _)| *to == uuid)
+            .map(|(_, _, d)| d.len())
+            .sum()
     }
 
     #[test]
     fn a_client_that_stops_reading_is_disconnected_and_its_backlog_stays_under_the_cap() {
-        let mut host = stalled();
-        let player = host.player;
-        let chunk = vec![7; 64 * 1024];
-        for _ in 0..3 * MAX_WAITING / 2 / chunk.len() {
-            send_to_player(&mut host, player, "create:depot", &chunk);
+        let mut host = stalled(1);
+        let player = host.players[0];
+        for _ in 0..96 {
+            send_to_player(&mut host, player, "create:depot", &CHUNK);
         }
-        assert_eq!(host.disconnects, 1);
+        assert_eq!(host.disconnected, [1]);
         host.room = usize::MAX;
         flush(&mut host);
-        let delivered: usize = host.delivered.iter().map(|(_, d)| d.len()).sum();
-        assert!(
-            delivered > 0 && delivered <= MAX_WAITING,
-            "{delivered} bytes waited"
-        );
+        // What came after the disconnect, until the connection closes.
+        assert_eq!(bytes_to(&host, 1), 32 * CHUNK.len());
+    }
+
+    #[test]
+    fn the_owner_who_cant_be_disconnected_keeps_their_backlog() {
+        let mut host = stalled(1);
+        host.owner = Some(1);
+        let player = host.players[0];
+        for _ in 0..96 {
+            send_to_player(&mut host, player, "create:depot", &CHUNK);
+        }
+        host.room = usize::MAX;
+        flush(&mut host);
+        assert_eq!(bytes_to(&host, 1), 96 * CHUNK.len());
+        assert!(host.disconnected.is_empty());
+    }
+
+    #[test]
+    fn past_the_total_cap_the_biggest_backlog_is_dropped() {
+        let mut host = stalled(10);
+        let players = host.players.clone();
+        // 62 chunks for player 1, then 56 for each of players 2 to 10: the 512th chunk, the
+        // second to player 10, passes `MAX_WAITING_ALL` with every backlog under `MAX_WAITING`.
+        for (k, &p) in players.iter().enumerate() {
+            let chunks = if k == 0 { 62 } else { 56 };
+            for _ in 0..chunks {
+                send_to_player(&mut host, p, "create:depot", &CHUNK);
+            }
+        }
+        assert_eq!(host.disconnected, [1]);
+        host.room = usize::MAX;
+        flush(&mut host);
+        assert_eq!(bytes_to(&host, 1), 0);
+        for uuid in 2..=10 {
+            assert_eq!(bytes_to(&host, uuid), 56 * CHUNK.len());
+        }
     }
 
     #[test]
     fn a_whole_state_replaces_its_send_still_waiting_and_the_rest_keeps_its_order() {
-        let mut host = stalled();
-        let players = [host.player];
+        let mut host = stalled(1);
+        let players = [host.players[0]];
         send_to_player(&mut host, players[0], "create:depot", &[1]);
         send_latest_to_players(&mut host, &players, "create:train", &[5], &[10]);
         send_latest_to_players(&mut host, &players, "create:train", &[6], &[20]);
         send_to_player(&mut host, players[0], "create:depot", &[2]);
         send_latest_to_players(&mut host, &players, "create:train", &[5], &[11]);
+        send_latest_to_players(&mut host, &players, "create:train", &[5], &[12]);
         host.room = usize::MAX;
         flush(&mut host);
-        let sent = |channel: &str, data: u8| (channel.to_owned(), vec![data]);
+        let sent = |channel: &str, data: u8| (1, channel.to_owned(), vec![data]);
         assert_eq!(
             host.delivered,
             [
                 sent("create:depot", 1),
                 sent("create:train", 20),
                 sent("create:depot", 2),
-                sent("create:train", 11),
+                sent("create:train", 12),
             ]
         );
-        assert_eq!(host.disconnects, 0);
+        assert!(host.disconnected.is_empty());
     }
 
     #[test]

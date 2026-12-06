@@ -2517,7 +2517,8 @@ fn send_chains(
     for &pos in conveyors {
         let drawn = with(dim, |pk| pk.chains.drawn(pos, |s| s.item().name(&*host)));
         let data = chain::encode(pos, &drawn);
-        net::send_to_players(host, players, chain::CHANNEL, &data);
+        let key: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+        net::send_latest_to_players(host, players, chain::CHANNEL, &key, &data);
     }
 }
 

@@ -1961,7 +1961,7 @@ pub(super) fn advertise_clipboards(lv: &mut ServerLevel<'_>) {
             put_str(&mut m, a);
         }
         TOLD.with_borrow_mut(|t| t.insert(uuid, addresses));
-        net::send_to_player(lv.host, player, NEARBY_CHANNEL, &m);
+        net::send_latest_to_players(lv.host, &[player], NEARBY_CHANNEL, &[], &m);
     }
 }
 
