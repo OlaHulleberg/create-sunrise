@@ -320,6 +320,7 @@ pub fn configurable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
     use crate::platform::prelude::*;
     use crate::platform::testing::FakeHost;
     use crate::platform::{
