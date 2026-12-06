@@ -377,7 +377,7 @@ pub fn from_server(data: &[u8]) {
 
 /// Sends the table to a player who joined.
 pub fn send_all(host: &mut dyn ServerHost, player: PlayerRef) {
-    net::send_to_player(host, player, CHANNEL, &encode());
+    net::send_latest_to_players(host, &[player], CHANNEL, &[], &encode());
 }
 
 /// Sends the table to every player after a change or a load, reading the centre and scale of
@@ -400,7 +400,7 @@ pub fn broadcast(lv: &mut ServerLevel<'_>) {
         }
     }
     let players = lv.host.players().server_players();
-    net::send_to_players(lv.host, &players, CHANNEL, &encode());
+    net::send_latest_to_players(lv.host, &players, CHANNEL, &[], &encode());
 }
 
 /// `addStationMarker`'s decorations on the map being drawn, placed by the server.

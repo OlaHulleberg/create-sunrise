@@ -485,7 +485,7 @@ fn sync_player(host: &mut dyn ServerHost, player: PlayerRef, force: bool) {
         true
     });
     if changed {
-        net::send_to_player(host, player, MIRRORS, &encode(&now));
+        net::send_latest_to_players(host, &[player], MIRRORS, &[], &encode(&now));
     }
 }
 

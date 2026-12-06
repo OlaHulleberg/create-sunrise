@@ -1750,7 +1750,8 @@ pub fn target_check_message(
         w.put(&v);
         w.put(&p.flip);
     }
-    crate::glue::net::send_to_player(lv.host, player, TARGET_CHECK, &w.into_bytes());
+    let data = w.into_bytes();
+    crate::glue::net::send_latest_to_players(lv.host, &[player], TARGET_CHECK, &[], &data);
 }
 
 /// A station, signal or track observer item (`TrackTargetingBlockItem`).

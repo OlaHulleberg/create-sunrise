@@ -118,7 +118,7 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
     }
     SENT.with_borrow_mut(|s| s.insert(dim, data.clone()));
     let players = lv.players();
-    net::send_to_players(lv.host, &players, CHANNEL, &data);
+    net::send_latest_to_players(lv.host, &players, CHANNEL, &[], &data);
 }
 
 pub fn server_message(data: &[u8]) {

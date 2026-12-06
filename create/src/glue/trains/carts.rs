@@ -3220,10 +3220,11 @@ fn tell_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) {
         return;
     }
     let players = lv.players();
-    net::send_to_players(
+    net::send_latest_to_players(
         lv.host,
         &players,
         coupling_draw::CHANNEL,
+        &[],
         &coupling_draw::encode(&pairs),
     );
     CARTS.with_borrow_mut(|c| c.told.insert(dim, (pairs, tick)));
