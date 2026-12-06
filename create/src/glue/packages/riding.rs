@@ -507,7 +507,7 @@ fn sync(host: &mut dyn ServerHost) {
         }
     }
     let players = host.players().server_players();
-    net::send_to_players(host, &players, CHANNEL, &m);
+    net::send_latest_to_players(host, &players, CHANNEL, &[], &m);
 }
 
 /// `ServerChainConveyorHandler.tick` and `ServerSpeedProvider.serverTick`, after each server

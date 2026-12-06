@@ -73,7 +73,7 @@ fn tell_currents(lv: &mut ServerLevel<'_>) {
     });
     let players = lv.players();
     if changed && !players.is_empty() {
-        net::send_to_players(&mut *lv.host, &players, super::air::CHANNEL, &data);
+        net::send_latest_to_players(&mut *lv.host, &players, super::air::CHANNEL, &[], &data);
     }
 }
 
@@ -87,7 +87,7 @@ pub(super) fn send_level_currents(host: &mut dyn ServerHost, player: PlayerRef) 
     else {
         return;
     };
-    net::send_to_players(host, &[player], super::air::CHANNEL, &currents(dim));
+    net::send_latest_to_players(host, &[player], super::air::CHANNEL, &[], &currents(dim));
 }
 
 fn particle_random() -> f32 {

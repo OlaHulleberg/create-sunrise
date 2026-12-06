@@ -583,7 +583,12 @@ fn send_trains_to(lv: &mut ServerLevel<'_>, players: &[PlayerRef], ids: &[u32], 
                 net::send_to_players(lv.host, players, STATES_CHANNEL, &names);
             }
         }
-        net::send_to_players(lv.host, players, TRAIN_CHANNEL, &m.encode());
+        if m.blocks.is_some() {
+            net::send_to_players(lv.host, players, TRAIN_CHANNEL, &m.encode());
+        } else {
+            let id = m.id.to_le_bytes();
+            net::send_latest_to_players(lv.host, players, TRAIN_CHANNEL, &id, &m.encode());
+        }
     }
 }
 

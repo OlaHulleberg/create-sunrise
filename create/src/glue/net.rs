@@ -3,12 +3,16 @@
 //! the engine's encoders keep their channels and the glue declares one payload.
 //!
 //! A send the connection cannot take now (backpressure) waits in an outbox, per player in the
-//! order sent, and goes first at the next level tick.
+//! order sent, and goes first at the next level tick. Create sends through the connection and has
+//! no such queue, so its bound is the port's own: past [`MAX_WAITING`] bytes the player's stream
+//! is broken, so their client is disconnected and what waited is dropped; joining again, it
+//! learns the world as any new client does. A send of a whole state (`send_latest_to_players`)
+//! replaces the one of the same state still waiting.
 
 use super::subsystem::Subsystem;
 use crate::platform::{
     ClientHost, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError, PayloadId,
-    PayloadSendError, PlayerRef, Registrar, ServerHost,
+    PayloadSendError, PlayerRef, Registrar, ServerHost, Text,
     wire::{Reader, Writer},
 };
 use std::cell::RefCell;
@@ -121,9 +125,45 @@ pub fn register(r: &mut dyn Registrar, systems: &'static [&'static dyn Subsystem
     );
 }
 
+/// The most bytes that may wait for one player: four of the largest message (`MAX_BODY`, the
+/// 1 MiB of vanilla's custom payload), so a client a few full messages behind catches up, while
+/// one that stopped reading costs the server a bounded amount for as long as it stays.
+const MAX_WAITING: usize = 4 * MAX_BODY;
+
+/// A send waiting for its player's connection, with the state it carries whole, if any: the
+/// channel and the sender's key, joined.
+struct Waiting {
+    bytes: PayloadBytes,
+    state: Option<Vec<u8>>,
+}
+
+/// What waits for one player, oldest first, and its size.
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Waiting>,
+    bytes: usize,
+}
+
+impl Queue {
+    fn push(&mut self, w: Waiting) {
+        if let Some(state) = &w.state {
+            let bytes = &mut self.bytes;
+            self.waiting.retain(|old| {
+                let stale = old.state.as_ref() == Some(state);
+                if stale {
+                    *bytes -= old.bytes.0.len();
+                }
+                !stale
+            });
+        }
+        self.bytes += w.bytes.0.len();
+        self.waiting.push_back(w);
+    }
+}
+
 thread_local! {
-    /// What waits for each player, oldest first.
-    static OUTBOX: RefCell<HashMap<u128, VecDeque<PayloadBytes>>> = RefCell::new(HashMap::new());
+    /// What waits for each player.
+    static OUTBOX: RefCell<HashMap<u128, Queue>> = RefCell::new(HashMap::new());
 }
 
 fn try_send(
@@ -139,18 +179,36 @@ fn try_send(
     }
 }
 
+fn send(host: &mut dyn ServerHost, player: PlayerRef, w: Waiting) {
+    let key = player.uuid();
+    let waiting = OUTBOX.with_borrow(|o| o.get(&key).is_some_and(|q| !q.waiting.is_empty()));
+    let w = if waiting {
+        w
+    } else {
+        match try_send(host, player, w.bytes) {
+            Ok(()) => return,
+            Err(bytes) => Waiting { bytes, ..w },
+        }
+    };
+    let over = OUTBOX.with_borrow_mut(|o| {
+        let q = o.entry(key).or_default();
+        q.push(w);
+        (q.bytes > MAX_WAITING).then(|| o.remove(&key).map_or(0, |q| q.bytes))
+    });
+    if let Some(dropped) = over {
+        // The single-player owner can't be disconnected: their client goes on without it.
+        let reason = Text::literal("Create: the connection fell too far behind the server");
+        let disconnected = player.disconnect(host, reason).unwrap_or(false);
+        crate::create_log!(
+            "[create] {dropped} bytes waited for {key:032x}: dropped (disconnected: {disconnected})"
+        );
+    }
+}
+
 /// Sends `data` on `channel` to `player`'s client, after whatever already waits for them.
 pub fn send_to_player(host: &mut dyn ServerHost, player: PlayerRef, channel: &str, data: &[u8]) {
     let bytes = encode(channel, data);
-    let key = player.uuid();
-    let waiting = OUTBOX.with_borrow(|o| o.get(&key).is_some_and(|q| !q.is_empty()));
-    if waiting {
-        OUTBOX.with_borrow_mut(|o| o.entry(key).or_default().push_back(bytes));
-        return;
-    }
-    if let Err(kept) = try_send(host, player, bytes) {
-        OUTBOX.with_borrow_mut(|o| o.entry(key).or_default().push_back(kept));
-    }
+    send(host, player, Waiting { bytes, state: None });
 }
 
 /// Sends `data` on `channel` to each of `players`.
@@ -165,6 +223,23 @@ pub fn send_to_players(
     }
 }
 
+/// Sends `data`, the whole of the state `key` names on `channel`, to each of `players`: an
+/// earlier send of that state still waiting for one of them is dropped, as this one replaces it.
+pub fn send_latest_to_players(
+    host: &mut dyn ServerHost,
+    players: &[PlayerRef],
+    channel: &str,
+    key: &[u8],
+    data: &[u8],
+) {
+    let state = [channel.as_bytes(), &[0], key].concat();
+    for &p in players {
+        let bytes = encode(channel, data);
+        let state = Some(state.clone());
+        send(host, p, Waiting { bytes, state });
+    }
+}
+
 /// Sends what waits, in order, as far as each connection takes it.
 pub fn flush(host: &mut dyn ServerHost) {
     if OUTBOX.with_borrow(HashMap::is_empty) {
@@ -175,18 +250,23 @@ pub fn flush(host: &mut dyn ServerHost) {
         let Some(player) = host.player(uuid) else {
             return false;
         };
-        while let Some(bytes) = queue.pop_front() {
-            if let Err(kept) = try_send(host, player, bytes) {
-                queue.push_front(kept);
+        while let Some(Waiting { bytes, state }) = queue.waiting.pop_front() {
+            let len = bytes.0.len();
+            if let Err(bytes) = try_send(host, player, bytes) {
+                queue.waiting.push_front(Waiting { bytes, state });
                 return true;
             }
+            queue.bytes -= len;
         }
         false
     });
     OUTBOX.with_borrow_mut(|o| {
         // Sends made while flushing queued behind what was waiting.
-        for (k, mut q) in std::mem::take(o) {
-            outbox.entry(k).or_default().append(&mut q);
+        for (k, q) in std::mem::take(o) {
+            let queue = outbox.entry(k).or_default();
+            for w in q.waiting {
+                queue.push(w);
+            }
         }
         *o = outbox;
     });
@@ -239,7 +319,127 @@ pub fn configurable(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::*;
+    use crate::platform::prelude::*;
+    use crate::platform::testing::FakeHost;
+    use crate::platform::{
+        Backend, BackendMut, BackendMutRef, BackendRef, Host, PayloadAccepted, PayloadBundle,
+        TextFormError,
+    };
+
+    /// One player's connection: it takes `room` more bytes, then pushes back.
+    struct Link {
+        player: PlayerRef,
+        room: usize,
+        delivered: Vec<(String, Vec<u8>)>,
+        disconnects: u32,
+    }
+
+    crate::platform::__mod_api_impl_host_areas!(Link, except(players));
+    crate::platform::__mod_api_impl_server_host_areas!(Link);
+    crate::platform::__mod_api_impl_backend_areas!(Link);
+    crate::platform::__mod_api_impl_backend_mut_areas!(Link, except(payloads, player_session));
+    impl Host for Link {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(BackendRef::of(self))
+        }
+    }
+    impl ServerHost for Link {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(BackendMutRef::of(self))
+        }
+    }
+    impl Backend for Link {}
+    impl BackendMut for Link {}
+    impl PlayersHost for Link {
+        fn player(&self, uuid: u128) -> Option<PlayerRef> {
+            (uuid == self.player.uuid()).then_some(self.player)
+        }
+    }
+    impl PayloadsBackendMut for Link {
+        fn player_send_payload(
+            &mut self,
+            _: PlayerRef,
+            id: &PayloadId,
+            bytes: PayloadBytes,
+        ) -> Result<PayloadAccepted, PayloadSendError> {
+            assert_eq!(id.0, PAYLOAD);
+            if bytes.0.len() > self.room {
+                return Err(PayloadSendError::Backpressure);
+            }
+            self.room -= bytes.0.len();
+            self.delivered.push(decode(&bytes.0).unwrap());
+            Ok(PayloadAccepted::Queued)
+        }
+        fn player_send_bundled_payloads(
+            &mut self,
+            _: PlayerRef,
+            _: &PayloadBundle,
+        ) -> Result<PayloadAccepted, PayloadSendError> {
+            Err(PayloadSendError::Disconnected)
+        }
+    }
+    impl PlayerSessionBackendMut for Link {
+        fn player_disconnect(&mut self, _: PlayerRef, _: Text) -> Result<bool, TextFormError> {
+            self.disconnects += 1;
+            Ok(true)
+        }
+    }
+
+    /// A connection that takes nothing yet.
+    fn stalled() -> Link {
+        clear();
+        let mut fixture = FakeHost::new();
+        fixture.join(1, 1);
+        Link {
+            player: fixture.player(1).unwrap(),
+            room: 0,
+            delivered: Vec::new(),
+            disconnects: 0,
+        }
+    }
+
+    #[test]
+    fn a_client_that_stops_reading_is_disconnected_and_its_backlog_stays_under_the_cap() {
+        let mut host = stalled();
+        let player = host.player;
+        let chunk = vec![7; 64 * 1024];
+        for _ in 0..3 * MAX_WAITING / 2 / chunk.len() {
+            send_to_player(&mut host, player, "create:depot", &chunk);
+        }
+        assert_eq!(host.disconnects, 1);
+        host.room = usize::MAX;
+        flush(&mut host);
+        let delivered: usize = host.delivered.iter().map(|(_, d)| d.len()).sum();
+        assert!(
+            delivered > 0 && delivered <= MAX_WAITING,
+            "{delivered} bytes waited"
+        );
+    }
+
+    #[test]
+    fn a_whole_state_replaces_its_send_still_waiting_and_the_rest_keeps_its_order() {
+        let mut host = stalled();
+        let players = [host.player];
+        send_to_player(&mut host, players[0], "create:depot", &[1]);
+        send_latest_to_players(&mut host, &players, "create:train", &[5], &[10]);
+        send_latest_to_players(&mut host, &players, "create:train", &[6], &[20]);
+        send_to_player(&mut host, players[0], "create:depot", &[2]);
+        send_latest_to_players(&mut host, &players, "create:train", &[5], &[11]);
+        host.room = usize::MAX;
+        flush(&mut host);
+        let sent = |channel: &str, data: u8| (channel.to_owned(), vec![data]);
+        assert_eq!(
+            host.delivered,
+            [
+                sent("create:depot", 1),
+                sent("create:train", 20),
+                sent("create:depot", 2),
+                sent("create:train", 11),
+            ]
+        );
+        assert_eq!(host.disconnects, 0);
+    }
 
     #[test]
     fn messages_keep_their_channel_and_bytes() {
