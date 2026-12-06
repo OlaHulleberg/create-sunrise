@@ -48,6 +48,15 @@ carriage trains running between them, 10 encased fans on motors, three belts car
 | Encased fan on a motor at 32 rpm, a survival player two blocks in front | Pushed from block 67 to 70 in 4 s. After the player went to the Nether and back, pushed again at the same rate. The motor removed: not pushed (stayed at 67); the motor put back: pushed |
 | A station item held over a track | The blue target marker with the station arrow shows on the track block (`03-track-target-highlight.png`). Not run: sweeping along a track |
 
+Round 2 (`38994899`: the owner keeps their queue, `MAX_WAITING_ALL`, constant-time coalescing, chain conveyor and keeper
+addresses coalesce): the same checks pass on it (`create/` fmt, clippy `-D warnings`, `cargo test` 542, `cargo test -p
+create-engine` 1442 + 1, `cargo-sunrise-mod check`, engine and create-data rows, mod build and `.smod` check). Clippy
+refused the 64 KiB `const` test chunk (`large_const_arrays`); it is a `static` now. With main's `net.rs`, the new tests and
+a stand-in `send_latest_to_players`, three of the four behaviour tests fail: whole-state coalescing, the single player's
+cap and the total cap (nothing is disconnected). The owner test passes on main too, since main never disconnects anyone;
+it pins what the cap must not do. No new in-game run: `Backpressure` never fired in game, so with nothing queued every send
+still goes straight to the connection.
+
 Not run: coupled minecarts and carriage couplings, a chain conveyor with a second player hanging, a station map with a new
 station, a wand of symmetry with a mirror, train removal with a wrench, a curve, a second player seeing the track
 target. A flood of 1 MB/s of train motions hung one server tick for 60 s once (the watchdog's report names

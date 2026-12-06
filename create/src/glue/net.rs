@@ -458,7 +458,7 @@ mod tests {
     }
 
     /// 64 KiB: sixty-four of them waiting, with their channel and slots, pass `MAX_WAITING`.
-    const CHUNK: [u8; 64 * 1024] = [7; 64 * 1024];
+    static CHUNK: [u8; 64 * 1024] = [7; 64 * 1024];
 
     fn bytes_to(host: &Link, uuid: u128) -> usize {
         host.delivered
