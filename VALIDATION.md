@@ -32,7 +32,7 @@ Without the fix: main's `net.rs` with only the two new tests and a stand-in `sen
 depot 2, train 11` where `depot 1, train 20, depot 2, train 11` is expected (the waiting copy of the state is not
 dropped). The slow-client test fails `assert_eq!(host.disconnects, 1)` with 0 (nothing disconnects the player).
 
-In game: a dedicated server and Dev `814d486`, one to three headless clients, software Vulkan; 25 stations pairs with
+In game: a dedicated server and Dev `814d486`, one to three headless clients, software Vulkan; 25 station pairs with
 carriage trains running between them, 10 encased fans on motors, three belts carrying iron. A temporary `create_log!`
 (removed, never committed) in `net::try_send`/`send`/`flush` logged the bytes sent per player and result, the
 `Backpressure` count and the peak bytes waiting.
