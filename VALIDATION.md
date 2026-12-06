@@ -22,12 +22,12 @@ private in the SDK; the tests use `BackendRefOf` / `BackendMutRefOf`). `cargo-su
 | Check | Command | Result |
 |---|---|---|
 | `create/` | `cargo-sunrise-mod check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo test` | Pass (540 glue tests) |
+| `create/` | `cargo test` | Pass (540 glue tests; 542 on round 2) |
 | `create/src/engine/` | `cargo test -p create-engine`, `fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass (1442 + 1 engine tests) |
 | `create/` | `cargo-sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass |
 | `tools/create-data/` | `fmt --check`, `check --locked`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass |
 
-Without the fix: main's `net.rs` with only the two new tests and a stand-in `send_latest_to_players` that calls
+Without the fix (round 1): main's `net.rs` with only round 1's two tests and a stand-in `send_latest_to_players` that calls
 `send_to_players` (and the cap's constant) fails both. The whole-state test delivers `depot 1, train 10, train 20,
 depot 2, train 11` where `depot 1, train 20, depot 2, train 11` is expected (the waiting copy of the state is not
 dropped). The slow-client test fails `assert_eq!(host.disconnects, 1)` with 0 (nothing disconnects the player).
@@ -42,7 +42,7 @@ carriage trains running between them, 10 encased fans on motors, three belts car
 | Join with trains, fans and belts running (several joins, no throttle) | Peak bytes waiting 0, `Backpressure` 0 times, over the first minute and after. 4 MiB is more than a normal join needs, by the whole margin: the outbox never held a message |
 | A client on a proxy at 20 KB/s each way, the server flooded with carriage motions (disassembling and assembling four 7x10x23 carriages in a loop, about 1 MB/s) | The engine accepted every payload as `Queued`: 7.7 MB in 100 s with no `Backpressure`, peak waiting 0. The client was kicked by vanilla's keep-alive, "Timed out", at 01:04:32, not by Create's reason. Server RSS stayed at 830 to 930 MB (`results/throttle20k-run1-rss.txt`) |
 | A client's process suspended (`kill -STOP`) for 15 s with the same flood | 17.2 MB accepted as `Queued`, peak waiting 0, `Backpressure` never; the keep-alive kicked it ("Timed out") 5 s after it resumed, as the keep-alive reply waited behind the backlog. An earlier 20 s stall did the same |
-| **The cap itself** | **Not reached in game.** On `814d486` the engine's connection takes at least 17 MB of mod payloads without answering `Backpressure`, and a client that falls behind is dropped by the keep-alive timeout before then. The cap and the coalescing are covered by the two unit tests only. Whether `Backpressure` ever fires, and at what depth, is not known from these runs |
+| **The cap itself** | **Not reached in game.** On `814d486` the engine's connection takes at least 17 MB of mod payloads without answering `Backpressure`, and a client that falls behind is dropped by the keep-alive timeout before then. The caps and the coalescing are covered by the unit tests only. Whether `Backpressure` ever fires, and at what depth, is not known from these runs |
 | A client with the same flood, rejoined after each kick | Trains, carriages and fans drawn again as on a first join (`01-U-sees-trains.png`, `02-B-sees-trains.png`) |
 | Two clients on a straight track, trains running, one train disassembled with the debug command | Both draw the trains and carriages and see them move. Not run: a curve, a wrench removal |
 | Encased fan on a motor at 32 rpm, a survival player two blocks in front | Pushed from block 67 to 70 in 4 s. After the player went to the Nether and back, pushed again at the same rate. The motor removed: not pushed (stayed at 67); the motor put back: pushed |
