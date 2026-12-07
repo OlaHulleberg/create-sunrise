@@ -88,8 +88,22 @@ block entity of Create's own is, and the walk gives a position with a part but n
 turn. The engine test `another_mods_part_placed_after_the_level_walk_turns_on_its_next_turn` fails without the
 change. Every case above is from the runs after it, which gave the same results on both bases.
 
-Not tried in game: a client (rendering and goggles on another mod's part), a part that only consumes, and
-overstressing a network through one.
+A second probe, after #814, tried data the addon rewrote and an addon load. It ran on the same server build with this
+branch, in one world started twice. Its blocks were a motor (32 RPM, 8 SU of capacity per RPM) and a load (16 SU of
+impact per RPM until its data said otherwise):
+
+| Case | Result |
+|---|---|
+| The motor's data replaced with `{rpm: 32}` (`replace_data`), no `refresh` | Its keys were only `rpm` then and 20 ticks later; the reads stayed at 32 RPM and capacity 256 |
+| Then `refresh` | `true`; 20 ticks later `KineticState`, `Speeds`, `Theory`, `Over` and `create:source_face` were back |
+| The load placed against the gearbox | Overstressed: impact 512 against capacity 256, the motor, shaft and load at 0 |
+| The load's `impact` set to 4, then `refresh` | Within 20 ticks 32 RPM again, impact 128 against 256, not overstressed |
+| The motor's data replaced again, 20 ticks before `stop` | Its keys were only `rpm` on the last tick before the save |
+| The same world started again | As loaded, the motor's data held `KineticState`, `Speeds` and the rest again (written by the save), and it read 32 RPM, impact 128 against 256, from t=60 |
+
+No panic or error in either log.
+
+Not tried in game: a client (rendering and goggles on another mod's part).
 
 Timed in game on the same server and machine, on `0df36eb`: a probe mod builds 256 lines of a creative motor and 63
 shafts (16,384 kinetic blocks) and runs `/tick sprint 1100`. It times 500 whole ticks with only the build turning,
