@@ -1161,12 +1161,17 @@ pub fn shown_theory(
     level: crate::platform::LevelRef,
     pos: [i32; 3],
 ) -> (f32, bool) {
-    let Some(d) = host.block_entity(level, pos).and_then(|e| e.data(host)) else {
-        return (0.0, false);
-    };
+    host.block_entity(level, pos)
+        .and_then(|e| e.data(host))
+        .map_or((0.0, false), |d| theory_of(&d))
+}
+
+/// The theoretical speed of the first part a kinetic block entity's data holds, and whether its
+/// network is overstressed: what its clients last heard.
+pub fn theory_of(d: &Compound) -> (f32, bool) {
     let theory = match d.get(&THEORY.into()) {
         Some(Tag::Float(bits)) => finite_f32(f32::from_bits(*bits)),
-        _ => speeds_of(&d)[0],
+        _ => speeds_of(d)[0],
     };
     let over = matches!(d.get(&OVER.into()), Some(Tag::Byte(b)) if *b != 0);
     (theory, over)

@@ -82,8 +82,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
 
 ## Rules
 
-- Glue uses only `mod_api` and `create_engine`; no game internals or `[[native.mixin]]`. It reaches `mod_api`
-  through `src/platform.rs`, never by name (a test checks). The engine uses pinned `flate2` for schematic DEFLATE
+- Glue uses only `mod_api` and `create_engine`; no game internals or `[[native.mixin]]`. It and `create::api` reach
+  `mod_api` through `src/platform.rs`, never by name (a test checks). The engine uses pinned `flate2` for schematic DEFLATE
   and CRC.
 - Hot paths (block changes, ticks, per-block parts) return early for anything not Create's and allocate nothing
   when nothing changed.

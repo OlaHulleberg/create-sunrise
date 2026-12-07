@@ -15,6 +15,36 @@ the builds named in their headings.
 
 ## `create::api`: kinetic reads for other mods (branch `addon-api-reads`) in game on Dev `814d486`
 
+### Round 2: the review of #815
+
+Changes: the client reads count every belt segment and answer `None` for all three before the block entity has sent
+anything; `face_speed` answers `None` on a face with no shaft end (the rule is in the engine's
+`Kinetics::face_speed`); the server's `speed` and `face_speed` take the server host and answer 0 while the game's
+ticking is frozen; `Stress.impact` is now `Stress.applied`; the platform rule's test scans `src/api/`. The checks ran on
+the same base and SDK as round 1.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (553 glue tests: 542 + 11 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine`, and `fmt --check` and `clippy --all-targets -- -D warnings` in `src/engine/` | Pass (1443 + 1 engine tests: one new, `a_shaft_has_no_speed_on_its_sides`, and the gearbox test checks its faces along the axis) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A probe depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, calling every `create::api` function on both sides | Pass |
+
+The `api::kinetics` tests now call the public server functions, with a test host for `/tick freeze`. The client
+functions' rule (a kinetic state, and data sent) is tested through the function they share, with every belt
+segment; the client's state table can't be built in a unit test, so the full client path is left to the game.
+
+`cargo sunrise-mod check` refuses to package `create/` (`native package exceeds its entry or size limit`) while
+`src/engine/target/` exists, so run the engine's tests from `create/` with `-p create-engine`.
+
+Not tried in game yet: this round. A client probe with a belt, an overstressed network and `/tick freeze` is still
+to be run.
+
+### Round 1
+
 The checks ran on the branch from main at #812 (`0df36eb`, 6.0.11-0.2.0), on Linux x86_64 with Rust 1.99.1 and the release tool's
 SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
@@ -47,6 +77,7 @@ Runs on 2026-12-07 of Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 5 
 
 Not tried in game: the `client` reads, an overstressed network, and a read made from inside one of Create's own
 callbacks (the unit tests cover the last two).
+
 ## A slow client's outbox is capped (#811) (branch `cs-integrator-outbox-cap`) in game on Dev `814d486`
 
 Checks ran on the branch with the fake connection's backend handles fixed to compile (the patch's two `of` calls are
