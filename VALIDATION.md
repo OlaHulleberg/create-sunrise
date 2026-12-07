@@ -13,6 +13,90 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: kinetic reads for other mods (branch `addon-api-reads`) in game on Dev `814d486`
+
+### Round 2: the review of #815
+
+Changes: the client reads count every belt segment and answer `None` for all three before the block entity has sent
+anything; `face_speed` answers `None` on a face with no shaft end (the rule is in the engine's
+`Kinetics::face_speed`); the server's `speed` and `face_speed` take the server host and answer 0 while the game's
+ticking is frozen; `Stress.impact` is now `Stress.applied`; the platform rule's test scans `src/api/`. The checks ran on
+the same base and SDK as round 1.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (553 glue tests: 542 + 11 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine`, and `fmt --check` and `clippy --all-targets -- -D warnings` in `src/engine/` | Pass (1443 + 1 engine tests: one new, `a_shaft_has_no_speed_on_its_sides`, and the gearbox test checks its faces along the axis) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A probe depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, calling every `create::api` function on both sides | Pass |
+| `tools/create-data/` | `cargo +1.99.1 run --locked -- registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
+
+The `api::kinetics` tests now call the public server functions, with a test host for `/tick freeze`. The client
+functions' rule (a kinetic state, and data sent) is tested through the function they share, with every belt
+segment; the client's state table can't be built in a unit test, so the full client path is left to the game.
+
+`cargo sunrise-mod check` refuses to package `create/` (`native package exceeds its entry or size limit`) while
+`src/engine/target/` exists, so run the engine's tests from `create/` with `-p create-engine`.
+
+In game on 2026-12-07, Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 7 7735HS, llvmpipe on a private Xvfb
+display), Sunrise launcher 1.4.1: this branch's `create/` and a probe that depends on `create`, built together with
+`native-build`, in a single-player creative world. So the server reads ran on the integrated server. The probe
+built three lines at y 100: a creative motor, shaft and gearbox; a creative motor turning a shaft that a belt
+connector then joined to a second shaft 3 blocks away; and a hand crank (256 SU) turning a shaft and three
+mechanical presses (768 SU). It logged every read on both sides every 40 ticks. The steps were driven through the
+client's control socket (`sunrise-ctl`): laying the belt, holding the crank, `/tick freeze` and `/tick unfreeze`.
+
+| Case | Server | Client (speed, theoretical, overstressed) |
+|---|---|---|
+| Shaft; gearbox west and east; gearbox top; shaft side | `Some(16.0)`, theoretical `Some(16.0)`; `Some(16.0)` and `Some(-16.0)`; `None`; `None` | `(Some(16.0), Some(16.0), Some(false))` |
+| The belt's start and middle segments | `Some(16.0)` each | `(Some(16.0), Some(16.0), Some(false))` each |
+| The crank held: its shaft, and a press | speed `Some(0.0)`, theoretical `Some(-32.0)`, `Stress { applied: 768.0, capacity: 256.0, overstressed: true }` | `(Some(0.0), Some(-32.0), Some(true))` each |
+| The crank released | speed and theoretical `Some(0.0)`, `applied: 0.0, capacity: 0.0, overstressed: false` | `(Some(0.0), Some(0.0), Some(false))` |
+| `/tick freeze` | `tick_rate_is_frozen` `Some(true)`; the shaft, both gearbox faces and the belt `Some(0.0)`; theoretical `Some(16.0)`; the gearbox top `None` | shaft and belt `(Some(0.0), Some(16.0), Some(false))` |
+| `/tick unfreeze` | back to ±16 | back to `Some(16.0)` |
+| An empty position | `None` | `(None, None, None)` |
+
+No errors or panics in the log. Not covered in game: a block entity before its first update tag, which the client reads
+answer `None` for (unit-tested).
+
+### Round 1
+
+The checks ran on the branch from main at #812 (`0df36eb`, 6.0.11-0.2.0), on Linux x86_64 with Rust 1.99.1 and the release tool's
+SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (548 glue tests: 542 + 6 in `api::kinetics`) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1442 + 1 engine tests; the engine is unchanged) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A mod depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, calling every `create::api` function | Pass |
+
+How another mod reaches it: the build's log for that mod shows `create` compiled as a Rust `dylib` and the dependent
+mod as a second `dylib` linked against it, so `create_engine` and the glue's thread-local world exist once, in
+Create's library, and a dependent's call reads the world Create runs.
+
+Runs on 2026-12-07 of Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 5 5600X), on the branch from #809
+(`dfeee7e`) and again after the rebase onto #812 (`0df36eb`), with the same results each time: a dedicated server exported by `sunrise-launcher` 1.4.1 (`native-build --server-output`), with this branch's `create/` and a probe mod that depends on
+`create` built together. At tick 40 the probe forced chunk 0,0 loaded and set a creative motor (facing east) at
+0 100 0, a shaft (axis x) at 1 100 0 and a gearbox (axis y) at 2 100 0, then logged the reads every 20 ticks.
+
+| Case | Result |
+|---|---|
+| `speed` and `theoretical_speed` of the shaft, t=60 to t=400 | `Some(16.0)` each time |
+| `face_speed` of the gearbox's west and east faces | `Some(16.0)` and `Some(-16.0)` |
+| `stress` of the motor's network | `impact: 0.0, capacity: 262144.0, overstressed: false` |
+| `speed` at an empty position | `None` |
+| `create::api::VERSION` | `1` |
+
+Not tried in game: the `client` reads, an overstressed network, and a read made from inside one of Create's own
+callbacks (the unit tests cover the last two).
+
 ## A slow client's outbox is capped (#811) (branch `cs-integrator-outbox-cap`) in game on Dev `814d486`
 
 Checks ran on the branch with the fake connection's backend handles fixed to compile (the patch's two `of` calls are

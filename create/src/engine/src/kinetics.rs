@@ -1238,9 +1238,14 @@ impl Kinetics {
         Dir::from_offset(sub(n.state.source?, pos))
     }
 
-    /// A shaft face's displayed speed, using the entity's source-relative modifier.
+    /// The speed of the shaft end on `face`, using the entity's source-relative modifier
+    /// (`RotationPropagator.getAxisModifier`). `None` for a face with no shaft end, where Create
+    /// asks `hasShaftTowards` first and passes nothing.
     pub fn face_speed(&self, pos: [i32; 3], face: Dir) -> Option<f32> {
         let n = &self.nodes[*self.at.get(&pos)? as usize];
+        if n.part.shafts & face.bit() == 0 {
+            return None;
+        }
         Some(n.state.speed * n.part.rotation.modifier(self.source_facing(pos), face))
     }
 
@@ -1948,7 +1953,25 @@ mod tests {
                 assert_eq!(k.saved_state(pos).unwrap().speed, 16.0);
                 assert_eq!(k.face_speed(pos, input), Some(16.0));
                 assert_eq!(k.face_speed(pos, input.opposite()), Some(-16.0));
+                for along in [true, false] {
+                    let face = Dir::from_axis(axis, along);
+                    assert_eq!(k.face_speed(pos, face), None, "no shaft on {face:?}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn a_shaft_has_no_speed_on_its_sides() {
+        // `hasShaftTowards` comes before `getAxisModifier`: a shaft's sides pass nothing.
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set([1, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        assert!(k.face_speed([1, 0, 0], Dir::East).is_some());
+        assert!(k.face_speed([1, 0, 0], Dir::West).is_some());
+        for face in [Dir::Up, Dir::Down, Dir::North, Dir::South] {
+            assert_eq!(k.face_speed([1, 0, 0], face), None, "{face:?}");
         }
     }
 
