@@ -13,6 +13,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: kinetic reads for other mods (branch `addon-api-reads`) in game on Dev `814d486`
+
+The checks ran on the branch from main at #812 (`0df36eb`, 6.0.11-0.2.0), on Linux x86_64 with Rust 1.99.1 and the release tool's
+SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (548 glue tests: 542 + 6 in `api::kinetics`) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1442 + 1 engine tests; the engine is unchanged) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A mod depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, calling every `create::api` function | Pass |
+
+How another mod reaches it: the build's log for that mod shows `create` compiled as a Rust `dylib` and the dependent
+mod as a second `dylib` linked against it, so `create_engine` and the glue's thread-local world exist once, in
+Create's library, and a dependent's call reads the world Create runs.
+
+Runs on 2026-12-07 of Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 5 5600X), on the branch from #809
+(`dfeee7e`) and again after the rebase onto #812 (`0df36eb`), with the same results each time: a dedicated server exported by `sunrise-launcher` 1.4.1 (`native-build --server-output`), with this branch's `create/` and a probe mod that depends on
+`create` built together. At tick 40 the probe forced chunk 0,0 loaded and set a creative motor (facing east) at
+0 100 0, a shaft (axis x) at 1 100 0 and a gearbox (axis y) at 2 100 0, then logged the reads every 20 ticks.
+
+| Case | Result |
+|---|---|
+| `speed` and `theoretical_speed` of the shaft, t=60 to t=400 | `Some(16.0)` each time |
+| `face_speed` of the gearbox's west and east faces | `Some(16.0)` and `Some(-16.0)` |
+| `stress` of the motor's network | `impact: 0.0, capacity: 262144.0, overstressed: false` |
+| `speed` at an empty position | `None` |
+| `create::api::VERSION` | `1` |
+
+Not tried in game: the `client` reads, an overstressed network, and a read made from inside one of Create's own
+callbacks (the unit tests cover the last two).
 ## A slow client's outbox is capped (#811) (branch `cs-integrator-outbox-cap`) in game on Dev `814d486`
 
 Checks ran on the branch with the fake connection's backend handles fixed to compile (the patch's two `of` calls are

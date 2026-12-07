@@ -10,6 +10,7 @@ Create as a native Rust mod on the mod SDK (`mod_api`). Paths are under `create/
 | `src/lib.rs` | The one `impl Hooks`. Each hook hands off to every subsystem; every Create block carries the `CreateBlock` part. |
 | `src/engine/` | `create-engine`: Create's rules as plain Rust, no game types, unit-tested. |
 | `src/platform.rs` | The one place the glue reaches `mod_api`; a plain re-export. Glue files name `crate::platform::...`. |
+| `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads). |
 | `src/glue/` | Game glue on `mod_api`, one module per subsystem. |
 | `data/`, `assets/` | Generated block, item and fluid declarations and partial-model block states. |
 | `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. |
@@ -88,6 +89,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
   when nothing changed.
 - Per-object helpers go on the handle they act on, in the subsystem's own module.
 - A new hook: add a method to `Subsystem` and its one call in `lib.rs`.
+- `create::api` takes and returns `mod_api` types and its own, never `create_engine`'s, so the engine can change
+  without breaking another mod. Each item names the Create method it ports. An addition keeps `api::VERSION`; a
+  change that breaks a caller raises it. A read made from inside one of Create's own writes answers `None`
+  (`try_with_world`) rather than panicking.
 
 ## Create default states
 

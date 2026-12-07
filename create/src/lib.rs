@@ -4,6 +4,7 @@
 //! unit-tested on their own. `glue` drives them through the mod API: each hook below is written
 //! once and handed to every subsystem (`glue::SUBSYSTEMS`); per-block moments are Parts.
 
+pub mod api;
 mod glue;
 mod platform;
 
