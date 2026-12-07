@@ -40,8 +40,26 @@ segment; the client's state table can't be built in a unit test, so the full cli
 `cargo sunrise-mod check` refuses to package `create/` (`native package exceeds its entry or size limit`) while
 `src/engine/target/` exists, so run the engine's tests from `create/` with `-p create-engine`.
 
-Not tried in game yet: this round. A client probe with a belt, an overstressed network and `/tick freeze` is still
-to be run.
+In game on 2026-12-07, Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 7 7735HS, llvmpipe on a private Xvfb
+display), Sunrise launcher 1.4.1: this branch's `create/` and a probe that depends on `create`, built together with
+`native-build`, in a single-player creative world. So the server reads ran on the integrated server. The probe
+built three lines at y 100: a creative motor, shaft and gearbox; a creative motor turning a shaft that a belt
+connector then joined to a second shaft 3 blocks away; and a hand crank (256 SU) turning a shaft and three
+mechanical presses (768 SU). It logged every read on both sides every 40 ticks. The steps were driven through the
+client's control socket (`sunrise-ctl`): laying the belt, holding the crank, `/tick freeze` and `/tick unfreeze`.
+
+| Case | Server | Client (speed, theoretical, overstressed) |
+|---|---|---|
+| Shaft; gearbox west and east; gearbox top; shaft side | `Some(16.0)`, theoretical `Some(16.0)`; `Some(16.0)` and `Some(-16.0)`; `None`; `None` | `(Some(16.0), Some(16.0), Some(false))` |
+| The belt's start and middle segments | `Some(16.0)` each | `(Some(16.0), Some(16.0), Some(false))` each |
+| The crank held: its shaft, and a press | speed `Some(0.0)`, theoretical `Some(-32.0)`, `Stress { applied: 768.0, capacity: 256.0, overstressed: true }` | `(Some(0.0), Some(-32.0), Some(true))` each |
+| The crank released | speed and theoretical `Some(0.0)`, `applied: 0.0, capacity: 0.0, overstressed: false` | `(Some(0.0), Some(0.0), Some(false))` |
+| `/tick freeze` | `tick_rate_is_frozen` `Some(true)`; the shaft, both gearbox faces and the belt `Some(0.0)`; theoretical `Some(16.0)`; the gearbox top `None` | shaft and belt `(Some(0.0), Some(16.0), Some(false))` |
+| `/tick unfreeze` | back to ±16 | back to `Some(16.0)` |
+| An empty position | `None` | `(None, None, None)` |
+
+No errors or panics in the log. Not covered in game: a block entity before its first update tag, which the client reads
+answer `None` for (unit-tested).
 
 ### Round 1
 
