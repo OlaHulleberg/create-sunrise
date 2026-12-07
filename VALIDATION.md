@@ -32,6 +32,7 @@ the same base and SDK as round 1.
 | `create/` | `cargo +1.99.1 test -p create-engine`, and `fmt --check` and `clippy --all-targets -- -D warnings` in `src/engine/` | Pass (1443 + 1 engine tests: one new, `a_shaft_has_no_speed_on_its_sides`, and the gearbox test checks its faces along the axis) |
 | `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | A probe depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, calling every `create::api` function on both sides | Pass |
+| `tools/create-data/` | `cargo +1.99.1 run --locked -- registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
 
 The `api::kinetics` tests now call the public server functions, with a test host for `/tick freeze`. The client
 functions' rule (a kinetic state, and data sent) is tested through the function they share, with every belt
