@@ -107,6 +107,12 @@ pub fn try_with_world<R>(f: impl FnOnce(&CreateWorld) -> R) -> Option<R> {
     WORLD.with(|w| w.try_borrow().ok()?.as_ref().map(f))
 }
 
+/// [`with_world`], answering `None` instead of panicking when called inside it (from one of
+/// Create's own callbacks).
+pub fn try_with_world_mut<R>(f: impl FnOnce(&mut CreateWorld) -> R) -> Option<R> {
+    WORLD.with(|w| w.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
 /// The engine's index of level `dimension` (`minecraft:overworld`), giving a mod dimension the
 /// next one the first time it is asked.
 pub fn level_index(dimension: &str) -> Option<usize> {

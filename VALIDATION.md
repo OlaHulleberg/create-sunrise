@@ -13,6 +13,113 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: other mods' blocks as kinetic parts (branch `addon-api-kinetic-parts`), in game on Dev `814d486`
+
+On top of `addon-api-reads`, with the same machine, toolchain and SDK.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (553 glue tests: 548 + 5 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1448 + 1 engine tests: 1442 + 6 in `world`: five `another_mods_part_*` and `worlds_without_another_mods_part_solve_as_before`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A mod depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, registering a block of its own with `register_part` and calling `refresh` | Pass |
+
+The unit tests cover the engine's side and the API's:
+- The engine: another mod's part turns Create's shafts, changes in place, stops what it turned when it goes, leaves
+  with its column, and, placed after the level's block-entity walk, turns on its next turn. An addon load of 128 SU on
+  an addon motor's 64 overstresses the network (speed 0 on all three parts), and a smaller impact frees it.
+- The API: each `KineticPart` builder is the engine part Create builds for its own block of that shape; figures that
+  aren't finite count as 0; a network mixing the two reads as Create's own.
+- Data the addon rewrote: a save after the addon dropped Create's keys, or left them stale, writes them again from the
+  live state and keeps the addon's own key, and a world loads from them turning as before. A load with no keys, a
+  `KineticState` that isn't a compound, or one with nothing readable in it, doesn't panic, and the part turns again on
+  the next solve.
+
+The hooks between them (`block_changed`, the block entity's load and save, `refresh`) were not exercised: the SDK's
+fake host answers no block names.
+
+Worlds without another mod's part solve exactly as on main:
+- `worlds_without_another_mods_part_solve_as_before` runs a build of Create's own blocks for 40 game ticks, with two
+  lines of motors meeting head-on, a shaft broken and put back, and a motor taken away. It hashes every part's speed,
+  network and overstress after each tick, and every event. The expected hash, `0x61bc07dd5bc88b79`, is what the same
+  run gives on main's engine (`0df36eb`). It also checks that a world where another mod's part came and went gives
+  the same hash.
+- At scale, with the scratch binary below: the 32,768-block build, run for 200 ticks with a shaft broken or put back
+  each tick, hashes every part's speed, network and overstress and every event to `0x593e3bdcb2dd2cc3` on both main's
+  engine and this branch's.
+
+What it costs a game with no part of another mod's: each block change reads one flag twice, and the level's
+block-entity walk looks for a part only at a position with no state of Create's, which only another mod's part puts
+there. Timed in the engine alone with a scratch binary (not committed): 256 lines of a creative motor and 63 shafts on
+two heights (32,768 kinetic blocks), one shaft broken or put back each tick, then the block-entity walk and `tick`;
+2,000 ticks a round, ten rounds alternating main's engine and this branch's on one pinned core.
+
+| Per game tick | Main | This branch |
+|---|---|---|
+| Mean (median of the rounds) | 4.85 ms (rounds 4.79 to 4.98) | 4.88 ms (4.79 to 4.94), +0.6% |
+| Median (median of the rounds) | 4.75 ms (4.69 to 4.78) | 4.77 ms (4.69 to 4.83), +0.4% |
+
+The difference is smaller than the spread between rounds.
+
+Runs on 2026-12-07 of Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 5 5600X), on the branch from #809
+(`dfeee7e`) and again after the rebase onto #812 (`0df36eb`): a dedicated server exported by `sunrise-launcher` 1.4.1 (`native-build --server-output`), with this branch's `create/` and a probe mod built
+together. The probe declares `apiprobe:motor` (a shaft end on its facing, the block entity's `rpm` or 32, 8 stress
+units of capacity per RPM) and registers it. At tick 40 it sets a shaft (axis x) at 1 100 0, a gearbox (axis y) at
+2 100 0 and the motor facing east at 0 100 0, then logs the reads every 20 ticks.
+
+| Case | Result |
+|---|---|
+| `register_part` as the game starts | `Ok(())` |
+| The motor placed by `/setblock` | From t=60: 32 RPM on the motor and shaft, `Some(32.0)` and `Some(-32.0)` on the gearbox's west and east, capacity 256, not overstressed |
+| At t=200, `rpm` set to 64 in the motor's data, then `refresh` | `refresh` answered `true`; at once 64 RPM, `Some(64.0)` and `Some(-64.0)` on the gearbox, capacity 512 |
+| At t=300, the motor set to air | The motor reads `None`, the shaft and gearbox `Some(0.0)`, the capacity 0 |
+| The world saved with the motor at 64 RPM, the server started again (the probe's `setblock`s then change nothing) | From t=60: 64 RPM through the gearbox and capacity 512, from the block entity's load alone |
+| PR1's read probe on this branch | As on `addon-api-reads` |
+
+The first run, before the last change to `set_addon_part`, failed the placement: the motor, shaft and gearbox read
+`Some(0.0)` and the capacity 0 until `refresh`. A part placed outside the level's walk of its block entities (by a
+command, or by another mod's tick) was never in that walk, so the kinetic solve, which then ticks only the walk's
+late arrivals, never gave it its first tick. `set_addon_part` now registers the part's position in the walk, as a
+block entity of Create's own is, and the walk gives a position with a part but no state of Create's its kinetic
+turn. The engine test `another_mods_part_placed_after_the_level_walk_turns_on_its_next_turn` fails without the
+change. Every case above is from the runs after it, which gave the same results on both bases.
+
+Not tried in game: a client (rendering and goggles on another mod's part), a part that only consumes, and
+overstressing a network through one.
+
+Timed in game on the same server and machine, on `0df36eb`: a probe mod builds 256 lines of a creative motor and 63
+shafts (16,384 kinetic blocks) and runs `/tick sprint 1100`. It times 500 whole ticks with only the build turning,
+then 500 with a 16x16x16 cube switched between stone and air every tick (4,096 block changes a tick), and that
+`/fill` alone. Three variants: main; this branch; and this branch with a probe that registers a part it never
+places, so every block change takes the registered path. Three rounds each, interleaved, a new world each time.
+Medians of the rounds' medians:
+
+| Per tick | Main | This branch | This branch, a part registered |
+|---|---|---|---|
+| Whole tick, build only | 3.06 ms | 2.95 ms | 2.97 ms |
+| Whole tick, build and 4,096 block changes | 23.33 ms | 22.41 ms | 22.06 ms |
+| The 4,096 block changes' `/fill` alone | 15.94 ms | 16.31 ms | 16.15 ms |
+
+The whole ticks show no cost. The `/fill` alone reads 0.2 to 0.4 ms (1 to 2%) slower on this branch in every round,
+about 75 ns a block change, with or without a registered part; yet the whole ticks that contain it read faster. Each
+round was a new world with its own terrain around the cube.
+
+Again with the world seed fixed (12345) and the server pinned to four cores: main and this branch with no part
+registered, five rounds each, interleaved. Medians of the rounds' medians, with their range:
+
+| Per tick | Main | This branch |
+|---|---|---|
+| Whole tick, build only | 3.06 ms (3.05 to 3.19) | 3.07 ms (3.02 to 3.12) |
+| Whole tick, build and 4,096 block changes | 20.86 ms (20.62 to 21.45) | 20.96 ms (20.77 to 21.85) |
+| The 4,096 block changes' `/fill` alone | 16.28 ms (16.09 to 16.46) | 16.43 ms (16.29 to 16.52) |
+
+On every line this branch's median is inside main's range. The largest gap is on the `/fill` alone: 0.15 ms for
+4,096 block changes, under 1%.
+
 ## `create::api`: kinetic reads for other mods (branch `addon-api-reads`) in game on Dev `814d486`
 
 ### Round 2: the review of #815

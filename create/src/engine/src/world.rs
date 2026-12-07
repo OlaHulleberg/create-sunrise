@@ -1094,10 +1094,11 @@ impl BlockEntityTicks {
                         world.dims[self.dim].kinetics.level_walked();
                         return None;
                     };
-                    let Some(&state) = world.dims[self.dim].states.get(&p) else {
+                    let state = world.dims[self.dim].states.get(&p).copied();
+                    if state.is_none() && !world.dims[self.dim].kinetics.has_part(p) {
                         continue;
-                    };
-                    if world.table.get(state).map(|(b, _)| b) == Some(Block::Belt) {
+                    }
+                    if state.and_then(|s| world.table.get(s)).map(|(b, _)| b) == Some(Block::Belt) {
                         // `BeltBlockEntity.tick` runs `initBelt` before its `super.tick()`.
                         let ejected = world.dims[self.dim].belt_drops.len();
                         if let Some(at) = world.init_belt(self.dim, p) {
@@ -1117,17 +1118,23 @@ impl BlockEntityTicks {
                 world.dims[self.dim].kinetics.finish_held_turn();
             }
             let (p, stage) = if stage <= Stage::Initialized {
-                let Some(&state) = world.dims[self.dim].states.get(&p) else {
-                    continue;
+                // Another mod's block has no state here, only its part.
+                let state = world.dims[self.dim].states.get(&p).copied();
+                let kinetic = match state {
+                    Some(state) => world.table.is_kinetic(state),
+                    None => world.dims[self.dim].kinetics.has_part(p),
                 };
-                let block = world.table.get(state).map(|(b, _)| b);
+                if state.is_none() && !kinetic {
+                    continue;
+                }
+                let block = state.and_then(|s| world.table.get(s)).map(|(b, _)| b);
                 if stage == Stage::Initialized && block != Some(Block::Belt) {
                     continue;
                 }
-                if world.table.is_kinetic(state) && world.kinetic_turn(self.dim, p, block) {
+                if kinetic && world.kinetic_turn(self.dim, p, block) {
                     (p, Stage::Flow)
                 } else {
-                    if world.table.is_kinetic(state) {
+                    if kinetic {
                         world.flush_kinetic_callbacks(self.dim);
                     }
                     (p, Stage::Breaks)
@@ -2748,6 +2755,38 @@ impl CreateWorld {
         }
         if self.table.is_kinetic(state) {
             self.place(dim, pos, state, false);
+        }
+    }
+
+    /// The kinetic part of another mod's block at `pos` (`create::api::kinetics::register_part`):
+    /// placed or changed as Create's own parts are (`Kinetics::set`: a new generated speed
+    /// updates the generated rotation, any other change detaches it until its next tick), or
+    /// gone with `None`. It leaves the level with its column. `None` removes only a part
+    /// another mod's block holds: the caller knows the block there was one.
+    pub fn set_addon_part(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        part: Option<crate::kinetics::Part>,
+    ) {
+        let d = &mut self.dims[dim];
+        let column = (pos[0] >> 4, pos[2] >> 4);
+        match part {
+            Some(part) => {
+                if !d.kinetics.has_part(pos) {
+                    d.columns.entry(column).or_default().push(pos);
+                    d.block_entities.register(pos, None);
+                }
+                d.kinetics.set(pos, part);
+            }
+            None if d.kinetics.has_part(pos) => {
+                d.kinetics.remove(pos);
+                d.block_entities.remove(pos);
+                if let Some(list) = d.columns.get_mut(&column) {
+                    list.retain(|p| *p != pos);
+                }
+            }
+            None => {}
         }
     }
 
@@ -7228,6 +7267,185 @@ mod tests {
         ];
         let table = StateTable::new(2, names.iter().map(|(n, p)| (*n, p.iter().copied())));
         CreateWorld::new(table)
+    }
+
+    /// Another mod's motor at the origin turning east into Create's shaft along x beside it.
+    fn addon_motor(w: &mut CreateWorld) -> ([i32; 3], [i32; 3]) {
+        use crate::kinetics::{Dir, Part};
+        let (motor, shaft) = ([0, 64, 0], [1, 64, 0]);
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        let part = Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(part));
+        level_tick(w);
+        (motor, shaft)
+    }
+
+    #[test]
+    fn another_mods_part_turns_create_shafts() {
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(motor).map(f32::abs), Some(16.0));
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(16.0));
+    }
+
+    #[test]
+    fn another_mods_part_placed_after_the_level_walk_turns_on_its_next_turn() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        let (motor, shaft) = ([0, 64, 0], [1, 64, 0]);
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        let game_tick = |w: &mut CreateWorld| {
+            transport_walk(w);
+            level_tick(w);
+        };
+        game_tick(&mut w);
+        let part = Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(part));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(motor).map(f32::abs), Some(16.0));
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(16.0));
+        w.set_addon_part(0, motor, None);
+        assert_eq!(w.dims[0].block_entities.registration_order(motor), None);
+    }
+
+    #[test]
+    fn another_mods_part_that_goes_stops_what_it_turned() {
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        w.set_addon_part(0, motor, None);
+        level_tick(&mut w);
+        assert!(!w.dims[0].kinetics.has_part(motor));
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(0.0));
+        assert_eq!(w.dims[0].columns[&(0, 0)], [shaft]);
+    }
+
+    #[test]
+    fn another_mods_part_changes_in_place_and_leaves_with_its_column() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        let faster = Part {
+            generated: 32.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(faster));
+        level_tick(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(32.0));
+        assert_eq!(w.dims[0].columns[&(0, 0)], [shaft, motor], "listed once");
+        w.column_unloaded(0, 0, 0);
+        assert!(!w.dims[0].kinetics.has_part(motor));
+        // Nothing there: nothing to remove.
+        w.set_addon_part(0, motor, None);
+    }
+
+    /// Two lines of Create's own blocks that meet head-on, run for 40 game ticks with a shaft
+    /// broken and put back and a motor taken away: every part's speed, network and overstress
+    /// after each tick, and every event, hashed (FNV-1a).
+    fn solve_trace(w: &mut CreateWorld) -> u64 {
+        const SHAFT_X: u32 = 2;
+        const EAST: u32 = 5;
+        const WEST: u32 = 6;
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.column_loaded(0, cx, cz);
+            }
+        }
+        for z in [0, 2] {
+            w.block_changed(0, [0, 64, z], 0, EAST);
+            for x in 1..8 {
+                w.block_changed(0, [x, 64, z], 0, SHAFT_X);
+            }
+        }
+        w.block_changed(0, [8, 64, 2], 0, WEST);
+        let (mut trace, mut turned) = (String::new(), false);
+        for t in 0..40 {
+            match t {
+                10 => w.block_changed(0, [4, 64, 0], SHAFT_X, 0),
+                20 => w.block_changed(0, [4, 64, 0], 0, SHAFT_X),
+                30 => w.block_changed(0, [0, 64, 0], EAST, 0),
+                _ => {}
+            }
+            transport_walk(w);
+            let mut events = Vec::new();
+            let (_, writes) = w.tick(0, &mut events);
+            show_writes(w, writes);
+            let mut parts: Vec<_> = w.dims[0].kinetics.parts().collect();
+            parts.sort_by_key(|p| p.0);
+            for (pos, speed, over) in parts {
+                turned |= speed != 0.0;
+                let net = w.dims[0].kinetics.network(pos);
+                trace += &format!("{t} {pos:?} {} {over} {net:?}\n", speed.to_bits());
+            }
+            trace += &format!("{events:?}\n");
+        }
+        assert!(turned);
+        trace.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn another_mods_part_can_overstress_a_network_and_free_it() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        // 64 SU of capacity: 4 per RPM at 16 RPM.
+        let (motor, shaft) = addon_motor(&mut w);
+        let game_tick = |w: &mut CreateWorld| {
+            transport_walk(w);
+            level_tick(w);
+        };
+        let load = [2, 64, 0];
+        let impact = |impact| Part {
+            impact,
+            ..Part::half(Dir::West)
+        };
+        w.set_addon_part(0, load, Some(impact(8.0)));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        for p in [motor, shaft, load] {
+            assert_eq!(
+                w.dims[0].kinetics.network(p),
+                Some((16.0, 128.0, 64.0, true))
+            );
+            assert_eq!(w.dims[0].kinetics.speed(p), Some(0.0));
+        }
+        w.set_addon_part(0, load, Some(impact(2.0)));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        let (_, stress, _, over) = w.dims[0].kinetics.network(load).unwrap();
+        assert_eq!((stress, over), (32.0, false));
+        assert_eq!(w.dims[0].kinetics.speed(load).map(f32::abs), Some(16.0));
+    }
+
+    #[test]
+    fn worlds_without_another_mods_part_solve_as_before() {
+        // `solve_trace` on main before other mods' parts (#812, `0df36eb`).
+        const BEFORE: u64 = 0x61bc_07dd_5bc8_8b79;
+        assert_eq!(solve_trace(&mut world()), BEFORE);
+        // One that came and went, in a column of its own, leaves nothing behind.
+        let mut w = world();
+        let part = crate::kinetics::Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..crate::kinetics::Part::half(crate::kinetics::Dir::East)
+        };
+        w.column_loaded(0, 4, 4);
+        w.set_addon_part(0, [64, 64, 64], Some(part));
+        level_tick(&mut w);
+        w.set_addon_part(0, [64, 64, 64], None);
+        assert_eq!(solve_trace(&mut w), BEFORE);
     }
 
     #[test]

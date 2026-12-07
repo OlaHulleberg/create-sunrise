@@ -172,12 +172,13 @@ impl Hooks for Create {
 
     /// Every committed server block change: vanilla changes notify adjacent
     /// fluid pipes; Create changes also reach the other subsystems.
-    fn block_changed(&self, _level: &dyn LevelHost, event: &mut BlockChangedEvent) {
+    fn block_changed(&self, level: &dyn LevelHost, event: &mut BlockChangedEvent) {
         let (old, new) = (states::id_or_none(event.old), states::id_or_none(event.new));
         let Some(dim) = world::level_index(event.dimension.key().id()) else {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
+        glue::addon_parts::removed(level, dim, pos, event.old, event.new);
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);
@@ -185,11 +186,12 @@ impl Hooks for Create {
                     w.funnel_neighbour_changed(dim, pos);
                 }
             });
-            return;
+        } else {
+            for s in SUBSYSTEMS {
+                s.block_changed(dim, pos, old, new, event.flags);
+            }
         }
-        for s in SUBSYSTEMS {
-            s.block_changed(dim, pos, old, new, event.flags);
-        }
+        glue::addon_parts::placed(level, dim, pos, event.new);
     }
 
     fn fluid_tick(

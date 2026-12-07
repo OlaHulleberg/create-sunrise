@@ -690,6 +690,63 @@ fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
     }
 }
 
+/// `KineticBlockEntity.read` of the kinetic state another mod's block entity holds (`data`, its
+/// block entity's data, where Create's publication wrote it): the part at `pos`, just set, turns
+/// as it did when saved.
+pub(crate) fn restore_addon_state(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    data: &Compound,
+) {
+    let Some(Tag::Compound(saved)) = data.get(&SAVED_KINETICS.into()) else {
+        return;
+    };
+    match saved_kinetics_from_nbt(saved, pos) {
+        SavedKinetics::State(saved) => {
+            w.restore_kinetic_state(dim, pos, saved);
+        }
+        SavedKinetics::TwoParts => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        SavedKinetics::Empty => {}
+    }
+}
+
+/// `KineticBlockEntity.write` of another mod's block entity at `pos` of level `dim`, at its save:
+/// Create's keys as the engine holds them now, over whatever the block entity's own data kept of
+/// them, so a mod that rewrote its data loads its part as it was.
+pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) {
+    let Some((speed, first)) = with_world(|w| {
+        let k = &w.dims.get(dim)?.kinetics;
+        Some((k.speed(pos)?, k.theoretical(pos)?))
+    })
+    .flatten() else {
+        return;
+    };
+    tag.extend(
+        saved_fields(dim, pos)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v)),
+    );
+    tag.extend(speed_fields(dim, pos, [speed, 0.0], Some(first)));
+}
+
+thread_local! {
+    /// Other mods' parts whose keys are written again at their level's next publication.
+    static REPUBLISH: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Writes Create's keys into the block entity data of another mod's part at `pos` again at the
+/// level's next publication, whatever its mod did to them.
+pub(crate) fn republish_addon(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+) {
+    w.dims[dim].kinetics.mark_saved_changed(pos);
+    REPUBLISH.with_borrow_mut(|r| r.push((dim, pos)));
+}
+
 /// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
 /// the engine detaches and takes the new state, which is written here as Java's `setBlock` does.
 pub(crate) fn transmission_neighbor_changed(
@@ -925,6 +982,20 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
 /// Publish the engine saved-change journals without advancing simulation.
 fn publish_saved(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    let again: Vec<[i32; 3]> = REPUBLISH.with_borrow_mut(|r| {
+        let (now, later): (Vec<_>, Vec<_>) = r.drain(..).partition(|(d, _)| *d == dim);
+        *r = later;
+        now.into_iter().map(|(_, p)| p).collect()
+    });
+    for pos in again {
+        let now = with_world(|w| {
+            let k = &w.dims[dim].kinetics;
+            Some((k.speed(pos)?, k.theoretical(pos)?))
+        });
+        if let Some(Some((speed, first))) = now {
+            set_speeds(lv, pos, Some([speed, 0.0]), Some(first));
+        }
+    }
     with_world(|w| w.flush_kinetic_callbacks(dim));
     let handles = with_world(|w| w.take_handle_changes(dim)).unwrap_or_default();
     for pos in handles {
@@ -1096,7 +1167,18 @@ fn set_speeds(
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let [a, b] = speeds.unwrap_or_default();
+    let data = speed_fields(lv.dim, pos, speeds.unwrap_or_default(), first);
+    let _ = entity.merge_data(&mut *lv.host, data);
+}
+
+/// The speeds a block entity shows (`Speeds`, and `Theory` and `Over` with `first`), with the
+/// face its source drives it through.
+fn speed_fields(
+    dim: usize,
+    pos: [i32; 3],
+    [a, b]: [f32; 2],
+    first: Option<(f32, bool)>,
+) -> Compound {
     let mut data = Compound::from([(
         SPEEDS.into(),
         Tag::List(vec![Tag::Float(a.to_bits()), Tag::Float(b.to_bits())]),
@@ -1105,9 +1187,9 @@ fn set_speeds(
         data.insert(THEORY.into(), Tag::Float(theory.to_bits()));
         data.insert(OVER.into(), Tag::Byte(i8::from(over)));
     }
-    let source = with_world(|w| w.dims[lv.dim].kinetics.source_facing(pos)).flatten();
+    let source = with_world(|w| w.dims[dim].kinetics.source_facing(pos)).flatten();
     data.insert(SOURCE_FACE.into(), Tag::Int(source.map_or(-1, Dir::index)));
-    let _ = entity.merge_data(&mut *lv.host, data);
+    data
 }
 
 /// `/tick freeze` and its end in level `lv`: every block entity with a turning part gets a new
