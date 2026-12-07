@@ -15,18 +15,22 @@ the builds named in their headings.
 
 ## `create::api`: other mods' blocks as kinetic parts (branch `addon-api-kinetic-parts`), in game on Dev `814d486`
 
-On top of `addon-api-reads`, with the same machine, toolchain and SDK.
+On main at #815 (`32530f5`), with the same machine, toolchain and SDK. This branch takes #815's review changes as they
+are: the server's `speed` and `face_speed` take the server host, and `Stress.impact` is `Stress.applied`. The checks
+below are from after the rebase onto `32530f5`, whose tree is the one #815's branch had when the in-game runs below
+were made.
 
 | Check | Command | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
 | `create/` | `cargo +1.99.1 fmt --check` | Pass |
 | `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test` | Pass (553 glue tests: 548 + 5 in `api::kinetics`) |
-| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1448 + 1 engine tests: 1442 + 6 in `world`: five `another_mods_part_*` and `worlds_without_another_mods_part_solve_as_before`) |
+| `create/` | `cargo +1.99.1 test` | Pass (558 glue tests: 553 + 5 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1449 + 1 engine tests: 1443 + 6 in `world`: five `another_mods_part_*` and `worlds_without_another_mods_part_solve_as_before`) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
 | A mod depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, registering a block of its own with `register_part` and calling `refresh` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 run --locked -- registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
 
 The unit tests cover the engine's side and the API's:
 - The engine: another mod's part turns Create's shafts, changes in place, stops what it turned when it goes, leaves
@@ -102,6 +106,23 @@ impact per RPM until its data said otherwise):
 | The same world started again | As loaded, the motor's data held `KineticState`, `Speeds` and the rest again (written by the save), and it read 32 RPM, impact 128 against 256, from t=60 |
 
 No panic or error in either log.
+
+After the rebase, both probes ran again (changed only to pass the host to `speed` and `face_speed`), in single player
+on this branch's build on Dev `814d486` (Linux x86_64, AMD Ryzen 7 7735HS, llvmpipe on a private Xvfb display), so the
+server reads ran on the integrated server:
+- The first probe: `register_part` `Ok(())`; from t=60 32 RPM on the motor and shaft, `Some(32.0)` and `Some(-32.0)`
+  on the gearbox, capacity 256; after `refresh` at t=200, 64 RPM and capacity 512; with the motor set to air at t=300,
+  the motor `None` and the rest `Some(0.0)`, capacity 0. As before.
+- The second probe, in one world started twice: after `replace_data` only `rpm`, the reads unchanged; `refresh` put
+  Create's keys back; the load overstressed the network (`applied: 512.0, capacity: 256.0`) and its impact of 4 freed
+  it (`applied: 128.0`); on the second start the motor and load held Create's keys as loaded and read 32 RPM,
+  128 against 256, from t=60. As before.
+
+The run with the motor not removed and its world started again was not repeated; the second probe covers a load
+from the saved keys.
+
+After the rebase onto `32530f5`, both probes ran once more the same way, the second in one world started twice. Every
+line matched the runs above.
 
 Not tried in game: a client (rendering and goggles on another mod's part).
 
