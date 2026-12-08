@@ -16,15 +16,16 @@ the builds named in their headings.
 ## Schematics from plain Save and Java Create (branch `fix/schematic-sources`), in game on Dev `814d486`
 
 The quill's plain Save asks the server for the settings of the blocks it saves, as Create's clients hold them and the
-port's don't. The server answers only for chunks that client was sent. Java Create's names for placard and copycat
-items, chassis ranges, movement modes, creative tanks and clipboards are read as the port's when a schematic loads,
-before the charge and the print. A copycat's material is turned with the print, and dropped uncharged when its item
-doesn't give it.
+port's don't. The server answers only for chunks that client was sent, one request a tick for the whole server, and
+reads only the settings. A sequenced gearshift never set up now gives Create's default instructions, as Create's does;
+its data has none. Java Create's names for placard and copycat items, chassis ranges, movement modes, creative tanks and
+clipboards are read as the port's when a schematic loads, before the charge and the print. A copycat's material is
+turned with the print, and dropped uncharged when its item doesn't give it.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (605 glue tests: 7 new. The Java file and both copycat tests fail without their fixes) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (609 glue tests: 11 new. The Java file and both copycat tests fail without their fixes) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (4 new) |
 
 Dedicated server with a separate client, headless. Files were copied to the server's upload folder by hand, and the
@@ -42,11 +43,14 @@ Java-style ones written by hand from Create's `write` methods. Read with `/data 
 | Cannon: a step over a panel | The same, one step and one log taken |
 | A copycat turned by a bearing and set down | Item and material kept, nothing dropped |
 | Server restart | The two printed copycats, the one set down and the first bearing kept theirs |
+| A test client asking 1024 times for one running bearing (1872 linear chassis with saved ranges), every tick | Before: 506 to 537 ms an answer, median tick 530 ms. Now, for 20 s: 2.5 ms an answer (3.7 at most), median tick 13.7 ms (12.2 without it) |
+| After that fix, plain Save of a bearing (mode 2), a chassis (range 5), a placard, a filtered funnel and two gearshifts (one set to 45°); in single player, of a filtered funnel | All settings in the files |
 | Schematic table, a player's own `plain.nbt` chosen | Nothing with no files in the server's folder; with `aaa.nbt` there, a schematic of `aaa.nbt`. A remote player can't upload their own file yet |
 
 Not tried in game: a file saved by Java Create itself, a Java creative tank, a save of more than 1024 blocks with
 settings or while the server doesn't answer, two players saving at once, a client asking about chunks
-it wasn't sent (only the chunk record has a test), the sequenced gearshift click.
+it wasn't sent (only the chunk record has a test), a second save or leaving the world during the wait (tests only), the
+sequenced gearshift click.
 
 ## Printed blocks keep their settings (branch `fix/printed-settings`), in game on Dev `814d486`
 
