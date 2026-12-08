@@ -110,6 +110,27 @@ pub(crate) fn schematic_text_has(data: &Compound, predicate: impl Fn(&Tag) -> bo
         .any(predicate)
 }
 
+/// A printed clipboard's `ClipboardItem`: one clipboard with the content of `saved`, the only
+/// component its requirement lets any clipboard pay for. The settings it copied stay behind:
+/// pasted, a file's filter would give its components for a plain one.
+pub(crate) fn printed(saved: Option<&Tag>) -> Tag {
+    let inner = |t: Option<&Tag>, k: &str| match t {
+        Some(Tag::Compound(c)) => c.get(&k.into()).cloned(),
+        _ => None,
+    };
+    let custom = inner(inner(saved, "components").as_ref(), CUSTOM_DATA);
+    let mut item = vec![
+        ("id", Tag::String("create:clipboard".into())),
+        ("count", Tag::Int(1)),
+    ];
+    if let Some(Tag::Compound(mut content)) = inner(custom.as_ref(), CONTENT_KEY) {
+        content.remove(&"copied_values".into());
+        let custom = Tag::compound([(CONTENT_KEY, Tag::Compound(content))]);
+        item.push(("components", Tag::compound([(CUSTOM_DATA, custom)])));
+    }
+    Tag::compound(item)
+}
+
 /// `ClipboardContent.copiedValues`: the block settings the clipboard copied.
 pub(crate) fn copied_values(stack: &ItemStack) -> Option<Compound> {
     let Some(Tag::Compound(c)) = custom(stack).and_then(|c| c.get(&CONTENT_KEY.into())) else {

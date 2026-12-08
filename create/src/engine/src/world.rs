@@ -850,6 +850,9 @@ fn has_state(block: Block) -> bool {
             | Block::MechanicalHarvester
             | Block::ControllerRail
             | Block::CartAssembler
+            | Block::LinearChassis
+            | Block::SecondaryLinearChassis
+            | Block::RadialChassis
             | Block::Nozzle
             | Block::FactoryGauge
             | Block::StockTicker

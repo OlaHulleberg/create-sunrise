@@ -1,7 +1,11 @@
 //! Saved data accepted by Create's schematic processor and final safe block preparation.
 
-use crate::glue::{block_in_tag, copycat, display::clipboard};
-use crate::platform::{BlockKey, Compound, Host, Identifier, Tag, Text};
+use crate::glue::items::filters;
+use crate::glue::names::Named as _;
+use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics};
+use crate::platform::{BlockKey, Compound, Host, Identifier, ItemStack, Tag, Text};
+use create_engine::Block;
+use create_engine::schematicannon::{Held, Like};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
@@ -81,6 +85,136 @@ pub(super) fn prepare_block(
         Ok(None) => false,
         Err(_) => true,
     })
+}
+
+const OWNER: &str = "Owner";
+const PLACARD: &str = "PlacardItem";
+const CLIPBOARD: &str = "ClipboardItem";
+const COPYCAT: &str = "CopycatItem";
+const CREATIVE_TANK: &str = "CreativeTank";
+const FILTER: &str = "Filter";
+
+/// The fields a print gives `block`, besides its [`OWNER`]: what Create's `read` takes from a
+/// block entity saved elsewhere. A file may hold any key, so nothing else of Create's is read: no
+/// structure a block held, no network's state, and no `Transmit`, which a link at a new position
+/// doesn't take (`newPosition`).
+fn printed_keys(block: Block) -> &'static [&'static str] {
+    match block {
+        Block::CreativeMotor | Block::RotationSpeedController => &["ScrollValue"],
+        Block::SequencedGearshift => &[
+            "Instructions",
+            "InstructionIndex",
+            "InstructionDuration",
+            "InstructionProgress",
+            "Timer",
+            "PrevPowered",
+        ],
+        Block::AndesiteFunnel | Block::AndesiteBeltFunnel => &["TransferCooldown"],
+        Block::BrassFunnel | Block::BrassBeltFunnel => {
+            &["TransferCooldown", FILTER, "FilterAmount", "UpTo"]
+        }
+        Block::RedstoneLink => &["FrequencyFirst", "FrequencyLast"],
+        Block::AnalogLever => &["State", "ChangeTimer"],
+        Block::PulseRepeater | Block::PulseExtender | Block::PulseTimer => {
+            &["State", "ScrollValue"]
+        }
+        Block::Placard => &[PLACARD],
+        Block::Clipboard => &[CLIPBOARD],
+        Block::CreativeFluidTank => &[CREATIVE_TANK],
+        Block::MechanicalPiston
+        | Block::StickyMechanicalPiston
+        | Block::WindmillBearing
+        | Block::MechanicalBearing
+        | Block::ClockworkBearing
+        | Block::RopePulley
+        | Block::CartAssembler => &["ScrollOption"],
+        Block::LinearChassis | Block::SecondaryLinearChassis | Block::RadialChassis => {
+            &["ChassisRange"]
+        }
+        Block::CopycatPanel | Block::CopycatStep => &[COPYCAT, "CopycatMaterial"],
+        _ => &[],
+    }
+}
+
+/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it
+/// (`alias`) keeps that mod's own keys too.
+pub(super) fn keep_printed(block: Block, alias: bool, data: &mut Compound) {
+    data.retain(|key, _| {
+        let key = &*key.to_string_lossy();
+        key == OWNER
+            || printed_keys(block).contains(&key)
+            || (alias && !entity_data::owned_key(block, key) && !kinetics::network_key(key))
+    });
+    if block == Block::Clipboard {
+        let item = clipboard::printed(data.get(&CLIPBOARD.into()));
+        data.insert(CLIPBOARD.into(), item);
+    }
+    // Its blocks form the tank again as they are placed.
+    if let Some(Tag::Compound(tank)) = data.get_mut(&CREATIVE_TANK.into()) {
+        tank.retain(|key, _| *key == "FluidName".into());
+    }
+}
+
+/// What `data` puts in a printed `block` and gives back when it goes: `PlacardBlock`'s,
+/// `CopycatBlockEntity`'s and `FilteringBehaviour`'s `getRequiredItems`.
+pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
+    let stack = |key: &str| ItemStack::from_nbt(host, compound(data.get(&key.into()))?);
+    let nbt = |s: &ItemStack| Some(super::body::to_engine(&Tag::Compound(s.to_nbt(host)?)));
+    let (stack, like) = match block {
+        Block::Placard => {
+            let s = stack(PLACARD)?;
+            let like = Like::Exact(nbt(&s)?);
+            (s, like)
+        }
+        Block::CopycatPanel | Block::CopycatStep => {
+            let mut item = compound(data.get(&COPYCAT.into()))?.clone();
+            item.remove(&"components".into());
+            (ItemStack::from_nbt(host, &item)?, Like::Item)
+        }
+        Block::BrassFunnel | Block::BrassBeltFunnel => {
+            let f = filters::filter_from_nbt(host, data.get(&FILTER.into())?)
+                .filter(|f| f.is_filter_item())?;
+            let s = filters::filter_stack(host, &f)?;
+            let like = Like::Filter(nbt(&s)?);
+            (s, like)
+        }
+        _ => return None,
+    };
+    Some(Held {
+        item: stack.item().name(host),
+        count: stack.count(),
+        like,
+    })
+}
+
+/// Whether `stack`, of the held item, pays for it.
+pub(super) fn pays(host: &dyn Host, like: &Like, stack: &ItemStack) -> bool {
+    let (wanted, filter) = match like {
+        Like::Item => return true,
+        Like::Exact(s) => (s, false),
+        Like::Filter(s) => (s, true),
+    };
+    let Tag::Compound(wanted) = super::body::to_game(wanted) else {
+        return false;
+    };
+    stack
+        .to_nbt(host)
+        .is_some_and(|s| components(s, filter) == components(wanted, filter))
+}
+
+/// A saved stack's components, without a filter's settings.
+fn components(mut stack: Compound, filter: bool) -> Compound {
+    let Some(Tag::Compound(mut all)) = stack.remove(&"components".into()) else {
+        return Compound::new();
+    };
+    let custom = "minecraft:custom_data".into();
+    if filter && let Some(Tag::Compound(c)) = all.get_mut(&custom) {
+        c.retain(|key, _| !filters::SETTINGS.contains(&&*key.to_string_lossy()));
+        if c.is_empty() {
+            all.remove(&custom);
+        }
+    }
+    all
 }
 
 fn has_click(text: &Text) -> bool {
@@ -196,6 +330,21 @@ fn process_block(
 mod tests {
     use super::*;
     use crate::platform::text::TextClick;
+
+    #[test]
+    fn every_block_printed_with_settings_has_a_block_entity() {
+        for &block in Block::ALL.iter() {
+            // These have block entity types of their own.
+            let own = matches!(
+                block,
+                Block::Placard | Block::Clipboard | Block::CopycatPanel | Block::CopycatStep
+            );
+            assert!(
+                printed_keys(block).is_empty() || own || create_engine::world::keeps_state(block),
+                "{block:?}"
+            );
+        }
+    }
 
     fn entity(id: &str, children: Vec<Tag>) -> Compound {
         Compound::from([

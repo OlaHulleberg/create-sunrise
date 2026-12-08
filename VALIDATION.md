@@ -13,6 +13,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Printed blocks keep their settings (branch `fix/printed-settings`), in game on Dev `814d486`
+
+A print now gives the blocks of `create:safe_nbt` and copycats the settings Create's `read` takes, through the queue
+`/setblock` data uses. Only a list of keys per block is read, so a file can't bring a structure, stock or network state.
+The cannon also charges what a block holds, as `getRequiredItems` does: a placard's item, a copycat's, a brass funnel's
+filter item. A chassis had no block entity, so its range was in no schematic; it has one now.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (597 glue tests: 7 new. The settings test fails without the read, the hostile file test without the key list) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (2 new, for the charging) |
+
+Single player, headless, creative player. A row of two brass funnels (diamond ×16; a list filter set to deny), two
+redstone links, a placard, a copycat panel, a linear chassis (range 5), a turning mechanical bearing with a plank, an
+analog lever (7), a pulse repeater (40), a creative tank of water and a blank clipboard, saved with
+`/create_debug schematic save`. Read with `/data get`.
+
+| Check | Result |
+|---|---|
+| Schematicannon with a chest of materials | Every setting kept. It stopped for the gold block and the list filter until they were there (the emerald was added before its turn). One of each block, the gold block, emerald and filter taken; no diamond, coal or plank |
+| The printed bearing, a running motor under it | Movement mode kept, no structure and no plank |
+| Print tool (a test build with the tool menu on R, as `sunrise-ctl` has no Alt) | The same settings, no structure |
+| Cannon replacing a funnel, placard, copycat and chassis that held other things | The schematic's settings; nothing dropped |
+| Save, quit and reopen after each print | All kept |
+| A chassis (range 5) turned by a bearing, set down, then a reload | Drawn while turning; range kept |
+
+Also seen: the quill's plain Save writes only what the client was sent, which has none of these settings but a
+placard's and copycat's look. "Save and Upload Immediately" saves on the server and has them. A chassis placed before
+this change still has no block entity after a reload; one placed anew does.
+
+Not tried in game: a hostile file, a written clipboard, pulse extender and timer, pistons, rope pulley and cart
+assembler, belt funnels, a multi-block creative tank, the advancement owner, schematics made by Java Create, a dedicated
+server.
+
 ## Copied, printed and other mods' moved kinetic blocks (branch `fix/copied-kinetic-state`), in game on Dev `814d486`
 
 A kinetic block given another's data came up turning with nothing driving it. As in Create (`wasMoved`), a block entity
@@ -49,7 +84,7 @@ Single player, headless, with a probe mod's shaft (`register_part`, not committe
 Blocks copied before the fix should keep turning, as their saved state can't be told from a real one (not tried).
 
 Also seen: a printed brass funnel loses its filter. The game doesn't tell the mod of data the mod merges itself, so only
-a motor's and speed controller's setting is now read back after a print.
+a motor's and speed controller's setting is now read back after a print (since fixed, see above).
 
 Not tried in game: bearings, pistons, gantries, carts and trains carrying another mod's part, another mod's generator,
 a world saved by the released 6.0.11-0.2.0 binary itself, a dedicated server.

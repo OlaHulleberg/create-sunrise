@@ -76,7 +76,7 @@ use create_engine::schematic::{
     self as sch, Class, Mirror, Need, PaletteState, Rotation, SchematicData, Structure,
 };
 use create_engine::schematicannon::{
-    self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Loaded, Options, Printer,
+    self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Like, Loaded, Options, Printer,
     Requirement, Spot,
 };
 use saved_data::Access;
@@ -771,7 +771,7 @@ impl World<'_, '_> {
     }
 
     /// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
-    fn extract(&mut self, i: usize, item: &str, max: u32, simulate: bool) -> u32 {
+    fn extract(&mut self, i: usize, item: &str, like: &Like, max: u32, simulate: bool) -> u32 {
         let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let Some(inv) = invs.get(i) else {
             return 0;
@@ -781,6 +781,9 @@ impl World<'_, '_> {
         for index in 0..inv.size(host) {
             if let Some(r) = inv.resource(host, index)
                 && r.item().name(&*host) == item
+                && (*like == Like::Item
+                    || r.to_stack(1)
+                        .is_some_and(|s| saved_data::pays(&*host, like, &s)))
             {
                 matching.push((index, r, inv.amount(host, index)));
             }
@@ -803,6 +806,31 @@ impl World<'_, '_> {
             Ok::<u32, ()>(got)
         })
         .unwrap_or(0)
+    }
+
+    fn grab_like(&mut self, item: &str, like: &Like, count: u32, simulate: bool) -> bool {
+        let n = self.found().0.len();
+        let mut found = 0;
+        let mut success = false;
+        for i in 0..n {
+            found += self.extract(i, item, like, count, true);
+            if found >= count {
+                success = true;
+                break;
+            }
+        }
+        if !simulate && success {
+            // As Create, each inventory is asked for the whole count.
+            let mut found = 0;
+            for i in 0..n {
+                found += self.extract(i, item, like, count, false);
+                if found >= count {
+                    break;
+                }
+            }
+            success = found >= count;
+        }
+        success
     }
 }
 
@@ -842,7 +870,7 @@ impl CannonWorld for World<'_, '_> {
     }
     fn external_gunpowder(&mut self) -> bool {
         let n = self.found().0.len();
-        (0..n).any(|i| self.extract(i, GUNPOWDER, 1, false) > 0)
+        (0..n).any(|i| self.extract(i, GUNPOWDER, &Like::Item, 1, false) > 0)
     }
     fn creative_crate(&mut self) -> bool {
         self.found().1
@@ -871,27 +899,10 @@ impl CannonWorld for World<'_, '_> {
         }
     }
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
-        let n = self.found().0.len();
-        let mut found = 0;
-        let mut success = false;
-        for i in 0..n {
-            found += self.extract(i, item, count, true);
-            if found >= count {
-                success = true;
-                break;
-            }
-        }
-        if !simulate && success {
-            // As Create, each inventory is asked for the whole count.
-            let mut found = 0;
-            for i in 0..n {
-                found += self.extract(i, item, count, false);
-                if found >= count {
-                    break;
-                }
-            }
-        }
-        success
+        self.grab_like(item, &Like::Item, count, simulate)
+    }
+    fn grab_held(&mut self, held: &cn::Held, simulate: bool) -> bool {
+        self.grab_like(&held.item, &held.like, held.count, simulate)
     }
     /// `ForBelt.place`: a shaft where the belt's laying end is, then the belt to its other end
     /// (`createBelts`), and each segment cased as the schematic's was (`setCasingType`).
@@ -1175,7 +1186,10 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         return;
     };
     let host: &dyn Host = &*lv.host;
-    let Some(kind) = be.kind(host).and_then(|k| k.id(host)) else {
+    let Some(key) = be.kind(host) else {
+        return;
+    };
+    let Some(kind) = key.id(host) else {
         return;
     };
     let Some(mut data) = saved_data::prepare_block(host, state.block(), kind, data) else {
@@ -1184,12 +1198,14 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
     for k in ["id", "x", "y", "z"] {
         data.remove(&k.into());
     }
-    // `KineticBlockEntity.warnOfMovement`, whatever the file holds.
-    data.retain(|k, _| !super::kinetics::network_key(&k.to_string_lossy()));
-    // No `block_entity_load_additional` comes for a merge the mod makes itself.
     if let Some(block) = lv.create_block(pos) {
-        super::kinetics::Kinetics.load_entity(lv, pos, block, &data);
+        let alias = state.block() != states::key(block);
+        saved_data::keep_printed(block, alias, &mut data);
+        super::entity_data::merged(lv, pos, block, &data);
         persist::mark_pos_unsaved(lv.dim, pos);
+    } else if super::addon_parts::has_type(&key) {
+        // `KineticBlockEntity.warnOfMovement`, whatever the file holds.
+        data.retain(|k, _| !super::kinetics::network_key(&k.to_string_lossy()));
     }
     if let Err(e) = be.merge_data(&mut *lv.host, data) {
         crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
@@ -1361,7 +1377,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         _ => Structure::default(),
     };
     let anchor = data.anchor.unwrap_or_default();
-    let entries = structure
+    let entries: Vec<Entry> = structure
         .palette
         .iter()
         .map(|p| entry(lv, p, data.rotation, data.mirror))
@@ -1422,13 +1438,36 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         entities.push((requirement, placed));
         true
     });
-    let printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
+    let mut printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
+    printer.held = held_items(lv, &printer, &entries);
     Loaded {
         printer,
         entries,
         entities,
         air: entry(lv, &PaletteState::air(), Rotation::None, Mirror::None),
     }
+}
+
+/// What the blocks `printer` prints with their data hold.
+fn held_items(
+    lv: &ServerLevel<'_>,
+    printer: &Printer,
+    entries: &[Entry],
+) -> HashMap<[i32; 3], cn::Held> {
+    printer
+        .data
+        .iter()
+        .filter_map(|(rel, data)| {
+            let e = entries
+                .get(printer.at(*rel)? as usize)
+                .filter(|e| e.safe_nbt)?;
+            let block = block_of(states::id(interned(e.state)?)?)?;
+            let Tag::Compound(data) = body::to_game(data) else {
+                return None;
+            };
+            Some((*rel, saved_data::held(&*lv.host, block, &data)?))
+        })
+        .collect()
 }
 
 /// Where the cannon at `pos` aims, for its clients: into its block entity's data.
@@ -3248,11 +3287,371 @@ mod hardening_tests {
                 ]);
                 with_test_world(world, || {
                     merge_block_data(&mut s.level(), pos, state, &file);
+                    crate::glue::entity_data::load(&mut s.level(), [0, 0], false);
                     let read = with_world(|w| (w.speed(0, pos), w.motor_setting(0, pos)));
                     assert_eq!(read, Some((Some(0.0), Some(77.0))));
                 });
                 let kept = Compound::from([("ScrollValue".into(), Tag::Int(77))]);
                 assert_eq!(s.entity_data[&pos], kept);
+            },
+        );
+    }
+
+    const FUNNEL: &str =
+        "create:brass_funnel[extracting=false,facing=north,powered=false,waterlogged=false]";
+    const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+    const LEVER: &str = "create:analog_lever[face=floor,facing=north]";
+    const REPEATER: &str =
+        "create:pulse_repeater[facing=north,inverted=false,powered=false,powering=false]";
+    const PLACARD: &str = "create:placard[face=wall,facing=north,powered=false]";
+    const CLIPBOARD: &str = "create:clipboard[face=wall,facing=north,written=true]";
+    const TANK: &str = "create:creative_fluid_tank[bottom=true,shape=window,top=true]";
+    const BEARING: &str = crate::glue::trains::test_server::BEARING_UP;
+    const CHASSIS: &str = crate::glue::trains::test_server::LINEAR_CHASSIS_X;
+
+    fn nbt(text: &[(&str, Tag)]) -> Compound {
+        text.iter().map(|(k, v)| ((*k).into(), v.clone())).collect()
+    }
+
+    fn item(id: &str, count: i32) -> Tag {
+        Tag::compound([("id", Tag::String(id.into())), ("count", Tag::Int(count))])
+    }
+
+    fn engine(data: &Compound) -> sch::Nbt {
+        body::to_engine(&Tag::Compound(data.clone()))
+    }
+
+    /// Runs `run` with a print: what the block of a state saves once printed with a file's data.
+    fn printing(test: &str, run: impl FnOnce(&mut dyn FnMut(&'static str, &Compound) -> Compound)) {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            &format!("glue::schematics::hardening_tests::{test}"),
+            || {
+                let placed = [FUNNEL, LINK, LEVER, REPEATER, PLACARD, CLIPBOARD, TANK];
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &placed.map(|state| (state, 0)),
+                    crate::glue::kinetics::register_kinetics,
+                );
+                for state in placed
+                    .into_iter()
+                    .chain([BEARING, CHASSIS, "minecraft:stone"])
+                {
+                    s.tag_block("create:safe_nbt", state);
+                }
+                let mut x = 0;
+                with_test_world(world, || {
+                    run(&mut |name, data| {
+                        x += 1;
+                        let pos = [x, 64, 0];
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                        s.entity_data.insert(pos, Compound::new());
+                        let state = s.state(name);
+                        let mut lv = s.level();
+                        merge_block_data(&mut lv, pos, state, &engine(data));
+                        let Some(block) = lv.create_block(pos) else {
+                            return s.entity_data[&pos].clone();
+                        };
+                        let chunk = [x >> 4, 0];
+                        crate::glue::entity_data::load(&mut lv, chunk, false);
+                        let mut out = crate::glue::entity_data::Entities::new();
+                        for system in crate::glue::SUBSYSTEMS {
+                            system.save_entities(&lv, chunk, &mut out);
+                        }
+                        let saved = out.remove(&pos).unwrap_or_default();
+                        let held = |data| saved_data::held(&*lv.host, block, data);
+                        assert_eq!(held(&saved), held(data), "{name} holds what was charged");
+                        saved
+                    });
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn printed_blocks_keep_their_settings() {
+        printing("printed_blocks_keep_their_settings", |print| {
+            let content = Tag::compound([("type", Tag::String("written".into()))]);
+            let custom = Tag::compound([("create:clipboard_content", content)]);
+            let mut clipboard = item("create:clipboard", 1);
+            if let Tag::Compound(c) = &mut clipboard {
+                let components = Tag::compound([("minecraft:custom_data", custom)]);
+                c.insert("components".into(), components);
+            }
+            let water = Tag::compound([("FluidName", Tag::String("minecraft:water".into()))]);
+            let cases: [(&str, &[(&str, Tag)]); 9] = [
+                (
+                    FUNNEL,
+                    &[
+                        ("Filter", item("minecraft:diamond", 1)),
+                        ("FilterAmount", Tag::Int(16)),
+                        ("UpTo", Tag::Byte(0)),
+                        ("TransferCooldown", Tag::Int(5)),
+                    ],
+                ),
+                (
+                    LINK,
+                    &[
+                        ("FrequencyFirst", item("minecraft:diamond", 1)),
+                        ("FrequencyLast", item("minecraft:coal", 1)),
+                    ],
+                ),
+                (
+                    LEVER,
+                    &[("State", Tag::Int(7)), ("ChangeTimer", Tag::Int(9))],
+                ),
+                (
+                    REPEATER,
+                    &[("State", Tag::Int(3)), ("ScrollValue", Tag::Int(40))],
+                ),
+                (PLACARD, &[("PlacardItem", item("minecraft:diamond", 1))]),
+                (CLIPBOARD, &[("ClipboardItem", clipboard)]),
+                (TANK, &[("CreativeTank", water)]),
+                (BEARING, &[("ScrollOption", Tag::Int(2))]),
+                (CHASSIS, &[("ChassisRange", Tag::Int(11))]),
+            ];
+            for (state, fields) in cases {
+                let owner = Tag::IntArray(vec![1, 2, 3, 4]);
+                let mut data = nbt(fields);
+                data.insert("Owner".into(), owner.clone());
+                let saved = print(state, &data);
+                for (key, value) in fields {
+                    let mut kept = saved.get(&(*key).into()).cloned();
+                    if let (TANK, Some(Tag::Compound(c))) = (state, &mut kept) {
+                        c.retain(|k, _| *k == "FluidName".into());
+                    }
+                    assert_eq!(kept.as_ref(), Some(value), "{state} {key}");
+                }
+                assert_eq!(saved.get(&"Owner".into()), Some(&owner), "{state}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_printed_copycat_keeps_its_material_and_another_mods_block_its_own_keys() {
+        let field = |k: &str| (k.into(), Tag::Int(1));
+        let keys = |alias, block, file: &[&str]| {
+            let mut data: Compound = file.iter().map(|k| field(k)).collect();
+            saved_data::keep_printed(block, alias, &mut data);
+            let mut keys: Vec<_> = data.keys().map(|k| k.to_string_lossy()).collect();
+            keys.sort();
+            keys
+        };
+        let file = [
+            "CopycatItem",
+            "CopycatMaterial",
+            "Bearing",
+            "Speeds",
+            "theirs",
+        ];
+        let kept = ["CopycatItem", "CopycatMaterial"];
+        assert_eq!(keys(false, Block::CopycatPanel, &file), kept);
+        assert_eq!(
+            keys(true, Block::CopycatStep, &file),
+            ["CopycatItem", "CopycatMaterial", "theirs"]
+        );
+    }
+
+    #[test]
+    fn a_printed_block_without_creates_part_keeps_every_key() {
+        printing(
+            "a_printed_block_without_creates_part_keeps_every_key",
+            |print| {
+                let data = nbt(&[("Speeds", Tag::Int(1)), ("Over", Tag::Int(2))]);
+                assert_eq!(print("minecraft:stone", &data), data);
+            },
+        );
+    }
+
+    #[test]
+    fn a_printed_block_takes_nothing_else_from_its_file() {
+        printing(
+            "a_printed_block_takes_nothing_else_from_its_file",
+            |print| {
+                let entry = Tag::List(vec![Tag::compound([("running", Tag::Byte(1))])]);
+                let mut hostile: Compound = crate::glue::SUBSYSTEMS
+                    .iter()
+                    .flat_map(|s| s.synced_keys())
+                    .map(|k| ((*k).into(), Tag::Int(i32::MAX)))
+                    .collect();
+                for key in ["Bearing", "Piston", "Lift", "ElevatorContact", "Items"] {
+                    hostile.insert(key.into(), entry.clone());
+                }
+                let bracket = Tag::compound([("Kind", Tag::Int(9))]);
+                hostile.insert("BracketState".into(), bracket);
+                hostile.insert("Transmit".into(), Tag::Int(15));
+                hostile.insert("DepotState".into(), item("minecraft:diamond", 64));
+                for k in ["State", "ChangeTimer", "ScrollValue", "ScrollOption"] {
+                    hostile.insert(k.into(), Tag::Int(i32::MAX));
+                }
+                for k in ["ChassisRange", "FilterAmount", "TransferCooldown"] {
+                    hostile.insert(k.into(), Tag::Int(i32::MIN));
+                }
+                let clipboard = item("minecraft:diamond", 64);
+                hostile.insert("ClipboardItem".into(), clipboard);
+                let tank = [("Size", Tag::Int(3)), ("Height", Tag::Int(32))];
+                hostile.insert("CreativeTank".into(), Tag::compound(tank));
+                for state in [
+                    FUNNEL, LINK, LEVER, REPEATER, PLACARD, CLIPBOARD, TANK, BEARING, CHASSIS,
+                ] {
+                    let saved = print(state, &hostile);
+                    let int = |k: &str| match saved.get(&k.into()) {
+                        Some(Tag::Int(v)) => Some(*v),
+                        _ => None,
+                    };
+                    for key in [
+                        "Bearing",
+                        "Piston",
+                        "Lift",
+                        "ElevatorContact",
+                        "BracketState",
+                        "DepotState",
+                        "Items",
+                    ] {
+                        assert!(!saved.contains_key(&key.into()), "{state} {key}");
+                    }
+                    match state {
+                        FUNNEL => {
+                            assert!(int("FilterAmount").is_none_or(|n| (0..=255).contains(&n)));
+                            assert!(int("TransferCooldown").is_none_or(|n| n >= 0));
+                        }
+                        LINK => assert_eq!(int("Transmit"), Some(0)),
+                        LEVER => {
+                            assert_eq!((int("State"), int("ChangeTimer")), (Some(15), Some(15)))
+                        }
+                        REPEATER => assert_eq!(int("ScrollValue"), Some(72_000)),
+                        CLIPBOARD => assert_eq!(
+                            saved.get(&"ClipboardItem".into()),
+                            Some(&item("create:clipboard", 1))
+                        ),
+                        TANK => {
+                            let Some(Tag::Compound(c)) = saved.get(&"CreativeTank".into()) else {
+                                panic!("no tank")
+                            };
+                            let size = [c.get(&"Size".into()), c.get(&"Height".into())];
+                            assert_eq!(size, [None; 2]);
+                        }
+                        BEARING => assert_eq!(int("ScrollOption"), Some(2)),
+                        CHASSIS => assert_eq!(int("ChassisRange"), Some(1)),
+                        _ => {}
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_printed_clipboard_keeps_its_pages_and_no_copied_settings() {
+        let clipboard = |content: &[(&str, Tag)]| {
+            let content = Tag::compound(content.iter().cloned());
+            let custom = Tag::compound([("create:clipboard_content", content)]);
+            let components = Tag::compound([("minecraft:custom_data", custom)]);
+            let mut stack = item("create:clipboard", 1);
+            if let Tag::Compound(c) = &mut stack {
+                c.insert("components".into(), components);
+            }
+            stack
+        };
+        let written = ("type", Tag::String("written".into()));
+        let filter = Tag::compound([("Filter", item("create:filter", 1))]);
+        let mut data = nbt(&[(
+            "ClipboardItem",
+            clipboard(&[written.clone(), ("copied_values", filter)]),
+        )]);
+        saved_data::keep_printed(Block::Clipboard, false, &mut data);
+        assert_eq!(data, nbt(&[("ClipboardItem", clipboard(&[written]))]));
+    }
+
+    #[test]
+    fn a_printed_block_holds_what_was_charged_whatever_its_item_is() {
+        printing(
+            "a_printed_block_holds_what_was_charged_whatever_its_item_is",
+            |print| {
+                for (state, key, id) in [
+                    (PLACARD, "PlacardItem", "minecraft:diamond"),
+                    (FUNNEL, "Filter", "create:filter"),
+                ] {
+                    let mut odd: Vec<Tag> = [i32::MIN, -1, 0, 1, 64, 99, 1000, i32::MAX]
+                        .map(|n| item(id, n))
+                        .into();
+                    odd.extend([
+                        item("minecraft:air", 1),
+                        item("nobody:nothing", 1),
+                        item("not an id", 1),
+                        Tag::compound([("id", Tag::String(id.into()))]),
+                        Tag::compound([("count", Tag::Int(1))]),
+                        Tag::Compound(Compound::new()),
+                        Tag::compound([
+                            ("id", Tag::String(id.into())),
+                            ("count", Tag::String("1".into())),
+                        ]),
+                        Tag::String(id.into()),
+                        Tag::Int(1),
+                        Tag::List(vec![item(id, 1)]),
+                    ]);
+                    for tag in odd {
+                        print(state, &nbt(&[(key, tag)]));
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn what_a_printed_block_holds_is_charged() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::what_a_printed_block_holds_is_charged",
+            || {
+                let (s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let named = |id: &str, custom: &[(&str, Tag)], name: Option<&str>| {
+                    let mut components = Compound::new();
+                    if !custom.is_empty() {
+                        let custom = Tag::compound(custom.iter().cloned());
+                        components.insert("minecraft:custom_data".into(), custom);
+                    }
+                    if let Some(name) = name {
+                        components.insert("minecraft:custom_name".into(), Tag::String(name.into()));
+                    }
+                    let mut stack = item(id, 1);
+                    if let Tag::Compound(c) = &mut stack
+                        && !components.is_empty()
+                    {
+                        c.insert("components".into(), Tag::Compound(components));
+                    }
+                    stack
+                };
+                let stack = |t: &Tag| match t {
+                    Tag::Compound(c) => ItemStack::from_nbt(&s, c).unwrap(),
+                    _ => unreachable!(),
+                };
+                let held = |b, k, t: &Tag| saved_data::held(&s, b, &nbt(&[(k, t.clone())]));
+                let pays = |h: &cn::Held, t: &Tag| saved_data::pays(&s, &h.like, &stack(t));
+
+                let plain = named("minecraft:diamond", &[], None);
+                let gem = named("minecraft:diamond", &[], Some("gem"));
+                let h = held(Block::Placard, "PlacardItem", &gem).unwrap();
+                assert_eq!((h.item.as_str(), h.count), ("minecraft:diamond", 1));
+                assert!(pays(&h, &gem) && !pays(&h, &plain));
+                let many = held(
+                    Block::Placard,
+                    "PlacardItem",
+                    &item("minecraft:diamond", 64),
+                );
+                assert_eq!(many.unwrap().count, 64);
+
+                let h = held(Block::CopycatPanel, "CopycatItem", &gem).unwrap();
+                assert!(pays(&h, &plain));
+
+                let set = [("create:filter_items_blacklist", Tag::Byte(1))];
+                let filter = named("create:filter", &set, None);
+                let h = held(Block::BrassFunnel, "Filter", &filter).unwrap();
+                assert!(pays(&h, &named("create:filter", &[], None)));
+                assert!(!pays(&h, &named("create:filter", &[], Some("mine"))));
+                assert_eq!(held(Block::BrassFunnel, "Filter", &plain), None);
             },
         );
     }

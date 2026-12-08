@@ -424,6 +424,9 @@ impl TestServer {
             "create:large_cogwheel",
             "create:belt_connector",
             "create:vertical_gearbox",
+            "create:filter",
+            "create:clipboard",
+            STONE,
             PACKAGE,
         ]
         .map(|id| Identifier::parse(id).unwrap());
