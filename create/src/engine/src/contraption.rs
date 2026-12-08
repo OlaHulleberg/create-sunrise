@@ -40,6 +40,15 @@ pub struct Found {
     pub belt: Option<crate::belt::Segment>,
 }
 
+/// The block a structure takes `block` as (`Contraption.capture`): a powered shaft leaves its
+/// engine and rides as a shaft.
+pub fn captured(block: crate::Block) -> crate::Block {
+    match block {
+        crate::Block::PoweredShaft => crate::Block::Shaft,
+        _ => block,
+    }
+}
+
 /// A plain block: one that needs moving and may.
 impl Default for Found {
     fn default() -> Self {
@@ -589,6 +598,13 @@ impl Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_powered_shaft_is_captured_as_a_shaft() {
+        use crate::Block;
+        assert_eq!(captured(Block::PoweredShaft), Block::Shaft);
+        assert_eq!(captured(Block::Cogwheel), Block::Cogwheel);
+    }
 
     #[test]
     fn a_transform_is_the_turn_its_placement_makes() {

@@ -189,7 +189,9 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 }
 
 /// Keys of a Create block entity's data that are not carried: its speeds and stress as the
-/// network gives them, what it generates, its bracket's look, a structure it draws and its value
+/// network gives them, its source and network and a powered shaft's engine (a moved
+/// `KineticBlockEntity` reads no kinetic information, `wasMoved`; the engine in front drives the
+/// shaft again), what it generates, its bracket's look, a structure it draws and its value
 /// box's looks, all written again where it goes back; a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
 /// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots.
@@ -200,6 +202,10 @@ fn derived_key(k: &str) -> bool {
         kinetics::THEORY,
         kinetics::OVER,
         kinetics::BRACKET,
+        kinetics::SAVED_KINETICS,
+        kinetics::SOURCE_FACE,
+        kinetics::ENGINE,
+        crate::glue::fluids::engine::STEAM,
         super::super::sources::GENERATED,
         super::draw::KEY,
         super::super::interaction::values::LOOKS,
@@ -7202,6 +7208,48 @@ mod tests {
                         bad_data.data.as_ref().and_then(|c| c.get(&"Custom".into())),
                         Some(&Tag::Int(99)),
                         "failed alias sharing the same type still rides via full NBT"
+                    );
+                });
+            },
+        );
+    }
+
+    /// `KineticBlockEntity.read` of a moved entity (`wasMoved`): no speed, source or network.
+    #[test]
+    fn a_moved_block_entity_carries_no_kinetic_state_or_engine() {
+        use crate::glue::kinetics;
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::a_moved_block_entity_carries_no_kinetic_state_or_engine",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:copper_shaft[axis=x,waterlogged=false]", 0),
+                        ("mymod:bad_clutch", 0),
+                    ],
+                    register_alias_and_bad_clutch,
+                );
+                let pos = [1, 64, 0];
+                s.place(pos, SHAFT_X);
+                s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
+                let mut data = Compound::from([("Custom".into(), Tag::Int(42))]);
+                for key in [
+                    kinetics::SAVED_KINETICS,
+                    kinetics::SOURCE_FACE,
+                    kinetics::ENGINE,
+                    crate::glue::fluids::engine::STEAM,
+                ] {
+                    data.insert(key.into(), Tag::Int(1));
+                }
+                s.entity_data.insert(pos, data);
+                with_test_world(world, || {
+                    let taken = take_block_data(&mut s.level(), pos, &mut TakenParts::new());
+                    assert_eq!(
+                        taken.unwrap().own,
+                        Some(Compound::from([("Custom".into(), Tag::Int(42))]))
                     );
                 });
             },

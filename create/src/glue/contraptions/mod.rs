@@ -986,18 +986,17 @@ impl Landing for Cells<'_, '_> {
     }
 
     /// Only Create's own shaft (`AllBlocks.SHAFT.has`): another mod's shaft acting as it lands
-    /// as itself.
+    /// as itself. A structure an older version saved can still hold a powered shaft, which
+    /// lands as the shaft [`captured`] makes it.
     fn shaft_type(&self, p: [i32; 3], state: u32) -> u32 {
-        let Some(s) = unnum(state) else {
+        let Some(s) = unnum(state).map(|s| captured(&*self.lv.host, s)) else {
             return state;
         };
+        let state = num(s);
         if s.block() != states::key(Block::Shaft) {
             return state;
         }
-        let Some((_, info)) = create_info(state) else {
-            return state;
-        };
-        let Some(axis) = info.axis else {
+        let Some(axis) = create_info(state).and_then(|(_, info)| info.axis) else {
             return state;
         };
         let dim = self.lv.dim;
@@ -1008,22 +1007,7 @@ impl Landing for Cells<'_, '_> {
         if !powered {
             return state;
         }
-        // `PoweredShaftBlock.getEquivalent`: axis and waterlogging kept.
-        let props = [
-            (
-                "axis",
-                match axis {
-                    Axis::X => "x",
-                    Axis::Y => "y",
-                    Axis::Z => "z",
-                },
-            ),
-            (
-                "waterlogged",
-                if info.waterlogged { "true" } else { "false" },
-            ),
-        ];
-        state_with(&*self.lv.host, "create:powered_shaft", &props).unwrap_or(state)
+        num(as_block(&*self.lv.host, s, Block::PoweredShaft))
     }
 
     fn destroy(&mut self, p: [i32; 3]) -> bool {
@@ -1323,6 +1307,30 @@ fn push_reaction(reaction: crate::platform::PushReaction) -> PushReaction {
     }
 }
 
+/// `state` as a structure takes it (`Contraption.capture`): a powered shaft as a shaft.
+pub(crate) fn captured(host: &dyn Host, state: BlockState) -> BlockState {
+    let Some((block, _)) = states::id(state).and_then(create_info) else {
+        return state;
+    };
+    let taken = create_engine::contraption::captured(block);
+    if taken == block {
+        return state;
+    }
+    as_block(host, state, taken)
+}
+
+/// `block` with the properties of `state` (`BlockHelper.copyProperties`), for a block with the
+/// same ones; `state` when there is no such state.
+fn as_block(host: &dyn Host, state: BlockState, block: Block) -> BlockState {
+    let Some((_, props)) = state_name_props(host, state) else {
+        return state;
+    };
+    let props: Vec<(&str, &str)> = props.iter().map(|(k, v)| (&**k, &**v)).collect();
+    state_with(host, &format!("create:{}", block.name()), &props)
+        .and_then(unnum)
+        .unwrap_or(state)
+}
+
 /// What a structure search finds at `p` (`contraption_found`): None for air and fluids; what
 /// needn't move (`BlockMovementChecks.isMovementNecessary`: a block with no collision shape) is
 /// found, for a piston to ask whether it may move, and skipped where it stands; a block Create
@@ -1351,7 +1359,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         _ => None,
     };
     Some(Found {
-        state: num(state),
+        state: num(captured(&*lv.host, state)),
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
@@ -1767,6 +1775,47 @@ mod tests {
                         update_all(),
                     );
                     assert_eq!(s.blocks[&away], create);
+                });
+            },
+        );
+    }
+
+    /// `Contraption.capture`: the search takes a powered shaft as a shaft, its axis and
+    /// waterlogging kept, and one an older version's structure still holds lands as that.
+    #[test]
+    fn a_powered_shaft_rides_and_lands_as_a_shaft() {
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_powered_shaft_rides_and_lands_as_a_shaft",
+            || {
+                const ENGINE: &str = "create:steam_engine[face=wall,facing=east,waterlogged=false]";
+                const POWERED: &str = "create:powered_shaft[axis=z,waterlogged=true]";
+                const POWERED_DRY: &str = "create:powered_shaft[axis=z,waterlogged=false]";
+                const SHAFT: &str = "create:shaft[axis=z,waterlogged=true]";
+                const SHAFT_DRY: &str = "create:shaft[axis=z,waterlogged=false]";
+                let extra = [
+                    (ENGINE, 0),
+                    (POWERED, 0),
+                    (POWERED_DRY, 1),
+                    (SHAFT, 1),
+                    (SHAFT_DRY, 2),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                let at = [0, 64, 0];
+                s.place(at, POWERED);
+                with_test_world(world, || {
+                    let (powered, shaft) = (s.state(POWERED_DRY), s.state(SHAFT));
+                    assert_eq!(found(&s.level(), at).unwrap().state, num(shaft));
+                    let engine = s.state(ENGINE);
+                    assert!(s.level().set_state([4, 64, 0], engine, update_all()));
+                    let (away, front) = ([2, 64, 4], [6, 64, 0]);
+                    let cells = [(away, num(powered)), (front, num(powered))];
+                    put_back_blocks_with_flags(&mut s.level(), &cells, update_all());
+                    assert_eq!(s.blocks[&away], s.state(SHAFT_DRY));
+                    assert_eq!(s.blocks[&front], powered);
                 });
             },
         );

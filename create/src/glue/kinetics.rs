@@ -40,13 +40,13 @@ pub(crate) const SCROLL_VALUE: &str = "ScrollValue";
 /// A speed setting a moving structure carries (`Subsystem::carry_out`).
 const CARRIED_SPEED: &str = "Speed";
 /// Server-only KineticBlockEntity.write data, one compound per engine port.
-const SAVED_KINETICS: &str = "KineticState";
+pub(crate) const SAVED_KINETICS: &str = "KineticState";
 /// `WaterWheelBlockEntity.write`'s `FlowScore`, saved with the wheel's block entity.
 const WHEEL: &str = "Wheel";
 /// `PoweredShaftBlockEntity.write`'s `Direction` and `EnginePower` (its `EngineType` is always
 /// a steam engine here).
-const ENGINE: &str = "Engine";
-const SOURCE_FACE: &str = "create:source_face";
+pub(crate) const ENGINE: &str = "Engine";
+pub(crate) const SOURCE_FACE: &str = "create:source_face";
 /// Another mod's part as Create's network counted it, saved with its kinetic state: it loads as
 /// it was, and takes the part its mod gives now once its network is loaded.
 const ADDON_PART: &str = "create:part";

@@ -1712,7 +1712,10 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             // The contraptions' search (storage blocks ride), the state in this module's
             // numbering.
             let mut f = found(lv_ref, p)?;
-            f.state = super::car_id(lv_ref.block_state(p)?);
+            f.state = super::car_id(crate::glue::contraptions::captured(
+                &*lv_ref.host,
+                lv_ref.block_state(p)?,
+            ));
             // `Contraption.moveBlock`: "cart assemblers attach themselves" to the block above.
             let below = [p[0], p[1] - 1, p[2]];
             if lv_ref
@@ -3840,6 +3843,39 @@ mod tests {
                         get(&drop.stack, "id"),
                         Some(&Tag::String("minecraft:diamond".into()))
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_takes_a_powered_shaft_as_a_shaft() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_takes_a_powered_shaft_as_a_shaft",
+            || {
+                const POWERED: &str = "create:powered_shaft[axis=x,waterlogged=false]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[[0.5, 64.0, 0.5]],
+                    &[(POWERED, 0)],
+                    register_attachments,
+                );
+                let nc = cart(&s, 0);
+                let cell = [0, 65, 0];
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place(cell, POWERED);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let on = payload(&mut s, rider).expect("the contraption rides the cart");
+                    assert_eq!(s.blocks[&cell], s.state(AIR));
+                    put_back(&mut s.level(), rider, nc.pos, (*on).clone());
+                    let shaft = s.state(crate::glue::trains::test_server::SHAFT_X);
+                    assert!(
+                        on.m.blocks
+                            .iter()
+                            .any(|(_, b)| *b == super::super::car_id(shaft))
+                    );
+                    assert_eq!(s.blocks[&cell], shaft);
                 });
             },
         );

@@ -13,6 +13,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A powered shaft picked up by a contraption (branch `fix/powered-shaft-pickup`), in game on Dev `814d486`
+
+`Contraption.capture` (`Contraption.java:623-624`) takes a powered shaft as a shaft; the port kept it powered. A moved
+`KineticBlockEntity` also reads no kinetic information (`wasMoved`); the port carried `KineticState` and a powered
+shaft's `Engine` and loaded them where the block landed.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (587 glue tests: 4 new, each failed without the fix) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1 new, failed without the fix) |
+
+Single player, headless. A steam engine on a 2×2 boiler turned the shaft at 16 RPM (2048 su); a rope pulley lowered it
+7 blocks beside a shaft and a speedometer. Speeds read with `/create_debug speed`.
+
+| Check | Before | After |
+|---|---|---|
+| Powered shaft landed with no engine near | `create:powered_shaft`, 16 RPM, 2048 su; the line beside it turned | `create:shaft`, 0 RPM |
+| The same after a save and reload (before: with the old engine removed too) | Still 16 RPM, 2048 su | 0 RPM |
+| A plain shaft a creative motor turned, landed away from it | 64 RPM, 1048576 su, also after a reload | 0 RPM, also after a reload |
+| The shaft raised again in front of the running engine | Not run | `create:powered_shaft`, 16 RPM |
+| The shaft landed in front of an engine without steam; that engine removed | Not run | `create:powered_shaft`, 0 RPM; then `create:shaft` |
+| A shaft landed beside a turning line | Not run | Turns with it |
+| A glued motor, shaft, cogwheel and fan landed while turning, then a reload | Not run | 48 RPM, all four |
+
+Worlds saved by the code before the fix, opened with it:
+- A powered shaft riding the pulley lands as a shaft, 0 RPM.
+- A powered shaft already landed keeps its power: as in Create, only a steam engine's removal has it looked at again
+  (`SteamEngineBlock.onRemove`, `PoweredShaftBlock.tick`). An engine placed facing it and removed made it a plain,
+  still shaft.
+- A plain shaft already landed turning stopped once the motor it had been turned by was removed.
+
+Not tried in game: pistons, bearings, gantries, carts and trains (carts and trains have unit tests), a waterlogged
+shaft, a dedicated server, the released 6.0.11-0.2.0 binary itself.
+
 ## `create::api`: other mods' blocks acting as Create's (branch `addon-api-aliases`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as(r, block, kind, create_block)` makes another mod's block act as one of Create's, as a
@@ -38,7 +73,7 @@ From the review:
   - its placement preview shows only on Create's own shafts, as upstream's `getStatePredicate` does (a click on another
     mod's shaft still extends its line, since `ShaftBlock.useItemOn` is inherited).
 - `acts_as` can't check that `kind` lists the block: the SDK has no way to read a block entity type's blocks at
-  registration (now in `API_GAPS.md`). Now a block acting as Create's whose block entity is of another type, or which
+  registration. Now a block acting as Create's whose block entity is of another type, or which
   has none, gets a warning in the game's log, once per block. Create's speed fields aren't written into that block
   entity. The block still turns.
 - The guide's roadmap is now a link to #814.
