@@ -55,6 +55,15 @@ pub fn elevator_contact(held: Option<&str>) -> Option<Answer> {
     (held != Some(WRENCH)).then_some(Answer::Success)
 }
 
+/// `BlockItem.getBlock() instanceof KineticBlock` of `item`. A backtank is no `BlockItem`.
+pub fn kinetic_item(item: &str) -> bool {
+    match item.strip_prefix("create:") {
+        Some("belt_connector" | "vertical_gearbox") => true,
+        Some("copper_backtank" | "netherite_backtank") | None => false,
+        Some(name) => crate::Block::from_name(name).is_some_and(crate::parts::is_kinetic),
+    }
+}
+
 /// `SequencedGearshiftBlock.useItemOn`: a wrench, or a kinetic block's item held against a
 /// face with a shaft, passes; anything else opens the screen.
 pub fn sequencer(held: Option<&str>, kinetic_item: bool, shaft_on_face: bool) -> Option<Answer> {
@@ -107,6 +116,35 @@ pub fn mounted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The blocks of `AllBlocks` whose class extends `KineticBlock`, without the belt and the
+    /// backtanks (no `BlockItem` of their name) and the dyed valve handles.
+    #[test]
+    fn kinetic_items_are_the_block_items_of_creates_kinetic_blocks() {
+        let java: std::collections::BTreeSet<&str> = "adjustable_chain_gearshift \
+            andesite_encased_cogwheel andesite_encased_large_cogwheel andesite_encased_shaft \
+            brass_encased_cogwheel brass_encased_large_cogwheel brass_encased_shaft chain_conveyor \
+            clockwork_bearing clutch cogwheel copper_valve_handle creative_motor crushing_wheel \
+            cuckoo_clock deployer display_board elevator_pulley encased_chain_drive encased_fan \
+            fluid_valve flywheel gantry_carriage gantry_shaft gearbox gearshift hand_crank \
+            hose_pulley large_cogwheel large_water_wheel mechanical_arm mechanical_bearing \
+            mechanical_crafter mechanical_drill mechanical_mixer mechanical_piston mechanical_press \
+            mechanical_pump mechanical_saw metal_girder_encased_shaft millstone \
+            mysterious_cuckoo_clock powered_shaft rope_pulley rotation_speed_controller \
+            sequenced_gearshift shaft speedometer sticky_mechanical_piston stressometer turntable \
+            water_wheel weighted_ejector windmill_bearing"
+            .split_whitespace()
+            .collect();
+        let ours: std::collections::BTreeSet<&str> = crate::Block::ALL
+            .iter()
+            .filter(|b| !crate::dye::is_valve_handle(**b) || **b == crate::Block::CopperValveHandle)
+            .map(|b| b.name())
+            .filter(|n| kinetic_item(&format!("create:{n}")))
+            .collect();
+        assert_eq!(ours, java);
+        assert!(kinetic_item("create:vertical_gearbox") && kinetic_item("create:belt_connector"));
+        assert!(!kinetic_item("minecraft:stone"));
+    }
 
     /// `SeatBlock.useItemOn`: SUCCESS for a dye of another colour even when a player sits there
     /// (the colour check comes first), PASS_TO_DEFAULT while sneaking or on a taken seat.

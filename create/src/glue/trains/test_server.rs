@@ -807,6 +807,10 @@ impl BlockStatesHost for TestServer {
         self.states
             .iter()
             .find_map(|&(text, state)| (text == name).then_some(state))
+            .or_else(|| {
+                let mut all = self.states.iter();
+                all.find_map(|&(text, state)| (states::split(text).0 == name).then_some(state))
+            })
     }
 
     fn block_state_string(&self, state: BlockState) -> Option<String> {
@@ -870,6 +874,25 @@ impl BlockStatesBackend for TestServer {
     /// The fake level holds no fluid.
     fn block_state_fluid_state(&self, _: BlockState) -> Result<Option<FluidState>, LevelReadError> {
         Err(LevelReadError::Unavailable)
+    }
+
+    /// No block of the fake level is of a class asked about.
+    fn block_state_class(
+        &self,
+        _: BlockState,
+        _: crate::platform::BlockClass,
+    ) -> Result<Option<bool>, LevelReadError> {
+        Ok(Some(false))
+    }
+
+    /// Every block of the fake level but air is a full cube.
+    fn block_state_outline(
+        &self,
+        state: BlockState,
+    ) -> Result<Option<&[[f64; 6]]>, LevelReadError> {
+        const CUBE: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
+        let text = self.block_state_string(state);
+        Ok(text.map(|text| if text == AIR { &[] } else { CUBE }))
     }
 
     /// A state's property, as its text names it.
@@ -977,6 +1000,12 @@ impl ItemsHost for TestServer {
 }
 
 impl KeysBackend for TestServer {
+    fn block_key_id(&self, block: BlockKey) -> Option<&str> {
+        self.states
+            .iter()
+            .find_map(|&(text, state)| (state.block() == block).then(|| states::split(text).0))
+    }
+
     fn item_key_id(&self, key: ItemKey) -> Option<&str> {
         self.fake.item_key_id(key)
     }

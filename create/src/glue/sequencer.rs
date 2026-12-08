@@ -180,13 +180,7 @@ impl crate::platform::BlockPart for Gearshift {
     ) -> Option<InteractionResult> {
         let click = event.click;
         let face = create_engine::kinetics::Dir::from_offset(click.hit.face)?;
-        // `BlockItem.getBlock() instanceof KineticBlock`: here the blocks the port keeps state for.
-        let kinetic = |item: &Option<String>| {
-            item.as_deref()
-                .and_then(|i| i.strip_prefix("create:"))
-                .and_then(|n| Block::ALL.iter().find(|b| b.name() == n))
-                .is_some_and(|b| create_engine::world::keeps_state(*b))
-        };
+        let kinetic = |item: &Option<String>| item.as_deref().is_some_and(block_use::kinetic_item);
         let host = match host {
             HostSide::Server(host) => host,
             HostSide::Client(host) => {

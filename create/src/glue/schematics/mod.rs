@@ -1438,6 +1438,23 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         entities.push((requirement, placed));
         true
     });
+    for b in &mut structure.blocks {
+        let Some(nbt) = &mut b.nbt else { continue };
+        let Some(state) = entries
+            .get(b.state)
+            .filter(|e| e.safe_nbt)
+            .and_then(|e| interned(e.state))
+        else {
+            continue;
+        };
+        let turn = (data.mirror, data.rotation);
+        let at = sch::transform(b.pos, turn.0, turn.1, [0; 3]);
+        if let Some(block) = states::id(state).and_then(block_of)
+            && state.block() == states::key(block)
+        {
+            saved_data::adopt(lv, block, state, saturating_add(anchor, at), turn, nbt);
+        }
+    }
     let mut printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
     printer.held = held_items(lv, &printer, &entries);
     Loaded {
@@ -3595,6 +3612,172 @@ mod hardening_tests {
                         print(state, &nbt(&[(key, tag)]));
                     }
                 }
+            },
+        );
+    }
+
+    /// Files as Java Create saves them, honest and hostile: the print holds what was charged
+    /// (`printing` compares the two), and only what Create's `read` takes.
+    #[test]
+    fn a_java_file_prints_its_settings_and_nothing_unpaid() {
+        printing(
+            "a_java_file_prints_its_settings_and_nothing_unpaid",
+            |print| {
+                let mut java = |block, state, fields: &[(&str, Tag)]| {
+                    let mut data = engine(&nbt(fields));
+                    create_engine::schematic_java::adopt(block, &mut data);
+                    let Tag::Compound(data) = body::to_game(&data) else {
+                        unreachable!()
+                    };
+                    print(state, &data)
+                };
+                let scroll = |v| ("ScrollValue", Tag::Int(v));
+                for (v, range) in [(5, 5), (i32::MIN, 1), (i32::MAX, 16)] {
+                    let saved = java(Block::LinearChassis, CHASSIS, &[scroll(v)]);
+                    assert_eq!(saved.get(&"ChassisRange".into()), Some(&Tag::Int(range)));
+                }
+                let running = ("Running", Tag::Byte(1));
+                let saved = java(Block::MechanicalBearing, BEARING, &[scroll(1), running]);
+                assert_eq!(saved.get(&"ScrollOption".into()), Some(&Tag::Int(1)));
+                assert!(!saved.contains_key(&"Running".into()));
+                for n in [i32::MIN, 0, 1, 64, 1000] {
+                    java(
+                        Block::Placard,
+                        PLACARD,
+                        &[("Item", item("minecraft:diamond", n))],
+                    );
+                }
+                let saved = java(
+                    Block::Placard,
+                    PLACARD,
+                    &[("Item", item("minecraft:diamond", 1))],
+                );
+                assert_eq!(
+                    saved.get(&"PlacardItem".into()),
+                    Some(&item("minecraft:diamond", 1))
+                );
+                let fluid = Tag::compound([("id", Tag::String("minecraft:lava".into()))]);
+                let content = Tag::compound([("Fluid", fluid)]);
+                let size = ("Size", Tag::Int(i32::MAX));
+                let saved = java(
+                    Block::CreativeFluidTank,
+                    TANK,
+                    &[("TankContent", content), size],
+                );
+                let Some(Tag::Compound(tank)) = saved.get(&"CreativeTank".into()) else {
+                    panic!("no tank")
+                };
+                assert_eq!(
+                    tank.get(&"FluidName".into()),
+                    Some(&Tag::String("minecraft:lava".into()))
+                );
+                assert!(!tank.contains_key(&"Size".into()));
+            },
+        );
+    }
+
+    /// `CopycatBlockEntity.read` drops a material its item doesn't give before the cannon asks
+    /// what it costs, and `transform` turns the one it keeps.
+    #[test]
+    fn a_copycat_is_charged_for_and_turned_only_with_a_material_its_item_gives() {
+        copycats(
+            "a_copycat_is_charged_for_and_turned_only_with_a_material_its_item_gives",
+            |s| {
+                let state = s.state(PANEL);
+                let lv = s.level();
+                let held = |material: Tag, id: &str, turn| {
+                    let mut stack = item(id, 1);
+                    if let Tag::Compound(c) = &mut stack {
+                        c.insert("components".into(), Tag::compound([("x", Tag::Int(1))]));
+                    }
+                    let mut data = engine(&nbt(&[("Item", stack), ("Material", material)]));
+                    let block = Block::CopycatPanel;
+                    saved_data::adopt(&lv, block, state, [0, 64, 0], turn, &mut data);
+                    let Tag::Compound(c) = body::to_game(&data) else {
+                        unreachable!()
+                    };
+                    let held = saved_data::held(&*lv.host, block, &c);
+                    assert_eq!(held.is_some(), c.contains_key(&"CopycatMaterial".into()));
+                    let text = data.get("CopycatMaterial").and_then(sch::Nbt::text);
+                    (held.map(|h| h.item), text.map(str::to_owned))
+                };
+                let java = |name: &str, axis: &str| {
+                    let props = Tag::compound([("axis", Tag::String(axis.into()))]);
+                    Tag::compound([("Name", Tag::String(name.into())), ("Properties", props)])
+                };
+                let portal = "minecraft:nether_portal";
+                let still = (Mirror::None, Rotation::None);
+                let quarter = (Mirror::None, Rotation::Clockwise90);
+                let paid = |text: &str| (Some("minecraft:coal".to_owned()), Some(text.to_owned()));
+                let [x, z] = ["x", "z"].map(|a| format!("{portal}[axis={a}]"));
+                assert_eq!(held(java(portal, "x"), "minecraft:coal", still), paid(&x));
+                assert_eq!(held(java(portal, "x"), "minecraft:coal", quarter), paid(&z));
+                let text = Tag::String(x.as_str().into());
+                assert_eq!(held(text, "minecraft:coal", quarter), paid(&z));
+                for (material, id) in [
+                    (java(portal, "x"), "minecraft:diamond"),
+                    (java(portal, "x"), "nobody:nothing"),
+                    (java("minecraft:stone", "x"), "minecraft:coal"),
+                    (java("nobody:nothing", "x"), "minecraft:coal"),
+                    (java("[[,=", "]"), "minecraft:coal"),
+                    (Tag::String("[".into()), "minecraft:coal"),
+                    (Tag::Int(1), "minecraft:coal"),
+                ] {
+                    assert_eq!(held(material, id, quarter), (None, None));
+                }
+            },
+        );
+    }
+
+    /// `CopycatBlock.onRemove` runs as the block changes, before the new one reads its data.
+    #[test]
+    fn a_copycat_printed_over_the_other_kind_keeps_its_item_and_drops_the_old_one() {
+        use crate::glue::copycat::Copycats;
+        copycats(
+            "a_copycat_printed_over_the_other_kind_keeps_its_item_and_drops_the_old_one",
+            |s| {
+                let pos = [0, 64, 0];
+                let data = |count| {
+                    let material = Tag::String("minecraft:nether_portal[axis=x]".into());
+                    let item = item("minecraft:coal", count);
+                    nbt(&[("CopycatItem", item), ("CopycatMaterial", material)])
+                };
+                let ids = [PANEL, STEP].map(|n| states::id(s.state(n)).unwrap());
+                let flags = place_flags();
+                s.place(pos, PANEL);
+                Copycats.load_entity(&mut s.level(), pos, Block::CopycatPanel, &data(1));
+                s.place(pos, STEP);
+                Copycats.block_changed(0, pos, ids[0], ids[1], flags);
+                Copycats.load_entity(&mut s.level(), pos, Block::CopycatStep, &data(2));
+                Copycats.level_tick(&mut s.level());
+                assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [1]);
+                let mut out = crate::glue::entity_data::Entities::new();
+                Copycats.save_entities(&s.level(), [0, 0], &mut out);
+                assert_eq!(out.get(&pos), Some(&data(2)));
+            },
+        );
+    }
+
+    const PANEL: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+    const STEP: &str = "create:copycat_step[facing=south,half=bottom,waterlogged=false]";
+
+    /// A level with both copycats, where coal gives the material `minecraft:nether_portal`.
+    fn copycats(test: &str, run: impl FnOnce(&mut crate::glue::trains::test_server::TestServer)) {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            &format!("glue::schematics::hardening_tests::{test}"),
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(PANEL, 0), (STEP, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                const PORTAL: &str = "minecraft:nether_portal[axis=x]";
+                s.tag_block("create:copycat_allow", PORTAL);
+                let coal = crate::platform::Identifier::parse("minecraft:coal").unwrap();
+                let coal = crate::platform::prelude::ItemsHost::item_key(&s, &coal).unwrap();
+                s.block_items.push((s.state(PORTAL).block(), coal));
+                crate::glue::world::with_test_world(world, || run(&mut s));
             },
         );
     }
