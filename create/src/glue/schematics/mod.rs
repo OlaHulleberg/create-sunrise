@@ -258,8 +258,18 @@ fn lands_at(now: u64, left: i32) -> u64 {
 /// An upload asked for: level, player, table, file.
 type Upload = (usize, String, [i32; 3], body::TableFile);
 
-/// A creative print asked for: level, player, the schematic as it was, and the player's access.
-type Print = (usize, String, SchematicData, Access);
+/// A creative print asked for, and what it still prints once its file was read.
+struct Print {
+    dim: usize,
+    player: String,
+    data: SchematicData,
+    access: Access,
+    loaded: Option<Loaded>,
+}
+
+/// What a level's creative prints take of a tick; the game's own work on the placed blocks takes
+/// some four times as long. Create prints all of it in one tick, seconds for a large schematic.
+const PRINT_TIME: std::time::Duration = std::time::Duration::from_millis(5);
 
 thread_local! {
     /// Uploads asked for by tables' buttons: level, player, table, file.
@@ -701,23 +711,45 @@ fn in_turn(now: u64, owner: &str, work: impl FnOnce() -> bool) -> bool {
     true
 }
 
-/// Runs those of `asked` in `lv`'s level that have their turn now; the others wait.
-fn take_turns<T>(
-    asked: &'static std::thread::LocalKey<RefCell<Vec<T>>>,
-    lv: &mut ServerLevel<'_>,
-    who: impl Fn(&T) -> (usize, &str),
-    run: impl Fn(&mut ServerLevel<'_>, &T) -> bool,
-) {
+/// The uploads asked for in the level that have their turn now; the others wait.
+fn run_uploads(lv: &mut ServerLevel<'_>) {
     let now = now(lv);
-    let mut waiting = asked.take();
-    waiting.retain(|one| {
-        let (dim, owner) = who(one);
-        dim != lv.dim || !in_turn(now, owner, || run(lv, one))
+    let mut waiting = UPLOADS.take();
+    waiting.retain(|(dim, name, pos, file)| {
+        *dim != lv.dim || !in_turn(now, name, || upload(lv, name, *pos, file).1)
     });
-    asked.with_borrow_mut(|new| {
+    UPLOADS.with_borrow_mut(|new| {
         waiting.append(new);
         *new = waiting;
     });
+}
+
+/// The level's first creative print: its file read in its player's turn, then [`PRINT_TIME`] of
+/// it a tick.
+fn run_prints(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let first = PRINTS.with_borrow_mut(|p| {
+        let i = p.iter().position(|print| print.dim == dim)?;
+        Some(p.remove(i))
+    });
+    let Some(mut print) = first else { return };
+    let player = print.player.clone();
+    let done = match &mut print.loaded {
+        Some(loaded) => print_some(lv, loaded, print.access, PRINT_TIME),
+        none => {
+            let mut done = false;
+            in_turn(now(lv), &player, || {
+                let loaded = none.insert(load(lv, &print.data, print.access));
+                let read = !loaded.printer.is_empty();
+                done = print_some(lv, loaded, print.access, PRINT_TIME);
+                read
+            });
+            done
+        }
+    };
+    if !done {
+        PRINTS.with_borrow_mut(|p| p.insert(0, print));
+    }
 }
 
 /// The inventories beside a cannon and whether one is a creative crate.
@@ -1686,18 +1718,8 @@ fn cannon_button(
 /// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
-    take_turns(
-        &UPLOADS,
-        lv,
-        |u| (u.0, &u.1),
-        |lv, (_, name, pos, file)| upload(lv, name, *pos, file).1,
-    );
-    take_turns(
-        &PRINTS,
-        lv,
-        |p| (p.0, &p.1),
-        |lv, p| print_now(lv, &p.2, p.3),
-    );
+    run_uploads(lv);
+    run_prints(lv);
     settings::answer(lv);
     let dim = lv.dim;
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
@@ -2743,7 +2765,7 @@ pub(super) fn synced(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) 
     }
 }
 
-/// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed at once, each
+/// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed for free, each
 /// block the world doesn't have already (and isn't unbreakable there) placed as the cannon
 /// places it, air left out (`creativePrintIncludesAir`, false by default), then its entities.
 pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) {
@@ -2771,20 +2793,31 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         return;
     };
     PRINTS.with_borrow_mut(|p| {
-        p.retain(|waiting| waiting.1 != name);
-        p.push((lv.dim, name, data, access));
+        p.retain(|waiting| waiting.player != name || waiting.loaded.is_some());
+        p.push(Print {
+            dim: lv.dim,
+            player: name,
+            data,
+            access,
+            loaded: None,
+        });
     });
 }
 
-/// `SchematicPlacePacket.handle`'s print; false when the file wasn't read.
-fn print_now(lv: &mut ServerLevel<'_>, data: &SchematicData, access: Access) -> bool {
+/// `SchematicPlacePacket.handle`'s print for `time`, from where it stands: whether it is done.
+fn print_some(
+    lv: &mut ServerLevel<'_>,
+    loaded: &mut Loaded,
+    access: Access,
+    time: std::time::Duration,
+) -> bool {
+    let start = std::time::Instant::now();
     let Loaded {
-        mut printer,
+        printer,
         entries,
         entities,
         air,
-    } = load(lv, data, access);
-    let read = !printer.is_empty();
+    } = loaded;
     let mut w = World {
         access,
         lv,
@@ -2792,7 +2825,10 @@ fn print_now(lv: &mut ServerLevel<'_>, data: &SchematicData, access: Access) -> 
         found: None,
         turn: None,
     };
-    while printer.advance_placed(|i| entries[i as usize].defer) {
+    while start.elapsed() < time {
+        if !printer.advance_placed(|i| entries[i as usize].defer) {
+            return true;
+        }
         let target = printer.target();
         if printer.stage == cn::Stage::Entities {
             if let Some((_, e)) = entities.get(printer.entity_index as usize) {
@@ -2805,7 +2841,7 @@ fn print_now(lv: &mut ServerLevel<'_>, data: &SchematicData, access: Access) -> 
             continue;
         }
         let rel = printer.current;
-        let entry = printer.at(rel).map_or(&air, |i| &entries[i as usize]);
+        let entry = printer.at(rel).map_or(&*air, |i| &entries[i as usize]);
         let here = w.spot(target);
         if here.state == entry.state || here.unbreakable {
             continue;
@@ -2826,7 +2862,7 @@ fn print_now(lv: &mut ServerLevel<'_>, data: &SchematicData, access: Access) -> 
         if entry.ignore {
             continue;
         }
-        let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
+        let (state, belt_to, casings) = cn::launch(printer, entries, rel, target, entry);
         match belt_to {
             Some(to) => w.place_belt(target, state, to, &casings),
             None => w.place_data(
@@ -2837,7 +2873,7 @@ fn print_now(lv: &mut ServerLevel<'_>, data: &SchematicData, access: Access) -> 
             ),
         }
     }
-    read
+    false
 }
 
 /// A cannon's options (`ConfigureSchematicannonPacket`) and state.
