@@ -67,8 +67,13 @@ fn tell_generated(lv: &mut ServerLevel<'_>) {
     due.dedup();
     for pos in due {
         let Some(generated) = with_world(|w| {
-            let (block, _) = w.table.get(w.state_at(dim, pos)?)?;
-            generates(block).then(|| w.dims[dim].kinetics.generated(pos).unwrap_or(0.0))
+            let k = &w.dims[dim].kinetics;
+            match w.state_at(dim, pos).and_then(|s| w.table.get(s)) {
+                Some((block, _)) => generates(block).then(|| k.generated(pos).unwrap_or(0.0)),
+                // Another mod's part, queued as it loads generating or its generated speed
+                // changes (0 once it stops).
+                None => k.generated(pos),
+            }
         })
         .flatten() else {
             continue;
@@ -192,7 +197,8 @@ impl Subsystem for Sources {
         };
         let kinetic = super::states::id(event.state)
             .and_then(|id| with_world(|w| w.table.is_kinetic(id)))
-            == Some(true);
+            == Some(true)
+            || super::addon_parts::is_registered(&*host, event.state);
         if kinetic {
             indicators::queue(dim, [event.pos.x, event.pos.y, event.pos.z]);
         }

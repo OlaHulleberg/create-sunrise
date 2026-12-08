@@ -8,7 +8,8 @@
 //!
 //! Another mod's block joins Create's networks as a [`KineticPart`]: [`register_part`] says what
 //! each of its states is, and [`refresh`] asks again when something other than its state
-//! changes it. The server reads answer for such a block too.
+//! changes it. Both reads answer for such a block too, and [`client::spin`] draws its parts
+//! turning in step with Create's.
 
 use crate::glue::world::{level_index_for_key, level_of, try_with_world};
 use crate::platform::{
@@ -211,8 +212,11 @@ pub struct PartQuery<'a> {
     pub properties: &'a [(&'a str, &'a str)],
     /// The block entity's data: empty when it has none yet (as the block is placed). Create
     /// writes its own keys into it too (`Speeds`, `Theory`, `Over`, `KineticState`,
-    /// `create:source_face`, `create:part`, the part as its network counted it, and `Freezes`,
-    /// counting `/tick freeze`).
+    /// `create:source_face`, `create:part`, the part as its network counted it, `Gen`, the
+    /// speed a generating part generates, and `Freezes`, counting `/tick freeze`).
+    ///
+    /// On a client, for its reads and goggles, it is what the block entity was last sent:
+    /// [`synced_keys`] and whatever else the block entity's own update tag holds.
     pub data: &'a Compound,
 }
 
@@ -238,7 +242,9 @@ impl<'a> PartQuery<'a> {
     }
 }
 
-/// What a block's state is as a part: `None` for a state that isn't kinetic.
+/// What a block's state is as a part: `None` for a state that isn't kinetic. A part that is
+/// switched off or idle should still return `Some` with zero speed, capacity and impact rather
+/// than `None`, so a network saved with it doesn't keep its old stress counted across a reload.
 pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 
 /// Why [`register_part`] refused a block.
@@ -291,8 +297,14 @@ impl std::error::Error for RegisterPartError {}
 /// Create keeps the part's kinetic state in the block entity's data and reads it back on load,
 /// as for its own blocks. It writes its keys again at each save and [`refresh`], so a block
 /// entity that rewrites its data without them loses nothing; one loaded without them, or with
-/// ones it can't read, joins its network afresh on Create's next tick. A block a contraption
-/// puts back is asked again with the data it comes back with.
+/// ones it can't read, joins its network afresh on Create's next tick. Return `None` from `part`
+/// only for a state that isn't kinetic: a switched-off part should give zero figures rather than
+/// `None`, since a load saved as a part that loads as `None` leaves its saved stress counted on
+/// its network. A block a contraption puts back is asked again with the data it comes back with.
+///
+/// Call it on a client too, as the mod's registration does: the [`client`] reads and Create's
+/// goggles ask `part` there, with the block entity data the client has. A part that depends on
+/// data its clients aren't sent gives its stress figures there as the client's copy says.
 pub fn register_part(
     r: &mut dyn Registrar,
     block: &str,
@@ -340,48 +352,147 @@ pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     crate::glue::addon_parts::refresh(host, level, pos)
 }
 
-/// Reads from the block entity's data on a client, as Create's own renderers and goggles do.
+/// Create's keys of a registered block's block entity `data` that its clients read
+/// (`client::speed`, the goggles). Create sends them in the block entity's update tag. The game sends the first update tag the block
+/// entity type's parts give, in the order they were attached. So a block entity that sends an
+/// update tag of its own attaches its part before calling [`register_part`] and puts these in
+/// its tag; attached after, Create's tag goes in place of its own. Server side.
+pub fn synced_keys(data: &Compound) -> Compound {
+    crate::glue::kinetics::synced_speeds(data)
+}
+
+/// Reads from the block entity's data on a client, as Create's own renderers and goggles do, and
+/// drawing in step with Create's parts. They answer for Create's blocks and for blocks registered
+/// with [`register_part`].
 pub mod client {
-    use crate::glue::kinetics::{client_speeds, theory_of};
-    use crate::platform::{ClientHost, Compound, LevelRef};
+    use super::{Axis, Cog, dir, engine_axis};
+    use crate::glue::kinetics::{axis_vector, client_speeds, source_face, theory_of};
+    use crate::platform::{BlockEntityDrawContext, ClientHost, Compound, Direction, LevelRef};
     use create_engine::Block;
+    use create_engine::kinetics::Part;
     use create_engine::parts::{Settings, StateInfo, parts};
 
     /// `KineticBlockEntity.getSpeed` on a client: the speed in RPM the block at `pos` was last
     /// sent, 0 while the game's tick rate is frozen. `None` for a position without a kinetic
-    /// block of Create's, or one whose block entity has sent nothing yet.
+    /// block, or one whose block entity has sent nothing yet.
     pub fn speed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
-        synced(host, level, pos).map(|data| client_speeds(host, &data)[0])
+        synced(host, level, pos).map(|(_, _, data)| client_speeds(host, &data)[0])
+    }
+
+    /// The server's [`face_speed`](super::face_speed) on a client: [`speed`] with the block's
+    /// ratio for face `face`, from the face its source drives it through, as Create's gearbox
+    /// renderer turns each shaft end (`GearboxRenderer`, `RotationPropagator.getAxisModifier`).
+    /// `None` as for [`speed`], and for a face with no shaft end.
+    pub fn face_speed(
+        host: &dyn ClientHost,
+        level: LevelRef,
+        pos: [i32; 3],
+        face: Direction,
+    ) -> Option<f32> {
+        let (block, part, data) = synced(host, level, pos)?;
+        on_face(block, part, &data, client_speeds(host, &data), dir(face))
+    }
+
+    /// `speeds` (`[entity, sequencer output]`) on `face` of `block` (`None` for another mod's
+    /// part) whose part is `part` and block entity last sent `data`.
+    pub(super) fn on_face(
+        block: Option<Block>,
+        part: Part,
+        data: &Compound,
+        speeds: [f32; 2],
+        face: create_engine::kinetics::Dir,
+    ) -> Option<f32> {
+        if part.shafts & face.bit() == 0 {
+            return None;
+        }
+        let source = source_face(data);
+        if block == Some(Block::SequencedGearshift) {
+            return Some(if source.is_none_or(|from| from == face) {
+                speeds[0]
+            } else {
+                speeds[1]
+            });
+        }
+        Some(speeds[0] * part.rotation.modifier(source, face))
     }
 
     /// `KineticBlockEntity.getTheoreticalSpeed` on a client, as the goggles show it. `None` as
     /// for [`speed`].
     pub fn theoretical_speed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
-        synced(host, level, pos).map(|data| theory_of(&data).0)
+        synced(host, level, pos).map(|(_, _, data)| theory_of(&data).0)
     }
 
     /// `KineticBlockEntity.isOverStressed` on a client, as the goggles show it. `None` as for
     /// [`speed`].
     pub fn overstressed(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
-        synced(host, level, pos).map(|data| theory_of(&data).1)
+        synced(host, level, pos).map(|(_, _, data)| theory_of(&data).1)
     }
 
-    /// What the block entity at `pos` last sent, if the block there is one of Create's kinetic
-    /// blocks.
-    fn synced(host: &dyn ClientHost, level: LevelRef, pos: [i32; 3]) -> Option<Compound> {
+    /// `KineticBlockEntityVisual.rotationOffset`: the angle in degrees a part about `axis` at
+    /// `pos` starts from, so that it meshes with the cogs and shafts beside it.
+    pub fn rotation_offset(pos: [i32; 3], axis: Axis, cog: Cog) -> f32 {
+        let block = match cog {
+            Cog::Large => Block::LargeCogwheel,
+            Cog::None | Cog::Small => Block::Shaft,
+        };
+        create_engine::client::rotation_offset(block, engine_axis(axis), pos)
+    }
+
+    /// `KineticBlockEntityRenderer.renderRotatingBuffer`: what is drawn next, until
+    /// `draw.still()`, turns about `axis` through the block's centre at `rpm`, as Create turns
+    /// its own parts, from [`rotation_offset`].
+    pub fn spin(
+        draw: &mut dyn BlockEntityDrawContext,
+        pos: [i32; 3],
+        axis: Axis,
+        cog: Cog,
+        rpm: f32,
+    ) {
+        let rpm = if rpm.is_finite() { rpm } else { 0.0 };
+        let phase = rotation_offset(pos, axis, cog);
+        draw.spin(axis_vector(engine_axis(axis)), [0.5; 3], rpm * 0.3, phase);
+    }
+
+    /// `KineticBlockEntityRenderer.kineticRotationTransform`'s colour, as ARGB: for a few ticks
+    /// after the network of the block at `pos` turns overstressed (red) or recovers (green),
+    /// the colour Create tints its turning parts with, fading back to white. `None` while it
+    /// isn't flashing. Create puffs the smoke or cloud itself. A block that tints its parts
+    /// with it draws them again each frame while it is `Some`, rather than keeping the draw.
+    pub fn flash_color(pos: [i32; 3]) -> Option<u32> {
+        crate::glue::sources::stress::flash_color(pos)
+    }
+
+    /// The part at `pos` and what its block entity last sent, if the block there is one of
+    /// Create's kinetic blocks or a registered one whose part function gives a part for its
+    /// state and that data.
+    fn synced(
+        host: &dyn ClientHost,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<(Option<Block>, Part, Compound)> {
         let state = level.block_state(host, pos)?;
-        let (block, info) = crate::glue::client_state(host, state)?;
-        kinetic_data(block, &info, || host.block_entity(level, pos)?.data(host))
+        let data = || host.block_entity(level, pos)?.data(host);
+        match crate::glue::client_state(host, state) {
+            Some((block, info)) => {
+                let (part, data) = kinetic_data(block, &info, data)?;
+                Some((Some(block), part, data))
+            }
+            None => {
+                let data = data()?;
+                let part = crate::glue::addon_parts::client_part_of(host, state, &data)?;
+                Some((None, part, data))
+            }
+        }
     }
 
-    /// `data()` for a state of `block` that has a kinetic part, `None` for any other.
+    /// The part of a state of `block` and `data()`, `None` for a state without a kinetic part.
     pub(super) fn kinetic_data(
         block: Block,
         info: &StateInfo,
         data: impl FnOnce() -> Option<Compound>,
-    ) -> Option<Compound> {
-        parts(block, info, &Settings::default())?;
-        data()
+    ) -> Option<(Part, Compound)> {
+        let part = parts(block, info, &Settings::default())?;
+        Some((part, data()?))
     }
 }
 
@@ -658,6 +769,148 @@ mod tests {
     }
 
     #[test]
+    fn an_addon_part_starts_where_create_starts_its_shafts_and_large_cogs() {
+        use super::Axis as A;
+        use create_engine::Block;
+        for pos in [[0, 64, 0], [1, 64, 0], [3, -7, 12], [-5, 70, -2]] {
+            for (a, e) in [(A::X, Axis::X), (A::Y, Axis::Y), (A::Z, Axis::Z)] {
+                let create = |b| create_engine::client::rotation_offset(b, e, pos);
+                assert_eq!(
+                    client::rotation_offset(pos, a, Cog::None),
+                    create(Block::Shaft)
+                );
+                assert_eq!(
+                    client::rotation_offset(pos, a, Cog::Small),
+                    create(Block::Cogwheel)
+                );
+                assert_eq!(
+                    client::rotation_offset(pos, a, Cog::Large),
+                    create(Block::LargeCogwheel)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_turns_each_shaft_end_as_the_server_does() {
+        use crate::platform::Tag;
+        use create_engine::kinetics::{Dir, Part, ShaftRotation};
+        let from = |source: Option<Dir>| {
+            Compound::from([(
+                "create:source_face".into(),
+                Tag::Int(source.map_or(-1, Dir::index)),
+            )])
+        };
+        let gearbox = Part::gearbox(create_engine::kinetics::Axis::Y);
+        let shift = Part {
+            rotation: ShaftRotation::Split(-1.0),
+            ..Part::shaft(create_engine::kinetics::Axis::X)
+        };
+        for part in [gearbox, shift, Part::half(Dir::East)] {
+            for source in [None, Some(Dir::East), Some(Dir::North), Some(Dir::West)] {
+                for face in Dir::ALL {
+                    // The server's `face_speed`: its speed with the part's ratio on that face.
+                    let server = (part.shafts & face.bit() != 0)
+                        .then(|| 16.0 * part.rotation.modifier(source, face));
+                    assert_eq!(
+                        client::on_face(None, part, &from(source), [16.0, 0.0], face),
+                        server,
+                        "{part:?} from {source:?} on {face:?}"
+                    );
+                }
+            }
+        }
+        // A gearbox driven from the east (`GearboxRenderer`): the far end turns back, and of its
+        // sides the one facing the same way along its axis (south, positive) too.
+        let at = |face| client::on_face(None, gearbox, &from(Some(Dir::East)), [16.0, 0.0], face);
+        assert_eq!(at(Dir::East), Some(16.0));
+        assert_eq!(at(Dir::West), Some(-16.0));
+        assert_eq!(at(Dir::North), Some(16.0));
+        assert_eq!(at(Dir::South), Some(-16.0));
+        assert_eq!(at(Dir::Up), None, "no shaft end along its axis");
+        // Nothing sent of its source yet: every end turns as the part does.
+        assert_eq!(
+            client::on_face(None, shift, &Compound::new(), [16.0, 0.0], Dir::West),
+            Some(16.0)
+        );
+        // A running sequenced gearshift: `Speeds[1]` carries its output face's speed, while the
+        // part built from default settings is `Split(0.0)`.
+        let seq_state = state(&[("axis", "x"), ("vertical", "false")]);
+        let (seq_part, _) = client::kinetic_data(Block::SequencedGearshift, &seq_state, || {
+            Some(Compound::new())
+        })
+        .unwrap();
+        let seq = |source, speeds, face| {
+            client::on_face(
+                Some(Block::SequencedGearshift),
+                seq_part,
+                &from(source),
+                speeds,
+                face,
+            )
+        };
+        assert_eq!(seq(Some(Dir::East), [16.0, -32.0], Dir::East), Some(16.0));
+        assert_eq!(seq(Some(Dir::East), [16.0, -32.0], Dir::West), Some(-32.0));
+        assert_eq!(seq(Some(Dir::West), [16.0, -32.0], Dir::West), Some(16.0));
+        assert_eq!(seq(Some(Dir::West), [16.0, -32.0], Dir::East), Some(-32.0));
+        assert_eq!(seq(Some(Dir::East), [16.0, 0.0], Dir::West), Some(0.0));
+        assert_eq!(seq(Some(Dir::East), [0.0, 0.0], Dir::West), Some(0.0));
+        assert_eq!(seq(Some(Dir::East), [16.0, -32.0], Dir::Up), None);
+        assert_eq!(seq(None, [16.0, -32.0], Dir::West), Some(16.0));
+        let vert_state = state(&[("axis", "x"), ("vertical", "true")]);
+        let (vert_part, _) = client::kinetic_data(Block::SequencedGearshift, &vert_state, || {
+            Some(Compound::new())
+        })
+        .unwrap();
+        assert_eq!(
+            client::on_face(
+                Some(Block::SequencedGearshift),
+                vert_part,
+                &from(Some(Dir::Down)),
+                [16.0, 32.0],
+                Dir::Up,
+            ),
+            Some(32.0)
+        );
+        assert_eq!(
+            client::on_face(
+                Some(Block::SequencedGearshift),
+                vert_part,
+                &from(Some(Dir::Down)),
+                [16.0, 32.0],
+                Dir::East,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_addon_part_syncs_only_creates_speed_keys() {
+        use crate::glue::kinetics::absent;
+        use crate::platform::Tag;
+        let data = Compound::from([
+            ("rpm".into(), Tag::Int(64)),
+            ("Theory".into(), Tag::Float(16f32.to_bits())),
+            ("Over".into(), Tag::Byte(1)),
+            ("Gen".into(), Tag::Float(64f32.to_bits())),
+            ("Freezes".into(), Tag::Int(3)),
+            ("KineticState".into(), Tag::Compound(Compound::new())),
+        ]);
+        let synced = synced_keys(&data);
+        assert_eq!(synced.len(), 6);
+        assert_eq!(synced.get(&"Theory".into()), data.get(&"Theory".into()));
+        assert_eq!(synced.get(&"Over".into()), Some(&Tag::Byte(1)));
+        assert_eq!(synced.get(&"Speeds".into()), Some(&absent()));
+        assert_eq!(synced.get(&"create:source_face".into()), Some(&absent()));
+        assert_eq!(synced.get(&"Gen".into()), data.get(&"Gen".into()));
+        assert_eq!(synced.get(&"Freezes".into()), Some(&Tag::Int(3)));
+        assert_eq!(
+            synced_keys(&Compound::new()).get(&"Freezes".into()),
+            Some(&absent())
+        );
+    }
+
+    #[test]
     fn an_addons_parts_are_the_engines_own() {
         use super::Axis as A;
         let same = |part: KineticPart, engine: Part| {
@@ -808,6 +1061,7 @@ mod tests {
                 Tag::Float(0f32.to_bits())
             ]))
         );
+        assert_eq!(tag.get(&"Gen".into()), Some(&Tag::Float(16f32.to_bits())));
         assert!(matches!(
             tag.get(&"KineticState".into()),
             Some(Tag::Compound(_))
@@ -816,6 +1070,92 @@ mod tests {
         with_test_world(world(), || {
             addon_motor_loaded(&tag);
             assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(16.0));
+        });
+        // A generator turned by a faster motor saves its own generated speed in `Gen`, not the
+        // faster speed it turns at.
+        let driven_gen = with_test_world(world(), || {
+            with_world(|w| {
+                let slow = KineticPart::half(Direction::East).generating(16.0, 4.0);
+                let fast = Part {
+                    generated: 64.0,
+                    capacity: 8.0,
+                    ..Part::half(Dir::West)
+                };
+                w.set_addon_part(0, ADDON_MOTOR, Some(engine_part(slow)));
+                w.dims[0].kinetics.set(MOTOR, fast);
+                w.dims[0].kinetics.solve(&mut Vec::new());
+            });
+            let mut tag = Compound::new();
+            crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut tag);
+            tag
+        });
+        assert_eq!(
+            driven_gen.get(&"Theory".into()),
+            Some(&Tag::Float(64f32.to_bits()))
+        );
+        assert_eq!(
+            driven_gen.get(&"Gen".into()),
+            Some(&Tag::Float(16f32.to_bits()))
+        );
+    }
+
+    #[test]
+    fn an_addon_saved_with_no_part_drops_creates_saved_keys_and_rejoins_cleanly() {
+        use crate::platform::Tag;
+        const LOAD: [i32; 3] = [1, 64, 0];
+        let motor = || engine_part(KineticPart::half(Direction::East).generating(16.0, 8.0));
+        let load = || engine_part(KineticPart::shaft(super::Axis::X).with_impact(6.0));
+        // 1. Motor + shaft + addon load running together, then saved.
+        let (motor_tag, shaft_saved, load_tag) = with_test_world(world(), || {
+            with_world(|w| {
+                w.set_addon_part(0, ADDON_MOTOR, Some(motor()));
+                w.dims[0].kinetics.set(MOTOR, Part::shaft(Axis::X));
+                w.set_addon_part(0, LOAD, Some(load()));
+                w.dims[0].kinetics.solve(&mut Vec::new());
+            });
+            let mut motor_tag = Compound::from([("own".into(), Tag::Int(1))]);
+            let mut load_tag = Compound::from([("own".into(), Tag::Int(2))]);
+            crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut motor_tag);
+            crate::glue::kinetics::write_addon_fields(0, LOAD, &mut load_tag);
+            let shaft_saved = read_dim(0, |k| k.saved_state(MOTOR)).unwrap();
+            // 2. The load's callback returns None before a save: its stale saved keys are dropped,
+            // while its own data stays.
+            with_world(|w| {
+                w.set_addon_part(0, LOAD, None);
+                w.dims[0].kinetics.solve(&mut Vec::new());
+            });
+            crate::glue::kinetics::write_addon_fields(0, LOAD, &mut load_tag);
+            assert_eq!(load_tag.get(&"own".into()), Some(&Tag::Int(2)));
+            assert!(!load_tag.contains_key(&"KineticState".into()));
+            assert!(!load_tag.contains_key(&"create:part".into()));
+            assert!(!load_tag.contains_key(&"Gen".into()));
+            // Save motor and shaft after the load left.
+            crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut motor_tag);
+            let shaft_saved = read_dim(0, |k| k.saved_state(MOTOR)).unwrap_or(shaft_saved);
+            (motor_tag, shaft_saved, load_tag)
+        });
+        // 3. On the next load the load's callback returns a part again, loading BEFORE the motor.
+        with_test_world(world(), || {
+            with_world(|w| {
+                w.set_addon_part(0, LOAD, Some(load()));
+                crate::glue::kinetics::restore_addon_state(w, 0, LOAD, &load_tag);
+                w.dims[0].kinetics.set(MOTOR, Part::shaft(Axis::X));
+                w.restore_kinetic_state(0, MOTOR, shaft_saved);
+                w.set_addon_part(0, ADDON_MOTOR, Some(motor()));
+                crate::glue::kinetics::restore_addon_state(w, 0, ADDON_MOTOR, &motor_tag);
+                for _ in 0..4 {
+                    w.dims[0].kinetics.solve(&mut Vec::new());
+                }
+            });
+            assert_eq!(read_dim(0, |k| k.speed(LOAD)), Some(16.0));
+            assert_eq!(
+                read_dim(0, |k| k.network(LOAD)),
+                Some((16.0, 96.0, 128.0, false))
+            );
+            assert_eq!(
+                read_dim(0, |k| k.network_totals(ADDON_MOTOR)),
+                Some((96.0, 128.0))
+            );
         });
     }
 
@@ -976,7 +1316,7 @@ mod tests {
                 ("casing", "false"),
             ]);
             let data = client::kinetic_data(Block::Belt, &belt, || Some(synced(16.0, false)));
-            assert_eq!(data, Some(synced(16.0, false)), "{part}");
+            assert_eq!(data.map(|(_, d)| d), Some(synced(16.0, false)), "{part}");
         }
     }
 

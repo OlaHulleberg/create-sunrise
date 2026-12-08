@@ -8,14 +8,20 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{ClientHost, CrosshairTarget, DrawContext, EquipmentSlot};
 use create_engine::kinetics::Dir;
 
-/// The block under the crosshair, when it is Create's.
+/// The block under the crosshair, when it is Create's or another mod's registered part.
 fn aimed(host: &dyn ClientHost) -> Option<[i32; 3]> {
     let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
         return None;
     };
-    // Hot: one lookup for any other block.
-    super::super::states::id(state)?;
-    Some([pos.x, pos.y, pos.z])
+    let pos = [pos.x, pos.y, pos.z];
+    // Hot: one lookup for any other block, and a block-entity check only once a mod has
+    // registered a part.
+    if super::super::states::id(state).is_none()
+        && !super::super::addon_parts::is_part(host, pos, state)
+    {
+        return None;
+    }
+    Some(pos)
 }
 
 /// `ValueSettingsClient.render` for the value box under the crosshair (`ScrollValueRenderer`
@@ -136,9 +142,17 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
             settings.steam = super::super::fluids::engine::shown_steam(&d);
         }
         let part = create_engine::parts::parts(block, info, &settings);
-        Some(part.map_or((block, 0.0, 0.0), |p| (block, p.impact, p.capacity)))
+        Some(part.map_or((Some(block), 0.0, 0.0), |p| {
+            (Some(block), p.impact, p.capacity)
+        }))
     })
-    .flatten() else {
+    .flatten()
+    .or_else(|| {
+        // Another mod's registered part: what it says it is.
+        let level = host.level(host.dimension())?;
+        let p = super::super::addon_parts::client_part(host, level, pos)?;
+        Some((None, p.impact, p.capacity))
+    }) else {
         return;
     };
     // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
@@ -178,8 +192,10 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
             lines.push(vec![("    Kinetic Stress Capacity:".into(), 0xAAAAAA)]);
             lines.push(at_speed(total));
         }
-        for s in super::super::SUBSYSTEMS {
-            s.goggle_tooltip(host, pos, block, &mut lines);
+        if let Some(block) = block {
+            for s in super::super::SUBSYSTEMS {
+                s.goggle_tooltip(host, pos, block, &mut lines);
+            }
         }
     }
     // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
@@ -194,7 +210,9 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
             "It appears that this contraption is _overstressed_. Add more sources or _slow_ \
              _down_ the components with a high _stress_ _impact_.",
         ));
-    } else if let Some(required) = create_engine::gauge::minimum_speed(block) {
+    } else if let Some(block) = block
+        && let Some(required) = create_engine::gauge::minimum_speed(block)
+    {
         // `notFastEnough`: turning (`getSpeed`), but slower than its speed level asks.
         let turning = host.level(host.dimension()).map_or(0.0, |l| {
             super::super::kinetics::shown_speeds(host, l, pos)[0]
@@ -215,7 +233,7 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
     }
     // `MechanicalBearingBlockEntity.addToTooltip`: a bearing that hasn't taken the structure in
     // front of it says how to (after the overstressed warning, which comes instead).
-    if !overstressed && bearing_hint(host, pos, block) {
+    if !overstressed && block.is_some_and(|b| bearing_hint(host, pos, b)) {
         if !lines.is_empty() {
             lines.push(Vec::new());
         }
@@ -247,7 +265,7 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
         }
     }
     // With goggles, a piston's pole tells the length of the poles it is in.
-    if goggles && block == create_engine::Block::PistonExtensionPole {
+    if goggles && block == Some(create_engine::Block::PistonExtensionPole) {
         let Some(poles) = pole_length(host, pos) else {
             HOVER.set(None);
             return;

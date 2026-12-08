@@ -2781,6 +2781,8 @@ impl CreateWorld {
                     d.block_entities.register(pos, None);
                 }
                 d.kinetics.change_addon_part(pos, part);
+                let told = d.kinetics.take_addon_generated();
+                d.generator_changes.extend(told);
             }
             None => {
                 d.kinetics.remove(pos);
@@ -3099,6 +3101,9 @@ impl CreateWorld {
         self.begin_block_entities(dim);
         let stats = self.solve(dim, events);
         let d = &mut self.dims[dim];
+        // Other mods' generators whose change waited for the solve tell their clients too.
+        let told = d.kinetics.take_addon_generated();
+        d.generator_changes.extend(told);
         d.entities_ticking = false;
         d.cranks_ticking = false;
         (stats, self.take_sequencer_writes(dim))
@@ -7827,6 +7832,61 @@ mod tests {
                 assert_eq!(addon_ticks(&mut w, 200), NO_BREAKS);
                 assert_eq!(line_figures(&w), figures, "{at}");
             }
+        }
+    }
+
+    #[test]
+    fn another_mods_generator_tells_its_clients_each_speed_it_generates() {
+        use crate::kinetics::Dir;
+        // What the glue tells clients after the level's solve (`sources::tell_generated`).
+        fn told(w: &mut CreateWorld) -> Vec<[i32; 3]> {
+            let mut t = std::mem::take(&mut w.dims[0].generator_changes);
+            t.sort();
+            t.dedup();
+            t
+        }
+        let (m, l) = ([0, 64, 0], [2, 64, 0]);
+        let load = addon_load(6.0);
+        for motor_first in [true, false] {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.set_addon_part(0, m, Some(generator(Dir::East, 16.0, 8.0)));
+            assert_eq!(told(&mut w), [m], "placed generating");
+            w.block_changed(0, [1, 64, 0], 0, 2);
+            w.set_addon_part(0, l, Some(load));
+            assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+            assert!(told(&mut w).is_empty(), "a load generates nothing");
+            // Its capacity alone, or the same part again (`refresh` each tick): nothing to tell.
+            w.set_addon_part(0, m, Some(generator(Dir::East, 16.0, 4.0)));
+            w.set_addon_part(0, m, Some(generator(Dir::East, 16.0, 4.0)));
+            assert_eq!(addon_ticks(&mut w, 2), NO_BREAKS);
+            assert!(told(&mut w).is_empty());
+            w.set_addon_part(0, m, Some(generator(Dir::East, 32.0, 4.0)));
+            assert_eq!(told(&mut w), [m], "a new speed while running");
+            assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+            told(&mut w);
+            // Loaded at a new speed, the motor's change waits for the solve. Told before that,
+            // its clients heard the saved speed; they hear the new one once it applies.
+            w = reload_addon_line(&w, motor_first, generator(Dir::East, -16.0, 4.0), load);
+            told(&mut w);
+            assert_eq!(w.dims[0].kinetics.generated(m), Some(32.0), "as saved");
+            assert_eq!(addon_ticks(&mut w, 1), NO_BREAKS);
+            let at = format!("motor first {motor_first}");
+            assert_eq!(told(&mut w), [m], "{at}");
+            assert_eq!(w.dims[0].kinetics.generated(m), Some(-16.0), "{at}");
+            // A change while it loads waits too, and is told once it applies.
+            w = reload_addon_line(&w, motor_first, generator(Dir::East, -16.0, 4.0), load);
+            w.set_addon_part(0, m, Some(generator(Dir::East, 8.0, 4.0)));
+            told(&mut w);
+            assert_eq!(addon_ticks(&mut w, 1), NO_BREAKS);
+            assert_eq!(told(&mut w), [m], "{at}");
+            assert_eq!(w.dims[0].kinetics.generated(m), Some(8.0), "{at}");
+            // It stops generating: its clients hear 0.
+            w.set_addon_part(0, m, Some(generator(Dir::East, 0.0, 4.0)));
+            assert_eq!(told(&mut w), [m], "{at}");
+            assert_eq!(w.dims[0].kinetics.generated(m), Some(0.0), "{at}");
+            assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+            assert_eq!(line_figures(&w), (0.0, 0.0, false), "{at}");
         }
     }
 
