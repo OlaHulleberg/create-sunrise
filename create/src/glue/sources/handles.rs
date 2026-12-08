@@ -106,15 +106,14 @@ thread_local! {
 pub(super) fn register(r: &mut dyn Registrar) {
     for &block in Block::ALL.iter() {
         if block == Block::HandCrank || dye::is_valve_handle(block) {
-            r.block_part(states::key(block), Supported);
+            states::block_part(r, block, Supported);
         }
     }
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, Handles) {
-        crate::create_log!("[create] the handles' block entity part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, Handles) {
+            crate::create_log!("[create] the handles' block entity part was refused: {e:?}");
+        }
+    });
 }
 
 pub(super) fn client_tick(host: &dyn ClientHost) {

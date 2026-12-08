@@ -463,7 +463,7 @@ impl Subsystem for Schematics {
                 );
             }
         }
-        r.block_part(states::key(Block::Schematicannon), CannonBlock);
+        states::block_part(r, Block::Schematicannon, CannonBlock);
         let key = r.item_key("create:schematicannon");
         r.item_part(key, CannonItem);
         let _ = BARREL.set((
@@ -910,10 +910,13 @@ impl CannonWorld for World<'_, '_> {
             return;
         };
         let before = self.lv.block_state(pos);
-        let placed = self.lv.set_state(pos, shaft, super::server::update_all());
+        let placed = self
+            .lv
+            .replace_state(pos, shaft, super::server::update_all());
         if !super::items::create_belts(self.lv, pos, to) {
             if placed && let Some(before) = before {
-                self.lv.set_state(pos, before, super::server::update_all());
+                self.lv
+                    .replace_state(pos, before, super::server::update_all());
             }
             return;
         }
@@ -1111,7 +1114,7 @@ impl CannonWorld for World<'_, '_> {
         data: Option<&sch::Nbt>,
     ) {
         let Some(s) = interned(state) else { return };
-        let changed = self.lv.set_state(pos, s, place_flags());
+        let changed = self.lv.replace_state(pos, s, place_flags());
         // `setBlock` also returns false for equal states. Never run the placement callback on
         // a different block (a refused write or a synchronous replacement).
         let Some(current) = self.lv.block_state(pos) else {

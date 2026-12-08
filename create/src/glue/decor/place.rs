@@ -18,7 +18,7 @@ use create_engine::kinetics::{Axis, Dir};
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in [Block::FactoryGauge, Block::Placard] {
-        r.block_part(states::key(block), LenientSupport);
+        states::block_part(r, block, LenientSupport);
     }
     for block in [
         Block::DeskBell,
@@ -27,7 +27,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::BoundCardboardBlock,
         Block::Nozzle,
     ] {
-        r.block_part(states::key(block), Placement);
+        states::block_part(r, block, Placement);
     }
     for block in [
         Block::Placard,

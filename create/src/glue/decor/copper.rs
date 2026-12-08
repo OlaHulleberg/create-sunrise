@@ -18,7 +18,7 @@ use create_engine::decor;
 pub(super) fn register(r: &mut dyn Registrar) {
     for &block in Block::ALL.iter() {
         if weathering(block) || decor::copper_unwaxed(block).is_some() {
-            r.block_part(states::key(block), Copper);
+            states::block_part(r, block, Copper);
         }
     }
     let honeycomb = r.item_key("minecraft:honeycomb");

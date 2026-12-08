@@ -152,18 +152,16 @@ fn write_record(
         return;
     }
     let record = RECORDS.with_borrow(|r| r.get(&(level, pos)).cloned());
-    let block = record.as_ref().map(|r| r.block).or(block);
-    if let Some(block) = block {
-        for k in keys(systems, block) {
-            tag.remove(&k.into());
-        }
+    let Some(block) = record.as_ref().map(|r| r.block).or(block) else {
+        return;
+    };
+    for k in keys(systems, block) {
+        tag.remove(&k.into());
     }
     if let Some(record) = record {
         tag.extend(record.fields);
     }
-    if let Some(block) = block
-        && let Some((dim, now)) = CLOCKS.with_borrow(|c| c.get(&level).copied())
-    {
+    if let Some((dim, now)) = CLOCKS.with_borrow(|c| c.get(&level).copied()) {
         for s in systems {
             s.live_fields(dim, now, pos, block, tag);
         }
@@ -414,5 +412,22 @@ mod tests {
             loaded(SUBSYSTEMS, Block::Basin, &saved, false)
                 .is_none_or(|(f, _)| !f.contains_key(&"Timer".into()))
         );
+    }
+
+    #[test]
+    fn write_record_skips_marker_for_non_create_entities() {
+        let level = LevelRef::new(
+            crate::platform::WorldEpoch::new(0),
+            crate::platform::DimensionKey::OVERWORLD,
+        );
+        let pos = [1, 64, 2];
+        let mut tag = Compound::new();
+        write_record(SUBSYSTEMS, level, pos, None, &mut tag);
+        assert!(
+            !tag.contains_key(&MARKER.into()),
+            "an unrelated block or failed alias sharing a type must not receive create:fields"
+        );
+        write_record(SUBSYSTEMS, level, pos, Some(Block::Shaft), &mut tag);
+        assert_eq!(tag.get(&MARKER.into()), Some(&Tag::Byte(1)));
     }
 }

@@ -36,16 +36,15 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::LargeWaterWheel,
         Block::WaterWheelStructure,
     ] {
-        r.block_part(states::key(block), Wheel);
+        states::block_part(r, block, Wheel);
     }
-    r.block_part(states::key(Block::WaterWheel), Spaced);
+    states::block_part(r, Block::WaterWheel, Spaced);
     let _ = BLOCK_PARTICLE.set(r.particle_key("minecraft:block"));
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, Drawn) {
-        crate::create_log!("[create] the water wheels' block entity part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, Drawn) {
+            crate::create_log!("[create] the water wheels' block entity part was refused: {e:?}");
+        }
+    });
 }
 
 /// Whether part `part` of `block` is a wheel this module draws.

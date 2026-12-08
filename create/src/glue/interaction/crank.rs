@@ -14,7 +14,7 @@ use crate::platform::{
 use create_engine::Block;
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    r.block_part(states::key(Block::HandCrank), Crank);
+    states::block_part(r, Block::HandCrank, Crank);
 }
 
 /// The part a hand crank carries.

@@ -253,16 +253,17 @@ impl Subsystem for Fluids {
         r.declare_fluid("create:flowing_tea");
         r.declare_fluid("create:flowing_potion");
         // The tanks' `FLUIDS`, ahead of the game's (they are the kinetic type's).
-        let kind = r.block_entity_type_key(super::kinetics::TYPE);
-        r.block_entity_capability_before_game(&crate::platform::FLUIDS, &kind, handler::offer);
+        super::kinetics::on_kind(r, |r, kind| {
+            r.block_entity_capability_before_game(&crate::platform::FLUIDS, kind, handler::offer);
+        });
         lava::register(r);
         client::register(r);
         flows::register(r);
         for block in place::PLACED {
-            r.block_part(super::states::key(block), place::Placement);
+            super::states::block_part(r, block, place::Placement);
         }
         for block in clicks::CLICKED {
-            r.block_part(super::states::key(block), clicks::Clicks);
+            super::states::block_part(r, block, clicks::Clicks);
         }
         let tank = r.item_key("create:fluid_tank");
         r.item_part(tank, place::TankItem);

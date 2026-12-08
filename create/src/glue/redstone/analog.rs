@@ -40,10 +40,10 @@ fn packaged(b: Block) -> bool {
 pub(super) fn register(r: &mut dyn Registrar) {
     for &block in Block::ALL.iter() {
         if cmp::has_analog_output(block) && !packaged(block) {
-            r.block_part(states::key(block), AnalogBlock);
+            states::block_part(r, block, AnalogBlock);
         }
         if create_engine::world::keeps_state(block) {
-            r.block_part(states::key(block), ContentsBlock);
+            states::block_part(r, block, ContentsBlock);
         }
     }
 }

@@ -95,8 +95,29 @@ impl<'a> ServerLevel<'a> {
         self.level.is_loaded(&*self.host, pos)
     }
 
-    /// Sets the state at `pos` (`Level.setBlock`). True when the block changed.
+    /// Sets the state at `pos` (`Level.setBlock`). True when the block changed. Where a block
+    /// acting as one of Create's stands (`create::api::blocks::acts_as`), a state of that Create
+    /// block sets the block's own state with the same properties instead.
     pub fn set_state(&mut self, pos: [i32; 3], state: BlockState, flags: BlockUpdateFlags) -> bool {
+        let state = if states::any_alias()
+            && let Some(current) = self.block_state(pos)
+        {
+            states::onto_alias(&self.host.block_states(), current, state).unwrap_or(state)
+        } else {
+            state
+        };
+        self.replace_state(pos, state, flags)
+    }
+
+    /// Sets the exact `state` at `pos` (`Level.setBlock`) without mapping onto an alias standing
+    /// there: for tools that explicitly place a chosen block (schematicannon, worldshaper,
+    /// symmetry wand).
+    pub fn replace_state(
+        &mut self,
+        pos: [i32; 3],
+        state: BlockState,
+        flags: BlockUpdateFlags,
+    ) -> bool {
         self.level
             .set_block(&mut *self.host, pos, state, flags)
             .unwrap_or(false)

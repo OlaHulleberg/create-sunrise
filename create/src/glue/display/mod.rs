@@ -68,20 +68,20 @@ impl Subsystem for Display {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         for &block in Block::ALL.iter() {
             if matches!(block, Block::DisplayLink | Block::DisplayBoard) {
-                r.block_part(states::key(block), DisplayBlock);
+                states::block_part(r, block, DisplayBlock);
             }
         }
         for block in create_engine::dye::NIXIE_TUBES {
-            r.block_part(states::key(block), NixieBlock);
+            states::block_part(r, block, NixieBlock);
         }
         client::register(r);
         clipboard::register(r, cx);
         link_item::register(r);
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, bulb::BulbDraw)
-        {
-            crate::create_log!("[create] the display link's bulb part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, bulb::BulbDraw) {
+                crate::create_log!("[create] the display link's bulb part was refused: {e:?}");
+            }
+        });
     }
 
     fn synced_keys(&self) -> &'static [&'static str] {

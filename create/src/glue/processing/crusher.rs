@@ -83,7 +83,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         }
         Err(e) => crate::create_log!("[create] declaring bypass_crushing_wheel: {e:?}"),
     }
-    r.block_part(states::key(Block::CrushingWheelController), Passage);
+    states::block_part(r, Block::CrushingWheelController, Passage);
 }
 
 pub(super) fn world_opened(host: &dyn crate::platform::Host) {

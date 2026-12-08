@@ -50,7 +50,7 @@ pub fn is_bell(b: Block) -> bool {
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for b in [Block::PeculiarBell, Block::HauntedBell] {
-        r.block_part(states::key(b), BellBlock);
+        states::block_part(r, b, BellBlock);
     }
 }
 

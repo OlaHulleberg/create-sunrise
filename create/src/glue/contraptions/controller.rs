@@ -15,7 +15,6 @@
 use super::super::net;
 use super::super::persist::mark_pos_unsaved;
 use super::super::server::{ServerLevel, update_all};
-use super::super::states::key;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::{center, create_info, in_click_level, name_props, prop};
@@ -207,16 +206,16 @@ impl Subsystem for Controller {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let item = r.item_key(ITEM);
         r.item_part(item, ControllerItem);
-        r.block_part(key(Block::LecternController), LecternPart);
+        super::super::states::block_part(r, Block::LecternController, LecternPart);
         let _ = CONTROLLER_KEY.set(item);
-        match super::super::kinetics::kind() {
-            Some(kind) => {
-                if let Err(e) = r.block_entity_part(&kind, LecternDraw) {
-                    crate::create_log!("[create] lectern controller drawing refused: {e:?}");
-                }
-            }
-            None => crate::create_log!("[create] controller: no kinetic block entity type yet"),
+        if super::super::kinetics::kind().is_none() {
+            crate::create_log!("[create] controller: no kinetic block entity type yet");
         }
+        super::super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, LecternDraw) {
+                crate::create_log!("[create] lectern controller drawing refused: {e:?}");
+            }
+        });
     }
 
     fn synced_keys(&self) -> &'static [&'static str] {

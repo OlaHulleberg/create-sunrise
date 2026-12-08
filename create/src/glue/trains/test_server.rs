@@ -283,6 +283,7 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -351,6 +352,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            entity_kinds: HashMap::new(),
             held_notices: None,
             standing: Vec::new(),
             spectators: Vec::new(),
@@ -383,6 +385,16 @@ impl TestServer {
         cart_positions: &[[f64; 3]],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
+        Self::with_extra_states(cart_positions, &[], attachments)
+    }
+
+    /// [`Self::with_carts`] whose game has the states `extra` too: each a name and its ordinal
+    /// in its block, a block's listed in ordinal order from 0.
+    pub(in crate::glue) fn with_extra_states(
+        cart_positions: &[[f64; 3]],
+        extra: &[(&'static str, u16)],
+        attachments: fn(&mut dyn Registrar),
+    ) -> (Self, CreateWorld) {
         crate::platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
             "create",
             Box::new(CartRegistration { attachments }),
@@ -390,6 +402,7 @@ impl TestServer {
         .unwrap();
         let states = CART_STATES
             .into_iter()
+            .chain(extra.iter().copied())
             .map(|(text, ordinal)| {
                 let key = crate::platform::__private::part_tests::block_key(states::split(text).0);
                 (
@@ -407,7 +420,10 @@ impl TestServer {
             COAL,
             AIR,
             "create:shaft",
+            "create:cogwheel",
+            "create:large_cogwheel",
             "create:belt_connector",
+            "create:vertical_gearbox",
             PACKAGE,
         ]
         .map(|id| Identifier::parse(id).unwrap());
@@ -443,6 +459,15 @@ impl TestServer {
     pub(in crate::glue) fn place(&mut self, pos: [i32; 3], name: &str) {
         self.blocks.insert(pos, self.state(name));
         self.fake.level.set_block(pos, states::split(name).0);
+    }
+
+    pub(in crate::glue) fn set_entity_kind(
+        &mut self,
+        pos: [i32; 3],
+        kind: crate::platform::BlockEntityTypeKey,
+    ) {
+        self.fake.level.block_entity(pos);
+        self.entity_kinds.insert(pos, kind);
     }
 
     /// A barrel block with a block entity that exposes no item handler.
@@ -967,7 +992,14 @@ impl BlockEntitiesBackend for TestServer {
         &self,
         entity: BlockEntityRef,
     ) -> Option<crate::platform::BlockEntityTypeKey> {
-        self.fake.block_entity_kind(entity)
+        self.entity_kinds
+            .get(&entity.fields().position)
+            .copied()
+            .or_else(|| self.fake.block_entity_kind(entity))
+    }
+
+    fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
+        Some(entity.fields().position)
     }
 
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {

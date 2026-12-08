@@ -38,7 +38,7 @@ const BLOCKS: [Block; 11] = [
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in BLOCKS {
-        r.block_part(states::key(block), RedstoneBlock);
+        states::block_part(r, block, RedstoneBlock);
     }
     for name in VANILLA_CONTAINERS {
         let key = r.block_key(name);

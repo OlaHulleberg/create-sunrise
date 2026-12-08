@@ -742,7 +742,7 @@ impl Subsystem for Carts {
         let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
         let _ = DUST.set(r.particle_key("minecraft:dust"));
         let _ = RAIL_ITEMS.set(RailType::ALL.map(|kind| r.item_key(kind.item())));
-        r.block_part(states::key(Block::CartAssembler), AssemblerBlock);
+        states::block_part(r, Block::CartAssembler, AssemblerBlock);
         let item = r.item_key("create:cart_assembler");
         r.item_part(item, AssemblerItem);
         for name in [

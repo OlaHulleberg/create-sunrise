@@ -13,6 +13,252 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: other mods' blocks acting as Create's (branch `addon-api-aliases`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as(r, block, kind, create_block)` makes another mod's block act as one of Create's, as a
+block class extending Create's would. The first version takes the shafts, cogwheels and their encased forms,
+gearboxes, clutches and gearshifts; it refuses other blocks. A block, or a block entity type, takes either `acts_as`
+or `create::api::kinetics::register_part`, not both: each attaches parts to the type, and the registrar refuses the
+game's start when a part is attached to a type twice.
+
+### Round 1: the review of #818
+
+From the review:
+- A steam engine rewrote another mod's shaft acting as Create's into `create:powered_shaft`, and into `create:shaft`
+  when the engine went. The other mod's block and its data were lost. Upstream's `SteamEngineBlock.isShaftValid` takes
+  only Create's shaft and powered shaft, so a subclass stays itself and isn't driven. Now an engine's rewrite skips such
+  a shaft, and so does placing one in front of an engine. Both go through one check, `transmission::goes_powered`.
+- A contraption landing a shaft in front of an engine: upstream's `Contraption.addBlocksToWorld` makes Create's own
+  shaft (`AllBlocks.SHAFT.has`) a powered shaft there. The port didn't do this for any shaft. Landing now does it for
+  Create's shaft only, through the same check.
+- The shaft line's placement helper took only Create's shaft and cog items. Upstream's `getItemPredicate` takes any
+  `AbstractSimpleShaftBlock` item, so it now takes another mod's shaft or cog acting as Create's, and places that block.
+  Two related differences were also fixed:
+  - the line it walks now counts cogwheels, as upstream's `attachedPoles` does;
+  - its placement preview shows only on Create's own shafts, as upstream's `getStatePredicate` does (a click on another
+    mod's shaft still extends its line, since `ShaftBlock.useItemOn` is inherited).
+- `acts_as` can't check that `kind` lists the block: the SDK has no way to read a block entity type's blocks at
+  registration (now in `API_GAPS.md`). Now a block acting as Create's whose block entity is of another type, or which
+  has none, gets a warning in the game's log, once per block. Create's speed fields aren't written into that block
+  entity. The block still turns.
+- The guide's roadmap is now a link to #814.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (583 glue tests: 4 new) |
+| `create/` | `cargo sunrise-mod check` | Pass (the same 544 warnings as main, line for line) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `aliases`, `client3`, `client2`, `kinetic-parts`, `edge`, `reload` and `rewrite` | `cargo sunrise-mod check --with <this branch>/create` | Pass (all 7) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass |
+
+The new glue tests:
+- An engine placed facing a shaft acting as Create's asks for it to be powered, but the shaft stays itself, and stays
+  when the engine goes. Without the skip, the test reaches the write and fails.
+- A structure landing Create's shaft in front of an engine lands a powered shaft; another mod's shaft acting as it
+  lands as itself; Create's shaft away from an engine lands as it is.
+- The placement helper's item check takes Create's shaft item and another mod's shaft item, and not the belt
+  connector. `goes_powered` is true only for Create's shaft in front of an engine.
+- Create's speed fields go into the block entity of the type given to `acts_as`, and not into one of another type.
+
+Each was checked against the code without its fix: each failed.
+
+#### In game
+
+The probe gained:
+- an item and a loot table for its copper shaft;
+- a copper encased cogwheel acting as `create:andesite_encased_cogwheel`;
+- a copper shaft acting as `create:shaft` with a block entity type that doesn't list it;
+- six steam engines on fluid tanks at y=200.
+
+Runs:
+- Single player.
+- A dedicated server with a remote client, each from the same sources.
+
+Logs: `run-P1-review-sp.log`, `run-P2-review-ds-server.log` and `run-P2-review-ds-client.log` in
+`create-api-probes`.
+
+| Check | Probe's block | Create's |
+|---|---|---|
+| A shaft, then an engine facing it (both runs) | Stays `apiprobe:copper_shaft[axis=x,oxidation=weathered]` | Becomes `create:powered_shaft[axis=x]` |
+| That engine removed (both runs) | Still the probe's shaft | `create:shaft[axis=x]` again |
+| An engine, then a player places a shaft in front of it with its item (both runs; the remote client read the result) | Placed as `apiprobe:copper_shaft[axis=x,oxidation=bare]` | Placed as `create:powered_shaft[axis=x]` |
+| A rope pulley lowers a shaft into the cell in front of an engine, and puts it down (both runs) | Lands as the probe's shaft | Lands as `create:powered_shaft[axis=x]` |
+| The engines removed after those (dedicated server) | The pulley's probe shaft unchanged | Both `create:shaft[axis=x]` again |
+| Breaking the probe's shaft in survival with an iron pickaxe | Drops `apiprobe:copper_shaft` (dedicated server). In single player it dropped nothing: the probe's block, on the iron chain template, needs the right tool, and the probe hadn't put it in `minecraft:mineable/pickaxe`. `/loot … mine` gave the item. With the tag added, it dropped on the server | Create's shaft drops `create:shaft` |
+| Middle-click on the probe's shaft (creative, single player) | Picks `apiprobe:copper_shaft` | |
+| The probe's shaft item on Create's shaft line (single player) | The helper places `apiprobe:copper_shaft[axis=x]` at the free end of the line | |
+| Create's shaft item on the probe's shaft at the end of that line (single player) | The helper places `create:shaft[axis=x]` beyond it | |
+| An encased cogwheel on a motor line (single player) | With `top_shaft` and `bottom_shaft` false, it and the shaft after it read 0; so does Create's. With both true, 16 RPM, as Create's. Drawn with its own casing; between two frames the cog moved at the casing's openings, as Create's did | The same |
+| A shaft acting as Create's whose block entity type doesn't list it (both runs) | One warning in the game's log when placed. It turns (16 RPM, and the shaft after it). It isn't drawn | |
+
+The game logs show no other warning or error from Create or the probe. The client's narrator library failed to load;
+the machine has no speech library.
+
+### Before the review
+
+The branch is on main after #817 (`30e54a1e`). The checks in this table were run after that rebase and the fixes below.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (579 glue tests: 11 new) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1466 + 1; the engine is unchanged) |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests + 3674 overlays / 726 items / 450 visual assets) |
+| `create/` | `cargo sunrise-mod check` | Pass (exit 0, the same warnings as main) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| `aliases`, `client3`, `client2`, `kinetic-parts`, `edge`, `reload` and `rewrite` | `cargo sunrise-mod check --with <this branch>/create` | Pass (all 7) |
+| `create/` with `aliases` | `sunrise-launcher native-build`, and again with `--server-output` | Pass |
+
+The new glue tests:
+- Each state of a block acting as Create's maps to Create's state with the same values. Its own extra property and
+  a different property order make no difference.
+- A block missing one of Create's properties is refused, and so is one missing a value Create writes or having a
+  value Create lacks.
+- A copper clutch acting as Create's clutch, in the fake server:
+  - its states get ids of their own, which give the state back and carry Create's clutch's facts;
+  - a structure's numbering keeps it;
+  - placed, the network has a clutch there;
+  - Create's powered clutch written onto it via `set_state` keeps the copper block, waxed;
+  - `replace_state` overwrites the alias with Create's own block (for schematicannon, worldshaper and symmetry wand);
+  - another block written there replaces it;
+  - Create's own clutch is written unchanged.
+- `acts_as` refuses bad ids, reserved namespaces, unknown Create blocks, unsupported Create blocks, and `create:kinetic`
+  itself. It also refuses a block registered with `register_part`, and another block of that block's type.
+  `register_part` refuses a block acting as Create's, another block of that block's type, and `create:kinetic`.
+- A copper shaft replaced by `create:shaft` on the same axis is taken out of the network and put in again, so the
+  new block entity gets its speed. A change of the copper shaft's own property alone keeps its block entity.
+- A copper shaft and a copper large cogwheel are drawn with their own models, not Create's partials.
+- Brackets stay on when only a block's own property, such as `oxidation`, changes. They come off when its axis or its
+  block changes.
+- Middle-click on a block acting as Create's gearbox does not give `create:vertical_gearbox`.
+- Create's saved fields are not written onto other blocks sharing a block entity type, nor onto a block that failed
+  to act as Create's.
+- A structure carries a block's own block entity data, both for a block acting as Create's and for one that failed to,
+  sharing its type.
+
+### Fixes before the PR
+
+A second look against the review notes of #815 to #817 found these, now fixed:
+- A block acting as Create's shaft or cogwheel was drawn turning with Create's model. Now it is drawn with its own
+  model, turning. Its large cogwheel turns at the large cogwheel's phase, and Create's shaft through it is not drawn.
+- A block acting as Create's replaced by Create's own block, or by another block acting as the same one, kept the old
+  block entity's place in the network. The new block entity got no speed until something else changed. It is now
+  taken out and put in again.
+- On a structure, a block acting as Create's lost its own block entity data. It is now carried. A block that failed to
+  act as Create's, but shares a block entity type with one that did, keeps its data too.
+- Middle-click on a block acting as Create's gearbox gave `create:vertical_gearbox`. It now gives nothing, and the
+  block's own pick applies.
+- Brackets came off when a block acting as Create's changed only a property of its own, such as `oxidation`.
+- `acts_as` and `register_part` accepted Create's own block entity type, `create:kinetic`.
+- Create's saved fields were written onto other blocks of a shared block entity type.
+- The schematicannon, worldshaper and symmetry wand wrote Create's block onto a block acting as it, keeping that block.
+  They now place Create's block, as they would over any block.
+
+### In game
+
+The probe is `create-api-probes/aliases`. Each of its blocks has an `oxidation` property that Create's blocks lack:
+
+| Probe's block | Template | Acts as |
+|---|---|---|
+| `copper_shaft` | iron chain | `create:shaft` |
+| `copper_clutch` (with `powered`) | quartz pillar | `create:clutch` |
+| `copper_encased_shaft` | quartz pillar | `create:andesite_encased_shaft` |
+| `copper_cogwheel` | iron chain | `create:cogwheel` |
+| `copper_large_cogwheel` | iron chain | `create:large_cogwheel` |
+| `copper_gearbox` | quartz pillar | `create:gearbox` |
+| `copper_gearshift` (with `powered`) | quartz pillar | `create:gearshift` |
+
+A bad clutch (glass template) has no `axis`. The probe builds pairs of rigs at y=200, one of its own blocks and one
+of Create's, each turned by a creative motor at 16 RPM:
+- A line: a copper shaft, a copper clutch, Create's shaft, a copper encased shaft, a copper shaft and the bad clutch.
+- Gears: a cogwheel with a cogwheel meshed above it, a gearbox with a shaft out of its side, a gearshift, a shaft,
+  and a large cogwheel with a cogwheel meshed diagonally.
+- Two shafts three blocks apart, for the belt connector.
+- A bearing on a motor, with a copper shaft on top.
+
+Runs:
+- Single player, on a private display: once on the branch before the rebase (two builds), once after, and once more
+  after the fixes.
+- Dedicated server, after the rebase and again after the fixes: `sunrise-server` from the `--server-output` export,
+  offline on 127.0.0.1:25575. A remote `sunrise-client --server 127.0.0.1:25575` joined it, with the image built from
+  the same sources.
+
+Logs are in `create-api-probes`: `run-O1-sp.log`, `run-O2-ds-server.log`, `run-O2-ds-client.log`, `run-O3-bearing.log`
+(the bearing checks below), `run-O4-fixes-sp.log`, `run-O5-ds-fixes-server.log` and `run-O5-ds-fixes-client.log`.
+
+| Check | Probe's blocks | Create's own |
+|---|---|---|
+| Registration (both runs, both sides) | `acts_as` → `Ok` for all eight. A second call → `AlreadyRegistered`. `create:mechanical_press` → `Unsupported`. `register_part` on a block acting as Create's → `ActsAsCreate`, and on another block of the gears' type → `ActsAsCreate` too | |
+| World open | The game log warns, on server and client: ``apiprobe:bad_clutch can't act as create:clutch: it has no property `axis` `` | |
+| Turning | All of the line turns at 16 RPM; the bad clutch reads `None` | All 16 RPM |
+| Gears (both runs) | Cogwheel 16, meshed cogwheel −16, gearbox 16, its side shaft 16, gearshift −16, shaft −16, large cogwheel −16, its meshed cogwheel 32 | The same at every position |
+| Redstone block on the gearshifts (t=200 to 300, both runs) | `apiprobe:copper_gearshift[…,oxidation=weathered,powered=true]`. Downstream reversed: shaft 16, large cogwheel 16, meshed cogwheel −32. Then back | `create:gearshift[…,powered=true]`; the same speeds |
+| Redstone block beside the clutches (t=200 to 300) | `apiprobe:copper_clutch[…,oxidation=weathered,powered=true]`; downstream 0, then 16 again | `create:clutch[powered=true]`; the same speeds |
+| First shaft broken, then put back (t=400, 460) | Downstream 0, then 16 | The same |
+| Belt connector on the two shafts (both runs) | The first click records no shaft on the item, and neither click places a belt: the shafts stay as they were, with air between them | The first click records `create:belt_first_shaft`; the second places `create:belt` start, middle, middle, end |
+| A bearing that starts turning with a shaft on it (shaft and bearing placed, then the motor; single player) | Assembles by itself (`assembleNextTick` from `onSpeedChanged`): the copper shaft leaves the world and a `create:stationary_contraption` collider appears | The same with Create's shaft |
+| Bearing, clicked with an empty hand on a corner of its top face (both runs) | Assembles: the copper shaft leaves the world. On the contraption it is drawn, turning (frames 0.4 to 0.5 s apart show it at different angles). Clicked again, it is put back as `apiprobe:copper_shaft[axis=x,oxidation=weathered]` | Clicked while turning, it comes apart and puts back `create:shaft` (`run-O3-bearing.log`) |
+| Wrench on a shaft's top | `apiprobe:copper_shaft[axis=z,oxidation=weathered]`; it stops turning | `create:shaft[axis=z]` |
+| Wrench, sneaking, on the encased shaft | `create:shaft[axis=x]`, as upstream for a subclass | `create:shaft[axis=x]` |
+| Andesite casing on a shaft | Not encased (`EncasingRegistry` has no forms for it); the casing is placed as a block above | `create:andesite_encased_shaft` |
+| Client reads (both runs) | `create::api::kinetics::client::speed` matches the server at every position, gears included | The same |
+| Drawn, after the fixes | Each copper block is drawn with its own model (the iron chain's), turning. Between frames 0.35 s apart, 245 to 339 px changed in each copper shaft's region, 441 at the cogwheel, 499 at its meshed cogwheel and 637 at the large cogwheel; 0 at the still quartz blocks and the floor. On the remote client the same: the changed pixels between two frames lie on the turning shafts and gears only | Turning |
+| Drawn, before the fixes | Create's shaft model at the copper shafts, turning (3795 of 7500 px changed in the region) | Turning |
+| `/setblock` of `create:shaft` over the second copper shaft, then of the copper shaft over Create's (t=520, 560, after the fixes; both runs) | The new block reads 0 in the tick it is placed and 16 RPM 20 ticks later, both ways. The client reads the same; on the server, the swap was done again by hand while the remote client watched, and it read 16 RPM after each | |
+| Wooden bracket on a copper shaft, then `/setblock` to `oxidation=bare` and then to `axis=z` (after the fixes) | The bracket stays through the `oxidation` change; on the axis change it comes off and drops as an item | |
+| Bearing with a copper shaft holding `Custom: 42` (set with `/data merge`), assembled and taken apart by clicks (after the fixes) | Put back as `apiprobe:copper_shaft[axis=x,oxidation=weathered]` with `Custom: 42` | |
+| Middle-click in creative (after the fixes) | On the copper gearbox: nothing is picked, as the probe's block has no item | On Create's gearbox: `create:vertical_gearbox`, as upstream |
+| Save, quit, reopen | Same speeds and states as before | The same |
+| Rope pulley carrying a copper shaft down | Put back as `apiprobe:copper_shaft[axis=x,oxidation=weathered]`, also when saved and reopened while it moved | `create:shaft` |
+
+The wrench, casing, save and rope pulley rows, and the drawing before the fixes, are from the runs before the
+rebase. The rows marked "after the fixes" are from the single-player run on the branch as it is now, and the server run
+where it says so. That server run also repeated the registration, turning, gears, redstone and client rows, with the
+same results. The rest were seen after the rebase and before the fixes.
+
+#### Found while testing
+
+On the first build of this branch, a block acting as Create's read with Create's state's id. A structure numbers
+its states by that id, so a rope pulley put a copper shaft back as `create:shaft`. This was seen in game on that
+build. Now each of the block's states has an id of its own after Create's: the engine's table gives it Create's
+state's facts, and `states::state` gives back the block's own state.
+
+After the rebase onto #817, `register_part` attaches Create's overstress effects to the block entity type too. A
+block and a block acting as Create's sharing one type would attach them twice, which stops the game's start. Both
+calls now refuse a type the other has used.
+
+#### Not tried
+
+- Goggles and the overstress effects on a block acting as Create's. They come from the same attachments as the
+  turning, so they reach the block's type, but nothing was overstressed and no goggle overlay was read.
+- The encased cogwheels, and Create's brass encased forms.
+- A belt connector from Create's shaft to a block acting as one. It takes the same check as the two clicks above.
+
+#### Also seen
+
+On the first runs, the copper shaft placed on the bearing at setup was gone a tick later, and Create's shaft did the
+same. That shaft was not lost. The probe placed the motor, the bearing and the shaft in the same tick, and Create's
+bearing assembles when it starts turning, so it took the shaft at once. The structure then turned unseen above the
+bearing, since the probe's log only reads blocks in the world.
+
+The bearing test then put a new shaft into that structure's space with `/setblock`. So the first click took the
+running structure apart. It put the shaft from setup back at its nearest quarter turn, over the new one: on axis z in
+single player and axis x on the server, where it looked as if nothing had changed. The next click assembled the new
+shaft each time.
+
+Both effects were then made on purpose with fresh bearings, one with the probe's shaft and one with Create's (log
+`run-O3-bearing.log`):
+- the motor placed last started each bearing, which took its shaft;
+- a new shaft was placed into each structure's space, `apiprobe:copper_shaft[axis=y,oxidation=bare]` and
+  `create:shaft[axis=y]`;
+- a click on each bearing put back its own shaft, `apiprobe:copper_shaft[axis=z,oxidation=weathered]` and
+  `create:shaft[axis=x]`.
+
+The placed Create shaft dropped as an item, as upstream's `Contraption.addBlocksToWorld` breaks a block in the way.
+The probe's shaft has no item. Both blocks behaved the same, so this is Create's behaviour and not from this
+branch.
+
 ## `create::api`: other mods' kinetic parts on the client (branch `addon-api-client`), in game on Dev `814d486`
 
 ### Round 2: review of #817 and #816 follow-up

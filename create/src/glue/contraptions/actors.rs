@@ -12,7 +12,7 @@
 use super::super::items::filters;
 use super::super::persist::{mark_pos_unsaved, mark_unsaved};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
-use super::super::states::{self, key};
+use super::super::states;
 use super::super::world::with_world;
 use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
@@ -222,10 +222,9 @@ pub(super) fn forget() {
 pub(super) fn register(r: &mut dyn Registrar) {
     let _ = COSY_SMOKE.set(r.particle_key("minecraft:campfire_cosy_smoke"));
     let _ = SIGNAL_SMOKE.set(r.particle_key("minecraft:campfire_signal_smoke"));
-    r.block_part(key(Block::ContraptionControls), MountedPart);
-    let roller = key(Block::MechanicalRoller);
-    r.block_part(roller, MountedPart);
-    r.block_part(roller, RollerPlacement);
+    super::super::states::block_part(r, Block::ContraptionControls, MountedPart);
+    super::super::states::block_part(r, Block::MechanicalRoller, MountedPart);
+    super::super::states::block_part(r, Block::MechanicalRoller, RollerPlacement);
 }
 
 /// `-NEXT_BREAKER_ID.incrementAndGet()`, wrapping as Java's int does.
@@ -1531,9 +1530,14 @@ pub(crate) fn release_cart_held(
 }
 
 /// Whether the block entity at `pos` is one of Create's (its state the engine's, its stacks
-/// its declared slots), not another's whose saved data rides.
+/// its declared slots), or that of a block acting as one of Create's, not another's whose saved
+/// data rides.
 fn create_entity(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> bool {
     entity_kind(lv, e).is_some_and(|k| k.starts_with("create:"))
+        || (crate::glue::kinetics::is_kind(e.kind(&*lv.host))
+            && e.position(&*lv.host)
+                .and_then(|pos| lv.create_block(pos))
+                .is_some())
 }
 
 /// The kind of block entity `e` is (`minecraft:chest`).
@@ -7108,5 +7112,99 @@ mod tests {
         assert_eq!(throw_kick(&words([1.0, 2.0, 3.0])[..16]), None);
         assert_eq!(throw_kick(&[0; 25]), None);
         assert_eq!(throw_kick(&[]), None);
+    }
+
+    static ALIAS_BE_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+
+    fn register_alias_and_bad_clutch(r: &mut dyn crate::platform::Registrar) {
+        let kind = r
+            .block_entity_type("mymod:copper")
+            .blocks(&["mymod:copper_shaft", "mymod:bad_clutch"])
+            .build();
+        let _ = ALIAS_BE_KIND.set(kind);
+        assert_eq!(
+            crate::glue::states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
+            Ok(())
+        );
+        assert_eq!(
+            crate::glue::states::add_alias(r, "mymod:bad_clutch", Block::Clutch),
+            Ok(())
+        );
+        crate::glue::kinetics::attach_to_alias(r, &kind);
+    }
+
+    #[test]
+    fn contraption_carries_custom_nbt_for_valid_and_failed_aliases_sharing_a_type() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::contraption_carries_custom_nbt_for_valid_and_failed_aliases_sharing_a_type",
+            || {
+                let extra = [
+                    ("mymod:copper_shaft[axis=x,waterlogged=false]", 0),
+                    ("create:clutch[axis=x,powered=false]", 0),
+                    ("create:clutch[axis=x,powered=true]", 1),
+                    ("mymod:bad_clutch", 0),
+                ];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_alias_and_bad_clutch);
+                let kind = *ALIAS_BE_KIND.get().unwrap();
+                let shaft_pos = [1, 64, 0];
+                let bad_pos = [2, 64, 0];
+                s.place(shaft_pos, "mymod:copper_shaft[axis=x,waterlogged=false]");
+                s.set_entity_kind(shaft_pos, kind);
+                s.entity_data.insert(
+                    shaft_pos,
+                    Compound::from([
+                        ("Custom".into(), Tag::Int(42)),
+                        (
+                            crate::glue::kinetics::SPEEDS.into(),
+                            Tag::IntArray(vec![16, 0]),
+                        ),
+                    ]),
+                );
+                s.place(bad_pos, "mymod:bad_clutch");
+                s.set_entity_kind(bad_pos, kind);
+                s.entity_data
+                    .insert(bad_pos, Compound::from([("Custom".into(), Tag::Int(99))]));
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let shaft_be = lv.host.block_entity(lv.level, shaft_pos).unwrap();
+                    let bad_be = lv.host.block_entity(lv.level, bad_pos).unwrap();
+                    assert!(create_entity(&lv, shaft_be));
+                    assert!(!create_entity(&lv, bad_be));
+
+                    let mut taken = TakenParts::new();
+                    let shaft_data = take_block_data(&mut lv, shaft_pos, &mut taken).unwrap();
+                    assert_eq!(shaft_data.block, Some(Block::Shaft));
+                    assert_eq!(
+                        shaft_data
+                            .own
+                            .as_ref()
+                            .and_then(|c| c.get(&"Custom".into())),
+                        Some(&Tag::Int(42)),
+                        "aliased block entity's own NBT must ride with the contraption"
+                    );
+                    assert!(
+                        shaft_data
+                            .own
+                            .as_ref()
+                            .is_none_or(|c| !c.contains_key(&crate::glue::kinetics::SPEEDS.into())),
+                        "derived kinetic keys are filtered out"
+                    );
+
+                    let bad_data = take_block_data(&mut lv, bad_pos, &mut taken).unwrap();
+                    assert_eq!(bad_data.block, None);
+                    assert_eq!(
+                        bad_data.data.as_ref().and_then(|c| c.get(&"Custom".into())),
+                        Some(&Tag::Int(99)),
+                        "failed alias sharing the same type still rides via full NBT"
+                    );
+                });
+            },
+        );
     }
 }

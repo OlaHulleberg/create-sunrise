@@ -5,18 +5,24 @@
 //! compare (`create_engine::states`). This table gives each of Create's blocks a base in that run,
 //! in `Block` order, and each state its block's base plus its ordinal; it maps both ways.
 //!
+//! Another mod's block acting as one of Create's (`create::api::blocks::acts_as`) gets a base after
+//! Create's blocks: each of its states has an id of its own, which the engine's table reads as
+//! Create's state with the same properties, and which maps back to the block's own state (a
+//! structure that holds it puts it back as it was).
+//!
 //! Block keys are requested once at registration; the states and their properties are read
 //! when the first world opens, from the host's block-state facts.
 
 use crate::platform::{
-    BlockKey, BlockState, Host, HostBlockStates, LevelHost, LevelSide, Registrar,
+    BlockKey, BlockPart, BlockState, Host, HostBlockStates, LevelHost, LevelSide, Registrar,
 };
 use create_engine::Block;
 use create_engine::parts::StateInfo;
 use create_engine::world::StateTable;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Where Create's ids start. Any value works; a large one keeps them apart from small numbers
 /// the engine's tests use for vanilla blocks.
@@ -296,8 +302,88 @@ pub const PARTIALS: &[&str] = &[
 /// The key of each of `PARTIALS`, requested in `register`.
 static PARTIAL_KEYS: OnceLock<Vec<BlockKey>> = OnceLock::new();
 
+/// A part attached to one of Create's blocks, by the part's type name.
+type Recorded = (Block, &'static str, Arc<dyn BlockPart>);
+
+/// Every part attached to Create's blocks through [`block_part`], kept to attach again to a
+/// block acting as one of them (`create::api::blocks::acts_as`), as a subclass inherits its
+/// block class's overrides.
+static BLOCK_PARTS: Mutex<Vec<Recorded>> = Mutex::new(Vec::new());
+
+/// A block of another mod acting as one of Create's (`create::api::blocks::acts_as`).
+#[derive(Clone, Debug)]
+struct Alias {
+    key: BlockKey,
+    name: String,
+    block: Block,
+}
+
+/// The blocks acting as Create's, in the order they were registered.
+static ALIASES: RwLock<Vec<Alias>> = RwLock::new(Vec::new());
+
+/// Attaches `part` to `block` (`Registrar::block_part`) and to every block acting as it, now and
+/// later.
+pub fn block_part<P: BlockPart>(r: &mut dyn Registrar, block: Block, part: P) {
+    let kind = std::any::type_name::<P>();
+    let part: Arc<dyn BlockPart> = Arc::new(part);
+    r.attach_block_part(key(block), kind, Arc::clone(&part));
+    let aliases = ALIASES.read().unwrap_or_else(|e| e.into_inner());
+    for alias in aliases.iter().filter(|a| a.block == block) {
+        r.attach_block_part(alias.key, kind, Arc::clone(&part));
+    }
+    BLOCK_PARTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((block, kind, part));
+}
+
+/// Why a block can't act as one of Create's.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AliasRefusal {
+    /// Create's blocks are not registered (Create's content is off, or registration hasn't run).
+    NoCreate,
+    /// The block already acts as one of Create's.
+    Already(Block),
+}
+
+/// Makes the block `name` act as Create's `block`: its states read as `block`'s with the same
+/// properties ([`id`]), and it has every part attached to `block`. Registration only.
+pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), AliasRefusal> {
+    if KEYS.get().is_none() {
+        return Err(AliasRefusal::NoCreate);
+    }
+    let mut aliases = ALIASES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = aliases.iter().find(|a| a.name == name) {
+        return Err(AliasRefusal::Already(a.block));
+    }
+    let key = r.block_key(name);
+    let parts = BLOCK_PARTS.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, kind, part) in parts.iter().filter(|(b, _, _)| *b == block) {
+        r.attach_block_part(key, kind, Arc::clone(part));
+    }
+    aliases.push(Alias {
+        key,
+        name: name.to_owned(),
+        block,
+    });
+    Ok(())
+}
+
+/// Whether the block `name` was registered to act as one of Create's.
+pub fn is_alias_name(name: &str) -> bool {
+    let aliases = ALIASES.read().unwrap_or_else(|e| e.into_inner());
+    aliases.iter().any(|a| a.name == name)
+}
+
 /// Requests the key of every block the engine knows (`create:<name>`).
 pub fn register(r: &mut dyn Registrar) {
+    // A second registration (a second game in the process) records its parts anew; the mods
+    // acting as Create's blocks register after Create, so again too.
+    BLOCK_PARTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    ALIASES.write().unwrap_or_else(|e| e.into_inner()).clear();
     let keys = Block::NAMES
         .iter()
         .map(|name| r.block_key(&format!("create:{name}")))
@@ -349,16 +435,39 @@ type Variant = (BlockState, Vec<(String, String)>);
 
 /// Both directions of the numbering, once a world has opened.
 pub struct States {
-    /// Each block's first id and its state count.
+    /// Each block's first id and its state count: Create's blocks, then the blocks acting as
+    /// one of them.
     base: SlotMap<(u32, u32)>,
     /// The API state of each id, `FIRST..`.
     by_id: Vec<BlockState>,
     /// Each block's and partial's states with their properties, for the draws that name a state
     /// by its properties.
     variants: SlotMap<Vec<Variant>>,
+    /// The first id past Create's own states: the states of blocks acting as Create's follow.
+    own_end: u32,
+    /// The id of Create's state that each of theirs reads as, from `own_end`.
+    canonical: Vec<u32>,
+    /// The blocks acting as one of Create's whose states all have one of Create's.
+    aliases: SlotMap<Aliased>,
+}
+
+/// A block acting as one of Create's, as read at world open.
+struct Aliased {
+    /// Create's block, and its key.
+    block: Block,
+    create: BlockKey,
 }
 
 static STATES: RwLock<Option<States>> = RwLock::new(None);
+/// Whether any block acts as one of Create's in the numbering: a game without one checks
+/// nothing more on a write.
+static ANY_ALIAS: AtomicBool = AtomicBool::new(false);
+
+/// Whether any block of another mod acts as one of Create's in this game.
+#[inline]
+pub fn any_alias() -> bool {
+    ANY_ALIAS.load(Ordering::Relaxed)
+}
 
 impl States {
     /// Reads every state of Create's blocks from the host and builds the engine's table.
@@ -403,6 +512,57 @@ impl States {
         if by_id.is_empty() {
             return None;
         }
+        // The states of blocks acting as Create's: ids of their own after Create's, so that a
+        // structure or save holding an id gives their state back, each with Create's state's
+        // entry in the engine's table.
+        let own_end = FIRST + by_id.len() as u32;
+        let mut canonical = Vec::new();
+        let mut aliases = SlotMap::default();
+        for alias in ALIASES.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let create = keys[alias.block as usize];
+            let (Some(&(first, _)), Some(ours)) = (base.get(&create), variants.get(&create)) else {
+                continue;
+            };
+            let Some(range) = facts.states_of(alias.key) else {
+                log::warn!(
+                    "create: {} can't act as create:{}: it isn't in this game",
+                    alias.name,
+                    alias.block.name()
+                );
+                continue;
+            };
+            let theirs: Vec<Vec<(String, String)>> = range
+                .iter()
+                .map(|state| owned_props(&host.block_state_string(state).unwrap_or_default()))
+                .collect();
+            let ours: Vec<&[(String, String)]> = ours.iter().map(|(_, p)| p.as_slice()).collect();
+            match map_alias(&theirs, &ours) {
+                Ok(ordinals) => {
+                    base.insert(
+                        alias.key,
+                        (FIRST + by_id.len() as u32, ordinals.len() as u32),
+                    );
+                    by_id.extend(range.iter());
+                    for o in ordinals {
+                        let id = first + o;
+                        canonical.push(id);
+                        names.push(names[(id - FIRST) as usize].clone());
+                    }
+                    aliases.insert(
+                        alias.key,
+                        Aliased {
+                            block: alias.block,
+                            create,
+                        },
+                    );
+                }
+                Err(why) => log::warn!(
+                    "create: {} can't act as create:{}: {why}",
+                    alias.name,
+                    alias.block.name()
+                ),
+            }
+        }
         let parsed: Vec<(&str, Vec<(&str, &str)>)> = names.iter().map(|t| split(t)).collect();
         let table = StateTable::new(
             FIRST,
@@ -415,6 +575,9 @@ impl States {
                 base,
                 by_id,
                 variants,
+                own_end,
+                canonical,
+                aliases,
             },
             table,
         ))
@@ -425,6 +588,54 @@ impl States {
         let ordinal = u32::from(state.ordinal());
         (ordinal < len).then_some(first + ordinal)
     }
+
+    /// The id of Create's own state that `id` reads as: itself, or for a state of a block
+    /// acting as Create's, Create's state with its values.
+    fn canonical(&self, id: u32) -> u32 {
+        match id.checked_sub(self.own_end) {
+            Some(i) => self.canonical.get(i as usize).copied().unwrap_or(id),
+            None => id,
+        }
+    }
+}
+
+/// For each state of a block acting as one of Create's (`theirs`, each state's properties by
+/// ordinal), the ordinal of Create's state (in `ours`) with the same value of each of Create's
+/// properties. Their block may have properties Create's lacks. Refused when it lacks one of
+/// Create's, or can't take one of Create's states (a value Create's block takes and theirs
+/// doesn't), since Create writes them.
+fn map_alias(
+    theirs: &[Vec<(String, String)>],
+    ours: &[&[(String, String)]],
+) -> Result<Vec<u32>, String> {
+    let value = |props: &[(String, String)], k: &str| {
+        props.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.clone())
+    };
+    if let (Some(first), Some(own)) = (theirs.first(), ours.first())
+        && let Some((k, _)) = own.iter().find(|(k, _)| value(first, k).is_none())
+    {
+        return Err(format!("it has no property `{k}`"));
+    }
+    let shown = |props: &[(String, String)]| {
+        let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("[{}]", list.join(","))
+    };
+    let mut taken = vec![false; ours.len()];
+    let mut ordinals = Vec::with_capacity(theirs.len());
+    for props in theirs {
+        let Some(i) = ours
+            .iter()
+            .position(|own| own.iter().all(|(k, v)| value(props, k).as_ref() == Some(v)))
+        else {
+            return Err(format!("its state {} is none of Create's", shown(props)));
+        };
+        taken[i] = true;
+        ordinals.push(i as u32);
+    }
+    if let Some(i) = taken.iter().position(|t| !t) {
+        return Err(format!("it has no state for Create's {}", shown(ours[i])));
+    }
+    Ok(ordinals)
 }
 
 fn owned_props(text: &str) -> Vec<(String, String)> {
@@ -458,9 +669,64 @@ pub fn level_view(side: LevelSide<'_>) -> (&dyn LevelHost, bool) {
     }
 }
 
-/// A block's Create id from a read-only level on either side.
+/// A block's Create id from a read-only level on either side: Create's block, or the one a
+/// block of another mod acts as.
 pub fn level_block(level: &dyn LevelHost, state: BlockState) -> Option<Block> {
-    Block::from_name(level.state_block(state)?.strip_prefix("create:")?)
+    match level.state_block(state)?.strip_prefix("create:") {
+        Some(name) => Block::from_name(name),
+        None => aliased(state),
+    }
+}
+
+/// The Create block `state`'s block acts as, when it is another mod's acting as one of Create's
+/// (`create::api::blocks::acts_as`) and its states read as Create's in this game.
+pub fn aliased(state: BlockState) -> Option<Block> {
+    if !any_alias() {
+        return None;
+    }
+    let states = STATES.read().ok()?;
+    states
+        .as_ref()?
+        .aliases
+        .get(&state.block())
+        .map(|a| a.block)
+}
+
+/// The state to write in place of `written`, one of Create's, where `current` is: `current`
+/// with `written`'s properties when `current`'s block acts as `written`'s, so the other mod's
+/// block stays wherever the glue writes a state of Create's block by its properties
+/// ([`resolve`], [`state`] of an id the engine picked). `None` to write `written`. (A change
+/// made by property, `BlockState::with` on the state there, keeps the block by itself.)
+pub fn onto_alias(
+    meta: &dyn crate::platform::BlockMetadata,
+    current: BlockState,
+    written: BlockState,
+) -> Option<BlockState> {
+    if !any_alias() {
+        return None;
+    }
+    let states = STATES.read().ok()?;
+    let states = states.as_ref()?;
+    let aliased = states.aliases.get(&current.block())?;
+    if aliased.create != written.block() {
+        return None;
+    }
+    let (_, props) = states
+        .variants
+        .get(&written.block())?
+        .get(usize::from(written.ordinal()))?;
+    props
+        .iter()
+        .try_fold(current, |s, (k, v)| s.with(meta, k, v).ok())
+}
+
+/// Create's state that `state` reads as: itself for one of Create's, the state with the same
+/// properties for a block acting as one of Create's.
+pub fn as_create(state: BlockState) -> Option<BlockState> {
+    let states = STATES.read().ok()?;
+    let states = states.as_ref()?;
+    let id = states.canonical(states.id(state)?);
+    states.by_id.get((id - FIRST) as usize).copied()
 }
 
 /// Properties for the placement and survival callbacks, which run without a server world on clients.
@@ -483,6 +749,7 @@ pub fn level_info_at(level: &dyn LevelHost, pos: [i32; 3]) -> Option<(Block, Sta
 pub fn open(host: &dyn Host) -> Option<StateTable> {
     let (states, table) = States::read(host)?;
     create_engine::states::set_range(FIRST, states.by_id.len() as u32);
+    ANY_ALIAS.store(!states.aliases.is_empty(), Ordering::Relaxed);
     *STATES.write().unwrap_or_else(|e| e.into_inner()) = Some(states);
     Some(table)
 }
@@ -561,7 +828,171 @@ pub fn placement_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{PARTIALS, placement_view, split};
+    use super::{PARTIALS, map_alias, placement_view, split};
+
+    fn props(text: &str) -> Vec<(String, String)> {
+        super::owned_props(text)
+    }
+
+    const CLUTCH: [&str; 4] = [
+        "create:clutch[axis=x,powered=false]",
+        "create:clutch[axis=x,powered=true]",
+        "create:clutch[axis=z,powered=false]",
+        "create:clutch[axis=z,powered=true]",
+    ];
+
+    fn ours() -> Vec<Vec<(String, String)>> {
+        CLUTCH.iter().map(|t| props(t)).collect()
+    }
+
+    fn mapped(theirs: &[&str]) -> Result<Vec<u32>, String> {
+        let ours = ours();
+        let ours: Vec<&[(String, String)]> = ours.iter().map(Vec::as_slice).collect();
+        let theirs: Vec<_> = theirs.iter().map(|t| props(t)).collect();
+        map_alias(&theirs, &ours)
+    }
+
+    #[test]
+    fn each_state_of_a_block_acting_as_create_s_reads_as_the_one_with_its_values() {
+        // Their own property, in another order, is left out of the match.
+        let theirs = [
+            "mymod:clutch[copper=bare,powered=false,axis=x]",
+            "mymod:clutch[copper=bare,powered=false,axis=z]",
+            "mymod:clutch[copper=bare,powered=true,axis=x]",
+            "mymod:clutch[copper=bare,powered=true,axis=z]",
+            "mymod:clutch[copper=waxed,powered=false,axis=x]",
+            "mymod:clutch[copper=waxed,powered=false,axis=z]",
+            "mymod:clutch[copper=waxed,powered=true,axis=x]",
+            "mymod:clutch[copper=waxed,powered=true,axis=z]",
+        ];
+        assert_eq!(mapped(&theirs), Ok(vec![0, 2, 1, 3, 0, 2, 1, 3]));
+    }
+
+    #[test]
+    fn a_block_lacking_a_property_or_a_value_of_create_s_acts_as_nothing() {
+        assert_eq!(
+            mapped(&["mymod:clutch[axis=x]", "mymod:clutch[axis=z]"]),
+            Err("it has no property `powered`".into())
+        );
+        // Create writes `axis=z`, which it couldn't take.
+        assert_eq!(
+            mapped(&[
+                "mymod:clutch[axis=x,powered=false]",
+                "mymod:clutch[axis=x,powered=true]"
+            ]),
+            Err("it has no state for Create's [axis=z,powered=false]".into())
+        );
+        // A value Create's block doesn't take: that state would read as nothing of Create's.
+        assert_eq!(
+            mapped(&[
+                "mymod:clutch[axis=x,powered=false]",
+                "mymod:clutch[axis=x,powered=true]",
+                "mymod:clutch[axis=y,powered=false]",
+                "mymod:clutch[axis=z,powered=false]",
+                "mymod:clutch[axis=z,powered=true]",
+            ]),
+            Err("its state [axis=y,powered=false] is none of Create's".into())
+        );
+    }
+
+    /// The alias tests' game: Create's clutch, a copper clutch acting as it with a property of
+    /// its own, and a plain one lacking `powered`.
+    const ALIAS_STATES: [(&str, u16); 14] = [
+        (CLUTCH[0], 0),
+        (CLUTCH[1], 1),
+        (CLUTCH[2], 2),
+        (CLUTCH[3], 3),
+        ("mymod:copper_clutch[axis=x,copper=bare,powered=false]", 0),
+        ("mymod:copper_clutch[axis=x,copper=bare,powered=true]", 1),
+        ("mymod:copper_clutch[axis=x,copper=waxed,powered=false]", 2),
+        ("mymod:copper_clutch[axis=x,copper=waxed,powered=true]", 3),
+        ("mymod:copper_clutch[axis=z,copper=bare,powered=false]", 4),
+        ("mymod:copper_clutch[axis=z,copper=bare,powered=true]", 5),
+        ("mymod:copper_clutch[axis=z,copper=waxed,powered=false]", 6),
+        ("mymod:copper_clutch[axis=z,copper=waxed,powered=true]", 7),
+        ("mymod:plain_clutch[axis=x]", 0),
+        ("mymod:plain_clutch[axis=z]", 1),
+    ];
+
+    fn acting_as_clutches(r: &mut dyn crate::platform::Registrar) {
+        use super::{AliasRefusal, add_alias};
+        use create_engine::Block;
+        assert_eq!(add_alias(r, "mymod:copper_clutch", Block::Clutch), Ok(()));
+        assert_eq!(add_alias(r, "mymod:plain_clutch", Block::Clutch), Ok(()));
+        assert_eq!(
+            add_alias(r, "mymod:copper_clutch", Block::Gearshift),
+            Err(AliasRefusal::Already(Block::Clutch))
+        );
+    }
+
+    #[test]
+    fn a_block_acting_as_a_clutch_turns_as_one_and_stays_itself_when_create_writes_it() {
+        use super::{aliased, any_alias, as_create, id};
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::Block;
+
+        isolated_assembly(
+            "glue::states::tests::a_block_acting_as_a_clutch_turns_as_one_and_stays_itself_when_create_writes_it",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &ALIAS_STATES, acting_as_clutches);
+                with_test_world(world, || {
+                    assert!(any_alias());
+                    let copper = s.state("mymod:copper_clutch[axis=z,copper=waxed,powered=true]");
+                    let create = s.state(CLUTCH[3]);
+                    // An id of its own, which gives its state back, and Create's state's facts.
+                    let (ours, theirs) = (id(create).unwrap(), id(copper).unwrap());
+                    assert_ne!(ours, theirs);
+                    assert_eq!(super::state(theirs), Some(copper));
+                    let facts =
+                        |id| with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten();
+                    assert_eq!(facts(theirs), facts(ours));
+                    assert_eq!(facts(theirs).map(|f| f.0), Some(Block::Clutch));
+                    assert_eq!(aliased(copper), Some(Block::Clutch));
+                    // A structure keeps it, as it keeps the states it numbers.
+                    use crate::glue::contraptions::{num, unnum};
+                    assert_eq!(unnum(num(copper)), Some(copper));
+                    assert_eq!(aliased(create), None);
+                    assert_eq!(as_create(copper), Some(create));
+                    // Lacking `powered`, the plain clutch acts as nothing.
+                    let plain = s.state("mymod:plain_clutch[axis=x]");
+                    assert_eq!((id(plain), aliased(plain)), (None, None));
+
+                    // Placed, Create's network has a clutch there.
+                    let at = [0, 64, 0];
+                    let bare = "mymod:copper_clutch[axis=x,copper=waxed,powered=false]";
+                    let bare = s.state(bare);
+                    assert!(s.level().set_state(at, bare, update_all()));
+                    let engine = with_world(|w| w.state_at(0, at)).flatten();
+                    assert_eq!(engine, id(bare));
+                    let is_clutch = with_world(|w| w.is_transmission(engine.unwrap()));
+                    assert_eq!(is_clutch, Some(true));
+
+                    // Create's powered clutch written there keeps the copper clutch, waxed.
+                    let powered = s.state(CLUTCH[1]);
+                    assert!(s.level().set_state(at, powered, update_all()));
+                    let want = "mymod:copper_clutch[axis=x,copper=waxed,powered=true]";
+                    assert_eq!(s.blocks[&at], s.state(want));
+                    // `replace_state` overwrites an alias with Create's own block (for tools like
+                    // the schematicannon, worldshaper and symmetry wand).
+                    assert!(s.level().replace_state(at, powered, update_all()));
+                    assert_eq!(s.blocks[&at], powered);
+                    // Put the copper clutch back, then another block written there replaces it.
+                    assert!(s.level().set_state(at, bare, update_all()));
+                    let shaft = s.state(crate::glue::trains::test_server::SHAFT_X);
+                    assert!(s.level().set_state(at, shaft, update_all()));
+                    assert_eq!(s.blocks[&at], shaft);
+                    // Create's own clutch is written as it is.
+                    let own = [1, 64, 0];
+                    s.place(own, CLUTCH[0]);
+                    assert!(s.level().set_state(own, powered, update_all()));
+                    assert_eq!(s.blocks[&own], powered);
+                });
+            },
+        );
+    }
 
     #[test]
     fn directional_placement_view_matches_nearest_and_horizontal() {
@@ -619,6 +1050,136 @@ mod tests {
                 "create:shaft",
                 vec![("axis", "y"), ("waterlogged", "false")]
             )
+        );
+    }
+
+    fn refusals(r: &mut dyn crate::platform::Registrar) {
+        use crate::api::blocks::{ActsAsError, acts_as};
+        let kind = r
+            .block_entity_type("mymod:shafts")
+            .blocks(&["mymod:copper_shaft"])
+            .build();
+        let mut acts = |block: &str, create: &str| acts_as(r, block, &kind, create);
+        let invalid = |block: &str| ActsAsError::InvalidId {
+            block: block.into(),
+        };
+        assert_eq!(
+            acts("Copper Shaft", "create:shaft"),
+            Err(invalid("Copper Shaft"))
+        );
+        assert_eq!(
+            acts("copper_shaft", "create:shaft"),
+            Err(invalid("copper_shaft"))
+        );
+        assert_eq!(
+            acts("minecraft:copper_shaft", "create:shaft"),
+            Err(ActsAsError::ReservedNamespace {
+                block: "minecraft:copper_shaft".into()
+            })
+        );
+        for unknown in ["create:copper_shaft", "shaft", "mymod:shaft"] {
+            assert_eq!(
+                acts("mymod:copper_shaft", unknown),
+                Err(ActsAsError::UnknownCreateBlock {
+                    create_block: unknown.into()
+                })
+            );
+        }
+        assert_eq!(
+            acts("mymod:copper_press", "create:mechanical_press"),
+            Err(ActsAsError::Unsupported {
+                create_block: "create:mechanical_press".into()
+            })
+        );
+        // This game has Create's states but not its kinetic block entity type.
+        assert_eq!(
+            acts("mymod:copper_shaft", "create:shaft"),
+            Err(ActsAsError::NoCreate)
+        );
+
+        // A block registered with its part, or one sharing its block entity type, can't act as
+        // Create's: both would attach parts to the type.
+        use crate::api::kinetics::{RegisterPartError, register_part};
+        let motors = r
+            .block_entity_type("mymod:motors")
+            .blocks(&["mymod:motor", "mymod:motor_shaft"])
+            .build();
+        assert_eq!(register_part(r, "mymod:motor", &motors, |_| None), Ok(()));
+        for block in ["mymod:motor", "mymod:motor_shaft"] {
+            assert_eq!(
+                acts_as(r, block, &motors, "create:shaft"),
+                Err(ActsAsError::AlreadyRegistered {
+                    block: block.into()
+                })
+            );
+        }
+        // Nor the other way round (as `acts_as` does in a game with Create's kinetic type).
+        assert_eq!(
+            super::add_alias(r, "mymod:copper_shaft", create_engine::Block::Shaft),
+            Ok(())
+        );
+        crate::glue::kinetics::attach_to_alias(r, &kind);
+        for (block, kind) in [
+            ("mymod:copper_shaft", &motors),
+            ("mymod:copper_motor", &kind),
+        ] {
+            assert_eq!(
+                register_part(r, block, kind, |_| None),
+                Err(RegisterPartError::ActsAsCreate {
+                    block: block.into()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn acts_as_refuses_bad_ids_and_blocks_no_block_can_act_as() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::states::tests::acts_as_refuses_bad_ids_and_blocks_no_block_can_act_as",
+            || {
+                let _ = TestServer::with_carts(&[], refusals);
+            },
+        );
+    }
+
+    fn refusals_with_kinetic_type(r: &mut dyn crate::platform::Registrar) {
+        use crate::api::blocks::{ActsAsError, acts_as};
+        use crate::api::kinetics::{RegisterPartError, register_part};
+
+        // Register Create's kinetic block entity type, as in a real game.
+        crate::glue::kinetics::register_kinetics(r);
+        let own = crate::glue::kinetics::kind().expect("Kinetics sets its type");
+        assert_eq!(
+            acts_as(r, "mymod:copper_shaft", &own, "create:shaft"),
+            Err(ActsAsError::AlreadyRegistered {
+                block: "mymod:copper_shaft".into()
+            })
+        );
+        assert_eq!(
+            register_part(r, "mymod:motor", &own, |_| None),
+            Err(RegisterPartError::ActsAsCreate {
+                block: "mymod:motor".into()
+            })
+        );
+        let copper = r
+            .block_entity_type("mymod:copper")
+            .blocks(&["mymod:copper_shaft"])
+            .build();
+        assert_eq!(
+            acts_as(r, "mymod:copper_shaft", &copper, "create:shaft"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn acts_as_and_register_part_refuse_creates_kinetic_type() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::states::tests::acts_as_and_register_part_refuse_creates_kinetic_type",
+            || {
+                let _ = TestServer::with_carts(&[], refusals_with_kinetic_type);
+            },
         );
     }
 }

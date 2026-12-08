@@ -28,7 +28,7 @@ fn toolboxes() -> impl Iterator<Item = Block> {
 pub fn register(r: &mut dyn Registrar) {
     for (block, container) in containers() {
         r.block_container(&states::key(block), container);
-        r.block_part(states::key(block), ContentsChanged);
+        states::block_part(r, block, ContentsChanged);
     }
     let names: Vec<String> = toolboxes()
         .map(|b| format!("create:{}", b.name()))

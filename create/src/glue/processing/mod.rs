@@ -292,19 +292,20 @@ impl Subsystem for Processing {
         crusher::register(r);
         // The crafter's group inventory, ahead of the game's plain slot (it is the kinetic type's,
         // declared by `Kinetics`).
-        let kind = r.block_entity_type_key(super::kinetics::TYPE);
-        r.block_entity_capability_before_game(&crate::platform::ITEMS, &kind, provide_items);
+        super::kinetics::on_kind(r, |r, kind| {
+            r.block_entity_capability_before_game(&crate::platform::ITEMS, kind, provide_items);
+        });
         client::register(r);
         air::register(r);
         fan::register(r);
         for block in [Block::Basin, Block::MechanicalSaw, Block::Millstone] {
-            r.block_part(super::states::key(block), Landing);
+            super::states::block_part(r, block, Landing);
         }
         for block in [Block::MechanicalSaw, Block::MechanicalDrill] {
-            r.block_part(super::states::key(block), saw::Blades);
+            super::states::block_part(r, block, saw::Blades);
         }
-        r.block_part(super::states::key(Block::BlazeBurner), BurnerPlacement);
-        r.block_part(super::states::key(Block::MechanicalCrafter), CrafterUse);
+        super::states::block_part(r, Block::BlazeBurner, BurnerPlacement);
+        super::states::block_part(r, Block::MechanicalCrafter, CrafterUse);
         toolbelt::register(r);
         operator::register(r);
         for b in Block::ALL
@@ -312,7 +313,7 @@ impl Subsystem for Processing {
             .copied()
             .filter(|b| toolbelt::toolbox_block(*b))
         {
-            r.block_part(super::states::key(b), ToolboxPart);
+            super::states::block_part(r, b, ToolboxPart);
         }
     }
 

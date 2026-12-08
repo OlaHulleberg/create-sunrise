@@ -44,17 +44,16 @@ pub(super) fn forget() {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    use super::super::states::key;
     for b in [
         Block::LinearChassis,
         Block::SecondaryLinearChassis,
         Block::RadialChassis,
     ] {
-        r.block_part(key(b), ChassisPart);
+        super::super::states::block_part(r, b, ChassisPart);
     }
-    r.block_part(key(Block::WindmillBearing), WindmillPart);
-    r.block_part(key(Block::MechanicalBearing), MechanicalBearingPart);
-    r.block_part(key(Block::GantryCarriage), CarriagePart);
+    super::super::states::block_part(r, Block::WindmillBearing, WindmillPart);
+    super::super::states::block_part(r, Block::MechanicalBearing, MechanicalBearingPart);
+    super::super::states::block_part(r, Block::GantryCarriage, CarriagePart);
 }
 
 // ---------------------------------------------------------------------------------------------

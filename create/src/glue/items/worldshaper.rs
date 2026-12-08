@@ -350,7 +350,7 @@ fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()>
                 None => continue,
             },
         };
-        lv.set_state(p, to, update_all());
+        lv.replace_state(p, to, update_all());
     }
     Some(())
 }
@@ -371,7 +371,7 @@ impl ws::FlattenWorld for Flattening<'_, '_> {
         self.lv.host.block_states().replaceable(s).unwrap_or(false)
     }
     fn set(&mut self, pos: [i32; 3], state: BlockState) {
-        self.lv.set_state(pos, state, update_all());
+        self.lv.replace_state(pos, state, update_all());
     }
     /// `getFluidState().createLegacyBlock()`: a water or lava block keeps its level, a
     /// waterlogged block gives a source, anything dry air.

@@ -63,15 +63,17 @@ pub(crate) fn learn_keys(host: &dyn ClientHost) {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let Some(kind) = kinetics::kind() else {
+    if kinetics::kind().is_none() {
         return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, FluidEntity) {
-        crate::create_log!("[create] the fluids' block entity part was refused: {e:?}");
     }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, FluidEntity) {
+            crate::create_log!("[create] the fluids' block entity part was refused: {e:?}");
+        }
+    });
     super::engine::register_client(r);
     // Equipment registers before kinetics makes the type.
-    super::super::equipment::register_cogs(r, &kind);
+    kinetics::on_kind(r, super::super::equipment::register_cogs);
 }
 
 /// A valve's pointer on a client: where it is, where it was a tick ago, the speed it last

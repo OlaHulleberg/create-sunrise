@@ -288,25 +288,25 @@ impl Subsystem for Packages {
         port_screen::register(r);
         station_ports::register(r);
         for &b in Block::ALL.iter().filter(|&&b| is_packager(b) || is_port(b)) {
-            r.block_part(states::key(b), PackageBlock);
+            states::block_part(r, b, PackageBlock);
         }
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, box_draw::BoxDraw)
-        {
-            crate::create_log!("[create] the packagers' drawing part was refused: {e:?}");
-        }
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, frog_draw::FrogDraw)
-        {
-            crate::create_log!("[create] the frogport's drawing part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, box_draw::BoxDraw) {
+                crate::create_log!("[create] the packagers' drawing part was refused: {e:?}");
+            }
+        });
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, frog_draw::FrogDraw) {
+                crate::create_log!("[create] the frogport's drawing part was refused: {e:?}");
+            }
+        });
         let frogport = r.item_key("create:package_frogport");
         r.item_part(frogport, FrogportItem);
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, ConveyorDraw)
-        {
-            crate::create_log!("[create] the chain conveyor's drawing part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, ConveyorDraw) {
+                crate::create_log!("[create] the chain conveyor's drawing part was refused: {e:?}");
+            }
+        });
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {

@@ -92,7 +92,7 @@ pub(crate) fn section_visibility(
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in LADDERS {
-        r.block_part(states::key(block), Ladder);
+        states::block_part(r, block, Ladder);
     }
 }
 

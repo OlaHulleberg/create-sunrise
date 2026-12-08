@@ -385,7 +385,7 @@ impl Subsystem for Equipment {
             r.item_part(key, BacktankBar);
         }
         for block in [Block::CopperBacktank, Block::NetheriteBacktank] {
-            r.block_part(states::key(block), BacktankPlacement);
+            states::block_part(r, block, BacktankPlacement);
         }
         let _ = BACKTANK_ITEMS.set(keys);
         let _ = GRIP_ITEM.set(r.item_key("create:extendo_grip"));

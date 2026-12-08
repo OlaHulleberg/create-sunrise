@@ -42,7 +42,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();
     // A storage block's items ride with it (`MountedStorageManager`, `cargo`).
     let foreign_entity = lv.host.block_entity(lv.level, p).is_some_and(|e| {
-        e.kind(&*lv.host) != kinetics::kind()
+        !(kinetics::is_kind(e.kind(&*lv.host)) && lv.create_block(p).is_some())
             && !(storage
                 && (crate::glue::contraptions::actors::is_storage_block(&*lv.host, &name, state)
                     // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).

@@ -209,9 +209,9 @@ impl Subsystem for Logistics {
             r.item_part(key, tunnel::TunnelItem);
         }
         for block in PARTS {
-            r.block_part(states::key(block), LogisticsBlock);
+            states::block_part(r, block, LogisticsBlock);
         }
-        r.block_part(states::key(Block::Belt), belt_collision::BeltCollision);
+        states::block_part(r, Block::Belt, belt_collision::BeltCollision);
     }
 
     fn world_opened(&self, host: &mut dyn ServerHost) {
@@ -649,14 +649,16 @@ impl Subsystem for Entities {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        let Some(kind) = kinetics::kind() else {
+        if kinetics::kind().is_none() {
             crate::create_log!("[create] no kinetic block entity type: logistics has no renderer");
             return;
-        };
-        r.block_entity_capability_before_game(&ITEMS, &kind, handlers::offer);
-        if let Err(e) = r.block_entity_part(&kind, client::LogisticsEntity) {
-            crate::create_log!("[create] the logistics block entity part was refused: {e:?}");
         }
+        kinetics::on_kind(r, |r, kind| {
+            r.block_entity_capability_before_game(&ITEMS, kind, handlers::offer);
+            if let Err(e) = r.block_entity_part(kind, client::LogisticsEntity) {
+                crate::create_log!("[create] the logistics block entity part was refused: {e:?}");
+            }
+        });
     }
 }
 

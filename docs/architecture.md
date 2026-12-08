@@ -10,7 +10,7 @@ Create as a native Rust mod on the mod SDK (`mod_api`). Paths are under `create/
 | `src/lib.rs` | The one `impl Hooks`. Each hook hands off to every subsystem; every Create block carries the `CreateBlock` part. |
 | `src/engine/` | `create-engine`: Create's rules as plain Rust, no game types, unit-tested. |
 | `src/platform.rs` | The one place the glue reaches `mod_api`; a plain re-export. Glue files name `crate::platform::...`. |
-| `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads, other mods' blocks as kinetic parts). |
+| `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads, other mods' blocks as kinetic parts, other mods' blocks acting as Create's). |
 | `src/glue/` | Game glue on `mod_api`, one module per subsystem. |
 | `data/`, `assets/` | Generated block, item and fluid declarations and partial-model block states. |
 | `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. |
@@ -29,14 +29,14 @@ Core glue modules:
 |---|---|
 | `glue/subsystem.rs` | `trait Subsystem`: every moment a subsystem can take part in, defaulting to nothing. |
 | `glue/mod.rs` | `SUBSYSTEMS`, in level-tick order (also the order shared moments ask them in). |
-| `glue/states.rs` | Create's block states ↔ engine ids; block keys (`states::key(Block)`). |
+| `glue/states.rs` | Create's block states ↔ engine ids, and the states of other mods' blocks acting as Create's (`create::api::blocks::acts_as`), each with an id of its own read as Create's state; block keys (`states::key(Block)`); the parts attached to Create's blocks (`states::block_part`). |
 | `glue/world.rs` | The engine's `CreateWorld` (`with_world`) and level indices. |
 | `glue/server.rs` | `ServerLevel`: a server level in engine terms (blocks as engine ids, redstone, set/destroy). |
 | `glue/persist.rs` | Per-column saved data that belongs to no block entity (superglue...), in one chunk attachment. |
 | `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), in one attachment on the overworld that loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. |
-| `glue/kinetics.rs` | The `create:kinetic` block entity type, the network solve, speeds to clients, part drawing. |
+| `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
 
 ## Subsystems
@@ -89,6 +89,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
 - Hot paths (block changes, ticks, per-block parts) return early for anything not Create's and allocate nothing
   when nothing changed.
 - Per-object helpers go on the handle they act on, in the subsystem's own module.
+- A part for one of Create's blocks is attached with `states::block_part`, and a part or capability for the
+  `create:kinetic` block entity type with `kinetics::on_kind`: both attach it again to other mods' blocks acting as
+  Create's, as their subclasses would inherit it.
 - A new hook: add a method to `Subsystem` and its one call in `lib.rs`.
 - `create::api` takes and returns `mod_api` types and its own, never `create_engine`'s, so the engine can change
   without breaking another mod. Each item names the Create method it ports. An addition keeps `api::VERSION`; a

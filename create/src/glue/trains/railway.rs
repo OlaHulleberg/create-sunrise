@@ -53,18 +53,17 @@ impl Subsystem for Trains {
         super::schedule_screen::register(r);
         super::conductor::register(r);
         super::structure_renderer::register(r);
-        r.block_part(states::key(Block::TrackStation), assembly::Station);
-        r.block_part(states::key(Block::Track), assembly::TrackClick);
-        r.block_part(states::key(Block::TrackObserver), Observer);
-        let Some(kind) = kinetics::kind() else {
-            return;
-        };
-        if let Err(e) = r.block_entity_part(&kind, tracks::TrackEntity) {
-            crate::create_log!("[create] the track block entity's part was refused: {e:?}");
-        }
-        if let Err(e) = r.block_entity_part(&kind, super::station_draw::StationFlag) {
-            crate::create_log!("[create] the station flag's part was refused: {e:?}");
-        }
+        states::block_part(r, Block::TrackStation, assembly::Station);
+        states::block_part(r, Block::Track, assembly::TrackClick);
+        states::block_part(r, Block::TrackObserver, Observer);
+        kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, tracks::TrackEntity) {
+                crate::create_log!("[create] the track block entity's part was refused: {e:?}");
+            }
+            if let Err(e) = r.block_entity_part(kind, super::station_draw::StationFlag) {
+                crate::create_log!("[create] the station flag's part was refused: {e:?}");
+            }
+        });
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
