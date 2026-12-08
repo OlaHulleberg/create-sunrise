@@ -143,7 +143,8 @@ ck::register_part(r, "mymod:motor", &kind, motor_part)?;
   Create's keys, Create rewrites them on save and on `refresh` (including `Gen` for generators).
 - **Chunk reloads and contraptions:** saved parts reload with their saved network snapshot and apply any change from
   your `PartFn` once the chunk's loaded parts have had their first tick, so network totals are counted once. Blocks
-  re-placed by a contraption are queried again with their returned NBT.
+  re-placed by a contraption are queried again with their returned NBT. They, and blocks placed with
+  copied data (`/clone`, structures, items), keep your data and start still, outside their old network.
 
 ---
 
