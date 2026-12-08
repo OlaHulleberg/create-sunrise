@@ -23,7 +23,7 @@ filter item. A chassis had no block entity, so its range was in no schematic; it
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (595 glue tests: 5 new. The settings test fails without the read, the hostile file test without the key list) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (597 glue tests: 7 new. The settings test fails without the read, the hostile file test without the key list) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (2 new, for the charging) |
 
 Single player, headless, creative player. A row of two brass funnels (diamond ×16; a list filter set to deny), two
@@ -38,6 +38,7 @@ analog lever (7), a pulse repeater (40), a creative tank of water and a blank cl
 | Print tool (a test build with the tool menu on R, as `sunrise-ctl` has no Alt) | The same settings, no structure |
 | Cannon replacing a funnel, placard, copycat and chassis that held other things | The schematic's settings; nothing dropped |
 | Save, quit and reopen after each print | All kept |
+| A chassis (range 5) turned by a bearing, set down, then a reload | Drawn while turning; range kept |
 
 Also seen: the quill's plain Save writes only what the client was sent, which has none of these settings but a
 placard's and copycat's look. "Save and Upload Immediately" saves on the server and has them. A chassis placed before

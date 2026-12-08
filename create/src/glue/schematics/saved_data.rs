@@ -331,6 +331,21 @@ mod tests {
     use super::*;
     use crate::platform::text::TextClick;
 
+    #[test]
+    fn every_block_printed_with_settings_has_a_block_entity() {
+        for &block in Block::ALL.iter() {
+            // These have block entity types of their own.
+            let own = matches!(
+                block,
+                Block::Placard | Block::Clipboard | Block::CopycatPanel | Block::CopycatStep
+            );
+            assert!(
+                printed_keys(block).is_empty() || own || create_engine::world::keeps_state(block),
+                "{block:?}"
+            );
+        }
+    }
+
     fn entity(id: &str, children: Vec<Tag>) -> Compound {
         Compound::from([
             ("id".into(), Tag::String(id.into())),

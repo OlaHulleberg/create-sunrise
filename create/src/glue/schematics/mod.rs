@@ -3351,16 +3351,19 @@ mod hardening_tests {
                         let state = s.state(name);
                         let mut lv = s.level();
                         merge_block_data(&mut lv, pos, state, &engine(data));
-                        if lv.create_block(pos).is_none() {
+                        let Some(block) = lv.create_block(pos) else {
                             return s.entity_data[&pos].clone();
-                        }
+                        };
                         let chunk = [x >> 4, 0];
                         crate::glue::entity_data::load(&mut lv, chunk, false);
                         let mut out = crate::glue::entity_data::Entities::new();
                         for system in crate::glue::SUBSYSTEMS {
                             system.save_entities(&lv, chunk, &mut out);
                         }
-                        out.remove(&pos).unwrap_or_default()
+                        let saved = out.remove(&pos).unwrap_or_default();
+                        let held = |data| saved_data::held(&*lv.host, block, data);
+                        assert_eq!(held(&saved), held(data), "{name} holds what was charged");
+                        saved
                     });
                 });
             },
@@ -3504,10 +3507,16 @@ mod hardening_tests {
                         "Lift",
                         "ElevatorContact",
                         "BracketState",
+                        "DepotState",
+                        "Items",
                     ] {
                         assert!(!saved.contains_key(&key.into()), "{state} {key}");
                     }
                     match state {
+                        FUNNEL => {
+                            assert!(int("FilterAmount").is_none_or(|n| (0..=255).contains(&n)));
+                            assert!(int("TransferCooldown").is_none_or(|n| n >= 0));
+                        }
                         LINK => assert_eq!(int("Transmit"), Some(0)),
                         LEVER => {
                             assert_eq!((int("State"), int("ChangeTimer")), (Some(15), Some(15)))
@@ -3527,6 +3536,41 @@ mod hardening_tests {
                         BEARING => assert_eq!(int("ScrollOption"), Some(2)),
                         CHASSIS => assert_eq!(int("ChassisRange"), Some(1)),
                         _ => {}
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_printed_block_holds_what_was_charged_whatever_its_item_is() {
+        printing(
+            "a_printed_block_holds_what_was_charged_whatever_its_item_is",
+            |print| {
+                for (state, key, id) in [
+                    (PLACARD, "PlacardItem", "minecraft:diamond"),
+                    (FUNNEL, "Filter", "create:filter"),
+                ] {
+                    let mut odd: Vec<Tag> = [i32::MIN, -1, 0, 1, 64, 99, 1000, i32::MAX]
+                        .map(|n| item(id, n))
+                        .into();
+                    odd.extend([
+                        item("minecraft:air", 1),
+                        item("nobody:nothing", 1),
+                        item("not an id", 1),
+                        Tag::compound([("id", Tag::String(id.into()))]),
+                        Tag::compound([("count", Tag::Int(1))]),
+                        Tag::Compound(Compound::new()),
+                        Tag::compound([
+                            ("id", Tag::String(id.into())),
+                            ("count", Tag::String("1".into())),
+                        ]),
+                        Tag::String(id.into()),
+                        Tag::Int(1),
+                        Tag::List(vec![item(id, 1)]),
+                    ]);
+                    for tag in odd {
+                        print(state, &nbt(&[(key, tag)]));
                     }
                 }
             },
