@@ -427,16 +427,17 @@ impl Subsystem for Kinetics {
 }
 
 /// `BlockEntity.loadWithComponents` of the Create block entity of `state` at `pos` from its
-/// saved `data` (its kinetic snapshot `saved`), into the engine: the Create block there.
+/// saved `data`, into the engine: the Create block there. One placed with data copied from
+/// elsewhere reads no speed, source, network, belt chain (`wasMoved`) or engine, and what the
+/// copied data shows of them is written again.
 pub(crate) fn read_entity(
     w: &mut create_engine::world::CreateWorld,
     dim: usize,
     pos: [i32; 3],
     state: u32,
     data: &Compound,
-    saved: Option<Compound>,
-    legacy: bool,
 ) -> Option<Block> {
+    let moved = w.take_moved(dim, pos);
     w.block_loaded(dim, pos, state);
     // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
     // the entity's before its first tick, so its part turns as it did when saved.
@@ -445,7 +446,7 @@ pub(crate) fn read_entity(
     {
         w.restore_wheel_flow(dim, pos, *flow);
     }
-    if let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
+    if !moved && let Some(Tag::Compound(engine)) = data.get(&ENGINE.into()) {
         w.restore_shaft_steam(dim, pos, engine_from_nbt(engine));
     }
     let signal = match data.get(&"Signal".into()) {
@@ -455,7 +456,8 @@ pub(crate) fn read_entity(
     w.restore_chain_signal(dim, pos, signal);
     // BeltBlockEntity.read restores Controller/Index/Length before initialize.
     // Register the saved kinetic part before asking restore_state to read it.
-    if let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
+    if !moved
+        && let Some(Tag::Compound(belt)) = data.get(&BELT_STATE.into())
         && let Some(segment) = belt_segment_from_nbt(belt)
     {
         w.restore_belt_segment(dim, pos, segment);
@@ -469,7 +471,17 @@ pub(crate) fn read_entity(
     if let Some(Tag::Compound(pointer)) = data.get(&"Pointer".into()) {
         w.restore_valve_pointer(dim, pos, valve_pointer_from_nbt(pointer));
     }
-    match saved.map(|saved| saved_kinetics_from_nbt(&saved, pos)) {
+    if moved {
+        if data.keys().any(|k| network_key(&k.to_string_lossy())) {
+            republish(w, dim, pos);
+        }
+        return w.block_at(dim, pos);
+    }
+    let saved = match data.get(&SAVED_KINETICS.into()) {
+        Some(Tag::Compound(saved)) => Some(saved_kinetics_from_nbt(saved, pos)),
+        _ => None,
+    };
+    match saved {
         Some(SavedKinetics::State(saved)) => {
             w.restore_kinetic_state(dim, pos, saved);
         }
@@ -482,7 +494,10 @@ pub(crate) fn read_entity(
             w.dims[dim].kinetics.loading_save_without_kinetic_state(pos);
         }
         Some(SavedKinetics::Empty) => {}
-        None if legacy => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        // Previous builds persisted drawing state but no kinetic snapshot.
+        None if loading_legacy_save(data) => {
+            w.dims[dim].kinetics.loading_save_without_kinetic_state(pos)
+        }
         None => {}
     }
     w.block_at(dim, pos)
@@ -753,6 +768,21 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
     })
 }
 
+/// The keys Create's networks write into a block entity's data, its own or another mod's part's,
+/// which mean nothing in another place.
+pub(crate) fn network_key(k: &str) -> bool {
+    [
+        SPEEDS,
+        THEORY,
+        OVER,
+        SAVED_KINETICS,
+        SOURCE_FACE,
+        ADDON_PART,
+        super::sources::GENERATED,
+    ]
+    .contains(&k)
+}
+
 /// `KineticState` keeps the entity's fields under `"0"`, the key every build since the
 /// compound was introduced reads.
 const SAVED_ENTITY: &str = "0";
@@ -792,13 +822,17 @@ fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
 
 /// `KineticBlockEntity.read` of the kinetic state another mod's block entity holds (`data`, its
 /// block entity's data, where Create's publication wrote it): the part at `pos`, just set, turns
-/// as it did when saved.
+/// as it did when saved, or stands still when it was placed with copied data (`wasMoved`).
 pub(crate) fn restore_addon_state(
     w: &mut create_engine::world::CreateWorld,
     dim: usize,
     pos: [i32; 3],
     data: &Compound,
 ) {
+    if w.take_moved(dim, pos) {
+        republish(w, dim, pos);
+        return;
+    }
     let Some(Tag::Compound(saved)) = data.get(&SAVED_KINETICS.into()) else {
         return;
     };
@@ -931,18 +965,14 @@ pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) 
 }
 
 thread_local! {
-    /// Other mods' parts whose keys are written again at their level's next publication.
+    /// Parts whose keys are written again at their level's next publication.
     static REPUBLISH: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Writes Create's keys into the block entity data of another mod's part at `pos` again at the
-/// level's next publication, whatever its mod did to them.
-pub(crate) fn republish_addon(
-    w: &mut create_engine::world::CreateWorld,
-    dim: usize,
-    pos: [i32; 3],
-) {
+/// Writes the kinetic keys of the block entity at `pos` again at the level's next publication,
+/// whatever another mod or copied data made of them.
+pub(crate) fn republish(w: &mut create_engine::world::CreateWorld, dim: usize, pos: [i32; 3]) {
     w.dims[dim].kinetics.mark_saved_changed(pos);
     REPUBLISH.with_borrow_mut(|r| r.push((dim, pos)));
 }
@@ -1190,12 +1220,14 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
     for pos in again {
         let now = with_world(|w| {
             let k = &w.dims[dim].kinetics;
-            Some((k.speed(pos)?, k.theoretical(pos)?, k.part(pos)?))
+            let (speed, first, part) = (k.speed(pos)?, k.theoretical(pos)?, k.part(pos)?);
+            let output = speed * w.sequencer_modifier(dim, pos).unwrap_or(0.0);
+            Some(([speed, output], first, part))
         });
-        if let Some(Some((speed, first, part))) = now
+        if let Some(Some((speeds, first, part))) = now
             && let Some(entity) = lv.host.block_entity(lv.level, pos)
         {
-            let mut data = speed_fields(dim, pos, [speed, 0.0], Some(first));
+            let mut data = speed_fields(dim, pos, speeds, Some(first));
             if part.generated != 0.0 || part.capacity != 0.0 {
                 data.insert(
                     super::sources::GENERATED.into(),
@@ -1555,14 +1587,7 @@ impl BlockEntityPart for KineticEntity {
         };
         super::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
         let data = entity.data(&*host).unwrap_or_default();
-        let saved = match data.get(&SAVED_KINETICS.into()) {
-            Some(Tag::Compound(c)) => Some(c.clone()),
-            _ => None,
-        };
-        // Previous builds persisted drawing state but no kinetic snapshot. A brand-new
-        // player's block entity has neither: it must retain Create's placement lifecycle.
-        let legacy = loading_legacy_save(&data);
-        let block = with_world(|w| read_entity(w, dim, pos, state, &data, saved, legacy)).flatten();
+        let block = with_world(|w| read_entity(w, dim, pos, state, &data)).flatten();
         if block == Some(Block::SequencedGearshift) {
             super::sequencer::loaded(&*host, dim, pos, entity);
         }
@@ -2034,6 +2059,41 @@ mod saved_state_tests {
             panic!("{again:?}");
         };
         assert!(!part.contains_key(&"SourcePort".into()));
+    }
+
+    /// `KineticBlockEntity.read` with `wasMoved`: `/clone`, a structure or an item gives a placed
+    /// block entity another's data, at any position.
+    #[test]
+    fn a_block_placed_with_copied_data_stands_still_and_a_loaded_one_turns() {
+        let pos = [2, 8, 0];
+        let saved = Compound::from([(SAVED_KINETICS.into(), Tag::Compound(written_by_main(2)))]);
+        let older = Compound::from([(THEORY.into(), float(32.0))]);
+        let part = create_engine::kinetics::Part::shaft(Axis::X);
+        for data in [&saved, &older] {
+            let mut w = line();
+            w.apply_block_change(0, pos, 0, 12, false);
+            read_entity(&mut w, 0, pos, 12, data);
+            assert_eq!(w.speed(0, pos), Some(0.0));
+            assert!(!w.dims[0].kinetics.awaiting_legacy_load(pos));
+            w.column_unloaded(0, 0, 0);
+            read_entity(&mut w, 0, pos, 12, &saved);
+            assert_eq!(w.speed(0, pos), Some(32.0));
+        }
+        // Another state of a block loaded with its column is not a placement.
+        let mut w = line();
+        w.apply_block_change(0, pos, 12, 12, false);
+        read_entity(&mut w, 0, pos, 12, &saved);
+        assert_eq!(w.speed(0, pos), Some(32.0));
+        // Another mod's part.
+        for (placed, speed) in [(true, 0.0), (false, 32.0)] {
+            let mut w = line();
+            w.set_addon_part(0, pos, Some(part));
+            if placed {
+                w.mark_moved(0, pos);
+            }
+            restore_addon_state(&mut w, 0, pos, &saved);
+            assert_eq!(w.speed(0, pos), Some(speed));
+        }
     }
 
     #[test]

@@ -189,31 +189,27 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 }
 
 /// Keys of a Create block entity's data that are not carried: its speeds and stress as the
-/// network gives them, its source and network and a powered shaft's engine (a moved
-/// `KineticBlockEntity` reads no kinetic information, `wasMoved`; the engine in front drives the
-/// shaft again), what it generates, its bracket's look, a structure it draws and its value
-/// box's looks, all written again where it goes back; a belt segment's chain, which a moved
+/// network gives them, its source and network (a moved `KineticBlockEntity` reads no kinetic
+/// information, `wasMoved`), what it generates, its bracket's look, a structure it draws and its
+/// value box's looks, all written again where it goes back; a powered shaft's engine, which
+/// `PoweredShaftBlockEntity.read` keeps and the port leaves out on purpose (the engine in front
+/// drives the shaft again); a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
 /// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots.
-fn derived_key(k: &str) -> bool {
+fn derived_key(block: Option<Block>, k: &str) -> bool {
     use super::super::kinetics;
-    [
-        kinetics::SPEEDS,
-        kinetics::THEORY,
-        kinetics::OVER,
-        kinetics::BRACKET,
-        kinetics::SAVED_KINETICS,
-        kinetics::SOURCE_FACE,
-        kinetics::ENGINE,
-        crate::glue::fluids::engine::STEAM,
-        super::super::sources::GENERATED,
-        super::draw::KEY,
-        super::super::interaction::values::LOOKS,
-        crate::glue::kinetics::BELT_STATE,
-        // Its item slots ride as slots.
-        "Items",
-    ]
-    .contains(&k)
+    kinetics::network_key(k)
+        || (block == Some(Block::PoweredShaft)
+            && [kinetics::ENGINE, crate::glue::fluids::engine::STEAM].contains(&k))
+        || [
+            kinetics::BRACKET,
+            super::draw::KEY,
+            super::super::interaction::values::LOOKS,
+            crate::glue::kinetics::BELT_STATE,
+            // Its item slots ride as slots.
+            "Items",
+        ]
+        .contains(&k)
 }
 
 /// The world closed: what moving contraptions carried goes with it.
@@ -1560,7 +1556,7 @@ fn read_create_entity(
     if let Some(data) = e.data(&*lv.host) {
         let own: Compound = data
             .iter()
-            .filter(|(k, _)| !derived_key(&k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(out.block, &k.to_string_lossy()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         out.own = (!own.is_empty()).then_some(own);
@@ -1901,7 +1897,15 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     }
 
     fn replace_data(&mut self, entity: crate::platform::BlockEntityRef, saved: &Compound) -> bool {
-        let done = entity.replace_data(&mut *self.0.host, saved.clone()) == Ok(true);
+        let mut saved = saved.clone();
+        // Another mod's part is moved as Create's are (`KineticBlockEntity.wasMoved`).
+        if entity
+            .kind(&*self.0.host)
+            .is_some_and(|kind| crate::glue::addon_parts::has_type(&kind))
+        {
+            saved.retain(|k, _| !crate::glue::kinetics::network_key(&k.to_string_lossy()));
+        }
+        let done = entity.replace_data(&mut *self.0.host, saved) == Ok(true);
         // Another mod's part, placed before its data came back, is asked again with it.
         if done && let Some(pos) = entity.position(&*self.0.host) {
             crate::glue::addon_parts::data_replaced(&*self.0.host, self.0.level, pos);
@@ -1938,7 +1942,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         // What a structure saved before a key stopped being carried still holds it.
         let own: Compound = own
             .iter()
-            .filter(|(k, _)| !derived_key(&k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let _ = entity.merge_data(&mut *lv.host, own);
@@ -7216,13 +7220,13 @@ mod tests {
 
     /// `KineticBlockEntity.read` of a moved entity (`wasMoved`): no speed, source or network.
     #[test]
-    fn a_moved_block_entity_carries_no_kinetic_state_or_engine() {
+    fn a_moved_block_entity_carries_no_kinetic_state() {
         use crate::glue::kinetics;
         use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
         use crate::glue::world::with_test_world;
 
         isolated_assembly(
-            "glue::contraptions::actors::tests::a_moved_block_entity_carries_no_kinetic_state_or_engine",
+            "glue::contraptions::actors::tests::a_moved_block_entity_carries_no_kinetic_state",
             || {
                 let (mut s, world) = TestServer::with_extra_states(
                     &[],
@@ -7236,15 +7240,17 @@ mod tests {
                 s.place(pos, SHAFT_X);
                 s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
                 let mut data = Compound::from([("Custom".into(), Tag::Int(42))]);
-                for key in [
-                    kinetics::SAVED_KINETICS,
-                    kinetics::SOURCE_FACE,
-                    kinetics::ENGINE,
-                    crate::glue::fluids::engine::STEAM,
-                ] {
+                for key in [kinetics::SAVED_KINETICS, kinetics::SOURCE_FACE] {
                     data.insert(key.into(), Tag::Int(1));
                 }
                 s.entity_data.insert(pos, data);
+                let engine = [kinetics::ENGINE, crate::glue::fluids::engine::STEAM];
+                assert!(
+                    engine
+                        .iter()
+                        .all(|k| derived_key(Some(Block::PoweredShaft), k))
+                );
+                assert!(!engine.iter().any(|k| derived_key(Some(Block::Shaft), k)));
                 with_test_world(world, || {
                     let taken = take_block_data(&mut s.level(), pos, &mut TakenParts::new());
                     assert_eq!(
@@ -7252,6 +7258,48 @@ mod tests {
                         Some(Compound::from([("Custom".into(), Tag::Int(42))]))
                     );
                 });
+            },
+        );
+    }
+
+    /// A structure an older version saved still holds another mod's part's kinetic state.
+    #[test]
+    fn another_mods_part_lands_with_its_own_data_and_no_kinetic_state() {
+        use crate::glue::kinetics;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        fn register(r: &mut dyn crate::platform::Registrar) {
+            r.block_key("mymod:axle");
+            let kind = r
+                .block_entity_type("mymod:axle")
+                .blocks(&["mymod:axle"])
+                .build();
+            let _ = ALIAS_BE_KIND.set(kind);
+            crate::glue::addon_parts::register(r, "mymod:axle", &kind, |_| None).unwrap();
+        }
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_part_lands_with_its_own_data_and_no_kinetic_state",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[("mymod:axle", 0)], register);
+                let pos = [1, 64, 0];
+                s.place(pos, "mymod:axle");
+                s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
+                s.entity_data.insert(pos, Compound::new());
+                let own = Compound::from([
+                    ("Items".into(), Tag::List(Vec::new())),
+                    (kinetics::ENGINE.into(), Tag::Int(1)),
+                ]);
+                let mut saved = own.clone();
+                saved.insert(kinetics::SAVED_KINETICS.into(), Tag::Int(1));
+                saved.insert(kinetics::SPEEDS.into(), Tag::Int(1));
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                    assert!(ServerHeld(&mut lv).replace_data(entity, &saved));
+                });
+                assert_eq!(s.entity_data[&pos], own);
             },
         );
     }

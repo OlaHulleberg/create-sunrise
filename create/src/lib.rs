@@ -191,7 +191,7 @@ impl Hooks for Create {
                 s.block_changed(dim, pos, old, new, event.flags);
             }
         }
-        glue::addon_parts::placed(level, dim, pos, event.new);
+        glue::addon_parts::placed(level, dim, pos, event.old, event.new);
     }
 
     fn fluid_tick(

@@ -235,6 +235,8 @@ pub struct Dimension {
     /// Depots whose held stack still slides.
     pub sliding: Vec<[i32; 3]>,
     block_entities: BlockEntityOrder,
+    /// Block entities placed and not loaded since (`KineticBlockEntity.wasMoved`).
+    moved: HashSet<[i32; 3]>,
     /// Depots whose contents clients must see again (put down, taken, filled by a hopper).
     pub depot_changes: Vec<[i32; 3]>,
     /// Mechanical presses, their `PressingBehaviour` and the basin operator each is; what was
@@ -1423,12 +1425,28 @@ impl CreateWorld {
                 .is_some_and(|((old, _), (new, _))| keeps_block_entity(old, new));
         if !retains {
             self.dims[dim].block_entities.remove(pos);
+            self.dims[dim].moved.remove(&pos);
             self.breaker_removed(dim, pos);
         }
         if self.table.has_block_entity(new) {
             let view = entity_view(self.table.get(new).unwrap().0);
             self.dims[dim].block_entities.register(pos, view);
+            if !retains {
+                self.mark_moved(dim, pos);
+            }
         }
+    }
+
+    /// `KineticBlock.updateIndirectNeighbourShapes`: a block entity placed in the level, not
+    /// loaded with its column, is warned that data given to it is another's (`warnOfMovement`).
+    pub fn mark_moved(&mut self, dim: usize, pos: [i32; 3]) {
+        self.dims[dim].moved.insert(pos);
+    }
+
+    /// Whether the block entity loading at `pos` was placed ([`Self::mark_moved`]): it reads no
+    /// speed, source or network (`KineticBlockEntity.read` with `wasMoved`).
+    pub fn take_moved(&mut self, dim: usize, pos: [i32; 3]) -> bool {
+        self.dims[dim].moved.remove(&pos)
     }
 
     /// `SmartBlockEntity.setRemoved` of the breaker at `pos`: `invalidate` clears the cracks it
@@ -2787,6 +2805,7 @@ impl CreateWorld {
             None => {
                 d.kinetics.remove(pos);
                 d.block_entities.remove(pos);
+                d.moved.remove(&pos);
                 if let Some(list) = d.columns.get_mut(&column) {
                     list.retain(|p| *p != pos);
                 }
@@ -3064,6 +3083,7 @@ impl CreateWorld {
             d.sliding.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         }
         d.block_entities.unload(cx, cz);
+        d.moved.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         // Each block entity's settings are the entity's own fields, which Create writes with
         // its data and reads back with it (`KineticBlockEntity.write`/`read`): a motor's speed,
         // a wheel's flow score, a powered shaft's engine, a crank's use. Nothing of them is
