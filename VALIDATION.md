@@ -13,6 +13,84 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: other mods' kinetic parts on the client (branch `addon-api-client`), in game on Dev `814d486`
+
+On main after #816 (`e444c076`), with the same machine, toolchain and SDK.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (567 glue tests: 564 + 3 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1465 + 1 engine tests: 1464 + 1 in `world`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| Mods depending on `create` | `cargo sunrise-mod check --with <this branch>/create`: the in-game test mod below (an update tag of its own carrying `synced_keys`, a renderer calling `client::spin` and tinting with `client::flash_color`, the client reads), and the first version of it and the four test mods of #816 | Pass |
+| `tools/create-data/` | `cargo +1.99.1 run --locked -- registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
+
+The new tests check that:
+- an addon part starts where Create starts its shafts, cogwheels and large cogwheels, on every axis and at several
+  positions;
+- a registered block's update tag carries exactly Create's keys its clients read: the speeds and the speed it
+  generates (`Gen`);
+- `client::face_speed` gives each face what the server's `face_speed` gives, for a gearbox, a gearshift and a half
+  shaft, from each source face and from none;
+- (engine) a generating addon part is queued to tell its clients its speed when it is placed, when its speed
+  changes, when it stops generating, and when a change that waited for the solve after a chunk load applies. A new
+  capacity alone, or the same part again, queues nothing. Without the queueing in `apply_addon_part`, the test fails
+  at its first change.
+
+### What the rebase and a second look found
+
+Rebased onto #816, the branch had one conflict (`addon_parts.rs`, beside #816's `data_replaced`). Read again against
+#816's changes, it had these gaps, fixed here:
+
+1. **A generating part's `Gen` could stay stale.** The glue queued an addon generator's `Gen` when it set the part.
+   After #816 a change can wait for the solve (a chunk load); one that applied after the queue was read was never
+   told, and the goggles then counted capacity at the old speed. The engine now queues the part itself when its
+   generated speed changes (`Kinetics::take_addon_generated`), including a waited change. A part that stops
+   generating is now told 0.
+2. **No per-face read on a client.** `create:source_face` was synced but nothing read it, so an addon gearbox or
+   gearshift couldn't draw its ends turning the right way. `client::face_speed` is the server's `face_speed` from what
+   the client was sent (`GearboxRenderer`).
+3. **No overstress effects.** Create's smoke, cloud and red or green flash (`KineticEffectHandler`) were attached
+   only to Create's own kinetic block entity type. Every `KineticBlockEntity` has them upstream, so they are now
+   attached to an addon's type with Create's part, and `client::flash_color` gives the flash for its own draws.
+4. **Docs.** On a client the part function is asked with the data the client has; the client reads and goggles
+   depend on that. An addon with its own update tag must attach its part before `register_part`, or Create's tag
+   goes instead.
+
+Checked and left as it was: Create's own update tag also carries `Freezes`, a count that changes at `/tick freeze`
+and its end. In game an addon's drawn shaft stopped while frozen and turned again after without it, redrawn each frame
+or kept on the animation clock, as Create's shaft beside it did (the branch before these fixes, whose `synced_keys`
+lacks it, runs F-old and K-old; and run M4). So `synced_keys` doesn't carry it.
+
+Not fixed, open questions for review: turning machinery's ambient hum and cog clicks play for Create's own blocks only
+(upstream every `KineticBlockEntity` hums unless `isNoisy` is false); goggle lines of an addon's own; parts on moving
+contraptions.
+
+### In game
+
+On a Linux client of the same build (the native image's `sunrise-client` on a private display, driven with
+`sunrise-ctl`), in new creative worlds. The test mod (`client2`): a glass motor at a speed the mod keeps (32 RPM,
+8 SU of capacity per RPM) with an update tag of its own, drawing a shaft inside it with `client::spin`; Create's shaft;
+the mod's own gearbox (axis y, 1 SU per RPM) with Create's shafts on its sides. At server tick 300 the motor goes to
+64 RPM with `refresh`. From 700 to 900 the chunk is unloaded (the player teleported away, the forceload removed) and
+the motor's speed set to -16; then it loads again. At 1000 the gearbox's impact goes to 100 SU per RPM
+(overstressed), at 1060 back to 1. `/tick freeze` and its end were sent from outside.
+
+| What | This branch (run M4) | Rebased, before these fixes (`22951754`, run M-old) |
+|---|---|---|
+| Client reads of the motor, every 20 client ticks | 32, then 64, then -16 after the reload, as the server's; 0 while frozen | The same |
+| `Gen` in the motor's client data | 32, 64, then -16 after the reload; goggles `256su`, `512su`, then `128su` | The same (the window in fix 1 didn't open in game) |
+| `client::face_speed` of the gearbox | The server's on every face, at every reading but the two around the freeze's edges, where the server's last reading was up to 20 ticks old | Not in the API |
+| `/tick freeze`, the probe's draw kept (`keep`) | The drawn shaft and Create's stop: two frames 0.6 s apart are identical. After it, both turn again | The same, kept (K-old) or redrawn each frame (F-old) |
+| Overstress | `client::flash_color` red (`FFFF3030`) fading to white over about 2 s on both addon blocks, then green (`FF30FFC7`) on recovery | No flash (no effects on an addon's type) |
+| The log | No error or panic from either mod | The same |
+
+The screenshots taken for the flash came after it had faded, so the tint itself is shown by the log only.
+
 ## `create::api`: other mods' blocks as kinetic parts (branch `addon-api-kinetic-parts`), in game on Dev `814d486`
 
 ### Round 3: the second review of #816
