@@ -81,7 +81,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         }
         _ => None,
     };
-    let id = super::car_id(state);
+    let id = super::car_id(crate::glue::contraptions::captured(&*lv.host, state));
     Some(Found {
         state: id,
         sail_facing,
@@ -196,6 +196,24 @@ mod tests {
                         turned_state(&s, s.state(BELT_VERTICAL), -90, Axis::Y),
                         s.state(BELT_VERTICAL_TURNED)
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_takes_a_powered_shaft_as_a_shaft() {
+        use crate::glue::trains::test_server::{SHAFT_X, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::structure::tests::a_train_takes_a_powered_shaft_as_a_shaft",
+            || {
+                const POWERED: &str = "create:powered_shaft[axis=x,waterlogged=false]";
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(POWERED, 0)], |_| {});
+                s.place([0, 64, 0], POWERED);
+                with_test_world(world, || {
+                    let shaft = super::super::car_id(s.state(SHAFT_X));
+                    let found = found_carrying(&s.level(), [0, 64, 0]).unwrap();
+                    assert_eq!(found.state, shaft);
                 });
             },
         );
