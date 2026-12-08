@@ -106,6 +106,7 @@ pub mod saw;
 pub mod schedule;
 pub mod scheduled;
 pub mod schematic;
+pub mod schematic_java;
 pub mod schematicannon;
 pub mod seat;
 pub mod sequenced;

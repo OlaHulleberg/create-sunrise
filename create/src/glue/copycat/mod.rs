@@ -79,8 +79,9 @@ struct Copycat {
 #[derive(Default)]
 struct Dim {
     copycats: HashMap<[i32; 3], Copycat>,
-    /// Copycats placed, changed or broken: position, old and new engine state.
-    changes: Vec<([i32; 3], u32, u32)>,
+    /// Copycats placed, changed or broken: position, engine state now, and the item of the
+    /// copycat that was there and is another block now.
+    changes: Vec<([i32; 3], u32, Option<ItemStack>)>,
     /// Copycats whose block entity must show its material again.
     shown: Vec<[i32; 3]>,
     /// The bars panels a structure is taking: their sides toward bars panels riding with them.
@@ -309,7 +310,8 @@ impl Subsystem for Copycats {
         }
     }
 
-    /// One state lookup for each Create block changed.
+    /// One state lookup for each Create block changed. A copycat replaced by another block goes
+    /// at once (`onRemove`), so data given to the new one is not taken for its own.
     fn block_changed(
         &self,
         dim: usize,
@@ -319,7 +321,14 @@ impl Subsystem for Copycats {
         _: crate::platform::BlockUpdateFlags,
     ) {
         if is_copycat_id(old) || is_copycat_id(new) {
-            with(dim, |d| d.changes.push((pos, old, new)));
+            let block = |id: u32| states::state(id).and_then(|s| copycat_block(s.block()));
+            let was = block(old);
+            with(dim, |d| {
+                let gone = (was.is_some() && was != block(new))
+                    .then(|| d.copycats.remove(&pos)?.item)
+                    .flatten();
+                d.changes.push((pos, new, gone));
+            });
         }
     }
 
@@ -445,21 +454,16 @@ fn tick(lv: &mut ServerLevel<'_>) {
     if changes.is_empty() && list.is_empty() {
         return;
     }
-    let block = |id: u32| states::state(id).and_then(|s| copycat_block(s.block()));
     let mut list = list;
-    for (pos, old, new) in changes {
-        let (was, is) = (block(old), block(new));
-        if was.is_some() && was != is {
-            let item = with(dim, |d| d.copycats.remove(&pos)).and_then(|c| c.item);
-            if let Some(item) = item {
-                let [x, y, z] = center(pos);
-                let _ = lv
-                    .level
-                    .spawn_item_with_motion(&mut *lv.host, x, y, z, item, [0.0; 3], 10);
-                persist::mark_pos_unsaved(dim, pos);
-            }
+    for (pos, new, gone) in changes {
+        if let Some(item) = gone {
+            let [x, y, z] = center(pos);
+            let _ = lv
+                .level
+                .spawn_item_with_motion(&mut *lv.host, x, y, z, item, [0.0; 3], 10);
+            persist::mark_pos_unsaved(dim, pos);
         }
-        if is.is_some() {
+        if is_copycat_id(new) && lv.block(pos) == new {
             with(dim, |d| {
                 d.copycats.entry(pos).or_default();
             });
@@ -658,27 +662,38 @@ fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
     }
 }
 
+/// `CopycatBlockEntity.read`'s check: whether `item` gives a copycat of `state` at `pos` its
+/// saved `material`.
+pub(crate) fn gives(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    state: BlockState,
+    item: &ItemStack,
+    material: BlockState,
+) -> bool {
+    let host = &*lv.host;
+    let given = shape_of(host, state)
+        .and_then(|shape| body::accepted(host, lv.level, pos, shape, item, None));
+    let name = |s: BlockState| s.block().name(host);
+    cc::keeps_material(
+        given.map(|g| name(g.0)).as_deref(),
+        given.is_some(),
+        &name(material),
+    )
+}
+
 /// A copycat read back (`read`, a server's: a material stays only while its saved item still
 /// gives it), shown again.
 fn restore(lv: &mut ServerLevel<'_>, pos: [i32; 3], material: &str, item: Option<ItemStack>) {
     let Some(state) = lv.block_state(pos) else {
         return;
     };
-    let Some(shape) = shape_of(&*lv.host, state) else {
+    if shape_of(&*lv.host, state).is_none() {
         return;
-    };
+    }
     let material = lv.host.block_state_id(material);
     let keep = match (material, &item) {
-        (Some(m), Some(it)) => {
-            let given = body::accepted(&*lv.host, lv.level, pos, shape, it, None);
-            let host = &*lv.host;
-            let name = |s: BlockState| s.block().name(host);
-            cc::keeps_material(
-                given.map(|g| name(g.0)).as_deref(),
-                given.is_some(),
-                &name(m),
-            )
-        }
+        (Some(m), Some(it)) => gives(lv, pos, state, it, m),
         _ => false,
     };
     let c = if keep {

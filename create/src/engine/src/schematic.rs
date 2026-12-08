@@ -42,7 +42,7 @@ impl Nbt {
             _ => None,
         }
     }
-    fn int(&self) -> Option<i32> {
+    pub(crate) fn int(&self) -> Option<i32> {
         match self {
             Nbt::Int(v) => Some(*v),
             Nbt::Byte(v) => Some(i32::from(*v)),
@@ -156,6 +156,43 @@ impl PaletteState {
         })
     }
 
+    /// `NbtUtils.readBlockState`.
+    fn from_nbt(t: &Nbt) -> Option<Self> {
+        let name = t
+            .get("Name")
+            .or_else(|| t.get("id"))
+            .and_then(Nbt::text)
+            .unwrap_or(AIR)
+            .to_owned();
+        let properties = match t.get("Properties").or_else(|| t.get("properties")) {
+            Some(Nbt::Compound(p)) => p
+                .iter()
+                .map(|(k, v)| Some((k.clone(), v.text()?.to_owned())))
+                .collect::<Option<_>>()?,
+            None => BTreeMap::new(),
+            Some(_) => return None,
+        };
+        Self::new(name, properties)
+    }
+
+    /// A copycat's material in a schematic: the compound Java writes, or the port's state text.
+    pub fn saved(material: &Nbt) -> Option<Self> {
+        match material {
+            Nbt::Compound(_) => Self::from_nbt(material),
+            Nbt::String(text) if !text.is_empty() => {
+                let (name, rest) = text.split_once('[').unwrap_or((text, ""));
+                let properties = rest
+                    .trim_end_matches(']')
+                    .split(',')
+                    .filter_map(|p| p.split_once('='))
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect();
+                Self::new(name.to_owned(), properties)
+            }
+            _ => None,
+        }
+    }
+
     pub fn air() -> Self {
         Self {
             name: AIR.into(),
@@ -262,23 +299,7 @@ impl Structure {
         };
         let palette = palette_list
             .iter()
-            .map(|t| {
-                let name = t
-                    .get("Name")
-                    .or_else(|| t.get("id"))
-                    .and_then(Nbt::text)
-                    .unwrap_or(AIR)
-                    .to_owned();
-                let properties = match t.get("Properties").or_else(|| t.get("properties")) {
-                    Some(Nbt::Compound(p)) => p
-                        .iter()
-                        .map(|(k, v)| Some((k.clone(), v.text()?.to_owned())))
-                        .collect::<Option<_>>()?,
-                    None => BTreeMap::new(),
-                    Some(_) => return None,
-                };
-                PaletteState::new(name, properties)
-            })
+            .map(PaletteState::from_nbt)
             .collect::<Option<Vec<_>>>()?;
         let blocks = match tag.get("blocks") {
             Some(Nbt::List(l)) => l

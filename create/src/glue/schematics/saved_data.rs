@@ -2,9 +2,11 @@
 
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
-use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics};
-use crate::platform::{BlockKey, Compound, Host, Identifier, ItemStack, Tag, Text};
+use crate::glue::server::ServerLevel;
+use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer};
+use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
 use create_engine::Block;
+use create_engine::schematic::{Mirror, Nbt, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,7 @@ const OWNER: &str = "Owner";
 const PLACARD: &str = "PlacardItem";
 const CLIPBOARD: &str = "ClipboardItem";
 const COPYCAT: &str = "CopycatItem";
+const COPYCAT_MATERIAL: &str = "CopycatMaterial";
 const CREATIVE_TANK: &str = "CreativeTank";
 const FILTER: &str = "Filter";
 
@@ -131,8 +134,70 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
         Block::LinearChassis | Block::SecondaryLinearChassis | Block::RadialChassis => {
             &["ChassisRange"]
         }
-        Block::CopycatPanel | Block::CopycatStep => &[COPYCAT, "CopycatMaterial"],
+        Block::CopycatPanel | Block::CopycatStep => &[COPYCAT, COPYCAT_MATERIAL],
         _ => &[],
+    }
+}
+
+/// What a client holds of the settings a schematic keeps for the `block` at `pos` (`write` with
+/// `clientPacket`). None when they encode to more than `limit` bytes.
+pub(super) fn client_settings(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    block: Block,
+    limit: usize,
+) -> Option<Compound> {
+    let wanted = [&[OWNER], printed_keys(block)].concat();
+    let mut data = entity_data::read_keys(lv.level, pos, block, &wanted, limit)?;
+    if block == Block::SequencedGearshift {
+        data.extend(sequencer::written(lv.dim, pos));
+    }
+    Some(data)
+}
+
+pub(super) fn has_settings(block: Block) -> bool {
+    !printed_keys(block).is_empty()
+}
+
+/// A template's `data` for a `block` of `state` printed at `pos`, as both the charge and the
+/// print then read it: Java's keys as the port's; a copycat's material turned with the template
+/// (`CopycatBlockEntity.transform`), and gone with its item when that doesn't give it (`read`).
+pub(super) fn adopt(
+    lv: &ServerLevel<'_>,
+    block: Block,
+    state: BlockState,
+    pos: [i32; 3],
+    (mirror, rotation): (Mirror, Rotation),
+    data: &mut Nbt,
+) {
+    create_engine::schematic_java::adopt(block, data);
+    if !matches!(block, Block::CopycatPanel | Block::CopycatStep) {
+        return;
+    }
+    let host: &dyn Host = &*lv.host;
+    let read = || {
+        let saved = data
+            .get(COPYCAT_MATERIAL)
+            .or_else(|| data.get("Material"))?;
+        let turned = PaletteState::saved(saved)?.transformed(mirror, rotation);
+        let (name, props) = turned.into_parts();
+        let material = super::resolve_state(host, &name, &props)?;
+        let Tag::Compound(mut item) = super::body::to_game(data.get(COPYCAT)?) else {
+            return None;
+        };
+        item.remove(&"components".into());
+        let stack = ItemStack::from_nbt(host, &item)?;
+        copycat::gives(lv, pos, state, &stack, material).then_some(())?;
+        let text = Nbt::String(host.block_state_string(material)?);
+        Some((super::body::to_engine(&Tag::Compound(item)), text))
+    };
+    let read = read();
+    let Nbt::Compound(c) = data else { return };
+    c.remove(COPYCAT);
+    c.remove(COPYCAT_MATERIAL);
+    if let Some((item, material)) = read {
+        c.insert(COPYCAT.into(), item);
+        c.insert(COPYCAT_MATERIAL.into(), material);
     }
 }
 
@@ -344,6 +409,20 @@ mod tests {
                 "{block:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_settings_a_client_is_sent_are_in_the_record() {
+        for &block in Block::ALL.iter().filter(|b| has_settings(**b)) {
+            let saved = |key: &&str| {
+                let mut systems = crate::glue::SUBSYSTEMS.iter();
+                systems.any(|s| s.saved_keys(block).contains(key))
+            };
+            // `sequencer::written` gives its own.
+            let gearshift = block == Block::SequencedGearshift;
+            assert!(saved(&OWNER) && (gearshift || printed_keys(block).iter().all(saved)));
+        }
+        assert!(!has_settings(Block::Depot) && !has_settings(Block::ItemVault));
     }
 
     fn entity(id: &str, children: Vec<Tag>) -> Compound {
