@@ -13,6 +13,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Schematics from plain Save and Java Create (branch `fix/schematic-sources`), in game on Dev `814d486`
+
+The quill's plain Save asks the server for the settings of the blocks it saves, as Create's clients hold them and the
+port's don't. The server answers only for chunks that client was sent. Java Create's names for placard and copycat
+items, chassis ranges, movement modes, creative tanks and clipboards are read as the port's when a schematic loads,
+before the charge and the print. A copycat's material is turned with the print, and dropped uncharged when its item
+doesn't give it.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (605 glue tests: 7 new. The Java file and both copycat tests fail without their fixes) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (4 new) |
+
+Dedicated server with a separate client, headless. Files were copied to the server's upload folder by hand, and the
+Java-style ones written by hand from Create's `write` methods. Read with `/data get`.
+
+| Check | Result |
+|---|---|
+| Plain Save of a brass funnel (diamond ×16), two redstone links, a placard, a copycat panel (log, `axis=x`), a linear chassis (range 5) and a bearing (mode 2) | All settings in the client's file |
+| That file printed by a schematicannon from a chest | All settings kept. It stopped until an oak log was there (the emerald was added before its turn). One of each block (two links), one log and one emerald taken; no diamonds or ingots |
+| A Java-style file turned 90°: chassis range 9999, a running bearing with a network, a placard, two good copycats, a clipboard | Range 16, mode 1 and no structure or old network; emerald, log and gold block charged, without the gold block's name; the log now `axis=z`; the clipboard's text and icon, no copied settings |
+| In the same file: a copycat of dirt holding a diamond block, a vault of netherite, a placard of 2147483647 named emeralds, settings of the wrong type | Copycat empty and no diamond block or dirt taken; vault empty; the cannon stopped at that placard and skipped it when told to; the rest printed plain |
+| Plain Save of a filtered brass funnel in single player | Filter and amount in the file |
+| Cannon: a copycat in a chunk not loaded until later | Material kept, one step and one log taken |
+| Print tool (a test build with the tool menu on R): a step over a panel, turned, and a panel over a step | The new item and material kept, the old item dropped once |
+| Cannon: a step over a panel | The same, one step and one log taken |
+| A copycat turned by a bearing and set down | Item and material kept, nothing dropped |
+| Server restart | The two printed copycats, the one set down and the first bearing kept theirs |
+| Schematic table, a player's own `plain.nbt` chosen | Nothing with no files in the server's folder; with `aaa.nbt` there, a schematic of `aaa.nbt`. A remote player can't upload their own file yet |
+
+Not tried in game: a file saved by Java Create itself, a Java creative tank, a save of more than 1024 blocks with
+settings or while the server doesn't answer, two players saving at once, a client asking about chunks
+it wasn't sent (only the chunk record has a test), the sequenced gearshift click.
+
 ## Printed blocks keep their settings (branch `fix/printed-settings`), in game on Dev `814d486`
 
 A print now gives the blocks of `create:safe_nbt` and copycats the settings Create's `read` takes, through the queue
