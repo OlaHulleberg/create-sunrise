@@ -2320,7 +2320,10 @@ mod tests {
         let mut targets = Vec::new();
         for now in 2..5 {
             c.tick(now, &mut f);
-            assert_eq!((c.status, c.next_wake(now)), (Status::Skipping, Some(now + 1)));
+            assert_eq!(
+                (c.status, c.next_wake(now)),
+                (Status::Skipping, Some(now + 1))
+            );
             targets.push(c.loaded.as_ref().unwrap().printer.current[0]);
         }
         assert_eq!(targets, [0, 1, 2]);
