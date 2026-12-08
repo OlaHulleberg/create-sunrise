@@ -69,7 +69,7 @@ impl Nbt {
         out
     }
     /// An exact coordinate triple in the file, without defaulting missing or invalid axes.
-    fn coords3(&self) -> Option<[i32; 3]> {
+    pub(crate) fn coords3(&self) -> Option<[i32; 3]> {
         match self {
             Nbt::List(l) => {
                 let [x, y, z] = l.as_slice() else { return None };
@@ -277,10 +277,9 @@ impl Structure {
     /// is read as `NbtUtils.readBlockState` reads it, `Name` and `Properties` (26.3's `id` and
     /// `properties` too); a missing block name reads as air. Refuses malformed dimensions,
     /// sixteen-step rotations and block records before they reach preview or printing.
-    pub fn from_nbt(tag: &Nbt) -> Option<Structure> {
-        let Nbt::Compound(_) = tag else {
-            return None;
-        };
+    ///
+    /// The blocks are [`schematic_file::read`](crate::schematic_file::read)'s.
+    pub(crate) fn without_blocks(tag: &Nbt) -> Option<Structure> {
         let size = match tag.get("size") {
             Some(size) => size.coords3()?,
             None => [0; 3],
@@ -289,42 +288,14 @@ impl Structure {
         if size != [0; 3] && size.into_iter().any(|axis| axis <= 0) {
             return None;
         }
-        let palette_list = match (tag.get("palettes"), tag.get("palette")) {
-            (Some(Nbt::List(lists)), _) => match lists.first() {
-                Some(Nbt::List(p)) => p.as_slice(),
-                _ => &[],
-            },
-            (_, Some(Nbt::List(p))) => p.as_slice(),
+        let palette_list = match tag.get("palette") {
+            Some(Nbt::List(p)) => p.as_slice(),
             _ => &[],
         };
         let palette = palette_list
             .iter()
             .map(PaletteState::from_nbt)
             .collect::<Option<Vec<_>>>()?;
-        let blocks = match tag.get("blocks") {
-            Some(Nbt::List(l)) => l
-                .iter()
-                .map(|b| {
-                    let pos = b.get("pos")?.coords3()?;
-                    let state = usize::try_from(b.get("state")?.int()?).ok()?;
-                    if state >= palette.len()
-                        || !pos.into_iter().zip(size).all(|(p, n)| (0..n).contains(&p))
-                    {
-                        return None;
-                    }
-                    Some(BlockInfo {
-                        pos,
-                        state,
-                        nbt: b
-                            .get("nbt")
-                            .filter(|n| matches!(n, Nbt::Compound(_)))
-                            .cloned(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?,
-            None => Vec::new(),
-            Some(_) => return None,
-        };
         let entities: Vec<_> = match tag.get("entities") {
             Some(Nbt::List(l)) => l
                 .iter()
@@ -354,9 +325,20 @@ impl Structure {
             data_version: tag.get("DataVersion").and_then(Nbt::int),
             size,
             palette,
-            blocks,
+            blocks: Vec::new(),
             entities,
         })
+    }
+
+    /// A block record's palette index, when it and `pos` are inside the template.
+    pub(crate) fn state_at(&self, pos: [i32; 3], state: i32) -> Option<usize> {
+        let state = usize::try_from(state).ok()?;
+        (state < self.palette.len()
+            && pos
+                .into_iter()
+                .zip(self.size)
+                .all(|(p, n)| (0..n).contains(&p)))
+        .then_some(state)
     }
 
     /// `StructureTemplate.save`: `DataVersion`, `size`, `palette`, `blocks` (with `nbt` where a
@@ -1085,6 +1067,42 @@ pub fn size_allowed(bytes: u64) -> bool {
     bytes <= MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000
 }
 
+/// Who may have a schematic read, checked or printed at once: one a tick on the whole server, and
+/// each owner's take at most a tenth of the time, however often a player asks. Create has no
+/// such limit.
+#[derive(Default)]
+pub struct Turns {
+    taken: Option<u64>,
+    /// The tick an owner's next turn may come.
+    rests: BTreeMap<String, u64>,
+}
+
+impl Turns {
+    /// Ticks an owner waits after a file that can't be read, which is logged each time.
+    pub const REFUSED: u64 = 20;
+
+    /// Whether `owner` has the turn of tick `now`.
+    pub fn take(&mut self, owner: &str, now: u64) -> bool {
+        self.rests.retain(|_, next| *next > now);
+        if self.taken == Some(now) || self.rests.contains_key(owner) {
+            return false;
+        }
+        self.taken = Some(now);
+        true
+    }
+
+    /// The turn `owner` had at `now` took `spent`.
+    pub fn done(&mut self, owner: &str, now: u64, spent: std::time::Duration, refused: bool) {
+        let ticks = (spent.as_millis() / 5) as u64 + 1;
+        let ticks = if refused {
+            ticks.max(Self::REFUSED)
+        } else {
+            ticks
+        };
+        self.rests.insert(owner.to_owned(), now + ticks);
+    }
+}
+
 /// What a block in a schematic costs (`ItemRequirement.defaultOf`): nothing for air, else its
 /// item (`item` names another one) and how many.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1258,6 +1276,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn one_turn_a_tick_and_owners_rest_ten_times_what_theirs_took() {
+        let ms = std::time::Duration::from_millis;
+        let mut turns = Turns::default();
+        assert!(turns.take("a", 5));
+        assert!(!turns.take("b", 5), "one a tick");
+        turns.done("a", 5, ms(50), false);
+        assert!(turns.take("b", 6), "another owner doesn't wait");
+        turns.done("b", 6, ms(0), true);
+        assert!(!turns.take("a", 15));
+        assert!(turns.take("a", 16));
+        turns.done("a", 16, ms(0), false);
+        assert!(turns.take("a", 17));
+        assert!(!turns.take("b", 5 + Turns::REFUSED));
+        assert!(turns.take("b", 6 + Turns::REFUSED));
+        assert!(turns.rests.is_empty());
+    }
+
     fn props(p: &[(&str, &str)]) -> BTreeMap<String, String> {
         p.iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -1325,7 +1361,7 @@ mod tests {
                 .as_ref(),
             Some(&Nbt::String("east".into()))
         );
-        assert_eq!(Structure::from_nbt(&tag), Some(s));
+        assert_eq!(crate::schematic_file::tests::from_nbt(&tag), Some(s));
     }
 
     #[test]
@@ -1359,7 +1395,7 @@ mod tests {
                 ])]),
             ),
         ]);
-        let s = Structure::from_nbt(&tag).unwrap();
+        let s = crate::schematic_file::tests::from_nbt(&tag).unwrap();
         assert_eq!(s.palette, vec![state("minecraft:dirt", &[])]);
         assert_eq!(s.blocks.len(), 1);
         assert_eq!(s.data_version, None);
@@ -1378,24 +1414,32 @@ mod tests {
             }],
             ..Structure::default()
         };
-        assert_eq!(Structure::from_nbt(&sparse.to_nbt()), Some(sparse));
+        assert_eq!(
+            crate::schematic_file::tests::from_nbt(&sparse.to_nbt()),
+            Some(sparse)
+        );
     }
 
     #[test]
     fn refuses_invalid_axes_but_keeps_the_empty_template() {
         assert_eq!(
-            Structure::from_nbt(&Nbt::compound([])),
+            crate::schematic_file::tests::from_nbt(&Nbt::compound([])),
             Some(Structure::default())
         );
         for size in [[-1, 1, 1], [1, 0, 1]] {
-            assert!(Structure::from_nbt(&Nbt::compound([("size", int_list(size))])).is_none());
+            assert!(
+                crate::schematic_file::tests::from_nbt(&Nbt::compound([("size", int_list(size))]))
+                    .is_none()
+            );
         }
         let too_wide = Nbt::List(vec![
             Nbt::Long(i64::from(i32::MAX) + 1),
             Nbt::Int(1),
             Nbt::Int(1),
         ]);
-        assert!(Structure::from_nbt(&Nbt::compound([("size", too_wide)])).is_none());
+        assert!(
+            crate::schematic_file::tests::from_nbt(&Nbt::compound([("size", too_wide)])).is_none()
+        );
     }
 
     #[test]
@@ -1411,8 +1455,14 @@ mod tests {
                 ("blocks", Nbt::List(blocks)),
             ])
         };
-        assert!(Structure::from_nbt(&template([1; 3], vec![valid.clone()])).is_some());
-        assert!(Structure::from_nbt(&template([0; 3], vec![valid.clone()])).is_none());
+        assert!(
+            crate::schematic_file::tests::from_nbt(&template([1; 3], vec![valid.clone()]))
+                .is_some()
+        );
+        assert!(
+            crate::schematic_file::tests::from_nbt(&template([0; 3], vec![valid.clone()]))
+                .is_none()
+        );
         for invalid in [
             Nbt::compound([("pos", int_list([0; 3])), ("state", Nbt::Int(1))]),
             Nbt::compound([("pos", int_list([0; 3])), ("state", Nbt::Int(-1))]),
@@ -1422,7 +1472,13 @@ mod tests {
             Nbt::compound([("pos", int_list([0; 3]))]),
             Nbt::Int(0),
         ] {
-            assert!(Structure::from_nbt(&template([1; 3], vec![valid.clone(), invalid])).is_none());
+            assert!(
+                crate::schematic_file::tests::from_nbt(&template(
+                    [1; 3],
+                    vec![valid.clone(), invalid]
+                ))
+                .is_none()
+            );
         }
     }
 
@@ -1430,9 +1486,9 @@ mod tests {
     fn reads_sixteen_step_rotations_and_refuses_invalid_values() {
         let template = |r| palette_template("minecraft:oak_sign", "rotation", r);
         for r in ["-1", "16", "not an integer", "2147483647", "-2147483648"] {
-            assert!(Structure::from_nbt(&template(r)).is_none());
+            assert!(crate::schematic_file::tests::from_nbt(&template(r)).is_none());
         }
-        let s = Structure::from_nbt(&template("15")).unwrap();
+        let s = crate::schematic_file::tests::from_nbt(&template("15")).unwrap();
         let p = s.palette[0].transformed(Mirror::None, Rotation::Clockwise90);
         assert_eq!(p.properties["rotation"], "3");
         assert_eq!(
@@ -1444,8 +1500,12 @@ mod tests {
     #[test]
     fn leaves_foreign_rotation_domains_to_the_registry() {
         for (raw, turned) in [("32", "4"), ("standby", "standby")] {
-            let s =
-                Structure::from_nbt(&palette_template("example:drive", "rotation", raw)).unwrap();
+            let s = crate::schematic_file::tests::from_nbt(&palette_template(
+                "example:drive",
+                "rotation",
+                raw,
+            ))
+            .unwrap();
             let p = &s.palette[0];
             assert_eq!(p.properties["rotation"], raw);
             assert_eq!(
@@ -1464,9 +1524,15 @@ mod tests {
             ("minecraft:snow", "layers", "9", "8"),
         ] {
             for value in ["0", invalid, "4294967295"] {
-                assert!(Structure::from_nbt(&palette_template(name, property, value)).is_none());
+                assert!(
+                    crate::schematic_file::tests::from_nbt(&palette_template(
+                        name, property, value
+                    ))
+                    .is_none()
+                );
             }
-            let s = Structure::from_nbt(&palette_template(name, property, max)).unwrap();
+            let s = crate::schematic_file::tests::from_nbt(&palette_template(name, property, max))
+                .unwrap();
             assert_eq!(
                 s.palette[0].need(),
                 Need::Item {
