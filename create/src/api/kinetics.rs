@@ -211,7 +211,8 @@ pub struct PartQuery<'a> {
     pub properties: &'a [(&'a str, &'a str)],
     /// The block entity's data: empty when it has none yet (as the block is placed). Create
     /// writes its own keys into it too (`Speeds`, `Theory`, `Over`, `KineticState`,
-    /// `create:source_face`, and `Freezes`, counting `/tick freeze`).
+    /// `create:source_face`, `create:part`, the part as its network counted it, and `Freezes`,
+    /// counting `/tick freeze`).
     pub data: &'a Compound,
 }
 
@@ -265,10 +266,7 @@ impl std::fmt::Display for RegisterPartError {
                 )
             }
             Self::BlockEntityPart(e) => {
-                write!(
-                    f,
-                    "Create's part on the block entity type was refused: {e:?}"
-                )
+                write!(f, "Create's part on the block entity type was refused: {e}")
             }
         }
     }
@@ -285,8 +283,10 @@ impl std::error::Error for RegisterPartError {}
 ///
 /// Its part changes as Create's own do: a new shape detaches it and it attaches again on its
 /// next tick, a new generated speed applies at once, and new stress figures alone update its
-/// network in place. A generating part takes the speed `part` gives as its block entity loads,
-/// whatever it was saved turning at (`CreativeMotorBlockEntity.initialize`).
+/// network in place. A part loads as it was saved, and takes what `part` gives now (a new speed
+/// or shape, say) once its network's loaded parts have had their first tick in that load: a
+/// change before then, from a block entity ticker, waits until then too. So the network counts
+/// each part's share once.
 ///
 /// Create keeps the part's kinetic state in the block entity's data and reads it back on load,
 /// as for its own blocks. It writes its keys again at each save and [`refresh`], so a block
@@ -436,10 +436,10 @@ fn api_axis(a: create_engine::kinetics::Axis) -> Axis {
 }
 
 /// The engine's part for `p`. A figure that isn't finite counts as 0, stress as no less, and
-/// each no further than [`FIGURE_LIMIT`]. It generates as a creative motor does, taking the
-/// speed its mod gives at each load (`GeneratorInitialization::EveryLoad`).
+/// each no further than [`FIGURE_LIMIT`]. A saved part loads as it was saved, and takes the
+/// part its mod gives now once its network is loaded (`Kinetics::restore_addon_part`).
 pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
-    use create_engine::kinetics::{Cog as C, GeneratorInitialization, Part, ShaftRotation as R};
+    use create_engine::kinetics::{Cog as C, Part, ShaftRotation as R};
     let finite = |x: f32| {
         if x.is_finite() {
             x.clamp(-FIGURE_LIMIT, FIGURE_LIMIT)
@@ -465,7 +465,6 @@ pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
         generated: finite(p.generated),
         capacity: finite(p.capacity).max(0.0),
         impact: finite(p.impact).max(0.0),
-        initialization: GeneratorInitialization::EveryLoad,
         ..Part::shaft(engine_axis(p.axis))
     }
 }
@@ -658,19 +657,11 @@ mod tests {
         });
     }
 
-    /// `part` as another mod's: it takes its generated speed at every load.
-    fn every_load(part: Part) -> Part {
-        Part {
-            initialization: create_engine::kinetics::GeneratorInitialization::EveryLoad,
-            ..part
-        }
-    }
-
     #[test]
     fn an_addons_parts_are_the_engines_own() {
         use super::Axis as A;
         let same = |part: KineticPart, engine: Part| {
-            assert_eq!(engine_part(part), every_load(engine));
+            assert_eq!(engine_part(part), engine);
         };
         same(KineticPart::shaft(A::X), Part::shaft(Axis::X));
         same(KineticPart::half(Direction::East), Part::half(Dir::East));
@@ -847,6 +838,55 @@ mod tests {
                 assert_eq!(read_dim(0, |k| k.speed(ADDON_MOTOR)), Some(rpm), "{rpm}");
                 assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(rpm), "{rpm}");
             });
+        }
+    }
+
+    #[test]
+    fn an_addon_motor_loading_at_a_new_speed_counts_its_network_once() {
+        // The motor and the part it turns saved, then loaded in either order with the motor at
+        // the speed its mod gives now, and saved again: each time the network counts the
+        // motor's capacity and the load's stress at the speed they turn at, once.
+        let save = || {
+            let mut tag = Compound::new();
+            crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut tag);
+            (tag, read_dim(0, |k| k.saved_state(MOTOR)).unwrap())
+        };
+        for motor_first in [true, false] {
+            let mut saved = with_test_world(world(), || {
+                addon_motor_loaded(&Compound::new());
+                save()
+            });
+            for rpm in [-16.0, 64.0, 8.0, 8.0, 16.0] {
+                saved = with_test_world(world(), || {
+                    with_world(|w| {
+                        let load = || Part {
+                            impact: 1.0,
+                            ..Part::shaft(Axis::X)
+                        };
+                        if !motor_first {
+                            w.dims[0].kinetics.set(MOTOR, load());
+                            w.restore_kinetic_state(0, MOTOR, saved.1);
+                        }
+                        let motor = KineticPart::half(Direction::East).generating(rpm, 4.0);
+                        w.set_addon_part(0, ADDON_MOTOR, Some(engine_part(motor)));
+                        crate::glue::kinetics::restore_addon_state(w, 0, ADDON_MOTOR, &saved.0);
+                        if motor_first {
+                            w.dims[0].kinetics.set(MOTOR, load());
+                            w.restore_kinetic_state(0, MOTOR, saved.1);
+                        }
+                        for _ in 0..4 {
+                            w.dims[0].kinetics.solve(&mut Vec::new());
+                        }
+                    });
+                    let at = format!("{rpm} RPM, motor first {motor_first}");
+                    let figures = read_dim(0, |k| k.network(MOTOR));
+                    let right = (rpm, rpm.abs(), 4.0 * rpm.abs(), false);
+                    assert_eq!(figures, Some(right), "{at}");
+                    let totals = read_dim(0, |k| k.network_totals(ADDON_MOTOR));
+                    assert_eq!(totals, Some((rpm.abs(), 4.0 * rpm.abs())), "{at}");
+                    save()
+                });
+            }
         }
     }
 

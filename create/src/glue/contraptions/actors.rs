@@ -1894,7 +1894,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         let done = entity.replace_data(&mut *self.0.host, saved.clone()) == Ok(true);
         // Another mod's part, placed before its data came back, is asked again with it.
         if done && let Some(pos) = entity.position(&*self.0.host) {
-            crate::glue::addon_parts::refresh(&*self.0.host, self.0.level, pos);
+            crate::glue::addon_parts::data_replaced(&*self.0.host, self.0.level, pos);
         }
         done
     }

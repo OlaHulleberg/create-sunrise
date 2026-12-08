@@ -7,7 +7,9 @@
 //! the speeds and the kinetic state into the block entity's data, as it does for its own, and
 //! again at each save and `refresh`: a mod that rewrites its data and drops them loses nothing.
 
-use super::world::{level_index, level_index_for_key, level_of, try_with_world_mut, with_world};
+use super::world::{
+    level_index, level_index_for_key, level_of, try_with_world, try_with_world_mut, with_world,
+};
 use crate::api::kinetics::{PartFn, PartQuery, engine_part};
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityPartError, BlockEntitySaveAdditionalEvent,
@@ -138,6 +140,27 @@ pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
         }
     })
     .is_some()
+}
+
+/// A block entity's data came back (a contraption put the block back): the part of another
+/// mod's block at `pos`, if there is one, is asked again with it. Two lookups in Create's world
+/// for any other block entity.
+pub fn data_replaced(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    if !ANY.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(dim) = level_of(level) else {
+        return;
+    };
+    let addon = try_with_world(|w| {
+        w.state_at(dim, pos).is_none()
+            && w.dims
+                .get(dim)
+                .is_some_and(|d| d.kinetics.generated(pos).is_some())
+    });
+    if addon == Some(true) {
+        refresh(host, level, pos);
+    }
 }
 
 /// Create's part on a registered block's block entity type.
