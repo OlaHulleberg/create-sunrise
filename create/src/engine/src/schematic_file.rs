@@ -15,6 +15,8 @@ pub struct Limits {
     pub blocks: usize,
     pub palette: usize,
     pub entities: usize,
+    /// Blocks whose data is kept: a load works out what each holds and costs.
+    pub with_data: usize,
     /// Tags and bytes of the palette, the entities and the data kept, which are built as trees.
     pub tags: usize,
     pub bytes: usize,
@@ -33,6 +35,7 @@ impl Limits {
         blocks: 1 << 17,
         palette: 4096,
         entities: 4096,
+        with_data: 1 << 14,
         tags: 1 << 18,
         bytes: 8 << 20,
         data: 128 << 10,
@@ -45,6 +48,7 @@ impl Limits {
         blocks: usize::MAX,
         palette: usize::MAX,
         entities: usize::MAX,
+        with_data: usize::MAX,
         tags: usize::MAX,
         bytes: usize::MAX,
         data: usize::MAX,
@@ -295,6 +299,7 @@ pub fn read(
     let kept: Vec<bool> = structure.palette.iter().map(keep).collect();
     // Each has at least its end byte, so `len` is at most the file's size.
     structure.blocks.reserve_exact(len);
+    let mut data_left = limits.with_data;
     for _ in 0..len {
         let (mut pos, mut state, mut nbt) = (None, None, None);
         loop {
@@ -325,6 +330,7 @@ pub fn read(
             Some(raw)
                 if raw.kind == COMPOUND && kept[state] && raw.payload.len() <= limits.data =>
             {
+                data_left = data_left.checked_sub(1)?;
                 Some(build.tree(raw)?)
             }
             _ => None,
@@ -505,6 +511,7 @@ pub(crate) mod tests {
         let entity = Nbt::compound([("nbt", Nbt::compound([]))]);
         for (key, one, max) in [
             ("blocks", block(0, 0, None), l.blocks),
+            ("blocks", block(0, 0, Some(text(1))), l.with_data),
             ("palette", Nbt::compound([]), l.palette),
             ("entities", entity, l.entities),
         ] {
