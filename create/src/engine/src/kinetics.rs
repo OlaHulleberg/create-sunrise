@@ -572,6 +572,9 @@ pub struct Kinetics {
     held: Option<u32>,
     /// Other mods' parts with a change [`Node::waiting`], by entity stamp.
     waiting: Vec<(u32, u64)>,
+    /// Other mods' parts whose generated speed changed since the last
+    /// [`Kinetics::take_addon_generated`], for their clients (`getGeneratedSpeed`).
+    addon_generated: Vec<[i32; 3]>,
     /// A saved part loaded since the last solve's walk: it may not have had its first tick yet.
     loading: bool,
 }
@@ -927,6 +930,9 @@ impl Kinetics {
     /// change made after it.
     pub fn change_addon_part(&mut self, pos: [i32; 3], part: Part) {
         let Some(&id) = self.at.get(&pos) else {
+            if part.generated != 0.0 {
+                self.addon_generated.push(pos);
+            }
             self.set(pos, part);
             return;
         };
@@ -1004,6 +1010,9 @@ impl Kinetics {
         if old == part || self.prepare_legacy_part_change(id, part) {
             return;
         }
+        if old.generated != part.generated {
+            self.addon_generated.push(pos);
+        }
         let figures = |p: Part| Part {
             generated: 0.0,
             capacity: 0.0,
@@ -1027,6 +1036,12 @@ impl Kinetics {
         self.pending_events.extend(events);
         self.mark_changed(id);
         self.dirty.push(id);
+    }
+
+    /// Other mods' parts whose generated speed changed since the last call: placed generating,
+    /// or changed, including a change that waited ([`Kinetics::change_addon_part`]).
+    pub fn take_addon_generated(&mut self) -> Vec<[i32; 3]> {
+        std::mem::take(&mut self.addon_generated)
     }
 
     /// The part at `pos` as the solver has it now.

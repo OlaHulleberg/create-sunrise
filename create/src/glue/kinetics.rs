@@ -546,7 +546,7 @@ fn belt_segment_from_nbt(data: &Compound) -> Option<create_engine::belt::SavedSe
 }
 
 /// The face a source turns the block from, in an update tag; none for a value that is no face.
-fn source_face(nbt: &Compound) -> Option<Dir> {
+pub(crate) fn source_face(nbt: &Compound) -> Option<Dir> {
     let Some(Tag::Int(n)) = nbt.get(&SOURCE_FACE.into()) else {
         return None;
     };
@@ -1497,6 +1497,15 @@ impl BlockEntityPart for KineticEntity {
 /// key left out would keep its last value there. No synced key holds an empty long array.
 pub fn absent() -> Tag {
     Tag::LongArray(Vec::new())
+}
+
+/// The speed keys of a kinetic block entity's data (`nbt`) as its clients get them, with the
+/// speed it generates: `absent()` for one it doesn't hold.
+pub(crate) fn synced_speeds(nbt: &Compound) -> Compound {
+    [SPEEDS, THEORY, OVER, SOURCE_FACE, super::sources::GENERATED]
+        .into_iter()
+        .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
+        .collect()
 }
 
 /// Synced key `key` of a block entity's data as its clients should read it: None when the server

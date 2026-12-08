@@ -4,8 +4,9 @@
 
 use super::super::kinetics;
 use crate::platform::{
-    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityPart, BlockPart, ClientHost,
-    HostSide, OnChunkUnloadedEvent, ParticleKey, ParticleOptions, Registrar, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityPart, BlockEntityTypeKey,
+    BlockPart, ClientHost, HostSide, OnChunkUnloadedEvent, ParticleKey, ParticleOptions, Registrar,
+    Tag,
 };
 use create_engine::processing::Rng;
 use std::cell::RefCell;
@@ -39,6 +40,14 @@ pub(super) fn register(r: &mut dyn Registrar) {
         return;
     };
     if let Err(e) = r.block_entity_part(&kind, Effects) {
+        crate::create_log!("[create] the stress effects' block entity part was refused: {e:?}");
+    }
+}
+
+/// The same effects on another mod's block entity type (`register_part`): every
+/// `KineticBlockEntity` has a `KineticEffectHandler`.
+pub(crate) fn attach_effects(r: &mut dyn Registrar, kind: &BlockEntityTypeKey) {
+    if let Err(e) = r.block_entity_part(kind, Effects) {
         crate::create_log!("[create] the stress effects' block entity part was refused: {e:?}");
     }
 }

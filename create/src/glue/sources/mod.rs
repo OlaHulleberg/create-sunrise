@@ -67,8 +67,13 @@ fn tell_generated(lv: &mut ServerLevel<'_>) {
     due.dedup();
     for pos in due {
         let Some(generated) = with_world(|w| {
-            let (block, _) = w.table.get(w.state_at(dim, pos)?)?;
-            generates(block).then(|| w.dims[dim].kinetics.generated(pos).unwrap_or(0.0))
+            let k = &w.dims[dim].kinetics;
+            match w.state_at(dim, pos).and_then(|s| w.table.get(s)) {
+                Some((block, _)) => generates(block).then(|| k.generated(pos).unwrap_or(0.0)),
+                // Another mod's part, queued as it loads generating or its generated speed
+                // changes (0 once it stops).
+                None => k.generated(pos),
+            }
         })
         .flatten() else {
             continue;

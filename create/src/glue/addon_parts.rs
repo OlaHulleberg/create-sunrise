@@ -13,8 +13,8 @@ use super::world::{
 use crate::api::kinetics::{PartFn, PartQuery, engine_part};
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityPartError, BlockEntitySaveAdditionalEvent,
-    BlockEntityTypeKey, BlockPart, BlockState, Compound, LevelHost, LevelRef, Registrar,
-    ServerHost,
+    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockPart, BlockState, ClientHost, Compound,
+    LevelHost, LevelRef, Registrar, ServerHost,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -46,11 +46,13 @@ pub fn register(
     // the game's start when a part is attached to a type twice, even after answering
     // `Duplicate`, so a second block of the type doesn't attach it again.
     let mut attached = ATTACHED.lock().unwrap_or_else(|e| e.into_inner());
-    if first(&mut attached, *kind)
-        && let Err(e) = r.block_entity_part(kind, AddonKinetics)
-    {
-        attached.retain(|k| k != kind);
-        return Err(e);
+    if first(&mut attached, *kind) {
+        if let Err(e) = r.block_entity_part(kind, AddonKinetics) {
+            attached.retain(|k| k != kind);
+            return Err(e);
+        }
+        // Its overstress smoke and flash, as on Create's own kinetic block entities.
+        super::sources::stress::attach_effects(r, kind);
     }
     let mut parts = PARTS.write().unwrap_or_else(|e| e.into_inner());
     parts.retain(|(b, _)| b != block);
@@ -163,6 +165,46 @@ pub fn data_replaced(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     }
 }
 
+/// Whether `state` is of a block another mod registered a part for.
+pub(crate) fn is_part(host: &dyn ClientHost, state: BlockState) -> bool {
+    ANY.load(Ordering::Relaxed)
+        && host
+            .block_state_string(state)
+            .is_some_and(|text| part_fn(super::states::split(&text).0).is_some())
+}
+
+/// The part of the registered block at `pos` of `level` as a client sees it: asked of its state
+/// and of what its block entity was last sent.
+pub(crate) fn client_part(
+    host: &dyn ClientHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<create_engine::kinetics::Part> {
+    if !ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    let state = level.block_state(host, pos)?;
+    let data = host
+        .block_entity(level, pos)
+        .and_then(|e| e.data(host))
+        .unwrap_or_default();
+    client_part_of(host, state, &data)
+}
+
+/// The part of `state`, if its block is registered, with the block entity `data` a client has.
+pub(crate) fn client_part_of(
+    host: &dyn ClientHost,
+    state: BlockState,
+    data: &Compound,
+) -> Option<create_engine::kinetics::Part> {
+    if !ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    let text = host.block_state_string(state)?;
+    let f = part_fn(super::states::split(&text).0)?;
+    ask(f, state, &text, data)
+}
+
 /// Create's part on a registered block's block entity type.
 struct AddonKinetics;
 
@@ -199,10 +241,24 @@ impl BlockEntityPart for AddonKinetics {
         let part = ask(f, state, &text, &data);
         with_world(|w| {
             w.set_addon_part(dim, pos, part);
-            if part.is_some() {
+            if let Some(part) = part {
                 super::kinetics::restore_addon_state(w, dim, pos, &data);
+                // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part
+                // tells its clients the speed it generates after the solve, for the goggles. The
+                // engine says when it changes after that.
+                if part.generated != 0.0 {
+                    w.dims[dim].generator_changes.push(pos);
+                }
             }
         });
+    }
+
+    /// `KineticBlockEntity.getUpdateTag`: the speeds its clients read and draw with.
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        Some(super::kinetics::synced_speeds(event.entity.nbt()))
     }
 
     /// `KineticBlockEntity.write`: Create's keys as they are now, whatever the block entity's
