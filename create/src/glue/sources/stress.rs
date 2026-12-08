@@ -36,12 +36,11 @@ thread_local! {
 pub(super) fn register(r: &mut dyn Registrar) {
     let _ = SMOKE.set(r.particle_key("minecraft:smoke"));
     let _ = CLOUD.set(r.particle_key("minecraft:cloud"));
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, Effects) {
-        crate::create_log!("[create] the stress effects' block entity part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, Effects) {
+            crate::create_log!("[create] the stress effects' block entity part was refused: {e:?}");
+        }
+    });
 }
 
 /// The same effects on another mod's block entity type (`register_part`): every

@@ -43,7 +43,7 @@ const OFFSET_X: i32 = -20;
 const ROW: f32 = 22.0;
 
 pub fn register(r: &mut dyn Registrar) {
-    r.block_part(states::key(Block::SequencedGearshift), Gearshift);
+    states::block_part(r, Block::SequencedGearshift, Gearshift);
 }
 
 fn words(data: &[u8]) -> Vec<i32> {

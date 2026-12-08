@@ -277,8 +277,8 @@ impl Subsystem for Copycats {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         for block in [Block::CopycatPanel, Block::CopycatStep] {
-            r.block_part(states::key(block), parts::CopycatBlock);
-            r.block_part(states::key(block), sound::CopycatSound);
+            states::block_part(r, block, parts::CopycatBlock);
+            states::block_part(r, block, sound::CopycatSound);
             let item = r.item_key(&format!("create:{}", block.name()));
             r.item_part(item, parts::CopycatItem);
         }

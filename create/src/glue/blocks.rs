@@ -35,7 +35,7 @@ impl Subsystem for Blocks {
                 || dye::is_postbox(block)
                 || matches!(block, Block::TrainTrapdoor | Block::FramedGlassTrapdoor)
             {
-                r.block_part(states::key(block), TemplateBlock);
+                states::block_part(r, block, TemplateBlock);
             }
         }
         let menu = create_engine::toolbox::MENU;

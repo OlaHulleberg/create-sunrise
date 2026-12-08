@@ -66,7 +66,10 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
     let stacks: Vec<_> = [Hand::Main, Hand::Off]
         .into_iter()
         .filter_map(|h| living.hand_item(&*host, h))
-        .filter(|s| helped(&s.item().name(&*host)))
+        .filter(|s| {
+            helped(&s.item().name(&*host))
+                || super::super::transmission::simple_shaft_item(&*host, s.item()).is_some()
+        })
         .collect();
     if stacks.is_empty() {
         return None;
@@ -88,7 +91,7 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
     stacks.iter().find_map(|s| {
         let item = s.item();
         let id = item.name(&*lv.host);
-        let (at, props) = super::super::transmission::helper_target(&lv, pos, point, &id)
+        let (at, props) = super::super::transmission::helper_target(&lv, pos, point, item)
             .or_else(|| super::super::copycat::helper_target(&lv, pos, point, &id))
             .or_else(|| super::super::display::helper_target(&lv, pos, point, &id))
             .or_else(|| super::super::decor::helper_target(&lv, player, pos, point, item))?;

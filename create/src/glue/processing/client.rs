@@ -69,10 +69,11 @@ static PARTIAL_KEYS: OnceLock<[BlockKey; 6]> = OnceLock::new();
 /// Attaches the drawing part to the kinetic block entity type.
 pub fn register(r: &mut dyn Registrar) {
     let _ = PARTIAL_KEYS.set(PARTIALS.map(|name| r.block_key(name)));
-    let kind = r.block_entity_type_key(kinetics::TYPE);
-    if let Err(e) = r.block_entity_part(&kind, MachineDraw) {
-        crate::create_log!("[create] the machines' drawing part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, MachineDraw) {
+            crate::create_log!("[create] the machines' drawing part was refused: {e:?}");
+        }
+    });
 }
 
 /// Whether the client draws `block` moving each frame: its block entity's drawing is not kept.

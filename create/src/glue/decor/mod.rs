@@ -376,7 +376,7 @@ impl Subsystem for Decor {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         for block in [Block::MetalGirder, Block::MetalGirderEncasedShaft] {
-            r.block_part(states::key(block), girders::GirderPart);
+            states::block_part(r, block, girders::GirderPart);
         }
         clicks::register(r);
         place::register(r);
@@ -394,21 +394,21 @@ impl Subsystem for Decor {
         copper::register(r);
         scaffolding::register(r);
         ladders::register(r);
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, bell::BellDraw)
-        {
-            crate::create_log!("[create] the desk bell's drawing part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, bell::BellDraw) {
+                crate::create_log!("[create] the desk bell's drawing part was refused: {e:?}");
+            }
+        });
         // On the cloths' own block entity type (`stock::shop`), beside the shop's drawing.
         let cloth_kind = r.block_entity_type_key(crate::glue::stock::shop::TYPE);
         if let Err(e) = r.block_entity_part(&cloth_kind, cloth::ClothDraw) {
             crate::create_log!("[create] the table cloths' drawing part was refused: {e:?}");
         }
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, bells::BellDraw)
-        {
-            crate::create_log!("[create] the bells' drawing part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, bells::BellDraw) {
+                crate::create_log!("[create] the bells' drawing part was refused: {e:?}");
+            }
+        });
         bells::register(r);
         souls::register(r);
     }

@@ -134,7 +134,8 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let _ = entity.replace_data(&mut *lv.host, data);
 }
 
-/// Whether two states are the same block with the same properties but `waterlogged`.
+/// Whether two states are the same block with the same Create properties but `waterlogged`
+/// (an alias's own extra properties, such as oxidation, may change without dropping a bracket).
 fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
     let (Some(a), Some(b)) = (states::state(old), states::state(new)) else {
         return false;
@@ -142,6 +143,14 @@ fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
     if a.block() != b.block() {
         return false;
     }
+    let (a, b) = if states::any_alias() {
+        (
+            states::as_create(a).unwrap_or(a),
+            states::as_create(b).unwrap_or(b),
+        )
+    } else {
+        (a, b)
+    };
     let (ta, tb) = (
         super::state_text(&*lv.host, a),
         super::state_text(&*lv.host, b),
@@ -311,5 +320,81 @@ fn large_wheels(lv: &mut ServerLevel<'_>) {
         lv.set_property(pos, "extension", flag(extension), update_all());
         // `withBlockEntityDo(pLevel, pPos, WaterWheelBlockEntity::determineAndApplyFlowScore)`.
         super::super::sources::waterwheels::determine_flow(lv, pos, axis, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_water;
+    use crate::glue::states::{self, add_alias};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::Block;
+
+    fn register_copper_shaft(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(add_alias(r, "mymod:copper_shaft", Block::Shaft), Ok(()));
+    }
+
+    #[test]
+    fn only_water_keeps_brackets_when_an_alias_extra_property_changes() {
+        isolated_assembly(
+            "glue::decor::tick::tests::only_water_keeps_brackets_when_an_alias_extra_property_changes",
+            || {
+                let extra = [
+                    ("create:shaft[axis=x,waterlogged=true]", 1),
+                    ("create:shaft[axis=y,waterlogged=false]", 2),
+                    ("create:shaft[axis=y,waterlogged=true]", 3),
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=true]",
+                        1,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=false]",
+                        2,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=true]",
+                        3,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=y,oxidation=bare,waterlogged=false]",
+                        4,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=y,oxidation=bare,waterlogged=true]",
+                        5,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=y,oxidation=weathered,waterlogged=false]",
+                        6,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=y,oxidation=weathered,waterlogged=true]",
+                        7,
+                    ),
+                ];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_copper_shaft);
+                with_test_world(world, || {
+                    let id = |name| states::id(s.state(name)).unwrap();
+                    let bare_x = id("mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]");
+                    let weathered_x =
+                        id("mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=false]");
+                    let weathered_x_wet =
+                        id("mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=true]");
+                    let bare_y = id("mymod:copper_shaft[axis=y,oxidation=bare,waterlogged=false]");
+                    let create_x = id(crate::glue::trains::test_server::SHAFT_X);
+                    let lv = s.level();
+                    assert!(only_water(&lv, bare_x, weathered_x));
+                    assert!(only_water(&lv, bare_x, weathered_x_wet));
+                    assert!(!only_water(&lv, bare_x, bare_y));
+                    assert!(!only_water(&lv, bare_x, create_x));
+                });
+            },
+        );
     }
 }

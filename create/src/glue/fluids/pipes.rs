@@ -497,6 +497,14 @@ pub(super) fn tick_boilers(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for (pos, powered) in changes {
+        // `SteamEngineBlock.isShaftValid`: Create's shaft and powered shaft only. Another mod's
+        // shaft acting as Create's (`create::api::blocks::acts_as`) stays itself, unpowered.
+        if lv
+            .block_state(pos)
+            .is_some_and(|s| crate::glue::states::aliased(s).is_some())
+        {
+            continue;
+        }
         // `PoweredShaftBlock.getEquivalent` and its way back: axis and waterlogging kept.
         let axis = super::property(lv, pos, "axis").unwrap_or_default();
         let water = super::property(lv, pos, "waterlogged").unwrap_or_default();
@@ -601,4 +609,66 @@ fn liquid_block(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
             .fluid_states()
             .legacy_block(fluid)
             .is_some_and(|b| b.block() == state.block())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::glue::server::update_all;
+    use crate::glue::states;
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::world::{with_test_world, with_world};
+    use create_engine::Block;
+    use create_engine::kinetics::Axis;
+    use create_engine::steam::still_valid;
+
+    const ENGINE: &str = "create:steam_engine[face=wall,facing=south,waterlogged=false]";
+    const POWERED: &str = "create:powered_shaft[axis=x,waterlogged=false]";
+    const COPPER: &str = "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]";
+
+    fn copper_shaft(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
+            Ok(())
+        );
+    }
+
+    /// `SteamEngineBlock.isShaftValid` takes Create's shaft only: an engine placed facing a
+    /// shaft acting as Create's asks for it to be powered (the engine sees Create's shaft), but
+    /// the shaft stays itself, and so it does when the engine goes. (Create's own shaft is
+    /// rewritten through `Host::block_key`, which the fake server lacks; tried in game.)
+    #[test]
+    fn a_steam_engine_leaves_a_shaft_acting_as_creates_itself() {
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_steam_engine_leaves_a_shaft_acting_as_creates_itself",
+            || {
+                let extra = [(ENGINE, 0), (POWERED, 0), (COPPER, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, copper_shaft);
+                with_test_world(world, || {
+                    // The engine on a south wall drives the shaft two blocks south of it.
+                    let (engine_at, copper_at) = ([0, 64, 1], [0, 64, 3]);
+                    let copper = s.state(COPPER);
+                    assert!(s.level().set_state(copper_at, copper, update_all()));
+                    let engine = s.state(ENGINE);
+                    assert!(s.level().set_state(engine_at, engine, update_all()));
+                    let asked = with_world(|w| {
+                        w.dims[0].engine_shafts.contains(&copper_at)
+                            && still_valid(copper_at, Axis::X, |q| w.engine_at(0, q))
+                    });
+                    assert_eq!(asked, Some(true));
+                    super::tick_boilers(&mut s.level());
+                    assert_eq!(s.blocks[&copper_at], copper);
+                    let id = with_world(|w| w.state_at(0, copper_at)).flatten();
+                    assert_eq!(id, states::id(copper));
+
+                    // The engine goes: still the copper shaft.
+                    let air = s.state(AIR);
+                    assert!(s.level().set_state(engine_at, air, update_all()));
+                    let asked = with_world(|w| w.dims[0].engine_shafts.contains(&copper_at));
+                    assert_eq!(asked, Some(true));
+                    super::tick_boilers(&mut s.level());
+                    assert_eq!(s.blocks[&copper_at], copper);
+                });
+            },
+        );
+    }
 }

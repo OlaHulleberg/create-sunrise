@@ -62,12 +62,11 @@ impl Subsystem for Gauges {
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         let _ = DUST.set(r.particle_key("minecraft:dust"));
-        let Some(kind) = kinetics::kind() else {
-            return;
-        };
-        if let Err(e) = r.block_entity_part(&kind, Animated) {
-            crate::create_log!("[create] the gauges' block entity part was refused: {e:?}");
-        }
+        kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, Animated) {
+                crate::create_log!("[create] the gauges' block entity part was refused: {e:?}");
+            }
+        });
     }
 
     /// After the solve: gauges whose dial moved tell their clients, and what their comparators

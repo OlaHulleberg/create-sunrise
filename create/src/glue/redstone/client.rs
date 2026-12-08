@@ -26,12 +26,11 @@ static DUST: OnceLock<ParticleKey> = OnceLock::new();
 pub(super) fn register(r: &mut dyn Registrar) {
     let _ = LARGE_SMOKE.set(r.particle_key("minecraft:large_smoke"));
     let _ = DUST.set(r.particle_key("minecraft:dust"));
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, RedstoneEntity) {
-        crate::create_log!("[create] the redstone block entity's part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, RedstoneEntity) {
+            crate::create_log!("[create] the redstone block entity's part was refused: {e:?}");
+        }
+    });
 }
 
 /// A clock's hands as `LerpedFloat.angular`s: this tick's and the last tick's angles.

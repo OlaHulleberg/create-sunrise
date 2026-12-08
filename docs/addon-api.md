@@ -1,0 +1,307 @@
+# Addon API (`create::api`)
+
+Create exports a public Rust API in `create::api` for other native Sunrise mods, following Create's own addon API
+(`com.simibubi.create.api`) and the public methods of the classes addons extend on NeoForge.
+
+- **Stability:** `create::api::VERSION` (currently `1`) stays the same across additive changes and is raised only on a
+  breaking change.
+- **Types:** `create::api` takes and returns only `mod_api` types and its own value types, never `create_engine`'s.
+- **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
+
+## Setup
+
+Declare `create` under `[dependencies]` in your mod's `sunrise-mod.toml` (no entry in `Cargo.toml` is needed;
+`cargo sunrise-mod` links it):
+
+```toml
+[dependencies]
+create = "=6.0.11-0.2.0"
+```
+
+During local development, check your mod against a `create-sunrise` checkout with `--with`:
+
+```sh
+cargo sunrise-mod check --with /path/to/create-sunrise/create
+```
+
+Your mod's `register` hook runs after Create's because of the dependency order.
+
+---
+
+## 1. Reading Create's kinetics (`create::api::kinetics`)
+
+Available since #815 (`VERSION = 1`). All reads answer for Create's own kinetic blocks, blocks registered with
+`register_part`, and blocks registered with `acts_as`.
+
+### Server reads
+
+Server thread only. Every read returns `None` when the position holds no kinetic block, its level isn't open, or the
+call is made re-entrantly from inside one of Create's own callbacks (`try_with_world`, never panicking).
+
+| Function | Returns | Create anchor |
+|---|---|---|
+| `speed(host, level, pos)` | `Option<f32>` | `KineticBlockEntity.getSpeed` — signed RPM along the block's axis; `0.0` while overstressed or `/tick freeze` is active |
+| `theoretical_speed(level, pos)` | `Option<f32>` | `KineticBlockEntity.getTheoreticalSpeed` — speed the network drives the block at, ignoring overstress and `/tick freeze` |
+| `face_speed(host, level, pos, face)` | `Option<f32>` | `RotationPropagator.getAxisModifier` — speed of the shaft end on `face` (with gearbox/gearshift/clutch/sequencer ratio); `None` on faces without a shaft end; `0.0` while frozen |
+| `stress(level, pos)` | `Option<Stress>` | `KineticNetwork.calculateStress` / `calculateCapacity` / `isOverStressed` — `{ applied, capacity, overstressed }` |
+
+```rust
+use create::api::kinetics as create_kinetics;
+use mod_api::Direction;
+
+if let Some(rpm) = create_kinetics::face_speed(host, level, neighbor_pos, Direction::West) {
+    // Speed of the shaft end facing into this block.
+}
+if let Some(s) = create_kinetics::stress(level, pos) {
+    let available = s.capacity - s.applied;
+}
+```
+
+### Client reads (`create::api::kinetics::client`)
+
+Read from what the block entity last synced to the client. Return `None` for non-kinetic blocks or before the block
+entity has sent its first update tag. Every belt segment (`start`, `middle`, `end`, `pulley`) is answered.
+
+| Function | Returns | Notes |
+|---|---|---|
+| `client::speed(host, level, pos)` | `Option<f32>` | `0.0` while client tick rate is frozen |
+| `client::face_speed(host, level, pos, face)` | `Option<f32>` | Applies the block's source-relative ratio (and reads `Speeds[1]` on a running `create:sequenced_gearshift`); `None` on faces without a shaft end |
+| `client::theoretical_speed(host, level, pos)` | `Option<f32>` | As shown in goggles |
+| `client::overstressed(host, level, pos)` | `Option<bool>` | As shown in goggles |
+
+---
+
+## 2. Custom blocks as kinetic parts (`create::api::kinetics`)
+
+Available since #816. Lets an addon's own block carry, generate, or consume rotation (`IRotate`, `ICogWheel`,
+`GeneratingKineticBlockEntity`, `BlockStressValues`) while keeping its own block entity, logic, and rendering.
+
+### Describing a part (`KineticPart`)
+
+Start from a shape builder and chain modifiers:
+
+- Shapes: `KineticPart::shaft(axis)`, `KineticPart::half(face)`, `KineticPart::gearbox(axis)`
+- Modifiers: `.with_cog(Cog::None | Small | Large)`, `.with_rotation(Rotation::Straight | Gearbox | Split(f32))`,
+  `.generating(rpm, capacity_per_rpm)`, `.with_impact(impact_per_rpm)`
+- Query: `.has_shaft(face)`
+- Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
+  `±FIGURE_LIMIT` (`1_000_000.0`).
+
+### Registering and refreshing
+
+Call `register_part` from `Hooks::register` **on both sides**, after creating the block entity type:
+
+```rust
+use create::api::kinetics::{self as ck, Axis, KineticPart, PartQuery};
+use mod_api::{Direction, Registrar, RegistrationContext};
+
+fn facing(q: &PartQuery<'_>) -> Direction {
+    match q.property("facing") {
+        Some("down") => Direction::Down,
+        Some("up") => Direction::Up,
+        Some("north") => Direction::North,
+        Some("south") => Direction::South,
+        Some("west") => Direction::West,
+        _ => Direction::East,
+    }
+}
+
+fn motor_part(q: &PartQuery<'_>) -> Option<KineticPart> {
+    let rpm = match q.data.get(&"rpm".into()) {
+        Some(mod_api::Tag::Int(n)) => *n as f32,
+        _ => 16.0,
+    };
+    // Switched off? Return Some with zero figures rather than None.
+    Some(KineticPart::half(facing(q)).generating(rpm, 8.0))
+}
+
+// Inside Hooks::register:
+let kind = r.block_entity_type("motor").blocks(&["motor"]).build();
+ck::register_part(r, "mymod:motor", &kind, motor_part)?;
+```
+
+- **State changes** are picked up automatically—no call needed.
+- **Block entity data changes** (e.g. a speed setting changed in code or a screen): call
+  `ck::refresh(host, level, pos)` on the server after updating the block entity's data.
+  - Shape changes (axis, shafts, cog, rotation) detach and reattach on Create's next tick (`switchToBlockState`).
+  - Generated speed changes apply immediately (`updateGeneratedRotation`).
+  - Stress figure changes alone update the network in place (`updateCapacityFor` / `updateStressFor`) with no detach
+    and no flicker.
+
+### Contracts and pitfalls
+
+- **Switched-off or idle parts:** return `Some(part)` with `0.0` speed, capacity, and impact rather than `None`.
+  Reserve `None` for genuinely non-kinetic states. Returning `None` on load for a block that was saved in a network
+  leaves its saved stress counted on that network. When a block is saved with no part, Create drops its saved
+  `KineticState`, `create:part`, and `Gen` keys so stale state isn't restored on a later load.
+- **Shared block entity types:** multiple blocks sharing one `BlockEntityTypeKey` each call `register_part`; Create
+  attaches its internal part to that type once. A second call for the same block id replaces the first `PartFn`.
+- **Reserved ids & conflicts:** ids must be valid `namespace:path`, cannot be in `create:` or `minecraft:`, and cannot
+  also be registered with `create::api::blocks::acts_as`.
+- **Block entity NBT:** Create stores its keys (`Speeds`, `Theory`, `Over`, `KineticState`, `create:source_face`,
+  `create:part`, `Gen`, `Freezes`) alongside your block entity's own data. If your mod calls `replace_data` and drops
+  Create's keys, Create rewrites them on save and on `refresh` (including `Gen` for generators).
+- **Chunk reloads and contraptions:** saved parts reload with their saved network snapshot and apply any change from
+  your `PartFn` once the chunk's loaded parts have had their first tick, so network totals are counted once. Blocks
+  re-placed by a contraption are queried again with their returned NBT.
+
+---
+
+## 3. Client rendering, goggles, and effects (`create::api::kinetics`)
+
+Available since #817.
+
+### What works automatically
+
+Once a block is registered with `register_part` (on both sides):
+
+- **Goggles:** Create's goggle overlay shows stress impact (`impact * |theoretical_speed|`), generator capacity
+  (`capacity * |Gen|`, `0` while stopped), and the overstressed warning (with or without goggles).
+- **Overstress effects:** smoke puffs on overstress, cloud puffs on recovery, and flash timing (`KineticEffectHandler`).
+- **Rotation indicator sparks:** goggles-only sparks when a player places the block or when a driving generator changes
+  speed level (`KineticBlock` default radii `0.75` / `0.65`).
+
+### Syncing update tags (`synced_keys`)
+
+Create attaches an update-tag handler to your block entity type that sends `Speeds`, `Theory`, `Over`,
+`create:source_face`, `Gen`, and `Freezes`.
+
+The Sunrise SDK sends the **first** update tag returned by a block entity type's parts, in attachment order. If your
+block entity sends an update tag of its own (for example, to sync a custom setting your `PartFn` reads on the client):
+
+1. Attach **your own** `BlockEntityPart` to `kind` **before** calling `register_part`.
+2. Start your tag from `create::api::kinetics::synced_keys(event.entity.nbt())`, then insert your own keys.
+
+```rust
+fn block_entity_update_tag(
+    &self,
+    event: &mut BlockEntityUpdateTagEvent<'_>,
+) -> Option<Compound> {
+    let mut tag = create::api::kinetics::synced_keys(event.entity.nbt());
+    if let Some(rpm) = event.entity.nbt().get(&"rpm".into()).cloned() {
+        tag.insert("rpm".into(), rpm);
+    }
+    Some(tag)
+}
+```
+
+> **Note:** On the client, `PartFn` is called with the data the client received (Create's synced keys plus whatever
+> your update tag included). If your stress figures or shaft shape depend on custom NBT fields, include those fields in
+> your update tag so `client::*` reads and goggles see them.
+
+### Drawing rotating parts (`client::spin`, `rotation_offset`, `flash_color`)
+
+| Function | Purpose |
+|---|---|
+| `client::rotation_offset(pos, axis, cog) -> f32` | Starting phase in degrees (`KineticBlockEntityVisual.rotationOffset`) so shafts and cogs mesh with Create's |
+| `client::spin(draw, pos, axis, cog, rpm)` | Rotates subsequent draws around `axis` through `[0.5; 3]` at `rpm * 0.3` deg/tick from `rotation_offset`, until `draw.still()` |
+| `client::flash_color(pos) -> Option<u32>` | Overstress (red) or recovery (green) ARGB tint fading back to white; `None` when not flashing |
+
+```rust
+use create::api::kinetics::{self as ck, Axis, Cog};
+use mod_api::{BlockEntitySubmitEvent, ClientHost, TerrainModelOptions};
+
+fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    let Some(level) = host.level(host.dimension()) else { return };
+    let rpm = ck::client::speed(host, level, event.pos).unwrap_or(0.0);
+
+    ck::client::spin(event.draw, event.pos, Axis::X, Cog::None, rpm);
+    let tinted = ck::client::flash_color(event.pos).and_then(|color| {
+        let model = host.render_assets().block_state_model(my_shaft_state).ok()?;
+        event.draw.terrain_model(model, TerrainModelOptions::default().with_color(color)).ok()
+    });
+    if tinted.is_none() {
+        event.draw.block(my_shaft_state);
+    }
+    event.draw.still();
+    // Keep the draw on the animation clock when idle; redraw each frame while flashing.
+    if tinted.is_none() {
+        event.draw.keep();
+    }
+}
+```
+
+Because `synced_keys` includes `Freezes`, kept draws (`event.draw.keep()`) stop cleanly on `/tick freeze` and re-submit
+automatically on `/tick unfreeze`, including when a player first sees the block while frozen.
+
+---
+
+## 4. Blocks acting as Create's (`create::api::blocks`)
+
+Available since #818.
+
+For addon blocks that *are* one of Create's own blocks in another skin (such as Create Encased's
+shafts/gearboxes/cogwheels or Copycats+ / Extended Cogwheels)—the equivalent of subclassing `ShaftBlock`,
+`CogWheelBlock`, `EncasedShaftBlock`, `GearboxBlock`, etc.
+
+### Usage (`acts_as`)
+
+Call `acts_as` on **both sides** during `Hooks::register`, after declaring the block and its block entity type. The
+type must list the block: the registrar can't check this when `acts_as` is called. If the block's block entity is of
+another type, or it has none, the block still turns, but its kinetic state isn't saved or drawn, and the game's log
+warns once for that block.
+
+```rust
+let kind = r
+    .block_entity_type("mymod:copper_shaft")
+    .blocks(&["mymod:copper_shaft"])
+    .build();
+create::api::blocks::acts_as(r, "mymod:copper_shaft", &kind, "create:shaft")?;
+```
+
+What `acts_as` gives your block automatically:
+- Full Create kinetic behaviour, stress, wrench rotation, redstone (clutches/gearshifts), brackets, goggles,
+  overstress effects, and turning animation.
+- Your block keeps its own models, shapes, loot, and sounds:
+  - Bare shafts, cogwheels, and large cogwheels (`create:shaft`, `create:cogwheel`, `create:large_cogwheel`) draw
+    your block's own model turning (set `"render_shape": "ENTITYBLOCK_ANIMATED"` in your block JSON).
+  - Encased shafts/cogwheels, gearboxes, clutches, and gearshifts render your block's static casing model with
+    Create's turning shafts/cogs inside.
+- When Create updates a property on the block (e.g. a clutch's `powered` or wrenching an axis), it stays your block
+  with the updated property and keeps any extra properties of your own. When a Create rule replaces the block with a
+  different Create block (e.g. wrenching the casing off an encased shaft), it becomes that Create block
+  (`create:shaft`), matching upstream Create.
+
+### Supported Create blocks
+
+`acts_as` currently accepts these 12 Create blocks (others return `ActsAsError::Unsupported`):
+
+| Create block(s) | Required block-state properties |
+|---|---|
+| `create:shaft`, `create:cogwheel`, `create:large_cogwheel` | `axis` (`x`, `y`, `z`), `waterlogged` (`true`, `false`) |
+| `create:andesite_encased_shaft`, `create:brass_encased_shaft`, `create:gearbox` | `axis` (`x`, `y`, `z`) |
+| `create:andesite_encased_cogwheel`, `create:brass_encased_cogwheel`, `create:andesite_encased_large_cogwheel`, `create:brass_encased_large_cogwheel` | `axis` (`x`, `y`, `z`), `top_shaft` (`true`, `false`), `bottom_shaft` (`true`, `false`) |
+| `create:clutch`, `create:gearshift` | `axis` (`x`, `y`, `z`), `powered` (`true`, `false`) |
+
+### Contracts and constraints
+
+- **Properties:** your block must declare every block-state property of `create_block` and accept every value Create
+  writes for them; it may declare additional properties of its own (e.g. `oxidation`). Properties are validated when a
+  world opens—an incompatible block logs a warning and acts as nothing.
+- **One path per block and block entity type:** a block (or its `BlockEntityTypeKey`) cannot be registered with both
+  `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
+  (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
+- **Namespaces:** `create:` and `minecraft:` block ids are refused.
+- **Where Create asks for its own block:** as for a subclass upstream, a check against Create's own block (such as
+  `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
+  doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than
+  `create:vertical_gearbox`. A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
+  shaft in front of one stays your block and isn't driven by it.
+- **Placement helper:** your shaft or cog item extends a line of shafts, as Create's do (`ShaftBlock.PlacementHelper`
+  takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
+  its line too, but the placement preview shows only on Create's own shafts, as upstream.
+- **Contraptions:** a contraption carries the block and puts it back as itself, preserving both its own block-state
+  properties and custom NBT fields on its block entity.
+
+---
+
+## 5. What comes next
+
+The planned order of the next API areas, and progress on each, is kept on
+[issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
+addon needs, one area at a time.
+
+**Not needed in `create::api`:**
+- **Items:** Create's funnels, chutes, belts, and mechanical arms already interact with other mods through Sunrise's
+  `ITEMS` capability.
+- **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.

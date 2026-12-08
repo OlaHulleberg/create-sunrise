@@ -79,9 +79,9 @@ impl Subsystem for Seats {
             crate::create_log!("[create] seat type was refused: {e:?}");
         }
         for b in dye::SEATS {
-            r.block_part(key(b), SeatPart);
+            super::super::states::block_part(r, b, SeatPart);
         }
-        r.block_part(key(Block::Turntable), SeatPart);
+        super::super::states::block_part(r, Block::Turntable, SeatPart);
     }
 
     fn world_closed(&self) {

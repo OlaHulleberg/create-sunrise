@@ -20,7 +20,7 @@ use create_engine::client::{self, Draw, Model};
 use create_engine::kinetics::{Axis, Context, Dir, Event, SavedKineticState, SavedNetwork};
 use create_engine::pos::checked_add;
 use create_engine::world::keeps_state;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The type's id: every Create block the world keeps state for.
 pub const TYPE: &str = "create:kinetic";
@@ -99,9 +99,35 @@ pub(crate) fn write_now(
     if written && pending {
         let new = lv.block_state(pos).map_or(0, states::id_or_none);
         WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, true)));
-        with_world(|w| w.apply_block_change(dim, pos, old, new, false));
+        with_world(|w| apply_change(w, dim, pos, old, new, false));
     }
     written
+}
+
+/// Applies a block change to the engine. Replacing a block with a different Minecraft block
+/// that acts as the same Create block (e.g. an alias and Create's own shaft) destroys and
+/// recreates the block entity, so the engine sees removal then placement and writes speeds to
+/// the new entity.
+fn apply_change(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    old: u32,
+    new: u32,
+    skip_shape_updates: bool,
+) {
+    if states::any_alias()
+        && old != 0
+        && new != 0
+        && states::state(old).map(crate::platform::BlockState::block)
+            != states::state(new).map(crate::platform::BlockState::block)
+        && w.table.get(old).map(|(b, _)| b) == w.table.get(new).map(|(b, _)| b)
+    {
+        w.apply_block_change(dim, pos, old, 0, skip_shape_updates);
+        w.apply_block_change(dim, pos, 0, new, skip_shape_updates);
+    } else {
+        w.apply_block_change(dim, pos, old, new, skip_shape_updates);
+    }
 }
 
 /// Forgets the writes [`write_now`] gave the engine whose notice never came (the host sends it
@@ -117,24 +143,94 @@ pub fn kind() -> Option<BlockEntityTypeKey> {
     KIND.get().copied()
 }
 
+/// One subsystem's attachment to Create's kinetic block entity type: its parts and capabilities.
+type Attach = Box<dyn Fn(&mut dyn Registrar, &BlockEntityTypeKey) + Send + Sync>;
+
+/// What the subsystems attached to [`kind`], in order, to be attached again to the type of a
+/// block acting as one of Create's (`create::api::blocks::acts_as`), as a block entity class
+/// extending `KineticBlockEntity` inherits every behaviour Create gives its own.
+static ATTACHES: Mutex<Vec<Attach>> = Mutex::new(Vec::new());
+/// The other mods' block entity types that have Create's attachments.
+static ALIAS_KINDS: Mutex<Vec<BlockEntityTypeKey>> = Mutex::new(Vec::new());
+
+/// Attaches `attach` to Create's kinetic block entity type, and to every type of a block acting
+/// as one of Create's, now and later.
+pub(crate) fn on_kind(
+    r: &mut dyn Registrar,
+    attach: impl Fn(&mut dyn Registrar, &BlockEntityTypeKey) + Send + Sync + 'static,
+) {
+    if let Some(kind) = kind() {
+        attach(r, &kind);
+    }
+    for kind in ALIAS_KINDS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        attach(r, kind);
+    }
+    ATTACHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Box::new(attach));
+}
+
+/// Gives `kind`, another mod's block entity type, everything attached to Create's kinetic type
+/// (and what is attached later). Once per type: the registrar refuses a part attached twice.
+pub(crate) fn attach_to_alias(r: &mut dyn Registrar, kind: &BlockEntityTypeKey) {
+    if Some(*kind) == self::kind() {
+        return;
+    }
+    let mut kinds = ALIAS_KINDS.lock().unwrap_or_else(|e| e.into_inner());
+    if kinds.contains(kind) {
+        return;
+    }
+    kinds.push(*kind);
+    drop(kinds);
+    for attach in ATTACHES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        attach(r, kind);
+    }
+}
+
+/// Whether `kind` is Create's kinetic block entity type or the type of a block acting as one
+/// of Create's.
+pub(crate) fn is_kind(kind: Option<BlockEntityTypeKey>) -> bool {
+    kind.is_some_and(|k| {
+        Some(k) == self::kind()
+            || ALIAS_KINDS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&k)
+    })
+}
+
 pub struct Kinetics;
+
+pub(crate) fn register_kinetics(r: &mut dyn Registrar) {
+    let blocks: Vec<String> = Block::ALL
+        .iter()
+        .filter(|&&b| keeps_state(b))
+        .map(|b| format!("create:{}", b.name()))
+        .collect();
+    let names: Vec<&str> = blocks.iter().map(String::as_str).collect();
+    let kind = r.block_entity_type(TYPE).blocks(&names).build();
+    let _ = KIND.set(kind);
+    // A second registration (a second game in the process) records its attachments anew;
+    // the mods acting as Create's blocks register after Create, so again too.
+    ATTACHES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ALIAS_KINDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    on_kind(r, super::entity_data::attach);
+    on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, KineticEntity) {
+            crate::create_log!("[create] the kinetic block entity's part was refused: {e:?}");
+        }
+    });
+    super::transmission::register(r);
+    super::sequencer::register(r);
+}
 
 impl Subsystem for Kinetics {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        let blocks: Vec<String> = Block::ALL
-            .iter()
-            .filter(|&&b| keeps_state(b))
-            .map(|b| format!("create:{}", b.name()))
-            .collect();
-        let names: Vec<&str> = blocks.iter().map(String::as_str).collect();
-        let kind = r.block_entity_type(TYPE).blocks(&names).build();
-        let _ = KIND.set(kind);
-        super::entity_data::attach(r, &kind);
-        if let Err(e) = r.block_entity_part(&kind, KineticEntity) {
-            crate::create_log!("[create] the kinetic block entity's part was refused: {e:?}");
-        }
-        super::transmission::register(r);
-        super::sequencer::register(r);
+        register_kinetics(r);
     }
 
     fn client_message(
@@ -292,7 +388,8 @@ impl Subsystem for Kinetics {
         });
         let watched = with_world(|w| {
             if !taken {
-                w.apply_block_change(
+                apply_change(
+                    w,
                     dim,
                     pos,
                     old,
@@ -1276,11 +1373,48 @@ fn set_speeds(
     speeds: Option<[f32; 2]>,
     first: Option<(f32, bool)>,
 ) {
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+    let entity = lv.host.block_entity(lv.level, pos);
+    if states::any_alias() && !alias_entity_kept(lv, pos, entity) {
+        return;
+    }
+    let Some(entity) = entity else {
         return;
     };
     let data = speed_fields(lv.dim, pos, speeds.unwrap_or_default(), first);
     let _ = entity.merge_data(&mut *lv.host, data);
+}
+
+/// Whether the block entity at `pos` keeps Create's kinetic state, when the block there acts as
+/// Create's (`create::api::blocks::acts_as`): its type must be the one given to `acts_as`,
+/// which the registrar can't check against the block. A block whose block entity is of another
+/// type (or which has none) still turns, but nothing is saved or drawn for it, so its block
+/// entity is left alone and the game's log warns once for that block. True for other blocks.
+fn alias_entity_kept(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    entity: Option<crate::platform::BlockEntityRef>,
+) -> bool {
+    let Some(state) = lv.block_state(pos) else {
+        return true;
+    };
+    let Some(create) = states::aliased(state) else {
+        return true;
+    };
+    if is_kind(entity.and_then(|e| e.kind(&*lv.host))) {
+        return true;
+    }
+    static WARNED: Mutex<Vec<crate::platform::BlockKey>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !warned.contains(&state.block()) {
+        warned.push(state.block());
+        log::warn!(
+            "create: {} acts as create:{}, but its block entity isn't of the type given to \
+             acts_as: it turns, but its kinetic state isn't saved or drawn",
+            crate::glue::names::Named::name(state.block(), &*lv.host),
+            create.name()
+        );
+    }
+    false
 }
 
 /// The speeds a block entity shows (`Speeds`, and `Theory` and `Over` with `first`), with the
@@ -1479,21 +1613,25 @@ impl BlockEntityPart for KineticEntity {
             return;
         };
         let speeds = client_speeds(host, event.entity.nbt());
-        let text = host.block_state_string(event.state).unwrap_or_default();
-        let (_, own) = states::split(&text);
+        let aliased_large_cog = states::aliased(event.state) == Some(Block::LargeCogwheel);
         // Parts another subsystem draws itself (a gauge's dials, a flywheel's wheel) are left
         // to it; a block another subsystem animates this frame is drawn again next frame, the
         // rest kept turning on the animation clock until the block entity changes.
         let systems = super::SUBSYSTEMS;
         let source = source_face(event.entity.nbt());
         let flash = super::sources::stress::flash_color(event.pos);
-        for d in client::draws_from_source(block, &info, event.pos, speeds, source) {
+        for d in client::draws_from_source(block, &info, event.pos, speeds, source)
+            .into_iter()
+            .filter_map(|d| alias_draw(aliased_large_cog, d))
+        {
             if systems.iter().any(|s| s.draws_itself(block, &d)) {
                 continue;
             }
             match flash {
-                Some(color) => draw_turning_colored(host, event.draw, block, &own, &d, color),
-                None => draw_turning(event.draw, block, &own, &d),
+                Some(color) => {
+                    draw_turning_colored(host, event.draw, block, event.state, &d, color);
+                }
+                None => draw_turning(event.draw, block, event.state, &d),
             }
         }
         // SpeedControllerRenderer: the bracket a block up, turned across the controller's axis.
@@ -1648,23 +1786,43 @@ pub fn part_model(
     model_block(block, model)
 }
 
-/// Draws one turning part of `block` (whose state has the properties `own`): its model at
-/// rest, turning at its speed about its axis through the block's centre (`rpm * 0.3` degrees a
-/// tick), from its starting angle.
+/// Adjusts a `client::draws_from_source` entry for a block acting as `create:large_cogwheel`:
+/// draws the block's own model at the large cogwheel's meshing phase rather than Create's split
+/// spruce partial and shaft.
+fn alias_draw(aliased_large_cog: bool, mut d: Draw) -> Option<Draw> {
+    if !aliased_large_cog {
+        return Some(d);
+    }
+    match d.model {
+        Model::CogShaft(_) => None,
+        Model::Cog { large: true, .. } => {
+            d.model = Model::Own;
+            Some(d)
+        }
+        _ => Some(d),
+    }
+}
+
+/// Draws one turning part of `block` (at `state`): its model at rest, turning at its speed
+/// about its axis through the block's centre (`rpm * 0.3` degrees a tick), from its starting
+/// angle.
 pub fn draw_turning(
     draw: &mut dyn BlockEntityDrawContext,
     block: Block,
-    own: &[(&str, &str)],
+    state: crate::platform::BlockState,
     d: &Draw,
 ) {
-    let Some((model, prop)) = model_block(block, d.model) else {
+    if d.model == Model::Own {
+        draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
+        draw.block(state);
+        draw.still();
+        return;
+    }
+    let Some((model, Some(prop))) = model_block(block, d.model) else {
         return;
     };
     draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
-    match prop {
-        Some(p) => crate::glue::states::draw_block(&mut *draw, model, &[p]),
-        None => crate::glue::states::draw_block(&mut *draw, model, own),
-    };
+    crate::glue::states::draw_block(&mut *draw, model, &[prop]);
     draw.still();
 }
 
@@ -1674,25 +1832,28 @@ fn draw_turning_colored(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     block: Block,
-    own: &[(&str, &str)],
+    state: crate::platform::BlockState,
     d: &Draw,
     color: u32,
 ) {
-    let Some((key, prop)) = model_block(block, d.model) else {
-        return;
+    let drawn = if d.model == Model::Own {
+        state
+    } else {
+        let Some((key, Some(prop))) = model_block(block, d.model) else {
+            return;
+        };
+        let Some(s) = states::resolve(key, &[prop]) else {
+            return;
+        };
+        s
     };
-    let props: Vec<(&str, &str)> = prop.map_or_else(|| own.to_vec(), |p| vec![p]);
-    let model = host.block_state_default(key).and_then(|state| {
-        let state = super::trains::with_props(host, state, &props)?;
-        host.render_assets().block_state_model(state).ok()
-    });
-    let Some(model) = model else {
-        return draw_turning(draw, block, own, d);
+    let Ok(model) = host.render_assets().block_state_model(drawn) else {
+        return draw_turning(draw, block, state, d);
     };
     draw.spin(axis_vector(d.axis), [0.5; 3], d.rpm * 0.3, d.phase);
     let options = crate::platform::TerrainModelOptions::default().with_color(color);
     if draw.terrain_model(model, options).is_err() {
-        crate::glue::states::draw_block(&mut *draw, key, &props);
+        draw.block(drawn);
     }
     draw.still();
 }
@@ -2169,5 +2330,317 @@ mod saved_state_tests {
         forget_freeze();
         assert!(FROZEN_SHOWN.with_borrow(Vec::is_empty));
         assert!(BRACKETS.with_borrow(Vec::is_empty));
+    }
+
+    fn register_copper_shaft_and_large_cog(r: &mut dyn Registrar) {
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
+            Ok(())
+        );
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_large_cogwheel", Block::LargeCogwheel),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn replacing_an_alias_with_creates_same_block_resyncs_the_new_entity() {
+        use crate::glue::trains::test_server::{MOTOR, SHAFT_X, TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::replacing_an_alias_with_creates_same_block_resyncs_the_new_entity",
+            || {
+                let extra = [
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=false]",
+                        1,
+                    ),
+                    ("create:large_cogwheel[axis=x]", 0),
+                    ("mymod:copper_large_cogwheel[axis=x,oxidation=bare]", 0),
+                ];
+                let (s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_copper_shaft_and_large_cog);
+                with_test_world(world, || {
+                    let motor = states::id(s.state(MOTOR)).unwrap();
+                    let create_shaft = states::id(s.state(SHAFT_X)).unwrap();
+                    let bare = states::id(
+                        s.state("mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]"),
+                    )
+                    .unwrap();
+                    let weathered = states::id(
+                        s.state("mymod:copper_shaft[axis=x,oxidation=weathered,waterlogged=false]"),
+                    )
+                    .unwrap();
+                    let motor_pos = [0, 64, 0];
+                    let shaft_pos = [1, 64, 0];
+
+                    // Place motor + copper shaft and let them attach and solve.
+                    with_world(|w| {
+                        apply_change(w, 0, motor_pos, 0, motor, false);
+                        apply_change(w, 0, shaft_pos, 0, bare, false);
+                        let mut events = Vec::new();
+                        w.tick(0, &mut events);
+                        assert_eq!(w.speed(0, shaft_pos), Some(16.0));
+                    });
+
+                    // Changing an extra property on the same block keeps the entity without
+                    // detaching or re-emitting a speed event.
+                    let events = with_world(|w| {
+                        apply_change(w, 0, shaft_pos, bare, weathered, false);
+                        let mut events = Vec::new();
+                        w.tick(0, &mut events);
+                        events
+                    })
+                    .unwrap();
+                    assert!(
+                        !events
+                            .iter()
+                            .any(|e| matches!(e, Event::Speed { pos, .. } if *pos == shaft_pos)),
+                        "same-block extra property change must not detach: {events:?}"
+                    );
+
+                    // Replacing the aliased shaft with Create's shaft on the same axis destroys
+                    // and recreates the block entity, so it must re-emit Event::Speed for the
+                    // new blank entity.
+                    let events = with_world(|w| {
+                        apply_change(w, 0, shaft_pos, weathered, create_shaft, false);
+                        let mut events = Vec::new();
+                        w.tick(0, &mut events);
+                        assert_eq!(w.speed(0, shaft_pos), Some(16.0));
+                        events
+                    })
+                    .unwrap();
+                    assert!(
+                        events.iter().any(|e| matches!(
+                            e,
+                            Event::Speed { pos, speed, .. } if *pos == shaft_pos && *speed == 16.0
+                        )),
+                        "distinct block aliasing the same Create block must re-emit Speed: {events:?}"
+                    );
+                });
+            },
+        );
+    }
+
+    static COPPER_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+    static OTHER_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+
+    /// A copper shaft acting as Create's with the type `mymod:copper`, and another type,
+    /// `mymod:other`, that `acts_as` wasn't given.
+    fn copper_shaft_and_another_type(r: &mut dyn Registrar) {
+        let copper = r
+            .block_entity_type("mymod:copper")
+            .blocks(&["mymod:copper_shaft"])
+            .build();
+        let other = r
+            .block_entity_type("mymod:other")
+            .blocks(&["mymod:copper_shaft"])
+            .build();
+        let _ = COPPER_KIND.set(copper);
+        let _ = OTHER_KIND.set(other);
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
+            Ok(())
+        );
+        super::attach_to_alias(r, &copper);
+    }
+
+    #[test]
+    fn speeds_are_kept_only_by_the_block_entity_type_given_to_acts_as() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{Compound, Tag};
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::speeds_are_kept_only_by_the_block_entity_type_given_to_acts_as",
+            || {
+                const COPPER: &str = "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]";
+                let extra = [(COPPER, 0)];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, copper_shaft_and_another_type);
+                let (kept, other) = ([0, 64, 0], [2, 64, 0]);
+                for (pos, kind) in [(kept, &COPPER_KIND), (other, &OTHER_KIND)] {
+                    s.place(pos, COPPER);
+                    s.set_entity_kind(pos, *kind.get().unwrap());
+                    s.entity_data
+                        .insert(pos, Compound::from([("Custom".into(), Tag::Int(1))]));
+                }
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    for pos in [kept, other] {
+                        super::set_speeds(&mut lv, pos, Some([16.0, 0.0]), Some((16.0, false)));
+                    }
+                    let has_speeds = |pos| s.entity_data[&pos].contains_key(&super::SPEEDS.into());
+                    assert!(has_speeds(kept));
+                    // The other type keeps its own data only: Create's fields aren't written in.
+                    assert!(!has_speeds(other));
+                    assert_eq!(s.entity_data[&other].len(), 1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn draw_turning_draws_aliased_shaft_and_large_cog_with_their_own_state() {
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{
+            BlockEntityDrawContext, BlockState, CubeFace, FluidBoxOptions, FluidStack,
+            ItemDisplayContext, ItemStack, ModelError, ModelPart, ModelRef, RenderTypeRef,
+            TerrainModelOptions, Text, TextFormError,
+        };
+
+        #[derive(Default)]
+        struct Capture(Vec<BlockState>);
+
+        impl BlockEntityDrawContext for Capture {
+            fn push(&mut self) {}
+            fn pop(&mut self) {}
+            fn translate(&mut self, _: [f32; 3]) {}
+            fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+            fn scale(&mut self, _: [f32; 3]) {}
+            fn keep(&mut self) {}
+            fn partial(&self) -> f32 {
+                0.0
+            }
+            fn game_time(&self) -> i64 {
+                0
+            }
+            fn animation_time(&self) -> f64 {
+                0.0
+            }
+            fn light(&self) -> u32 {
+                0
+            }
+            fn set_light(&mut self, _: u32) {}
+            fn level_light(&mut self) {}
+            fn unlit(&mut self, _: bool) {}
+            fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+                true
+            }
+            fn textured_quad(
+                &mut self,
+                _: RenderTypeRef,
+                _: [[f32; 3]; 4],
+                _: [[f32; 2]; 4],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn cube(
+                &mut self,
+                _: [f32; 3],
+                _: [f32; 3],
+                _: [Option<CubeFace<'_>>; 6],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn block(&mut self, state: BlockState) -> bool {
+                self.0.push(state);
+                true
+            }
+            fn item(
+                &mut self,
+                _: &ItemStack,
+                _: ItemDisplayContext,
+                _: Option<f32>,
+                _: i32,
+            ) -> bool {
+                true
+            }
+            fn spin(&mut self, _: [f32; 3], _: [f32; 3], _: f32, _: f32) {}
+            fn still(&mut self) {}
+            fn model(&mut self, _: ModelRef, _: u32) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn terrain_model(
+                &mut self,
+                _: ModelRef,
+                _: TerrainModelOptions<'_>,
+            ) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn text(
+                &mut self,
+                _: &Text,
+                _: [f32; 2],
+                _: u32,
+                _: bool,
+                _: Option<u32>,
+            ) -> Result<f32, TextFormError> {
+                Ok(0.0)
+            }
+            fn text_width(&self, _: &Text) -> f32 {
+                0.0
+            }
+            fn model_part(&mut self, _: &ModelPart, _: &str, _: u32) -> bool {
+                true
+            }
+            fn fluid_box(&mut self, _: &FluidStack, _: [f32; 6], _: FluidBoxOptions) {}
+        }
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::draw_turning_draws_aliased_shaft_and_large_cog_with_their_own_state",
+            || {
+                let extra = [
+                    ("mymod:copper_shaft[axis=x,oxidation=weathered]", 0),
+                    ("create:large_cogwheel[axis=x]", 0),
+                    ("mymod:copper_large_cogwheel[axis=x,oxidation=weathered]", 0),
+                    ("create:part_large_cogwheel_shaftless[facing=east]", 0),
+                    ("create:part_cogwheel_shaft[facing=east]", 0),
+                ];
+                let (s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_copper_shaft_and_large_cog);
+                with_test_world(world, || {
+                    let copper_shaft = s.state("mymod:copper_shaft[axis=x,oxidation=weathered]");
+                    let create_shaft = s.state(SHAFT_X);
+                    let mut cap = Capture::default();
+                    let d = Draw {
+                        slot: 0,
+                        model: Model::Own,
+                        axis: Axis::X,
+                        rpm: 16.0,
+                        phase: 0.0,
+                    };
+                    draw_turning(&mut cap, Block::Shaft, copper_shaft, &d);
+                    assert_eq!(cap.0, vec![copper_shaft]);
+                    assert_ne!(cap.0, vec![create_shaft]);
+
+                    // Aliased large cogwheel draws its own state at large-cog phase, not Create's
+                    // shaftless spruce partial + cog shaft; Create's own still draws both partials.
+                    let copper_large =
+                        s.state("mymod:copper_large_cogwheel[axis=x,oxidation=weathered]");
+                    let info = create_engine::parts::StateInfo {
+                        axis: Some(Axis::X),
+                        ..Default::default()
+                    };
+                    let mut cap = Capture::default();
+                    let aliased_large_cog =
+                        states::aliased(copper_large) == Some(Block::LargeCogwheel);
+                    assert!(aliased_large_cog);
+                    for d in client::draws_from_source(
+                        Block::LargeCogwheel,
+                        &info,
+                        [0, 64, 0],
+                        [16.0, 0.0],
+                        None,
+                    )
+                    .into_iter()
+                    .filter_map(|d| alias_draw(aliased_large_cog, d))
+                    {
+                        draw_turning(&mut cap, Block::LargeCogwheel, copper_large, &d);
+                    }
+                    assert_eq!(cap.0, vec![copper_large]);
+                });
+            },
+        );
     }
 }

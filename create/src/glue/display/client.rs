@@ -18,12 +18,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, DisplayEntity) {
-        crate::create_log!("[create] the display block entity's part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, DisplayEntity) {
+            crate::create_log!("[create] the display block entity's part was refused: {e:?}");
+        }
+    });
 }
 
 /// A board on a client: its lines' sections spinning toward their text.

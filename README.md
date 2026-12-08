@@ -179,6 +179,7 @@ docs/                   Architecture and README media
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how the mod is put together, and how to add to it.
+- [docs/addon-api.md](docs/addon-api.md): how other mods use `create::api`; the plan for what comes next is on #814.
 - [API_GAPS.md](API_GAPS.md): what the port still needs from Sunrise's mod API.
 - [VALIDATION.md](VALIDATION.md): what was checked, on which build, and what was not.
 - [tools/create-fuzz](tools/create-fuzz/README.md): how the engine is compared with Create's Java.

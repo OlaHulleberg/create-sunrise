@@ -32,14 +32,14 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::ItemHatch,
         Block::MetalGirder,
     ] {
-        r.block_part(states::key(block), DecorBlock);
+        states::block_part(r, block, DecorBlock);
     }
     for &block in Block::ALL.iter() {
         if block.name().ends_with("_table_cloth") {
-            r.block_part(states::key(block), TableCloth);
+            states::block_part(r, block, TableCloth);
         }
         if is_sail(block) {
-            r.block_part(states::key(block), Sail);
+            states::block_part(r, block, Sail);
         }
     }
 }

@@ -21,7 +21,7 @@ use super::states;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemStack,
+    BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemKey, ItemStack,
     OnItemUseFirstEvent, PlayerRef, Registrar, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
@@ -37,18 +37,32 @@ pub fn register(r: &mut dyn Registrar) {
         Block::Cogwheel,
         Block::LargeCogwheel,
     ] {
-        r.block_part(states::key(block), Clicked);
+        states::block_part(r, block, Clicked);
     }
     let cog = r.item_key("create:cogwheel");
     r.item_part(cog, CogItem(false));
     let large = r.item_key("create:large_cogwheel");
     r.item_part(large, CogItem(true));
-    r.block_part(states::key(Block::Gearbox), GearboxPick);
+    states::block_part(r, Block::Gearbox, GearboxPick);
 }
 
 /// `GearboxBlock.getCloneItemStack`: a gearbox on a horizontal axis is picked as the vertical
 /// gearbox. (Its drops are the loot table's, which `create-data prepare` gives the same rule.)
 struct GearboxPick;
+
+fn pick_gearbox(host: &dyn crate::platform::Host, state: BlockState) -> Option<ItemStack> {
+    if states::aliased(state).is_some() {
+        return None;
+    }
+    let axis =
+        with_world(|w| w.table.get(states::id(state)?).and_then(|(_, i)| i.axis)).flatten()?;
+    if axis == Axis::Y {
+        return None;
+    }
+    let key =
+        host.item_key(&crate::platform::Identifier::parse("create:vertical_gearbox").ok()?)?;
+    ItemStack::new(key, 1)
+}
 
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for GearboxPick {
@@ -57,18 +71,7 @@ impl crate::platform::BlockPart for GearboxPick {
         host: &dyn crate::platform::Host,
         event: &mut crate::platform::CloneItemStackEvent<'_>,
     ) -> Option<ItemStack> {
-        let axis = with_world(|w| {
-            w.table
-                .get(states::id(event.state)?)
-                .and_then(|(_, i)| i.axis)
-        })
-        .flatten()?;
-        if axis == Axis::Y {
-            return None;
-        }
-        let key =
-            host.item_key(&crate::platform::Identifier::parse("create:vertical_gearbox").ok()?)?;
-        ItemStack::new(key, 1)
+        pick_gearbox(host, event.state)
     }
 }
 
@@ -83,6 +86,20 @@ fn axis_name(a: Axis) -> &'static str {
 fn add(p: [i32; 3], d: Dir) -> [i32; 3] {
     let o = d.offset();
     [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+}
+
+/// `ShaftBlock.pickCorrectShaftType` for `shaft`, a shaft along `axis` going to `pos`: whether
+/// it goes as Create's powered shaft, an engine two blocks off pointing at it
+/// (`PoweredShaftBlock.stillValid`). `SteamEngineBlock.isShaftValid` takes Create's own shaft
+/// only, so another mod's shaft acting as it (`create::api::blocks::acts_as`) goes as itself.
+pub(crate) fn goes_powered(
+    shaft: BlockState,
+    pos: [i32; 3],
+    axis: Axis,
+    engine_at: impl Fn([i32; 3]) -> Option<Dir>,
+) -> bool {
+    states::aliased(shaft).is_none()
+        && create_engine::steam::shaft_for_placement(pos, axis, engine_at) == Block::PoweredShaft
 }
 
 /// The default state of `block` with `props` set.
@@ -175,7 +192,9 @@ fn predict(
     }
     let item = event.click.stack.map(|s| s.item().name(&*host));
     let item = item.as_deref();
-    if matches!(item, Some("create:andesite_casing" | "create:brass_casing")) {
+    if matches!(item, Some("create:andesite_casing" | "create:brass_casing"))
+        && states::aliased(event.state).is_none()
+    {
         return Some(InteractionResult::Success);
     }
     match block {
@@ -212,10 +231,13 @@ impl crate::platform::BlockPart for Clicked {
             with_world(|w| w.table.get(states::id(event.state)?).map(|(b, i)| (b, *i)))
                 .flatten()?;
         let pos = click.pos;
+        // `EncasingRegistry` has encased forms of Create's own shaft and cogs only: another
+        // mod's block acting as one (`create::api::blocks::acts_as`) takes no casing.
+        let encasable = states::aliased(event.state).is_none();
         match block {
             // ShaftBlock.useItemOn: casing, girder, then the shaft line extended.
             Block::Shaft => {
-                if let Some(r) = encase(&mut lv, block, info.axis?, pos, &item) {
+                if encasable && let Some(r) = encase(&mut lv, block, info.axis?, pos, &item) {
                     return Some(r);
                 }
                 let axis = info.axis?;
@@ -233,11 +255,11 @@ impl crate::platform::BlockPart for Clicked {
                     }
                     return Some(InteractionResult::Success);
                 }
-                pole(&mut lv, player, click, &item, axis)
+                pole(&mut lv, player, click, stack.item(), axis)
             }
-            Block::PoweredShaft => pole(&mut lv, player, click, &item, info.axis?),
+            Block::PoweredShaft => pole(&mut lv, player, click, stack.item(), info.axis?),
             // CogWheelBlock.useItemOn: casing.
-            Block::Cogwheel | Block::LargeCogwheel => {
+            Block::Cogwheel | Block::LargeCogwheel if encasable => {
                 encase(&mut lv, block, info.axis?, pos, &item)
             }
             _ => None,
@@ -260,7 +282,15 @@ fn cog_helper(
     } else {
         Block::Cogwheel
     };
-    Some(place_helped(lv, player, click, block, at, new_axis))
+    let placed = lv.host.block_state_default(states::key(block))?;
+    Some(place_helped(
+        lv,
+        player,
+        click,
+        (placed, block),
+        at,
+        new_axis,
+    ))
 }
 
 /// Where a cog item (`large` or small) clicked at `point` on the cog at `pos` goes, and its axis.
@@ -303,11 +333,20 @@ fn pole_target(
             pos,
             axis,
             hit,
+            // `PoleHelper.attachedPoles` through the helper's own predicate: any
+            // `AbstractSimpleShaftBlock` (shafts and cogs, another mod's acting as one too) or
+            // powered shaft along the axis.
             |p| {
                 w.state_at(dim, p)
                     .and_then(|s| w.table.get(s))
                     .is_some_and(|(b, i)| {
-                        matches!(b, Block::Shaft | Block::PoweredShaft) && i.axis == Some(axis)
+                        matches!(
+                            b,
+                            Block::Shaft
+                                | Block::PoweredShaft
+                                | Block::Cogwheel
+                                | Block::LargeCogwheel
+                        ) && i.axis == Some(axis)
                     })
             },
             |p| lv.free(p),
@@ -323,16 +362,18 @@ pub(crate) fn helper_target(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
     point: [f64; 3],
-    item: &str,
+    item: ItemKey,
 ) -> Option<crate::glue::interaction::HelperTarget> {
     let state = lv.block_state(pos)?;
     let (block, info) =
         with_world(|w| w.table.get(states::id(state)?).map(|(b, i)| (b, *i))).flatten()?;
-    let large = match item {
+    let large = match item.name(&*lv.host).as_str() {
         "create:cogwheel" => Some(false),
         "create:large_cogwheel" => Some(true),
-        "create:shaft" => None,
-        _ => return None,
+        _ => {
+            simple_shaft_item(&*lv.host, item)?;
+            None
+        }
     };
     let axis = |a: Axis| vec![("axis", axis_name(a).to_owned())];
     if let Some(large) = large
@@ -341,7 +382,9 @@ pub(crate) fn helper_target(
         return Some((at, axis(new_axis)));
     }
     match block {
-        Block::Shaft | Block::PoweredShaft => {
+        // `getStatePredicate`: the ghost shows on Create's own shafts only, though a click on a
+        // shaft acting as Create's places as one does (`ShaftBlock.useItemOn` is inherited).
+        Block::Shaft | Block::PoweredShaft if states::aliased(state).is_none() => {
             let along = info.axis?;
             pole_target(lv, pos, point, along).map(|at| (at, axis(along)))
         }
@@ -355,39 +398,42 @@ fn pole(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    item: &str,
+    item: ItemKey,
     axis: Axis,
 ) -> Option<InteractionResult> {
-    // `getItemPredicate`: a shaft, cog or large cog (`AbstractSimpleShaftBlock`).
-    let block = match item {
-        "create:shaft" => Block::Shaft,
-        "create:cogwheel" => Block::Cogwheel,
-        "create:large_cogwheel" => Block::LargeCogwheel,
-        _ => return None,
-    };
+    let placed = simple_shaft_item(&*lv.host, item)?;
     let at = pole_target(lv, click.pos, click.hit.point, axis)?;
-    Some(place_helped(lv, player, click, block, at, axis))
+    Some(place_helped(lv, player, click, placed, at, axis))
 }
 
-/// `PlacementOffset.placeInWorld`: the held block at `at` on `axis` (waterlogged in water), its
-/// place sound, one used up outside creative.
+/// `ShaftBlock.PlacementHelper.getItemPredicate`: `item` places an `AbstractSimpleShaftBlock`, a
+/// shaft, cog or large cog, Create's or another mod's acting as one
+/// (`create::api::blocks::acts_as`). Its block's default state and the Create block it is.
+pub(crate) fn simple_shaft_item(
+    host: &dyn crate::platform::Host,
+    item: ItemKey,
+) -> Option<(BlockState, Block)> {
+    let placed = host.block_state_default(host.item_block(item)?)?;
+    let block = with_world(|w| w.table.get(states::id(placed)?).map(|(b, _)| b)).flatten()?;
+    matches!(block, Block::Shaft | Block::Cogwheel | Block::LargeCogwheel)
+        .then_some((placed, block))
+}
+
+/// `PlacementOffset.placeInWorld`: the held block, `placed` (its default state and the Create
+/// block it is), at `at` on `axis` (waterlogged in water), its place sound, one used up outside
+/// creative.
 fn place_helped(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     click: &BlockClick<'_>,
-    block: Block,
+    (placed, block): (BlockState, Block),
     at: [i32; 3],
     axis: Axis,
 ) -> InteractionResult {
     // The pole helper transforms the shaft before writing the placement state.
-    let block = if block == Block::Shaft {
-        with_world(|w| {
-            create_engine::steam::shaft_for_placement(at, axis, |p| w.engine_at(lv.dim, p))
-        })
-        .unwrap_or(block)
-    } else {
-        block
-    };
+    let dim = lv.dim;
+    let powered = block == Block::Shaft
+        && with_world(|w| goes_powered(placed, at, axis, |p| w.engine_at(dim, p))).unwrap_or(false);
     let water = lv
         .block_state(at)
         .and_then(|s| lv.host.block_state_string(s))
@@ -396,7 +442,15 @@ fn place_helped(
         ("axis", axis_name(axis)),
         ("waterlogged", if water { "true" } else { "false" }),
     ];
-    let Some(state) = state_of(&*lv.host, block, &props) else {
+    let facts = lv.host.block_states();
+    let state = if powered {
+        state_of(&*lv.host, Block::PoweredShaft, &props)
+    } else {
+        props
+            .iter()
+            .try_fold(placed, |s, (k, v)| s.with(&facts, k, v).ok())
+    };
+    let Some(state) = state else {
         return InteractionResult::Pass;
     };
     if !lv.set_state(at, state, update_all()) {
@@ -594,4 +648,91 @@ pub fn wrench_used(
         super::items::wrench::rotate_sound(lv, pos);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{goes_powered, pick_gearbox, simple_shaft_item};
+    use crate::glue::states::add_alias;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::Block;
+
+    fn register_copper_gearbox(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(add_alias(r, "mymod:copper_gearbox", Block::Gearbox), Ok(()));
+    }
+
+    #[test]
+    fn gearbox_pick_skips_blocks_acting_as_a_gearbox() {
+        isolated_assembly(
+            "glue::transmission::tests::gearbox_pick_skips_blocks_acting_as_a_gearbox",
+            || {
+                let extra = [
+                    ("create:gearbox[axis=x]", 0),
+                    ("create:gearbox[axis=y]", 1),
+                    ("create:gearbox[axis=z]", 2),
+                    ("mymod:copper_gearbox[axis=x]", 0),
+                    ("mymod:copper_gearbox[axis=y]", 1),
+                    ("mymod:copper_gearbox[axis=z]", 2),
+                ];
+                let (s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_copper_gearbox);
+                with_test_world(world, || {
+                    assert!(pick_gearbox(&s, s.state("create:gearbox[axis=x]")).is_some());
+                    assert!(pick_gearbox(&s, s.state("create:gearbox[axis=y]")).is_none());
+                    assert!(pick_gearbox(&s, s.state("mymod:copper_gearbox[axis=x]")).is_none());
+                });
+            },
+        );
+    }
+
+    fn register_copper_shaft(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(add_alias(r, "mymod:copper_shaft", Block::Shaft), Ok(()));
+    }
+
+    /// `ShaftBlock.PlacementHelper` takes any `AbstractSimpleShaftBlock` item, another mod's
+    /// shaft acting as Create's included, and places that block. `pickCorrectShaftType` makes
+    /// Create's shaft in front of an engine a powered one, but not another mod's.
+    #[test]
+    fn shaft_items_take_blocks_acting_as_creates_and_engines_power_only_creates() {
+        use crate::glue::trains::test_server::SHAFT_X;
+        use crate::platform::Identifier;
+        use crate::platform::prelude::ItemsHost as _;
+        use create_engine::kinetics::{Axis, Dir};
+        isolated_assembly(
+            "glue::transmission::tests::shaft_items_take_blocks_acting_as_creates_and_engines_power_only_creates",
+            || {
+                const COPPER: &str = "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]";
+                let extra = [(COPPER, 0)];
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_copper_shaft);
+                let item =
+                    |s: &TestServer, id: &str| s.item_key(&Identifier::parse(id).unwrap()).unwrap();
+                let (create, copper) = (s.state(SHAFT_X), s.state(COPPER));
+                // The diamond stands in for the other mod's shaft item.
+                let (shaft_item, copper_item) =
+                    (item(&s, "create:shaft"), item(&s, "minecraft:diamond"));
+                s.block_items.push((create.block(), shaft_item));
+                s.block_items.push((copper.block(), copper_item));
+                with_test_world(world, || {
+                    assert_eq!(
+                        simple_shaft_item(&s, shaft_item),
+                        Some((create, Block::Shaft))
+                    );
+                    assert_eq!(
+                        simple_shaft_item(&s, copper_item),
+                        Some((copper, Block::Shaft))
+                    );
+                    let connector = item(&s, "create:belt_connector");
+                    assert_eq!(simple_shaft_item(&s, connector), None);
+
+                    // An engine two blocks north of the shaft, pointing south at it.
+                    let engine_at = |q: [i32; 3]| (q == [0, 64, 1]).then_some(Dir::South);
+                    assert!(goes_powered(create, [0, 64, 3], Axis::X, engine_at));
+                    assert!(!goes_powered(copper, [0, 64, 3], Axis::X, engine_at));
+                    assert!(!goes_powered(create, [5, 64, 3], Axis::X, engine_at));
+                });
+            },
+        );
+    }
 }

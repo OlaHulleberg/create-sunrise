@@ -30,13 +30,13 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::LargeCogwheel,
         Block::FluidPipe,
     ] {
-        r.block_part(states::key(block), Bracketed);
+        states::block_part(r, block, Bracketed);
     }
-    if let Some(kind) = kinetics::kind()
-        && let Err(e) = r.block_entity_part(&kind, BracketEntity)
-    {
-        crate::create_log!("[create] the bracket drawing part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, BracketEntity) {
+            crate::create_log!("[create] the bracket drawing part was refused: {e:?}");
+        }
+    });
 }
 
 /// `FluidPropagator.getStraightPipeAxis` of a fluid pipe's state: the axis of its only two open

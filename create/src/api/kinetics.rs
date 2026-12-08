@@ -259,6 +259,9 @@ pub enum RegisterPartError {
     ReservedNamespace { block: String },
     /// The game refused Create's part on the block entity type.
     BlockEntityPart(BlockEntityPartError),
+    /// The block acts as one of Create's ([`acts_as`](super::blocks::acts_as)), or its block
+    /// entity type is that of a block that does: a type has Create's kinetic parts one way only.
+    ActsAsCreate { block: String },
 }
 
 impl std::fmt::Display for RegisterPartError {
@@ -273,6 +276,12 @@ impl std::fmt::Display for RegisterPartError {
             }
             Self::BlockEntityPart(e) => {
                 write!(f, "Create's part on the block entity type was refused: {e}")
+            }
+            Self::ActsAsCreate { block } => {
+                write!(
+                    f,
+                    "`{block}` or its block entity type acts as one of Create's blocks"
+                )
             }
         }
     }
@@ -312,12 +321,17 @@ pub fn register_part(
     part: PartFn,
 ) -> Result<(), RegisterPartError> {
     claimable(block)?;
+    if crate::glue::states::is_alias_name(block) || crate::glue::kinetics::is_kind(Some(*kind)) {
+        return Err(RegisterPartError::ActsAsCreate {
+            block: block.to_owned(),
+        });
+    }
     crate::glue::addon_parts::register(r, block, kind, part)
         .map_err(RegisterPartError::BlockEntityPart)
 }
 
 /// Whether another mod may register a part for `block`.
-fn claimable(block: &str) -> Result<(), RegisterPartError> {
+pub(super) fn claimable(block: &str) -> Result<(), RegisterPartError> {
     let invalid = || RegisterPartError::InvalidId {
         block: block.to_owned(),
     };

@@ -518,10 +518,10 @@ impl Subsystem for Stock {
             Block::RedstoneRequester,
             Block::StockTicker,
         ] {
-            r.block_part(states::key(b), StockBlock);
+            states::block_part(r, b, StockBlock);
         }
-        r.block_part(states::key(Block::FactoryGauge), gauge::Collision);
-        r.block_part(states::key(Block::RedstoneRequester), RequesterPlacement);
+        states::block_part(r, Block::FactoryGauge, gauge::Collision);
+        states::block_part(r, Block::RedstoneRequester, RequesterPlacement);
         for item in [
             "create:stock_link",
             "create:stock_ticker",
@@ -554,11 +554,11 @@ impl Subsystem for Stock {
                 crate::create_log!("[create] the logistics networks attachment was refused: {e:?}")
             }
         }
-        if let Some(kind) = super::kinetics::kind()
-            && let Err(e) = r.block_entity_part(&kind, gauge_client::GaugeDraw)
-        {
-            crate::create_log!("[create] the factory gauge's drawing part was refused: {e:?}");
-        }
+        super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, gauge_client::GaugeDraw) {
+                crate::create_log!("[create] the factory gauge's drawing part was refused: {e:?}");
+            }
+        });
     }
 
     fn synced_keys(&self) -> &'static [&'static str] {

@@ -20,7 +20,7 @@
 
 use super::super::persist;
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
-use super::super::states::{self, key};
+use super::super::states;
 use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
@@ -95,10 +95,10 @@ pub(super) fn register(r: &mut dyn Registrar) {
         Block::RopePulley,
         Block::ElevatorPulley,
     ] {
-        r.block_part(key(b), LiftPart(b));
+        super::super::states::block_part(r, b, LiftPart(b));
     }
-    r.block_part(key(Block::RedstoneContact), ContactPart);
-    r.block_part(key(Block::ElevatorContact), ContactPart);
+    super::super::states::block_part(r, Block::RedstoneContact, ContactPart);
+    super::super::states::block_part(r, Block::ElevatorContact, ContactPart);
 }
 
 /// `DimensionType.natural`: the overworld's clocks, not the Nether's and the End's (they run 24

@@ -37,7 +37,7 @@ fn placed_elsewhere(block: Block) -> bool {
 pub fn register(r: &mut dyn Registrar) {
     for &block in Block::ALL.iter() {
         if !placed_elsewhere(block) {
-            r.block_part(states::key(block), Placement);
+            states::block_part(r, block, Placement);
         }
     }
     let vault = r.item_key("create:item_vault");
@@ -249,17 +249,19 @@ impl BlockPart for Placement {
             default
         };
         let placement = placed_state(block, default, water, pos, ctx, &set, &neighbours);
+        // `ShaftBlock.pickCorrectShaftType`; another mod's shaft acting as Create's is placed
+        // as itself.
         if let (Block::Shaft, Some(Some(shaft))) = (block, placement)
             && let Some((_, info)) = states::level_info(level, shaft)
             && let Some(axis) = info.axis
-            && create_engine::steam::shaft_for_placement(pos, axis, |p| {
+            && crate::glue::transmission::goes_powered(shaft, pos, axis, |p| {
                 let (block, info) = info_at(p)?;
                 (block == Block::SteamEngine).then_some(())?;
                 Some(create_engine::steam::connected_direction(
                     info.face?,
                     info.facing?,
                 ))
-            }) == Block::PoweredShaft
+            })
             && let Some(powered) = level.block_state_default(states::key(Block::PoweredShaft))
         {
             let powered = set(powered, "axis", axis_name(axis));

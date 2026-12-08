@@ -202,6 +202,11 @@ API, and remove it once the API has it and the port uses it.
   (`map_decoration_types` notes); a map could hold more than 256 tracked decorations in total. Create's
   mixin counts every decoration whose type tracks, banners included
   ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). Not filed.
+- **The blocks a block entity type was built for, at registration**: `create::api::blocks::acts_as` takes a block and
+  a block entity type, and can't check that the type lists the block: the registrar's type handle doesn't give its
+  blocks back. Upstream the check is the type system's: an addon's block entity extends `KineticBlockEntity` and its
+  block's `getBlockEntityType` returns it. The port warns in the game's log, once per block, when a block acting as
+  Create's has a block entity of another type (it turns, but isn't saved or drawn as Create's). Not filed.
 
 ## Client
 

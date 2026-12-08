@@ -5,6 +5,7 @@
 //! calling `create::api`. Each item names the Create method it ports. An addition keeps
 //! [`VERSION`]; a change that breaks a caller raises it.
 
+pub mod blocks;
 pub mod kinetics;
 
 /// The version of this API.

@@ -120,12 +120,11 @@ thread_local! {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let Some(kind) = kinetics::kind() else {
-        return;
-    };
-    if let Err(e) = r.block_entity_part(&kind, Listen) {
-        crate::create_log!("[create] the ambience's block entity part was refused: {e:?}");
-    }
+    kinetics::on_kind(r, |r, kind| {
+        if let Err(e) = r.block_entity_part(kind, Listen) {
+            crate::create_log!("[create] the ambience's block entity part was refused: {e:?}");
+        }
+    });
 }
 
 pub(super) fn client_reset() {

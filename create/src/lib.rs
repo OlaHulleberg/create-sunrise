@@ -54,13 +54,13 @@ impl Hooks for Create {
         glue::packages::riding::register(r);
 
         for &block in create_engine::Block::ALL.iter() {
-            r.block_part(states::key(block), CreateBlock);
+            states::block_part(r, block, CreateBlock);
         }
         for &block in create_engine::Block::ALL
             .iter()
             .filter(|&&b| create_engine::weak_power::refuses(b))
         {
-            r.block_part(states::key(block), NoWeakPower);
+            states::block_part(r, block, NoWeakPower);
         }
         glue::net::register(r, SUBSYSTEMS);
         for s in SUBSYSTEMS {

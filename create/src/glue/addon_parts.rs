@@ -61,6 +61,19 @@ pub fn register(
     Ok(())
 }
 
+/// Whether block id `block` is registered with its part.
+pub(crate) fn is_registered_id(block: &str) -> bool {
+    part_fn(block).is_some()
+}
+
+/// Whether Create's part is attached to block entity type `kind`.
+pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
+    ATTACHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(kind)
+}
+
 fn part_fn(block: &str) -> Option<PartFn> {
     let parts = PARTS.read().unwrap_or_else(|e| e.into_inner());
     parts.iter().find(|(b, _)| b == block).map(|(_, f)| *f)

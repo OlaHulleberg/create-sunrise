@@ -866,6 +866,9 @@ impl Landing for Keeping<'_, '_> {
     fn with_waterlogged(&self, state: u32, water: bool) -> u32 {
         self.cells.with_waterlogged(state, water)
     }
+    fn shaft_type(&self, p: [i32; 3], state: u32) -> u32 {
+        self.cells.shaft_type(p, state)
+    }
     fn destroy(&mut self, p: [i32; 3]) -> bool {
         self.cells.destroy(p)
     }
@@ -893,6 +896,11 @@ trait Landing {
     fn fit(&mut self, p: [i32; 3], state: u32) -> u32;
     /// Set waterlogging from the destination snapshot without reading the world.
     fn with_waterlogged(&self, state: u32, water: bool) -> u32;
+    /// `if (AllBlocks.SHAFT.has(state)) state = ShaftBlock.pickCorrectShaftType(..)`: Create's
+    /// shaft landing in front of a steam engine lands as a powered shaft.
+    fn shaft_type(&self, _p: [i32; 3], state: u32) -> u32 {
+        state
+    }
     /// `Level.destroyBlock(p, true)`; false when the block was not broken.
     fn destroy(&mut self, p: [i32; 3]) -> bool;
     /// `Level.setBlock(p, state, flags)`; false when nothing was placed.
@@ -919,7 +927,7 @@ fn land_blocks(
                 world.drop_block(p, state);
                 continue;
             }
-            let placed = world.with_waterlogged(state, dest.water_source);
+            let placed = world.with_waterlogged(world.shaft_type(p, state), dest.water_source);
             if world.set(p, placed) {
                 written.insert(p);
             } else {
@@ -975,6 +983,47 @@ impl Landing for Cells<'_, '_> {
             return state;
         };
         num(super::server::with_waterlogged(&*self.lv.host, s, water))
+    }
+
+    /// Only Create's own shaft (`AllBlocks.SHAFT.has`): another mod's shaft acting as it lands
+    /// as itself.
+    fn shaft_type(&self, p: [i32; 3], state: u32) -> u32 {
+        let Some(s) = unnum(state) else {
+            return state;
+        };
+        if s.block() != states::key(Block::Shaft) {
+            return state;
+        }
+        let Some((_, info)) = create_info(state) else {
+            return state;
+        };
+        let Some(axis) = info.axis else {
+            return state;
+        };
+        let dim = self.lv.dim;
+        let powered = with_world(|w| {
+            crate::glue::transmission::goes_powered(s, p, axis, |q| w.engine_at(dim, q))
+        })
+        .unwrap_or(false);
+        if !powered {
+            return state;
+        }
+        // `PoweredShaftBlock.getEquivalent`: axis and waterlogging kept.
+        let props = [
+            (
+                "axis",
+                match axis {
+                    Axis::X => "x",
+                    Axis::Y => "y",
+                    Axis::Z => "z",
+                },
+            ),
+            (
+                "waterlogged",
+                if info.waterlogged { "true" } else { "false" },
+            ),
+        ];
+        state_with(&*self.lv.host, "create:powered_shaft", &props).unwrap_or(state)
     }
 
     fn destroy(&mut self, p: [i32; 3]) -> bool {
@@ -1667,6 +1716,60 @@ mod tests {
         assert_eq!(read(0.0), Some(0.0));
         assert_eq!(read(2.5), Some(2.5));
         assert_eq!(saved_limit(&Compound::new()), None);
+    }
+
+    fn copper_shaft(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
+            Ok(())
+        );
+    }
+
+    /// `Contraption.addBlocksToWorld`: `if (AllBlocks.SHAFT.has(state))` the shaft lands through
+    /// `pickCorrectShaftType`, a powered shaft in front of a steam engine. Another mod's shaft
+    /// acting as Create's lands as itself.
+    #[test]
+    fn a_landing_shaft_is_powered_in_front_of_an_engine_only_if_it_is_creates() {
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_landing_shaft_is_powered_in_front_of_an_engine_only_if_it_is_creates",
+            || {
+                const ENGINE: &str =
+                    "create:steam_engine[face=wall,facing=south,waterlogged=false]";
+                const POWERED: &str = "create:powered_shaft[axis=x,waterlogged=false]";
+                const COPPER: &str = "mymod:copper_shaft[axis=x,oxidation=bare,waterlogged=false]";
+                let extra = [(ENGINE, 0), (POWERED, 0), (COPPER, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, copper_shaft);
+                with_test_world(world, || {
+                    // Each engine on a south wall drives the cell two blocks south of it.
+                    let engine = s.state(ENGINE);
+                    for at in [[0, 64, 1], [4, 64, 1]] {
+                        assert!(s.level().set_state(at, engine, update_all()));
+                    }
+                    let (create_at, copper_at) = ([0, 64, 3], [4, 64, 3]);
+                    let (create, copper) = (s.state(SHAFT_X), s.state(COPPER));
+                    let landed = put_back_blocks_with_flags(
+                        &mut s.level(),
+                        &[(create_at, num(create)), (copper_at, num(copper))],
+                        update_all(),
+                    );
+                    assert_eq!(landed.len(), 2);
+                    assert_eq!(s.blocks[&create_at], s.state(POWERED));
+                    assert_eq!(s.blocks[&copper_at], copper);
+                    // Away from an engine, Create's shaft lands as it is.
+                    let away = [8, 64, 3];
+                    put_back_blocks_with_flags(
+                        &mut s.level(),
+                        &[(away, num(create))],
+                        update_all(),
+                    );
+                    assert_eq!(s.blocks[&away], create);
+                });
+            },
+        );
     }
 
     #[test]

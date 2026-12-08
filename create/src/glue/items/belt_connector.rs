@@ -38,6 +38,7 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
     let level = host.level(host.dimension())?;
     let shaft = level
         .block_state(&*host, event.pos)
+        .filter(|&state| states::aliased(state).is_none())
         .and_then(|state| super::super::client_state(&*host, state))
         .is_some_and(|(block, info)| block == Block::Shaft && info.axis.is_some());
     Some(if shaft {
@@ -57,8 +58,14 @@ impl bc::Ground for Ground<'_, '_> {
         self.lv.is_loaded(pos)
     }
 
+    /// `ShaftBlock.isShaft`: Create's own shaft (`AllBlocks.SHAFT.has`), not another mod's
+    /// block acting as it (`create::api::blocks::acts_as`).
     fn shaft(&self, pos: [i32; 3]) -> Option<Axis> {
-        let state = self.lv.block(pos);
+        let state = self.lv.block_state(pos)?;
+        if states::aliased(state).is_some() {
+            return None;
+        }
+        let state = states::id_or_none(state);
         with_world(|w| match w.table.get(state) {
             Some((Block::Shaft, info)) => info.axis,
             _ => None,

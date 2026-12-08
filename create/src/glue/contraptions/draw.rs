@@ -77,18 +77,20 @@ impl Subsystem for Drawing {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        let Some(kind) = super::super::kinetics::kind() else {
+        if super::super::kinetics::kind().is_none() {
             crate::create_log!(
                 "[create] contraptions: the kinetic block entity type is not registered yet"
             );
             return;
-        };
-        if let Err(e) = r.block_entity_part(&kind, StructurePart) {
-            crate::create_log!("[create] the contraption drawing part was refused: {e:?}");
         }
-        if let Err(e) = r.block_entity_part(&kind, actor_draw::PlacedActors) {
-            crate::create_log!("[create] the actors' drawing part was refused: {e:?}");
-        }
+        super::super::kinetics::on_kind(r, |r, kind| {
+            if let Err(e) = r.block_entity_part(kind, StructurePart) {
+                crate::create_log!("[create] the contraption drawing part was refused: {e:?}");
+            }
+            if let Err(e) = r.block_entity_part(kind, actor_draw::PlacedActors) {
+                crate::create_log!("[create] the actors' drawing part was refused: {e:?}");
+            }
+        });
     }
 
     fn world_closed(&self) {

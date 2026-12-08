@@ -22,7 +22,7 @@ pub(super) const BLOCKS: [Block; 3] = [
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for block in BLOCKS {
-        r.block_part(states::key(block), Scaffolding);
+        states::block_part(r, block, Scaffolding);
     }
 }
 
