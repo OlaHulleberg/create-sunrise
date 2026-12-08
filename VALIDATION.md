@@ -13,6 +13,324 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## `create::api`: other mods' blocks as kinetic parts (branch `addon-api-kinetic-parts`), in game on Dev `814d486`
+
+### Round 3: the second review of #816
+
+The review found that a network's stress and capacity can go wrong around a chunk load and stay wrong: a stress change
+between a part's load and Create's first tick counted it twice, and a motor that loaded at a new speed left the old
+figures counted. The changes:
+- An addon part loads as it was saved: Create saves the part as its network counted it (`create:part`, its shape and
+  figures) with its kinetic state, and the loaded part takes that, with the stress figures the saved network counted.
+  Addon generators are `Placement` again, not `EveryLoad`.
+- The part its mod gives now, and any change to it (`refresh`, a block change, a contraption), waits while its network
+  may still hold saved parts that haven't had their first tick: the part itself was loaded and hasn't ticked, or a
+  saved part loaded since the last solve's walk (`Kinetics::change_addon_part`, `restore_addon_part`). The solve
+  applies it after its walk, in order with any later change. Changes made while nothing is loading apply at once, as
+  before.
+- A save without `create:part` (none was made by a merged build) loads with the part its mod gives now, at its saved
+  speed if nothing drove it.
+- `RegisterPartError` prints the SDK's error with `Display`.
+- The contraption's `replace_data` asks the addon's mod again only where Create's world holds a part and no Create
+  block: two lookups for any other block entity, and no state string.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (exit 0, the same warnings as main) |
+| `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (564 glue tests: 2 new) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1464 + 1 engine tests: 4 new) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| Four mods depending on `create`: Round 2's three and the new probe below | `cargo sunrise-mod check --with <this branch>/create` | Pass |
+| `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests) |
+
+`worlds_without_another_mods_part_solve_as_before` still gives `0x61bc07dd5bc88b79`.
+
+New tests, each checking the network's totals:
+- Engine, in `world`:
+  - `another_mods_load_changing_as_its_chunk_loads_is_counted_once`: a 16 RPM motor (8 SU per RPM), a shaft and a load
+    whose impact goes between 2 and 3 every tick, the first change before Create's first tick after each load; saved
+    and loaded 3 times, in both load orders. The stress is the load's impact times 16 and the capacity 128 after
+    every tick.
+  - `another_mods_motor_loading_at_a_new_speed_leaves_right_totals`: the motor saved and loaded at −16, 8, 32, 16 and
+    −4 RPM in turn with a load of 6 SU per RPM, in both orders, read after 20 ticks and again after 200.
+  - `another_mods_parts_changing_shape_or_capacity_across_loads_leave_right_totals`: the motor's capacity, shape (a
+    shaft end, then a shaft through) and speed changed while unloaded.
+  - `another_mods_parts_changing_at_random_across_loads_keep_right_totals`: 200 seeded runs of 60 steps, each step a
+    random shape, speed, capacity or impact, some made while unloaded and loaded in either order, some in the tick of
+    a load. After each step the parts are the ones the mods gave, nothing broke, and the network's stress and capacity
+    are each part's figure at its speed, once, as cached on the part and as summed by the network. Run once at 3,000
+    runs: pass.
+- API: `an_addon_motor_loading_at_a_new_speed_counts_its_network_once`, the same through the glue's save
+  (`write_addon_fields`) and load (`restore_addon_state`), with the part it turns saved too, in both orders, saved and
+  loaded five times. Glue: `create:part` round-trips, and a value out of range or a figure that isn't finite or is past
+  the limit isn't read.
+
+Run on `79e43922` (the tests added there, the glue load without `restore_addon_part`), all four engine tests and the
+API test fail: 192 of 128 SU, overstressed, where 96 of 128 is right; a stress of 48 where 32 is right; a capacity of
+128 where 64 is right; a stress of 48 of 128 in the first random run where 24 is right; and the API's 32 where 16 is
+right. The random test first failed on this branch before `create:part` was
+saved (only the generated speed then): a motor whose shape and capacity both changed while unloaded kept a stale
+capacity of 256 on its own part, which the next save carried into the network. Saving the whole part fixed it.
+
+In game, single player on this branch's build (same machine as below), a fourth probe (not committed),
+`create-api-probes/reload`, in two runs of one world each. Each line is a motor (8 SU per RPM), Create's shaft and a
+load, in forceloaded chunks:
+- I: a 16 RPM motor and a load whose own block entity ticker sets its impact between 2 and 3 and calls `refresh` every
+  tick, in the level's walk. The second run added I2, the same load changed from `level_tick_pre`, before the walk,
+  and I3, changed by the motor's own ticker, as an alternator would.
+- J: a load of 6 SU per RPM and a motor whose speed is a setting of its mod's, changed while the chunks are unloaded:
+  16, then −16, 64, 16, 8 and −32. The first run had J1 (the motor placed first) and J2 (placed last). The second had
+  six lines, the motor first or last and at either end, in two chunks.
+
+The chunks were unloaded (`forceload remove`) and loaded again (`forceload add`) every 100 ticks, five times. Each
+line's speeds, stress and capacity were read every 10 ticks and on each of the first 5 ticks after each load, and
+checked by `check-K.py`:
+
+| Case | This branch | `79e43922` |
+|---|---|---|
+| I, every reading, five loads (the first run went on to about 10,600 ticks) | 16 RPM, stress the load's impact that tick times 16 (32 or 48), capacity 128 | The same |
+| I2, the first tick after each load | As above | The stress a tick behind (32 where the impact was already 3), right from the next tick |
+| I3, and I2 after that tick | As above | The same as this branch |
+| Every J line at each new speed, from the first tick after the load | That speed on all three, stress 6 and capacity 8 per RPM of it (96 of 128, 384 of 512, 96 of 128, 48 of 64, 192 of 256), never overstressed | The same as this branch |
+| Unloaded | `None` | `None` |
+
+On this branch: 4,641 readings in the first run and 693 in the second, each as expected. On `79e43922`: 240 and 585,
+all as expected but those five I2 readings. So in game, these probes didn't open the window the engine tests show
+on the old code (a part changed before its own first tick after a load, or a speed change reaching parts before
+theirs): the old code's totals didn't grow there. The fix is shown by the engine and API tests above, and the game
+shows the fixed branch right in every case. No panic or error in any of the four logs.
+
+
+### Round 2: the review of #816
+
+The changes:
+- A part that changes while it runs now changes the way Create's own block entity does:
+  - A new shape (shafts, cogs, a gearbox) leaves the network first and joins again on its next tick, as
+    `KineticBlockEntity.switchToBlockState`.
+  - A new generated speed alone goes through `GeneratorBlockEntity.updateGeneratedRotation`.
+  - New stress figures alone update the network in place, as `updateCapacityFor` and `updateStressFor`, with no
+    detach and no flicker.
+- An addon generator loads at the speed its mod gives now (`EveryLoad`, as `CreativeMotorBlockEntity`), not at its
+  saved one.
+- Figures are limited to ±`FIGURE_LIMIT` (1,000,000), and stress figures below 0 count as 0.
+- `register_part` refuses an id that isn't `namespace:path`, and the `create` and `minecraft` namespaces. It returns
+  `RegisterPartError`, which is `#[non_exhaustive]`.
+- A part the solver breaks leaves nothing behind: no entry in the block-entity walk or the column.
+- A contraption that puts an addon block back with its data asks the addon's mod for the part again.
+- `PartQuery::data`'s doc lists `Freezes`.
+- Found by this round's probe on the old code: two `register_part` calls with one block entity type (two blocks of
+  one type, which the docs invite, or a block registered twice) attached Create's part to that type twice. The SDK
+  then refused the game's start ("`AddonKinetics` is attached to `apiprobe:motor` twice"). Create's part is now
+  attached once a type.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (562 glue tests: 553 + 8 in `api::kinetics` + 1 in `glue::addon_parts`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1460 + 1 engine tests: 1443 + 17 in `world`) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| Three mods depending on `create` | `cargo sunrise-mod check --with <this branch>/create` | Pass |
+| `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests) |
+
+`worlds_without_another_mods_part_solve_as_before` still gives `0x61bc07dd5bc88b79`.
+
+New engine tests, each also run on the code before this round:
+- a running motor turned to another face;
+- its stress figures changed;
+- a load's impact changed every tick for 400 ticks, its flicker score still 0;
+- a driven motor turned away, at −8 on the far face and at 4 facing up;
+- a large cog that loses its cog;
+- a motor loaded after its mod's speed changed;
+- a motor stopped and started in place;
+- a driven load that changes shape;
+- a column unloaded and loaded;
+- a state that isn't a part, and back;
+- a part the solver breaks.
+
+Six of them fail on the old `set_addon_part`. The load test fails with `Placement`. The API's load test fails without
+`EveryLoad`. The API also tests the limits and the refused ids.
+
+In game, single player on this branch's build (same machine as below), a third probe (not committed) in one world.
+Its motor (`apiprobe:motor`, and `apiprobe:motor2` of the same block entity type) is a shaft end at its data's `rpm`
+(or exactly `gen`) with `cap` SU per RPM; its load has `impact` SU per RPM. The readings are from the log, 20 ticks
+after each change unless the line says otherwise.
+
+| Case | Result |
+|---|---|
+| `register_part` with `create:shaft`, `minecraft:furnace`, `motor`, `apiprobe:`, `:motor`, `Apiprobe:motor`, `apiprobe:mo tor` | Each refused: the first two "in a namespace another mod can't register parts in", the rest "not a namespaced block id" |
+| Then `apiprobe:motor` twice and `apiprobe:motor2`, all with the motor's block entity type, and `apiprobe:load` | `Ok(())` each; the game starts, and `motor2` placed with a shaft turns it at 32 |
+| A lone motor at 32 RPM facing east, shafts east (axis x) and above (axis y); `/setblock` to `facing=up`, then back | Motor, east, above: `32, 32, 0`; turned up `32, 0, 32`; back `32, 32, 0` |
+| A motor at `gen` 16 driving a shaft into a motor at `gen` 8 facing it; the driven one turned east at −8, then up at 4 | `16, 16, 16`; then `16, 16, -8`; then `16, 16, 4`; never broken |
+| A motor and a load of 16 SU per RPM at 32 RPM; `cap` 4, 32, 1, 8, 32 with `refresh` | Overstressed (512 of 128); 512 of 1024 at 32 RPM; over (512 of 32); over (512 of 256); 512 of 1024 at 32 RPM |
+| The same line, the load's `impact` between 1 and 2 with `refresh` every tick for 400 ticks | 32 RPM at every reading (every 50 ticks), the load still there at the end, 64 of 256 |
+| A 512 RPM motor (`setblock … {rpm:512}`) put on the end of a creative motor's line, 9 times | Gone within a tick each time (the cell air, the read `None`), the line at 16; a load put there afterwards turns at 16 (256 SU) |
+| A motor at `rpm` 48 and a load at `impact` 4 at x 4000, `forceload remove`, then `forceload add` | 48 RPM, 192 of 384; unloaded: `None` on all three and the block unreadable; loaded again: 48 RPM, 192 of 384 |
+| The same, its `rpm` set to 24 with no `refresh` the tick before `forceload remove` (a third run) | Still 48 until the unload, saved at 48; loaded again at 24 on all three, 96 of 192: the speed its mod gives now |
+| A motor at `rpm` 64 pushed one block by a mechanical piston | The piston `extended`, the motor in its new cell, at 64 RPM (capacity 512) |
+
+No panic or error in the log (only the narrator's missing `libflite`).
+
+The same probe on the commit before this round (`7f688c2`), with a copy that skips the refused ids and registers
+`apiprobe:motor` once (so `motor2` isn't a part there). With the full probe, that commit's game refused to start, as
+above.
+
+| Case | On `7f688c2` |
+|---|---|
+| The lone motor turned up | `0, 0, 0` and capacity 0, and still 0 after it was turned back east |
+| The driven motor turned east at −8 | Destroyed (the read `None`; the later `merge_data` found no block entity) |
+| The capacity changes | Capacity 0 and everything at 0 from the first change on, even at `cap` 32 |
+| The load's impact changed every tick | Destroyed by t=350; the cell air at the end |
+| The 512 RPM motor | As on this branch: gone each time, the line at 16, a load afterwards at 16 |
+| The chunk unloaded and loaded | As on this branch, at 48 |
+| The `rpm` 24 set with no `refresh`, then the reload | 48: the saved speed, not its mod's |
+| The pushed motor at `rpm` 64 | 64, as on this branch: this case doesn't show the contraption's `refresh` is needed |
+
+No panic or error in these logs either.
+
+### Round 1
+
+On main at #815 (`32530f5`), with the same machine, toolchain and SDK. This branch takes #815's review changes as they
+are: the server's `speed` and `face_speed` take the server host, and `Stress.impact` is `Stress.applied`. The checks
+below are from after the rebase onto `32530f5`, whose tree is the one #815's branch had when the in-game runs below
+were made.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (558 glue tests: 553 + 5 in `api::kinetics`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1449 + 1 engine tests: 1443 + 6 in `world`: five `another_mods_part_*` and `worlds_without_another_mods_part_solve_as_before`) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| A mod depending on `create` | `cargo sunrise-mod check --with <this branch>/create`, registering a block of its own with `register_part` and calling `refresh` | Pass |
+| `tools/create-data/` | `cargo +1.99.1 run --locked -- registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
+
+The unit tests cover the engine's side and the API's:
+- The engine: another mod's part turns Create's shafts, changes in place, stops what it turned when it goes, leaves
+  with its column, and, placed after the level's block-entity walk, turns on its next turn. An addon load of 128 SU on
+  an addon motor's 64 overstresses the network (speed 0 on all three parts), and a smaller impact frees it.
+- The API: each `KineticPart` builder is the engine part Create builds for its own block of that shape; figures that
+  aren't finite count as 0; a network mixing the two reads as Create's own.
+- Data the addon rewrote: a save after the addon dropped Create's keys, or left them stale, writes them again from the
+  live state and keeps the addon's own key, and a world loads from them turning as before. A load with no keys, a
+  `KineticState` that isn't a compound, or one with nothing readable in it, doesn't panic, and the part turns again on
+  the next solve.
+
+The hooks between them (`block_changed`, the block entity's load and save, `refresh`) were not exercised: the SDK's
+fake host answers no block names.
+
+Worlds without another mod's part solve exactly as on main:
+- `worlds_without_another_mods_part_solve_as_before` runs a build of Create's own blocks for 40 game ticks, with two
+  lines of motors meeting head-on, a shaft broken and put back, and a motor taken away. It hashes every part's speed,
+  network and overstress after each tick, and every event. The expected hash, `0x61bc07dd5bc88b79`, is what the same
+  run gives on main's engine (`0df36eb`). It also checks that a world where another mod's part came and went gives
+  the same hash.
+- At scale, with the scratch binary below: the 32,768-block build, run for 200 ticks with a shaft broken or put back
+  each tick, hashes every part's speed, network and overstress and every event to `0x593e3bdcb2dd2cc3` on both main's
+  engine and this branch's.
+
+What it costs a game with no part of another mod's: each block change reads one flag twice, and the level's
+block-entity walk looks for a part only at a position with no state of Create's, which only another mod's part puts
+there. Timed in the engine alone with a scratch binary (not committed): 256 lines of a creative motor and 63 shafts on
+two heights (32,768 kinetic blocks), one shaft broken or put back each tick, then the block-entity walk and `tick`;
+2,000 ticks a round, ten rounds alternating main's engine and this branch's on one pinned core.
+
+| Per game tick | Main | This branch |
+|---|---|---|
+| Mean (median of the rounds) | 4.85 ms (rounds 4.79 to 4.98) | 4.88 ms (4.79 to 4.94), +0.6% |
+| Median (median of the rounds) | 4.75 ms (4.69 to 4.78) | 4.77 ms (4.69 to 4.83), +0.4% |
+
+The difference is smaller than the spread between rounds.
+
+Runs on 2026-12-07 of Dev `dev-2026-12-02-814d486` on Linux x86_64 (AMD Ryzen 5 5600X), on the branch from #809
+(`dfeee7e`) and again after the rebase onto #812 (`0df36eb`): a dedicated server exported by `sunrise-launcher` 1.4.1 (`native-build --server-output`), with this branch's `create/` and a probe mod built
+together. The probe declares `apiprobe:motor` (a shaft end on its facing, the block entity's `rpm` or 32, 8 stress
+units of capacity per RPM) and registers it. At tick 40 it sets a shaft (axis x) at 1 100 0, a gearbox (axis y) at
+2 100 0 and the motor facing east at 0 100 0, then logs the reads every 20 ticks.
+
+| Case | Result |
+|---|---|
+| `register_part` as the game starts | `Ok(())` |
+| The motor placed by `/setblock` | From t=60: 32 RPM on the motor and shaft, `Some(32.0)` and `Some(-32.0)` on the gearbox's west and east, capacity 256, not overstressed |
+| At t=200, `rpm` set to 64 in the motor's data, then `refresh` | `refresh` answered `true`; at once 64 RPM, `Some(64.0)` and `Some(-64.0)` on the gearbox, capacity 512 |
+| At t=300, the motor set to air | The motor reads `None`, the shaft and gearbox `Some(0.0)`, the capacity 0 |
+| The world saved with the motor at 64 RPM, the server started again (the probe's `setblock`s then change nothing) | From t=60: 64 RPM through the gearbox and capacity 512, from the block entity's load alone |
+| PR1's read probe on this branch | As on `addon-api-reads` |
+
+The first run, before the last change to `set_addon_part`, failed the placement: the motor, shaft and gearbox read
+`Some(0.0)` and the capacity 0 until `refresh`. A part placed outside the level's walk of its block entities (by a
+command, or by another mod's tick) was never in that walk, so the kinetic solve, which then ticks only the walk's
+late arrivals, never gave it its first tick. `set_addon_part` now registers the part's position in the walk, as a
+block entity of Create's own is, and the walk gives a position with a part but no state of Create's its kinetic
+turn. The engine test `another_mods_part_placed_after_the_level_walk_turns_on_its_next_turn` fails without the
+change. Every case above is from the runs after it, which gave the same results on both bases.
+
+A second probe, after #814, tried data the addon rewrote and an addon load. It ran on the same server build with this
+branch, in one world started twice. Its blocks were a motor (32 RPM, 8 SU of capacity per RPM) and a load (16 SU of
+impact per RPM until its data said otherwise):
+
+| Case | Result |
+|---|---|
+| The motor's data replaced with `{rpm: 32}` (`replace_data`), no `refresh` | Its keys were only `rpm` then and 20 ticks later; the reads stayed at 32 RPM and capacity 256 |
+| Then `refresh` | `true`; 20 ticks later `KineticState`, `Speeds`, `Theory`, `Over` and `create:source_face` were back |
+| The load placed against the gearbox | Overstressed: impact 512 against capacity 256, the motor, shaft and load at 0 |
+| The load's `impact` set to 4, then `refresh` | Within 20 ticks 32 RPM again, impact 128 against 256, not overstressed |
+| The motor's data replaced again, 20 ticks before `stop` | Its keys were only `rpm` on the last tick before the save |
+| The same world started again | As loaded, the motor's data held `KineticState`, `Speeds` and the rest again (written by the save), and it read 32 RPM, impact 128 against 256, from t=60 |
+
+No panic or error in either log.
+
+After the rebase, both probes ran again (changed only to pass the host to `speed` and `face_speed`), in single player
+on this branch's build on Dev `814d486` (Linux x86_64, AMD Ryzen 7 7735HS, llvmpipe on a private Xvfb display), so the
+server reads ran on the integrated server:
+- The first probe: `register_part` `Ok(())`; from t=60 32 RPM on the motor and shaft, `Some(32.0)` and `Some(-32.0)`
+  on the gearbox, capacity 256; after `refresh` at t=200, 64 RPM and capacity 512; with the motor set to air at t=300,
+  the motor `None` and the rest `Some(0.0)`, capacity 0. As before.
+- The second probe, in one world started twice: after `replace_data` only `rpm`, the reads unchanged; `refresh` put
+  Create's keys back; the load overstressed the network (`applied: 512.0, capacity: 256.0`) and its impact of 4 freed
+  it (`applied: 128.0`); on the second start the motor and load held Create's keys as loaded and read 32 RPM,
+  128 against 256, from t=60. As before.
+
+The run with the motor not removed and its world started again was not repeated; the second probe covers a load
+from the saved keys.
+
+After the rebase onto `32530f5`, both probes ran once more the same way, the second in one world started twice. Every
+line matched the runs above.
+
+Not tried in game: a client (rendering and goggles on another mod's part).
+
+Timed in game on the same server and machine, on `0df36eb`: a probe mod builds 256 lines of a creative motor and 63
+shafts (16,384 kinetic blocks) and runs `/tick sprint 1100`. It times 500 whole ticks with only the build turning,
+then 500 with a 16x16x16 cube switched between stone and air every tick (4,096 block changes a tick), and that
+`/fill` alone. Three variants: main; this branch; and this branch with a probe that registers a part it never
+places, so every block change takes the registered path. Three rounds each, interleaved, a new world each time.
+Medians of the rounds' medians:
+
+| Per tick | Main | This branch | This branch, a part registered |
+|---|---|---|---|
+| Whole tick, build only | 3.06 ms | 2.95 ms | 2.97 ms |
+| Whole tick, build and 4,096 block changes | 23.33 ms | 22.41 ms | 22.06 ms |
+| The 4,096 block changes' `/fill` alone | 15.94 ms | 16.31 ms | 16.15 ms |
+
+The whole ticks show no cost. The `/fill` alone reads 0.2 to 0.4 ms (1 to 2%) slower on this branch in every round,
+about 75 ns a block change, with or without a registered part; yet the whole ticks that contain it read faster. Each
+round was a new world with its own terrain around the cube.
+
+Again with the world seed fixed (12345) and the server pinned to four cores: main and this branch with no part
+registered, five rounds each, interleaved. Medians of the rounds' medians, with their range:
+
+| Per tick | Main | This branch |
+|---|---|---|
+| Whole tick, build only | 3.06 ms (3.05 to 3.19) | 3.07 ms (3.02 to 3.12) |
+| Whole tick, build and 4,096 block changes | 20.86 ms (20.62 to 21.45) | 20.96 ms (20.77 to 21.85) |
+| The 4,096 block changes' `/fill` alone | 16.28 ms (16.09 to 16.46) | 16.43 ms (16.29 to 16.52) |
+
+On every line this branch's median is inside main's range. The largest gap is on the `/fill` alone: 0.15 ms for
+4,096 block changes, under 1%.
+
 ## `create::api`: kinetic reads for other mods (branch `addon-api-reads`) in game on Dev `814d486`
 
 ### Round 2: the review of #815

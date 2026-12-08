@@ -493,6 +493,9 @@ struct Node {
     fresh: bool,
     report_queued: bool,
     load_origin: LoadOrigin,
+    /// Another mod's part as its mod gives it now, waiting to replace `part` until its loaded
+    /// network is settled ([`Kinetics::change_addon_part`]).
+    waiting: Option<Part>,
 }
 
 impl Node {
@@ -567,6 +570,10 @@ pub struct Kinetics {
     /// The entity whose subclass tick runs before its `super.tick()` ([`Kinetics::hold_turn`]):
     /// its slot stays its own until [`Kinetics::finish_held_turn`], removed or not.
     held: Option<u32>,
+    /// Other mods' parts with a change [`Node::waiting`], by entity stamp.
+    waiting: Vec<(u32, u64)>,
+    /// A saved part loaded since the last solve's walk: it may not have had its first tick yet.
+    loading: bool,
 }
 
 /// Create's BlockPos.asLong, used by GeneratingKineticBlockEntity.createNetworkId.
@@ -655,6 +662,7 @@ impl Kinetics {
         if self.legacy_loading {
             self.legacy_loads.push((id, n.stamp));
         }
+        self.loading = true;
         self.mark_changed(id);
         true
     }
@@ -703,6 +711,7 @@ impl Kinetics {
             || !self.validation_due.is_empty()
             || !self.pending_events.is_empty()
             || !self.changed.is_empty()
+            || !self.waiting.is_empty()
             || self.networks.has_dirty()
     }
 
@@ -878,6 +887,7 @@ impl Kinetics {
             fresh: true,
             report_queued: false,
             load_origin: LoadOrigin::Placement,
+            waiting: None,
         };
         let id = match self.free.pop() {
             Some(id) => {
@@ -899,6 +909,129 @@ impl Kinetics {
         self.order.register(pos, None);
         self.mark_changed(id);
         self.dirty.push(id);
+    }
+
+    /// Another mod's part at `pos` changed while its block entity stays, as a block entity of
+    /// Create's changes: a new shape (axis, shaft ends, cog, rotation) is a state switch
+    /// (`KineticBlockEntity.switchToBlockState`: the old connections detach, it attaches with
+    /// the new ones on its next tick, and one that generates, before or now, reactivates then);
+    /// a new generated speed alone applies at once (`updateGeneratedRotation`); new stress
+    /// figures alone update its network in place (`updateCapacityFor`, `updateStressFor`),
+    /// with no detach and so no flicker. A part not there yet is placed.
+    ///
+    /// A change waits ([`Node::waiting`]) while its network may still hold saved parts that
+    /// haven't had their first tick: the part itself was loaded and hasn't ticked, or a saved
+    /// part loaded since the last solve's walk. Their first tick (`initialize`, `addSilently`)
+    /// takes their saved share out of the network's figures, which a change reaching them
+    /// first would leave counted twice. The solve applies it after its walk, in order with any
+    /// change made after it.
+    pub fn change_addon_part(&mut self, pos: [i32; 3], part: Part) {
+        let Some(&id) = self.at.get(&pos) else {
+            self.set(pos, part);
+            return;
+        };
+        let n = &self.nodes[id as usize];
+        let unsettled = n.state.lifecycle.is_new() && n.load_origin != LoadOrigin::Placement;
+        if n.waiting.is_some() || unsettled || self.loading {
+            self.wait(id, part);
+            return;
+        }
+        self.apply_addon_part(id, part);
+    }
+
+    /// Another mod's part at `pos`, just loaded with its saved kinetic state
+    /// ([`Kinetics::restore_state`]), joins its network as it was saved: the part its save
+    /// holds (`saved`), with the stress figures its network counted for it. A save without the
+    /// part keeps the part its mod gives now, turning at its saved speed if nothing drove it.
+    /// The part its mod gives now waits for the network's loaded parts' first tick
+    /// ([`Kinetics::change_addon_part`]): changed at once, it would leave their figures counted
+    /// on top of the saved ones, or its own as it was saved.
+    pub fn restore_addon_part(&mut self, pos: [i32; 3], saved: Option<Part>) {
+        let Some(&id) = self.at.get(&pos) else {
+            return;
+        };
+        let n = &mut self.nodes[id as usize];
+        if n.load_origin != LoadOrigin::Saved || !n.state.lifecycle.is_new() {
+            return;
+        }
+        let now = n.waiting.unwrap_or(n.part);
+        let mut part = saved.unwrap_or(n.part);
+        if saved.is_none() && n.state.source.is_none() {
+            part.generated = n.state.theoretical;
+        }
+        if n.state.net.is_some() {
+            part.capacity = n.state.last_capacity;
+            part.impact = n.state.last_stress;
+        }
+        n.part = part;
+        if part != now {
+            self.wait(id, now);
+        }
+    }
+
+    fn wait(&mut self, id: u32, part: Part) {
+        let n = &mut self.nodes[id as usize];
+        if n.waiting.replace(part).is_none() {
+            self.waiting.push((id, n.stamp));
+        }
+    }
+
+    /// The solve's walk is over: every saved part loaded before it had its first tick, if its
+    /// column ticks. The changes waiting on parts that ticked apply now.
+    fn apply_waiting(&mut self) {
+        self.loading = false;
+        if self.waiting.is_empty() {
+            return;
+        }
+        for (id, stamp) in std::mem::take(&mut self.waiting) {
+            let n = &self.nodes[id as usize];
+            if !n.live || n.stamp != stamp || n.waiting.is_none() {
+                continue;
+            }
+            if n.state.lifecycle.is_new() {
+                self.waiting.push((id, stamp));
+                continue;
+            }
+            if let Some(part) = self.nodes[id as usize].waiting.take() {
+                self.apply_addon_part(id, part);
+            }
+        }
+    }
+
+    fn apply_addon_part(&mut self, id: u32, part: Part) {
+        let pos = self.nodes[id as usize].pos;
+        let old = self.nodes[id as usize].part;
+        if old == part || self.prepare_legacy_part_change(id, part) {
+            return;
+        }
+        let figures = |p: Part| Part {
+            generated: 0.0,
+            capacity: 0.0,
+            impact: 0.0,
+            ..p
+        };
+        let mut events = Vec::new();
+        if figures(old) != figures(part) {
+            let generating = old.generated != 0.0 || part.generated != 0.0;
+            self.switch_block_state(pos, false, generating);
+            self.nodes[id as usize].part = part;
+            // Detached, it has no speed until its next tick attaches it again.
+            self.nodes[id as usize].fresh = true;
+        } else if old.generated != part.generated {
+            self.nodes[id as usize].part = part;
+            self.update_generated_rotation(id, &mut events);
+        } else {
+            self.nodes[id as usize].part = part;
+            self.update_network_figures(id);
+        }
+        self.pending_events.extend(events);
+        self.mark_changed(id);
+        self.dirty.push(id);
+    }
+
+    /// The part at `pos` as the solver has it now.
+    pub fn part(&self, pos: [i32; 3]) -> Option<Part> {
+        Some(self.nodes[*self.at.get(&pos)? as usize].part)
     }
 
     /// Block entity `read`: install its deserialized configuration without detach,
@@ -1651,6 +1784,7 @@ impl Kinetics {
         if !ticking && !self.has_dirty() {
             self.late = None;
             self.walking = false;
+            self.loading = false;
             self.base_pass += 1;
             return SolveStats::default();
         }
@@ -1679,6 +1813,8 @@ impl Kinetics {
                 turn(self, pos, events);
             }
         }
+        self.apply_waiting();
+        events.append(&mut self.pending_events);
         // Keep only outstanding tickets, without allocating or visiting other nodes.
         // A source dirtied after tick_base_through must keep the next pass active:
         // its Lifecycle guard correctly prevents another callback in this pass.

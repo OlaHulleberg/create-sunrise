@@ -47,6 +47,9 @@ const WHEEL: &str = "Wheel";
 /// a steam engine here).
 const ENGINE: &str = "Engine";
 const SOURCE_FACE: &str = "create:source_face";
+/// Another mod's part as Create's network counted it, saved with its kinetic state: it loads as
+/// it was, and takes the part its mod gives now once its network is loaded.
+const ADDON_PART: &str = "create:part";
 /// A count a freeze or thaw writes into each turning block entity, so its clients get a new
 /// update tag and draw it again (with [`client_speeds`] reading the new tick rate).
 const FREEZES: &str = "Freezes";
@@ -690,6 +693,144 @@ fn saved_kinetics_from_nbt(data: &Compound, pos: [i32; 3]) -> SavedKinetics {
     }
 }
 
+/// `KineticBlockEntity.read` of the kinetic state another mod's block entity holds (`data`, its
+/// block entity's data, where Create's publication wrote it): the part at `pos`, just set, turns
+/// as it did when saved.
+pub(crate) fn restore_addon_state(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    data: &Compound,
+) {
+    let Some(Tag::Compound(saved)) = data.get(&SAVED_KINETICS.into()) else {
+        return;
+    };
+    match saved_kinetics_from_nbt(saved, pos) {
+        SavedKinetics::State(saved) => {
+            if w.restore_kinetic_state(dim, pos, saved) {
+                let part = match data.get(&ADDON_PART.into()) {
+                    Some(Tag::Compound(part)) => addon_part_from_nbt(part),
+                    _ => None,
+                };
+                w.dims[dim].kinetics.restore_addon_part(pos, part);
+            }
+        }
+        SavedKinetics::TwoParts => w.dims[dim].kinetics.loading_save_without_kinetic_state(pos),
+        SavedKinetics::Empty => {}
+    }
+}
+
+/// Another mod's part as its block entity saves it (`create:part`): its shape and figures.
+fn addon_part_to_nbt(part: create_engine::kinetics::Part) -> Compound {
+    use create_engine::kinetics::{Cog, ShaftRotation as R};
+    let float = |v: f32| Tag::Float(v.to_bits());
+    let (rotation, split) = match part.rotation {
+        R::Straight => (0, 1.0),
+        R::Gearbox => (1, 1.0),
+        R::Split(m) => (2, m),
+    };
+    Compound::from([
+        ("Axis".into(), Tag::Byte(part.axis as i8)),
+        ("Shafts".into(), Tag::Byte(part.shafts as i8)),
+        ("Rotation".into(), Tag::Byte(rotation)),
+        ("Split".into(), float(split)),
+        (
+            "Cog".into(),
+            Tag::Byte(match part.cog {
+                Cog::None => 0,
+                Cog::Small => 1,
+                Cog::Large => 2,
+            }),
+        ),
+        ("Generated".into(), float(part.generated)),
+        ("Capacity".into(), float(part.capacity)),
+        ("Impact".into(), float(part.impact)),
+    ])
+}
+
+/// [`addon_part_to_nbt`]'s part, or `None` for one it didn't write: a value out of range, or a
+/// figure that isn't finite or is past [`crate::api::kinetics::FIGURE_LIMIT`].
+fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> {
+    use create_engine::kinetics::{Cog, Part, ShaftRotation as R};
+    let byte = |k: &str| match nbt.get(&k.into()) {
+        Some(Tag::Byte(v)) => Some(*v),
+        _ => None,
+    };
+    let float = |k: &str| match nbt.get(&k.into()) {
+        Some(Tag::Float(v)) => Some(f32::from_bits(*v))
+            .filter(|v| v.is_finite() && v.abs() <= crate::api::kinetics::FIGURE_LIMIT),
+        _ => None,
+    };
+    let axis = match byte("Axis")? {
+        0 => Axis::X,
+        1 => Axis::Y,
+        2 => Axis::Z,
+        _ => return None,
+    };
+    let rotation = match byte("Rotation")? {
+        0 => R::Straight,
+        1 => R::Gearbox,
+        2 => R::Split(float("Split")?),
+        _ => return None,
+    };
+    let cog = match byte("Cog")? {
+        0 => Cog::None,
+        1 => Cog::Small,
+        2 => Cog::Large,
+        _ => return None,
+    };
+    let shafts = byte("Shafts")? as u8;
+    if shafts >= 1 << 6 {
+        return None;
+    }
+    Some(Part {
+        shafts,
+        rotation,
+        cog,
+        generated: float("Generated")?,
+        capacity: float("Capacity")?.max(0.0),
+        impact: float("Impact")?.max(0.0),
+        ..Part::shaft(axis)
+    })
+}
+
+/// `KineticBlockEntity.write` of another mod's block entity at `pos` of level `dim`, at its save:
+/// Create's keys as the engine holds them now, over whatever the block entity's own data kept of
+/// them, so a mod that rewrote its data loads its part as it was.
+pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) {
+    let Some((speed, first, part)) = with_world(|w| {
+        let k = &w.dims.get(dim)?.kinetics;
+        Some((k.speed(pos)?, k.theoretical(pos)?, k.part(pos)?))
+    })
+    .flatten() else {
+        return;
+    };
+    tag.insert(ADDON_PART.into(), Tag::Compound(addon_part_to_nbt(part)));
+    tag.extend(
+        saved_fields(dim, pos)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v)),
+    );
+    tag.extend(speed_fields(dim, pos, [speed, 0.0], Some(first)));
+}
+
+thread_local! {
+    /// Other mods' parts whose keys are written again at their level's next publication.
+    static REPUBLISH: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Writes Create's keys into the block entity data of another mod's part at `pos` again at the
+/// level's next publication, whatever its mod did to them.
+pub(crate) fn republish_addon(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+) {
+    w.dims[dim].kinetics.mark_saved_changed(pos);
+    REPUBLISH.with_borrow_mut(|r| r.push((dim, pos)));
+}
+
 /// `GearshiftBlock.neighborChanged` and `ClutchBlock.neighborChanged` at the neighbour change:
 /// the engine detaches and takes the new state, which is written here as Java's `setBlock` does.
 pub(crate) fn transmission_neighbor_changed(
@@ -925,6 +1066,20 @@ fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
 /// Publish the engine saved-change journals without advancing simulation.
 fn publish_saved(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    let again: Vec<[i32; 3]> = REPUBLISH.with_borrow_mut(|r| {
+        let (now, later): (Vec<_>, Vec<_>) = r.drain(..).partition(|(d, _)| *d == dim);
+        *r = later;
+        now.into_iter().map(|(_, p)| p).collect()
+    });
+    for pos in again {
+        let now = with_world(|w| {
+            let k = &w.dims[dim].kinetics;
+            Some((k.speed(pos)?, k.theoretical(pos)?))
+        });
+        if let Some(Some((speed, first))) = now {
+            set_speeds(lv, pos, Some([speed, 0.0]), Some(first));
+        }
+    }
     with_world(|w| w.flush_kinetic_callbacks(dim));
     let handles = with_world(|w| w.take_handle_changes(dim)).unwrap_or_default();
     for pos in handles {
@@ -1096,7 +1251,18 @@ fn set_speeds(
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let [a, b] = speeds.unwrap_or_default();
+    let data = speed_fields(lv.dim, pos, speeds.unwrap_or_default(), first);
+    let _ = entity.merge_data(&mut *lv.host, data);
+}
+
+/// The speeds a block entity shows (`Speeds`, and `Theory` and `Over` with `first`), with the
+/// face its source drives it through.
+fn speed_fields(
+    dim: usize,
+    pos: [i32; 3],
+    [a, b]: [f32; 2],
+    first: Option<(f32, bool)>,
+) -> Compound {
     let mut data = Compound::from([(
         SPEEDS.into(),
         Tag::List(vec![Tag::Float(a.to_bits()), Tag::Float(b.to_bits())]),
@@ -1105,9 +1271,9 @@ fn set_speeds(
         data.insert(THEORY.into(), Tag::Float(theory.to_bits()));
         data.insert(OVER.into(), Tag::Byte(i8::from(over)));
     }
-    let source = with_world(|w| w.dims[lv.dim].kinetics.source_facing(pos)).flatten();
+    let source = with_world(|w| w.dims[dim].kinetics.source_facing(pos)).flatten();
     data.insert(SOURCE_FACE.into(), Tag::Int(source.map_or(-1, Dir::index)));
-    let _ = entity.merge_data(&mut *lv.host, data);
+    data
 }
 
 /// `/tick freeze` and its end in level `lv`: every block entity with a turning part gets a new
@@ -1827,6 +1993,54 @@ mod saved_state_tests {
         );
         assert_eq!(with_run(i64::from(u32::MAX) + 1), None);
         assert_eq!(with_run(-1), None);
+    }
+
+    #[test]
+    fn an_addon_part_saves_and_loads_as_it_was() {
+        use create_engine::kinetics::{Cog, Part, ShaftRotation};
+        let parts = [
+            Part::half(Dir::East),
+            Part {
+                generated: -64.0,
+                capacity: 8.0,
+                ..Part::half(Dir::Up)
+            },
+            Part {
+                impact: 2.5,
+                cog: Cog::Large,
+                ..Part::shaft(Axis::Z)
+            },
+            Part {
+                rotation: ShaftRotation::Split(-0.5),
+                ..Part::shaft(Axis::Y)
+            },
+            Part::gearbox(Axis::Y),
+        ];
+        for part in parts {
+            assert_eq!(addon_part_from_nbt(&addon_part_to_nbt(part)), Some(part));
+        }
+        let unreadable = [
+            ("Axis", Tag::Byte(3)),
+            ("Shafts", Tag::Byte(64)),
+            ("Rotation", Tag::Byte(-1)),
+            ("Cog", Tag::Byte(3)),
+            ("Generated", Tag::Float(f32::NAN.to_bits())),
+            ("Capacity", Tag::Float(f32::INFINITY.to_bits())),
+            ("Impact", Tag::Float(2e6f32.to_bits())),
+            ("Impact", Tag::Int(1)),
+        ];
+        for (key, value) in unreadable {
+            let mut nbt = addon_part_to_nbt(Part::half(Dir::East));
+            nbt.insert(key.into(), value);
+            assert_eq!(addon_part_from_nbt(&nbt), None, "{key}");
+        }
+        let mut nbt = addon_part_to_nbt(Part {
+            rotation: ShaftRotation::Split(2.0),
+            ..Part::shaft(Axis::X)
+        });
+        nbt.insert("Split".into(), Tag::Float(f32::NAN.to_bits()));
+        assert_eq!(addon_part_from_nbt(&nbt), None);
+        assert_eq!(addon_part_from_nbt(&Compound::new()), None);
     }
 
     #[test]

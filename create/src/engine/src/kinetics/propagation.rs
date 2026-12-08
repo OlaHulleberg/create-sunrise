@@ -354,38 +354,47 @@ impl Kinetics {
         if prev != generated {
             self.apply_new_speed(id, prev, generated, source, events);
         }
-        let n = &self.nodes[id as usize];
         // destroyBlock does not unwind updateGeneratedRotation: the retained
         // generator still updates its network after applyNewSpeed destroys it.
-        if n.state.net.is_some() {
-            let net = n.state.net;
-            let capacity = if generated == 0.0 {
-                0.0
-            } else {
-                n.part.capacity
-            };
-            let impact = n.part.impact;
-            // GeneratingKineticBlockEntity.updateGeneratedRotation calculates these
-            // contributions before passing them to the network.
-            if generated != 0.0 {
-                self.nodes[id as usize].calculate_added_stress_capacity();
-            }
-            self.nodes[id as usize].calculate_stress_applied();
-            let network = self.networks.get_or_create_network_for(net);
-            network.update_capacity_for(id, capacity, &self.nodes);
-            let sync = network.update_capacity(&self.nodes);
-            self.sync_network(sync);
-            let network = self.networks.get_or_create_network_for(net);
-            network.update_stress_for(id, impact, &self.nodes);
-            let sync = network.update_stress(&self.nodes);
-            self.sync_network(sync);
-            // updateGeneratedRotation updates the figures synchronously. It does
-            // not set networkDirty: later addSilently calls must not trigger a sync.
-        }
+        self.update_network_figures(id);
         // `onSpeedChanged(prevSpeed)` runs once, after the propagation and the stress
         // update: the flicker tally the propagation read did not yet hold its +5.
         let changed = prev != self.nodes[id as usize].state.theoretical;
         self.speed_changed(id, prev, changed);
+    }
+
+    /// The tail of GeneratingKineticBlockEntity.updateGeneratedRotation: the part's capacity
+    /// (`updateCapacityFor`, none while it generates nothing) and impact (`updateStressFor`)
+    /// into its network, each synced at once. Nothing for a part without a network.
+    pub(super) fn update_network_figures(&mut self, id: u32) {
+        let n = &self.nodes[id as usize];
+        let net = n.state.net;
+        if net.is_none() {
+            return;
+        }
+        let generated = n.part.generated;
+        let capacity = if generated == 0.0 {
+            0.0
+        } else {
+            n.part.capacity
+        };
+        let impact = n.part.impact;
+        // GeneratingKineticBlockEntity.updateGeneratedRotation calculates these
+        // contributions before passing them to the network.
+        if generated != 0.0 {
+            self.nodes[id as usize].calculate_added_stress_capacity();
+        }
+        self.nodes[id as usize].calculate_stress_applied();
+        let network = self.networks.get_or_create_network_for(net);
+        network.update_capacity_for(id, capacity, &self.nodes);
+        let sync = network.update_capacity(&self.nodes);
+        self.sync_network(sync);
+        let network = self.networks.get_or_create_network_for(net);
+        network.update_stress_for(id, impact, &self.nodes);
+        let sync = network.update_stress(&self.nodes);
+        self.sync_network(sync);
+        // updateGeneratedRotation updates the figures synchronously. It does
+        // not set networkDirty: later addSilently calls must not trigger a sync.
     }
 
     /// GeneratingKineticBlockEntity.applyNewSpeed: stop, start, overpower, or reapply, with

@@ -1094,10 +1094,11 @@ impl BlockEntityTicks {
                         world.dims[self.dim].kinetics.level_walked();
                         return None;
                     };
-                    let Some(&state) = world.dims[self.dim].states.get(&p) else {
+                    let state = world.dims[self.dim].states.get(&p).copied();
+                    if state.is_none() && !world.dims[self.dim].kinetics.has_part(p) {
                         continue;
-                    };
-                    if world.table.get(state).map(|(b, _)| b) == Some(Block::Belt) {
+                    }
+                    if state.and_then(|s| world.table.get(s)).map(|(b, _)| b) == Some(Block::Belt) {
                         // `BeltBlockEntity.tick` runs `initBelt` before its `super.tick()`.
                         let ejected = world.dims[self.dim].belt_drops.len();
                         if let Some(at) = world.init_belt(self.dim, p) {
@@ -1117,17 +1118,23 @@ impl BlockEntityTicks {
                 world.dims[self.dim].kinetics.finish_held_turn();
             }
             let (p, stage) = if stage <= Stage::Initialized {
-                let Some(&state) = world.dims[self.dim].states.get(&p) else {
-                    continue;
+                // Another mod's block has no state here, only its part.
+                let state = world.dims[self.dim].states.get(&p).copied();
+                let kinetic = match state {
+                    Some(state) => world.table.is_kinetic(state),
+                    None => world.dims[self.dim].kinetics.has_part(p),
                 };
-                let block = world.table.get(state).map(|(b, _)| b);
+                if state.is_none() && !kinetic {
+                    continue;
+                }
+                let block = state.and_then(|s| world.table.get(s)).map(|(b, _)| b);
                 if stage == Stage::Initialized && block != Some(Block::Belt) {
                     continue;
                 }
-                if world.table.is_kinetic(state) && world.kinetic_turn(self.dim, p, block) {
+                if kinetic && world.kinetic_turn(self.dim, p, block) {
                     (p, Stage::Flow)
                 } else {
-                    if world.table.is_kinetic(state) {
+                    if kinetic {
                         world.flush_kinetic_callbacks(self.dim);
                     }
                     (p, Stage::Breaks)
@@ -2748,6 +2755,40 @@ impl CreateWorld {
         }
         if self.table.is_kinetic(state) {
             self.place(dim, pos, state, false);
+        }
+    }
+
+    /// The kinetic part of another mod's block at `pos` (`create::api::kinetics::register_part`):
+    /// placed, changed while it runs (`Kinetics::change_addon_part`), or gone with `None`. It
+    /// leaves the level with its column. `None` is only for a position another mod's block
+    /// held, which the caller knows: it also clears what a part the solve already broke left
+    /// listed.
+    pub fn set_addon_part(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        part: Option<crate::kinetics::Part>,
+    ) {
+        let d = &mut self.dims[dim];
+        let column = (pos[0] >> 4, pos[2] >> 4);
+        match part {
+            Some(part) => {
+                let list = d.columns.entry(column).or_default();
+                if !list.contains(&pos) {
+                    list.push(pos);
+                }
+                if d.block_entities.registration_order(pos).is_none() {
+                    d.block_entities.register(pos, None);
+                }
+                d.kinetics.change_addon_part(pos, part);
+            }
+            None => {
+                d.kinetics.remove(pos);
+                d.block_entities.remove(pos);
+                if let Some(list) = d.columns.get_mut(&column) {
+                    list.retain(|p| *p != pos);
+                }
+            }
         }
     }
 
@@ -7228,6 +7269,735 @@ mod tests {
         ];
         let table = StateTable::new(2, names.iter().map(|(n, p)| (*n, p.iter().copied())));
         CreateWorld::new(table)
+    }
+
+    /// Another mod's motor at the origin turning east into Create's shaft along x beside it.
+    fn addon_motor(w: &mut CreateWorld) -> ([i32; 3], [i32; 3]) {
+        use crate::kinetics::{Dir, Part};
+        let (motor, shaft) = ([0, 64, 0], [1, 64, 0]);
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        let part = Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(part));
+        level_tick(w);
+        (motor, shaft)
+    }
+
+    #[test]
+    fn another_mods_part_turns_create_shafts() {
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(motor).map(f32::abs), Some(16.0));
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(16.0));
+    }
+
+    #[test]
+    fn another_mods_part_placed_after_the_level_walk_turns_on_its_next_turn() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        let (motor, shaft) = ([0, 64, 0], [1, 64, 0]);
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        let game_tick = |w: &mut CreateWorld| {
+            transport_walk(w);
+            level_tick(w);
+        };
+        game_tick(&mut w);
+        let part = Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(part));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(motor).map(f32::abs), Some(16.0));
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(16.0));
+        w.set_addon_part(0, motor, None);
+        assert_eq!(w.dims[0].block_entities.registration_order(motor), None);
+    }
+
+    #[test]
+    fn another_mods_part_that_goes_stops_what_it_turned() {
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        w.set_addon_part(0, motor, None);
+        level_tick(&mut w);
+        assert!(!w.dims[0].kinetics.has_part(motor));
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(0.0));
+        assert_eq!(w.dims[0].columns[&(0, 0)], [shaft]);
+    }
+
+    #[test]
+    fn another_mods_part_changes_in_place_and_leaves_with_its_column() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        let faster = Part {
+            generated: 32.0,
+            capacity: 4.0,
+            ..Part::half(Dir::East)
+        };
+        w.set_addon_part(0, motor, Some(faster));
+        level_tick(&mut w);
+        assert_eq!(w.dims[0].kinetics.speed(shaft).map(f32::abs), Some(32.0));
+        assert_eq!(w.dims[0].columns[&(0, 0)], [shaft, motor], "listed once");
+        w.column_unloaded(0, 0, 0);
+        assert!(!w.dims[0].kinetics.has_part(motor));
+        // Nothing there: nothing to remove.
+        w.set_addon_part(0, motor, None);
+    }
+
+    /// Two lines of Create's own blocks that meet head-on, run for 40 game ticks with a shaft
+    /// broken and put back and a motor taken away: every part's speed, network and overstress
+    /// after each tick, and every event, hashed (FNV-1a).
+    fn solve_trace(w: &mut CreateWorld) -> u64 {
+        const SHAFT_X: u32 = 2;
+        const EAST: u32 = 5;
+        const WEST: u32 = 6;
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.column_loaded(0, cx, cz);
+            }
+        }
+        for z in [0, 2] {
+            w.block_changed(0, [0, 64, z], 0, EAST);
+            for x in 1..8 {
+                w.block_changed(0, [x, 64, z], 0, SHAFT_X);
+            }
+        }
+        w.block_changed(0, [8, 64, 2], 0, WEST);
+        let (mut trace, mut turned) = (String::new(), false);
+        for t in 0..40 {
+            match t {
+                10 => w.block_changed(0, [4, 64, 0], SHAFT_X, 0),
+                20 => w.block_changed(0, [4, 64, 0], 0, SHAFT_X),
+                30 => w.block_changed(0, [0, 64, 0], EAST, 0),
+                _ => {}
+            }
+            transport_walk(w);
+            let mut events = Vec::new();
+            let (_, writes) = w.tick(0, &mut events);
+            show_writes(w, writes);
+            let mut parts: Vec<_> = w.dims[0].kinetics.parts().collect();
+            parts.sort_by_key(|p| p.0);
+            for (pos, speed, over) in parts {
+                turned |= speed != 0.0;
+                let net = w.dims[0].kinetics.network(pos);
+                trace += &format!("{t} {pos:?} {} {over} {net:?}\n", speed.to_bits());
+            }
+            trace += &format!("{events:?}\n");
+        }
+        assert!(turned);
+        trace.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn another_mods_part_can_overstress_a_network_and_free_it() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        // 64 SU of capacity: 4 per RPM at 16 RPM.
+        let (motor, shaft) = addon_motor(&mut w);
+        let game_tick = |w: &mut CreateWorld| {
+            transport_walk(w);
+            level_tick(w);
+        };
+        let load = [2, 64, 0];
+        let impact = |impact| Part {
+            impact,
+            ..Part::half(Dir::West)
+        };
+        w.set_addon_part(0, load, Some(impact(8.0)));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        for p in [motor, shaft, load] {
+            assert_eq!(
+                w.dims[0].kinetics.network(p),
+                Some((16.0, 128.0, 64.0, true))
+            );
+            assert_eq!(w.dims[0].kinetics.speed(p), Some(0.0));
+        }
+        w.set_addon_part(0, load, Some(impact(2.0)));
+        game_tick(&mut w);
+        game_tick(&mut w);
+        let (_, stress, _, over) = w.dims[0].kinetics.network(load).unwrap();
+        assert_eq!((stress, over), (32.0, false));
+        assert_eq!(w.dims[0].kinetics.speed(load).map(f32::abs), Some(16.0));
+    }
+
+    /// A game tick of a host: the level's block-entity walk, then its solve. Another mod's
+    /// part the solve broke goes as its block would (`addon_parts::removed`).
+    fn addon_tick(w: &mut CreateWorld) -> Vec<[i32; 3]> {
+        let mut events = Vec::new();
+        let mut turns = w.block_entity_ticks(0, 0);
+        while let Some(turn) = turns.next(w) {
+            if let EntityTurn::Breaks(breaks) = turn {
+                events.extend(breaks);
+            }
+        }
+        let (_, writes) = w.tick(0, &mut events);
+        show_writes(w, writes);
+        events.extend(w.dims[0].kinetics.take_pending_events());
+        let broken: Vec<[i32; 3]> = events
+            .iter()
+            .filter_map(|e| match e {
+                crate::kinetics::Event::Break { pos } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        for &pos in &broken {
+            if w.state_at(0, pos).is_none() {
+                w.set_addon_part(0, pos, None);
+            }
+        }
+        broken
+    }
+
+    const NO_BREAKS: &[[i32; 3]] = &[];
+
+    fn addon_ticks(w: &mut CreateWorld, n: usize) -> Vec<[i32; 3]> {
+        (0..n).flat_map(|_| addon_tick(w)).collect()
+    }
+
+    fn generator(face: crate::kinetics::Dir, rpm: f32, capacity: f32) -> crate::kinetics::Part {
+        crate::kinetics::Part {
+            generated: rpm,
+            capacity,
+            ..crate::kinetics::Part::half(face)
+        }
+    }
+
+    #[test]
+    fn another_mods_running_motor_turned_to_another_face_drives_from_there() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        let above = [0, 65, 0];
+        w.block_changed(0, above, 0, 3);
+        addon_ticks(&mut w, 2);
+        w.set_addon_part(0, motor, Some(generator(Dir::Up, 16.0, 4.0)));
+        assert_eq!(addon_ticks(&mut w, 40), NO_BREAKS);
+        let k = &w.dims[0].kinetics;
+        assert_eq!(k.speed(motor).map(f32::abs), Some(16.0));
+        assert_eq!(k.speed(above).map(f32::abs), Some(16.0));
+        assert_eq!(k.speed(shaft), Some(0.0), "no longer touched");
+    }
+
+    #[test]
+    fn another_mods_running_motor_keeps_turning_when_its_stress_figures_change() {
+        use crate::kinetics::{Dir, Part};
+        for (capacity, impact) in [(8.0, 0.0), (4.0, 1.0), (2.0, 0.5)] {
+            let mut w = world();
+            let (motor, shaft) = addon_motor(&mut w);
+            addon_ticks(&mut w, 2);
+            let part = Part {
+                impact,
+                ..generator(Dir::East, 16.0, capacity)
+            };
+            w.set_addon_part(0, motor, Some(part));
+            assert_eq!(addon_ticks(&mut w, 40), NO_BREAKS);
+            let k = &w.dims[0].kinetics;
+            assert_eq!(
+                k.speed(motor).map(f32::abs),
+                Some(16.0),
+                "{capacity} {impact}"
+            );
+            assert_eq!(
+                k.speed(shaft).map(f32::abs),
+                Some(16.0),
+                "{capacity} {impact}"
+            );
+            let (_, stress, cap, over) = k.network(shaft).unwrap();
+            assert_eq!((stress, cap, over), (impact * 16.0, capacity * 16.0, false));
+        }
+    }
+
+    #[test]
+    fn another_mods_load_whose_impact_changes_every_tick_is_never_broken() {
+        use crate::kinetics::{Dir, Part};
+        let mut w = world();
+        let (_, shaft) = addon_motor(&mut w);
+        let load = [2, 64, 0];
+        let part = |impact| Part {
+            impact,
+            ..Part::half(Dir::West)
+        };
+        w.set_addon_part(0, load, Some(part(1.0)));
+        addon_ticks(&mut w, 2);
+        for t in 0..400 {
+            let impact = if t % 2 == 0 { 2.0 } else { 1.0 };
+            w.set_addon_part(0, load, Some(part(impact)));
+            assert_eq!(addon_tick(&mut w), NO_BREAKS, "tick {t}");
+            let k = &w.dims[0].kinetics;
+            assert_eq!(k.speed(load).map(f32::abs), Some(16.0), "tick {t}");
+            assert_eq!(
+                k.network(shaft).map(|n| n.1),
+                Some(impact * 16.0),
+                "tick {t}"
+            );
+        }
+        assert_eq!(w.dims[0].kinetics.flicker_score(load), 0);
+    }
+
+    /// Another mod's 8 RPM motor at 0 64 0, facing west, driven at 16 through that face by
+    /// another at -2 64 0 across a shaft.
+    fn driven_addon_motor(w: &mut CreateWorld) -> ([i32; 3], [i32; 3]) {
+        use crate::kinetics::Dir;
+        let (driver, shaft, motor) = ([-2, 64, 0], [-1, 64, 0], [0, 64, 0]);
+        w.column_loaded(0, -1, 0);
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        w.set_addon_part(0, driver, Some(generator(Dir::East, 16.0, 4.0)));
+        w.set_addon_part(0, motor, Some(generator(Dir::West, 8.0, 4.0)));
+        assert_eq!(addon_ticks(w, 4), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(motor), Some(16.0));
+        (motor, shaft)
+    }
+
+    #[test]
+    fn another_mods_driven_motor_turned_away_runs_on_its_own() {
+        use crate::kinetics::Dir;
+        for (face, rpm) in [(Dir::East, -8.0), (Dir::Up, 4.0)] {
+            let mut w = world();
+            let (motor, shaft) = driven_addon_motor(&mut w);
+            w.set_addon_part(0, motor, Some(generator(face, rpm, 4.0)));
+            assert_eq!(addon_ticks(&mut w, 40), NO_BREAKS, "{face:?}");
+            let k = &w.dims[0].kinetics;
+            assert_eq!(k.speed(motor), Some(rpm), "{face:?}");
+            assert_eq!(k.speed(shaft), Some(16.0), "{face:?}: still the driver's");
+        }
+    }
+
+    #[test]
+    fn another_mods_large_cog_that_loses_its_cog_lets_its_small_cog_go() {
+        use crate::kinetics::{Axis, Part};
+        let mut w = world();
+        w.column_loaded(0, 0, 0);
+        let (large, small) = ([0, 64, 0], [1, 65, 0]);
+        let cog = |large: bool, rpm| Part {
+            generated: rpm,
+            capacity: if rpm == 0.0 { 0.0 } else { 4.0 },
+            initialization: crate::kinetics::GeneratorInitialization::EveryLoad,
+            ..Part::cog(Axis::Z, large)
+        };
+        w.set_addon_part(0, large, Some(cog(true, 16.0)));
+        w.set_addon_part(0, small, Some(cog(false, 0.0)));
+        assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(small), Some(-32.0));
+        let bare = Part {
+            generated: 8.0,
+            capacity: 4.0,
+            initialization: crate::kinetics::GeneratorInitialization::EveryLoad,
+            ..Part::shaft(Axis::Z)
+        };
+        w.set_addon_part(0, large, Some(bare));
+        assert_eq!(addon_ticks(&mut w, 40), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(large), Some(8.0));
+        assert_eq!(w.dims[0].kinetics.speed(small), Some(0.0));
+    }
+
+    #[test]
+    fn another_mods_motor_loads_at_the_speed_its_mod_now_gives() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        addon_ticks(&mut w, 4);
+        let (saved, was) = addon_save(&w, motor);
+        let shaft_saved = w.dims[0].kinetics.saved_state(shaft).unwrap();
+        for rpm in [64.0, 8.0, -16.0, 16.0] {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.block_changed(0, shaft, 0, 2);
+            w.restore_kinetic_state(0, shaft, shaft_saved);
+            load_addon(&mut w, motor, generator(Dir::East, rpm, 4.0), (saved, was));
+            addon_ticks(&mut w, 600);
+            let k = &w.dims[0].kinetics;
+            assert_eq!(k.speed(motor), Some(rpm), "{rpm}");
+            assert_eq!(k.speed(shaft), Some(rpm), "{rpm}");
+        }
+    }
+
+    #[test]
+    fn another_mods_motor_stops_and_starts_in_place() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        addon_ticks(&mut w, 2);
+        w.set_addon_part(0, motor, Some(generator(Dir::East, 0.0, 4.0)));
+        assert_eq!(addon_ticks(&mut w, 20), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(0.0));
+        w.set_addon_part(0, motor, Some(generator(Dir::East, 24.0, 4.0)));
+        assert_eq!(addon_ticks(&mut w, 20), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(24.0));
+        assert_eq!(w.dims[0].kinetics.network(shaft).map(|n| n.2), Some(96.0));
+    }
+
+    #[test]
+    fn another_mods_driven_load_that_changes_shape_is_driven_again() {
+        use crate::kinetics::{Axis, Dir, Part};
+        let mut w = world();
+        let (_, shaft) = addon_motor(&mut w);
+        let load = [2, 64, 0];
+        w.set_addon_part(
+            0,
+            load,
+            Some(Part {
+                impact: 1.0,
+                ..Part::half(Dir::West)
+            }),
+        );
+        addon_ticks(&mut w, 4);
+        assert_eq!(w.dims[0].kinetics.speed(load), Some(16.0));
+        // A shaft through it now, then a gearbox: still on the motor's line, never broken.
+        for part in [Part::shaft(Axis::X), Part::gearbox(Axis::Y)] {
+            w.set_addon_part(
+                0,
+                load,
+                Some(Part {
+                    impact: 1.0,
+                    ..part
+                }),
+            );
+            assert_eq!(addon_ticks(&mut w, 20), NO_BREAKS);
+            assert_eq!(w.dims[0].kinetics.speed(load).map(f32::abs), Some(16.0));
+            assert_eq!(w.dims[0].kinetics.network(shaft).map(|n| n.1), Some(16.0));
+        }
+    }
+
+    #[test]
+    fn another_mods_part_turns_again_after_its_column_unloads_and_loads() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        addon_ticks(&mut w, 4);
+        let (saved, was) = addon_save(&w, motor);
+        let shaft_saved = w.dims[0].kinetics.saved_state(shaft).unwrap();
+        w.column_unloaded(0, 0, 0);
+        assert!(!w.dims[0].kinetics.has_part(motor));
+        assert_eq!(w.dims[0].block_entities.registration_order(motor), None);
+        // The column again, as a host loads it: its blocks, then each block entity's load.
+        w.column_loaded(0, 0, 0);
+        w.block_changed(0, shaft, 0, 2);
+        w.restore_kinetic_state(0, shaft, shaft_saved);
+        load_addon(&mut w, motor, generator(Dir::East, 16.0, 4.0), (saved, was));
+        assert_eq!(addon_ticks(&mut w, 20), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(16.0));
+        let listed = w.dims[0].columns[&(0, 0)]
+            .iter()
+            .filter(|&&p| p == motor)
+            .count();
+        assert_eq!(listed, 1);
+    }
+
+    #[test]
+    fn another_mods_part_whose_state_is_not_kinetic_goes_and_comes_back() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        let (motor, shaft) = addon_motor(&mut w);
+        addon_ticks(&mut w, 2);
+        // `refresh` of a state the mod says isn't kinetic, then of one that is again.
+        w.set_addon_part(0, motor, None);
+        addon_ticks(&mut w, 4);
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(0.0));
+        w.set_addon_part(0, motor, Some(generator(Dir::East, 16.0, 4.0)));
+        assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+        assert_eq!(w.dims[0].kinetics.speed(shaft), Some(16.0));
+    }
+
+    /// Another mod's block entity loading at `pos`, as `addon_parts` loads it: the part its mod
+    /// gives now, then the kinetic state and generated speed its save holds.
+    fn load_addon(
+        w: &mut CreateWorld,
+        pos: [i32; 3],
+        part: crate::kinetics::Part,
+        (saved, was): (crate::kinetics::SavedKineticState, crate::kinetics::Part),
+    ) {
+        w.set_addon_part(0, pos, Some(part));
+        if w.restore_kinetic_state(0, pos, saved) {
+            w.dims[0].kinetics.restore_addon_part(pos, Some(was));
+        }
+    }
+
+    /// What another mod's block entity at `pos` saves: its kinetic state and part.
+    fn addon_save(
+        w: &CreateWorld,
+        pos: [i32; 3],
+    ) -> (crate::kinetics::SavedKineticState, crate::kinetics::Part) {
+        let k = &w.dims[0].kinetics;
+        (k.saved_state(pos).unwrap(), k.part(pos).unwrap())
+    }
+
+    /// An addon motor at the origin, Create's shaft and an addon load on x, saved from `w` and
+    /// loaded into a new world in the order `motor_first` says, the motor and load as their
+    /// mod gives them `now`.
+    fn reload_addon_line(
+        w: &CreateWorld,
+        motor_first: bool,
+        motor: crate::kinetics::Part,
+        load: crate::kinetics::Part,
+    ) -> CreateWorld {
+        let (m, shaft, l) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+        let (motor_saved, load_saved) = (addon_save(w, m), addon_save(w, l));
+        let shaft_saved = w.dims[0].kinetics.saved_state(shaft).unwrap();
+        let mut w = world();
+        w.column_loaded(0, 0, 0);
+        if motor_first {
+            load_addon(&mut w, m, motor, motor_saved);
+        }
+        w.block_changed(0, shaft, 0, 2);
+        w.restore_kinetic_state(0, shaft, shaft_saved);
+        load_addon(&mut w, l, load, load_saved);
+        if !motor_first {
+            load_addon(&mut w, m, motor, motor_saved);
+        }
+        w
+    }
+
+    fn addon_load(impact: f32) -> crate::kinetics::Part {
+        crate::kinetics::Part {
+            impact,
+            ..crate::kinetics::Part::half(crate::kinetics::Dir::West)
+        }
+    }
+
+    /// The network's stress and capacity at Create's shaft, and whether it is overstressed.
+    fn line_figures(w: &CreateWorld) -> (f32, f32, bool) {
+        let (_, stress, capacity, over) = w.dims[0].kinetics.network([1, 64, 0]).unwrap();
+        (stress, capacity, over)
+    }
+
+    #[test]
+    fn another_mods_load_changing_as_its_chunk_loads_is_counted_once() {
+        use crate::kinetics::Dir;
+        let motor = generator(Dir::East, 16.0, 8.0);
+        for motor_first in [true, false] {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.set_addon_part(0, [0, 64, 0], Some(motor));
+            w.block_changed(0, [1, 64, 0], 0, 2);
+            w.set_addon_part(0, [2, 64, 0], Some(addon_load(2.0)));
+            let mut t = 0;
+            for reload in 0..4 {
+                if reload > 0 {
+                    let now = addon_load(if t % 2 == 0 { 2.0 } else { 3.0 });
+                    w = reload_addon_line(&w, motor_first, motor, now);
+                }
+                // The load's own ticker changes its impact every tick, the first one before
+                // Create's first tick after the load.
+                for _ in 0..101 {
+                    t += 1;
+                    let impact = if t % 2 == 0 { 2.0 } else { 3.0 };
+                    w.set_addon_part(0, [2, 64, 0], Some(addon_load(impact)));
+                    assert_eq!(addon_tick(&mut w), NO_BREAKS);
+                    let at = format!("reload {reload}, tick {t}, motor first {motor_first}");
+                    assert_eq!(line_figures(&w), (impact * 16.0, 128.0, false), "{at}");
+                    let speed = w.dims[0].kinetics.speed([2, 64, 0]).map(f32::abs);
+                    assert_eq!(speed, Some(16.0), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_mods_motor_loading_at_a_new_speed_leaves_right_totals() {
+        use crate::kinetics::Dir;
+        let load = addon_load(6.0);
+        for motor_first in [true, false] {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.set_addon_part(0, [0, 64, 0], Some(generator(Dir::East, 16.0, 8.0)));
+            w.block_changed(0, [1, 64, 0], 0, 2);
+            w.set_addon_part(0, [2, 64, 0], Some(load));
+            addon_ticks(&mut w, 4);
+            assert_eq!(line_figures(&w), (96.0, 128.0, false));
+            for rpm in [-16.0, 8.0, 32.0, 16.0, -4.0] {
+                w = reload_addon_line(&w, motor_first, generator(Dir::East, rpm, 8.0), load);
+                assert_eq!(addon_ticks(&mut w, 20), NO_BREAKS);
+                let at = format!("{rpm} RPM, motor first {motor_first}");
+                let figures = (6.0 * f32::abs(rpm), 8.0 * f32::abs(rpm), false);
+                assert_eq!(line_figures(&w), figures, "{at}");
+                assert_eq!(w.dims[0].kinetics.speed([1, 64, 0]), Some(rpm), "{at}");
+                // And as many ticks again: nothing drifts.
+                assert_eq!(addon_ticks(&mut w, 200), NO_BREAKS);
+                assert_eq!(line_figures(&w), figures, "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_mods_parts_changing_shape_or_capacity_across_loads_leave_right_totals() {
+        use crate::kinetics::{Axis, Dir, Part};
+        // Each load, the motor as its mod now gives it, with the figures the line should have.
+        let through = |rpm: f32, capacity: f32| Part {
+            generated: rpm,
+            capacity,
+            ..Part::shaft(Axis::X)
+        };
+        let loads = [
+            (generator(Dir::East, 16.0, 4.0), (96.0, 64.0, true)),
+            (generator(Dir::East, 16.0, 8.0), (96.0, 128.0, false)),
+            (through(16.0, 8.0), (96.0, 128.0, false)),
+            (through(-8.0, 16.0), (48.0, 128.0, false)),
+            (generator(Dir::East, 16.0, 8.0), (96.0, 128.0, false)),
+        ];
+        for motor_first in [true, false] {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.set_addon_part(0, [0, 64, 0], Some(generator(Dir::East, 16.0, 8.0)));
+            w.block_changed(0, [1, 64, 0], 0, 2);
+            w.set_addon_part(0, [2, 64, 0], Some(addon_load(6.0)));
+            addon_ticks(&mut w, 4);
+            for (motor, figures) in loads {
+                w = reload_addon_line(&w, motor_first, motor, addon_load(6.0));
+                assert_eq!(addon_ticks(&mut w, 40), NO_BREAKS);
+                let at = format!("{motor:?}, motor first {motor_first}");
+                assert_eq!(line_figures(&w), figures, "{at}");
+            }
+        }
+    }
+
+    /// Random changes of an addon motor and load on Create's shaft between them, with saves and
+    /// loads in either order between some of them, and changes in the tick of a load: once the
+    /// line settles, its network counts what its parts give now, once.
+    #[test]
+    fn another_mods_parts_changing_at_random_across_loads_keep_right_totals() {
+        use crate::kinetics::{Axis, Dir, Part};
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n) as usize
+        };
+        let (m, shaft, l) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+        let rpms = [-32.0, -16.0, -8.0, 0.0, 8.0, 16.0, 32.0];
+        for run in 0..200 {
+            let mut w = world();
+            w.column_loaded(0, 0, 0);
+            w.block_changed(0, shaft, 0, 2);
+            let mut motor = generator(Dir::East, 16.0, 8.0);
+            let mut load = addon_load(1.0);
+            w.set_addon_part(0, m, Some(motor));
+            w.set_addon_part(0, l, Some(load));
+            addon_ticks(&mut w, 2);
+            for step in 0..60 {
+                let mut changed_motor = motor;
+                let rpm = rpms[next(7)];
+                let capacity = [0.0, 4.0, 8.0, 16.0][next(4)];
+                changed_motor = match next(6) {
+                    0 => Part {
+                        generated: rpm,
+                        capacity,
+                        ..Part::shaft(Axis::X)
+                    },
+                    1 => generator(Dir::Up, rpm, capacity),
+                    2 => generator(Dir::East, rpm, capacity),
+                    3 => Part {
+                        generated: rpm,
+                        ..changed_motor
+                    },
+                    4 => Part {
+                        capacity,
+                        ..changed_motor
+                    },
+                    _ => changed_motor,
+                };
+                let changed_load = addon_load([0.0, 1.0, 2.0, 3.0, 6.0][next(5)]);
+                let reload = next(4) == 0;
+                if reload {
+                    // The parts change while unloaded: they load as their mod gives them now.
+                    w = reload_addon_line(&w, next(2) == 0, changed_motor, changed_load);
+                    motor = changed_motor;
+                    load = changed_load;
+                }
+                // Changes in the tick (the first after a load), from the mods' tickers.
+                if next(2) == 0 {
+                    motor = changed_motor;
+                    w.set_addon_part(0, m, Some(motor));
+                }
+                if next(2) == 0 {
+                    load = addon_load([0.0, 1.0, 2.0, 3.0, 6.0][next(5)]);
+                    w.set_addon_part(0, l, Some(load));
+                }
+                addon_ticks(&mut w, 1 + next(3));
+                let broken = addon_ticks(&mut w, 30);
+                assert_eq!(broken, NO_BREAKS, "run {run}, step {step}");
+                let k = &w.dims[0].kinetics;
+                assert_eq!(k.part(m), Some(motor), "run {run}, step {step}");
+                assert_eq!(k.part(l), Some(load), "run {run}, step {step}");
+                let Some((net, _)) = k.network_membership(shaft) else {
+                    continue;
+                };
+                let (mut stress, mut capacity) = (0.0, 0.0);
+                for (pos, part) in [(m, motor), (l, load)] {
+                    if k.network_membership(pos).map(|n| n.0) != Some(net) {
+                        continue;
+                    }
+                    let theoretical = k.network(pos).unwrap().0;
+                    stress += part.impact * theoretical.abs();
+                    capacity += part.capacity * part.generated.abs();
+                }
+                let (_, now_stress, now_capacity, over) = k.network(shaft).unwrap();
+                let at = format!("run {run}, step {step}, {motor:?}, {load:?}");
+                assert_eq!((now_stress, now_capacity), (stress, capacity), "{at}");
+                assert_eq!(over, capacity < stress, "{at}");
+                assert_eq!(k.network_totals(shaft), Some((stress, capacity)), "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_mods_part_the_solve_breaks_leaves_nothing_behind() {
+        use crate::kinetics::Dir;
+        let mut w = world();
+        w.column_loaded(0, 0, 0);
+        let (east, shaft, west) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+        w.block_changed(0, shaft, 0, 2);
+        w.set_addon_part(0, east, Some(generator(Dir::East, 16.0, 4.0)));
+        addon_ticks(&mut w, 2);
+        for round in 0..5 {
+            // Past the speed limit: the propagation breaks it (`RotationPropagator`).
+            w.set_addon_part(0, west, Some(generator(Dir::West, 512.0, 4.0)));
+            let broken = addon_ticks(&mut w, 4);
+            assert_eq!(broken.len(), 1, "round {round}");
+            let gone = broken[0];
+            assert!(!w.dims[0].kinetics.has_part(gone));
+            assert_eq!(w.dims[0].block_entities.registration_order(gone), None);
+            for p in [east, west] {
+                let listed = w.dims[0].columns[&(0, 0)]
+                    .iter()
+                    .filter(|&&q| q == p)
+                    .count();
+                assert_eq!(listed, usize::from(p != gone), "round {round} {p:?}");
+            }
+            assert_eq!(gone, west, "round {round}");
+            assert_eq!(w.dims[0].kinetics.speed(shaft), Some(16.0), "round {round}");
+        }
+    }
+
+    #[test]
+    fn worlds_without_another_mods_part_solve_as_before() {
+        // `solve_trace` on main before other mods' parts (#812, `0df36eb`).
+        const BEFORE: u64 = 0x61bc_07dd_5bc8_8b79;
+        assert_eq!(solve_trace(&mut world()), BEFORE);
+        // One that came and went, in a column of its own, leaves nothing behind.
+        let mut w = world();
+        let part = crate::kinetics::Part {
+            generated: 16.0,
+            capacity: 4.0,
+            ..crate::kinetics::Part::half(crate::kinetics::Dir::East)
+        };
+        w.column_loaded(0, 4, 4);
+        w.set_addon_part(0, [64, 64, 64], Some(part));
+        level_tick(&mut w);
+        w.set_addon_part(0, [64, 64, 64], None);
+        assert_eq!(solve_trace(&mut w), BEFORE);
     }
 
     #[test]
