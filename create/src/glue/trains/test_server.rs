@@ -563,7 +563,7 @@ impl TestServer {
         let Some(state) = self.blocks.get(&pos).copied().and_then(states::id) else {
             return;
         };
-        with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data, None, false));
+        with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data));
     }
 
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {

@@ -1184,6 +1184,13 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
     for k in ["id", "x", "y", "z"] {
         data.remove(&k.into());
     }
+    // `KineticBlockEntity.warnOfMovement`, whatever the file holds.
+    data.retain(|k, _| !super::kinetics::network_key(&k.to_string_lossy()));
+    // No `block_entity_load_additional` comes for a merge the mod makes itself.
+    if let Some(block) = lv.create_block(pos) {
+        super::kinetics::Kinetics.load_entity(lv, pos, block, &data);
+        persist::mark_pos_unsaved(lv.dim, pos);
+    }
     if let Err(e) = be.merge_data(&mut *lv.host, data) {
         crate::create_log!("[create] a printed block's data was refused at {pos:?}: {e:?}");
     }
@@ -3208,5 +3215,45 @@ mod hardening_tests {
             assert!(d.cannons.contains_key(&outside));
             assert!(d.sent_data.contains_key(&outside));
         });
+    }
+
+    /// `placeSchematicBlock`: `warnOfMovement`, then `loadWithComponents`, whatever the file holds.
+    #[test]
+    fn a_printed_speed_controller_keeps_its_setting_and_no_kinetic_state() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_speed_controller_keeps_its_setting_and_no_kinetic_state",
+            || {
+                const CONTROLLER: &str = "create:rotation_speed_controller[axis=x]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(CONTROLLER, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let pos = [1, 64, 0];
+                s.tag_block("create:safe_nbt", CONTROLLER);
+                s.place(pos, CONTROLLER);
+                s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                s.entity_data.insert(pos, Compound::new());
+                let state = s.state(CONTROLLER);
+                let running = sch::Nbt::compound([
+                    ("Speed", sch::Nbt::Float(64f32.to_bits())),
+                    ("Source", sch::Nbt::IntArray(vec![0, 64, 0])),
+                ]);
+                let file = sch::Nbt::compound([
+                    ("ScrollValue", sch::Nbt::Int(77)),
+                    ("KineticState", sch::Nbt::compound([("0", running)])),
+                    ("Theory", sch::Nbt::Float(64f32.to_bits())),
+                ]);
+                with_test_world(world, || {
+                    merge_block_data(&mut s.level(), pos, state, &file);
+                    let read = with_world(|w| (w.speed(0, pos), w.motor_setting(0, pos)));
+                    assert_eq!(read, Some((Some(0.0), Some(77.0))));
+                });
+                let kept = Compound::from([("ScrollValue".into(), Tag::Int(77))]);
+                assert_eq!(s.entity_data[&pos], kept);
+            },
+        );
     }
 }

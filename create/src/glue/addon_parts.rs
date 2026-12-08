@@ -108,7 +108,7 @@ pub fn removed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState
 
 /// After Create's own subsystems heard a block change at `pos`: the part of the registered
 /// block there now, placed or changed.
-pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], new: BlockState) {
+pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState, new: BlockState) {
     if !ANY.load(Ordering::Relaxed) {
         return;
     }
@@ -123,7 +123,12 @@ pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], new: BlockState)
         .and_then(|e| level.block_entity_data(e))
         .unwrap_or_default();
     let part = ask(f, new, &text, &data);
-    with_world(|w| w.set_addon_part(dim, pos, part));
+    with_world(|w| {
+        w.set_addon_part(dim, pos, part);
+        if old.block() != new.block() {
+            w.mark_moved(dim, pos);
+        }
+    });
 }
 
 /// `create::api::kinetics::refresh`: asks the registered block at `pos` for its part again.
@@ -151,7 +156,7 @@ pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
     try_with_world_mut(|w| {
         w.set_addon_part(dim, pos, part);
         if part.is_some() {
-            super::kinetics::republish_addon(w, dim, pos);
+            super::kinetics::republish(w, dim, pos);
         }
     })
     .is_some()

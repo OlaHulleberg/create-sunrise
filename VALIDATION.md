@@ -13,6 +13,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Copied, printed and other mods' moved kinetic blocks (branch `fix/copied-kinetic-state`), in game on Dev `814d486`
+
+A kinetic block given another's data came up turning with nothing driving it. As in Create (`wasMoved`), a block entity
+placed in the level now reads no speed, source, network or belt chain from that data; one loaded with its column
+reads all of it as before. The save format is unchanged. A schematic's print and another mod's part put down by a
+contraption also drop those keys from the data. A powered shaft's engine is left out too, which Create keeps.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (590 glue tests: 3 new, all failing with the fix turned off) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass; the hash in `worlds_without_another_mods_part_solve_as_before` is unchanged |
+
+Single player, headless, with a probe mod's shaft (`register_part`, not committed). Motors at 16 RPM. Speeds read with
+`/create_debug speed`, block entities with `/data get`.
+
+| Check | Before | After |
+|---|---|---|
+| The probe's shaft lowered 7 blocks by a rope pulley, away from its motor | 16 RPM, 262144 su | 0 RPM; its own `Items` and `Own` kept |
+| The same, riding in a world the code before the fix saved | Not run | 0 RPM; its own data kept |
+| Survival player, schematicannon with a chest of materials: a running speed controller (77) and sequenced gearshift | Both 16 RPM; the controller's 77 lost, the gearshift's instructions kept | Both 0 RPM; 77 and the instructions kept. With a motor beside it, a large cogwheel over the controller turns at 77, also after a reload |
+| `/clone` of a shaft and of the probe's shaft | 16 RPM | 0 RPM |
+| `/clone` of a 3-long belt | 16 RPM, its segments naming the old belt's controller | 0 RPM, a belt of its own. With its motor: 16 RPM |
+| `/clone` of a whole line with its motor | Not run | 16 RPM |
+| `/clone` of a gearshift in the middle of an instruction | Not run | 0 RPM; instruction, timer and progress kept |
+| Structure block and `/place template`, overworld | 16 RPM | 0 RPM |
+| `/place template` in the Nether | 16 RPM (another height) | 0 RPM (the same coordinates) |
+| The template put back at its own place, the motor gone; with the motor still there | Not run | 0 RPM; 16 RPM |
+| `/setblock` and a placed item with invented data (64 RPM) | 64 RPM, 1048576 su | 0 RPM |
+| `/setblock` of a powered shaft with `Engine` data and no engine | Not run | 0 RPM |
+| A running line across a chunk border, the probe's shaft in it: save, quit and reopen | 16 RPM | 16 RPM; also after its chunks unloaded and loaded again |
+| A world saved by the code before the fix: lines and a belt across a chunk border | | 16 RPM |
+
+Blocks copied before the fix should keep turning, as their saved state can't be told from a real one (not tried).
+
+Also seen: a printed brass funnel loses its filter. The game doesn't tell the mod of data the mod merges itself, so only
+a motor's and speed controller's setting is now read back after a print.
+
+Not tried in game: bearings, pistons, gantries, carts and trains carrying another mod's part, another mod's generator,
+a world saved by the released 6.0.11-0.2.0 binary itself, a dedicated server.
+
 ## A powered shaft picked up by a contraption (branch `fix/powered-shaft-pickup`), in game on Dev `814d486`
 
 `Contraption.capture` (`Contraption.java:623-624`) takes a powered shaft as a shaft; the port kept it powered. A moved
