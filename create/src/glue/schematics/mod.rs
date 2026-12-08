@@ -268,8 +268,8 @@ struct Print {
 }
 
 /// What a level's creative prints take of a tick; the game's own work on the placed blocks takes
-/// some four times as long. Create prints all of it in one tick, seconds for a large schematic.
-const PRINT_TIME: std::time::Duration = std::time::Duration::from_millis(5);
+/// some ten times as long. Create prints all of it in one tick, seconds for a large schematic.
+const PRINT_TIME: std::time::Duration = std::time::Duration::from_millis(2);
 
 thread_local! {
     /// Uploads asked for by tables' buttons: level, player, table, file.
