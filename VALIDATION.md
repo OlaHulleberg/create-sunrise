@@ -15,6 +15,77 @@ the builds named in their headings.
 
 ## `create::api`: other mods' kinetic parts on the client (branch `addon-api-client`), in game on Dev `814d486`
 
+### Round 2: review of #817 and #816 follow-up
+
+Changes from the review of #817 and the follow-up from #816:
+- `client::face_speed` now reads `Speeds[1]` for a running `create:sequenced_gearshift`'s non-source face (horizontal
+  and vertical), instead of building `Split(0.0)` from `Settings::default()`.
+- `synced_keys` (`glue/kinetics.rs`, `synced_speeds`) now includes `Freezes`, so a kept draw first seen while `/tick
+  freeze` is active gets a new update tag on `/tick unfreeze` and starts turning again.
+- #816 follow-up:
+  - `write_addon_fields` drops `KineticState`, `create:part` and `Gen` when there is no part at `pos`, so stale saved
+    keys don't outlive the part.
+  - When an unsaved addon part (e.g. one saved with `None` whose callback answers a part at the next load) loads in the
+    same tick as saved parts of its network, its first kinetic tick waits until after the load walk (`deferred_addons`)
+    so it doesn't initialize the network ahead of `init_from_te` (which otherwise still left the line at 96 of 0 SU when
+    the load loaded before the shaft and motor).
+  - Documented on `PartFn` and `register_part` that a switched-off part should return `Some` with zero figures rather
+    than `None`.
+  - Saved `Stress`, `Capacity`, `AddedStress` and `AddedCapacity` are clamped to `>= 0.0` in both `saved_from_nbt` and
+    `Kinetics::restore_state`.
+  - Removed the duplicate `events.append(&mut self.pending_events)` right after `apply_waiting()` in `Kinetics::solve_with`
+    (the append at the end of `solve_with` already collects them, preserving pre-#816 event order for Create's blocks).
+- Smaller items from #817:
+  - `write_addon_fields` and `refresh` (`publish_saved`) now restore `Gen` when a part generates or has capacity (and
+    drop stale `Gen` otherwise), so a generator turned by a faster motor keeps its own generated speed after
+    `replace_data`.
+  - `addon_parts::is_part` checks for a block entity before formatting the aimed block's state string in `hud::aimed`.
+  - `sources::indicators::spawn` falls back to `k.part(pos)?.axis` with `KineticBlock`'s default radii `(0.75, 0.65)`
+    for addon parts, and `sources::Sources::entity_place` queues indicators for registered addon blocks too.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (568 glue tests: 567 + 1 new, plus expanded `face_speed`, `synced_keys`, `Gen` restore and negative-save assertions) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1466 + 1 engine tests: 1465 + 1 new `negative_saved_stress_and_capacity_shares_clamp_to_zero`; `worlds_without_another_mods_part_solve_as_before` unchanged) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| Mods depending on `create` | `cargo sunrise-mod check --with <this branch>/create` on `client3`, `client2`, `client`, `kinetic-parts`, `rewrite`, `edge`, `reload` | Pass (all 7) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked` (65 tests), `registry --out ../../create --check` | Pass |
+
+#### In game (single player and dedicated server + remote client)
+
+On Dev `814d486` (native image built with `create/` and throwaway probe `client3`), run twice: once in single player
+(`sunrise-client` on Xvfb) and once with a standalone dedicated server (`sunrise-server` on port `25575`) and a separate
+remote `sunrise-client --server 127.0.0.1:25575`.
+
+The probe builds two lines in chunk `0, 0` at `y = 200`:
+- Line 1: `apiprobe:motor` (16 RPM, 8 SU/RPM, kept draw via `client::spin` + `event.draw.keep()`), `create:shaft`,
+  `create:sequenced_gearshift[axis=x,vertical=false]` configured with `TURN_DISTANCE` 128 `BACK_FAST` (`-2x`) triggered
+  by a redstone block, `create:shaft`, and `apiprobe:gear` (gearbox about y) with shafts on its sides.
+- Line 2: a 64 RPM `apiprobe:motor` driving a 16 RPM `apiprobe:motor` (`slow_gen`); at server tick 180 `slow_gen` calls
+  `replace_data({rpm: 16})` (dropping all Create keys) followed by `refresh`.
+
+In both runs the player had never seen chunk `0, 0` before `/tick freeze` (teleported to `30000 120 30000` in single
+player; on the dedicated server, `/tick freeze` ran before the remote client joined). The player was then teleported
+in front of Line 1 while frozen, screenshots were taken 0.7 s apart, `/tick unfreeze` was run, and two more screenshots
+were taken 0.7 s apart.
+
+| Case | Single player (`run-N1-sp.log`) | Dedicated server + remote client (`run-N2-ds-*.log`) |
+|---|---|---|
+| First seen while frozen -> unfreeze (kept draw) | `submit motor #1 rpm=0 freezes=Some(1) frozen=Some(true)` -> after unfreeze `submit motor #2 rpm=16 freezes=Some(2) frozen=Some(false)`; shafts stand still while frozen and turn together across the 0.7 s thaw frames | The same: `submit motor #1 rpm=0 freezes=Some(1) frozen=Some(true)` -> `submit motor #2 rpm=16 freezes=Some(2) frozen=Some(false)`; shafts stand still in `ds-frozen1/2.png` and rotate in lockstep across `ds-thaw1/2.png` |
+| Running sequenced gearshift `client::face_speed` | `[None, None, None, None, Some(16.0), Some(-32.0)]`, matching server `face_speed` (`Some(0.0)` on both shaft faces while frozen) | The same, matching server `face_speed` over the network |
+| Addon gearbox `client::face_speed` | `[None, None, Some(32.0), Some(-32.0), Some(-32.0), Some(32.0)]`, matching server `face_speed` | The same, matching server `face_speed` over the network |
+| `slow_gen` after `replace_data` + `refresh` | `speed=Some(64.0) theory=Some(64.0) Gen=Some(16.0)` | The same: `speed=Some(64.0) theory=Some(64.0) Gen=Some(16.0)` |
+| Overstress & recovery flash | `flash_color` red then green on both `MOTOR` and `GEAR`, `submit motor #3 rpm=0` -> `#4 rpm=16` | Ran on server while frozen before client joined (not observed on remote client) |
+| Logs | No error or panic from either mod (only narrator missing `libflite`) | No error or panic on server or client (only narrator missing `libflite` on client) |
+
+Not tried in game in this round: rotation indicator sparks visually through goggles on an addon generator, and reloading
+a world after `part = None` (covered by the new unit test).
+
+### Round 1
+
 On main after #816 (`e444c076`), with the same machine, toolchain and SDK.
 
 | Check | Command | Result |
