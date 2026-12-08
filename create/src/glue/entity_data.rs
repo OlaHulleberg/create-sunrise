@@ -184,6 +184,22 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
     });
 }
 
+/// Data the mod merges itself, which comes with no `loadAdditional`: the `block` at `pos`
+/// reads its fields in `data` as one placed with them does, once the engine has the block.
+pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
+    let fields = own_fields(SUBSYSTEMS, block, data);
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, _, _)| (*l, *q) != (lv.level, pos));
+        p.push((lv.level, pos, Record { block, fields }, true));
+    });
+}
+
+/// Whether `key` is one the subsystems save for `block` or send its clients.
+pub fn owned_key(block: Block, key: &str) -> bool {
+    keys(SUBSYSTEMS, block).any(|k| k == key)
+        || SUBSYSTEMS.iter().any(|s| s.synced_keys().contains(&key))
+}
+
 /// The columns of `lv` holding loaded data still to be read.
 pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
     let mut columns: Vec<[i32; 2]> = PENDING.with_borrow(|p| {

@@ -145,6 +145,16 @@ fn encode_items(host: &dyn Host, slots: &[Option<ItemStack>]) -> Tag {
     )
 }
 
+/// The custom data a filter's settings are (`FilterItem.getComponentTypes`).
+pub(crate) const SETTINGS: [&str; 6] = [
+    ITEMS_KEY,
+    RESPECT_NBT_KEY,
+    BLACKLIST_KEY,
+    MODE_KEY,
+    ATTRIBUTES_KEY,
+    create_engine::package::ADDRESS_KEY,
+];
+
 /// What a filter slot's stack is (`FilterItemStack.of` reads it).
 pub(crate) fn spec(host: &dyn Host, stack: &ItemStack) -> Spec {
     let c = custom(stack);

@@ -292,6 +292,27 @@ pub struct Printer {
     pub casings: std::collections::HashMap<[i32; 3], u8>,
     /// The template's block entity data (`StructureBlockInfo.nbt`), by where it is placed.
     pub data: std::collections::HashMap<[i32; 3], crate::schematic::Nbt>,
+    /// What the printed blocks hold, by where they are placed.
+    pub held: std::collections::HashMap<[i32; 3], Held>,
+}
+
+/// An item the data of a printed block puts in it, which the print takes besides the block's own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub item: String,
+    pub count: u32,
+    pub like: Like,
+}
+
+/// The stacks that pay for a [`Held`] item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Like {
+    /// `StackRequirement`: any of the item.
+    Item,
+    /// `StrictNbtStackRequirement`: the same components as this stack.
+    Exact(Nbt),
+    /// `PartialStrictNbtStackRequirement` of a filter: as `Exact`, however the filter is set.
+    Filter(Nbt),
 }
 
 /// A belt block entity's `Casing` (`CasingType`'s name; the port's own block entity keeps it in
@@ -338,6 +359,7 @@ impl Printer {
             entity_index: -1,
             casings: Default::default(),
             data: Default::default(),
+            held: Default::default(),
         };
         // The anchor is supplied separately from the parsed template. A box that overflows
         // world coordinates cannot be placed; use the same empty path as a refused file.
@@ -732,6 +754,11 @@ pub trait CannonWorld {
     fn spot(&mut self, pos: [i32; 3]) -> Spot;
     /// `grabItemsFromAttachedInventories` of a consumed item.
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool;
+    /// `grabItemsFromAttachedInventories` of what a block holds: whether all of it was there (or
+    /// taken).
+    fn grab_held(&mut self, held: &Held, simulate: bool) -> bool {
+        self.grab(&held.item, held.count, simulate)
+    }
     /// `grabItemsFromAttachedInventories` of a `DAMAGE` use: a damageable stack of `item` in an
     /// inventory beside the cannon takes one point of damage.
     fn grab_damage(&mut self, item: &str, simulate: bool) -> bool;
@@ -1130,6 +1157,9 @@ impl Cannon {
                 }
                 if matches!(e.requirement, Requirement::Items(_)) {
                     c.require(&e.requirement);
+                    if let Some(h) = l.printer.held.get(&rel) {
+                        c.require(&Requirement::Items(vec![(h.item.clone(), h.count)]));
+                    }
                     n += 1;
                 }
             }
@@ -1255,6 +1285,14 @@ impl Cannon {
             self.status = Status::Searching;
             return true;
         }
+        let held = if entity.is_none() {
+            l.printer.held.get(&rel)
+        } else {
+            None
+        };
+        // A block whose held item was not taken after all (a placard holding the one placard
+        // there was) prints without its data; Create gives it the item.
+        let mut paid = true;
         // `grabItemsFromAttachedInventories`: a creative crate supplies everything.
         if !self.creative {
             let absent = match requirement {
@@ -1264,7 +1302,8 @@ impl Cannon {
                     .map(|(item, _)| item),
                 Requirement::Damage(item) => (!w.grab_damage(item, true)).then_some(item),
                 Requirement::Empty | Requirement::Invalid => None,
-            };
+            }
+            .or_else(|| Some(&held.filter(|h| !w.grab_held(h, true))?.item));
             if let Some(item) = absent {
                 if self.options.skip_missing {
                     self.status = Status::Skipping;
@@ -1290,6 +1329,7 @@ impl Cannon {
                 }
                 Requirement::Empty | Requirement::Invalid => {}
             }
+            paid = held.is_none_or(|h| w.grab_held(h, false));
         }
         self.state = State::Running;
         self.status = if entry.plain_air && entity.is_none() {
@@ -1327,7 +1367,7 @@ impl Cannon {
                 requirement
                     .first_stack()
                     .map(|(item, count)| (item.to_owned(), count)),
-                l.printer.block_data(rel, entry),
+                l.printer.block_data(rel, entry).filter(|_| paid),
             )
         } else {
             (None, None)
@@ -2200,6 +2240,58 @@ mod tests {
         c.tick(land_at, &mut f);
         assert_eq!(f.landed_stack, Some(first));
         assert_eq!(f.blocks.get(&[10, 0, 0]), Some(&5));
+    }
+
+    #[test]
+    fn a_print_takes_what_its_block_holds_or_leaves_it_out() {
+        let shoot = |gems: u32, held: &str| {
+            let mut f = fake(1);
+            f.structure.blocks[0].nbt = Some(Nbt::Byte(1));
+            f.entries[0].safe_nbt = true;
+            f.items = HashMap::from([("item5".to_owned(), 1), ("gem".to_owned(), gems)]);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            let held = Held {
+                item: held.to_owned(),
+                count: 2,
+                like: Like::Item,
+            };
+            let loaded = c.loaded.as_mut().unwrap();
+            loaded.printer.held.insert([0; 3], held);
+            c.update_checklist(&mut f);
+            c.configure(2, Configure::Play);
+            c.tick(2, &mut f);
+            (c, f)
+        };
+        let (c, f) = shoot(2, "gem");
+        assert_eq!(c.checklist.required[1], ("gem".to_owned(), 2));
+        assert_eq!((f.items["item5"], f.items["gem"]), (0, 0));
+        assert!(c.flying[0].data.is_some());
+        let (c, f) = shoot(1, "gem");
+        assert_eq!(c.missing.as_deref(), Some("gem"));
+        assert_eq!((f.items["item5"], f.items["gem"]), (1, 1));
+        assert!(c.flying.is_empty());
+    }
+
+    #[test]
+    fn one_item_never_pays_for_a_block_and_the_same_item_in_it() {
+        let mut f = fake(1);
+        f.structure.blocks[0].nbt = Some(Nbt::Byte(1));
+        f.entries[0].safe_nbt = true;
+        f.items = HashMap::from([("item5".to_owned(), 1)]);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        let held = Held {
+            item: "item5".to_owned(),
+            count: 1,
+            like: Like::Item,
+        };
+        let loaded = c.loaded.as_mut().unwrap();
+        loaded.printer.held.insert([0; 3], held);
+        c.configure(2, Configure::Play);
+        c.tick(2, &mut f);
+        assert_eq!(f.items["item5"], 0);
+        assert_eq!(c.flying[0].data, None);
     }
 
     #[test]
