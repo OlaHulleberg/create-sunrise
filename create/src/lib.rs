@@ -10,17 +10,17 @@ mod platform;
 
 use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
-    ChunkLoadEvent, ChunkUnloadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent,
-    ClientLevelUnloadEvent, ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent,
-    EntityJoinLevelEvent, EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
-    InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent,
-    LevelWriteHost, LivingDropsEvent, MapDecorationsEvent, ModContainerViewersEvent,
-    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
-    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ChunkLoadEvent, ChunkSentEvent, ChunkUnloadEvent, ChunkUnwatchEvent, ClientChunkUnloadEvent,
+    ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent, ClientTickPostEvent,
+    EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
+    EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
+    InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
+    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, MapDecorationsEvent,
+    ModContainerViewersEvent, MouseScrollingEvent, NeighborChangedEvent,
+    PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
+    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
+    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ShouldCheckWeakPowerEvent, StandaloneModelsEvent,
     TagsUpdatedEvent, WorldSaveStartEvent,
@@ -42,6 +42,11 @@ fn entered_level(host: &mut dyn ServerHost, player: u128) {
     for s in SUBSYSTEMS {
         s.player_entered_level(host, player);
     }
+}
+
+/// The index of `chunk`'s level.
+fn level_of(host: &dyn ServerHost, chunk: crate::platform::ChunkRef) -> Option<usize> {
+    world::level_index(chunk.level().dimension().id(host)?)
 }
 
 #[crate::platform::sunrise_mod]
@@ -293,6 +298,19 @@ impl Hooks for Create {
     fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         glue::equipment::player_logged_out(event.player);
         glue::logistics::arms::player_logged_out(event.player);
+        glue::schematics::player_logged_out(event.player);
+    }
+
+    fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {
+        if let Some(dim) = level_of(&*host, event.chunk) {
+            glue::schematics::chunk_sent(event.player.uuid(), dim, event.chunk.pos());
+        }
+    }
+
+    fn chunk_unwatch(&self, host: &mut dyn ServerHost, event: &mut ChunkUnwatchEvent) {
+        if let Some(dim) = level_of(&*host, event.chunk) {
+            glue::schematics::chunk_unwatched(event.player.uuid(), dim, event.chunk.pos());
+        }
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {

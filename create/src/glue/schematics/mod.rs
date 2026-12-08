@@ -43,6 +43,8 @@ pub(crate) use quill::face_of;
 mod renderer;
 mod saved_data;
 mod screens;
+mod settings;
+pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_out};
 mod tools;
 mod transform;
 
@@ -279,6 +281,14 @@ impl Subsystem for Schematics {
         true
     }
 
+    fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+        if channel != quill::CHANNEL {
+            return false;
+        }
+        quill::settings(host, data);
+        true
+    }
+
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         quill::tick(host);
         deploy::tick(host);
@@ -477,6 +487,7 @@ impl Subsystem for Schematics {
         EVENTS.with_borrow_mut(Vec::clear);
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
         UPLOADS.with_borrow_mut(Vec::clear);
+        settings::clear();
     }
 
     /// A cannon placed or gone.
@@ -1623,6 +1634,7 @@ fn cannon_button(
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     run_uploads(lv);
+    settings::answer(lv);
     let dim = lv.dim;
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
         return;

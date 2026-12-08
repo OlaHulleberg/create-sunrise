@@ -139,6 +139,20 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
     }
 }
 
+/// What a client holds of the settings a schematic keeps for `block` (`write` with
+/// `clientPacket`), out of its block entity's `data`.
+pub(super) fn client_settings(block: Block, mut data: Compound) -> Compound {
+    data.retain(|key, _| {
+        let key = &*key.to_string_lossy();
+        key == OWNER || printed_keys(block).contains(&key)
+    });
+    data
+}
+
+pub(super) fn has_settings(block: Block) -> bool {
+    !printed_keys(block).is_empty()
+}
+
 /// A template's `data` for a `block` of `state` printed at `pos`, as both the charge and the
 /// print then read it: Java's keys as the port's; a copycat's material turned with the template
 /// (`CopycatBlockEntity.transform`), and gone with its item when that doesn't give it (`read`).
@@ -389,6 +403,15 @@ mod tests {
                 "{block:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_client_is_sent_a_blocks_settings_and_nothing_else_it_holds() {
+        let field = |k: &str| (k.into(), Tag::Int(1));
+        let data = ["Filter", "Owner", "DepotState", "Items", "KineticState"];
+        let sent = client_settings(Block::BrassFunnel, data.map(field).into());
+        assert_eq!(sent, ["Filter", "Owner"].map(field).into());
+        assert!(!has_settings(Block::Depot) && !has_settings(Block::ItemVault));
     }
 
     fn entity(id: &str, children: Vec<Tag>) -> Compound {
