@@ -92,10 +92,18 @@ fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let dim = lv.dim;
-    let Some((speed, block, info)) = with_world(|w| {
-        let speed = w.dims[dim].kinetics.speed(pos)?;
-        let (block, info) = w.table.get(w.state_at(dim, pos)?)?;
-        Some((speed, block, *info))
+    let Some((speed, axis, (r1, r2))) = with_world(|w| {
+        let k = &w.dims[dim].kinetics;
+        let speed = k.speed(pos)?;
+        let (axis, radii) = match w.state_at(dim, pos).and_then(|s| w.table.get(s)) {
+            Some((block, info)) => {
+                let axis = create_engine::parts::parts(block, info, &Default::default())?.axis;
+                (axis, radii(block))
+            }
+            // Another mod's part: `KineticBlock`'s default radii.
+            None => (k.part(pos)?.axis, (0.75, 0.65)),
+        };
+        Some((speed, axis, radii))
     })
     .flatten() else {
         return;
@@ -103,13 +111,8 @@ fn spawn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if speed == 0.0 {
         return;
     }
-    let Some(axis) = create_engine::parts::parts(block, &info, &Default::default()).map(|p| p.axis)
-    else {
-        return;
-    };
     let level = SpeedLevel::of(speed);
     let particle_speed = level.particle_speed() * speed.signum() as i32;
-    let (r1, r2) = radii(block);
     let data = encode(level.color(), particle_speed, axis, r1, r2);
     let center = pos.map(|v| f64::from(v) + 0.5);
     let options = ty.options(());

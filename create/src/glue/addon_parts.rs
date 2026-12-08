@@ -165,8 +165,23 @@ pub fn data_replaced(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
     }
 }
 
+/// Whether the block at `pos` (`state`) is a block another mod registered a part for. Every
+/// registered part has a block entity, so plain blocks return without formatting `state`.
+pub(crate) fn is_part(host: &dyn ClientHost, pos: [i32; 3], state: BlockState) -> bool {
+    if !ANY.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        return false;
+    };
+    if host.block_entity(level, pos).is_none() {
+        return false;
+    }
+    is_registered(host, state)
+}
+
 /// Whether `state` is of a block another mod registered a part for.
-pub(crate) fn is_part(host: &dyn ClientHost, state: BlockState) -> bool {
+pub(crate) fn is_registered(host: &dyn crate::platform::Host, state: BlockState) -> bool {
     ANY.load(Ordering::Relaxed)
         && host
             .block_state_string(state)
@@ -246,7 +261,7 @@ impl BlockEntityPart for AddonKinetics {
                 // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part
                 // tells its clients the speed it generates after the solve, for the goggles. The
                 // engine says when it changes after that.
-                if part.generated != 0.0 {
+                if part.generated != 0.0 || part.capacity != 0.0 {
                     w.dims[dim].generator_changes.push(pos);
                 }
             }

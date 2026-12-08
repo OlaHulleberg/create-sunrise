@@ -13,12 +13,15 @@ fn aimed(host: &dyn ClientHost) -> Option<[i32; 3]> {
     let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
         return None;
     };
-    // Hot: one lookup for any other block, and a second only once a mod has registered a part.
-    if super::super::states::id(state).is_none() && !super::super::addon_parts::is_part(host, state)
+    let pos = [pos.x, pos.y, pos.z];
+    // Hot: one lookup for any other block, and a block-entity check only once a mod has
+    // registered a part.
+    if super::super::states::id(state).is_none()
+        && !super::super::addon_parts::is_part(host, pos, state)
     {
         return None;
     }
-    Some([pos.x, pos.y, pos.z])
+    Some(pos)
 }
 
 /// `ValueSettingsClient.render` for the value box under the crosshair (`ScrollValueRenderer`

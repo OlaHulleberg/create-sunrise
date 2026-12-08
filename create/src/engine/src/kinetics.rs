@@ -496,6 +496,9 @@ struct Node {
     /// Another mod's part as its mod gives it now, waiting to replace `part` until its loaded
     /// network is settled ([`Kinetics::change_addon_part`]).
     waiting: Option<Part>,
+    /// Another mod's part placed without saved kinetic state: if a saved part is loading in the
+    /// same tick, wait until after the walk so it joins an initialized network.
+    addon_unsaved: bool,
 }
 
 impl Node {
@@ -572,6 +575,8 @@ pub struct Kinetics {
     held: Option<u32>,
     /// Other mods' parts with a change [`Node::waiting`], by entity stamp.
     waiting: Vec<(u32, u64)>,
+    /// Unsaved addon parts whose first tick waited for saved parts to finish initializing.
+    deferred_addons: Vec<(u32, u64)>,
     /// Other mods' parts whose generated speed changed since the last
     /// [`Kinetics::take_addon_generated`], for their clients (`getGeneratedSpeed`).
     addon_generated: Vec<[i32; 3]>,
@@ -642,17 +647,21 @@ impl Kinetics {
         }
         let n = &mut self.nodes[id as usize];
         n.load_origin = LoadOrigin::Saved;
+        n.addon_unsaved = false;
         n.state.theoretical = saved.speed;
         n.state.seq = saved.sequence;
         n.state.source = saved.source;
+        let nonneg = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         if let Some(net) = saved.network {
+            let stress = nonneg(net.stress);
+            let capacity = nonneg(net.capacity);
             n.state.net = Some(net.id);
-            n.state.stress = net.stress;
-            n.state.capacity = net.capacity;
+            n.state.stress = stress;
+            n.state.capacity = capacity;
             n.state.network_size = net.size;
-            n.state.last_stress = net.added_stress;
-            n.state.last_capacity = net.added_capacity;
-            n.state.overstressed = net.capacity < net.stress;
+            n.state.last_stress = nonneg(net.added_stress);
+            n.state.last_capacity = nonneg(net.added_capacity);
+            n.state.overstressed = capacity < stress;
         }
         let n = &mut self.nodes[id as usize];
         n.state.speed = if n.state.overstressed {
@@ -715,6 +724,7 @@ impl Kinetics {
             || !self.pending_events.is_empty()
             || !self.changed.is_empty()
             || !self.waiting.is_empty()
+            || !self.deferred_addons.is_empty()
             || self.networks.has_dirty()
     }
 
@@ -891,6 +901,7 @@ impl Kinetics {
             report_queued: false,
             load_origin: LoadOrigin::Placement,
             waiting: None,
+            addon_unsaved: false,
         };
         let id = match self.free.pop() {
             Some(id) => {
@@ -930,10 +941,13 @@ impl Kinetics {
     /// change made after it.
     pub fn change_addon_part(&mut self, pos: [i32; 3], part: Part) {
         let Some(&id) = self.at.get(&pos) else {
-            if part.generated != 0.0 {
+            if part.generated != 0.0 || part.capacity != 0.0 {
                 self.addon_generated.push(pos);
             }
             self.set(pos, part);
+            if let Some(&id) = self.at.get(&pos) {
+                self.nodes[id as usize].addon_unsaved = true;
+            }
             return;
         };
         let n = &self.nodes[id as usize];
@@ -1010,7 +1024,7 @@ impl Kinetics {
         if old == part || self.prepare_legacy_part_change(id, part) {
             return;
         }
-        if old.generated != part.generated {
+        if old.generated != part.generated || (old.capacity == 0.0 && part.capacity != 0.0) {
             self.addon_generated.push(pos);
         }
         let figures = |p: Part| Part {
@@ -1696,6 +1710,14 @@ impl Kinetics {
         if self.nodes[id as usize].load_origin == LoadOrigin::Legacy {
             return false;
         }
+        if self.nodes[id as usize].addon_unsaved {
+            if self.loading {
+                let stamp = self.nodes[id as usize].stamp;
+                self.deferred_addons.push((id, stamp));
+                return false;
+            }
+            self.nodes[id as usize].addon_unsaved = false;
+        }
         if self.nodes[id as usize].state.update_speed {
             self.attach_kinetics(id, events);
         }
@@ -1829,7 +1851,14 @@ impl Kinetics {
             }
         }
         self.apply_waiting();
-        events.append(&mut self.pending_events);
+        for (id, stamp) in std::mem::take(&mut self.deferred_addons) {
+            let n = &self.nodes[id as usize];
+            if !n.live || n.stamp != stamp {
+                continue;
+            }
+            let pos = n.pos;
+            turn(self, pos, events);
+        }
         // Keep only outstanding tickets, without allocating or visiting other nodes.
         // A source dirtied after tick_base_through must keep the next pass active:
         // its Lifecycle guard correctly prevents another callback in this pass.
@@ -4280,5 +4309,50 @@ mod tests {
         out.clear();
         k.take_touched(&mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn negative_saved_stress_and_capacity_shares_clamp_to_zero() {
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 16.0));
+        k.set(
+            [1, 0, 0],
+            Part {
+                impact: 2.0,
+                ..Part::shaft(Axis::X)
+            },
+        );
+        k.solve(&mut Vec::new());
+        let mut saved_motor = k.saved_state([0, 0, 0]).unwrap();
+        let mut saved_load = k.saved_state([1, 0, 0]).unwrap();
+        // Simulate edited NBT with negative AddedStress / AddedCapacity / Stress / Capacity.
+        if let Some(net) = &mut saved_load.network {
+            net.added_stress = -1e38;
+            net.added_capacity = -1e38;
+        }
+        if let Some(net) = &mut saved_motor.network {
+            net.stress = -50.0;
+            net.capacity = -10.0;
+            net.added_capacity = -100.0;
+        }
+        let mut loaded = Kinetics::new();
+        loaded.set([0, 0, 0], motor(Dir::East, 16.0));
+        loaded.restore_state([0, 0, 0], saved_motor);
+        loaded.set(
+            [1, 0, 0],
+            Part {
+                impact: 2.0,
+                ..Part::shaft(Axis::X)
+            },
+        );
+        loaded.restore_state([1, 0, 0], saved_load);
+        loaded.solve(&mut Vec::new());
+        let (stress, capacity) = loaded.network_totals([0, 0, 0]).unwrap();
+        assert!(
+            stress.is_finite() && capacity.is_finite(),
+            "{stress}/{capacity}"
+        );
+        assert_eq!(stress, 32.0);
+        assert_eq!(capacity, 16.0 * motor(Dir::East, 16.0).capacity);
     }
 }

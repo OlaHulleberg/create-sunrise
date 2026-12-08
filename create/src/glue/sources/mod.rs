@@ -197,7 +197,8 @@ impl Subsystem for Sources {
         };
         let kinetic = super::states::id(event.state)
             .and_then(|id| with_world(|w| w.table.is_kinetic(id)))
-            == Some(true);
+            == Some(true)
+            || super::addon_parts::is_registered(&*host, event.state);
         if kinetic {
             indicators::queue(dim, [event.pos.x, event.pos.y, event.pos.z]);
         }

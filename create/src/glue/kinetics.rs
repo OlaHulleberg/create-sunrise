@@ -619,11 +619,11 @@ fn saved_from_nbt(data: &Compound) -> Option<SavedKineticState> {
         Some(Tag::Compound(n)) => match n.get(&"Id".into()) {
             Some(Tag::Long(id)) => Some(SavedNetwork {
                 id: *id,
-                stress: float(n, "Stress"),
-                capacity: float(n, "Capacity"),
+                stress: float(n, "Stress").max(0.0),
+                capacity: float(n, "Capacity").max(0.0),
                 size: int(n, "Size").max(0) as u32,
-                added_stress: float(n, "AddedStress"),
-                added_capacity: float(n, "AddedCapacity"),
+                added_stress: float(n, "AddedStress").max(0.0),
+                added_capacity: float(n, "AddedCapacity").max(0.0),
             }),
             _ => None,
         },
@@ -796,13 +796,24 @@ fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> 
 
 /// `KineticBlockEntity.write` of another mod's block entity at `pos` of level `dim`, at its save:
 /// Create's keys as the engine holds them now, over whatever the block entity's own data kept of
-/// them, so a mod that rewrote its data loads its part as it was.
+/// them, so a mod that rewrote its data loads its part as it was. When there is no part at `pos`,
+/// any stale `KineticState`, `create:part` and `Gen` are dropped so a later load doesn't restore
+/// an old network snapshot.
 pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) {
-    let Some((speed, first, part)) = with_world(|w| {
+    let Some(state) = with_world(|w| {
         let k = &w.dims.get(dim)?.kinetics;
-        Some((k.speed(pos)?, k.theoretical(pos)?, k.part(pos)?))
+        Some(match (k.speed(pos), k.theoretical(pos), k.part(pos)) {
+            (Some(speed), Some(first), Some(part)) => Some((speed, first, part)),
+            _ => None,
+        })
     })
     .flatten() else {
+        return;
+    };
+    let Some((speed, first, part)) = state else {
+        tag.remove(&SAVED_KINETICS.into());
+        tag.remove(&ADDON_PART.into());
+        tag.remove(&super::sources::GENERATED.into());
         return;
     };
     tag.insert(ADDON_PART.into(), Tag::Compound(addon_part_to_nbt(part)));
@@ -812,6 +823,14 @@ pub(crate) fn write_addon_fields(dim: usize, pos: [i32; 3], tag: &mut Compound) 
             .map(|(k, v)| (k.into(), v)),
     );
     tag.extend(speed_fields(dim, pos, [speed, 0.0], Some(first)));
+    if part.generated != 0.0 || part.capacity != 0.0 {
+        tag.insert(
+            super::sources::GENERATED.into(),
+            Tag::Float(part.generated.to_bits()),
+        );
+    } else {
+        tag.remove(&super::sources::GENERATED.into());
+    }
 }
 
 thread_local! {
@@ -1074,10 +1093,19 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
     for pos in again {
         let now = with_world(|w| {
             let k = &w.dims[dim].kinetics;
-            Some((k.speed(pos)?, k.theoretical(pos)?))
+            Some((k.speed(pos)?, k.theoretical(pos)?, k.part(pos)?))
         });
-        if let Some(Some((speed, first))) = now {
-            set_speeds(lv, pos, Some([speed, 0.0]), Some(first));
+        if let Some(Some((speed, first, part))) = now
+            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+        {
+            let mut data = speed_fields(dim, pos, [speed, 0.0], Some(first));
+            if part.generated != 0.0 || part.capacity != 0.0 {
+                data.insert(
+                    super::sources::GENERATED.into(),
+                    Tag::Float(part.generated.to_bits()),
+                );
+            }
+            let _ = entity.merge_data(&mut *lv.host, data);
         }
     }
     with_world(|w| w.flush_kinetic_callbacks(dim));
@@ -1500,12 +1528,19 @@ pub fn absent() -> Tag {
 }
 
 /// The speed keys of a kinetic block entity's data (`nbt`) as its clients get them, with the
-/// speed it generates: `absent()` for one it doesn't hold.
+/// speed it generates and the `/tick freeze` count: `absent()` for one it doesn't hold.
 pub(crate) fn synced_speeds(nbt: &Compound) -> Compound {
-    [SPEEDS, THEORY, OVER, SOURCE_FACE, super::sources::GENERATED]
-        .into_iter()
-        .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
-        .collect()
+    [
+        SPEEDS,
+        THEORY,
+        OVER,
+        SOURCE_FACE,
+        super::sources::GENERATED,
+        FREEZES,
+    ]
+    .into_iter()
+    .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
+    .collect()
 }
 
 /// Synced key `key` of a block entity's data as its clients should read it: None when the server
@@ -1961,11 +1996,27 @@ mod saved_state_tests {
         data.insert("Speed".into(), nan());
         if let Some(Tag::Compound(network)) = data.get_mut(&"Network".into()) {
             network.insert("Stress".into(), float(f32::INFINITY));
+            network.insert("AddedStress".into(), float(-12.0));
+            network.insert("AddedCapacity".into(), float(-1e30));
         }
         let saved = saved_from_nbt(&data).unwrap();
         assert_eq!(saved.speed, 0.0);
         let network = saved.network.unwrap();
-        assert_eq!((network.stress, network.capacity), (0.0, 3.0));
+        assert_eq!(
+            (
+                network.stress,
+                network.capacity,
+                network.added_stress,
+                network.added_capacity
+            ),
+            (0.0, 3.0, 0.0, 0.0)
+        );
+        if let Some(Tag::Compound(network)) = data.get_mut(&"Network".into()) {
+            network.insert("Stress".into(), float(-5.0));
+            network.insert("Capacity".into(), float(-8.0));
+        }
+        let network = saved_from_nbt(&data).unwrap().network.unwrap();
+        assert_eq!((network.stress, network.capacity), (0.0, 0.0));
 
         let engine = Compound::from([
             ("Direction".into(), Tag::Int(-1)),
