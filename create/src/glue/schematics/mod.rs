@@ -3543,6 +3543,28 @@ mod hardening_tests {
     }
 
     #[test]
+    fn a_printed_clipboard_keeps_its_pages_and_no_copied_settings() {
+        let clipboard = |content: &[(&str, Tag)]| {
+            let content = Tag::compound(content.iter().cloned());
+            let custom = Tag::compound([("create:clipboard_content", content)]);
+            let components = Tag::compound([("minecraft:custom_data", custom)]);
+            let mut stack = item("create:clipboard", 1);
+            if let Tag::Compound(c) = &mut stack {
+                c.insert("components".into(), components);
+            }
+            stack
+        };
+        let written = ("type", Tag::String("written".into()));
+        let filter = Tag::compound([("Filter", item("create:filter", 1))]);
+        let mut data = nbt(&[(
+            "ClipboardItem",
+            clipboard(&[written.clone(), ("copied_values", filter)]),
+        )]);
+        saved_data::keep_printed(Block::Clipboard, false, &mut data);
+        assert_eq!(data, nbt(&[("ClipboardItem", clipboard(&[written]))]));
+    }
+
+    #[test]
     fn a_printed_block_holds_what_was_charged_whatever_its_item_is() {
         printing(
             "a_printed_block_holds_what_was_charged_whatever_its_item_is",
