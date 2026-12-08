@@ -96,7 +96,15 @@ pub(super) fn reset() {
     });
     OPEN.with_borrow_mut(|o| *o = None);
     LATER.with_borrow_mut(|l| *l = Later::default());
-    SAVING.with_borrow_mut(|s| *s = None);
+}
+
+/// The level goes: a save still waiting is written as it is. The server would convert its
+/// area in the next level.
+pub(crate) fn leave(host: &mut dyn ClientHost) {
+    if let Some(mut saving) = SAVING.take() {
+        saving.convert = false;
+        write(host, saving);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -646,18 +654,26 @@ pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEve
 }
 
 /// `SchematicAndQuillHandler.saveSchematic`: the area as this client has it, completed with the
-/// settings the server sends for it ([`super::settings`]) and then written.
+/// settings the server sends for it ([`super::settings`]) and then written. One still waiting
+/// is written first, as it is.
 fn save(host: &mut dyn ClientHost, convert: bool) {
     let name = OPEN
         .with_borrow_mut(Option::take)
         .map(|p| p.name)
         .unwrap_or_default();
+    if let Some(waiting) = SAVING.take() {
+        write(host, waiting);
+    }
     let Some(area) = SELECTION.with_borrow(|s| Some((s.first?, s.second?))) else {
         return;
     };
     let Some(structure) = super::export_client(&*host, area.0, area.1) else {
         return failed(host);
     };
+    SELECTION.with_borrow_mut(|s| {
+        s.first = None;
+        s.second = None;
+    });
     let corner = super::span(area.0, area.1).0;
     let wanted = structure
         .blocks
@@ -759,6 +775,11 @@ fn write(host: &mut dyn ClientHost, saving: Saving) {
         Some((file, bytes.len() as u64))
     });
     let Some((file, size)) = saved else {
+        SELECTION.with_borrow_mut(|s| {
+            if s.first.is_none() {
+                (s.first, s.second) = (Some(a), Some(b));
+            }
+        });
         return failed(host);
     };
     status_key(
@@ -766,10 +787,6 @@ fn write(host: &mut dyn ClientHost, saving: Saving) {
         "create.schematicAndQuill.saved",
         std::slice::from_ref(&file),
     );
-    SELECTION.with_borrow_mut(|s| {
-        s.first = None;
-        s.second = None;
-    });
     if !convert {
         return;
     }
@@ -881,6 +898,101 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 mod tests {
     use super::*;
     use crate::platform::text::TextContent;
+
+    struct Client(crate::glue::temp_dir::TempDir);
+
+    crate::platform::__mod_api_impl_host_areas!(Client, except(config, entities));
+    crate::platform::__mod_api_impl_client_host_areas!(Client, except(client_view));
+    impl crate::platform::Host for Client {}
+    impl ClientHost for Client {}
+    impl crate::platform::prelude::ConfigHost for Client {
+        fn instance_dir(&self) -> std::path::PathBuf {
+            self.0.path().to_owned()
+        }
+        fn dimension(&self) -> &'static str {
+            "minecraft:overworld"
+        }
+    }
+
+    impl crate::platform::prelude::EntitiesHost for Client {
+        fn level(&self, _: &str) -> Option<crate::platform::LevelRef> {
+            None
+        }
+    }
+    impl crate::platform::prelude::ClientViewClientHost for Client {
+        fn set_overlay_message(
+            &mut self,
+            _: Text,
+            _: bool,
+        ) -> Result<(), crate::platform::text::TextFormError> {
+            Ok(())
+        }
+    }
+
+    impl Client {
+        fn new() -> Self {
+            Self(crate::glue::temp_dir::TempDir::new("create-quill"))
+        }
+
+        fn files(&self) -> Vec<String> {
+            let dir = std::fs::read_dir(self.0.path().join("sunrise-mod-data/create/schematics"));
+            let mut files: Vec<String> = dir
+                .into_iter()
+                .flatten()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    fn select(first: Option<[i32; 3]>, second: Option<[i32; 3]>) {
+        SELECTION.with_borrow_mut(|s| (s.first, s.second) = (first, second));
+    }
+
+    fn selected() -> (Option<[i32; 3]>, Option<[i32; 3]>) {
+        SELECTION.with_borrow(|s| (s.first, s.second))
+    }
+
+    fn wait(name: &str, convert: bool) {
+        let saving = Saving {
+            name: name.into(),
+            convert,
+            area: ([0; 3], [0; 3]),
+            structure: Structure::capture([1, 1, 1], []),
+            wanted: vec![(0, [0; 3])],
+            serial: 7,
+            since: std::time::Instant::now(),
+        };
+        SAVING.set(Some(saving));
+    }
+
+    #[test]
+    fn a_waiting_save_is_written_when_another_starts_or_the_level_goes() {
+        let mut host = Client::new();
+        wait("first", false);
+        let corners = (Some([1; 3]), Some([2; 3]));
+        select(corners.0, corners.1);
+        save(&mut host, false);
+        assert_eq!(host.files(), ["first.nbt"]);
+        assert_eq!(selected(), corners);
+        wait("left", true);
+        leave(&mut host);
+        assert_eq!(host.files(), ["first.nbt", "left.nbt"]);
+        assert!(SAVING.with_borrow(Option::is_none));
+    }
+
+    #[test]
+    fn a_selection_started_during_the_wait_stays() {
+        let mut host = Client::new();
+        for new in [(Some([5; 3]), None), (Some([0; 3]), Some([0; 3]))] {
+            wait("area", false);
+            select(new.0, new.1);
+            settings(&mut host, &7u32.to_le_bytes());
+            assert_eq!(selected(), new);
+        }
+        assert_eq!(host.files().len(), 2);
+    }
 
     #[test]
     fn a_save_takes_the_settings_sent_for_its_blocks_in_order() {

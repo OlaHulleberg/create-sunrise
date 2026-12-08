@@ -270,6 +270,7 @@ impl Hooks for Create {
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        glue::schematics::player_logged_in(event.player);
         if !world::is_open() {
             return;
         }

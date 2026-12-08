@@ -3,7 +3,7 @@
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
-use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics};
+use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer};
 use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
 use create_engine::Block;
 use create_engine::schematic::{Mirror, Nbt, PaletteState, Rotation};
@@ -139,14 +139,20 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
     }
 }
 
-/// What a client holds of the settings a schematic keeps for `block` (`write` with
-/// `clientPacket`), out of its block entity's `data`.
-pub(super) fn client_settings(block: Block, mut data: Compound) -> Compound {
-    data.retain(|key, _| {
-        let key = &*key.to_string_lossy();
-        key == OWNER || printed_keys(block).contains(&key)
-    });
-    data
+/// What a client holds of the settings a schematic keeps for the `block` at `pos` (`write` with
+/// `clientPacket`). None when they encode to more than `limit` bytes.
+pub(super) fn client_settings(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    block: Block,
+    limit: usize,
+) -> Option<Compound> {
+    let wanted = [&[OWNER], printed_keys(block)].concat();
+    let mut data = entity_data::read_keys(lv.level, pos, block, &wanted, limit)?;
+    if block == Block::SequencedGearshift {
+        data.extend(sequencer::written(lv.dim, pos));
+    }
+    Some(data)
 }
 
 pub(super) fn has_settings(block: Block) -> bool {
@@ -406,11 +412,16 @@ mod tests {
     }
 
     #[test]
-    fn a_client_is_sent_a_blocks_settings_and_nothing_else_it_holds() {
-        let field = |k: &str| (k.into(), Tag::Int(1));
-        let data = ["Filter", "Owner", "DepotState", "Items", "KineticState"];
-        let sent = client_settings(Block::BrassFunnel, data.map(field).into());
-        assert_eq!(sent, ["Filter", "Owner"].map(field).into());
+    fn the_settings_a_client_is_sent_are_in_the_record() {
+        for &block in Block::ALL.iter().filter(|b| has_settings(**b)) {
+            let saved = |key: &&str| {
+                let mut systems = crate::glue::SUBSYSTEMS.iter();
+                systems.any(|s| s.saved_keys(block).contains(key))
+            };
+            // `sequencer::written` gives its own.
+            let gearshift = block == Block::SequencedGearshift;
+            assert!(saved(&OWNER) && (gearshift || printed_keys(block).iter().all(saved)));
+        }
         assert!(!has_settings(Block::Depot) && !has_settings(Block::ItemVault));
     }
 

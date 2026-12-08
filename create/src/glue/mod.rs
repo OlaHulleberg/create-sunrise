@@ -397,7 +397,8 @@ pub(crate) fn click_result(
 }
 
 /// The client left its world.
-pub fn client_reset(_host: &mut dyn ClientHost) {
+pub fn client_reset(host: &mut dyn ClientHost) {
+    schematics::leave(host);
     CLIENT_TABLE.with_borrow_mut(|t| *t = None);
     models::forget();
     for s in SUBSYSTEMS {

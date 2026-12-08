@@ -157,14 +157,34 @@ pub fn save_run(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if saved == Some(run) {
         return;
     }
-    let data = Compound::from([
+    let _ = entity.merge_data(&mut *lv.host, run_to_tag(run));
+}
+
+fn run_to_tag(run: seq::Run) -> Compound {
+    Compound::from([
         (RUN_KEYS[0].into(), Tag::Int(run.current)),
         (RUN_KEYS[1].into(), Tag::Int(run.duration)),
         (RUN_KEYS[2].into(), Tag::Float(run.progress.to_bits())),
         (RUN_KEYS[3].into(), Tag::Int(run.timer)),
         (RUN_KEYS[4].into(), Tag::Byte(i8::from(run.powered_before))),
-    ]);
-    let _ = entity.merge_data(&mut *lv.host, data);
+    ])
+}
+
+/// `SequencedGearshiftBlockEntity.write`'s own fields, from the world: its block entity's data
+/// may hold anything besides.
+pub fn written(dim: usize, pos: [i32; 3]) -> Compound {
+    let saved = with_world(|w| {
+        Some((
+            w.sequencer_run(dim, pos)?,
+            w.sequencer_instructions(dim, pos)?,
+        ))
+    });
+    let Some((run, list)) = saved.flatten() else {
+        return Compound::new();
+    };
+    let mut data = run_to_tag(run);
+    data.insert(INSTRUCTIONS.into(), to_tag(&list));
+    data
 }
 
 struct Gearshift;

@@ -144,10 +144,34 @@ mod tests {
         let fluid = Nbt::compound([("id", text("minecraft:lava")), ("amount", Nbt::Int(1))]);
         let tank = Nbt::compound([("Fluid", fluid)]);
         let cases = [
-            (Block::Placard, "Item", stack.clone(), "PlacardItem", stack.clone()),
-            (Block::CopycatStep, "Item", stack.clone(), "CopycatItem", stack),
-            (Block::RadialChassis, "ScrollValue", Nbt::Int(5), "ChassisRange", Nbt::Int(5)),
-            (Block::RopePulley, "ScrollValue", Nbt::Int(2), "ScrollOption", Nbt::Int(2)),
+            (
+                Block::Placard,
+                "Item",
+                stack.clone(),
+                "PlacardItem",
+                stack.clone(),
+            ),
+            (
+                Block::CopycatStep,
+                "Item",
+                stack.clone(),
+                "CopycatItem",
+                stack,
+            ),
+            (
+                Block::RadialChassis,
+                "ScrollValue",
+                Nbt::Int(5),
+                "ChassisRange",
+                Nbt::Int(5),
+            ),
+            (
+                Block::RopePulley,
+                "ScrollValue",
+                Nbt::Int(2),
+                "ScrollOption",
+                Nbt::Int(2),
+            ),
             (
                 Block::CreativeFluidTank,
                 "TankContent",
@@ -176,7 +200,10 @@ mod tests {
     fn a_java_clipboard_keeps_its_pages_as_plain_text_and_no_copied_settings() {
         let styled = Nbt::compound([
             ("text", text("a")),
-            ("extra", Nbt::List(vec![text("b"), Nbt::compound([("translate", text("c"))])])),
+            (
+                "extra",
+                Nbt::List(vec![text("b"), Nbt::compound([("translate", text("c"))])]),
+            ),
         ]);
         let icon = Nbt::compound([("id", text("minecraft:stone")), ("components", text("x"))]);
         let java = Nbt::compound([
@@ -204,7 +231,10 @@ mod tests {
         ]);
         let kept = Nbt::compound([
             ("type", text("written")),
-            ("pages", Nbt::List(vec![Nbt::List(vec![entry]), Nbt::List(vec![])])),
+            (
+                "pages",
+                Nbt::List(vec![Nbt::List(vec![entry]), Nbt::List(vec![])]),
+            ),
         ]);
         let item = data.get("ClipboardItem").unwrap();
         let custom = Nbt::compound([("create:clipboard_content", kept)]);

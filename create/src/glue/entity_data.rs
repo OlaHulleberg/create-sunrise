@@ -169,6 +169,61 @@ fn write_record(
     tag.insert(MARKER.into(), Tag::Byte(1));
 }
 
+/// The `wanted` keys of what [`write_record`] gives the `block` at `pos`, the rest of its record
+/// neither cloned nor read. None when they encode to more than `limit` bytes.
+pub fn read_keys(
+    level: LevelRef,
+    pos: [i32; 3],
+    block: Block,
+    wanted: &[&str],
+    mut limit: usize,
+) -> Option<Compound> {
+    let (block, mut out) = RECORDS.with_borrow(|r| {
+        let Some(record) = r.get(&(level, pos)) else {
+            return Some((block, Compound::new()));
+        };
+        let mut out = Compound::new();
+        for k in wanted {
+            let k = (*k).into();
+            if let Some(tag) = record.fields.get(&k) {
+                if !fits(tag, &mut limit) {
+                    return None;
+                }
+                out.insert(k, tag.clone());
+            }
+        }
+        Some((record.block, out))
+    })?;
+    if let Some((dim, now)) = CLOCKS.with_borrow(|c| c.get(&level).copied()) {
+        for s in SUBSYSTEMS {
+            s.live_fields(dim, now, pos, block, &mut out);
+        }
+    }
+    out.retain(|k, _| wanted.iter().any(|w| *k == (*w).into()));
+    Some(out)
+}
+
+/// Takes the least bytes `tag` can encode to from `left`, stopping once they don't fit.
+fn fits(tag: &Tag, left: &mut usize) -> bool {
+    let own = match tag {
+        Tag::String(s) => 1 + s.modified_utf8_len(),
+        Tag::ByteArray(v) => 4 + v.len(),
+        Tag::IntArray(v) => 4 + v.len() * 4,
+        Tag::LongArray(v) => 4 + v.len() * 8,
+        Tag::Compound(c) => 1 + c.len() * 3,
+        _ => 1,
+    };
+    let Some(rest) = left.checked_sub(own) else {
+        return false;
+    };
+    *left = rest;
+    match tag {
+        Tag::List(l) => l.iter().all(|t| fits(t, left)),
+        Tag::Compound(c) => c.values().all(|t| fits(t, left)),
+        _ => true,
+    }
+}
+
 /// Sets `inner` to `value` in the compound field `outer` of `fields`, when the record holds one.
 pub fn patch(fields: &mut Compound, outer: &str, inner: &str, value: Tag) {
     if let Some(Tag::Compound(c)) = fields.get_mut(&outer.into()) {
@@ -349,6 +404,11 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     let outside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] != chunk;
     RECORDS.with_borrow_mut(|r| r.retain(|(l, p), _| *l != level || outside(p)));
     PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| *l != level || outside(q)));
+}
+
+#[cfg(test)]
+pub fn record(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
+    RECORDS.with_borrow_mut(|r| r.insert((level, pos), Record { block, fields }));
 }
 
 /// The world closed.

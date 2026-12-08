@@ -44,7 +44,8 @@ mod renderer;
 mod saved_data;
 mod screens;
 mod settings;
-pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_out};
+pub(crate) use quill::leave;
+pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in, player_logged_out};
 mod tools;
 mod transform;
 
