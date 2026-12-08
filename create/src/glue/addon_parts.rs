@@ -14,13 +14,24 @@ use crate::platform::{
     BlockEntityTypeKey, BlockPart, BlockState, Compound, LevelHost, LevelRef, Registrar,
     ServerHost,
 };
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 
 /// Each registered block (`mymod:motor`) and what its states are as parts.
 static PARTS: RwLock<Vec<(String, PartFn)>> = RwLock::new(Vec::new());
 /// Whether any block is registered: the block changes of a game without one cost nothing.
 static ANY: AtomicBool = AtomicBool::new(false);
+/// The block entity types Create's part is attached to.
+static ATTACHED: Mutex<Vec<BlockEntityTypeKey>> = Mutex::new(Vec::new());
+
+/// Whether `kind` is new to `seen`, which then holds it.
+fn first<K: PartialEq>(seen: &mut Vec<K>, kind: K) -> bool {
+    if seen.contains(&kind) {
+        return false;
+    }
+    seen.push(kind);
+    true
+}
 
 /// Registers `block`, whose block entity type is `kind`, with what its states are as parts.
 pub fn register(
@@ -29,10 +40,15 @@ pub fn register(
     kind: &BlockEntityTypeKey,
     part: PartFn,
 ) -> Result<(), BlockEntityPartError> {
-    // Blocks sharing one block entity type share Create's part on it.
-    match r.block_entity_part(kind, AddonKinetics) {
-        Ok(()) | Err(BlockEntityPartError::Duplicate { .. }) => {}
-        Err(e) => return Err(e),
+    // Blocks sharing one block entity type share Create's part on it. The registrar refuses
+    // the game's start when a part is attached to a type twice, even after answering
+    // `Duplicate`, so a second block of the type doesn't attach it again.
+    let mut attached = ATTACHED.lock().unwrap_or_else(|e| e.into_inner());
+    if first(&mut attached, *kind)
+        && let Err(e) = r.block_entity_part(kind, AddonKinetics)
+    {
+        attached.retain(|k| k != kind);
+        return Err(e);
     }
     let mut parts = PARTS.write().unwrap_or_else(|e| e.into_inner());
     parts.retain(|(b, _)| b != block);
@@ -95,6 +111,9 @@ pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], new: BlockState)
 
 /// `create::api::kinetics::refresh`: asks the registered block at `pos` for its part again.
 pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    if !ANY.load(Ordering::Relaxed) {
+        return false;
+    }
     let Some(dim) = level_of(level).or_else(|| level_index_for_key(level.dimension())) else {
         return false;
     };
@@ -173,5 +192,19 @@ impl BlockEntityPart for AddonKinetics {
         if let Some(dim) = level_of(event.level) {
             super::kinetics::write_addon_fields(dim, event.pos, event.tag);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first;
+
+    #[test]
+    fn a_block_entity_type_takes_creates_part_once() {
+        let mut seen = Vec::new();
+        assert!(first(&mut seen, 1));
+        assert!(first(&mut seen, 2));
+        assert!(!first(&mut seen, 1), "a second block of type 1");
+        assert_eq!(seen, [1, 2]);
     }
 }

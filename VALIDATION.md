@@ -15,6 +15,95 @@ the builds named in their headings.
 
 ## `create::api`: other mods' blocks as kinetic parts (branch `addon-api-kinetic-parts`), in game on Dev `814d486`
 
+### Round 2: the review of #816
+
+The changes:
+- A part that changes while it runs now changes the way Create's own block entity does:
+  - A new shape (shafts, cogs, a gearbox) leaves the network first and joins again on its next tick, as
+    `KineticBlockEntity.switchToBlockState`.
+  - A new generated speed alone goes through `GeneratorBlockEntity.updateGeneratedRotation`.
+  - New stress figures alone update the network in place, as `updateCapacityFor` and `updateStressFor`, with no
+    detach and no flicker.
+- An addon generator loads at the speed its mod gives now (`EveryLoad`, as `CreativeMotorBlockEntity`), not at its
+  saved one.
+- Figures are limited to ±`FIGURE_LIMIT` (1,000,000), and stress figures below 0 count as 0.
+- `register_part` refuses an id that isn't `namespace:path`, and the `create` and `minecraft` namespaces. It returns
+  `RegisterPartError`, which is `#[non_exhaustive]`.
+- A part the solver breaks leaves nothing behind: no entry in the block-entity walk or the column.
+- A contraption that puts an addon block back with its data asks the addon's mod for the part again.
+- `PartQuery::data`'s doc lists `Freezes`.
+- Found by this round's probe on the old code: two `register_part` calls with one block entity type (two blocks of
+  one type, which the docs invite, or a block registered twice) attached Create's part to that type twice. The SDK
+  then refused the game's start ("`AddonKinetics` is attached to `apiprobe:motor` twice"). Create's part is now
+  attached once a type.
+
+| Check | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test` | Pass (562 glue tests: 553 + 8 in `api::kinetics` + 1 in `glue::addon_parts`) |
+| `create/` | `cargo +1.99.1 test -p create-engine` | Pass (1460 + 1 engine tests: 1443 + 17 in `world`) |
+| `create/` | `cargo sunrise-mod build`, then `check target/sunrise-mod/create.smod --build 814d486…` | Pass (`made for`) |
+| Three mods depending on `create` | `cargo sunrise-mod check --with <this branch>/create` | Pass |
+| `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests) |
+
+`worlds_without_another_mods_part_solve_as_before` still gives `0x61bc07dd5bc88b79`.
+
+New engine tests, each also run on the code before this round:
+- a running motor turned to another face;
+- its stress figures changed;
+- a load's impact changed every tick for 400 ticks, its flicker score still 0;
+- a driven motor turned away, at −8 on the far face and at 4 facing up;
+- a large cog that loses its cog;
+- a motor loaded after its mod's speed changed;
+- a motor stopped and started in place;
+- a driven load that changes shape;
+- a column unloaded and loaded;
+- a state that isn't a part, and back;
+- a part the solver breaks.
+
+Six of them fail on the old `set_addon_part`. The load test fails with `Placement`. The API's load test fails without
+`EveryLoad`. The API also tests the limits and the refused ids.
+
+In game, single player on this branch's build (same machine as below), a third probe (not committed) in one world.
+Its motor (`apiprobe:motor`, and `apiprobe:motor2` of the same block entity type) is a shaft end at its data's `rpm`
+(or exactly `gen`) with `cap` SU per RPM; its load has `impact` SU per RPM. The readings are from the log, 20 ticks
+after each change unless the line says otherwise.
+
+| Case | Result |
+|---|---|
+| `register_part` with `create:shaft`, `minecraft:furnace`, `motor`, `apiprobe:`, `:motor`, `Apiprobe:motor`, `apiprobe:mo tor` | Each refused: the first two "in a namespace another mod can't register parts in", the rest "not a namespaced block id" |
+| Then `apiprobe:motor` twice and `apiprobe:motor2`, all with the motor's block entity type, and `apiprobe:load` | `Ok(())` each; the game starts, and `motor2` placed with a shaft turns it at 32 |
+| A lone motor at 32 RPM facing east, shafts east (axis x) and above (axis y); `/setblock` to `facing=up`, then back | Motor, east, above: `32, 32, 0`; turned up `32, 0, 32`; back `32, 32, 0` |
+| A motor at `gen` 16 driving a shaft into a motor at `gen` 8 facing it; the driven one turned east at −8, then up at 4 | `16, 16, 16`; then `16, 16, -8`; then `16, 16, 4`; never broken |
+| A motor and a load of 16 SU per RPM at 32 RPM; `cap` 4, 32, 1, 8, 32 with `refresh` | Overstressed (512 of 128); 512 of 1024 at 32 RPM; over (512 of 32); over (512 of 256); 512 of 1024 at 32 RPM |
+| The same line, the load's `impact` between 1 and 2 with `refresh` every tick for 400 ticks | 32 RPM at every reading (every 50 ticks), the load still there at the end, 64 of 256 |
+| A 512 RPM motor (`setblock … {rpm:512}`) put on the end of a creative motor's line, 9 times | Gone within a tick each time (the cell air, the read `None`), the line at 16; a load put there afterwards turns at 16 (256 SU) |
+| A motor at `rpm` 48 and a load at `impact` 4 at x 4000, `forceload remove`, then `forceload add` | 48 RPM, 192 of 384; unloaded: `None` on all three and the block unreadable; loaded again: 48 RPM, 192 of 384 |
+| The same, its `rpm` set to 24 with no `refresh` the tick before `forceload remove` (a third run) | Still 48 until the unload, saved at 48; loaded again at 24 on all three, 96 of 192: the speed its mod gives now |
+| A motor at `rpm` 64 pushed one block by a mechanical piston | The piston `extended`, the motor in its new cell, at 64 RPM (capacity 512) |
+
+No panic or error in the log (only the narrator's missing `libflite`).
+
+The same probe on the commit before this round (`7f688c2`), with a copy that skips the refused ids and registers
+`apiprobe:motor` once (so `motor2` isn't a part there). With the full probe, that commit's game refused to start, as
+above.
+
+| Case | On `7f688c2` |
+|---|---|
+| The lone motor turned up | `0, 0, 0` and capacity 0, and still 0 after it was turned back east |
+| The driven motor turned east at −8 | Destroyed (the read `None`; the later `merge_data` found no block entity) |
+| The capacity changes | Capacity 0 and everything at 0 from the first change on, even at `cap` 32 |
+| The load's impact changed every tick | Destroyed by t=350; the cell air at the end |
+| The 512 RPM motor | As on this branch: gone each time, the line at 16, a load afterwards at 16 |
+| The chunk unloaded and loaded | As on this branch, at 48 |
+| The `rpm` 24 set with no `refresh`, then the reload | 48: the saved speed, not its mod's |
+| The pushed motor at `rpm` 64 | 64, as on this branch: this case doesn't show the contraption's `refresh` is needed |
+
+No panic or error in these logs either.
+
+### Round 1
+
 On main at #815 (`32530f5`), with the same machine, toolchain and SDK. This branch takes #815's review changes as they
 are: the server's `speed` and `face_speed` take the server host, and `Stress.impact` is `Stress.applied`. The checks
 below are from after the rebase onto `32530f5`, whose tree is the one #815's branch had when the in-game runs below

@@ -901,6 +901,47 @@ impl Kinetics {
         self.dirty.push(id);
     }
 
+    /// Another mod's part at `pos` changed while its block entity stays, as a block entity of
+    /// Create's changes: a new shape (axis, shaft ends, cog, rotation) is a state switch
+    /// (`KineticBlockEntity.switchToBlockState`: the old connections detach, it attaches with
+    /// the new ones on its next tick, and one that generates, before or now, reactivates then);
+    /// a new generated speed alone applies at once (`updateGeneratedRotation`); new stress
+    /// figures alone update its network in place (`updateCapacityFor`, `updateStressFor`),
+    /// with no detach and so no flicker. A part not there yet is placed.
+    pub fn change_addon_part(&mut self, pos: [i32; 3], part: Part) {
+        let Some(&id) = self.at.get(&pos) else {
+            self.set(pos, part);
+            return;
+        };
+        let old = self.nodes[id as usize].part;
+        if old == part || self.prepare_legacy_part_change(id, part) {
+            return;
+        }
+        let figures = |p: Part| Part {
+            generated: 0.0,
+            capacity: 0.0,
+            impact: 0.0,
+            ..p
+        };
+        let mut events = Vec::new();
+        if figures(old) != figures(part) {
+            let generating = old.generated != 0.0 || part.generated != 0.0;
+            self.switch_block_state(pos, false, generating);
+            self.nodes[id as usize].part = part;
+            // Detached, it has no speed until its next tick attaches it again.
+            self.nodes[id as usize].fresh = true;
+        } else if old.generated != part.generated {
+            self.nodes[id as usize].part = part;
+            self.update_generated_rotation(id, &mut events);
+        } else {
+            self.nodes[id as usize].part = part;
+            self.update_network_figures(id);
+        }
+        self.pending_events.extend(events);
+        self.mark_changed(id);
+        self.dirty.push(id);
+    }
+
     /// Block entity `read`: install its deserialized configuration without detach,
     /// source removal, notifications or initialization. Kinetic caches remain the
     /// values read by KineticBlockEntity.read until the entity's first tick.

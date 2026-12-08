@@ -1891,7 +1891,12 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     }
 
     fn replace_data(&mut self, entity: crate::platform::BlockEntityRef, saved: &Compound) -> bool {
-        entity.replace_data(&mut *self.0.host, saved.clone()) == Ok(true)
+        let done = entity.replace_data(&mut *self.0.host, saved.clone()) == Ok(true);
+        // Another mod's part, placed before its data came back, is asked again with it.
+        if done && let Some(pos) = entity.position(&*self.0.host) {
+            crate::glue::addon_parts::refresh(&*self.0.host, self.0.level, pos);
+        }
+        done
     }
 
     fn push_items_of(&self, saved: &Compound, mut push: impl FnMut(ItemStack)) {

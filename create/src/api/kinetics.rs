@@ -71,6 +71,11 @@ pub fn stress(level: LevelRef, pos: [i32; 3]) -> Option<Stress> {
     read(level, |k| stress_of(k, pos))
 }
 
+/// The largest generated speed, capacity, impact or rotation ratio a [`KineticPart`] counts,
+/// either way: far past any of Create's own blocks (a creative motor's 16,384 SU per RPM), and
+/// small enough that a network's totals stay finite.
+pub const FIGURE_LIMIT: f32 = 1_000_000.0;
+
 /// The axis a part turns on (`IRotate.getRotationAxis`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -106,6 +111,9 @@ pub enum Rotation {
 /// drives and what it loads (`IRotate`, `ICogWheel`, `GeneratingKineticBlockEntity`,
 /// `BlockStressValues`). Built from [`KineticPart::shaft`] or [`KineticPart::half`] and the
 /// `with_` methods.
+///
+/// A figure that isn't finite counts as 0, a negative capacity or impact as 0, and every
+/// figure past [`FIGURE_LIMIT`] either way as that limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KineticPart {
@@ -203,7 +211,7 @@ pub struct PartQuery<'a> {
     pub properties: &'a [(&'a str, &'a str)],
     /// The block entity's data: empty when it has none yet (as the block is placed). Create
     /// writes its own keys into it too (`Speeds`, `Theory`, `Over`, `KineticState`,
-    /// `create:source_face`).
+    /// `create:source_face`, and `Freezes`, counting `/tick freeze`).
     pub data: &'a Compound,
 }
 
@@ -232,30 +240,98 @@ impl<'a> PartQuery<'a> {
 /// What a block's state is as a part: `None` for a state that isn't kinetic.
 pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 
+/// Why [`register_part`] refused a block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegisterPartError {
+    /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in
+    /// its path), as `mymod:motor`.
+    InvalidId { block: String },
+    /// The block id is in a namespace whose blocks Create or the game already decide
+    /// (`create:`, `minecraft:`).
+    ReservedNamespace { block: String },
+    /// The game refused Create's part on the block entity type.
+    BlockEntityPart(BlockEntityPartError),
+}
+
+impl std::fmt::Display for RegisterPartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { block } => write!(f, "`{block}` is not a namespaced block id"),
+            Self::ReservedNamespace { block } => {
+                write!(
+                    f,
+                    "`{block}` is in a namespace another mod can't register parts in"
+                )
+            }
+            Self::BlockEntityPart(e) => {
+                write!(
+                    f,
+                    "Create's part on the block entity type was refused: {e:?}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for RegisterPartError {}
+
 /// Makes `block` (`mymod:motor`), whose block entity type is `kind`, a kinetic block of Create's
 /// networks: `part` says what each of its states is, asked as a state is placed or changed and
 /// as its block entity loads (`IRotate`). Call it from the mod's registration, after declaring
 /// the block entity type; Create's part on that type is what hears it load. Blocks that share
-/// a block entity type each get a call. A second call for `block` replaces the first.
+/// a block entity type each get a call. A second call for `block` replaces the first. A block
+/// of `create:` or `minecraft:`, or an id that isn't namespaced, is refused.
+///
+/// Its part changes as Create's own do: a new shape detaches it and it attaches again on its
+/// next tick, a new generated speed applies at once, and new stress figures alone update its
+/// network in place. A generating part takes the speed `part` gives as its block entity loads,
+/// whatever it was saved turning at (`CreativeMotorBlockEntity.initialize`).
 ///
 /// Create keeps the part's kinetic state in the block entity's data and reads it back on load,
 /// as for its own blocks. It writes its keys again at each save and [`refresh`], so a block
 /// entity that rewrites its data without them loses nothing; one loaded without them, or with
-/// ones it can't read, joins its network afresh on Create's next tick.
+/// ones it can't read, joins its network afresh on Create's next tick. A block a contraption
+/// puts back is asked again with the data it comes back with.
 pub fn register_part(
     r: &mut dyn Registrar,
     block: &str,
     kind: &BlockEntityTypeKey,
     part: PartFn,
-) -> Result<(), BlockEntityPartError> {
+) -> Result<(), RegisterPartError> {
+    claimable(block)?;
     crate::glue::addon_parts::register(r, block, kind, part)
+        .map_err(RegisterPartError::BlockEntityPart)
+}
+
+/// Whether another mod may register a part for `block`.
+fn claimable(block: &str) -> Result<(), RegisterPartError> {
+    let invalid = || RegisterPartError::InvalidId {
+        block: block.to_owned(),
+    };
+    let (namespace, path) = block.split_once(':').ok_or_else(invalid)?;
+    let valid = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') || (slash && b == b'/')
+            })
+    };
+    if !valid(namespace, false) || !valid(path, true) {
+        return Err(invalid());
+    }
+    if matches!(namespace, "create" | "minecraft") {
+        return Err(RegisterPartError::ReservedNamespace {
+            block: block.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Asks the registered block at `pos` for its part again, after something other than its
-/// state changed it (a motor's setting in its block entity): a new generated speed updates the
-/// network as it turns (`GeneratingKineticBlockEntity.updateGeneratedRotation`), any other
-/// change detaches the part until Create's next tick attaches it again (`detachKinetics`,
-/// `attachKinetics`). A state change needs no call. Create's keys in the block entity's data
+/// state changed it (a motor's setting in its block entity). It changes as [`register_part`]
+/// says: a new shape detaches it until Create's next tick (`switchToBlockState`), a new
+/// generated speed updates the network as it turns (`updateGeneratedRotation`), and new stress
+/// figures alone update the network in place. A state change needs no call. Create's keys in the block entity's data
 /// are written again at the level's next publication.
 ///
 /// Server thread only. False when the block at `pos` isn't registered, its level isn't open,
@@ -359,10 +435,18 @@ fn api_axis(a: create_engine::kinetics::Axis) -> Axis {
     }
 }
 
-/// The engine's part for `p`. A figure that isn't finite counts as 0, and stress as no less.
+/// The engine's part for `p`. A figure that isn't finite counts as 0, stress as no less, and
+/// each no further than [`FIGURE_LIMIT`]. It generates as a creative motor does, taking the
+/// speed its mod gives at each load (`GeneratorInitialization::EveryLoad`).
 pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
-    use create_engine::kinetics::{Cog as C, Part, ShaftRotation as R};
-    let finite = |x: f32| if x.is_finite() { x } else { 0.0 };
+    use create_engine::kinetics::{Cog as C, GeneratorInitialization, Part, ShaftRotation as R};
+    let finite = |x: f32| {
+        if x.is_finite() {
+            x.clamp(-FIGURE_LIMIT, FIGURE_LIMIT)
+        } else {
+            0.0
+        }
+    };
     Part {
         shafts: Dir::ALL
             .into_iter()
@@ -381,6 +465,7 @@ pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
         generated: finite(p.generated),
         capacity: finite(p.capacity).max(0.0),
         impact: finite(p.impact).max(0.0),
+        initialization: GeneratorInitialization::EveryLoad,
         ..Part::shaft(engine_axis(p.axis))
     }
 }
@@ -573,25 +658,30 @@ mod tests {
         });
     }
 
+    /// `part` as another mod's: it takes its generated speed at every load.
+    fn every_load(part: Part) -> Part {
+        Part {
+            initialization: create_engine::kinetics::GeneratorInitialization::EveryLoad,
+            ..part
+        }
+    }
+
     #[test]
     fn an_addons_parts_are_the_engines_own() {
         use super::Axis as A;
-        assert_eq!(engine_part(KineticPart::shaft(A::X)), Part::shaft(Axis::X));
-        assert_eq!(
-            engine_part(KineticPart::half(Direction::East)),
-            Part::half(Dir::East)
+        let same = |part: KineticPart, engine: Part| {
+            assert_eq!(engine_part(part), every_load(engine));
+        };
+        same(KineticPart::shaft(A::X), Part::shaft(Axis::X));
+        same(KineticPart::half(Direction::East), Part::half(Dir::East));
+        same(KineticPart::gearbox(A::Y), Part::gearbox(Axis::Y));
+        same(
+            KineticPart::shaft(A::Z).with_cog(Cog::Large),
+            Part::cog(Axis::Z, true),
         );
-        assert_eq!(
-            engine_part(KineticPart::gearbox(A::Y)),
-            Part::gearbox(Axis::Y)
-        );
-        assert_eq!(
-            engine_part(KineticPart::shaft(A::Z).with_cog(Cog::Large)),
-            Part::cog(Axis::Z, true)
-        );
-        assert_eq!(
-            engine_part(KineticPart::shaft(A::Z).with_rotation(Rotation::Split(-1.0))),
-            Part::split_shaft(Axis::Z, -1.0)
+        same(
+            KineticPart::shaft(A::Z).with_rotation(Rotation::Split(-1.0)),
+            Part::split_shaft(Axis::Z, -1.0),
         );
         let half = KineticPart::half(Direction::Up);
         assert!(half.has_shaft(Direction::Up) && !half.has_shaft(Direction::Down));
@@ -617,13 +707,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn huge_figures_count_as_the_limit() {
+        use super::Axis as A;
+        let part = engine_part(
+            KineticPart::shaft(A::X)
+                .generating(-f32::MAX, f32::MAX)
+                .with_impact(1e30)
+                .with_rotation(Rotation::Split(f32::MAX)),
+        );
+        assert_eq!(
+            (part.generated, part.capacity, part.impact),
+            (-FIGURE_LIMIT, FIGURE_LIMIT, FIGURE_LIMIT)
+        );
+        assert_eq!(
+            part.rotation,
+            create_engine::kinetics::ShaftRotation::Split(FIGURE_LIMIT)
+        );
+        // A network of a thousand such parts at the speed limit still sums to a finite load.
+        let load = 1000.0 * FIGURE_LIMIT * create_engine::kinetics::MAX_SPEED;
+        assert!(load.is_finite());
+    }
+
+    #[test]
+    fn only_a_namespaced_block_outside_create_and_minecraft_can_be_registered() {
+        for ok in ["mymod:motor", "my_mod-2:blocks/motor.v2", "a:b"] {
+            assert_eq!(claimable(ok), Ok(()), "{ok}");
+        }
+        for invalid in [
+            "motor",
+            ":motor",
+            "mymod:",
+            "MyMod:motor",
+            "mymod:Motor",
+            "my mod:motor",
+            "mymod:motor:2",
+            "my/mod:motor",
+            "",
+        ] {
+            assert_eq!(
+                claimable(invalid),
+                Err(RegisterPartError::InvalidId {
+                    block: invalid.into()
+                }),
+                "{invalid}"
+            );
+        }
+        for reserved in ["create:shaft", "minecraft:furnace", "create:anything_new"] {
+            assert_eq!(
+                claimable(reserved),
+                Err(RegisterPartError::ReservedNamespace {
+                    block: reserved.into()
+                }),
+                "{reserved}"
+            );
+        }
+        let message = claimable("create:shaft").unwrap_err().to_string();
+        assert!(message.contains("create:shaft"), "{message}");
+    }
+
     const ADDON_MOTOR: [i32; 3] = [-1, 64, 0];
 
     /// Another mod's motor at 16 RPM beside a Create shaft it turns, its block entity loaded
     /// with `data` (`block_entity_on_load`), then solved.
     fn addon_motor_loaded(data: &Compound) {
+        addon_motor_loaded_at(16.0, data);
+    }
+
+    /// [`addon_motor_loaded`], its mod giving `rpm` now.
+    fn addon_motor_loaded_at(rpm: f32, data: &Compound) {
         with_world(|w| {
-            let motor = KineticPart::half(Direction::East).generating(16.0, 4.0);
+            let motor = KineticPart::half(Direction::East).generating(rpm, 4.0);
             w.set_addon_part(0, ADDON_MOTOR, Some(engine_part(motor)));
             crate::glue::kinetics::restore_addon_state(w, 0, ADDON_MOTOR, data);
             w.dims[0].kinetics.set(
@@ -672,6 +826,28 @@ mod tests {
             addon_motor_loaded(&tag);
             assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(16.0));
         });
+    }
+
+    #[test]
+    fn an_addon_motor_loads_at_the_speed_its_mod_gives_now() {
+        let saved = with_test_world(world(), || {
+            addon_motor_loaded(&Compound::new());
+            let mut tag = Compound::new();
+            crate::glue::kinetics::write_addon_fields(0, ADDON_MOTOR, &mut tag);
+            tag
+        });
+        for rpm in [64.0, 8.0, -16.0] {
+            with_test_world(world(), || {
+                addon_motor_loaded_at(rpm, &saved);
+                with_world(|w| {
+                    for _ in 0..4 {
+                        w.dims[0].kinetics.solve(&mut Vec::new());
+                    }
+                });
+                assert_eq!(read_dim(0, |k| k.speed(ADDON_MOTOR)), Some(rpm), "{rpm}");
+                assert_eq!(read_dim(0, |k| k.speed(MOTOR)), Some(rpm), "{rpm}");
+            });
+        }
     }
 
     #[test]
