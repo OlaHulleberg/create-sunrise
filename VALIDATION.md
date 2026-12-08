@@ -23,8 +23,8 @@ creative print load a tick, and whoever it was for waits ten times as long as it
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (611 glue tests) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1483 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (611 glue tests: 2 new) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1483 + 1: 10 new, each limit at and over its value) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
 
@@ -36,8 +36,10 @@ Reading alone, release build, the same files before and after (time, memory adde
 | 240 MB of zeros (233 KB) | 584 ms, 687 MB | Refused, 17 ms, 32 MB |
 | 10 million empty compounds (9 KB) | 704 ms, 622 MB | Refused, 18 ms, 10 MB |
 | A list of 30 million bytes (29 KB) | 1.90 s, 1861 MB, an empty schematic | 23 ms, 30 MB, an empty schematic |
-| 1.3 million records of one block (249 KB) | Not run | Refused, 19 ms, 33 MB |
-| 60 blocks with data of small compounds (3 KB) | Not run | Read, 105 ms, 92 MB |
+| 1.3 million records of one block (249 KB) | 6.4 s*, 2675 MB, read | Refused, 19 ms, 33 MB |
+| 60 blocks with data of small compounds (3 KB) | 707 ms*, 309 MB | Read, 105 ms, 92 MB |
+
+\* Timed while other builds kept the machine busy: the solid cube took 461 ms in the same run.
 
 Dedicated server with a separate client, headless, one player. Files were written by a script and copied to the server's
 folders by hand. Times of one load come from a test build that logged them.
@@ -49,11 +51,12 @@ folders by hand. Times of one load come from a test build that logged them.
 | 150 clicks on the table's button with it in 1.9 s | A try every 20 ticks, 33 ms each; average tick 14.8 ms; the blank kept |
 | The zeros, compounds and bytes files in a cannon | `schematicExpired` in 26 to 38 ms, as for an unreadable file |
 | The solid cube in a cannon, loaded again by 200 `stop` commands | One load every 8 ticks, 39 ms each; average tick 17.3 ms |
-| 16,000 copycats (49 KB), the slowest accepted file found, and 25,000 | 197 ms for the load and checklist; refused in 50 ms |
+| 16,000 copycats (49 KB), the slowest accepted file found, and 25,000 | 197 to 204 ms for the load and checklist; refused in 50 ms |
+| 16,000 placards; 16,000 signs | 115 ms; 59 ms |
 | An armor stand with 5000 passengers | One stand, no passengers, as in Create |
-| Creative print of the solid cube (a test build with the print tool first), twice | All 94,336 blocks. Before the spreading: one tick of 7.1 s. Now 15 to 25 s of ticks averaging 30 to 77 ms, 144 at most in the samples, while other builds kept the machine overloaded |
+| Creative print of the solid cube (a test build with the print tool first) | All 94,336 blocks. In one tick, as Create does it: 7.1 s. Now some 9 s of ticks with a median of 22 ms, 32 at most (7 before it). Two runs on an overloaded machine averaged up to 77 ms, 144 at most |
 
-Not tried in game: two players at once, a world closed during a creative print (what is left is lost), a file over
+Not tried in game: the 1.3 million records and the small compounds, two players at once, a world closed during a creative print (what is left is lost), a file over
 256 KB with more than the upload limits, a quill's save that is refused, single player.
 
 ## Schematics from plain Save and Java Create (branch `fix/schematic-sources`), in game on Dev `814d486`
