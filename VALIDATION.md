@@ -17,14 +17,16 @@ the builds named in their headings.
 
 A schematicannon charged one of each item an armor stand or item frame held, by id. It now takes whole stacks with the
 same components, as `ItemRequirement.of(Entity)` does. As in Create (`SchematicLevel.addFreshEntity`), a held stack keeps
-only its enchantments, potion, damage and name, so a filled box or bundle prints, and is charged, empty. A frame holds
+only its enchantments, potion, damage and name, so a filled box or bundle prints, and is charged, empty. A filled map
+loses its `map_id` the same way, so the map itself no longer pays for one in a frame. A frame holds
 one item. Items the game doesn't have, stacks over 99, slots other than hands and armor, and passengers are left out. Java's
-`ArmorItems` and `HandItems` go in their slots.
+`ArmorItems` and `HandItems` go in their slots. The cannon also counts only items an inventory beside it gives out: a
+mechanical crafter's items and a furnace's fuel paid for prints and stayed where they were.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 test --locked` | Pass (610 glue tests: 1 new) |
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 test --locked` | Pass (611 glue tests: 2 new) |
 | `create/src/engine/` | `cargo +1.99.1 test` | Pass (1477 + 1: 4 new) |
 | `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass |
 

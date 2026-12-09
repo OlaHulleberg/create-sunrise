@@ -767,6 +767,47 @@ fn item_is(host: &dyn Host, stack: &ItemStack, id: &str) -> bool {
     packages::body::item_id(host, stack) == id
 }
 
+/// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+fn extract(
+    host: &mut dyn ServerHost,
+    inv: &dyn crate::platform::ResourceHandler<ItemResource>,
+    item: &str,
+    like: &Like,
+    max: u32,
+    simulate: bool,
+) -> u32 {
+    let mut matching = Vec::new();
+    for index in 0..inv.size(host) {
+        if let Some(r) = inv.resource(host, index)
+            && r.item().name(&*host) == item
+            && (*like == Like::Item
+                || r.to_stack(1)
+                    .is_some_and(|s| saved_data::pays(&*host, like, &s)))
+        {
+            matching.push((index, r));
+        }
+    }
+    if matching.is_empty() {
+        return 0;
+    }
+    // A simulation is tried, then aborted: the answer comes out in the error.
+    match host.transaction(|h, tx| {
+        let mut got = 0;
+        for (index, r) in &matching {
+            if got >= max {
+                break;
+            }
+            got += inv
+                .extract_at(h, tx, *index, r, max - got)
+                .map_err(|_| 0u32)?;
+        }
+        if simulate { Err(got) } else { Ok(got) }
+    }) {
+        Ok(got) | Err(crate::platform::TransactionError::Aborted(got)) => got,
+        Err(_) => 0,
+    }
+}
+
 impl World<'_, '_> {
     fn item(&self, slot: usize) -> Option<ItemStack> {
         let be = entity(self.lv, self.pos)?;
@@ -782,42 +823,13 @@ impl World<'_, '_> {
         inventories(&mut self.found, &mut *self.lv, self.pos)
     }
 
-    /// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+    /// [`extract`] from the `i`th inventory.
     fn extract(&mut self, i: usize, item: &str, like: &Like, max: u32, simulate: bool) -> u32 {
         let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let Some(inv) = invs.get(i) else {
             return 0;
         };
-        let host = &mut *self.lv.host;
-        let mut matching = Vec::new();
-        for index in 0..inv.size(host) {
-            if let Some(r) = inv.resource(host, index)
-                && r.item().name(&*host) == item
-                && (*like == Like::Item
-                    || r.to_stack(1)
-                        .is_some_and(|s| saved_data::pays(&*host, like, &s)))
-            {
-                matching.push((index, r, inv.amount(host, index)));
-            }
-        }
-        if simulate {
-            let have = matching.iter().fold(0u32, |sum, m| sum.saturating_add(m.2));
-            return have.min(max);
-        }
-        host.transaction(|h, tx| {
-            let mut got = 0;
-            for (index, r, _) in &matching {
-                if got >= max {
-                    break;
-                }
-                got = got.saturating_add(
-                    inv.extract_at(h, tx, *index, r, max - got)
-                        .map_err(|_| ())?,
-                );
-            }
-            Ok::<u32, ()>(got)
-        })
-        .unwrap_or(0)
+        extract(&mut *self.lv.host, inv, item, like, max, simulate)
     }
 
     fn grab_like(&mut self, item: &str, like: &Like, count: u32, simulate: bool) -> bool {
@@ -3874,6 +3886,71 @@ mod hardening_tests {
                 assert!(!pays(gem, &item("minecraft:diamond", 1)));
                 assert!(pays(worn, &coal) && !pays(worn, &item("minecraft:coal", 1)));
                 assert_eq!(stand.get("equipment").unwrap().get("offhand"), None);
+            },
+        );
+    }
+
+    use crate::platform::{Overanswered, ResourceHandler, TransactionContext, TransactionError};
+
+    /// 64 coal, of which it gives `.0` at most: a furnace's fuel and a mechanical crafter's items
+    /// stay in.
+    struct Coal(u32, ItemResource);
+
+    impl ResourceHandler<ItemResource> for Coal {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            1
+        }
+        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+            Some(self.1.clone())
+        }
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+            64
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            64
+        }
+        fn insert_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &ItemResource,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(0)
+        }
+        fn extract_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &ItemResource,
+            amount: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(amount.min(self.0))
+        }
+    }
+
+    #[test]
+    fn a_cannon_counts_only_what_an_inventory_gives() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_counts_only_what_an_inventory_gives",
+            || {
+                let (mut s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let Tag::Compound(coal) = item("minecraft:coal", 1) else {
+                    unreachable!()
+                };
+                let coal = ItemStack::from_nbt(&s, &coal).unwrap();
+                for (gives, asked) in [(0, 1), (3, 4), (4, 4)] {
+                    let coal = Coal(gives, ItemResource::of(&coal));
+                    for simulate in [true, false] {
+                        let (id, like) = ("minecraft:coal", &Like::Item);
+                        let got = extract(s.level().host, &coal, id, like, asked, simulate);
+                        assert_eq!(got, gives, "{asked} asked");
+                    }
+                }
             },
         );
     }
