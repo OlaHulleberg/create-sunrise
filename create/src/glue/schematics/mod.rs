@@ -794,12 +794,16 @@ fn extract(
     match host.transaction(|h, tx| {
         let mut got = 0;
         for (index, r) in &matching {
-            if got >= max {
-                break;
+            // A toolbox moves its next stack into the emptied slot.
+            while got < max {
+                let n = inv
+                    .extract_at(h, tx, *index, r, max - got)
+                    .map_err(|_| 0u32)?;
+                if n == 0 {
+                    break;
+                }
+                got += n;
             }
-            got += inv
-                .extract_at(h, tx, *index, r, max - got)
-                .map_err(|_| 0u32)?;
         }
         if simulate { Err(got) } else { Ok(got) }
     }) {
@@ -3892,9 +3896,9 @@ mod hardening_tests {
 
     use crate::platform::{Overanswered, ResourceHandler, TransactionContext, TransactionError};
 
-    /// 64 coal, of which it gives `.0` at most: a furnace's fuel and a mechanical crafter's items
-    /// stay in.
-    struct Coal(u32, ItemResource);
+    /// 64 coal, of which it gives `.0` in all, one at a time: a furnace's fuel and a mechanical
+    /// crafter's items stay in.
+    struct Coal(std::sync::atomic::AtomicU32, ItemResource);
 
     impl ResourceHandler<ItemResource> for Coal {
         fn size(&self, _: &mut dyn ServerHost) -> usize {
@@ -3927,7 +3931,10 @@ mod hardening_tests {
             _: &ItemResource,
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
-            Ok(amount.min(self.0))
+            use std::sync::atomic::Ordering::Relaxed;
+            let n = amount.min(self.0.load(Relaxed)).min(1);
+            self.0.fetch_sub(n, Relaxed);
+            Ok(n)
         }
     }
 
@@ -3944,8 +3951,8 @@ mod hardening_tests {
                 };
                 let coal = ItemStack::from_nbt(&s, &coal).unwrap();
                 for (gives, asked) in [(0, 1), (3, 4), (4, 4)] {
-                    let coal = Coal(gives, ItemResource::of(&coal));
                     for simulate in [true, false] {
+                        let coal = Coal(gives.into(), ItemResource::of(&coal));
                         let (id, like) = ("minecraft:coal", &Like::Item);
                         let got = extract(s.level().host, &coal, id, like, asked, simulate);
                         assert_eq!(got, gives, "{asked} asked");

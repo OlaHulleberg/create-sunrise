@@ -45,6 +45,10 @@ Dedicated server, files written by hand into its upload folder, a cannon beside 
 | A stand with a chest minecart and an item riding it and a `DeathLootTable` | Printed alone. Broken it dropped itself, and nothing after `/kill` |
 | A chest minecart in the file, one in the chest | Not printed, nothing taken |
 | A Java-style stand (`ArmorItems`, `HandItems`) | Helmet and three diamonds in their slots and taken |
+| A mechanical crafter with one diamond block, five in the file; a furnace with 64 coal blocks as fuel, a stand holding 64 | Not printed, nothing taken |
+| Five diamond blocks from a chest with 7 and from a vault with 7; 64 coal blocks from a chest with 70 | Printed, exactly that many taken |
+| 70 s waiting beside a chest, vault, depot and toolbox that don't hold enough | Contents unchanged, 20 TPS |
+| Two identical swords in one toolbox compartment | Not paid; fixed since, not tried again in game |
 
 The stands were broken with `/damage ... player_attack by` a joined survival player: the harness's crosshair didn't hit
 them. The frame was broken by that player. Not tried in game: the creative print, a file saved by Java Create itself,
