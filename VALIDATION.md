@@ -73,6 +73,48 @@ armor stand with 5000 passengers prints alone, as in Create.
 Not tried in game: two players at once (only in the engine's tests), a creative print (main's code, without a turn), a
 survival player's print, a file over 256 KB with more than the upload limits, a quill's save that is refused, single player.
 
+## Printed entities and the items they hold (branch `fix/schematic-entity-items`), in game on Dev `814d486`
+
+A schematicannon charged one of each item an armor stand or item frame held, by id. It now takes whole stacks with the
+same components, as `ItemRequirement.of(Entity)` does. As in Create (`SchematicLevel.addFreshEntity`), a held stack keeps
+only its enchantments, potion, damage and name, so a filled box or bundle prints, and is charged, empty. A filled map
+loses its `map_id` the same way, so the map itself no longer pays for one in a frame. A frame holds
+one item. Items the game doesn't have, stacks over 99, slots other than hands and armor, and passengers are left out. Java's
+`ArmorItems` and `HandItems` go in their slots. The cannon also counts only items an inventory beside it gives out: a
+mechanical crafter's items and a furnace's fuel paid for prints and stayed where they were.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/`, `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 test --locked` | Pass (611 glue tests: 2 new) |
+| `create/src/engine/` | `cargo +1.99.1 test` | Pass (1477 + 1: 4 new) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass |
+
+Dedicated server, files written by hand into its upload folder, a cannon beside a chest for each. Read with `/data get`.
+
+| Check | Result |
+|---|---|
+| A stand with 64 diamond blocks and a box of 64 netherite blocks; one stone, stand, diamond block and empty box in the chest | Stopped at the diamond block, only the stone taken. With "skip missing", finished without the stand and took nothing more |
+| The same with 64 diamond blocks and the filled box in the chest | Stopped at the box. An empty box added: printed with an empty box; the filled one stayed |
+| The same with 64 diamond blocks and an empty box | Printed, all taken |
+| A plain stand; a frame with 64 diamonds | Printed; the frame holds one diamond and one was taken |
+| A stand with a Sharpness III sword with 100 damage; a plain and a damaged sword in the chest, then (another cannon) the same sword | Stopped; printed and taken. The checklist counts swords by id, as Create's |
+| A stand with two swords with 100 damage, one in the chest, then two | Stopped; printed, both taken |
+| A stand with 64 diamond blocks in each hand, 64 in the chest | Printed: 128 from 64. Create's code looks for each stack by itself too, so this is kept |
+| A stand with made-up items in a hand, on its head, in a box and in a bundle; a glow frame with one | Printed without them; broken, they dropped themselves, an empty box and an empty bundle |
+| A stand with a chest minecart and an item riding it and a `DeathLootTable` | Printed alone. Broken it dropped itself, and nothing after `/kill` |
+| A chest minecart in the file, one in the chest | Not printed, nothing taken |
+| A Java-style stand (`ArmorItems`, `HandItems`) | Helmet and three diamonds in their slots and taken |
+| A mechanical crafter with one diamond block, five in the file; a furnace with 64 coal blocks as fuel, a stand holding 64 | Not printed, nothing taken |
+| Five diamond blocks from a chest with 7 and from a vault with 7; 64 coal blocks from a chest with 70 | Printed, exactly that many taken |
+| 70 s waiting beside a chest, vault, depot and toolbox that don't hold enough | Contents unchanged, 20 TPS |
+| Two identical swords in one toolbox compartment | Not paid; fixed since, not tried again in game |
+
+The stands were broken with `/damage ... player_attack by` a joined survival player: the harness's crosshair didn't hit
+them. The frame was broken by that player. Not tried in game: the creative print, a file saved by Java Create itself,
+potions, names. The `body` and `saddle` slots were dropped
+after this run (engine test only).
+
 ## Schematics from plain Save and Java Create (branch `fix/schematic-sources`), in game on Dev `814d486`
 
 The quill's plain Save asks the server for the settings of the blocks it saves, as Create's clients hold them and the

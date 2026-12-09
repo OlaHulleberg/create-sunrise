@@ -795,6 +795,50 @@ fn item_is(host: &dyn Host, stack: &ItemStack, id: &str) -> bool {
     packages::body::item_id(host, stack) == id
 }
 
+/// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+fn extract(
+    host: &mut dyn ServerHost,
+    inv: &dyn crate::platform::ResourceHandler<ItemResource>,
+    item: &str,
+    like: &Like,
+    max: u32,
+    simulate: bool,
+) -> u32 {
+    let pays = saved_data::pays(like);
+    let mut matching = Vec::new();
+    for index in 0..inv.size(host) {
+        if let Some(r) = inv.resource(host, index)
+            && r.item().name(&*host) == item
+            && (*like == Like::Item || r.to_stack(1).is_some_and(|s| pays(&*host, &s)))
+        {
+            matching.push((index, r));
+        }
+    }
+    if matching.is_empty() {
+        return 0;
+    }
+    // A simulation is tried, then aborted: the answer comes out in the error.
+    match host.transaction(|h, tx| {
+        let mut got = 0;
+        for (index, r) in &matching {
+            // A toolbox moves its next stack into the emptied slot.
+            while got < max {
+                let n = inv
+                    .extract_at(h, tx, *index, r, max - got)
+                    .map_err(|_| 0u32)?;
+                if n == 0 {
+                    break;
+                }
+                got += n;
+            }
+        }
+        if simulate { Err(got) } else { Ok(got) }
+    }) {
+        Ok(got) | Err(crate::platform::TransactionError::Aborted(got)) => got,
+        Err(_) => 0,
+    }
+}
+
 impl World<'_, '_> {
     fn item(&self, slot: usize) -> Option<ItemStack> {
         let be = entity(self.lv, self.pos)?;
@@ -810,41 +854,13 @@ impl World<'_, '_> {
         inventories(&mut self.found, &mut *self.lv, self.pos)
     }
 
-    /// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+    /// [`extract`] from the `i`th inventory.
     fn extract(&mut self, i: usize, item: &str, like: &Like, max: u32, simulate: bool) -> u32 {
         let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let Some(inv) = invs.get(i) else {
             return 0;
         };
-        let host = &mut *self.lv.host;
-        let pays = saved_data::pays(like);
-        let mut matching = Vec::new();
-        for index in 0..inv.size(host) {
-            if let Some(r) = inv.resource(host, index)
-                && r.item().name(&*host) == item
-                && (*like == Like::Item || r.to_stack(1).is_some_and(|s| pays(&*host, &s)))
-            {
-                matching.push((index, r, inv.amount(host, index)));
-            }
-        }
-        if simulate {
-            let have = matching.iter().fold(0u32, |sum, m| sum.saturating_add(m.2));
-            return have.min(max);
-        }
-        host.transaction(|h, tx| {
-            let mut got = 0;
-            for (index, r, _) in &matching {
-                if got >= max {
-                    break;
-                }
-                got = got.saturating_add(
-                    inv.extract_at(h, tx, *index, r, max - got)
-                        .map_err(|_| ())?,
-                );
-            }
-            Ok::<u32, ()>(got)
-        })
-        .unwrap_or(0)
+        extract(&mut *self.lv.host, inv, item, like, max, simulate)
     }
 
     fn grab_like(&mut self, item: &str, like: &Like, count: u32, simulate: bool) -> bool {
@@ -1468,8 +1484,10 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             if access.entities(&*lv.host, &mut nbt).is_none() {
                 return false;
             }
-            let requirement = entity_requirement(&nbt);
-            (body::to_engine(&Tag::Compound(nbt)), requirement)
+            let mut nbt = body::to_engine(&Tag::Compound(nbt));
+            let requirement =
+                cn::entity_requirement(&mut nbt, |s| saved_data::read_stack(&*lv.host, s));
+            (nbt, requirement)
         };
         if !e.pos.iter().all(|p| p.is_finite()) {
             return false;
@@ -2404,39 +2422,6 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
     patch.insert("minecraft:custom_name".into(), checklist_name(None));
     clip.apply_components(&patch).ok()?;
     Some(clip)
-}
-
-/// `ItemRequirement.of(Entity)`: an item frame its frame and the item in it, an armor stand
-/// itself and what it wears and holds; any other entity can't be printed.
-fn entity_requirement(nbt: &Compound) -> Requirement {
-    let kind = text(nbt.get(&"id".into()));
-    let item_of = |t: &Tag| match t {
-        Tag::Compound(c) => {
-            let id = text(c.get(&"id".into()));
-            (!id.is_empty() && id != "minecraft:air").then_some((id, 1))
-        }
-        _ => None,
-    };
-    match kind.as_str() {
-        "minecraft:item_frame" | "minecraft:glow_item_frame" => {
-            let mut items = vec![(kind.clone(), 1)];
-            items.extend(nbt.get(&"Item".into()).and_then(item_of));
-            Requirement::Items(items)
-        }
-        "minecraft:armor_stand" => {
-            let mut items = vec![("minecraft:armor_stand".to_owned(), 1)];
-            for key in ["ArmorItems", "HandItems"] {
-                if let Some(Tag::List(l)) = nbt.get(&key.into()) {
-                    items.extend(l.iter().filter_map(item_of));
-                }
-            }
-            if let Some(Tag::Compound(eq)) = nbt.get(&"equipment".into()) {
-                items.extend(eq.values().filter_map(item_of));
-            }
-            Requirement::Items(items)
-        }
-        _ => Requirement::Invalid,
-    }
 }
 
 /// The stack in the player's selected slot, and that slot.
@@ -3897,6 +3882,131 @@ mod hardening_tests {
                 assert!(pays(&h, &named("create:filter", &[], None)));
                 assert!(!pays(&h, &named("create:filter", &[], Some("mine"))));
                 assert_eq!(held(Block::BrassFunnel, "Filter", &plain), None);
+            },
+        );
+    }
+
+    #[test]
+    fn a_printed_entitys_stacks_are_charged_exactly() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_entitys_stacks_are_charged_exactly",
+            || {
+                let (s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let stack = |id: &str, count, components: &[(&str, Tag)]| {
+                    let mut stack = item(id, count);
+                    if let Tag::Compound(c) = &mut stack
+                        && !components.is_empty()
+                    {
+                        let components = Tag::compound(components.iter().cloned());
+                        c.insert("components".into(), components);
+                    }
+                    stack
+                };
+                let name = ("minecraft:custom_name", Tag::String("gem".into()));
+                let damage = ("minecraft:damage", Tag::Int(3));
+                let data = ("minecraft:custom_data", Tag::compound([("a", Tag::Int(1))]));
+                let gem = stack("minecraft:diamond", 64, &[name.clone(), data]);
+                let coal = stack("minecraft:coal", 1, std::slice::from_ref(&damage));
+                let stand = nbt(&[
+                    ("id", Tag::String("minecraft:armor_stand".into())),
+                    (
+                        "equipment",
+                        Tag::compound([
+                            ("mainhand", gem),
+                            ("offhand", stack("made:up", 64, &[])),
+                            ("head", coal.clone()),
+                        ]),
+                    ),
+                ]);
+                let mut stand = body::to_engine(&Tag::Compound(stand));
+                let requirement =
+                    cn::entity_requirement(&mut stand, |t| saved_data::read_stack(&s, t));
+                let Requirement::Stacks(held) = requirement else {
+                    panic!("not printed")
+                };
+                let [own, gem, worn] = held.as_slice() else {
+                    panic!("{held:?}")
+                };
+                assert_eq!((own.count, &own.like), (1, &Like::Item));
+                assert_eq!((gem.item.as_str(), gem.count), ("minecraft:diamond", 64));
+                let pays = |h: &cn::Held, t: &Tag| {
+                    let Tag::Compound(c) = t else { return false };
+                    saved_data::pays(&h.like)(&s, &ItemStack::from_nbt(&s, c).unwrap())
+                };
+                assert!(pays(gem, &stack("minecraft:diamond", 1, &[name])));
+                assert!(!pays(gem, &item("minecraft:diamond", 1)));
+                assert!(pays(worn, &coal) && !pays(worn, &item("minecraft:coal", 1)));
+                assert_eq!(stand.get("equipment").unwrap().get("offhand"), None);
+            },
+        );
+    }
+
+    use crate::platform::{Overanswered, ResourceHandler, TransactionContext, TransactionError};
+
+    /// 64 coal, of which it gives `.0` in all, one at a time: a furnace's fuel and a mechanical
+    /// crafter's items stay in.
+    struct Coal(std::sync::atomic::AtomicU32, ItemResource);
+
+    impl ResourceHandler<ItemResource> for Coal {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            1
+        }
+        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+            Some(self.1.clone())
+        }
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+            64
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            64
+        }
+        fn insert_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &ItemResource,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(0)
+        }
+        fn extract_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &ItemResource,
+            amount: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let n = amount.min(self.0.load(Relaxed)).min(1);
+            self.0.fetch_sub(n, Relaxed);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_cannon_counts_only_what_an_inventory_gives() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_counts_only_what_an_inventory_gives",
+            || {
+                let (mut s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let Tag::Compound(coal) = item("minecraft:coal", 1) else {
+                    unreachable!()
+                };
+                let coal = ItemStack::from_nbt(&s, &coal).unwrap();
+                for (gives, asked) in [(0, 1), (3, 4), (4, 4)] {
+                    for simulate in [true, false] {
+                        let coal = Coal(gives.into(), ItemResource::of(&coal));
+                        let (id, like) = ("minecraft:coal", &Like::Item);
+                        let got = extract(s.level().host, &coal, id, like, asked, simulate);
+                        assert_eq!(got, gives, "{asked} asked");
+                    }
+                }
             },
         );
     }

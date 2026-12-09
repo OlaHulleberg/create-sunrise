@@ -225,10 +225,13 @@ pub(super) fn keep_printed(
 }
 
 /// Whether a file names a fluid ([`Fluid::key`]) of the port's or the game's (which has no milk),
-/// as every name met is kept until the game closes.
+/// as every name met is kept until the game closes; one over 1 KiB is refused.
 fn fluid_exists(key: &str, registered: impl Fn(&str) -> bool) -> bool {
     let base = key.split(['|', '#']).next().unwrap_or_default();
-    Bottle::of_item(base).is_some() || Fluid::ALL.iter().any(|f| f.id() == base) || registered(base)
+    key.len() <= 1024
+        && (Bottle::of_item(base).is_some()
+            || Fluid::ALL.iter().any(|f| f.id() == base)
+            || registered(base))
 }
 
 /// What `data` puts in a printed `block` and gives back when it goes: `PlacardBlock`'s,
@@ -300,6 +303,26 @@ fn components(mut stack: Compound, filter: bool) -> Compound {
         }
     }
     all
+}
+
+/// A stack a file holds. The game keeps one of an unregistered item; Create reads none.
+pub(super) fn read_stack(
+    host: &dyn Host,
+    saved: &Nbt,
+) -> Option<create_engine::schematicannon::ReadStack> {
+    let Tag::Compound(saved) = super::body::to_game(saved) else {
+        return None;
+    };
+    let Tag::String(id) = saved.get(&"id".into())? else {
+        return None;
+    };
+    crate::glue::packages::body::item_key(host, &id.to_string_lossy())?;
+    let stack = ItemStack::from_nbt(host, &saved)?;
+    Some(create_engine::schematicannon::ReadStack {
+        item: stack.item().name(host),
+        count: stack.count(),
+        nbt: super::body::to_engine(&Tag::Compound(stack.to_nbt(host)?)),
+    })
 }
 
 fn has_click(text: &Text) -> bool {
@@ -501,6 +524,9 @@ mod tests {
         assert!(has("minecraft:splash_potion|minecraft:swiftness"));
         for made_up in ["made:up", "made:up#0a00", "made:up|", "made:up#0a|", ""] {
             assert!(!has(made_up), "{made_up}");
+        }
+        for base in ["other:oil#", "minecraft:potion|"] {
+            assert!(has(&format!("{base:a<1024}")) && !has(&format!("{base:a<1025}")));
         }
     }
 

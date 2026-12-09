@@ -11,7 +11,7 @@ use crate::glue::Glue;
 use std::collections::BTreeMap;
 
 /// An NBT tag (`net.minecraft.nbt.Tag`); floats keep their bit patterns.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nbt {
     Byte(i8),
     Short(i16),
@@ -29,7 +29,7 @@ pub enum Nbt {
 
 /// A tag as bytes: a tree takes up to a hundred times the memory its tag took in the file, too
 /// much for what a cannon keeps while it prints.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packed(Box<[u8]>);
 
 impl Packed {

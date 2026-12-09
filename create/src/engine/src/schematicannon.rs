@@ -157,6 +157,8 @@ pub enum Requirement {
     Invalid,
     /// Items consumed.
     Items(Vec<(String, u32)>),
+    /// Stacks consumed, for an entity.
+    Stacks(Vec<Held>),
     /// One use of a damageable item (`ItemUseType.DAMAGE`): the item loses one point of durability.
     Damage(String),
 }
@@ -166,7 +168,7 @@ impl Requirement {
     pub fn first_stack(&self) -> Option<(&str, u32)> {
         match self {
             Self::Items(items) => items.first().map(|(item, count)| (item.as_str(), *count)),
-            Self::Empty | Self::Invalid | Self::Damage(_) => None,
+            Self::Empty | Self::Invalid | Self::Stacks(_) | Self::Damage(_) => None,
         }
     }
 }
@@ -298,8 +300,8 @@ pub struct Printer {
     pub held: std::collections::HashMap<[i32; 3], Held>,
 }
 
-/// An item the data of a printed block puts in it, which the print takes besides the block's own.
-#[derive(Clone, Debug, PartialEq)]
+/// An item the data of a printed block or entity puts in it, which the print takes besides its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
     pub item: String,
     pub count: u32,
@@ -307,7 +309,7 @@ pub struct Held {
 }
 
 /// The stacks that pay for a [`Held`] item.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Like {
     /// `StackRequirement`: any of the item.
     Item,
@@ -315,6 +317,112 @@ pub enum Like {
     Exact(Packed),
     /// `PartialStrictNbtStackRequirement` of a filter: as `Exact`, however the filter is set.
     Filter(Packed),
+}
+
+/// A stack as the game reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadStack {
+    pub item: String,
+    pub count: u32,
+    pub nbt: Nbt,
+}
+
+/// `ItemRequirement.of(Entity)`: an item frame and the item in it, an armor stand and what it
+/// wears and holds; no other entity can be printed. `nbt` keeps only the stacks charged, as
+/// `SchematicLevel.addFreshEntity` leaves them. `read` gives a saved stack as the game has it,
+/// none for an unknown item.
+pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack>) -> Requirement {
+    let Nbt::Compound(c) = nbt else {
+        return Requirement::Invalid;
+    };
+    let kind = c.get("id").and_then(Nbt::text).unwrap_or_default();
+    let mut stacks = vec![Held {
+        item: kind.to_owned(),
+        count: 1,
+        like: Like::Item,
+    }];
+    let mut charge = |saved: Nbt, most: u32| {
+        let stack = read_safe(saved, most, &read)?;
+        // Create's own lookup would let one pay for two; only plain stacks follow it there.
+        let plain = stack.nbt.get("components").is_none();
+        let like = Like::Exact(Packed::new(&match &stack.nbt {
+            Nbt::Compound(c) => {
+                let mut c = c.clone();
+                c.remove("count");
+                Nbt::Compound(c)
+            }
+            other => other.clone(),
+        }));
+        match stacks.iter_mut().find(|h| !plain && h.like == like) {
+            Some(same) => same.count += stack.count,
+            None => stacks.push(Held {
+                item: stack.item,
+                count: stack.count,
+                like,
+            }),
+        }
+        Some(stack.nbt)
+    };
+    match kind {
+        "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+            // `ItemFrame.setItem` keeps one.
+            if let Some(item) = c.remove("Item").and_then(|item| charge(item, 1)) {
+                c.insert("Item".to_owned(), item);
+            }
+        }
+        "minecraft:armor_stand" => {
+            let mut saved = match c.remove("equipment") {
+                Some(Nbt::Compound(saved)) => saved,
+                _ => BTreeMap::new(),
+            };
+            // As Java Create's game saves them.
+            for (key, slots) in [("HandItems", &SLOTS[..2]), ("ArmorItems", &SLOTS[2..])] {
+                if let Some(Nbt::List(items)) = c.remove(key) {
+                    for (slot, item) in slots.iter().zip(items) {
+                        saved.entry((*slot).to_owned()).or_insert(item);
+                    }
+                }
+            }
+            let equipment: BTreeMap<String, Nbt> = SLOTS
+                .iter()
+                .filter_map(|slot| Some(((*slot).to_owned(), charge(saved.remove(*slot)?, 99)?)))
+                .collect();
+            if !equipment.is_empty() {
+                c.insert("equipment".to_owned(), Nbt::Compound(equipment));
+            }
+        }
+        _ => return Requirement::Invalid,
+    }
+    Requirement::Stacks(stacks)
+}
+
+/// `ArmorStand.getAllSlots`.
+const SLOTS: [&str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"];
+
+/// `ComponentProcessors.withUnsafeComponentsDiscarded` of a saved stack, at most `most` of it. Only
+/// saved components are dropped; Create's loop also visits the item's default ones.
+fn read_safe(
+    mut saved: Nbt,
+    most: u32,
+    read: impl Fn(&Nbt) -> Option<ReadStack>,
+) -> Option<ReadStack> {
+    const SAFE: [&str; 4] = ["enchantments", "potion_contents", "damage", "custom_name"];
+    if let Nbt::Compound(c) = &mut saved
+        && let Some(Nbt::Compound(all)) = c.get_mut("components")
+    {
+        all.retain(|key, _| SAFE.contains(&key.strip_prefix("minecraft:").unwrap_or(key)));
+        if all.is_empty() {
+            c.remove("components");
+        }
+    }
+    // `ItemStack.CODEC` reads no other count.
+    let mut stack =
+        read(&saved).filter(|s| s.item != "minecraft:air" && (1..=99).contains(&s.count))?;
+    stack.count = stack.count.min(most);
+    if let Nbt::Compound(c) = &mut stack.nbt {
+        c.insert("count".to_owned(), Nbt::Int(stack.count as i32));
+    }
+    Some(stack)
 }
 
 /// A belt block entity's `Casing` (`CasingType`'s name; the port's own block entity keeps it in
@@ -882,6 +990,11 @@ impl Checklist {
                     count(&mut self.required, item, *n);
                 }
             }
+            Requirement::Stacks(stacks) => {
+                for h in stacks {
+                    count(&mut self.required, &h.item, h.count);
+                }
+            }
             Requirement::Damage(item) if item != "minecraft:air" => {
                 count(&mut self.damage_required, item, 1);
             }
@@ -1309,6 +1422,10 @@ impl Cannon {
                     .iter()
                     .find(|(item, count)| !w.grab(item, *count, true))
                     .map(|(item, _)| item),
+                Requirement::Stacks(stacks) => stacks
+                    .iter()
+                    .find(|h| !w.grab_held(h, true))
+                    .map(|h| &h.item),
                 Requirement::Damage(item) => (!w.grab_damage(item, true)).then_some(item),
                 Requirement::Empty | Requirement::Invalid => None,
             }
@@ -1321,9 +1438,9 @@ impl Cannon {
                         self.missing = None;
                         self.state = State::Running;
                     }
-                    // Comparing a held item's components with a full inventory's is slow, so
-                    // the next block waits for the next tick.
-                    return next;
+                    // Comparing components with a full inventory's is slow, so the next block or
+                    // entity waits for the next tick.
+                    return next && !matches!(requirement, Requirement::Stacks(_));
                 }
                 self.missing = Some(item.clone());
                 self.state = State::Paused;
@@ -1334,6 +1451,12 @@ impl Cannon {
                 Requirement::Items(items) => {
                     for (item, count) in items {
                         w.grab(item, *count, false);
+                    }
+                }
+                // As Create, whether or not a stack two slots asked for was there twice.
+                Requirement::Stacks(stacks) => {
+                    for h in stacks {
+                        w.grab_held(h, false);
                     }
                 }
                 Requirement::Damage(item) => {
@@ -2483,6 +2606,164 @@ mod tests {
             )
         );
         assert!(f.placed_entities.is_empty());
+    }
+
+    fn saved(id: &str, count: i32, components: &[(&str, Nbt)]) -> Nbt {
+        let mut stack = vec![("id", Nbt::String(id.into())), ("count", Nbt::Int(count))];
+        if !components.is_empty() {
+            stack.push(("components", Nbt::compound(components.iter().cloned())));
+        }
+        Nbt::compound(stack)
+    }
+
+    /// The game's reading of a stack, where `made:up` is no item.
+    fn read(nbt: &Nbt) -> Option<ReadStack> {
+        let item = nbt.get("id")?.text()?.to_owned();
+        (item != "made:up").then_some(ReadStack {
+            item,
+            count: nbt.get("count")?.int()? as u32,
+            nbt: nbt.clone(),
+        })
+    }
+
+    fn charged(nbt: &mut Nbt) -> Vec<(String, u32)> {
+        match entity_requirement(nbt, read) {
+            Requirement::Stacks(stacks) => stacks.into_iter().map(|h| (h.item, h.count)).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn stand(fields: &[(&str, Nbt)]) -> Nbt {
+        let id = ("id", Nbt::String("minecraft:armor_stand".into()));
+        Nbt::compound([id].into_iter().chain(fields.iter().cloned()))
+    }
+
+    #[test]
+    fn a_printed_stand_holds_only_the_stacks_charged() {
+        let inside = Nbt::List(vec![saved("minecraft:netherite_block", 64, &[])]);
+        let worn = [
+            ("minecraft:damage", Nbt::Int(5)),
+            (
+                "minecraft:enchantments",
+                Nbt::compound([("a", Nbt::Int(1))]),
+            ),
+        ];
+        let boxed = [("minecraft:container", inside)];
+        let mut nbt = stand(&[(
+            "equipment",
+            Nbt::compound([
+                ("mainhand", saved("diamond_block", 64, &[])),
+                ("offhand", saved("shulker_box", 1, &boxed)),
+                ("head", saved("helmet", 1, &worn)),
+                ("chest", saved("made:up", 64, &[])),
+                ("legs", saved("stick", 100, &[])),
+                ("feet", saved("minecraft:air", 1, &[])),
+                ("body", saved("diamond", 64, &[])),
+                ("pocket", saved("diamond", 64, &[])),
+            ]),
+        )]);
+        let Requirement::Stacks(stacks) = entity_requirement(&mut nbt, read) else {
+            panic!("not printed")
+        };
+        let stacks: Vec<_> = (stacks.iter())
+            .map(|h| (h.item.as_str(), h.count, h.like != Like::Item))
+            .collect();
+        assert_eq!(
+            stacks,
+            [
+                ("minecraft:armor_stand", 1, false),
+                ("diamond_block", 64, true),
+                ("shulker_box", 1, true),
+                ("helmet", 1, true),
+            ]
+        );
+        let kept = Nbt::compound([
+            ("mainhand", saved("diamond_block", 64, &[])),
+            ("offhand", saved("shulker_box", 1, &[])),
+            ("head", saved("helmet", 1, &worn)),
+        ]);
+        assert_eq!(nbt, stand(&[("equipment", kept)]));
+    }
+
+    #[test]
+    fn a_stand_saved_by_java_create_keeps_its_items_in_their_slots() {
+        let none = Nbt::compound([]);
+        let armor = vec![none.clone(), none.clone(), none, saved("helmet", 1, &[])];
+        let more = vec![
+            saved("sword", 1, &[]),
+            saved("shield", 1, &[]),
+            saved("gem", 9, &[]),
+        ];
+        let mut nbt = stand(&[
+            ("ArmorItems", Nbt::List(armor)),
+            ("HandItems", Nbt::List(more)),
+        ]);
+        assert_eq!(charged(&mut nbt).len(), 4);
+        let kept = Nbt::compound([
+            ("head", saved("helmet", 1, &[])),
+            ("mainhand", saved("sword", 1, &[])),
+            ("offhand", saved("shield", 1, &[])),
+        ]);
+        assert_eq!(nbt, stand(&[("equipment", kept)]));
+    }
+
+    #[test]
+    fn a_printed_frame_holds_one_of_its_item_and_other_entities_are_not_printed() {
+        for kind in ["minecraft:item_frame", "minecraft:glow_item_frame"] {
+            let frame =
+                |item: Nbt| Nbt::compound([("id", Nbt::String(kind.into())), ("Item", item)]);
+            let mut nbt = frame(saved("diamond", 64, &[("minecraft:map_id", Nbt::Int(1))]));
+            assert_eq!(charged(&mut nbt), [(kind.into(), 1), ("diamond".into(), 1)]);
+            assert_eq!(nbt, frame(saved("diamond", 1, &[])));
+            let mut nbt = frame(saved("made:up", 1, &[]));
+            assert_eq!(charged(&mut nbt), [(kind.into(), 1)]);
+            assert_eq!(nbt.get("Item"), None);
+        }
+        for kind in ["chest_minecart", "oak_chest_boat", "item", "painting"] {
+            let mut nbt = Nbt::compound([("id", Nbt::String(format!("minecraft:{kind}")))]);
+            assert_eq!(entity_requirement(&mut nbt, read), Requirement::Invalid);
+        }
+    }
+
+    #[test]
+    fn a_stand_takes_whole_stacks_and_one_changed_stack_never_pays_for_two() {
+        let shoot = |components: &[(&str, Nbt)], have: u32, skip_missing: bool| {
+            let mut f = fake(1);
+            let item = saved("sword", 4, components);
+            let both = Nbt::compound([("mainhand", item.clone()), ("offhand", item)]);
+            let mut nbt = stand(&[("equipment", both)]);
+            let requirement = entity_requirement(&mut nbt, read);
+            f.structure.entities.push(crate::schematic::EntityInfo {
+                pos: [0.5, 0.0, 0.5],
+                block_pos: [0; 3],
+                nbt: nbt.clone(),
+            });
+            let placed = PlacedEntity {
+                nbt: Packed::new(&nbt),
+                ..glue_entity([10.5, 0.0, 0.5], Rotation::None)
+            };
+            f.entities.push((requirement, placed));
+            f.items.insert("minecraft:armor_stand".into(), 1);
+            f.items.insert("sword".into(), have);
+            let options = Options {
+                skip_missing,
+                ..Options::default()
+            };
+            let mut c = Cannon::new([0, 0, 0], options);
+            c.tick(1, &mut f);
+            assert_eq!(c.checklist.required["sword"], 8);
+            c.configure(2, Configure::Play);
+            run(&mut c, &mut f, 2, 200);
+            (c.status, f.placed_entities.len(), f.items["sword"])
+        };
+        let named = [("custom_name", Nbt::String("x".into()))];
+        assert_eq!(shoot(&named, 7, false), (Status::MissingBlock, 0, 7));
+        assert_eq!(shoot(&named, 7, true), (Status::Finished, 0, 7));
+        assert_eq!(shoot(&named, 8, false), (Status::Finished, 1, 0));
+        assert_eq!(shoot(&[], 3, false), (Status::MissingBlock, 0, 3));
+        // Create looks for each plain stack by itself.
+        assert_eq!(shoot(&[], 4, false), (Status::Finished, 1, 0));
+        assert_eq!(shoot(&[], 8, false), (Status::Finished, 1, 0));
     }
 
     #[test]
