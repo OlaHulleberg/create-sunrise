@@ -438,12 +438,23 @@ mod tests {
             // An edited save's `Time` past its delay reads as the whole stay.
             with_world(|w| w.railway.trains[0].runtime.progress = vec![(1, 9999)]);
             assert_eq!(
-                super::trains().unwrap()[1].schedule.as_ref().unwrap().waited,
+                super::trains().unwrap()[1]
+                    .schedule
+                    .as_ref()
+                    .unwrap()
+                    .waited,
                 Some(160)
             );
             // On its way, nothing is waited.
             with_world(|w| w.railway.trains[0].runtime.state = s::State::InTransit);
-            assert_eq!(super::trains().unwrap()[1].schedule.as_ref().unwrap().waited, None);
+            assert_eq!(
+                super::trains().unwrap()[1]
+                    .schedule
+                    .as_ref()
+                    .unwrap()
+                    .waited,
+                None
+            );
         });
     }
 
