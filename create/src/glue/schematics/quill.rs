@@ -858,39 +858,124 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             };
             let (a, b) = ([int(0), int(1), int(2)], [int(3), int(4), int(5)]);
             let file = String::from_utf8_lossy(&rest[24..]).into_owned();
-            // The area stays near the player (the 75 blocks it can pick in).
             let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
                 return;
             };
-            let Some(pos) = player.entity().position(&*host) else {
-                return;
-            };
-            let near = |p: [i32; 3]| (0..3).all(|i| (f64::from(p[i]) - pos[i]).abs() <= 128.0);
-            if !near(a) || !near(b) {
-                return;
-            }
-            let Some(mut lv) = super::ServerLevel::new(host, &dimension) else {
-                return;
-            };
-            match super::save_quill(&mut lv, player, a, b, &file) {
-                super::QuillSave::TooLarge(size) => {
-                    for line in too_large_lines(size) {
-                        let _ = player.tell(&mut *lv.host, line);
-                    }
-                }
-                super::QuillSave::NotHeld => {}
-                super::QuillSave::Lines(lines) => {
-                    if !lines.first().is_some_and(|l| l.starts_with("Saved as ")) {
-                        let mut red = TextStyle::default();
-                        red.color = Some("red".to_owned());
-                        let failed =
-                            Text::translate("create.schematicAndQuill.instant_failed", Vec::new());
-                        let _ = player.action_bar(&mut *lv.host, failed.with_style(red));
-                    }
-                }
+            if let Some(lv) = super::ServerLevel::new(host, &dimension) {
+                ask(&lv, player, a, b, file);
             }
         }
         _ => {}
+    }
+}
+
+/// A conversion asked for, which waits for its turn (`sch::Turns`).
+struct Conversion {
+    player: u128,
+    dim: usize,
+    a: [i32; 3],
+    b: [i32; 3],
+    file: String,
+}
+
+thread_local! {
+    /// The last one each player asked for.
+    static CONVERSIONS: RefCell<Vec<Conversion>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn forget_saves() {
+    CONVERSIONS.take();
+}
+
+/// Whether the area is near the player (the 75 blocks it can pick in) and their hand has a quill.
+fn can_convert(lv: &super::ServerLevel<'_>, player: PlayerRef, a: [i32; 3], b: [i32; 3]) -> bool {
+    let Some(pos) = player.entity().position(&*lv.host) else {
+        return false;
+    };
+    let near = |p: [i32; 3]| (0..3).all(|i| (f64::from(p[i]) - pos[i]).abs() <= 128.0);
+    near(a)
+        && near(b)
+        && super::held(lv, player)
+            .is_some_and(|(_, stack)| super::item_is(&*lv.host, &stack, super::QUILL))
+}
+
+/// Asks for a conversion in place of the player's last one; false for one that can't be.
+pub(super) fn ask(
+    lv: &super::ServerLevel<'_>,
+    player: PlayerRef,
+    a: [i32; 3],
+    b: [i32; 3],
+    file: String,
+) -> bool {
+    if !can_convert(lv, player, a, b) {
+        return false;
+    }
+    wait(Conversion {
+        player: player.uuid(),
+        dim: lv.dim,
+        a,
+        b,
+        file,
+    });
+    true
+}
+
+fn wait(new: Conversion) {
+    CONVERSIONS.with_borrow_mut(|all| {
+        all.retain(|c| c.player != new.player);
+        all.push(new);
+    });
+}
+
+/// The level's conversions that have their turn now; one whose player left or changed hands is
+/// dropped, and the others wait.
+pub(super) fn run_saves(lv: &mut super::ServerLevel<'_>) {
+    if CONVERSIONS.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let now = super::now(lv);
+    let players = lv.players();
+    let mut waiting = CONVERSIONS.take();
+    waiting.retain(|c| {
+        if c.dim != lv.dim {
+            return true;
+        }
+        let Some(&player) = players.iter().find(|p| p.uuid() == c.player) else {
+            return false;
+        };
+        let Some(name) = player.name(&*lv.host).map(str::to_owned) else {
+            return false;
+        };
+        if !can_convert(lv, player, c.a, c.b) {
+            return false;
+        }
+        if !super::TURNS.with_borrow_mut(|t| t.take(&name, None, now)) {
+            return true;
+        }
+        let start = std::time::Instant::now();
+        let saved = super::save_quill(lv, player, c.a, c.b, &c.file);
+        let refused = !matches!(saved, super::QuillSave::Saved);
+        super::TURNS.with_borrow_mut(|t| t.done(&name, now, start.elapsed(), refused));
+        tell(lv, player, &saved);
+        false
+    });
+    CONVERSIONS.set(waiting);
+}
+
+fn tell(lv: &mut super::ServerLevel<'_>, player: PlayerRef, saved: &super::QuillSave) {
+    match saved {
+        super::QuillSave::TooLarge(size) => {
+            for line in too_large_lines(*size) {
+                let _ = player.tell(&mut *lv.host, line);
+            }
+        }
+        super::QuillSave::Failed => {
+            let mut red = TextStyle::default();
+            red.color = Some("red".to_owned());
+            let failed = Text::translate("create.schematicAndQuill.instant_failed", Vec::new());
+            let _ = player.action_bar(&mut *lv.host, failed.with_style(red));
+        }
+        super::QuillSave::Saved | super::QuillSave::NotHeld => {}
     }
 }
 
@@ -1087,5 +1172,25 @@ mod tests {
         assert_eq!(face_of([0, 64, 0], [0.5, 65.0, 0.5]), Dir::Up);
         assert_eq!(face_of([0, 64, 0], [0.0, 64.5, 0.5]), Dir::West);
         assert_eq!(face_of([0, 64, 0], [0.5, 64.5, 1.0]), Dir::South);
+    }
+
+    #[test]
+    fn a_player_waits_for_their_last_conversion_until_the_world_closes() {
+        use crate::glue::subsystem::Subsystem as _;
+        for (player, file) in [(1, "a"), (2, "b"), (1, "c")] {
+            super::wait(Conversion {
+                player,
+                dim: 0,
+                a: [0; 3],
+                b: [0; 3],
+                file: file.into(),
+            });
+        }
+        let files = || {
+            CONVERSIONS.with_borrow(|all| all.iter().map(|c| c.file.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(files(), ["b", "c"]);
+        super::super::Schematics.world_closed();
+        assert_eq!(files(), [""; 0]);
     }
 }
