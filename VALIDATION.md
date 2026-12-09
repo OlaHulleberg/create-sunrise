@@ -17,14 +17,15 @@ the builds named in their headings.
 
 A schematic file of at most 256 KB, the most a player can upload, is now read under limits (`Limits::UPLOAD` in
 `create/src/engine/src/schematic_file.rs`), from its bytes and without a tree for every block. A larger file can only
-come from the server's operator and keeps Java's 512 MiB limit. The server does one schematic load, checklist, upload or
-creative print load a tick, and whoever it was for waits ten times as long as it took. Creative prints are spread over ticks.
+come from the server's operator and keeps Java's 512 MiB limit. The server does one cannon load, checklist
+or table upload a tick, the owners waiting for one take turns, and each then waits ten times as long as theirs took. A
+cannon keeps block data, held items and entities as bytes (`Packed`), not as trees.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo +1.99.1 test --locked` | Pass (611 glue tests: 2 new) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1483 + 1: 10 new, each limit at and over its value) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1486 + 1: 13 new, with each limit at and over its value and the order of turns) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
 | `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
 
@@ -41,23 +42,36 @@ Reading alone, release build, the same files before and after (time, memory adde
 
 \* Timed while other builds kept the machine busy: the solid cube took 461 ms in the same run.
 
-Dedicated server with a separate client, headless, one player. Files were written by a script and copied to the server's
-folders by hand. Times of one load come from a test build that logged them.
+Memory of the dedicated server with 12 cannons loaded, over what it had before them. "Before" is this branch at
+`7f9ad947`, whose limits these files pass. All of it is freed when the cannons go.
+
+| File (packed) | Before | Now |
+|---|---|---|
+| 16,384 signs, each 15 nested compounds (45 KB) | 1734 MB | 65 MB |
+| 16,384 placards whose items hold nested compounds (49 KB) | 2891 MB | 146 MB |
+| 4096 armor stands with nested compounds (6 KB) | 1501 MB | 37 MB |
+| 100,000 made-up items on armor stands (224 KB) | 788 MB | 165 MB |
+| 51,200 blocks, 16,384 of them placards near the byte limit (164 KB), the most found | Not measured | 247 MB |
+
+Loading the signs file took 217 to 336 ms before and 156 to 376 ms now (4 or 5 loads each, typically 224 and 165).
+
+Dedicated server with a separate client, headless, one player (an operator in creative). Files were written by a script
+and copied to the server's folders by hand. Times come from a test build that logged each cannon's turn.
 
 | Check | Result |
 |---|---|
-| `/create_debug schematic upload` of a small file in the server's folder, then a cannon with a creative crate | Schematic issued; blocks, the sign's text and the armor stand printed |
-| The same command with the 233 KB of zeros | "upload failed", the blank schematic kept, no file stored |
-| 150 clicks on the table's button with it in 1.9 s | A try every 20 ticks, 33 ms each; average tick 14.8 ms; the blank kept |
-| The zeros, compounds and bytes files in a cannon | `schematicExpired` in 26 to 38 ms, as for an unreadable file |
-| The solid cube in a cannon, loaded again by 200 `stop` commands | One load every 8 ticks, 39 ms each; average tick 17.3 ms |
-| 16,000 copycats (49 KB), the slowest accepted file found, and 25,000 | 197 to 204 ms for the load and checklist; refused in 50 ms |
-| 16,000 placards; 16,000 signs | 115 ms; 59 ms |
-| An armor stand with 5000 passengers | One stand, no passengers, as in Create |
-| Creative print of the solid cube (a test build with the print tool first) | All 94,336 blocks. In one tick, as Create does it: 7.1 s. Now some 9 s of ticks with a median of 22 ms, 32 at most (7 before it). Two runs on an overloaded machine averaged up to 77 ms, 144 at most |
+| `/create_debug schematic upload` of a small file, then a cannon with a creative crate | Blocks, the sign's text and the armor stand with its stick printed |
+| Creative tanks of milk, tea, honey, a splash potion and a made-up fluid | The made-up one prints empty, the others filled. The game has no `minecraft:milk`, so the port's own fluids aren't looked up |
+| The table's button clicked over 200 times a second with no schematic in it, and a cannon given a schematic | Loaded in 0.2 s; before, not in 10 s |
+| The same with a blank schematic and an unreadable file | A try every 20 ticks, the blank kept; the same player's cannon loaded after 2.1 s |
+| Three cannons with a one-block file stopped over and over, and a fourth added | One load a tick, the fourth's after at most three others |
 
-Not tried in game: the 1.3 million records and the small compounds, two players at once, a world closed during a creative print (what is left is lost), a file over
-256 KB with more than the upload limits, a quill's save that is refused, single player.
+Checked in game at `7f9ad947`, in code not changed since: the zeros, compounds and bytes files are refused in a cannon in
+26 to 38 ms; 16,000 copycats (49 KB), the slowest accepted file found, take about 200 ms for the load and checklist; an
+armor stand with 5000 passengers prints alone, as in Create.
+
+Not tried in game: two players at once (only in the engine's tests), a creative print (main's code, without a turn), a
+survival player's print, a file over 256 KB with more than the upload limits, a quill's save that is refused, single player.
 
 ## Schematics from plain Save and Java Create (branch `fix/schematic-sources`), in game on Dev `814d486`
 
