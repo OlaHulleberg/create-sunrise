@@ -217,6 +217,10 @@ pub struct Actor {
     /// A deployer's `Timer`: the ticks it has waited, stalled on a block it breaks, since its
     /// last punch.
     pub timer: i32,
+    /// The item that turns it off on contraption controls when its block is another mod's,
+    /// acting as one of Create's (`canBeDisabledVia`: `new ItemStack(block)`, its own block's
+    /// item); None for Create's own, whose item is its kind's ([`Actor::disabled_via`]).
+    pub item: Option<String>,
 }
 
 impl Actor {
@@ -241,7 +245,13 @@ impl Actor {
             reference: None,
             interface: crate::psi::Moving::default(),
             timer: 0,
+            item: None,
         }
+    }
+
+    /// The item that turns it off on contraption controls (`canBeDisabledVia`): its block's.
+    pub fn disabled_via(&self) -> &str {
+        self.item.as_deref().unwrap_or(self.kind.item())
     }
 }
 
@@ -1171,34 +1181,6 @@ where
 /// A contraption controls' filter: an item, or none (every actor).
 pub type Filter = Option<String>;
 
-/// Create's `create:contraption_controlled` item tag (its generated data): the items a
-/// contraption controls' filter takes (`ContraptionControlsBlockEntity`'s predicate).
-pub const CONTRAPTION_CONTROLLED: [&str; 23] = [
-    "create:portable_fluid_interface",
-    "create:mechanical_drill",
-    "create:mechanical_saw",
-    "create:deployer",
-    "create:portable_storage_interface",
-    "create:redstone_contact",
-    "create:mechanical_harvester",
-    "create:mechanical_plough",
-    "create:mechanical_roller",
-    "create:andesite_funnel",
-    "create:brass_funnel",
-    "create:peculiar_bell",
-    "create:haunted_bell",
-    "create:andesite_door",
-    "create:brass_door",
-    "create:copper_door",
-    "create:train_door",
-    "create:framed_glass_door",
-    "minecraft:bell",
-    "minecraft:campfire",
-    "minecraft:soul_campfire",
-    "minecraft:dispenser",
-    "minecraft:dropper",
-];
-
 /// A contraption controls block (`ContraptionControlsBlockEntity`): its filter, `disabled`
 /// (`Disabled`) and `powered` (`Powered`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1336,7 +1318,7 @@ pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bo
 /// turned off stop breaking (`onDisabledByControls`).
 pub fn set_active(actors: &mut [Actor], filter: &Filter, enable: bool, effects: &mut Vec<Effect>) {
     for a in actors.iter_mut() {
-        if filter.as_deref().is_some_and(|f| f != a.kind.item()) {
+        if filter.as_deref().is_some_and(|f| f != a.disabled_via()) {
             continue;
         }
         a.disabled = !enable;
@@ -1611,6 +1593,32 @@ mod tests {
         assert!(!actors[0].disabled);
     }
 
+    /// Another mod's drill acting as Create's is turned off by its own block's item, not by
+    /// Create's drill (`MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)`).
+    #[test]
+    fn another_mods_actor_is_turned_off_by_its_own_item() {
+        let (drill, copper) = (
+            Some("create:mechanical_drill".to_owned()),
+            Some("mymod:copper_drill".to_owned()),
+        );
+        let mut theirs = Actor::new([1, 0, 0], Kind::Drill, Dir::East, 0);
+        theirs.item = copper.clone();
+        assert_eq!(theirs.disabled_via(), "mymod:copper_drill");
+        let mut actors = vec![Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0), theirs];
+        assert_eq!(actors[0].disabled_via(), "create:mechanical_drill");
+        let mut effects = Vec::new();
+        set_active(&mut actors, &drill, false, &mut effects);
+        assert!(actors[0].disabled && !actors[1].disabled);
+        set_active(&mut actors, &None, true, &mut effects);
+        set_active(&mut actors, &copper, false, &mut effects);
+        assert!(!actors[0].disabled && actors[1].disabled);
+        // With everything off, a click on Create's drill leaves the other mod's drill off.
+        let mut off = vec![None];
+        let kinds: Vec<&str> = actors.iter().map(Actor::disabled_via).collect();
+        assert!(!toggle(&mut off, &drill, &kinds));
+        assert_eq!(off, vec![copper]);
+    }
+
     #[test]
     fn controls_set_off_turn_their_kind_off_as_the_contraption_starts() {
         let drill = Some("create:mechanical_drill".to_owned());
@@ -1673,21 +1681,6 @@ mod tests {
             roller_slot(Dir::South, true).0,
             [5.0 / 16.0, 15.5 / 16.0, 5.0 / 16.0]
         ));
-    }
-
-    #[test]
-    fn the_controlled_items_are_create_s_tag() {
-        let tag = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../../../src/generated/resources/data/create/tags/item/contraption_controlled.json",
-        );
-        let Ok(text) = std::fs::read_to_string(tag) else {
-            return;
-        };
-        let listed: Vec<&str> = text
-            .split('"')
-            .filter(|s| s.contains(':') && !s.contains(' '))
-            .collect();
-        assert_eq!(listed, CONTRAPTION_CONTROLLED);
     }
 
     /// A roller's world: blocks by position (hardness, falling), the pave block's positions,

@@ -3072,11 +3072,18 @@ pub(crate) fn structure_actors(
 }
 
 /// The actor of the block of state `state` at offset `o` (`MovementBehaviour.REGISTRY`): a
-/// Create block's, or a lit campfire's (`AllMovementBehaviours`).
+/// Create block's, or a lit campfire's (`AllMovementBehaviours`). Another mod's block acting as
+/// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`).
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     if let Some((block, info)) = states::id(state).and_then(create_info) {
         let (kind, facing) = (Kind::of(block)?, info.facing?);
-        return Some(Actor::new(o, kind, facing, next_breaker()));
+        let mut actor = Actor::new(o, kind, facing, next_breaker());
+        if states::aliased(state).is_some() {
+            actor.item = host
+                .block_item(state.block())
+                .map(|i| i.name(host).to_string());
+        }
+        return Some(actor);
     }
     let text = host.block_state_string(state)?;
     let (name, props) = states::split(&text);
@@ -4240,8 +4247,14 @@ pub(crate) fn mounted_filter(dim: usize, pos: [i32; 3], roller: bool) -> Option<
     .flatten()
 }
 
+/// `ContraptionControlsBlockEntity`'s filter predicate: an item in `create:contraption_controlled`,
+/// another mod's included.
+fn controls_take(host: &dyn Host, item: &str) -> bool {
+    crate::glue::processing::stacks::item_tagged(host, item, "create:contraption_controlled")
+}
+
 /// `FilteringBehaviour.setFilter` on the contraption controls or roller at `pos`: refused when
-/// the item fails its predicate (`CONTRAPTION_CONTROLLED`, `isValidMaterial`); a roller's is
+/// the item fails its predicate (`create:contraption_controlled`, `isValidMaterial`); a roller's is
 /// shared with the rollers in line. Whether it was set.
 pub(crate) fn set_mounted_filter(
     lv: &mut ServerLevel<'_>,
@@ -4252,7 +4265,7 @@ pub(crate) fn set_mounted_filter(
     let fits = match item.as_deref() {
         None => true,
         Some(i) if roller => valid_pave_material(lv, i),
-        Some(i) => actors::CONTRAPTION_CONTROLLED.contains(&i),
+        Some(i) => controls_take(&*lv.host, i),
     };
     if !fits {
         return false;
@@ -5244,7 +5257,7 @@ fn toggle_controls(
         }
     };
     let mut effects = Vec::new();
-    let kinds: Vec<&str> = carried.actors.iter().map(|a| a.kind.item()).collect();
+    let kinds: Vec<&str> = carried.actors.iter().map(Actor::disabled_via).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
     for a in &mut carried.actors {
         let mut own = Vec::new();
@@ -7343,6 +7356,45 @@ mod tests {
     /// Contraption controls turn another mod's actor off by its own block's item
     /// (`canBeDisabledVia`: `new ItemStack(block)`), and take as a filter any item in
     /// `create:contraption_controlled`, another mod's included.
+    #[test]
+    fn another_mods_actor_is_turned_off_by_its_own_item_and_tagged_items_filter() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::Identifier;
+        use crate::platform::prelude::ItemsHost as _;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_actor_is_turned_off_by_its_own_item_and_tagged_items_filter",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &MACHINES_EAST, register_machines);
+                // The diamond stands in for the other mod's drill item.
+                let item = |s: &TestServer, id: &str| s.item_key(&Identifier::parse(id).unwrap());
+                let (create, copper) = (s.state(MACHINES_EAST[0].0), s.state(MACHINES_EAST[1].0));
+                let diamond = item(&s, "minecraft:diamond").unwrap();
+                s.block_items.push((copper.block(), diamond));
+                with_test_world(world, || {
+                    let ids = [
+                        ([0, 0, 0], states::id(create).unwrap()),
+                        ([1, 0, 0], states::id(copper).unwrap()),
+                    ];
+                    let carried = structure_actors(&s, &ids, states::state);
+                    let [ours, theirs] = carried.actors.as_slice() else {
+                        panic!("two drills: {:?}", carried.actors);
+                    };
+                    assert_eq!((ours.kind, theirs.kind), (Kind::Drill, Kind::Drill));
+                    assert_eq!(ours.disabled_via(), "create:mechanical_drill");
+                    assert_eq!(theirs.disabled_via(), "minecraft:diamond");
+                    // The filter: only what the tag holds.
+                    assert!(!controls_take(&s, "minecraft:diamond"));
+                });
+                s.tag_item("create:contraption_controlled", "minecraft:diamond");
+                assert!(controls_take(&s, "minecraft:diamond"));
+                assert!(!controls_take(&s, "minecraft:stone"));
+            },
+        );
+    }
+
     /// A block acting as one of Create's whose block entity has no slots keeps what its own data
     /// holds under `Items` (Create's own blocks' `Items` are their slots).
     #[test]

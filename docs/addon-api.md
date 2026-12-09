@@ -308,6 +308,9 @@ pipes and tanks) come in later families.
     the block behind it and pushes nothing in front.
   - A drill acting as Create's is not Create's drill to the contraption search (`isNotSupportiveFallback` takes only
     `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
+  - Contraption controls turn your actor off by your block's own item (`MovementBehaviour.canBeDisabledVia`), not by
+    Create's. A controls block takes any item in `#create:contraption_controlled` as its filter, so tag your item to
+    let players pick it.
 
 ---
 
