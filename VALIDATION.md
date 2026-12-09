@@ -61,9 +61,45 @@ No errors in the log, other than the missing narrator library of a headless mach
 (ingots two blocks under the presses, 16 rpm mixers, glue from an air corner): Create's own machines failed there in
 the same way. A mixer idles under medium speed, as in Create (`MechanicalMixerBlock`).
 
-Not tried in game: a dedicated server; the controls' filter taking another mod's tagged item (a mod can't add to
-`create:` tags in Sunrise, so the probe couldn't tag its item; the unit test covers it); a drill pushing what it faces
-(unit test); the plough's ploughing.
+A second probe pass (same branch, `d2af0cf6`) added three rigs, in single player and on a dedicated server:
+
+- Pistons: `create:mechanical_piston[facing=east]` at x=20, y=200, three extension poles behind it and a creative motor
+  `[facing=down]` on top (16 rpm, extending), pushing a drill or a plough facing east at x=21. Drills with stone at
+  x=22 (the probe's at z=20, Create's at z=22); ploughs over dirt at x 21–26, y=199 (the probe's at z=26, Create's at
+  z=28). `gamerule random_tick_speed 0`, so that farmland left dry doesn't go back to dirt on its own.
+- Contraption controls on a bearing at (6, 200, 20): planks y 201–203, Create's drill at y=201 and the probe's at y=202,
+  both facing out, the controls on top, glued; stone where each drill's head reaches. A player clicks the controls'
+  filter slot holding the probe's drill item, a motor starts the bearing, and `/create_debug controls 6 200 20 block`
+  toggles the actors the controls' own filter names.
+- The tag: a world datapack (`datapacks/apiprobe_tags`) adds `apiprobe:copper_drill` to `create:contraption_controlled`.
+  A mod can't add to `create:` tags in Sunrise: `cargo sunrise-mod check` refuses the probe's `data/create/tags/...`,
+  and with `namespaces = ["create"]` in its `sunrise-mod.toml` the check passes but the game won't start ("mod
+  apiprobe claims namespace create, which is the primary namespace of mod create"). Recorded in `API_GAPS.md`; the
+  guide now says a datapack is needed.
+
+| Check | Single player | Dedicated server + remote client |
+|---|---|---|
+| The probe's drill on a piston, stone in front | It pushed the stone along: drill at x=24 and the stone at x=25, no cobblestone. As upstream: `isNotSupportiveFallback` exempts only `AllBlocks.MECHANICAL_DRILL` | The same |
+| Create's drill on a piston, stone in front | The piston stalled while it drilled; cobblestone dropped at t=160, the drill ended at x=24 and x=25 stayed air | The same |
+| Ploughs on pistons over dirt | Both tilled x 21–24 the same way, tick by tick (farmland at 21–22 at t=100, 23 at t=120, 24 at t=160) | The same |
+| After the pistons stopped | Farmland under the poles stays; under the heads (x=23) it goes back to dirt for both. Under the plough (x=24): Create's stays farmland, the probe's goes back to dirt. The probe's block is a full stone cube (template `minecraft:stone`), and vanilla farmland turns to dirt under a solid block; Create's plough isn't solid. Not the port | The same |
+| The controls' filter clicked with the probe's drill item, **without the tag** (pack disabled) | Refused: the toggle read the controls' filter as empty, `all actors off` | The same, through the remote client (in survival) |
+| The same, **with the tag** (pack enabled, `/reload` in single player) | Taken: `apiprobe:copper_drill off`, the carried `Off` list naming only the probe's drill. Create's drill broke both y=201 stones, the probe's drill (off) left both y=202 stones. Toggled on again, it broke them | The same: `apiprobe:copper_drill off`, Create's y=201 stones broken, the y=202 stones kept |
+| All of the first pass's rigs (presses, mixers, bearings with harvesters, ploughs and drills, `/create_debug controls` with Create's drill as filter) | As in the first pass above | The same as single player: an iron sheet from each press, andesite alloy in each basin, every actor rode, both harvesters harvested; on the probe's bearing Create's drill stopped and the probe's broke its stones, on Create's both stopped |
+| Server stopped and started again (`stop`, then `run` with the world kept) | | The probe's blocks kept their states (`oxidation=weathered`); both presses pressed new ingots and both mixers made a second alloy (Create's and the probe's alike, later than the probe's t=300 check); the controls bearing came back assembled with the probe's drill still off, and `create_debug controls … block` from the console turned it on (`apiprobe:copper_drill on`), after which it broke both y=202 stones |
+
+How the dedicated server was run: `sunrise-launcher native-build <folder with create/ and the probe> --server-output
+<dir> --version dev-2026-12-02-814d486 --allow-jar-downloads --trust-native-code`, then `sunrise-server --dir <run>
+init --eula --world mds1 --no-whitelist --offline --yes`, port 25577, `run`; the datapack was put in the world's
+`datapacks/` before the first start. The client: `cargo sunrise-mod run --with` this branch's `create/` from the probe
+folder, `--server 127.0.0.1:25577`, its own game folder and control socket, on its own Xvfb display; made an operator
+from the server console. No errors in either log beyond the headless machine's (no narrator library, no sound device,
+a software renderer). The probe's blocks have no textures of their own, so screenshots don't tell them apart; the
+checks are block states and command results in the server log. Logs in `create-api-probes`: `run-S3-machines-sp-rigs.log`,
+`run-S4-machines-sp-pistons.log`, `run-S5-machines-ds-server.log`, `run-S5-machines-ds-client-game.log`,
+`run-S6-machines-ds-reload-server.log`.
+
+Not tried in game: survival placement of the probe's blocks (no textures or models of their own; `/setblock` only).
 
 Found on the way, older than this branch and left for their own: the port has no drill placement helper
 (`DrillBlock.PlacementHelper`), and its harvester and plough placement never takes the facing of an `AttachedActorBlock`
