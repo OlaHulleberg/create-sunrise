@@ -499,6 +499,7 @@ fn compile(create: &Path, repo: &Path) {
     // the stock keeper's request menu with none of its own (`StockKeeperRequestMenu.addSlots`),
     // and a moving structure's chest, barrel or shulker box (`MountedStorageMenus.createGeneric`:
     // three rows, six for a double chest) or dispenser (`createGeneric9x9`: its 3x3).
+    // The schematicannon and table have data slots for what their screens show.
     for (name, slots) in [
         ("filter", 18),
         ("attribute_filter", 2),
@@ -513,10 +514,12 @@ fn compile(create: &Path, repo: &Path) {
         ("moving_container_6", 54),
         ("moving_container_3x3", 9),
     ] {
-        write(
-            &decl_dir.join(format!("menu/{name}.json")),
-            &pretty(&json!({ "slots": slots })),
-        );
+        let doc = match name {
+            "schematicannon" => json!({ "slots": slots, "data_slots": 8 }),
+            "schematic_table" => json!({ "slots": slots, "data_slots": 1 }),
+            _ => json!({ "slots": slots }),
+        };
+        write(&decl_dir.join(format!("menu/{name}.json")), &pretty(&doc));
     }
 
     // The engine's table: every Create block, in registry order, as a `Block` enum.
