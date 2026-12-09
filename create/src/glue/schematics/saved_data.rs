@@ -290,17 +290,21 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
     move |stack| match &wanted {
         Wanted::Any => true,
         Wanted::None => false,
-        Wanted::Exact(wanted) => wanted.same_components(stack),
+        Wanted::Exact(wanted) => {
+            wanted.damage_component() == stack.damage_component() && patch(wanted) == patch(stack)
+        }
         Wanted::Filter(wanted) => *wanted == without_settings(stack),
     }
 }
 
+fn patch(stack: &ItemStack) -> Option<&Compound> {
+    let patch = stack.components()?.as_nbt();
+    (!patch.is_empty()).then_some(patch)
+}
+
 /// A filter's damage and its other components, without how it is set.
 fn without_settings(stack: &ItemStack) -> (Option<u32>, Compound) {
-    let mut all = stack
-        .components()
-        .map(|c| c.as_nbt().clone())
-        .unwrap_or_default();
+    let mut all = patch(stack).cloned().unwrap_or_default();
     let custom = "minecraft:custom_data".into();
     if let Some(Tag::Compound(c)) = all.get_mut(&custom) {
         c.retain(|key, _| !filters::SETTINGS.contains(&&*key.to_string_lossy()));

@@ -418,13 +418,13 @@ pub(crate) mod tests {
         }
     }
 
-    fn file(root: &Nbt) -> Vec<u8> {
+    pub(crate) fn file(root: &Nbt) -> Vec<u8> {
         let mut out = vec![COMPOUND, 0, 0];
         write(root, &mut out);
         out
     }
 
-    fn decode(kind: u8, payload: &[u8]) -> Option<Nbt> {
+    pub(crate) fn decode(kind: u8, payload: &[u8]) -> Option<Nbt> {
         fn tree(w: &mut Walk<'_>, kind: u8) -> Option<Nbt> {
             let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
             Some(match kind {

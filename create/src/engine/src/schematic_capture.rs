@@ -107,7 +107,7 @@ impl DataLeft {
 
     /// A block's data; `keep` says whether a load of the file reads it.
     pub fn block(&mut self, nbt: &Nbt, keep: bool) -> Result<(), OverLimit> {
-        let read = self.take(nbt, keep)?;
+        let read = self.take(file_bytes(nbt), keep)?;
         self.with_data = self
             .with_data
             .checked_sub(usize::from(read))
@@ -120,12 +120,11 @@ impl DataLeft {
         if before >= self.limits.entities {
             return Err(OverLimit);
         }
-        self.take(&entity.nbt, true).map(drop)
+        self.take(ENTITY + file_bytes(&entity.nbt), true).map(drop)
     }
 
     /// Whether a load reads the tag: one over the limit for a single one is left out.
-    fn take(&mut self, nbt: &Nbt, keep: bool) -> Result<bool, OverLimit> {
-        let bytes = file_bytes(nbt);
+    fn take(&mut self, bytes: usize, keep: bool) -> Result<bool, OverLimit> {
         self.file = self.file.checked_sub(bytes).ok_or(OverLimit)?;
         let read = keep && bytes <= self.limits.data;
         if read {
@@ -134,6 +133,9 @@ impl DataLeft {
         Ok(read)
     }
 }
+
+/// The bytes of an entity's `pos`, `blockPos` and the name of its `nbt`.
+const ENTITY: usize = 70;
 
 /// The bytes a tag takes in a file, without its type and name.
 fn file_bytes(tag: &Nbt) -> usize {
@@ -155,7 +157,14 @@ fn file_bytes(tag: &Nbt) -> usize {
         Nbt::IntArray(v) => 4 + 4 * v.len(),
         Nbt::LongArray(v) => 4 + 8 * v.len(),
         Nbt::String(s) => text(s),
-        Nbt::List(l) => 5 + l.iter().map(file_bytes).sum::<usize>(),
+        Nbt::List(l) => {
+            // In a list of several types, each that is no compound is put in one, named "".
+            let kind = std::mem::discriminant::<Nbt>;
+            let mixed = l.iter().any(|t| kind(t) != kind(&l[0]));
+            let wrapped = |t: &Nbt| mixed && !matches!(t, Nbt::Compound(_));
+            let element = |t| file_bytes(t) + 4 * usize::from(wrapped(t));
+            5 + l.iter().map(element).sum::<usize>()
+        }
         Nbt::Compound(c) => {
             let field = |(key, value): (&String, &Nbt)| 1 + text(key) + file_bytes(value);
             1 + c.iter().map(field).sum::<usize>()
@@ -227,10 +236,13 @@ mod tests {
             nbt: data(n),
         };
         let mut l = left();
-        assert_eq!(l.entity(&entity(20), 0), Ok(()));
         assert_eq!(l.entity(&entity(5), 2), Err(OverLimit));
-        assert_eq!(l.entity(&entity(20), 1), Ok(()));
+        assert_eq!(l.entity(&entity(30), 1), Ok(()));
         assert_eq!(l.entity(&entity(5), 1), Err(OverLimit));
+        let mut l = left();
+        assert_eq!(l.block(&data(20), true), Ok(()));
+        assert_eq!(l.block(&data(20), true), Ok(()));
+        assert_eq!(l.block(&data(5), true), Err(OverLimit));
     }
 
     #[test]
@@ -246,5 +258,77 @@ mod tests {
             file_bytes(&tag),
             4 * 4 + (2 + 9) + (5 + 8) + (4 + 8) + 1 + 1
         );
+    }
+
+    /// Whether blocks of `states` kinds, `with` of them holding data, and entities are captured,
+    /// and whether their file is read.
+    fn both(
+        limits: &'static Limits,
+        [blocks, states, with, entities]: [usize; 4],
+        data: usize,
+    ) -> (bool, bool) {
+        use crate::schematic_file::{read, tests as files};
+        let mixed = || Nbt::List(vec![Nbt::Int(1), Nbt::Byte(1)]);
+        let tag = || Nbt::compound([("a", Nbt::ByteArray(vec![0; data])), ("b", mixed())]);
+        let capture = |limits: &'static Limits| {
+            let mut c = Capture::new(limits);
+            for i in 0..blocks {
+                let kind = i % states;
+                c.add([i as i32, 0, 0], kind, || state(&format!("a:{kind}")))?;
+            }
+            let mut s = c.finish([blocks as i32, 1, 1]);
+            let mut left = DataLeft::new(limits);
+            for b in &mut s.blocks[..with] {
+                left.block(&tag(), true)?;
+                b.nbt = Some(tag());
+            }
+            for before in 0..entities {
+                let e = EntityInfo {
+                    pos: [0.0; 3],
+                    block_pos: [0; 3],
+                    nbt: tag(),
+                };
+                left.entity(&e, before)?;
+                s.entities.push(e);
+            }
+            Ok::<_, OverLimit>(s)
+        };
+        let all = files::file(&capture(&Limits::FILE).unwrap().to_nbt());
+        // The unpacked size is checked as the file is unpacked.
+        let reads =
+            all.len() <= limits.unpacked && read(&all, limits, |_| true, files::decode).is_some();
+        (capture(limits).is_ok(), reads)
+    }
+
+    #[test]
+    fn a_capture_is_given_up_only_where_its_file_would_be_refused() {
+        static ROOM: Limits = Limits {
+            unpacked: 12_000,
+            blocks: 40,
+            palette: 6,
+            entities: 5,
+            with_data: 7,
+            bytes: 4000,
+            data: 600,
+            ..Limits::FILE
+        };
+        for (at, over) in [
+            (([40, 1, 0, 0], 1), ([41, 1, 0, 0], 1)),
+            (([40, 6, 0, 0], 1), ([40, 7, 0, 0], 1)),
+            (([40, 1, 7, 0], 1), ([40, 1, 8, 0], 1)),
+            (([40, 1, 0, 5], 1), ([40, 1, 0, 6], 1)),
+        ] {
+            assert_eq!(both(&ROOM, at.0, at.1), (true, true), "{at:?}");
+            assert_eq!(both(&ROOM, over.0, over.1), (false, false), "{over:?}");
+        }
+        for blocks in 1..9 {
+            for entities in 0..6 {
+                for data in (0..900).step_by(37).chain(480..600) {
+                    let sizes = [blocks, 1, blocks, entities];
+                    let (captured, read) = both(&ROOM, sizes, data);
+                    assert!(captured || !read, "{sizes:?} {data}");
+                }
+            }
+        }
     }
 }

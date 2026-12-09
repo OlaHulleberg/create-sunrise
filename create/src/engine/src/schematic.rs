@@ -1169,7 +1169,8 @@ pub struct Turns {
     waiting: Vec<Waiting>,
 }
 
-/// What an owner waits for: the cannon of a level at a position, or a table's upload.
+/// What an owner waits for: the cannon of a level at a position, or a table's upload
+/// or a quill's conversion.
 pub type Work = Option<(usize, [i32; 3])>;
 
 struct Waiting {

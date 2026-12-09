@@ -2164,9 +2164,11 @@ fn export(
 ) -> Option<Structure> {
     let (min, max) = span(a, b);
     let host: &dyn Host = &*lv.host;
-    let (mut structure, mut left) = export_blocks(host, lv.level, min, max, limits, |add| {
-        loaded_blocks(host, lv.level, min, max, add)
-    })?;
+    let keep = |p: &PaletteState| keeps_data(host, p);
+    let (mut structure, mut left) =
+        export_blocks(host, lv.level, (min, max), limits, keep, |add| {
+            loaded_blocks(host, lv.level, min, max, add)
+        })?;
     for (e, kind, at) in box_entities(host, lv.level, min, max) {
         let Some(nbt) = e.nbt(&mut *lv.host) else {
             continue;
@@ -2184,18 +2186,25 @@ fn export(
 fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
     let level = host.level(host.dimension())?;
     let (min, max) = span(a, b);
-    let (mut structure, mut left) = export_blocks(host, level, min, max, &Limits::FILE, |add| {
-        for y in min[1]..=max[1] {
-            for x in min[0]..=max[0] {
-                for z in min[2]..=max[2] {
-                    if let Some(state) = level.block_state(host, [x, y, z]) {
-                        add([x, y, z], state)?;
+    let (mut structure, mut left) = export_blocks(
+        host,
+        level,
+        (min, max),
+        &Limits::FILE,
+        |_| true,
+        |add| {
+            for y in min[1]..=max[1] {
+                for x in min[0]..=max[0] {
+                    for z in min[2]..=max[2] {
+                        if let Some(state) = level.block_state(host, [x, y, z]) {
+                            add([x, y, z], state)?;
+                        }
                     }
                 }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     for (e, kind, at) in box_entities(host, level, min, max) {
         let Some(nbt) = e.client_nbt(host) else {
             continue;
@@ -2260,9 +2269,9 @@ fn loaded_blocks(
 fn export_blocks(
     host: &dyn Host,
     level: LevelRef,
-    min: [i32; 3],
-    max: [i32; 3],
+    (min, max): ([i32; 3], [i32; 3]),
     limits: &'static Limits,
+    keep: impl Fn(&PaletteState) -> bool,
     walk: impl FnOnce(&mut AddBlock<'_>) -> Result<(), OverLimit>,
 ) -> Option<(Structure, DataLeft)> {
     let [Some(x), Some(y), Some(z)] =
@@ -2298,9 +2307,7 @@ fn export_blocks(
         return None;
     }
     let mut structure = capture.finish([x, y, z]);
-    let keeps: Vec<bool> = (structure.palette.iter())
-        .map(|p| keeps_data(host, p))
-        .collect();
+    let keeps: Vec<bool> = structure.palette.iter().map(keep).collect();
     let mut left = DataLeft::new(limits);
     for b in &mut structure.blocks {
         let at = [0, 1, 2].map(|i| b.pos[i] + min[i]);
