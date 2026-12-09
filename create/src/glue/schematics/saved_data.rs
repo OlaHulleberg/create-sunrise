@@ -282,6 +282,26 @@ fn components(mut stack: Compound, filter: bool) -> Compound {
     all
 }
 
+/// A stack a file holds. The game keeps one of an unregistered item; Create reads none.
+pub(super) fn read_stack(
+    host: &dyn Host,
+    saved: &Nbt,
+) -> Option<create_engine::schematicannon::ReadStack> {
+    let Tag::Compound(saved) = super::body::to_game(saved) else {
+        return None;
+    };
+    let Tag::String(id) = saved.get(&"id".into())? else {
+        return None;
+    };
+    crate::glue::packages::body::item_key(host, &id.to_string_lossy())?;
+    let stack = ItemStack::from_nbt(host, &saved)?;
+    Some(create_engine::schematicannon::ReadStack {
+        item: stack.item().name(host),
+        count: stack.count(),
+        nbt: super::body::to_engine(&Tag::Compound(stack.to_nbt(host)?)),
+    })
+}
+
 fn has_click(text: &Text) -> bool {
     // Catnip checks a component's style and its appended component tree.
     text.style.click.is_some() || text.children.iter().any(has_click)

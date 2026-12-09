@@ -11,7 +11,7 @@ use crate::glue::Glue;
 use std::collections::BTreeMap;
 
 /// An NBT tag (`net.minecraft.nbt.Tag`); floats keep their bit patterns.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nbt {
     Byte(i8),
     Short(i16),
