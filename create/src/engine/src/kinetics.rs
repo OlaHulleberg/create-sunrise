@@ -144,6 +144,10 @@ pub enum ShaftRotation {
     Straight,
     Gearbox,
     Split(f32),
+    /// A ratio for each pair of faces, `ratios[from][to]`, by [`Dir`] index: what a block
+    /// whose `getRotationSpeedModifier(from, to)` follows no Create pattern needs (a six-way
+    /// gearbox's axis speeds, a cross connector). The source face always passes 1.
+    Faces([[f32; 6]; 6]),
 }
 impl ShaftRotation {
     /// RotationPropagator.getAxisModifier: no source yet means modifier one.
@@ -165,6 +169,13 @@ impl ShaftRotation {
                     -1.0
                 } else {
                     1.0
+                }
+            }
+            Self::Faces(ratios) => {
+                if face == source {
+                    1.0
+                } else {
+                    ratios[source as usize][face as usize]
                 }
             }
         }
@@ -1981,6 +1992,97 @@ mod tests {
         for i in [-1, 6, i32::MIN, i32::MAX] {
             assert_eq!(Dir::from_index(i), None);
         }
+    }
+
+    #[test]
+    fn a_face_table_ratio_reads_each_source_and_output_pair() {
+        let mut ratios = [[0.0; 6]; 6];
+        ratios[Dir::East as usize][Dir::West as usize] = 0.5;
+        ratios[Dir::East as usize][Dir::Up as usize] = 2.0;
+        let r = ShaftRotation::Faces(ratios);
+        // No source yet, and the face it came from, always pass 1.
+        assert_eq!(r.modifier(None, Dir::West), 1.0);
+        assert_eq!(r.modifier(Some(Dir::East), Dir::East), 1.0);
+        assert_eq!(r.modifier(Some(Dir::East), Dir::West), 0.5);
+        assert_eq!(r.modifier(Some(Dir::East), Dir::Up), 2.0);
+        assert_eq!(r.modifier(Some(Dir::East), Dir::Down), 0.0);
+        assert_eq!(r.modifier(Some(Dir::Up), Dir::West), 0.0);
+    }
+
+    #[test]
+    fn a_face_table_can_say_what_a_gearbox_says() {
+        let mut ratios = [[0.0; 6]; 6];
+        for from in Dir::ALL {
+            for to in Dir::ALL {
+                ratios[from as usize][to as usize] =
+                    ShaftRotation::Gearbox.modifier(Some(from), to);
+            }
+        }
+        let faces = ShaftRotation::Faces(ratios);
+        for from in Dir::ALL {
+            for to in Dir::ALL {
+                assert_eq!(
+                    faces.modifier(Some(from), to),
+                    ShaftRotation::Gearbox.modifier(Some(from), to),
+                    "{from:?} {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_table_ratio_scales_the_speed_past_it() {
+        let mut k = Kinetics::new();
+        k.set([0, 0, 0], motor(Dir::East, 64.0));
+        // From the shaft on its west, it halves the speed it passes east.
+        let mut ratios = [[1.0; 6]; 6];
+        ratios[Dir::West as usize][Dir::East as usize] = 0.5;
+        k.set(
+            [1, 0, 0],
+            Part {
+                rotation: ShaftRotation::Faces(ratios),
+                ..Part::shaft(Axis::X)
+            },
+        );
+        k.set([2, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        // Entering from the west, the part turns as the motor does, and passes half on east.
+        assert_eq!(k.speed([1, 0, 0]), Some(64.0));
+        assert_eq!(k.face_speed([1, 0, 0], Dir::East), Some(32.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(32.0));
+        // The table is per direction: driven from the east, it doubles instead.
+        let mut k = Kinetics::new();
+        let mut ratios = [[1.0; 6]; 6];
+        ratios[Dir::East as usize][Dir::West as usize] = 2.0;
+        k.set([2, 0, 0], motor(Dir::West, 64.0));
+        k.set(
+            [1, 0, 0],
+            Part {
+                rotation: ShaftRotation::Faces(ratios),
+                ..Part::shaft(Axis::X)
+            },
+        );
+        k.set([0, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        // A motor facing west turns at -64 along x, so the doubled side is -128.
+        assert_eq!(k.face_speed([1, 0, 0], Dir::West), Some(-128.0));
+        assert_eq!(k.speed([0, 0, 0]), Some(-128.0));
+        // A zero is no connection that way: nothing past it turns.
+        let mut k = Kinetics::new();
+        let mut ratios = [[1.0; 6]; 6];
+        ratios[Dir::West as usize][Dir::East as usize] = 0.0;
+        k.set([0, 0, 0], motor(Dir::East, 64.0));
+        k.set(
+            [1, 0, 0],
+            Part {
+                rotation: ShaftRotation::Faces(ratios),
+                ..Part::shaft(Axis::X)
+            },
+        );
+        k.set([2, 0, 0], Part::shaft(Axis::X));
+        solve(&mut k);
+        assert_eq!(k.face_speed([1, 0, 0], Dir::East), Some(0.0));
+        assert_eq!(k.speed([2, 0, 0]), Some(0.0));
     }
 
     #[test]

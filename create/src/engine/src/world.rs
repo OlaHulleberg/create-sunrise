@@ -2790,6 +2790,14 @@ impl CreateWorld {
         pos: [i32; 3],
         part: Option<crate::kinetics::Part>,
     ) {
+        // Create's drives beside it take an addon chain drive into their chain as they would a
+        // `ChainDriveBlock` subclass, whose own state changes tell them (`updateShape`).
+        let chain = |p: Option<crate::kinetics::Part>| p.and_then(|p| p.chain.map(|c| (p.axis, c)));
+        if chain(self.dims[dim].kinetics.part(pos)) != chain(part) {
+            let mut shapes = std::mem::take(&mut self.dims[dim].chain_shapes);
+            shapes.changed(pos, |at| self.creates_chain_drive(dim, at));
+            self.dims[dim].chain_shapes = shapes;
+        }
         let d = &mut self.dims[dim];
         let column = (pos[0] >> 4, pos[2] >> 4);
         match part {
@@ -3966,18 +3974,38 @@ impl CreateWorld {
         self.dims[dim].chain_shapes = shapes;
     }
 
-    /// The encased chain drive at `pos` as its chain rules read it; None for any other block.
+    /// The encased chain drive at `pos` as its chain rules read it, Create's or another mod's
+    /// part with a chain (a `ChainDriveBlock` subclass to Create); None for any other block.
     fn chain_drive(&self, dim: usize, pos: [i32; 3]) -> Option<crate::chain::Drive> {
-        let state = *self.dims[dim].states.get(&pos)?;
-        let (block, info) = self.table.get(state)?;
-        if !is_chain_drive(block) {
-            return None;
+        if let Some(&state) = self.dims[dim].states.get(&pos)
+            && let Some((block, info)) = self.table.get(state)
+        {
+            if !is_chain_drive(block) {
+                return None;
+            }
+            return Some(crate::chain::Drive {
+                axis: info.axis?,
+                part: info.chain.unwrap_or_default(),
+                along_first: info.along_first,
+            });
         }
-        Some(crate::chain::Drive {
-            axis: info.axis?,
-            part: info.chain.unwrap_or_default(),
-            along_first: info.along_first,
-        })
+        let part = self.dims[dim].kinetics.part(pos)?;
+        let chain = part.chain?;
+        Some(crate::chain::Drive::of_chain(
+            part.axis,
+            chain.along,
+            chain.positive,
+            chain.negative,
+        ))
+    }
+
+    /// Whether `pos` holds one of Create's own chain drives, whose state its chain rules write.
+    fn creates_chain_drive(&self, dim: usize, pos: [i32; 3]) -> bool {
+        self.dims[dim]
+            .states
+            .get(&pos)
+            .and_then(|&s| self.table.get(s))
+            .is_some_and(|(b, _)| is_chain_drive(b))
     }
 
     /// The chain drives whose shape updates are due (placed, or beside a change) changed by
@@ -3990,7 +4018,10 @@ impl CreateWorld {
             return Vec::new();
         }
         let mut shapes = std::mem::take(&mut self.dims[dim].chain_shapes);
-        let changed = shapes.run(|pos| self.chain_drive(dim, pos));
+        let changed = shapes.run(
+            |pos| self.chain_drive(dim, pos),
+            |pos| self.creates_chain_drive(dim, pos),
+        );
         self.dims[dim].chain_shapes = shapes;
         changed
     }
@@ -14374,6 +14405,83 @@ mod tests {
         // A neighbour's `neighborChanged` shapes nothing (`updateShape` alone does).
         w.neighbor_changed(0, [0, 0, 1], 11);
         assert!(w.take_chain_shapes(0).is_empty());
+    }
+
+    #[test]
+    fn creates_chain_drives_take_another_mods_chain_drive_into_their_chain() {
+        use crate::chain::{Drive, Part as P};
+        use crate::kinetics::{Axis, Chain, Part};
+        let (mut w, id) = chain_world();
+        // Create's drive about x, its chain along z (`axis_along_first=false`), alone.
+        let (create, addon) = ([0, 64, 0], [0, 64, 1]);
+        w.block_changed(
+            0,
+            create,
+            0,
+            id("create:encased_chain_drive", Axis::X, false, P::None),
+        );
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Another mod's drive south of it, at the chain's end (going on north), turning at
+        // 16 RPM with a modifier of 2, as an adjustable chain gearshift with a signal.
+        let chain = |negative| Chain {
+            along: Axis::Z,
+            positive: false,
+            negative,
+            modifier: 2.0,
+        };
+        let part = |negative| Part {
+            chain: Some(chain(negative)),
+            generated: 16.0,
+            capacity: 4.0,
+            ..Part::shaft(Axis::X)
+        };
+        w.set_addon_part(0, addon, Some(part(true)));
+        // Create's drive starts its chain toward it; the addon's state stays its mod's.
+        assert_eq!(
+            w.take_chain_shapes(0),
+            [(
+                create,
+                Drive {
+                    axis: Axis::X,
+                    part: P::Start,
+                    along_first: false,
+                }
+            )]
+        );
+        let start = id("create:encased_chain_drive", Axis::X, false, P::Start);
+        w.block_changed(
+            0,
+            create,
+            id("create:encased_chain_drive", Axis::X, false, P::None),
+            start,
+        );
+        assert!(w.take_chain_shapes(0).is_empty());
+        assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+        // `ChainDriveBlock.getRotationSpeedModifier`: the addon's modifier over Create's.
+        assert_eq!(w.speed(0, addon), Some(16.0));
+        assert_eq!(w.speed(0, create), Some(32.0));
+        // Its chain no longer reaches north: Create's drive keeps its chain toward it, as it
+        // does with any drive beside it (`updateShape` ends a chain only where no drive is),
+        // but the addon, the source, conveys nothing through a chain of its own that doesn't
+        // reach (`getConveyedSpeed`, `areBlocksConnected` from its side).
+        w.set_addon_part(0, addon, Some(part(false)));
+        assert!(w.take_chain_shapes(0).is_empty());
+        assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+        assert_eq!(w.speed(0, addon), Some(16.0));
+        assert_eq!(w.speed(0, create), Some(0.0));
+        // Gone: Create's drive is alone again.
+        w.set_addon_part(0, addon, None);
+        assert_eq!(
+            w.take_chain_shapes(0),
+            [(
+                create,
+                Drive {
+                    axis: Axis::X,
+                    part: P::None,
+                    along_first: false,
+                }
+            )]
+        );
     }
 
     #[test]
