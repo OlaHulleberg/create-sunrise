@@ -195,10 +195,13 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 /// `PoweredShaftBlockEntity.read` keeps and the port leaves out on purpose (the engine in front
 /// drives the shaft again); a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
-/// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots.
-fn derived_key(block: Option<Block>, k: &str) -> bool {
+/// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots (`items_as_slots`:
+/// not for a block of another mod acting as one of Create's whose block entity has no slots,
+/// whose own data may keep something under `Items`).
+fn derived_key(block: Option<Block>, k: &str, items_as_slots: bool) -> bool {
     use super::super::kinetics;
-    kinetics::network_key(k)
+    (items_as_slots && k == "Items")
+        || kinetics::network_key(k)
         || (block == Some(Block::PoweredShaft)
             && [kinetics::ENGINE, crate::glue::fluids::engine::STEAM].contains(&k))
         || [
@@ -206,8 +209,6 @@ fn derived_key(block: Option<Block>, k: &str) -> bool {
             super::draw::KEY,
             super::super::interaction::values::LOOKS,
             crate::glue::kinetics::BELT_STATE,
-            // Its item slots ride as slots.
-            "Items",
         ]
         .contains(&k)
 }
@@ -1547,6 +1548,16 @@ fn entity_kind(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> Opti
     e.kind(&*lv.host).map(|k| k.name(&*lv.host).to_string())
 }
 
+/// Whether the `Items` of block entity `e` ride as its slots: always for Create's own blocks, and
+/// for a block acting as one of Create's only when its block entity has slots. Without them
+/// nothing carries what its own data keeps under `Items`.
+fn items_as_slots(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> bool {
+    e.item_slot(&*lv.host, 0).is_ok()
+        || !e
+            .position(&*lv.host)
+            .is_some_and(|pos| lv.acts_as_create(pos))
+}
+
 /// Reads a Create block entity's own carried data and slots, without changing it.
 fn read_create_entity(
     lv: &ServerLevel<'_>,
@@ -1554,9 +1565,10 @@ fn read_create_entity(
     out: &mut BlockData,
 ) {
     if let Some(data) = e.data(&*lv.host) {
+        let items_as_slots = items_as_slots(lv, e);
         let own: Compound = data
             .iter()
-            .filter(|(k, _)| !derived_key(out.block, &k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(out.block, &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         out.own = (!own.is_empty()).then_some(own);
@@ -1940,9 +1952,10 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     ) {
         let lv = &mut *self.0;
         // What a structure saved before a key stopped being carried still holds it.
+        let items_as_slots = items_as_slots(lv, entity);
         let own: Compound = own
             .iter()
-            .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let _ = entity.merge_data(&mut *lv.host, own);
@@ -7248,9 +7261,13 @@ mod tests {
                 assert!(
                     engine
                         .iter()
-                        .all(|k| derived_key(Some(Block::PoweredShaft), k))
+                        .all(|k| derived_key(Some(Block::PoweredShaft), k, true))
                 );
-                assert!(!engine.iter().any(|k| derived_key(Some(Block::Shaft), k)));
+                assert!(
+                    !engine
+                        .iter()
+                        .any(|k| derived_key(Some(Block::Shaft), k, true))
+                );
                 with_test_world(world, || {
                     let taken = take_block_data(&mut s.level(), pos, &mut TakenParts::new());
                     assert_eq!(
@@ -7258,6 +7275,51 @@ mod tests {
                         Some(Compound::from([("Custom".into(), Tag::Int(42))]))
                     );
                 });
+            },
+        );
+    }
+
+    /// A block acting as one of Create's whose block entity has no slots keeps what its own data
+    /// holds under `Items` (Create's own blocks' `Items` are their slots).
+    #[test]
+    fn an_alias_without_slots_keeps_its_own_items_key_on_a_contraption() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::an_alias_without_slots_keeps_its_own_items_key_on_a_contraption",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:copper_shaft[axis=x,waterlogged=false]", 0),
+                        ("mymod:bad_clutch", 0),
+                    ],
+                    register_alias_and_bad_clutch,
+                );
+                let pos = [1, 64, 0];
+                s.place(pos, "mymod:copper_shaft[axis=x,waterlogged=false]");
+                s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
+                let items = Tag::List(vec![Tag::Compound(Compound::from([(
+                    "id".into(),
+                    Tag::String("mymod:ingot".into()),
+                )]))]);
+                let own =
+                    Compound::from([("Items".into(), items), ("Custom".into(), Tag::Int(42))]);
+                s.entity_data.insert(pos, own.clone());
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(lv.acts_as_create(pos));
+                    let taken = take_block_data(&mut lv, pos, &mut TakenParts::new()).unwrap();
+                    assert_eq!(taken.own, Some(own.clone()));
+                    // And back onto a block entity that holds none of it.
+                    let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                    entity.merge_data(&mut *lv.host, Compound::new()).ok();
+                    ServerHeld(&mut lv).merge_own(pos, entity, Block::Shaft, &own);
+                });
+                for (k, v) in &own {
+                    assert_eq!(s.entity_data[&pos].get(k), Some(v), "{k:?}");
+                }
             },
         );
     }

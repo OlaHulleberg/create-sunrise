@@ -705,6 +705,13 @@ impl ServerLevel<'_> {
         create_info(self.block(pos)).map(|(b, _)| b)
     }
 
+    /// Whether the block at `pos` is another mod's, acting as one of Create's.
+    pub fn acts_as_create(&self, pos: [i32; 3]) -> bool {
+        self.block_state(pos)
+            .and_then(crate::glue::states::aliased)
+            .is_some()
+    }
+
     /// The name and properties of the block at `pos`.
     pub fn name_props(&self, pos: [i32; 3]) -> Option<(String, Vec<(String, String)>)> {
         name_props(&*self.host, self.state_num(pos)?)

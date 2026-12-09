@@ -292,7 +292,8 @@ What `acts_as` gives your block automatically:
   takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
   its line too, but the placement preview shows only on Create's own shafts, as upstream.
 - **Contraptions:** a contraption carries the block and puts it back as itself, preserving both its own block-state
-  properties and custom NBT fields on its block entity.
+  properties and custom NBT fields on its block entity, including a key `Items` where its block entity has no item
+  slots (Create's `Items` of a block with slots ride as those slots).
 
 ---
 
