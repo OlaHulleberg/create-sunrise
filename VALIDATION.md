@@ -24,10 +24,11 @@ cannon keeps block data, held items and entities as bytes (`Packed`), not as tre
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (611 glue tests: 2 new) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1486 + 1: 13 new, with each limit at and over its value and the order of turns) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (613 glue tests with #824 merged: 2 new) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1490 + 1 with #824 merged: 13 new, with each limit at and over its value and the order of turns) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
-| `tools/create-data/` | `registry --out ../../create --check`, `cargo +1.99.1 test --locked` | Pass (65 tests; the tool is unchanged) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests; the tool is unchanged) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 
 Reading alone, release build, the same files before and after (time, memory added):
 
@@ -50,8 +51,11 @@ Memory of the dedicated server with 12 cannons loaded, over what it had before t
 | 16,384 signs, each 15 nested compounds (45 KB) | 1734 MB | 65 MB |
 | 16,384 placards whose items hold nested compounds (49 KB) | 2891 MB | 146 MB |
 | 4096 armor stands with nested compounds (6 KB) | 1501 MB | 37 MB |
-| 100,000 made-up items on armor stands (224 KB) | 788 MB | 165 MB |
+| 100,000 made-up items on armor stands (224 KB) | 788 MB | 165 MB; 0 MB with #824, which drops them |
 | 51,200 blocks, 16,384 of them placards near the byte limit (164 KB), the most found | Not measured | 247 MB |
+
+With #824 merged, measured twice: the armor stands 37 and 34 MB, the signs 67 and 66 MB. The placards and the last file
+were not measured again.
 
 Loading the signs file took 217 to 336 ms before and 156 to 376 ms now (4 or 5 loads each, typically 224 and 165).
 
@@ -66,11 +70,24 @@ and copied to the server's folders by hand. Times come from a test build that lo
 | The same with a blank schematic and an unreadable file | A try every 20 ticks, the blank kept; the same player's cannon loaded after 2.1 s |
 | Three cannons with a one-block file stopped over and over, and a fourth added | One load a tick, the fourth's after at most three others |
 
-Checked in game at `7f9ad947`, in code not changed since: the zeros, compounds and bytes files are refused in a cannon in
+With #824 merged (`b03c64bb`), the same setup, cannons beside a chest with the stone and the stand:
+
+| Check | Result |
+|---|---|
+| The small file again, with a creative crate | Blocks, the sign's text and the armor stand with its stick printed |
+| The small file printed with the creative Print tool | The same |
+| A stand with 64 diamond blocks, one in the chest, then 64 | Stopped, only the stone taken; printed, all taken |
+| A stand with one diamond block, one in a mechanical crafter, then one in the chest too | Stopped; printed from the chest, the crafter kept its own |
+| A stand with two Sharpness III swords, both in one toolbox compartment; another with one sword in the toolbox | Printed, both taken; stopped, the sword kept |
+
+A creative tank's fluid name over 1 KiB is dropped (glue test only). This bounds fluids with components, of which 4096 are
+kept at most, but not how many different potions a file's tanks add to memory until the game closes.
+
+Checked in game at `7f9ad947`, before #824 was merged: the zeros, compounds and bytes files are refused in a cannon in
 26 to 38 ms; 16,000 copycats (49 KB), the slowest accepted file found, take about 200 ms for the load and checklist; an
 armor stand with 5000 passengers prints alone, as in Create.
 
-Not tried in game: two players at once (only in the engine's tests), a creative print (main's code, without a turn), a
+Not tried in game: two players at once (only in the engine's tests), a large creative print (no turn, one tick), a
 survival player's print, a file over 256 KB with more than the upload limits, a quill's save that is refused, single player.
 
 ## Printed entities and the items they hold (branch `fix/schematic-entity-items`), in game on Dev `814d486`
@@ -108,10 +125,10 @@ Dedicated server, files written by hand into its upload folder, a cannon beside 
 | A mechanical crafter with one diamond block, five in the file; a furnace with 64 coal blocks as fuel, a stand holding 64 | Not printed, nothing taken |
 | Five diamond blocks from a chest with 7 and from a vault with 7; 64 coal blocks from a chest with 70 | Printed, exactly that many taken |
 | 70 s waiting beside a chest, vault, depot and toolbox that don't hold enough | Contents unchanged, 20 TPS |
-| Two identical swords in one toolbox compartment | Not paid; fixed since, not tried again in game |
+| Two identical swords in one toolbox compartment | Not paid; fixed since, and paid in the run with #823 merged (above) |
 
 The stands were broken with `/damage ... player_attack by` a joined survival player: the harness's crosshair didn't hit
-them. The frame was broken by that player. Not tried in game: the creative print, a file saved by Java Create itself,
+them. The frame was broken by that player. Not tried in game: a file saved by Java Create itself,
 potions, names. The `body` and `saddle` slots were dropped
 after this run (engine test only).
 
