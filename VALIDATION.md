@@ -13,6 +13,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Addon API: `acts_as` for Create's kinetic machines (branch `addon-api-machines-kinetic`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and
+plough. Checked against Create's source (`mc1.21.1/dev`, `1526635`), each place that tests these blocks:
+
+| Upstream check | Kind | What the port does for a block acting as Create's |
+|---|---|---|
+| `DrillBlock.PlacementHelper` (`AllBlocks.MECHANICAL_DRILL::isIn` / `::has`) | exact | Nothing: the port has no drill placement helper at all (older gap, below) |
+| `BlockMovementChecksImpl.isNotSupportiveFallback`: `AllBlocks.MECHANICAL_DRILL.has` | exact | Not Create's drill: it pushes the block it faces, as upstream's subclass (was so already, by name; the draft's guide said the opposite and is fixed) |
+| `isNotSupportiveFallback` and `isBlockAttachedTowardsFallback`: `instanceof AttachedActorBlock` | class | **Fixed:** a harvester or plough hangs on to the block behind it and pushes nothing in front. Before, read by name, it did neither, so it rode a contraption only when glued |
+| `AttachedActorBlock.getStateForPlacement`: `instanceof AttachedActorBlock` behind the clicked face | class | Nothing: the port's placement never copies that facing, for Create's own either (older gap, below) |
+| `MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)` | the block's own item | **Fixed:** contraption controls turn the block off by its own item, not Create's |
+| `ContraptionControlsBlockEntity`'s filter: `#create:contraption_controlled` | tag | **Fixed:** the filter takes any item in the tag. It was a fixed list of Create's 23, which refused every other mod's |
+| `BasinBlockEntity`: `instanceof MechanicalMixerBlockEntity`, `BasinOperatingBlockEntity`; `BasinBlock` likewise | block entity class | The same as Create's (the glue reads the block's Create facts) |
+| JEI catalysts, advancements' icons, ponder tags, recipe generation, `RemapHelper`, game tests | display or data | Not ported, or not about the block in the world |
+
+Also in this branch: a contraption keeps a block's own `Items` key when the block acts as Create's and its block entity
+has no item slots (the #818 review's first condition for machines). Before, `Items` was dropped for every block on a
+contraption.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 626 glue tests, 4 new (an alias's own `Items` key on a contraption; every state of the five machines acting as Create's; harvester, plough and drill movement checks; an actor's own item and the tagged filter). The last three fail on the code before the fixes |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1510 + 1. One new (another mod's actor is turned off by its own item); one removed with the fixed list it checked |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| Probe mod (`machines`) | `cargo sunrise-mod check --with create` | Pass |
+
+Single player, headless (`cargo sunrise-mod run --with` this branch's `create/`, a game folder of its own on Xvfb),
+with a probe mod whose five blocks (stone-textured, with a property of their own, `oxidation=weathered`) act as the
+five machines, each beside Create's own:
+
+| Check | Result |
+|---|---|
+| `acts_as` for the five, and for `create:deployer` | `Ok(())` for each; the deployer `Err(Unsupported)` |
+| A press (64 rpm) over an iron ingot on the ground | An iron sheet, the same as Create's press beside it |
+| A mixer (64 rpm) over a basin with andesite and an iron nugget | Andesite alloy, the same as Create's |
+| A bearing turning a glued column of planks with a harvester and a plough outside the glue, and two drills | Every actor rode, the probe's harvester and plough included (they hang on to the planks). The harvesters harvested the wheat they passed, as Create's did |
+| `/create_debug controls` with Create's drill as the filter on each bearing | On the probe's bearing, Create's drill stopped and the probe's drill went on breaking stone; on Create's, both drills stopped |
+| The bearings stopped | Every block came back as itself, turned a half turn, with `oxidation=weathered` |
+| Save, quit and reopen | The probe's blocks kept their states; the mixers made a second alloy, and the presses pressed fresh ingots |
+| The client | Create's press head is drawn under the probe's press, as under Create's |
+
+No errors in the log, other than the missing narrator library of a headless machine. A first run had a wrong rig
+(ingots two blocks under the presses, 16 rpm mixers, glue from an air corner): Create's own machines failed there in
+the same way. A mixer idles under medium speed, as in Create (`MechanicalMixerBlock`).
+
+Not tried in game: a dedicated server; the controls' filter taking another mod's tagged item (a mod can't add to
+`create:` tags in Sunrise, so the probe couldn't tag its item; the unit test covers it); a drill pushing what it faces
+(unit test); the plough's ploughing.
+
+Found on the way, older than this branch and left for their own: the port has no drill placement helper
+(`DrillBlock.PlacementHelper`), and its harvester and plough placement never takes the facing of an `AttachedActorBlock`
+behind the clicked face (`AttachedActorBlock.getStateForPlacement`).
+
 ## Addon API: railway reads (`create::api::trains`, branch `addon-api-railway`), in game on Dev `814d486`
 
 Adds `create::api::trains` (`stations`, `trains`, `Station`, `Train`, `Schedule`, `Entry`, `Instruction`, `Phase`) for
