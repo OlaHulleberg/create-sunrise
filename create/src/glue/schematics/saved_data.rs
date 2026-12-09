@@ -6,8 +6,9 @@ use crate::glue::server::ServerLevel;
 use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer};
 use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
 use create_engine::Block;
-use create_engine::schematic::{Mirror, Nbt, PaletteState, Rotation};
+use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
+use create_engine::tank::{Bottle, Fluid};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
@@ -24,15 +25,15 @@ impl Access {
         }
     }
 
-    /// Check every entity in a summon tree, not just the one the printer charges materials for.
+    /// The type of a template's entity this access may print.
     pub(super) fn entities(self, host: &dyn Host, nbt: &mut Compound) -> Option<Identifier> {
-        self.entity_tree(nbt, &|id| {
+        self.entity(nbt, &|id| {
             host.registry_entry("minecraft:entity_type", id.as_str())
                 .map(|entry| entry.id)
         })
     }
 
-    fn entity_tree(
+    fn entity(
         self,
         nbt: &mut Compound,
         registered: &impl Fn(&Identifier) -> Option<Identifier>,
@@ -54,15 +55,8 @@ impl Access {
             return None;
         }
         nbt.insert("id".into(), Tag::String(kind.as_str().into()));
-        if let Some(Tag::List(mut passengers)) = nbt.remove(&"Passengers".into()) {
-            passengers.retain_mut(|tag| match tag {
-                Tag::Compound(child) => self.entity_tree(child, registered).is_some(),
-                _ => false,
-            });
-            if !passengers.is_empty() {
-                nbt.insert("Passengers".into(), Tag::List(passengers));
-            }
-        }
+        // `EntityType.create`, which the template's entities are made with, reads none.
+        nbt.remove(&"Passengers".into());
         Some(kind)
     }
 }
@@ -202,8 +196,13 @@ pub(super) fn adopt(
 }
 
 /// Leaves in `data` what a print gives a Create block; one of another mod's acting as it
-/// (`alias`) keeps that mod's own keys too.
-pub(super) fn keep_printed(block: Block, alias: bool, data: &mut Compound) {
+/// (`alias`) keeps that mod's own keys too. `fluid` says whether the game has a fluid id.
+pub(super) fn keep_printed(
+    block: Block,
+    alias: bool,
+    data: &mut Compound,
+    fluid: impl Fn(&str) -> bool,
+) {
     data.retain(|key, _| {
         let key = &*key.to_string_lossy();
         key == OWNER
@@ -216,15 +215,34 @@ pub(super) fn keep_printed(block: Block, alias: bool, data: &mut Compound) {
     }
     // Its blocks form the tank again as they are placed.
     if let Some(Tag::Compound(tank)) = data.get_mut(&CREATIVE_TANK.into()) {
-        tank.retain(|key, _| *key == "FluidName".into());
+        tank.retain(|key, value| match value {
+            Tag::String(name) if *key == "FluidName".into() => {
+                fluid_exists(&name.to_string_lossy(), &fluid)
+            }
+            _ => false,
+        });
     }
+}
+
+/// Whether a file names a fluid ([`Fluid::key`]) of the port's or the game's (which has no milk),
+/// as every name met is kept until the game closes; one over 1 KiB is refused.
+fn fluid_exists(key: &str, registered: impl Fn(&str) -> bool) -> bool {
+    let base = key.split(['|', '#']).next().unwrap_or_default();
+    key.len() <= 1024
+        && (Bottle::of_item(base).is_some()
+            || Fluid::ALL.iter().any(|f| f.id() == base)
+            || registered(base))
 }
 
 /// What `data` puts in a printed `block` and gives back when it goes: `PlacardBlock`'s,
 /// `CopycatBlockEntity`'s and `FilteringBehaviour`'s `getRequiredItems`.
 pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
     let stack = |key: &str| ItemStack::from_nbt(host, compound(data.get(&key.into()))?);
-    let nbt = |s: &ItemStack| Some(super::body::to_engine(&Tag::Compound(s.to_nbt(host)?)));
+    let nbt = |s: &ItemStack| {
+        Some(Packed::new(&super::body::to_engine(&Tag::Compound(
+            s.to_nbt(host)?,
+        ))))
+    };
     let (stack, like) = match block {
         Block::Placard => {
             let s = stack(PLACARD)?;
@@ -252,19 +270,24 @@ pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Hel
     })
 }
 
-/// Whether `stack`, of the held item, pays for it.
-pub(super) fn pays(host: &dyn Host, like: &Like, stack: &ItemStack) -> bool {
+/// Whether a stack of the held item pays for it.
+pub(super) fn pays(like: &Like) -> impl Fn(&dyn Host, &ItemStack) -> bool {
     let (wanted, filter) = match like {
-        Like::Item => return true,
-        Like::Exact(s) => (s, false),
-        Like::Filter(s) => (s, true),
+        Like::Item => (None, false),
+        Like::Exact(s) => (Some(s), false),
+        Like::Filter(s) => (Some(s), true),
     };
-    let Tag::Compound(wanted) = super::body::to_game(wanted) else {
-        return false;
-    };
-    stack
-        .to_nbt(host)
-        .is_some_and(|s| components(s, filter) == components(wanted, filter))
+    let wanted = wanted.map(|s| match super::body::to_game(&s.unpack()) {
+        Tag::Compound(s) => Some(components(s, filter)),
+        _ => None,
+    });
+    move |host, stack| match &wanted {
+        None => true,
+        Some(wanted) => {
+            let has = stack.to_nbt(host).map(|s| components(s, filter));
+            has.is_some() && has == *wanted
+        }
+    }
 }
 
 /// A saved stack's components, without a filter's settings.
@@ -461,57 +484,50 @@ mod tests {
     }
 
     #[test]
-    fn unprivileged_trees_keep_safe_siblings_and_equipment() {
+    fn a_printed_entity_is_allowed_by_type_and_brings_no_passengers() {
         let equipment = Tag::compound([(
             "mainhand",
             Tag::compound([("id", Tag::String("minecraft:stick".into()))]),
         )]);
-        let mut safe = entity(
+        let mut stand = entity(
             "armor_stand",
-            vec![Tag::Compound(entity(":falling_block", vec![]))],
+            vec![Tag::Compound(entity("armor_stand", vec![])); 3],
         );
-        safe.insert("equipment".into(), equipment.clone());
-        let mut root = entity(
-            "minecraft:armor_stand",
-            vec![
-                Tag::Compound(entity(
-                    "falling_block",
-                    vec![Tag::Compound(entity("armor_stand", vec![]))],
-                )),
-                Tag::Compound(safe),
-                Tag::Compound(entity("other:cart", vec![])),
-                Tag::Int(0),
-            ],
-        );
-        for permission in [None, Some(false)] {
-            let mut restricted = root.clone();
-            assert!(
-                Access::for_player(permission)
-                    .entity_tree(&mut restricted, &registered)
-                    .is_some()
-            );
-            let [Tag::Compound(safe)] = list(restricted.get(&"Passengers".into())) else {
-                panic!("expected only the safe sibling")
-            };
-            assert_eq!(safe.get(&"equipment".into()), Some(&equipment));
-            assert!(!safe.contains_key(&"Passengers".into()));
+        stand.insert("equipment".into(), equipment.clone());
+        for permission in [None, Some(false), Some(true)] {
+            let mut printed = stand.clone();
+            let access = Access::for_player(permission);
+            assert!(access.entity(&mut printed, &registered).is_some());
+            assert_eq!(printed.get(&"equipment".into()), Some(&equipment));
+            assert!(!printed.contains_key(&"Passengers".into()));
         }
-        assert!(
-            Access::for_player(Some(true))
-                .entity_tree(&mut root, &registered)
-                .is_some()
-        );
-        assert_eq!(list(root.get(&"Passengers".into())).len(), 3);
-        assert!(
-            Access::Ordinary
-                .entity_tree(&mut entity("falling_block", vec![]), &registered)
-                .is_none()
-        );
-        assert!(
-            Access::GameMaster
-                .entity_tree(&mut entity("unknown", vec![]), &registered)
-                .is_none()
-        );
+        for (id, access, allowed) in [
+            ("falling_block", Access::Ordinary, false),
+            (":falling_block", Access::Ordinary, false),
+            ("falling_block", Access::GameMaster, true),
+            ("other:cart", Access::Ordinary, false),
+            ("unknown", Access::GameMaster, false),
+        ] {
+            let mut nbt = entity(id, vec![]);
+            assert_eq!(
+                access.entity(&mut nbt, &registered).is_some(),
+                allowed,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_printed_tank_keeps_only_a_fluid_the_game_has() {
+        let has = |key: &str| fluid_exists(key, |id| id == "other:oil");
+        assert!(has("minecraft:milk") && has("other:oil") && has("other:oil#0a00"));
+        assert!(has("minecraft:splash_potion|minecraft:swiftness"));
+        for made_up in ["made:up", "made:up#0a00", "made:up|", "made:up#0a|", ""] {
+            assert!(!has(made_up), "{made_up}");
+        }
+        for base in ["other:oil#", "minecraft:potion|"] {
+            assert!(has(&format!("{base:a<1024}")) && !has(&format!("{base:a<1025}")));
+        }
     }
 
     fn click_fixture() -> Tag {

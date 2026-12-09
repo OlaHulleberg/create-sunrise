@@ -27,6 +27,112 @@ pub enum Nbt {
     LongArray(Vec<i64>),
 }
 
+/// A tag as bytes: a tree takes up to a hundred times the memory its tag took in the file, too
+/// much for what a cannon keeps while it prints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Packed(Box<[u8]>);
+
+impl Packed {
+    pub fn new(tag: &Nbt) -> Packed {
+        let mut out = Vec::new();
+        pack(tag, &mut out);
+        Packed(out.into())
+    }
+
+    pub fn unpack(&self) -> Nbt {
+        unpack(&mut &*self.0)
+    }
+}
+
+fn pack(tag: &Nbt, out: &mut Vec<u8>) {
+    fn put(kind: u8, len: usize, out: &mut Vec<u8>) {
+        out.push(kind);
+        out.extend((len as u32).to_le_bytes());
+    }
+    let mut number = |kind, bytes: &[u8]| {
+        out.push(kind);
+        out.extend(bytes);
+    };
+    match tag {
+        Nbt::Byte(v) => number(0, &v.to_le_bytes()),
+        Nbt::Short(v) => number(1, &v.to_le_bytes()),
+        Nbt::Int(v) => number(2, &v.to_le_bytes()),
+        Nbt::Long(v) => number(3, &v.to_le_bytes()),
+        Nbt::Float(v) => number(4, &v.to_le_bytes()),
+        Nbt::Double(v) => number(5, &v.to_le_bytes()),
+        Nbt::ByteArray(v) => {
+            put(6, v.len(), out);
+            out.extend(v);
+        }
+        Nbt::String(v) => {
+            put(7, v.len(), out);
+            out.extend(v.as_bytes());
+        }
+        Nbt::List(v) => {
+            put(8, v.len(), out);
+            v.iter().for_each(|t| pack(t, out));
+        }
+        Nbt::Compound(v) => {
+            put(9, v.len(), out);
+            for (key, t) in v {
+                out.extend((key.len() as u32).to_le_bytes());
+                out.extend(key.as_bytes());
+                pack(t, out);
+            }
+        }
+        Nbt::IntArray(v) => {
+            put(10, v.len(), out);
+            out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        Nbt::LongArray(v) => {
+            put(11, v.len(), out);
+            out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
+        }
+    }
+}
+
+/// Reads what [`pack`] wrote.
+fn unpack(from: &mut &[u8]) -> Nbt {
+    fn take<const N: usize>(from: &mut &[u8]) -> [u8; N] {
+        let (head, rest) = from.split_first_chunk().expect("packed whole");
+        *from = rest;
+        *head
+    }
+    fn len(from: &mut &[u8]) -> usize {
+        u32::from_le_bytes(take(from)) as usize
+    }
+    fn bytes(from: &mut &[u8]) -> Vec<u8> {
+        let len = len(from);
+        let (head, rest) = from.split_at(len);
+        *from = rest;
+        head.to_vec()
+    }
+    let text = |from: &mut &[u8]| String::from_utf8(bytes(from)).expect("packed from a string");
+    let [kind] = take(from);
+    match kind {
+        0 => Nbt::Byte(i8::from_le_bytes(take(from))),
+        1 => Nbt::Short(i16::from_le_bytes(take(from))),
+        2 => Nbt::Int(i32::from_le_bytes(take(from))),
+        3 => Nbt::Long(i64::from_le_bytes(take(from))),
+        4 => Nbt::Float(u32::from_le_bytes(take(from))),
+        5 => Nbt::Double(u64::from_le_bytes(take(from))),
+        6 => Nbt::ByteArray(bytes(from)),
+        7 => Nbt::String(text(from)),
+        8 => Nbt::List((0..len(from)).map(|_| unpack(from)).collect()),
+        9 => Nbt::Compound((0..len(from)).map(|_| (text(from), unpack(from))).collect()),
+        10 => Nbt::IntArray(
+            (0..len(from))
+                .map(|_| i32::from_le_bytes(take(from)))
+                .collect(),
+        ),
+        _ => Nbt::LongArray(
+            (0..len(from))
+                .map(|_| i64::from_le_bytes(take(from)))
+                .collect(),
+        ),
+    }
+}
+
 impl Nbt {
     pub fn compound<'a>(entries: impl IntoIterator<Item = (&'a str, Nbt)>) -> Nbt {
         Nbt::Compound(
@@ -69,7 +175,7 @@ impl Nbt {
         out
     }
     /// An exact coordinate triple in the file, without defaulting missing or invalid axes.
-    fn coords3(&self) -> Option<[i32; 3]> {
+    pub(crate) fn coords3(&self) -> Option<[i32; 3]> {
         match self {
             Nbt::List(l) => {
                 let [x, y, z] = l.as_slice() else { return None };
@@ -277,10 +383,9 @@ impl Structure {
     /// is read as `NbtUtils.readBlockState` reads it, `Name` and `Properties` (26.3's `id` and
     /// `properties` too); a missing block name reads as air. Refuses malformed dimensions,
     /// sixteen-step rotations and block records before they reach preview or printing.
-    pub fn from_nbt(tag: &Nbt) -> Option<Structure> {
-        let Nbt::Compound(_) = tag else {
-            return None;
-        };
+    ///
+    /// The blocks are [`schematic_file::read`](crate::schematic_file::read)'s.
+    pub(crate) fn without_blocks(tag: &Nbt) -> Option<Structure> {
         let size = match tag.get("size") {
             Some(size) => size.coords3()?,
             None => [0; 3],
@@ -289,42 +394,14 @@ impl Structure {
         if size != [0; 3] && size.into_iter().any(|axis| axis <= 0) {
             return None;
         }
-        let palette_list = match (tag.get("palettes"), tag.get("palette")) {
-            (Some(Nbt::List(lists)), _) => match lists.first() {
-                Some(Nbt::List(p)) => p.as_slice(),
-                _ => &[],
-            },
-            (_, Some(Nbt::List(p))) => p.as_slice(),
+        let palette_list = match tag.get("palette") {
+            Some(Nbt::List(p)) => p.as_slice(),
             _ => &[],
         };
         let palette = palette_list
             .iter()
             .map(PaletteState::from_nbt)
             .collect::<Option<Vec<_>>>()?;
-        let blocks = match tag.get("blocks") {
-            Some(Nbt::List(l)) => l
-                .iter()
-                .map(|b| {
-                    let pos = b.get("pos")?.coords3()?;
-                    let state = usize::try_from(b.get("state")?.int()?).ok()?;
-                    if state >= palette.len()
-                        || !pos.into_iter().zip(size).all(|(p, n)| (0..n).contains(&p))
-                    {
-                        return None;
-                    }
-                    Some(BlockInfo {
-                        pos,
-                        state,
-                        nbt: b
-                            .get("nbt")
-                            .filter(|n| matches!(n, Nbt::Compound(_)))
-                            .cloned(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?,
-            None => Vec::new(),
-            Some(_) => return None,
-        };
         let entities: Vec<_> = match tag.get("entities") {
             Some(Nbt::List(l)) => l
                 .iter()
@@ -354,9 +431,20 @@ impl Structure {
             data_version: tag.get("DataVersion").and_then(Nbt::int),
             size,
             palette,
-            blocks,
+            blocks: Vec::new(),
             entities,
         })
+    }
+
+    /// A block record's palette index, when it and `pos` are inside the template.
+    pub(crate) fn state_at(&self, pos: [i32; 3], state: i32) -> Option<usize> {
+        let state = usize::try_from(state).ok()?;
+        (state < self.palette.len()
+            && pos
+                .into_iter()
+                .zip(self.size)
+                .all(|(p, n)| (0..n).contains(&p)))
+        .then_some(state)
     }
 
     /// `StructureTemplate.save`: `DataVersion`, `size`, `palette`, `blocks` (with `nbt` where a
@@ -1085,6 +1173,71 @@ pub fn size_allowed(bytes: u64) -> bool {
     bytes <= MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000
 }
 
+/// Who may have a schematic read or checked: one a tick on the whole server, the owners waiting
+/// for it in turn, and each owner's take at most a tenth of the time, however often a player
+/// asks. Create has no such limit.
+#[derive(Default)]
+pub struct Turns {
+    taken: Option<u64>,
+    /// The tick an owner's next turn may come.
+    rests: BTreeMap<String, u64>,
+    /// The next first; an owner's place is their first one's.
+    waiting: Vec<Waiting>,
+}
+
+/// What an owner waits for: the cannon of a level at a position, or a table's upload.
+pub type Work = Option<(usize, [i32; 3])>;
+
+struct Waiting {
+    owner: String,
+    work: Work,
+    /// The last tick it asked: who stops asking loses the place.
+    asked: u64,
+}
+
+impl Turns {
+    /// Ticks an owner waits after a file that can't be read, which is logged each time.
+    pub const REFUSED: u64 = 20;
+
+    /// Whether `owner` has the turn of tick `now` for `work`; if not, it asks again each tick.
+    pub fn take(&mut self, owner: &str, work: Work, now: u64) -> bool {
+        let mine = |w: &Waiting| w.work == work && w.owner == owner;
+        match self.waiting.iter_mut().find(|w| mine(w)) {
+            Some(w) => w.asked = now,
+            None => self.waiting.push(Waiting {
+                owner: owner.to_owned(),
+                work,
+                asked: now,
+            }),
+        }
+        self.rests.retain(|_, next| *next > now);
+        if self.taken == Some(now) || self.rests.contains_key(owner) {
+            return false;
+        }
+        self.waiting.retain(|w| w.asked + 1 >= now);
+        let next = (self.waiting.iter()).position(|w| !self.rests.contains_key(&w.owner));
+        let Some(next) = next.filter(|i| mine(&self.waiting[*i])) else {
+            return false;
+        };
+        self.taken = Some(now);
+        self.waiting.remove(next);
+        // The owner's other work waits behind everyone else's.
+        self.waiting.sort_by_key(|w| w.owner == owner);
+        true
+    }
+
+    /// The turn `owner` had at `now` took `spent`.
+    pub fn done(&mut self, owner: &str, now: u64, spent: std::time::Duration, refused: bool) {
+        let ticks = (spent.as_millis() / 5) as u64 + 1;
+        let ticks = if refused {
+            ticks.max(Self::REFUSED)
+        } else {
+            ticks
+        };
+        self.rests.insert(owner.to_owned(), now + ticks);
+    }
+}
+
 /// What a block in a schematic costs (`ItemRequirement.defaultOf`): nothing for air, else its
 /// item (`item` names another one) and how many.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1258,6 +1411,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn packed_data_unpacks_to_the_same_tag() {
+        let all = Nbt::List(vec![
+            Nbt::Byte(-1),
+            Nbt::Short(-2),
+            Nbt::Int(i32::MIN),
+            Nbt::Long(i64::MAX),
+            Nbt::Float(f32::NAN.to_bits()),
+            Nbt::Double(1.5f64.to_bits()),
+            Nbt::ByteArray(vec![1, 255]),
+            Nbt::String("\u{e6}\0".into()),
+            Nbt::List(Vec::new()),
+            Nbt::IntArray(vec![-3, 4]),
+            Nbt::LongArray(vec![i64::MIN]),
+        ]);
+        let tag = Nbt::compound([("", all), ("b", Nbt::compound([]))]);
+        assert_eq!(Packed::new(&tag).unpack(), tag);
+    }
+
+    const MS: fn(u64) -> std::time::Duration = std::time::Duration::from_millis;
+
+    #[test]
+    fn one_turn_a_tick_and_owners_rest_ten_times_what_theirs_took() {
+        let mut turns = Turns::default();
+        assert!(turns.take("a", None, 5));
+        assert!(!turns.take("b", None, 5), "one a tick");
+        turns.done("a", 5, MS(50), false);
+        assert!(turns.take("b", None, 6), "another owner doesn't wait");
+        turns.done("b", 6, MS(0), true);
+        assert!(!turns.take("a", None, 15));
+        assert!(turns.take("a", None, 16));
+        turns.done("a", 16, MS(0), false);
+        assert!(turns.take("a", None, 17));
+        assert!(!turns.take("b", None, 5 + Turns::REFUSED));
+        assert!(turns.take("b", None, 6 + Turns::REFUSED));
+        assert!(turns.rests.is_empty() && turns.waiting.is_empty());
+    }
+
+    #[test]
+    fn quick_work_asked_for_first_every_tick_keeps_nobody_waiting() {
+        let cannon = |x| Some((0, [x, 0, 0]));
+        // An upload and many cannons of one owner, always asking before the others.
+        let mut asking: Vec<_> = (0..50).map(|x| ("a", cannon(x))).collect();
+        asking.insert(0, ("a", None));
+        asking.extend([("b", cannon(50)), ("c", None)]);
+        let mut turns = Turns::default();
+        let mut had = Vec::new();
+        for now in 0..300 {
+            for &(owner, work) in &asking {
+                if turns.take(owner, work, now) {
+                    turns.done(owner, now, MS(0), false);
+                    had.push((owner, work));
+                }
+            }
+        }
+        assert_eq!(had.len(), 300);
+        // One of each other owner's at most comes before one that joins the queue.
+        for owner in ["a", "b", "c"] {
+            assert!(had.windows(4).all(|w| w.iter().any(|t| t.0 == owner)));
+        }
+        assert!(
+            asking.iter().all(|one| had.contains(one)),
+            "nor the owner's own"
+        );
+    }
+
+    #[test]
+    fn work_no_longer_asked_for_loses_its_place() {
+        let mut turns = Turns::default();
+        assert!(turns.take("a", None, 1));
+        assert!(!turns.take("gone", None, 1) && !turns.take("b", None, 1));
+        assert!(!turns.take("b", None, 2), "behind one that may still ask");
+        assert!(turns.take("b", None, 3));
+        assert!(turns.waiting.is_empty());
+    }
+
     fn props(p: &[(&str, &str)]) -> BTreeMap<String, String> {
         p.iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -1325,7 +1554,7 @@ mod tests {
                 .as_ref(),
             Some(&Nbt::String("east".into()))
         );
-        assert_eq!(Structure::from_nbt(&tag), Some(s));
+        assert_eq!(crate::schematic_file::tests::from_nbt(&tag), Some(s));
     }
 
     #[test]
@@ -1359,7 +1588,7 @@ mod tests {
                 ])]),
             ),
         ]);
-        let s = Structure::from_nbt(&tag).unwrap();
+        let s = crate::schematic_file::tests::from_nbt(&tag).unwrap();
         assert_eq!(s.palette, vec![state("minecraft:dirt", &[])]);
         assert_eq!(s.blocks.len(), 1);
         assert_eq!(s.data_version, None);
@@ -1378,24 +1607,32 @@ mod tests {
             }],
             ..Structure::default()
         };
-        assert_eq!(Structure::from_nbt(&sparse.to_nbt()), Some(sparse));
+        assert_eq!(
+            crate::schematic_file::tests::from_nbt(&sparse.to_nbt()),
+            Some(sparse)
+        );
     }
 
     #[test]
     fn refuses_invalid_axes_but_keeps_the_empty_template() {
         assert_eq!(
-            Structure::from_nbt(&Nbt::compound([])),
+            crate::schematic_file::tests::from_nbt(&Nbt::compound([])),
             Some(Structure::default())
         );
         for size in [[-1, 1, 1], [1, 0, 1]] {
-            assert!(Structure::from_nbt(&Nbt::compound([("size", int_list(size))])).is_none());
+            assert!(
+                crate::schematic_file::tests::from_nbt(&Nbt::compound([("size", int_list(size))]))
+                    .is_none()
+            );
         }
         let too_wide = Nbt::List(vec![
             Nbt::Long(i64::from(i32::MAX) + 1),
             Nbt::Int(1),
             Nbt::Int(1),
         ]);
-        assert!(Structure::from_nbt(&Nbt::compound([("size", too_wide)])).is_none());
+        assert!(
+            crate::schematic_file::tests::from_nbt(&Nbt::compound([("size", too_wide)])).is_none()
+        );
     }
 
     #[test]
@@ -1411,8 +1648,14 @@ mod tests {
                 ("blocks", Nbt::List(blocks)),
             ])
         };
-        assert!(Structure::from_nbt(&template([1; 3], vec![valid.clone()])).is_some());
-        assert!(Structure::from_nbt(&template([0; 3], vec![valid.clone()])).is_none());
+        assert!(
+            crate::schematic_file::tests::from_nbt(&template([1; 3], vec![valid.clone()]))
+                .is_some()
+        );
+        assert!(
+            crate::schematic_file::tests::from_nbt(&template([0; 3], vec![valid.clone()]))
+                .is_none()
+        );
         for invalid in [
             Nbt::compound([("pos", int_list([0; 3])), ("state", Nbt::Int(1))]),
             Nbt::compound([("pos", int_list([0; 3])), ("state", Nbt::Int(-1))]),
@@ -1422,7 +1665,13 @@ mod tests {
             Nbt::compound([("pos", int_list([0; 3]))]),
             Nbt::Int(0),
         ] {
-            assert!(Structure::from_nbt(&template([1; 3], vec![valid.clone(), invalid])).is_none());
+            assert!(
+                crate::schematic_file::tests::from_nbt(&template(
+                    [1; 3],
+                    vec![valid.clone(), invalid]
+                ))
+                .is_none()
+            );
         }
     }
 
@@ -1430,9 +1679,9 @@ mod tests {
     fn reads_sixteen_step_rotations_and_refuses_invalid_values() {
         let template = |r| palette_template("minecraft:oak_sign", "rotation", r);
         for r in ["-1", "16", "not an integer", "2147483647", "-2147483648"] {
-            assert!(Structure::from_nbt(&template(r)).is_none());
+            assert!(crate::schematic_file::tests::from_nbt(&template(r)).is_none());
         }
-        let s = Structure::from_nbt(&template("15")).unwrap();
+        let s = crate::schematic_file::tests::from_nbt(&template("15")).unwrap();
         let p = s.palette[0].transformed(Mirror::None, Rotation::Clockwise90);
         assert_eq!(p.properties["rotation"], "3");
         assert_eq!(
@@ -1444,8 +1693,12 @@ mod tests {
     #[test]
     fn leaves_foreign_rotation_domains_to_the_registry() {
         for (raw, turned) in [("32", "4"), ("standby", "standby")] {
-            let s =
-                Structure::from_nbt(&palette_template("example:drive", "rotation", raw)).unwrap();
+            let s = crate::schematic_file::tests::from_nbt(&palette_template(
+                "example:drive",
+                "rotation",
+                raw,
+            ))
+            .unwrap();
             let p = &s.palette[0];
             assert_eq!(p.properties["rotation"], raw);
             assert_eq!(
@@ -1464,9 +1717,15 @@ mod tests {
             ("minecraft:snow", "layers", "9", "8"),
         ] {
             for value in ["0", invalid, "4294967295"] {
-                assert!(Structure::from_nbt(&palette_template(name, property, value)).is_none());
+                assert!(
+                    crate::schematic_file::tests::from_nbt(&palette_template(
+                        name, property, value
+                    ))
+                    .is_none()
+                );
             }
-            let s = Structure::from_nbt(&palette_template(name, property, max)).unwrap();
+            let s = crate::schematic_file::tests::from_nbt(&palette_template(name, property, max))
+                .unwrap();
             assert_eq!(
                 s.palette[0].need(),
                 Need::Item {

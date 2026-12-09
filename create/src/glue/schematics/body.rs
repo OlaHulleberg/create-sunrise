@@ -13,14 +13,12 @@ use crate::glue::packages::body::{CustomData, set_custom};
 use crate::platform::{ClientHost, Host, ItemStack, Tag};
 use create_engine::gzip;
 use create_engine::schematic::{
-    self as sch, Nbt, SchematicData, SchematicUpload, Structure, UploadRetention,
+    self as sch, Nbt, PaletteState, SchematicData, SchematicUpload, Structure, UploadRetention,
 };
+use create_engine::schematic_file::{self, Limits};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
-
-/// `SchematicItem.loadSchematic`'s `NbtAccounter.create(0x20000000L)`.
-const MAX_BYTES: usize = 0x2000_0000;
 
 const UPLOAD_BYTES: u64 = sch::MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000;
 
@@ -115,18 +113,11 @@ pub(crate) fn to_game(t: &Nbt) -> Tag {
     }
 }
 
-/// A file's root tag (`NbtIo.read`: a named root, its name dropped).
-fn read_named(raw: &[u8]) -> Option<Tag> {
-    // `[type][name length][name][payload]`; the API reads the nameless `[type][payload]`.
-    let (&kind, rest) = raw.split_first()?;
-    let (len, rest) = rest.split_first_chunk::<2>()?;
-    let rest = rest.get(usize::from(u16::from_be_bytes(*len))..)?;
-    let mut nameless = Vec::with_capacity(rest.len() + 1);
-    nameless.push(kind);
-    nameless.extend_from_slice(rest);
-    Tag::from_network_bytes(&nameless, Some(MAX_BYTES as u64))
-        .ok()
-        .map(|(t, _)| t)
+/// One tag of a file from its type and payload, which is how the API reads a nameless root.
+fn decode_tag(kind: u8, payload: &[u8]) -> Option<Nbt> {
+    let nameless = [&[kind], payload].concat();
+    let (tag, _) = Tag::from_network_bytes(&nameless, Some(Limits::FILE.unpacked as u64)).ok()?;
+    Some(to_engine(&tag))
 }
 
 /// `tag` as a file's root, named "" (`NbtIo.write`).
@@ -139,32 +130,48 @@ fn write_named(tag: &Tag) -> Option<Vec<u8>> {
     Some(named)
 }
 
-pub(super) fn decode_structure(file: &str, bytes: &[u8]) -> Option<Structure> {
-    let raw = match gzip::decode(bytes, MAX_BYTES) {
+/// A file's template with the block entity data of the states `keep` picks; the size of `bytes`
+/// says what the file may cost ([`Limits::of_packed`]).
+pub(super) fn decode_structure(
+    file: &str,
+    bytes: &[u8],
+    keep: impl Fn(&PaletteState) -> bool,
+) -> Option<Structure> {
+    let limits = Limits::of_packed(bytes.len() as u64);
+    let raw = match gzip::decode(bytes, limits.unpacked) {
         Ok(raw) => raw,
         Err(e) => {
             crate::create_log!("[create] Failed to read schematic {file}: {e:?}");
             return None;
         }
     };
-    let structure = read_named(&raw).and_then(|tag| Structure::from_nbt(&to_engine(&tag)));
+    let structure = schematic_file::read(&raw, limits, keep, decode_tag);
     if structure.is_none() {
-        crate::create_log!("[create] Failed to read schematic {file}: invalid structure NBT");
+        crate::create_log!(
+            "[create] Failed to read schematic {file}: invalid structure NBT or over the limits"
+        );
     }
     structure
 }
 
-/// Like `SchematicItem.loadSchematic`, reading an existing template uses the decoded NBT
-/// budget, not the compressed upload cap.
-fn read_structure(dir: &DataDir, file: Leaf<'_>) -> Option<Structure> {
+/// Like `SchematicItem.loadSchematic`, reading an existing template has no compressed size cap.
+fn read_structure(
+    dir: &DataDir,
+    file: Leaf<'_>,
+    keep: impl Fn(&PaletteState) -> bool,
+) -> Option<Structure> {
     let (mut handle, _) = dir.read_file(file).ok()?;
     let mut bytes = Vec::new();
     handle.read_to_end(&mut bytes).ok()?;
-    decode_structure(file.name(), &bytes)
+    decode_structure(file.name(), &bytes, keep)
 }
 
-pub(super) fn read_uploaded(instance: &Path, target: Uploaded<'_>) -> Option<Structure> {
-    read_structure(&target.folder(instance, false).ok()?, target.file)
+pub(super) fn read_uploaded(
+    instance: &Path,
+    target: Uploaded<'_>,
+    keep: impl Fn(&PaletteState) -> bool,
+) -> Option<Structure> {
+    read_structure(&target.folder(instance, false).ok()?, target.file, keep)
 }
 
 pub(super) fn encode_structure(structure: &Structure) -> Option<Vec<u8>> {
@@ -277,11 +284,15 @@ pub(super) fn preview_structure(
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
         && let Ok(target) = Uploaded::new(owner, file)
-        && let Some(structure) = read_uploaded(&instance, target)
+        && let Some(structure) = read_uploaded(&instance, target, |_| false)
     {
         return Some(structure);
     }
-    read_structure(&folder(&instance, false).ok()?, file_leaf(file).ok()?)
+    read_structure(
+        &folder(&instance, false).ok()?,
+        file_leaf(file).ok()?,
+        |_| false,
+    )
 }
 
 #[derive(Debug)]
@@ -418,6 +429,7 @@ pub(super) fn capture_to_upload(
     owner: &str,
     name: &str,
     selected_quill: Option<u32>,
+    keep: impl Fn(&PaletteState) -> bool,
     capture: impl FnOnce() -> Option<Structure>,
 ) -> Result<Option<QuillReceipt>, UploadError> {
     let Some(slot) = selected_quill else {
@@ -433,6 +445,12 @@ pub(super) fn capture_to_upload(
     let compressed_size = bytes.len() as u64;
     if !sch::size_allowed(compressed_size) {
         return Err(UploadError::TooLarge(compressed_size));
+    }
+    // A file the cannon would refuse must not become an item.
+    if decode_structure(&file, &bytes, keep).is_none() {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "schematic can't be read back").into(),
+        );
     }
     plan.commit(&bytes)?;
     Ok(Some(QuillReceipt { slot, file, size }))
@@ -560,21 +578,21 @@ mod tests {
             ("fixture_padding", Tag::ByteArray(incompressible_padding())),
         ]);
         let raw = write_named(&tag).unwrap();
-        assert!(raw.len() < MAX_BYTES);
+        assert!(raw.len() < Limits::FILE.unpacked);
         let bytes = gzip::encode(&raw).expect("gzip encoding");
         let size = bytes.len() as u64;
         assert!(size > UPLOAD_BYTES);
         root.write_new(target.file, &bytes).unwrap();
         saved.write_new(target.file, &bytes).unwrap();
 
-        let loaded = read_uploaded(instance.path(), target).unwrap();
+        let loaded = read_uploaded(instance.path(), target, |_| true).unwrap();
         assert_eq!(loaded.size, [1; 3]);
         assert_eq!(loaded.blocks.len(), 1);
         assert_eq!(
             loaded.palette[loaded.blocks[0].state].name(),
             "minecraft:stone"
         );
-        assert_eq!(read_structure(&root, target.file), Some(loaded));
+        assert_eq!(read_structure(&root, target.file, |_| true), Some(loaded));
         for source in [
             TableFile::Local(target.file.name().into()),
             TableFile::Saved(target.file.name().into()),
@@ -590,16 +608,26 @@ mod tests {
     fn quill_refusal_does_not_capture_or_create_directories() {
         let instance = TempDir::new("create-quill-admission");
         assert!(
-            capture_to_upload(instance.path(), "Alex", "test", None, || {
-                panic!("wrong held item must not capture")
-            })
+            capture_to_upload(
+                instance.path(),
+                "Alex",
+                "test",
+                None,
+                |_| true,
+                || { panic!("wrong held item must not capture") }
+            )
             .unwrap()
             .is_none()
         );
         assert!(
-            capture_to_upload(instance.path(), "../outside", "test", Some(1), || {
-                panic!("invalid owner must not capture")
-            })
+            capture_to_upload(
+                instance.path(),
+                "../outside",
+                "test",
+                Some(1),
+                |_| true,
+                || { panic!("invalid owner must not capture") }
+            )
             .is_err()
         );
         assert!(!instance.path().join("sunrise-mod-data").exists());
@@ -641,8 +669,14 @@ mod tests {
             }],
             ..Structure::default()
         };
-        let too_big =
-            capture_to_upload(instance.path(), "Alex", "build", Some(3), || Some(fixture));
+        let too_big = capture_to_upload(
+            instance.path(),
+            "Alex",
+            "build",
+            Some(3),
+            |_| true,
+            || Some(fixture),
+        );
         assert!(matches!(too_big, Err(UploadError::TooLarge(n)) if n > UPLOAD_BYTES));
         assert_eq!(read_bounded(&dir, oldest).unwrap(), b"existing");
         assert!(!dir.occupied(file_leaf("build.nbt").unwrap()).unwrap());
@@ -659,9 +693,14 @@ mod tests {
             coords.map(|pos| (pos, stone.clone(), sch::Class::Full)),
         );
         assert_eq!(cube.blocks.len(), 8_000);
-        let receipt = capture_to_upload(instance.path(), "Alex", "build", Some(3), || {
-            Some(cube.clone())
-        })
+        let receipt = capture_to_upload(
+            instance.path(),
+            "Alex",
+            "build",
+            Some(3),
+            |_| true,
+            || Some(cube.clone()),
+        )
         .unwrap()
         .unwrap();
         assert_eq!(
@@ -675,9 +714,12 @@ mod tests {
         );
         let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap()).unwrap();
         assert!((saved.len() as u64) < UPLOAD_BYTES);
-        let raw = gzip::decode(&saved, MAX_BYTES).expect("gzip decoding");
+        let raw = gzip::decode(&saved, Limits::UPLOAD.unpacked).expect("gzip decoding");
         assert!((raw.len() as u64) > UPLOAD_BYTES);
-        assert_eq!(decode_structure(&receipt.file, &saved), Some(cube));
+        assert_eq!(
+            decode_structure(&receipt.file, &saved, |_| true),
+            Some(cube)
+        );
         assert_eq!(
             read_bounded(&root, file_leaf("build.nbt").unwrap()).unwrap(),
             b"independent"
@@ -697,9 +739,14 @@ mod tests {
             ("id", Nbt::String("minecraft:chest".into())),
             ("Items", items),
         ]));
-        let receipt = capture_to_upload(instance.path(), "Alex", "chest", Some(0), || {
-            Some(structure.clone())
-        })
+        let receipt = capture_to_upload(
+            instance.path(),
+            "Alex",
+            "chest",
+            Some(0),
+            |_| true,
+            || Some(structure.clone()),
+        )
         .unwrap()
         .unwrap();
         let dir = owner_folder(
@@ -709,7 +756,10 @@ mod tests {
         )
         .unwrap();
         let saved = read_bounded(&dir, file_leaf(&receipt.file).unwrap()).unwrap();
-        assert_eq!(decode_structure(&receipt.file, &saved), Some(structure));
+        assert_eq!(
+            decode_structure(&receipt.file, &saved, |_| true),
+            Some(structure)
+        );
     }
 
     #[test]
@@ -737,7 +787,7 @@ mod tests {
         let root = folder(instance.path(), false).unwrap();
         for file in ["build.nbt", "build_1.nbt"] {
             assert_eq!(
-                read_structure(&root, file_leaf(file).unwrap()),
+                read_structure(&root, file_leaf(file).unwrap(), |_| true),
                 Some(structure.clone())
             );
         }
@@ -789,18 +839,49 @@ mod tests {
         assert_eq!(&raw[..3], &[10, 0, 0]);
         let gz = gzip::encode(&raw).expect("gzip encoding");
         let back = gzip::decode(&gz, usize::MAX).expect("gzip decoding");
-        assert_eq!(read_named(&back), Some(root.clone()));
+        assert_eq!(back, raw);
         let engine = to_engine(&root);
         assert_eq!(engine.get("DataVersion"), Some(&Nbt::Int(3955)));
         assert_eq!(to_game(&engine), root);
     }
 
     #[test]
-    fn a_named_root_keeps_its_payload_past_its_name() {
-        let root = Tag::compound([("a", Tag::Byte(1))]);
-        let raw = write_named(&root).expect("writable");
-        let mut named = vec![10, 0, 3, b'a', b'b', b'c'];
-        named.extend_from_slice(&raw[3..]);
-        assert_eq!(read_named(&named), Some(root));
+    fn a_named_root_is_read_past_its_name() {
+        let structure = Structure {
+            data_version: Some(1),
+            ..Structure::default()
+        };
+        let raw = write_named(&to_game(&structure.to_nbt())).unwrap();
+        let named = [&[10, 0, 3, b'a', b'b', b'c'], &raw[3..]].concat();
+        let gz = gzip::encode(&named).unwrap();
+        assert_eq!(decode_structure("x", &gz, |_| true), Some(structure));
+    }
+
+    #[test]
+    fn a_save_the_server_would_refuse_to_load_is_not_stored() {
+        let instance = TempDir::new("create-quill-limits");
+        let stand = sch::EntityInfo {
+            pos: [0.5; 3],
+            block_pos: [0; 3],
+            nbt: Nbt::compound([("id", Nbt::String("minecraft:armor_stand".into()))]),
+        };
+        let save = |n| {
+            let structure = Structure {
+                size: [1; 3],
+                entities: vec![stand.clone(); n],
+                ..Structure::default()
+            };
+            capture_to_upload(
+                instance.path(),
+                "Alex",
+                "stands",
+                Some(0),
+                |_| true,
+                || Some(structure),
+            )
+        };
+        assert!(save(Limits::UPLOAD.entities + 1).is_err());
+        assert!(list_files(instance.path(), Some("Alex")).is_empty());
+        assert!(save(Limits::UPLOAD.entities).is_ok());
     }
 }

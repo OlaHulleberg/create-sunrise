@@ -9,7 +9,9 @@
 
 use crate::glue::Glue;
 use crate::pos::checked_add;
-use crate::schematic::{Mirror, Nbt, Rotation, SUPER_GLUE, SchematicData, Structure, transform};
+use crate::schematic::{
+    Mirror, Nbt, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -293,7 +295,7 @@ pub struct Printer {
     /// where it is placed: `CasingType.ANDESITE` 1, `BRASS` 2.
     pub casings: std::collections::HashMap<[i32; 3], u8>,
     /// The template's block entity data (`StructureBlockInfo.nbt`), by where it is placed.
-    pub data: std::collections::HashMap<[i32; 3], crate::schematic::Nbt>,
+    pub data: std::collections::HashMap<[i32; 3], Packed>,
     /// What the printed blocks hold, by where they are placed.
     pub held: std::collections::HashMap<[i32; 3], Held>,
 }
@@ -312,9 +314,9 @@ pub enum Like {
     /// `StackRequirement`: any of the item.
     Item,
     /// `StrictNbtStackRequirement`: the same components as this stack.
-    Exact(Nbt),
+    Exact(Packed),
     /// `PartialStrictNbtStackRequirement` of a filter: as `Exact`, however the filter is set.
-    Filter(Nbt),
+    Filter(Packed),
 }
 
 /// A stack as the game reads it.
@@ -327,13 +329,12 @@ pub struct ReadStack {
 
 /// `ItemRequirement.of(Entity)`: an item frame and the item in it, an armor stand and what it
 /// wears and holds; no other entity can be printed. `nbt` keeps only the stacks charged, as
-/// `SchematicLevel.addFreshEntity` leaves them, and no passengers, which `EntityType.create`
-/// doesn't read. `read` gives a saved stack as the game has it, none for an unknown item.
+/// `SchematicLevel.addFreshEntity` leaves them. `read` gives a saved stack as the game has it,
+/// none for an unknown item.
 pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack>) -> Requirement {
     let Nbt::Compound(c) = nbt else {
         return Requirement::Invalid;
     };
-    c.remove("Passengers");
     let kind = c.get("id").and_then(Nbt::text).unwrap_or_default();
     let mut stacks = vec![Held {
         item: kind.to_owned(),
@@ -344,14 +345,14 @@ pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack
         let stack = read_safe(saved, most, &read)?;
         // Create's own lookup would let one pay for two; only plain stacks follow it there.
         let plain = stack.nbt.get("components").is_none();
-        let like = Like::Exact(match &stack.nbt {
+        let like = Like::Exact(Packed::new(&match &stack.nbt {
             Nbt::Compound(c) => {
                 let mut c = c.clone();
                 c.remove("count");
                 Nbt::Compound(c)
             }
             other => other.clone(),
-        });
+        }));
         match stacks.iter_mut().find(|h| !plain && h.like == like) {
             Some(same) => same.count += stack.count,
             None => stacks.push(Held {
@@ -442,7 +443,7 @@ pub fn casing_of(nbt: Option<&crate::schematic::Nbt>) -> u8 {
 impl Printer {
     /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
     /// keeps it (`Entry::safe_nbt`).
-    pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<crate::schematic::Nbt> {
+    pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
         entry
             .safe_nbt
             .then(|| self.data.get(&rel).cloned())
@@ -487,7 +488,7 @@ impl Printer {
                 p.casings.insert(rel, casing);
             }
             if let Some(nbt) = &b.nbt {
-                p.data.insert(rel, nbt.clone());
+                p.data.insert(rel, Packed::new(nbt));
             }
         }
         p.entities = s
@@ -663,7 +664,7 @@ pub struct Flying {
     /// The first required stack on a `ForBlockState` shot, by item id and count.
     pub stack: Option<(String, u32)>,
     /// A block's block entity data (`ForBlockState.data`: `prepareBlockEntityData`'s).
-    pub data: Option<crate::schematic::Nbt>,
+    pub data: Option<Packed>,
     /// An entity (`LaunchedItem.ForEntity`).
     pub entity: Option<Box<PlacedEntity>>,
     pub total: u32,
@@ -751,7 +752,7 @@ pub type Counts = Vec<(String, u32)>;
 /// where it lands (the anchor added) and the template's turn and mirror.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedEntity {
-    pub nbt: crate::schematic::Nbt,
+    pub nbt: Packed,
     pub pos: [f64; 3],
     pub block_pos: [i32; 3],
     pub rotation: Rotation,
@@ -772,10 +773,11 @@ impl PlacedEntity {
     /// number: a file's box may be as large and as far off as an `f64` allows. None when nothing
     /// of it, or only one block, is left (`SuperGlueEntity.collectCropped`).
     pub fn glue_within(&self, min: [i32; 3], max: [i32; 3]) -> Option<Glue> {
-        if self.nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
+        let nbt = self.nbt.unpack();
+        if nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
             return None;
         }
-        let corner = |key| self.nbt.get(key).map_or([0.0; 3], Nbt::doubles3);
+        let corner = |key| nbt.get(key).map_or([0.0; 3], Nbt::doubles3);
         let (from, to) = (corner("From"), corner("To"));
         let mut size = [0, 1, 2].map(|i| (to[i] - from[i]).abs());
         if matches!(
@@ -824,11 +826,11 @@ impl PlacedEntity {
         }
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         Some(PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([0.0; 3])),
                 ("To", doubles(size)),
-            ]),
+            ])),
             pos: [
                 (f64::from(glue.min[0]) + f64::from(glue.max[0]) + 1.0) / 2.0,
                 f64::from(glue.min[1]),
@@ -856,6 +858,12 @@ pub trait CannonWorld {
     fn external_gunpowder(&mut self) -> bool;
     /// A creative crate beside the cannon.
     fn creative_crate(&mut self) -> bool;
+    /// Whether `owner`'s schematic may be loaded or checked in this tick
+    /// ([`Turns`](crate::schematic::Turns)); if not, the cannon asks again at its next.
+    fn turn(&mut self, owner: &str) -> bool {
+        let _ = owner;
+        true
+    }
     /// `SchematicItem.loadSchematic` and the template placed (an unreadable file is an empty
     /// schematic).
     fn load(&mut self, data: &SchematicData) -> Loaded;
@@ -880,7 +888,7 @@ pub trait CannonWorld {
         pos: [i32; 3],
         state: u32,
         stack: Option<(&str, u32)>,
-        data: Option<&crate::schematic::Nbt>,
+        data: Option<&Packed>,
     ) {
         let _ = (stack, data);
         self.place(pos, state);
@@ -953,21 +961,23 @@ pub struct Cannon {
     printing_paper: bool,
 }
 
-/// `MaterialChecklist`: the items the print still needs, in the order first required, and what
-/// the inventories beside the cannon hold of them.
+/// `MaterialChecklist`: the items the print still needs, and what the inventories beside the
+/// cannon hold of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checklist {
-    pub required: Vec<(String, u32)>,
+    pub required: BTreeMap<String, u32>,
     /// `damageRequired`: the uses of damageable items.
-    pub damage_required: Vec<(String, u32)>,
-    pub gathered: Vec<(String, u32)>,
+    pub damage_required: BTreeMap<String, u32>,
+    pub gathered: BTreeMap<String, u32>,
     pub not_loaded: bool,
 }
 
-fn count(list: &mut Vec<(String, u32)>, item: &str, n: u32) {
-    match list.iter_mut().find(|(i, _)| i == item) {
-        Some(e) => e.1 += n,
-        None => list.push((item.to_owned(), n)),
+fn count(list: &mut BTreeMap<String, u32>, item: &str, n: u32) {
+    match list.get_mut(item) {
+        Some(sum) => *sum = sum.saturating_add(n),
+        None => {
+            list.insert(item.to_owned(), n);
+        }
     }
 }
 
@@ -994,23 +1004,17 @@ impl Checklist {
 
     /// `collect`: a stack of a required item is counted as gathered.
     pub fn collect(&mut self, item: &str, n: u32) {
-        if !self.required.iter().any(|(i, _)| i == item)
-            && !self.damage_required.iter().any(|(i, _)| i == item)
-        {
-            return;
-        }
-        match self.gathered.iter_mut().find(|(i, _)| i == item) {
-            Some(e) => e.1 += n,
-            None => self.gathered.push((item.to_owned(), n)),
+        if self.required.contains_key(item) || self.damage_required.contains_key(item) {
+            count(&mut self.gathered, item, n);
         }
     }
 
     /// `getRequiredAmount`: what was required of `item`, and for its damage uses as many items as
     /// `max_damage` points of durability fit them in.
     fn required_amount(&self, item: &str, max_damage: u32) -> u32 {
-        let amount = |list: &[(String, u32)]| list.iter().find(|(i, _)| i == item).map(|e| e.1);
-        amount(&self.required).unwrap_or(0)
-            + amount(&self.damage_required).map_or(0, |n| n.div_ceil(max_damage.max(1)))
+        let uses = self.damage_required.get(item).copied().unwrap_or(0);
+        let consumed = self.required.get(item).copied().unwrap_or(0);
+        consumed.saturating_add(uses.div_ceil(max_damage.max(1)))
     }
 
     /// `createWrittenBook`'s order: the items still missing (with what is missing), then the
@@ -1021,22 +1025,17 @@ impl Checklist {
         name: impl Fn(&str) -> String,
         max_damage: impl Fn(&str) -> u32,
     ) -> (Counts, Counts) {
-        let mut keys: Vec<&str> = self.required.iter().map(|(i, _)| i.as_str()).collect();
-        for (item, _) in &self.damage_required {
-            if !keys.contains(&item.as_str()) {
-                keys.push(item);
-            }
-        }
-        keys.sort_by_key(|i| name(i).to_lowercase());
+        let damaged = self.damage_required.keys();
+        let mut keys: Vec<&str> = (self.required.keys())
+            .chain(damaged.filter(|i| !self.required.contains_key(*i)))
+            .map(String::as_str)
+            .collect();
+        keys.sort_by_cached_key(|i| name(i).to_lowercase());
         let mut missing = Vec::new();
         let mut done = Vec::new();
         for item in keys {
             let n = self.required_amount(item, max_damage(item));
-            let have = self
-                .gathered
-                .iter()
-                .find(|(i, _)| i == item)
-                .map_or(0, |e| e.1);
+            let have = self.gathered.get(item).copied().unwrap_or(0);
             if n > have {
                 missing.push((item.to_owned(), n - have));
             } else {
@@ -1117,13 +1116,19 @@ impl Cannon {
             self.paper = 0.0;
             self.dont_update_checklist = false;
         } else if self.paper >= 1.0 {
-            self.paper = 0.0;
-            if !self.dont_update_checklist {
-                self.update_checklist(w);
-            }
-            self.dont_update_checklist = true;
-            w.write_checklist(&self.checklist);
             self.printing_paper = true;
+            let owner = match &blueprint {
+                Blueprint::Item(Some(d)) => d.owner.as_deref().unwrap_or_default(),
+                _ => "",
+            };
+            if self.dont_update_checklist || w.turn(owner) {
+                self.paper = 0.0;
+                if !self.dont_update_checklist {
+                    self.update_checklist(w);
+                }
+                self.dont_update_checklist = true;
+                w.write_checklist(&self.checklist);
+            }
         } else {
             self.paper += 0.05;
             self.printing_paper = true;
@@ -1223,6 +1228,9 @@ impl Cannon {
             self.state = State::Stopped;
             self.status = Status::SchematicNotPlaced;
             self.init_failed = true;
+            return;
+        }
+        if !w.turn(data.owner.as_deref().unwrap_or_default()) {
             return;
         }
         let loaded = w.load(data);
@@ -1421,16 +1429,18 @@ impl Cannon {
                 Requirement::Damage(item) => (!w.grab_damage(item, true)).then_some(item),
                 Requirement::Empty | Requirement::Invalid => None,
             }
-            .or_else(|| Some(&held.filter(|h| !w.grab_held(h, true))?.item));
-            if let Some(item) = absent {
+            .map(|item| (item, true))
+            .or_else(|| Some((&held.filter(|h| !w.grab_held(h, true))?.item, false)));
+            if let Some((item, next)) = absent {
                 if self.options.skip_missing {
                     self.status = Status::Skipping;
                     if self.missing.is_some() {
                         self.missing = None;
                         self.state = State::Running;
                     }
-                    // Comparing components is slow, so the next entity waits for the next tick.
-                    return !matches!(requirement, Requirement::Stacks(_));
+                    // Comparing components with a full inventory's is slow, so the next block or
+                    // entity waits for the next tick.
+                    return next && !matches!(requirement, Requirement::Stacks(_));
                 }
                 self.missing = Some(item.clone());
                 self.state = State::Paused;
@@ -1734,10 +1744,10 @@ mod tests {
         assert_eq!(done, vec![]);
         assert_eq!(
             c.required,
-            vec![
+            BTreeMap::from([
                 ("minecraft:stone".to_owned(), 3),
                 ("create:super_glue".to_owned(), 1)
-            ]
+            ])
         );
         let mut only = Checklist::default();
         only.require(&Requirement::Damage("create:super_glue".into()));
@@ -1752,11 +1762,11 @@ mod tests {
     fn glue_entity(pos: [f64; 3], rotation: Rotation) -> PlacedEntity {
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([-1.0, 0.0, -0.5])),
                 ("To", doubles([1.0, 1.0, 0.5])),
-            ]),
+            ])),
             pos,
             block_pos: pos.map(|v| v.floor() as i32),
             rotation,
@@ -1780,7 +1790,10 @@ mod tests {
             assert_eq!(glue(turn), Some(Glue::span([10, 64, 19], [10, 64, 20])));
         }
         let mut armor_stand = glue_entity([0.0; 3], Rotation::None);
-        armor_stand.nbt = Nbt::compound([("id", Nbt::String("minecraft:armor_stand".into()))]);
+        armor_stand.nbt = Packed::new(&Nbt::compound([(
+            "id",
+            Nbt::String("minecraft:armor_stand".into()),
+        )]));
         assert_eq!(armor_stand.glue(), None);
         assert_eq!(
             glue_entity([f64::NAN, 0.0, 0.0], Rotation::None).glue(),
@@ -1800,7 +1813,7 @@ mod tests {
         let mut safe = entry(1, false);
         assert_eq!(p.block_data(at, &safe), None);
         safe.safe_nbt = true;
-        assert_eq!(p.block_data(at, &safe), Some(text));
+        assert_eq!(p.block_data(at, &safe), Some(Packed::new(&text)));
         assert_eq!(p.block_data([0; 3], &safe), None);
     }
 
@@ -1994,7 +2007,7 @@ mod tests {
         );
         s.palette[1] = PaletteState::new("minecraft:wall_torch".into(), BTreeMap::new()).unwrap();
         s.palette[2] = PaletteState::new("minecraft:stone".into(), BTreeMap::new()).unwrap();
-        let s = Structure::from_nbt(&s.to_nbt()).unwrap();
+        let s = crate::schematic_file::tests::from_nbt(&s.to_nbt()).unwrap();
         let mut p = Printer::load(&s, [10, 20, 30], Rotation::Clockwise90, Mirror::FrontBack);
         assert_eq!((p.min, p.max), ([-1, 0, -far], [0, 1, 0]));
         assert_eq!(p.at([0, 0, -far]), Some(0), "explicit air is a record");
@@ -2180,6 +2193,9 @@ mod tests {
         items: HashMap<String, u32>,
         blocks: HashMap<[i32; 3], u32>,
         landed_stack: Option<(String, u32)>,
+        busy: bool,
+        book: bool,
+        written: u32,
         structure: Structure,
         entries: Vec<Entry>,
         entities: Vec<(Requirement, PlacedEntity)>,
@@ -2216,6 +2232,15 @@ mod tests {
         }
         fn creative_crate(&mut self) -> bool {
             false
+        }
+        fn turn(&mut self, _: &str) -> bool {
+            !self.busy
+        }
+        fn book_input(&mut self) -> bool {
+            self.book
+        }
+        fn write_checklist(&mut self, _: &Checklist) {
+            self.written += 1;
         }
         fn load(&mut self, d: &SchematicData) -> Loaded {
             self.loads += 1;
@@ -2259,7 +2284,7 @@ mod tests {
             pos: [i32; 3],
             state: u32,
             stack: Option<(&str, u32)>,
-            _data: Option<&crate::schematic::Nbt>,
+            _data: Option<&Packed>,
         ) {
             self.landed_stack = stack.map(|(item, count)| (item.to_owned(), count));
             self.place(pos, state);
@@ -2293,6 +2318,9 @@ mod tests {
             items: HashMap::from([("item5".to_owned(), 64)]),
             blocks: HashMap::new(),
             landed_stack: None,
+            busy: false,
+            book: false,
+            written: 0,
             structure: s,
             entries: vec![entry(5, false)],
             entities: Vec::new(),
@@ -2389,13 +2417,76 @@ mod tests {
             (c, f)
         };
         let (c, f) = shoot(2, "gem");
-        assert_eq!(c.checklist.required[1], ("gem".to_owned(), 2));
+        assert_eq!(c.checklist.required["gem"], 2);
         assert_eq!((f.items["item5"], f.items["gem"]), (0, 0));
         assert!(c.flying[0].data.is_some());
         let (c, f) = shoot(1, "gem");
         assert_eq!(c.missing.as_deref(), Some("gem"));
         assert_eq!((f.items["item5"], f.items["gem"]), (1, 1));
         assert!(c.flying.is_empty());
+    }
+
+    #[test]
+    fn one_absent_held_item_is_looked_for_a_tick() {
+        let mut f = fake(5);
+        f.items = HashMap::from([("item5".to_owned(), 9)]);
+        let options = Options {
+            skip_missing: true,
+            ..Options::default()
+        };
+        let mut c = Cannon::new([0, 0, 0], options);
+        c.tick(1, &mut f);
+        let printer = &mut c.loaded.as_mut().unwrap().printer;
+        for x in 0..5 {
+            let held = Held {
+                item: "gem".to_owned(),
+                count: 1,
+                like: Like::Item,
+            };
+            printer.held.insert([x, 0, 0], held);
+        }
+        c.configure(2, Configure::Play);
+        let mut targets = Vec::new();
+        for now in 2..5 {
+            c.tick(now, &mut f);
+            assert_eq!(
+                (c.status, c.next_wake(now)),
+                (Status::Skipping, Some(now + 1))
+            );
+            targets.push(c.loaded.as_ref().unwrap().printer.current[0]);
+        }
+        assert_eq!(targets, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_cannon_waits_for_its_turn_to_load_and_to_check_materials() {
+        let mut f = fake(1);
+        f.busy = true;
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        assert!(c.loaded.is_none() && f.blueprint != Blueprint::Empty);
+        assert_eq!(c.next_wake(1), Some(2));
+        f.busy = false;
+        c.tick(2, &mut f);
+        assert_eq!(c.status, Status::Ready);
+        (f.busy, f.book) = (true, true);
+        for now in 3..40 {
+            c.tick(now, &mut f);
+            assert_eq!(c.next_wake(now), Some(now + 1));
+        }
+        assert_eq!(f.written, 0);
+        f.busy = false;
+        c.tick(40, &mut f);
+        assert_eq!(f.written, 1);
+    }
+
+    #[test]
+    fn a_checklist_holds_any_amounts_a_file_names() {
+        let mut c = Checklist::default();
+        for _ in 0..3 {
+            c.require(&Requirement::Items(vec![("gem".into(), i32::MAX as u32)]));
+        }
+        assert_eq!(c.required["gem"], u32::MAX);
     }
 
     #[test]
@@ -2423,11 +2514,11 @@ mod tests {
     fn a_glue_box_from_a_file_is_cropped_to_the_print_before_it_is_placed() {
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         let huge = |pos: [f64; 3], to: [f64; 3], rotation| PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([-to[0]; 3])),
                 ("To", doubles(to)),
-            ]),
+            ])),
             pos,
             block_pos: [0; 3],
             rotation,
@@ -2471,7 +2562,7 @@ mod tests {
         f.structure.entities.push(crate::schematic::EntityInfo {
             pos: [1.0, 0.0, 0.5],
             block_pos: [1, 0, 0],
-            nbt: glue.nbt.clone(),
+            nbt: glue.nbt.unpack(),
         });
         f.entities.push((
             Requirement::Damage("create:super_glue".into()),
@@ -2482,7 +2573,7 @@ mod tests {
         c.tick(1, &mut f);
         assert_eq!(
             c.checklist.damage_required,
-            vec![("create:super_glue".to_owned(), 1)]
+            BTreeMap::from([("create:super_glue".to_owned(), 1)])
         );
         c.configure(2, Configure::Play);
         run(&mut c, &mut f, 2, 200);
@@ -2498,7 +2589,7 @@ mod tests {
         f.structure.entities.push(crate::schematic::EntityInfo {
             pos: [0.0, 0.0, 0.5],
             block_pos: [0, 0, 0],
-            nbt: glue.nbt.clone(),
+            nbt: glue.nbt.unpack(),
         });
         f.entities
             .push((Requirement::Damage("create:super_glue".into()), glue));
@@ -2558,22 +2649,19 @@ mod tests {
             ),
         ];
         let boxed = [("minecraft:container", inside)];
-        let mut nbt = stand(&[
-            ("Passengers", Nbt::List(vec![stand(&[])])),
-            (
-                "equipment",
-                Nbt::compound([
-                    ("mainhand", saved("diamond_block", 64, &[])),
-                    ("offhand", saved("shulker_box", 1, &boxed)),
-                    ("head", saved("helmet", 1, &worn)),
-                    ("chest", saved("made:up", 64, &[])),
-                    ("legs", saved("stick", 100, &[])),
-                    ("feet", saved("minecraft:air", 1, &[])),
-                    ("body", saved("diamond", 64, &[])),
-                    ("pocket", saved("diamond", 64, &[])),
-                ]),
-            ),
-        ]);
+        let mut nbt = stand(&[(
+            "equipment",
+            Nbt::compound([
+                ("mainhand", saved("diamond_block", 64, &[])),
+                ("offhand", saved("shulker_box", 1, &boxed)),
+                ("head", saved("helmet", 1, &worn)),
+                ("chest", saved("made:up", 64, &[])),
+                ("legs", saved("stick", 100, &[])),
+                ("feet", saved("minecraft:air", 1, &[])),
+                ("body", saved("diamond", 64, &[])),
+                ("pocket", saved("diamond", 64, &[])),
+            ]),
+        )]);
         let Requirement::Stacks(stacks) = entity_requirement(&mut nbt, read) else {
             panic!("not printed")
         };
@@ -2651,7 +2739,7 @@ mod tests {
                 nbt: nbt.clone(),
             });
             let placed = PlacedEntity {
-                nbt,
+                nbt: Packed::new(&nbt),
                 ..glue_entity([10.5, 0.0, 0.5], Rotation::None)
             };
             f.entities.push((requirement, placed));
@@ -2663,7 +2751,7 @@ mod tests {
             };
             let mut c = Cannon::new([0, 0, 0], options);
             c.tick(1, &mut f);
-            assert!(c.checklist.required.contains(&("sword".into(), 8)));
+            assert_eq!(c.checklist.required["sword"], 8);
             c.configure(2, Configure::Play);
             run(&mut c, &mut f, 2, 200);
             (c.status, f.placed_entities.len(), f.items["sword"])
