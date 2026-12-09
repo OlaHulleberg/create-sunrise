@@ -1283,7 +1283,10 @@ mod tests {
         let s = Schedule {
             entries: vec![
                 // The stay is the second group's, the first made only of delays: 2 + 3 ticks.
-                Entry::station("A", vec![vec![Condition::Powered], vec![delay(2), delay(3)]]),
+                Entry::station(
+                    "A",
+                    vec![vec![Condition::Powered], vec![delay(2), delay(3)]],
+                ),
                 Entry::station("B", vec![vec![Condition::Powered, delay(4)]]),
             ],
             cyclic: true,
