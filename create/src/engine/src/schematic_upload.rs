@@ -70,8 +70,8 @@ pub struct Now {
 /// Why an upload doesn't begin.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The player has an upload, or was refused just now; the table has one; or the server has
-    /// [`MAX_UPLOADS`].
+    /// The player's last file waits for its turn, or was refused just now; the table has an
+    /// upload; or the server has [`MAX_UPLOADS`].
     Busy,
     Name,
     Empty,
@@ -156,7 +156,8 @@ impl<M> Uploads<M> {
         &self.active
     }
 
-    /// `handleNewUpload`. `portable` is the caller's own check of the file's name.
+    /// `handleNewUpload`. `portable` is the caller's own check of the file's name. The client
+    /// dropped what it was still sending, so that upload ends.
     pub fn begin(
         &mut self,
         (player, owner): (u128, &str),
@@ -166,6 +167,7 @@ impl<M> Uploads<M> {
         menu: M,
         now: Now,
     ) -> Result<(), Refusal> {
+        self.active.retain(|u| u.player != player || u.finished);
         self.rests.retain(|_, until| *until > now.tick);
         if self.rests.contains_key(&player)
             || self.active.len() >= MAX_UPLOADS
@@ -545,16 +547,34 @@ mod tests {
     }
 
     #[test]
-    fn a_player_and_a_table_have_one_upload_and_the_server_a_bounded_number() {
+    fn a_player_s_next_upload_replaces_the_one_still_coming() {
         let mut u = Uploads::default();
         begin(&mut u, 1, 5, 0).unwrap();
         u.write(1, 7, &[1, 2], at(0)).unwrap();
-        let mut again =
-            |player, table| u.begin((player, "B"), (8, 5, "b.nbt"), |_| true, table, (), at(0));
-        assert_eq!(again(1, (0, [9; 3])), Err(Refusal::Busy));
-        assert_eq!(again(2, (0, [1, 64, 0])), Err(Refusal::Busy));
-        assert_eq!(again(2, (1, [1, 64, 0])), Ok(()));
-        assert_eq!((u.active().len(), u.active()[0].progress()), (2, 400));
+        let again = |u: &mut Uploads<()>, id, size| {
+            u.begin((1, "Alex"), (id, size, "b.nbt"), |_| true, TABLE, (), at(0))
+        };
+        assert_eq!(again(&mut u, 8, 1), Ok(()));
+        assert_eq!(fault(u.write(1, 7, &[3], at(0))), None);
+        assert_eq!((u.active().len(), u.active()[0].progress()), (1, 0));
+        u.write(1, 8, &[1], at(0)).unwrap();
+        u.finish(1, 8, at(0)).unwrap();
+        assert_eq!(again(&mut u, 9, 1), Err(Refusal::Busy));
+        assert_eq!(u.active()[0].whole(), Some(&[1][..]));
+
+        u.end(1);
+        assert_eq!(again(&mut u, 10, 5), Ok(()));
+        assert_eq!(again(&mut u, 11, 0), Err(Refusal::Empty));
+        assert!(u.active().is_empty());
+    }
+
+    #[test]
+    fn a_table_has_one_upload_and_the_server_a_bounded_number() {
+        let mut u = Uploads::default();
+        begin(&mut u, 1, 5, 0).unwrap();
+        let mut other = |table| u.begin((2, "B"), (8, 5, "b.nbt"), |_| true, table, (), at(0));
+        assert_eq!(other((0, [1, 64, 0])), Err(Refusal::Busy));
+        assert_eq!(other((1, [1, 64, 0])), Ok(()));
         for player in 3..=MAX_UPLOADS as u128 {
             begin(&mut u, player, 5, 0).unwrap();
         }

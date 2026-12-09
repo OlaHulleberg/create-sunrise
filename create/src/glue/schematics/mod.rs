@@ -29,7 +29,7 @@
 //! and links, and copycats; not a chest's items). Then `setPlacedBy` runs with the launched stack
 //! but no player.
 //!
-//! Table and instant uploads keep the player's latest schematics in the mod's game data folder
+//! Table (`upload`) and instant uploads keep the player's latest schematics in the mod's game data folder
 //! (`ServerSchematicLoader`, `maxSchematics`).
 //!
 //! Schematic palette entries use the state's redstone conduction. Where it needs a block entity
