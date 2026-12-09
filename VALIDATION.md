@@ -13,6 +13,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## One changed slot of a large vault (branch `fix/vault-slot-cost`), in game on Dev `814d486`
+
+After a slot changed, each of the vault's blocks read the whole vault again for its comparators. Now the vault is read
+once after the tick, and a change itself reads only the block it happened in.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked`, and with `-p create-engine` | Pass (614 glue tests, 1 new; 1490 + 1) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/` | Its checks | Not run on this branch, which doesn't touch them |
+
+Dedicated server with a separate client, headless, a 3x3x9 vault and no cannon. Times come from test builds that logged
+them; "before" is `f717904f`.
+
+| One slot changed | Before | Now |
+|---|---|---|
+| 285 written books of 100 full pages | 25 to 35 ms at the change, 2.4 to 2.8 s after the tick | Under 1 ms, then 33 to 43 ms over nine changes; 92 ms once |
+| 1620 stacks of cobblestone | 28 ms | 1.6 ms |
+| Empty | 13 ms | 1.5 ms |
+
+Comparators at two of the vault's blocks gave the same power before and after: 0 empty, 1 with one stone, 0 again, 15
+full, 14 with one stone among the cobblestone, and 15 for each half once the vault was cut in two.
+
 ## What a cannon beside a full vault and an instant save cost (branch `fix/schematic-costs`), in game on Dev `814d486`
 
 A cannon reads the inventories beside it once a tick, and again after it took something. It remembers where each item
@@ -38,6 +62,7 @@ and prints were taken on the branch's first commit, the rows marked * on the las
 | "Skip missing", 5000 diorite, 1620 stacks of cobblestone | 338 to 343 ms a tick | Under 3 ms |
 | "Skip missing", 5000 diorite, books | 13 to 30 s a tick | 28 to 29 ms |
 | Placards that want another book, books | 66 to 69 ms a tick | 35 to 37 ms |
+| "Skip missing", 5000 belt starts, 1620 stacks of shafts and no connector | 287 to 303 ms a tick on the branch's earlier commits | 3 ms, with the same change in a reviewer's build |
 | Instant save, 1.2 million blocks | 2.5 s, memory to 2452 MB, refused | 7 ms, no more memory, refused |
 | Instant save, about 4 million blocks | 8.4 s, memory to 6063 MB, refused | 7 ms, no more memory, refused |
 | Instant save, 257x201x257, nearly all air | 3.6 s | 2 ms |

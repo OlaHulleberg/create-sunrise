@@ -27,7 +27,7 @@ use create_engine::comparator as cmp;
 use create_engine::network::Place;
 use create_engine::parts::StateInfo;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Whether the packages port answers for `b`.
 fn packaged(b: Block) -> bool {
@@ -48,9 +48,16 @@ pub(super) fn register(r: &mut dyn Registrar) {
     }
 }
 
+/// A slot's count and its stack's max stack size.
+type SlotLevel = Option<(u32, u32)>;
+type Slots = Vec<SlotLevel>;
+
 thread_local! {
     /// The level last read of each slot block's items, by level and position.
     static LEVELS: RefCell<HashMap<(usize, [i32; 3]), u8>> = RefCell::new(HashMap::new());
+    /// The slots last read of each vault block.
+    static VAULTS: RefCell<HashMap<(usize, [i32; 3]), Slots>> =
+        RefCell::new(HashMap::new());
     /// Blocks asked for before their slots were read, and blocks whose contents changed: read
     /// (and their detectors told) after the level's tick.
     static TOUCHED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
@@ -59,6 +66,7 @@ thread_local! {
 /// Forgets every reading (the world closed).
 pub(super) fn forget() {
     LEVELS.with_borrow_mut(HashMap::clear);
+    VAULTS.with_borrow_mut(HashMap::clear);
     TOUCHED.with_borrow_mut(Vec::clear);
 }
 
@@ -138,19 +146,41 @@ fn typed(dim: usize, pos: [i32; 3], block: Block, info: &StateInfo) -> Option<Ty
     })
 }
 
-/// The output of the slot block `block` at `pos`, from its slots.
-fn slots_level(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
-    let dim = lv.dim;
-    // `calcRedstoneFromInventory` over the slots `range` of each block, 64 to a slot.
-    let inventory = |lv: &ServerLevel<'_>, blocks: &[[i32; 3]], range: std::ops::Range<usize>| {
-        let mut slots = Vec::with_capacity(blocks.len() * range.len());
-        for &p in blocks {
-            for i in range.clone() {
-                slots.push(slot_stack(lv, p, i as u32).map(|s| (s.count(), max_stack(lv, &s))));
-            }
+/// The output of a vault of `blocks`. Those `again` picks have their slots read by `read`; the
+/// others as they were last: reading a slot copies all its item holds.
+fn vault_level(
+    dim: usize,
+    blocks: &[[i32; 3]],
+    mut again: impl FnMut([i32; 3]) -> bool,
+    read: impl Fn([i32; 3]) -> Slots,
+) -> i32 {
+    for &p in blocks {
+        if again(p) || !VAULTS.with_borrow(|v| v.contains_key(&(dim, p))) {
+            let slots = read(p);
+            VAULTS.with_borrow_mut(|v| v.insert((dim, p), slots));
         }
-        cmp::inventory(slots, 64)
+    }
+    VAULTS.with_borrow(|v| {
+        let slots = blocks.iter().filter_map(|p| v.get(&(dim, *p)));
+        cmp::inventory(slots.flatten().copied(), 64)
+    })
+}
+
+/// The output of the slot block `block` at `pos`, from its slots; `again`: [`vault_level`].
+fn slots_level(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: Block,
+    again: impl FnMut([i32; 3]) -> bool,
+) -> i32 {
+    let dim = lv.dim;
+    let read = |lv: &ServerLevel<'_>, pos, range: std::ops::Range<usize>| -> Slots {
+        range
+            .map(|i| slot_stack(lv, pos, i as u32).map(|s| (s.count(), max_stack(lv, &s))))
+            .collect()
     };
+    // `calcRedstoneFromInventory` over the slots `range`, 64 to a slot.
+    let inventory = |lv: &ServerLevel<'_>, range| cmp::inventory(read(lv, pos, range), 64);
     // `DepotBehaviour.getPresentStackSize`: the held stack and the outputs.
     let present = |lv: &ServerLevel<'_>| -> u32 {
         (0..create_engine::depot::SLOTS as u32)
@@ -163,7 +193,9 @@ fn slots_level(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
             let blocks = try_with_world(|w| w.dims[dim].vaults.inventory(pos))
                 .flatten()
                 .unwrap_or_else(|| vec![pos]);
-            inventory(lv, &blocks, 0..create_engine::vault::SLOTS)
+            vault_level(dim, &blocks, again, |p| {
+                read(lv, p, 0..create_engine::vault::SLOTS)
+            })
         }
         Block::WeightedEjector => {
             let max = try_with_world(|w| {
@@ -181,22 +213,24 @@ fn slots_level(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) -> i32 {
             let held = slot_stack(lv, pos, 0).map_or(64, |s| max_stack(lv, &s));
             cmp::depot(present(lv), held)
         }
-        Block::Basin => inventory(lv, &[pos], create_engine::basin::INPUTS),
-        b if create_engine::dye::is_toolbox(b) => {
-            inventory(lv, &[pos], 0..create_engine::toolbox::STORED)
-        }
+        Block::Basin => inventory(lv, create_engine::basin::INPUTS),
+        b if create_engine::dye::is_toolbox(b) => inventory(lv, 0..create_engine::toolbox::STORED),
         _ => 0,
     }
 }
 
 /// The output of the Create block at `pos` of `lv` that has one, as its class computes it,
-/// reading its slots; None for any other block.
-fn analog_level(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<i32> {
+/// reading its slots (`again`: [`vault_level`]); None for any other block.
+fn analog_level(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    again: impl FnMut([i32; 3]) -> bool,
+) -> Option<i32> {
     let (block, info) = super::block_at(lv, pos)?;
     match typed(lv.dim, pos, block, &info)? {
         Typed::Level(l) => Some(l),
         Typed::Slots => {
-            let level = slots_level(lv, pos, block).clamp(0, 15) as u8;
+            let level = slots_level(lv, pos, block, again).clamp(0, 15) as u8;
             LEVELS.with_borrow_mut(|m| m.insert((lv.dim, pos), level));
             Some(i32::from(level))
         }
@@ -263,7 +297,7 @@ impl BlockPart for ContentsBlock {
         let dim = lv.dim;
         TOUCHED.with_borrow_mut(|t| t.push((dim, pos)));
         if cmp::has_analog_output(block) && !packaged(block) {
-            analog_level(&mut lv, pos);
+            analog_level(&mut lv, pos, |p| p == pos);
         }
     }
 }
@@ -292,13 +326,14 @@ pub(super) fn take_touched(lv: &mut ServerLevel<'_>) {
 /// A block of `dim` changed: its slots' level is read again when asked.
 pub(super) fn block_changed(dim: usize, pos: [i32; 3]) {
     LEVELS.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    VAULTS.with_borrow_mut(|m| m.remove(&(dim, pos)));
 }
 
 /// A column left: its readings go.
 pub(super) fn column_unloaded(dim: usize, chunk: [i32; 2]) {
-    LEVELS.with_borrow_mut(|m| {
-        m.retain(|(d, p), _| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk);
-    });
+    let stays = |(d, p): &(usize, [i32; 3])| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk;
+    LEVELS.with_borrow_mut(|m| m.retain(|at, _| stays(at)));
+    VAULTS.with_borrow_mut(|m| m.retain(|at, _| stays(at)));
 }
 
 /// Comparators, last in a level's tick.
@@ -331,11 +366,12 @@ fn tick_comparators(lv: &mut ServerLevel<'_>) {
     .flatten() else {
         return;
     };
+    let mut read = HashSet::new();
     for pos in blocks {
         if !lv.is_loaded(pos) {
             continue;
         }
-        let Some(level) = analog_level(lv, pos) else {
+        let Some(level) = analog_level(lv, pos, |p| read.insert(p)) else {
             continue;
         };
         let level = level.clamp(0, 15) as u8;
@@ -389,6 +425,32 @@ mod tests {
                 presence: Vec::new(),
             },
         )
+    }
+
+    #[test]
+    fn a_vault_reads_the_slots_of_changed_blocks_and_after_a_tick_each_once() {
+        use std::cell::Cell;
+        let blocks: Vec<[i32; 3]> = (0..81).map(|x| [x, 64, 0]).collect();
+        let (reads, count) = (Cell::new(0), Cell::new(0));
+        let level = |again: &mut dyn FnMut([i32; 3]) -> bool| {
+            let level = vault_level(0, &blocks, again, |_| {
+                reads.set(reads.get() + 1);
+                vec![(count.get() > 0).then(|| (count.get(), 64)); 20]
+            });
+            (level, reads.take())
+        };
+        assert_eq!(level(&mut |_| false), (0, 81));
+        count.set(64);
+        assert_eq!(level(&mut |p| p == blocks[3]), (1, 1));
+        let mut read = HashSet::new();
+        assert_eq!(level(&mut |p| read.insert(p)), (15, 81));
+        assert_eq!(level(&mut |p| read.insert(p)), (15, 0));
+        column_unloaded(0, [0, 0]);
+        assert_eq!(level(&mut |_| false), (15, 16));
+        block_changed(0, blocks[5]);
+        assert_eq!(level(&mut |_| false), (15, 1));
+        forget();
+        assert_eq!(level(&mut |_| false), (15, 81));
     }
 
     #[test]
