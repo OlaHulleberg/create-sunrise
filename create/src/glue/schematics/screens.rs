@@ -76,6 +76,7 @@ thread_local! {
 
 pub(super) fn reset() {
     SETTINGS.set(false);
+    PROGRESS.set([0.0; 3]);
 }
 
 /// A button: its id, `[x, y]` in the window, its icon in `icons.png`.
@@ -476,20 +477,33 @@ pub(super) fn table_screen() -> MenuScreenLayout {
 thread_local! {
     /// The schematic chosen in the list (`SelectionScrollInput`'s state).
     static CHOSEN: Cell<usize> = const { Cell::new(0) };
+    /// The progress the server gave, and the bar's this tick and the one before
+    /// (`progress`, `chasingProgress`, `lastChasingProgress`).
+    static PROGRESS: Cell<[f32; 3]> = const { Cell::new([0.0; 3]) };
 }
 
-/// The upload button's menu id: this plus the chosen schematic's place in the list.
-pub(super) const UPLOAD: i32 = 100;
+/// `SchematicTableScreen.containerTick`'s chase.
+pub(super) fn table_tick() {
+    let [to, bar, _] = PROGRESS.get();
+    PROGRESS.set([to, bar + (to - bar) * 0.5, bar]);
+}
+
+/// The table's upload as its menu data has it (`isUploading`, `uploadingProgress`).
+fn uploading(data: &[i32]) -> Option<f32> {
+    let thousandths = get(data, 0).checked_sub(1).filter(|p| *p >= 0)?;
+    Some(thousandths as f32 / 1000.0)
+}
 
 /// The table's screen (`SchematicTableScreen.renderBg` and its widgets): the list of the
-/// schematics saved, the upload button and the progress (whole once the output holds one).
+/// client's schematics, the upload button and the progress (whole once the output holds one). Only
+/// the client sending a file knows its name.
 pub(super) fn draw_table(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
+    pos: Option<[i32; 3]>,
     data: &[i32],
     origin: [f32; 2],
 ) {
-    let _ = data;
     let [x, y] = origin;
     let tr = |key: &str, fallback: &str| host.translate(key).unwrap_or_else(|| fallback.to_owned());
     draw.sprite(
@@ -506,9 +520,18 @@ pub(super) fn draw_table(
         [x, y, 214.0, 85.0],
         None,
     );
-    let files = super::body::client_table_files(host);
-    let finished = output_filled(host);
-    let title = if finished {
+    let files = super::body::table_files(&host.instance_dir());
+    let uploading = uploading(data);
+    let finished = slot_filled(host, 1);
+    let busy = uploading.is_some() || finished;
+    PROGRESS.set(match uploading {
+        _ if finished => [1.0; 3],
+        Some(to) => [to, PROGRESS.get()[1], PROGRESS.get()[2]],
+        None => [0.0; 3],
+    });
+    let title = if uploading.is_some() {
+        tr("create.gui.schematicTable.uploading", "Uploading...")
+    } else if finished {
         tr("create.gui.schematicTable.finished", "Upload Finished!")
     } else {
         tr("create.gui.schematicTable.title", "Schematic Table")
@@ -528,20 +551,24 @@ pub(super) fn draw_table(
         draw.text(&none, [x + 54.0, y + 26.0], 0xFFD3_D3D3, true);
     } else {
         let i = CHOSEN.get().min(files.len() - 1);
-        let colour = if finished { 0xFFCC_DDFF } else { 0xFFFF_FFFF };
-        draw.text(&files[i].label(), [x + 51.0, y + 2.0 + 26.0], colour, true);
+        let colour = if busy { 0xFFCC_DDFF } else { 0xFFFF_FFFF };
+        let label = match uploading {
+            Some(_) => super::upload::sending(pos).unwrap_or_default(),
+            None => files[i].clone(),
+        };
+        draw.text(&label, [x + 51.0, y + 2.0 + 26.0], colour, true);
     }
-    if finished {
-        draw.sprite(
-            "create:gui/schematics",
-            [10.0, 224.0, 84.0, 16.0],
-            [x + 70.0, y + 59.0, 84.0, 16.0],
-            None,
-        );
-    }
+    let [_, bar, last] = PROGRESS.get();
+    let w = (84.0 * (last + (bar - last) * crate::glue::stock::keeper::partial_tick())).floor();
+    draw.sprite(
+        "create:gui/schematics",
+        [10.0, 224.0, w, 16.0],
+        [x + 70.0, y + 59.0, w, 16.0],
+        None,
+    );
     let cursor = host.cursor();
     let r = [x + 44.0, y + 2.0 + 56.0, 18.0, 18.0];
-    let bg = if finished {
+    let bg = if busy {
         90.0
     } else if inside(cursor, r) {
         18.0
@@ -563,35 +590,39 @@ pub(super) fn draw_table(
     }
 }
 
-/// Whether the table's output slot holds a schematic (`menu.getSlot(1).hasItem()`), read from
-/// the open menu.
-fn output_filled(host: &dyn ClientHost) -> bool {
+/// Whether slot `slot` of the open menu holds something (`menu.getSlot(slot).hasItem()`).
+fn slot_filled(host: &dyn ClientHost, slot: usize) -> bool {
     host.local_player()
         .and_then(|p| p.container_menu(host))
-        .and_then(|m| m.slot(host, 1))
+        .and_then(|m| m.slot(host, slot))
         .flatten()
         .is_some()
 }
 
-/// The upload button pressed: the chosen schematic's place in the list.
-pub(super) fn click_table(host: &dyn ClientHost, at: [f32; 2]) -> Option<i32> {
-    if !inside(at, [44.0, 58.0, 18.0, 18.0]) || output_filled(host) {
-        return None;
-    }
-    let files = super::body::client_table_files(host);
-    if files.is_empty() {
-        return None;
+/// The upload button pressed: the chosen schematic is sent, if the table can take it.
+pub(super) fn click_table(
+    host: &dyn ClientHost,
+    pos: Option<[i32; 3]>,
+    data: &[i32],
+    at: [f32; 2],
+) {
+    if !inside(at, [44.0, 58.0, 18.0, 18.0]) || uploading(data).is_some() || slot_filled(host, 1) {
+        return;
     }
     host.play_local_sound(
         &crate::platform::SoundPlay::ui("minecraft:ui.button.click"),
         0,
     );
-    Some(UPLOAD + CHOSEN.get().min(files.len() - 1) as i32)
+    let mut files = super::body::table_files(&host.instance_dir());
+    if slot_filled(host, 0) && !files.is_empty() {
+        let i = CHOSEN.get().min(files.len() - 1);
+        super::upload::ask(files.swap_remove(i), pos);
+    }
 }
 
 /// The wheel over the list chooses the schematic (`SelectionScrollInput`).
 pub(super) fn scroll_table(host: &dyn ClientHost, up: bool) {
-    let n = super::body::client_table_files(host).len();
+    let n = super::body::table_files(&host.instance_dir()).len();
     if n == 0 {
         return;
     }
@@ -604,7 +635,7 @@ pub(super) fn tooltip_table(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec
     if !inside(at, [45.0, 21.0, 139.0, 18.0]) {
         return;
     }
-    let files = super::body::client_table_files(host);
+    let files = super::body::table_files(&host.instance_dir());
     if files.is_empty() {
         return;
     }
@@ -615,9 +646,9 @@ pub(super) fn tooltip_table(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec
     let chosen = CHOSEN.get().min(files.len() - 1);
     for (i, f) in files.iter().enumerate() {
         lines.push(if i == chosen {
-            (Text::literal(format!("-> {}", f.label())), 0xFFFF_FFFF)
+            (Text::literal(format!("-> {}", f)), 0xFFFF_FFFF)
         } else {
-            (Text::literal(format!("> {}", f.label())), 0xFFAA_AAAA)
+            (Text::literal(format!("> {}", f)), 0xFFAA_AAAA)
         });
     }
     let mut italic = TextStyle::default();
@@ -676,7 +707,6 @@ mod tests {
             MODE - 1,
             MODE + 4,
             CONFIRM + 1,
-            UPLOAD,
         ] {
             assert_eq!(CannonAction::decode(id), None);
         }

@@ -832,7 +832,7 @@ fn too_large_parts(size: u64) -> [(&'static str, &'static str, String); 2] {
 }
 
 /// The two lines as chat text, translated.
-fn too_large_lines(size: u64) -> [Text; 2] {
+pub(super) fn too_large_lines(size: u64) -> [Text; 2] {
     too_large_parts(size)
         .map(|(key, _, rest)| Text::translate(key, Vec::new()).append(Text::literal(rest)))
 }

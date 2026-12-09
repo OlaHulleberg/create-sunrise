@@ -3,6 +3,10 @@
     {
       "type": "minecraft:single",
       "resource": "create:map/decorations/station"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:gui/icons"
     }
   ]
 }
