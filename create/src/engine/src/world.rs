@@ -14484,6 +14484,51 @@ mod tests {
         );
     }
 
+    /// Another mod's chain drive whose block entity loads with its chunk tells Create's drives
+    /// beside it, as a placed one does; a chain that was saved whole is left as it was, as a load
+    /// in Java shapes nothing.
+    #[test]
+    fn another_mods_drive_loading_leaves_a_saved_chain_as_it_was() {
+        use crate::chain::Part as P;
+        use crate::kinetics::{Axis, Chain, Part};
+        let (mut w, id) = chain_world();
+        let addon = [0, 64, 1];
+        let chain = |positive, negative| Part {
+            chain: Some(Chain {
+                along: Axis::Z,
+                positive,
+                negative,
+                modifier: 1.0,
+            }),
+            ..Part::shaft(Axis::X)
+        };
+        // Create's drives north (starting the chain) and south (ending it) of the addon's, in
+        // the middle; then the addon's on its own between two of Create's on another axis.
+        w.block_changed(
+            0,
+            [0, 64, 0],
+            0,
+            id("create:encased_chain_drive", Axis::X, false, P::Start),
+        );
+        w.block_changed(
+            0,
+            [0, 64, 2],
+            0,
+            id("create:encased_chain_drive", Axis::X, false, P::End),
+        );
+        w.block_changed(
+            0,
+            [5, 64, 0],
+            0,
+            id("create:encased_chain_drive", Axis::X, false, P::Start),
+        );
+        let _ = w.take_chain_shapes(0);
+        w.set_addon_part(0, addon, Some(chain(true, true)));
+        assert!(w.take_chain_shapes(0).is_empty());
+        w.set_addon_part(0, [5, 64, 1], Some(chain(false, true)));
+        assert!(w.take_chain_shapes(0).is_empty());
+    }
+
     #[test]
     fn committed_known_shape_change_keeps_the_written_state_without_reshaping_the_chain() {
         use crate::{chain::Part, kinetics::Axis};
