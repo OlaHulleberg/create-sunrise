@@ -16,18 +16,24 @@ the builds named in their headings.
 ## Addon API: `acts_as` for Create's kinetic machines (branch `addon-api-machines-kinetic`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and
-plough. Checked against Create's source (`mc1.21.1/dev`, `1526635`), each place that tests these blocks:
+plough. Checked against Create's source at the pin, `b62e837` (`mc1.21.1/dev`; first read at `1526635`, which differs
+from the pin in none of the code below: of the files these checks read, only the basin's output stack limit changed),
+each place that tests these blocks:
 
-| Upstream check | Kind | What the port does for a block acting as Create's |
+| Upstream check (at `b62e837`) | Kind | What the port does for a block acting as Create's |
 |---|---|---|
-| `DrillBlock.PlacementHelper` (`AllBlocks.MECHANICAL_DRILL::isIn` / `::has`) | exact | Nothing: the port has no drill placement helper at all (older gap, below) |
-| `BlockMovementChecksImpl.isNotSupportiveFallback`: `AllBlocks.MECHANICAL_DRILL.has` | exact | Not Create's drill: it pushes the block it faces, as upstream's subclass (was so already, by name; the draft's guide said the opposite and is fixed) |
-| `isNotSupportiveFallback` and `isBlockAttachedTowardsFallback`: `instanceof AttachedActorBlock` | class | **Fixed:** a harvester or plough hangs on to the block behind it and pushes nothing in front. Before, read by name, it did neither, so it rode a contraption only when glued |
-| `AttachedActorBlock.getStateForPlacement`: `instanceof AttachedActorBlock` behind the clicked face | class | Nothing: the port's placement never copies that facing, for Create's own either (older gap, below) |
-| `MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)` | the block's own item | **Fixed:** contraption controls turn the block off by its own item, not Create's |
-| `ContraptionControlsBlockEntity`'s filter: `#create:contraption_controlled` | tag | **Fixed:** the filter takes any item in the tag. It was a fixed list of Create's 23, which refused every other mod's |
-| `BasinBlockEntity`: `instanceof MechanicalMixerBlockEntity`, `BasinOperatingBlockEntity`; `BasinBlock` likewise | block entity class | The same as Create's (the glue reads the block's Create facts) |
-| JEI catalysts, advancements' icons, ponder tags, recipe generation, `RemapHelper`, game tests | display or data | Not ported, or not about the block in the world |
+| `DrillBlock.PlacementHelper` (`AllBlocks.MECHANICAL_DRILL::isIn` / `::has`, `DrillBlock.java:170`, `:175`) | exact | Nothing: the port has no drill placement helper at all (older gap, below) |
+| `BlockMovementChecksImpl.isNotSupportiveFallback`: `AllBlocks.MECHANICAL_DRILL.has` (`:344`) | exact | Not Create's drill: it pushes the block it faces, as upstream's subclass (was so already, by name; the draft's guide said the opposite and is fixed) |
+| `isNotSupportiveFallback` and `isBlockAttachedTowardsFallback`: `instanceof AttachedActorBlock` (`:355`, `:304`) | class | **Fixed:** a harvester or plough hangs on to the block behind it and pushes nothing in front. Before, read by name, it did neither, so it rode a contraption only when glued. (`:355` leaves out `AllBlocks.MECHANICAL_ROLLER` alone, so a roller of another mod must not read as Create's roller there when rollers come: noted at `class_name`) |
+| `AttachedActorBlock.getStateForPlacement`: `instanceof AttachedActorBlock` behind the clicked face (`:75`) | class | Nothing: the port's placement never copies that facing, for Create's own either (older gap, below) |
+| `MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)` (`:59`), matched by `ContraptionControlsMovement.isSameFilter` (`:44`) | the block's own item | **Fixed:** contraption controls turn the block off by its own item, not Create's. A block with no item has the empty stack, which no filter names: only controls without a filter turn it off (it fell back to Create's item before the review) |
+| `ContraptionControlsBlockEntity`'s filter: `#create:contraption_controlled` (`:56`) | tag | **Fixed:** the filter takes any item in the tag. It was a fixed list of Create's 23, which refused every other mod's. A mod can't add to the tag in Sunrise (`API_GAPS.md`); a datapack can |
+| `Contraption.containsBlockBreakers`: the actor's `MovementBehaviour` is a `BlockBreakingMovementBehaviour` or `HarvesterMovementBehaviour` (`:1506`) | behaviour | As Create's: the advancement's check (`advancements.rs`, `breakers`) reads the engine's facts for the state, which for a block acting as Create's are Create's block's |
+| `ContraptionCollider.isCollidingWithWorld`: a breaker that `canBreak`, or a harvester that can harvest, isn't stopped by the block there (`:689`, `:694`); `BlockBreakingMovementBehaviour.damageEntities` | behaviour | As Create's: by the actor's kind, which is Create's block's (`breaker_clears`, engine `actors`) |
+| `MechanicalMixerBlock implements ICogWheel` (`:23`) | interface | As Create's: the kinetic parts are Create's mixer's, a small cog with no shaft. In game the probe's mixer was driven by a cogwheel beside it |
+| `AllBlockEntityTypes`' `validBlocks` for the press, mixer and drill (`:723`, `:730`, `:619`) | registration | The block brings its own block entity type, and `acts_as` gives that type what Create gives its own |
+| `BasinBlockEntity`: `instanceof MechanicalMixerBlockEntity` (`:268`), `BasinOperatingBlockEntity` (`:498`); `BasinBlock` likewise (`:74`) | block entity class | The same as Create's (the glue reads the block's Create facts). In game the probe's press compacted in a basin and its mixer mixed |
+| `PressingRecipe.addRequiredMachines` (`:61`), JEI catalysts, advancements' icons, ponder tags, recipe generation, `RemapHelper`, game tests | display or data | Not ported, or not about the block in the world |
 
 Also in this branch: a contraption keeps a block's own `Items` key when the block acts as Create's and its block entity
 has no item slots (the #818 review's first condition for machines). Before, `Items` was dropped for every block on a
@@ -36,8 +42,8 @@ contraption.
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 626 glue tests, 4 new (an alias's own `Items` key on a contraption; every state of the five machines acting as Create's; harvester, plough and drill movement checks; an actor's own item and the tagged filter). The last three fail on the code before the fixes |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1510 + 1. One new (another mod's actor is turned off by its own item); one removed with the fixed list it checked |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 627 glue tests, 5 new (an alias's own `Items` key on a contraption; every state of the five machines acting as Create's; a machine with other properties than Create's refused; harvester, plough and drill movement checks; an actor's own item, an actor with no item, and the tagged filter). The movement checks and the actors' items fail on the code before the fixes |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1511 + 1. Two new (another mod's actor is turned off by its own item; one with no item only by controls without a filter); one removed with the fixed list it checked |
 | `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
 | `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | Probe mod (`machines`) | `cargo sunrise-mod check --with create` | Pass |
@@ -98,6 +104,22 @@ a software renderer). The probe's blocks have no textures of their own, so scree
 checks are block states and command results in the server log. Logs in `create-api-probes`: `run-S3-machines-sp-rigs.log`,
 `run-S4-machines-sp-pistons.log`, `run-S5-machines-ds-server.log`, `run-S5-machines-ds-client-game.log`,
 `run-S6-machines-ds-reload-server.log`.
+
+After the review's fixes (an actor with no item; the refusal test; docs), a third pass on the same rigs plus presses
+over basins (x=4, y=202, 64 rpm, nine snow blocks dropped in each basin), in single player (and the world reopened) and
+on a dedicated server joined by a remote client, the server driven from its console:
+
+| Check | Single player | Dedicated server |
+|---|---|---|
+| A press over a basin with nine snow blocks (compacting) | Ice in the probe's basin, as in Create's | The same |
+| On the probe's bearing (its harvester and plough have no item; its drill has one), `create_debug controls … create:mechanical_harvester` | `create:mechanical_harvester off`, and no actor off (`Off: []`): the probe's harvester went on. Before the fix it fell back to Create's item and would have stopped | The same |
+| Then `… all` | All four actors off, the probe's harvester and plough included | The same |
+| Then `… create:mechanical_drill` | Create's drill on; the probe's harvester, plough and drill stay off, as Java's `ContraptionControlsMovingInteraction` puts the empty stack back in the list, where it reads as all | The same |
+| Every other rig of the second pass | As before | As before |
+
+The carried `Actors.Off` read right after a toggle can show the old list until the next sync; each value above was read
+a second after the command. Logs: `run-S7-machines-sp-review.log`, `run-S8-machines-sp-review-reopen.log`,
+`run-S9-machines-ds-review-server.log`, `run-S9-machines-ds-review-client-game.log`.
 
 Not tried in game: survival placement of the probe's blocks (no textures or models of their own; `/setblock` only).
 
