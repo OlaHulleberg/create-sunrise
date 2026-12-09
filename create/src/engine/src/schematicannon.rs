@@ -9,7 +9,9 @@
 
 use crate::glue::Glue;
 use crate::pos::checked_add;
-use crate::schematic::{Mirror, Nbt, Rotation, SUPER_GLUE, SchematicData, Structure, transform};
+use crate::schematic::{
+    Mirror, Nbt, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -291,7 +293,7 @@ pub struct Printer {
     /// where it is placed: `CasingType.ANDESITE` 1, `BRASS` 2.
     pub casings: std::collections::HashMap<[i32; 3], u8>,
     /// The template's block entity data (`StructureBlockInfo.nbt`), by where it is placed.
-    pub data: std::collections::HashMap<[i32; 3], crate::schematic::Nbt>,
+    pub data: std::collections::HashMap<[i32; 3], Packed>,
     /// What the printed blocks hold, by where they are placed.
     pub held: std::collections::HashMap<[i32; 3], Held>,
 }
@@ -310,9 +312,9 @@ pub enum Like {
     /// `StackRequirement`: any of the item.
     Item,
     /// `StrictNbtStackRequirement`: the same components as this stack.
-    Exact(Nbt),
+    Exact(Packed),
     /// `PartialStrictNbtStackRequirement` of a filter: as `Exact`, however the filter is set.
-    Filter(Nbt),
+    Filter(Packed),
 }
 
 /// A belt block entity's `Casing` (`CasingType`'s name; the port's own block entity keeps it in
@@ -333,7 +335,7 @@ pub fn casing_of(nbt: Option<&crate::schematic::Nbt>) -> u8 {
 impl Printer {
     /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
     /// keeps it (`Entry::safe_nbt`).
-    pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<crate::schematic::Nbt> {
+    pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
         entry
             .safe_nbt
             .then(|| self.data.get(&rel).cloned())
@@ -378,7 +380,7 @@ impl Printer {
                 p.casings.insert(rel, casing);
             }
             if let Some(nbt) = &b.nbt {
-                p.data.insert(rel, nbt.clone());
+                p.data.insert(rel, Packed::new(nbt));
             }
         }
         p.entities = s
@@ -554,7 +556,7 @@ pub struct Flying {
     /// The first required stack on a `ForBlockState` shot, by item id and count.
     pub stack: Option<(String, u32)>,
     /// A block's block entity data (`ForBlockState.data`: `prepareBlockEntityData`'s).
-    pub data: Option<crate::schematic::Nbt>,
+    pub data: Option<Packed>,
     /// An entity (`LaunchedItem.ForEntity`).
     pub entity: Option<Box<PlacedEntity>>,
     pub total: u32,
@@ -642,7 +644,7 @@ pub type Counts = Vec<(String, u32)>;
 /// where it lands (the anchor added) and the template's turn and mirror.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedEntity {
-    pub nbt: crate::schematic::Nbt,
+    pub nbt: Packed,
     pub pos: [f64; 3],
     pub block_pos: [i32; 3],
     pub rotation: Rotation,
@@ -663,10 +665,11 @@ impl PlacedEntity {
     /// number: a file's box may be as large and as far off as an `f64` allows. None when nothing
     /// of it, or only one block, is left (`SuperGlueEntity.collectCropped`).
     pub fn glue_within(&self, min: [i32; 3], max: [i32; 3]) -> Option<Glue> {
-        if self.nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
+        let nbt = self.nbt.unpack();
+        if nbt.get("id").and_then(Nbt::text) != Some(SUPER_GLUE) {
             return None;
         }
-        let corner = |key| self.nbt.get(key).map_or([0.0; 3], Nbt::doubles3);
+        let corner = |key| nbt.get(key).map_or([0.0; 3], Nbt::doubles3);
         let (from, to) = (corner("From"), corner("To"));
         let mut size = [0, 1, 2].map(|i| (to[i] - from[i]).abs());
         if matches!(
@@ -715,11 +718,11 @@ impl PlacedEntity {
         }
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         Some(PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([0.0; 3])),
                 ("To", doubles(size)),
-            ]),
+            ])),
             pos: [
                 (f64::from(glue.min[0]) + f64::from(glue.max[0]) + 1.0) / 2.0,
                 f64::from(glue.min[1]),
@@ -777,7 +780,7 @@ pub trait CannonWorld {
         pos: [i32; 3],
         state: u32,
         stack: Option<(&str, u32)>,
-        data: Option<&crate::schematic::Nbt>,
+        data: Option<&Packed>,
     ) {
         let _ = (stack, data);
         self.place(pos, state);
@@ -1636,11 +1639,11 @@ mod tests {
     fn glue_entity(pos: [f64; 3], rotation: Rotation) -> PlacedEntity {
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([-1.0, 0.0, -0.5])),
                 ("To", doubles([1.0, 1.0, 0.5])),
-            ]),
+            ])),
             pos,
             block_pos: pos.map(|v| v.floor() as i32),
             rotation,
@@ -1664,7 +1667,10 @@ mod tests {
             assert_eq!(glue(turn), Some(Glue::span([10, 64, 19], [10, 64, 20])));
         }
         let mut armor_stand = glue_entity([0.0; 3], Rotation::None);
-        armor_stand.nbt = Nbt::compound([("id", Nbt::String("minecraft:armor_stand".into()))]);
+        armor_stand.nbt = Packed::new(&Nbt::compound([(
+            "id",
+            Nbt::String("minecraft:armor_stand".into()),
+        )]));
         assert_eq!(armor_stand.glue(), None);
         assert_eq!(
             glue_entity([f64::NAN, 0.0, 0.0], Rotation::None).glue(),
@@ -1684,7 +1690,7 @@ mod tests {
         let mut safe = entry(1, false);
         assert_eq!(p.block_data(at, &safe), None);
         safe.safe_nbt = true;
-        assert_eq!(p.block_data(at, &safe), Some(text));
+        assert_eq!(p.block_data(at, &safe), Some(Packed::new(&text)));
         assert_eq!(p.block_data([0; 3], &safe), None);
     }
 
@@ -2155,7 +2161,7 @@ mod tests {
             pos: [i32; 3],
             state: u32,
             stack: Option<(&str, u32)>,
-            _data: Option<&crate::schematic::Nbt>,
+            _data: Option<&Packed>,
         ) {
             self.landed_stack = stack.map(|(item, count)| (item.to_owned(), count));
             self.place(pos, state);
@@ -2385,11 +2391,11 @@ mod tests {
     fn a_glue_box_from_a_file_is_cropped_to_the_print_before_it_is_placed() {
         let doubles = |v: [f64; 3]| Nbt::List(v.iter().map(|d| Nbt::Double(d.to_bits())).collect());
         let huge = |pos: [f64; 3], to: [f64; 3], rotation| PlacedEntity {
-            nbt: Nbt::compound([
+            nbt: Packed::new(&Nbt::compound([
                 ("id", Nbt::String(SUPER_GLUE.into())),
                 ("From", doubles([-to[0]; 3])),
                 ("To", doubles(to)),
-            ]),
+            ])),
             pos,
             block_pos: [0; 3],
             rotation,
@@ -2433,7 +2439,7 @@ mod tests {
         f.structure.entities.push(crate::schematic::EntityInfo {
             pos: [1.0, 0.0, 0.5],
             block_pos: [1, 0, 0],
-            nbt: glue.nbt.clone(),
+            nbt: glue.nbt.unpack(),
         });
         f.entities.push((
             Requirement::Damage("create:super_glue".into()),
@@ -2460,7 +2466,7 @@ mod tests {
         f.structure.entities.push(crate::schematic::EntityInfo {
             pos: [0.0, 0.0, 0.5],
             block_pos: [0, 0, 0],
-            nbt: glue.nbt.clone(),
+            nbt: glue.nbt.unpack(),
         });
         f.entities
             .push((Requirement::Damage("create:super_glue".into()), glue));

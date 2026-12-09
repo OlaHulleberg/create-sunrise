@@ -37,7 +37,7 @@ impl Limits {
         entities: 4096,
         with_data: 1 << 14,
         tags: 1 << 18,
-        bytes: 8 << 20,
+        bytes: 4 << 20,
         data: 128 << 10,
     };
 

@@ -27,6 +27,112 @@ pub enum Nbt {
     LongArray(Vec<i64>),
 }
 
+/// A tag as bytes: a tree takes up to a hundred times the memory its tag took in the file, too
+/// much for what a cannon keeps while it prints.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Packed(Box<[u8]>);
+
+impl Packed {
+    pub fn new(tag: &Nbt) -> Packed {
+        let mut out = Vec::new();
+        pack(tag, &mut out);
+        Packed(out.into())
+    }
+
+    pub fn unpack(&self) -> Nbt {
+        unpack(&mut &*self.0)
+    }
+}
+
+fn pack(tag: &Nbt, out: &mut Vec<u8>) {
+    fn put(kind: u8, len: usize, out: &mut Vec<u8>) {
+        out.push(kind);
+        out.extend((len as u32).to_le_bytes());
+    }
+    let mut number = |kind, bytes: &[u8]| {
+        out.push(kind);
+        out.extend(bytes);
+    };
+    match tag {
+        Nbt::Byte(v) => number(0, &v.to_le_bytes()),
+        Nbt::Short(v) => number(1, &v.to_le_bytes()),
+        Nbt::Int(v) => number(2, &v.to_le_bytes()),
+        Nbt::Long(v) => number(3, &v.to_le_bytes()),
+        Nbt::Float(v) => number(4, &v.to_le_bytes()),
+        Nbt::Double(v) => number(5, &v.to_le_bytes()),
+        Nbt::ByteArray(v) => {
+            put(6, v.len(), out);
+            out.extend(v);
+        }
+        Nbt::String(v) => {
+            put(7, v.len(), out);
+            out.extend(v.as_bytes());
+        }
+        Nbt::List(v) => {
+            put(8, v.len(), out);
+            v.iter().for_each(|t| pack(t, out));
+        }
+        Nbt::Compound(v) => {
+            put(9, v.len(), out);
+            for (key, t) in v {
+                out.extend((key.len() as u32).to_le_bytes());
+                out.extend(key.as_bytes());
+                pack(t, out);
+            }
+        }
+        Nbt::IntArray(v) => {
+            put(10, v.len(), out);
+            out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        Nbt::LongArray(v) => {
+            put(11, v.len(), out);
+            out.extend(v.iter().flat_map(|v| v.to_le_bytes()));
+        }
+    }
+}
+
+/// Reads what [`pack`] wrote.
+fn unpack(from: &mut &[u8]) -> Nbt {
+    fn take<const N: usize>(from: &mut &[u8]) -> [u8; N] {
+        let (head, rest) = from.split_first_chunk().expect("packed whole");
+        *from = rest;
+        *head
+    }
+    fn len(from: &mut &[u8]) -> usize {
+        u32::from_le_bytes(take(from)) as usize
+    }
+    fn bytes(from: &mut &[u8]) -> Vec<u8> {
+        let len = len(from);
+        let (head, rest) = from.split_at(len);
+        *from = rest;
+        head.to_vec()
+    }
+    let text = |from: &mut &[u8]| String::from_utf8(bytes(from)).expect("packed from a string");
+    let [kind] = take(from);
+    match kind {
+        0 => Nbt::Byte(i8::from_le_bytes(take(from))),
+        1 => Nbt::Short(i16::from_le_bytes(take(from))),
+        2 => Nbt::Int(i32::from_le_bytes(take(from))),
+        3 => Nbt::Long(i64::from_le_bytes(take(from))),
+        4 => Nbt::Float(u32::from_le_bytes(take(from))),
+        5 => Nbt::Double(u64::from_le_bytes(take(from))),
+        6 => Nbt::ByteArray(bytes(from)),
+        7 => Nbt::String(text(from)),
+        8 => Nbt::List((0..len(from)).map(|_| unpack(from)).collect()),
+        9 => Nbt::Compound((0..len(from)).map(|_| (text(from), unpack(from))).collect()),
+        10 => Nbt::IntArray(
+            (0..len(from))
+                .map(|_| i32::from_le_bytes(take(from)))
+                .collect(),
+        ),
+        _ => Nbt::LongArray(
+            (0..len(from))
+                .map(|_| i64::from_le_bytes(take(from)))
+                .collect(),
+        ),
+    }
+}
+
 impl Nbt {
     pub fn compound<'a>(entries: impl IntoIterator<Item = (&'a str, Nbt)>) -> Nbt {
         Nbt::Compound(
@@ -1067,27 +1173,56 @@ pub fn size_allowed(bytes: u64) -> bool {
     bytes <= MAX_TOTAL_SCHEMATIC_SIZE_KB * 1000
 }
 
-/// Who may have a schematic read, checked or printed at once: one a tick on the whole server, and
-/// each owner's take at most a tenth of the time, however often a player asks. Create has no
-/// such limit.
+/// Who may have a schematic read or checked: one a tick on the whole server, the owners waiting
+/// for it in turn, and each owner's take at most a tenth of the time, however often a player
+/// asks. Create has no such limit.
 #[derive(Default)]
 pub struct Turns {
     taken: Option<u64>,
     /// The tick an owner's next turn may come.
     rests: BTreeMap<String, u64>,
+    /// The next first; an owner's place is their first one's.
+    waiting: Vec<Waiting>,
+}
+
+/// What an owner waits for: the cannon of a level at a position, or a table's upload.
+pub type Work = Option<(usize, [i32; 3])>;
+
+struct Waiting {
+    owner: String,
+    work: Work,
+    /// The last tick it asked: who stops asking loses the place.
+    asked: u64,
 }
 
 impl Turns {
     /// Ticks an owner waits after a file that can't be read, which is logged each time.
     pub const REFUSED: u64 = 20;
 
-    /// Whether `owner` has the turn of tick `now`.
-    pub fn take(&mut self, owner: &str, now: u64) -> bool {
+    /// Whether `owner` has the turn of tick `now` for `work`; if not, it asks again each tick.
+    pub fn take(&mut self, owner: &str, work: Work, now: u64) -> bool {
+        let mine = |w: &Waiting| w.work == work && w.owner == owner;
+        match self.waiting.iter_mut().find(|w| mine(w)) {
+            Some(w) => w.asked = now,
+            None => self.waiting.push(Waiting {
+                owner: owner.to_owned(),
+                work,
+                asked: now,
+            }),
+        }
         self.rests.retain(|_, next| *next > now);
         if self.taken == Some(now) || self.rests.contains_key(owner) {
             return false;
         }
+        self.waiting.retain(|w| w.asked + 1 >= now);
+        let next = (self.waiting.iter()).position(|w| !self.rests.contains_key(&w.owner));
+        let Some(next) = next.filter(|i| mine(&self.waiting[*i])) else {
+            return false;
+        };
         self.taken = Some(now);
+        self.waiting.remove(next);
+        // The owner's other work waits behind everyone else's.
+        self.waiting.sort_by_key(|w| w.owner == owner);
         true
     }
 
@@ -1277,21 +1412,79 @@ mod tests {
     }
 
     #[test]
+    fn packed_data_unpacks_to_the_same_tag() {
+        let all = Nbt::List(vec![
+            Nbt::Byte(-1),
+            Nbt::Short(-2),
+            Nbt::Int(i32::MIN),
+            Nbt::Long(i64::MAX),
+            Nbt::Float(f32::NAN.to_bits()),
+            Nbt::Double(1.5f64.to_bits()),
+            Nbt::ByteArray(vec![1, 255]),
+            Nbt::String("\u{e6}\0".into()),
+            Nbt::List(Vec::new()),
+            Nbt::IntArray(vec![-3, 4]),
+            Nbt::LongArray(vec![i64::MIN]),
+        ]);
+        let tag = Nbt::compound([("", all), ("b", Nbt::compound([]))]);
+        assert_eq!(Packed::new(&tag).unpack(), tag);
+    }
+
+    const MS: fn(u64) -> std::time::Duration = std::time::Duration::from_millis;
+
+    #[test]
     fn one_turn_a_tick_and_owners_rest_ten_times_what_theirs_took() {
-        let ms = std::time::Duration::from_millis;
         let mut turns = Turns::default();
-        assert!(turns.take("a", 5));
-        assert!(!turns.take("b", 5), "one a tick");
-        turns.done("a", 5, ms(50), false);
-        assert!(turns.take("b", 6), "another owner doesn't wait");
-        turns.done("b", 6, ms(0), true);
-        assert!(!turns.take("a", 15));
-        assert!(turns.take("a", 16));
-        turns.done("a", 16, ms(0), false);
-        assert!(turns.take("a", 17));
-        assert!(!turns.take("b", 5 + Turns::REFUSED));
-        assert!(turns.take("b", 6 + Turns::REFUSED));
-        assert!(turns.rests.is_empty());
+        assert!(turns.take("a", None, 5));
+        assert!(!turns.take("b", None, 5), "one a tick");
+        turns.done("a", 5, MS(50), false);
+        assert!(turns.take("b", None, 6), "another owner doesn't wait");
+        turns.done("b", 6, MS(0), true);
+        assert!(!turns.take("a", None, 15));
+        assert!(turns.take("a", None, 16));
+        turns.done("a", 16, MS(0), false);
+        assert!(turns.take("a", None, 17));
+        assert!(!turns.take("b", None, 5 + Turns::REFUSED));
+        assert!(turns.take("b", None, 6 + Turns::REFUSED));
+        assert!(turns.rests.is_empty() && turns.waiting.is_empty());
+    }
+
+    #[test]
+    fn quick_work_asked_for_first_every_tick_keeps_nobody_waiting() {
+        let cannon = |x| Some((0, [x, 0, 0]));
+        // An upload and many cannons of one owner, always asking before the others.
+        let mut asking: Vec<_> = (0..50).map(|x| ("a", cannon(x))).collect();
+        asking.insert(0, ("a", None));
+        asking.extend([("b", cannon(50)), ("c", None)]);
+        let mut turns = Turns::default();
+        let mut had = Vec::new();
+        for now in 0..300 {
+            for &(owner, work) in &asking {
+                if turns.take(owner, work, now) {
+                    turns.done(owner, now, MS(0), false);
+                    had.push((owner, work));
+                }
+            }
+        }
+        assert_eq!(had.len(), 300);
+        // One of each other owner's at most comes before one that joins the queue.
+        for owner in ["a", "b", "c"] {
+            assert!(had.windows(4).all(|w| w.iter().any(|t| t.0 == owner)));
+        }
+        assert!(
+            asking.iter().all(|one| had.contains(one)),
+            "nor the owner's own"
+        );
+    }
+
+    #[test]
+    fn work_no_longer_asked_for_loses_its_place() {
+        let mut turns = Turns::default();
+        assert!(turns.take("a", None, 1));
+        assert!(!turns.take("gone", None, 1) && !turns.take("b", None, 1));
+        assert!(!turns.take("b", None, 2), "behind one that may still ask");
+        assert!(turns.take("b", None, 3));
+        assert!(turns.waiting.is_empty());
     }
 
     fn props(p: &[(&str, &str)]) -> BTreeMap<String, String> {

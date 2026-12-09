@@ -6,9 +6,9 @@ use crate::glue::server::ServerLevel;
 use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer};
 use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
 use create_engine::Block;
-use create_engine::schematic::{Mirror, Nbt, PaletteState, Rotation};
+use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
-use create_engine::tank::Fluid;
+use create_engine::tank::{Bottle, Fluid};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
@@ -224,19 +224,22 @@ pub(super) fn keep_printed(
     }
 }
 
-/// Whether the game has the fluid a file names ([`Fluid::key`]), as every
-/// name met is kept until the game closes. A potion's or components' key is at most 1 KiB.
+/// Whether a file names a fluid ([`Fluid::key`]) of the port's or the game's (which has no milk),
+/// as every name met is kept until the game closes.
 fn fluid_exists(key: &str, registered: impl Fn(&str) -> bool) -> bool {
-    let id = key.split('#').next().unwrap_or_default();
-    let named = Fluid::ALL.iter().any(|f| f.id() == id);
-    key.len() <= 1024 && (named || key.contains('|') || registered(id))
+    let base = key.split(['|', '#']).next().unwrap_or_default();
+    Bottle::of_item(base).is_some() || Fluid::ALL.iter().any(|f| f.id() == base) || registered(base)
 }
 
 /// What `data` puts in a printed `block` and gives back when it goes: `PlacardBlock`'s,
 /// `CopycatBlockEntity`'s and `FilteringBehaviour`'s `getRequiredItems`.
 pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
     let stack = |key: &str| ItemStack::from_nbt(host, compound(data.get(&key.into()))?);
-    let nbt = |s: &ItemStack| Some(super::body::to_engine(&Tag::Compound(s.to_nbt(host)?)));
+    let nbt = |s: &ItemStack| {
+        Some(Packed::new(&super::body::to_engine(&Tag::Compound(
+            s.to_nbt(host)?,
+        ))))
+    };
     let (stack, like) = match block {
         Block::Placard => {
             let s = stack(PLACARD)?;
@@ -271,7 +274,7 @@ pub(super) fn pays(like: &Like) -> impl Fn(&dyn Host, &ItemStack) -> bool {
         Like::Exact(s) => (Some(s), false),
         Like::Filter(s) => (Some(s), true),
     };
-    let wanted = wanted.map(|s| match super::body::to_game(s) {
+    let wanted = wanted.map(|s| match super::body::to_game(&s.unpack()) {
         Tag::Compound(s) => Some(components(s, filter)),
         _ => None,
     });
@@ -494,11 +497,11 @@ mod tests {
     #[test]
     fn a_printed_tank_keeps_only_a_fluid_the_game_has() {
         let has = |key: &str| fluid_exists(key, |id| id == "other:oil");
-        assert!(has("minecraft:water") && has("other:oil") && has("minecraft:water#0a00"));
-        assert!(has("minecraft:potion|minecraft:swiftness"));
-        assert!(!has("made:up") && !has("made:up#0a00") && !has(""));
-        let long = |n| format!("minecraft:water#{}", "0".repeat(n));
-        assert!(has(&long(1008)) && !has(&long(1010)));
+        assert!(has("minecraft:milk") && has("other:oil") && has("other:oil#0a00"));
+        assert!(has("minecraft:splash_potion|minecraft:swiftness"));
+        for made_up in ["made:up", "made:up#0a00", "made:up|", "made:up#0a|", ""] {
+            assert!(!has(made_up), "{made_up}");
+        }
     }
 
     fn click_fixture() -> Tag {

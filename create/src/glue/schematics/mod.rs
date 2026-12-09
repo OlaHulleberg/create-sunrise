@@ -76,7 +76,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::pos::{checked_add, saturating_add};
 use create_engine::schematic::{
-    self as sch, Class, Mirror, Need, PaletteState, Rotation, SchematicData, Structure,
+    self as sch, Class, Mirror, Need, Packed, PaletteState, Rotation, SchematicData, Structure,
 };
 use create_engine::schematicannon::{
     self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Like, Loaded, Options, Printer,
@@ -258,23 +258,9 @@ fn lands_at(now: u64, left: i32) -> u64 {
 /// An upload asked for: level, player, table, file.
 type Upload = (usize, String, [i32; 3], body::TableFile);
 
-/// A creative print asked for, and what it still prints once its file was read.
-struct Print {
-    dim: usize,
-    player: String,
-    data: SchematicData,
-    access: Access,
-    loaded: Option<Loaded>,
-}
-
-/// What a level's creative prints take of a tick; the game's own work on the placed blocks takes
-/// several times as long. Create prints all of it in one tick, seconds for a large schematic.
-const PRINT_TIME: std::time::Duration = std::time::Duration::from_millis(2);
-
 thread_local! {
     /// Uploads asked for by tables' buttons: level, player, table, file.
     static UPLOADS: RefCell<Vec<Upload>> = const { RefCell::new(Vec::new()) };
-    static PRINTS: RefCell<Vec<Print>> = const { RefCell::new(Vec::new()) };
     static TURNS: RefCell<sch::Turns> = RefCell::default();
     /// Whether the table's screen drew this frame: the wheel then chooses its schematic.
     static TABLE_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -503,7 +489,6 @@ impl Subsystem for Schematics {
         EVENTS.with_borrow_mut(Vec::clear);
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
         UPLOADS.with_borrow_mut(Vec::clear);
-        PRINTS.with_borrow_mut(Vec::clear);
         TURNS.take();
         settings::clear();
     }
@@ -659,7 +644,8 @@ impl Subsystem for Schematics {
             },
             (_, Some("upload")) => match (pos("pos"), word("name")) {
                 (Some(p), Some(file)) => {
-                    upload(&mut lv, &name, p, &body::TableFile::Local(nbt_file(&file))).0
+                    let file = body::TableFile::Local(nbt_file(&file));
+                    upload(&mut lv, &name, p, &file).unwrap_or_else(|refused| refused)
                 }
                 _ => vec!["usage: create_debug schematic upload <x y z> <name>".into()],
             },
@@ -700,56 +686,27 @@ struct World<'a, 'l> {
     turn: Option<String>,
 }
 
-/// Runs `work` as `owner`'s turn when it has one now; `work` says whether the file was read.
-fn in_turn(now: u64, owner: &str, work: impl FnOnce() -> bool) -> bool {
-    if !TURNS.with_borrow_mut(|t| t.take(owner, now)) {
-        return false;
-    }
-    let start = std::time::Instant::now();
-    let read = work();
-    TURNS.with_borrow_mut(|t| t.done(owner, now, start.elapsed(), !read));
-    true
-}
-
-/// The uploads asked for in the level that have their turn now; the others wait.
+/// The uploads asked for in the level that have their turn now; those of tables that can't take
+/// one are dropped, and the others wait.
 fn run_uploads(lv: &mut ServerLevel<'_>) {
     let now = now(lv);
     let mut waiting = UPLOADS.take();
     waiting.retain(|(dim, name, pos, file)| {
-        *dim != lv.dim || !in_turn(now, name, || upload(lv, name, *pos, file).1)
-    });
-    UPLOADS.with_borrow_mut(|new| {
-        waiting.append(new);
-        *new = waiting;
-    });
-}
-
-/// The level's first creative print: its file read in its player's turn, then [`PRINT_TIME`] of
-/// it a tick.
-fn run_prints(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let first = PRINTS.with_borrow_mut(|p| {
-        let i = p.iter().position(|print| print.dim == dim)?;
-        Some(p.remove(i))
-    });
-    let Some(mut print) = first else { return };
-    let player = print.player.clone();
-    let done = match &mut print.loaded {
-        Some(loaded) => print_some(lv, loaded, print.access, PRINT_TIME),
-        none => {
-            let mut done = false;
-            in_turn(now(lv), &player, || {
-                let loaded = none.insert(load(lv, &print.data, print.access));
-                let read = !loaded.printer.is_empty();
-                done = print_some(lv, loaded, print.access, PRINT_TIME);
-                read
-            });
-            done
+        if *dim != lv.dim {
+            return true;
         }
-    };
-    if !done {
-        PRINTS.with_borrow_mut(|p| p.insert(0, print));
-    }
+        if table_ready(lv, *pos).is_err() {
+            return false;
+        }
+        if !TURNS.with_borrow_mut(|t| t.take(name, None, now)) {
+            return true;
+        }
+        let start = std::time::Instant::now();
+        let refused = upload(lv, name, *pos, file).is_err();
+        TURNS.with_borrow_mut(|t| t.done(name, now, start.elapsed(), refused));
+        false
+    });
+    UPLOADS.set(waiting);
 }
 
 /// The inventories beside a cannon and whether one is a creative crate.
@@ -959,7 +916,8 @@ impl CannonWorld for World<'_, '_> {
     }
     fn turn(&mut self, owner: &str) -> bool {
         let now = now(self.lv);
-        if self.turn.is_none() && TURNS.with_borrow_mut(|t| t.take(owner, now)) {
+        let cannon = Some((self.lv.dim, self.pos));
+        if self.turn.is_none() && TURNS.with_borrow_mut(|t| t.take(owner, cannon, now)) {
             self.turn = Some(owner.to_owned());
         }
         self.turn.is_some()
@@ -1110,7 +1068,7 @@ impl CannonWorld for World<'_, '_> {
             }
             return;
         }
-        let Tag::Compound(mut nbt) = body::to_game(&e.nbt) else {
+        let Tag::Compound(mut nbt) = body::to_game(&e.nbt.unpack()) else {
             return;
         };
         // Flights loaded from disk also cross this boundary, always as an ordinary cannon.
@@ -1211,7 +1169,7 @@ impl CannonWorld for World<'_, '_> {
         pos: [i32; 3],
         state: u32,
         stack: Option<(&str, u32)>,
-        data: Option<&sch::Nbt>,
+        data: Option<&Packed>,
     ) {
         let Some(s) = interned(state) else { return };
         let changed = self.lv.replace_state(pos, s, place_flags());
@@ -1224,7 +1182,7 @@ impl CannonWorld for World<'_, '_> {
             return;
         }
         if let Some(data) = data {
-            merge_block_data(self.lv, pos, s, data);
+            merge_block_data(self.lv, pos, s, &data.unpack());
         }
         let stack =
             stack.and_then(|(item, count)| packages::body::new_stack(&*self.lv.host, item, count));
@@ -1510,11 +1468,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             if access.entities(&*lv.host, &mut nbt).is_none() {
                 return false;
             }
-            let requirement = entity_requirement(&nbt, |id| {
-                let id = crate::platform::Identifier::parse(id).ok()?;
-                let item = packages::body::item_key(&*lv.host, id.as_str())?;
-                Some(item.name(&*lv.host))
-            });
+            let requirement = entity_requirement(&nbt);
             (body::to_engine(&Tag::Compound(nbt)), requirement)
         };
         if !e.pos.iter().all(|p| p.is_finite()) {
@@ -1526,7 +1480,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             return false;
         };
         let placed = cn::PlacedEntity {
-            nbt,
+            nbt: Packed::new(&nbt),
             pos: [0, 1, 2].map(|i| pos[i] + f64::from(anchor[i])),
             block_pos,
             rotation: data.rotation,
@@ -1586,7 +1540,7 @@ fn held_items(
                 .get(printer.at(*rel)? as usize)
                 .filter(|e| e.safe_nbt)?;
             let block = block_of(states::id(interned(e.state)?)?)?;
-            let Tag::Compound(data) = body::to_game(data) else {
+            let Tag::Compound(data) = body::to_game(&data.unpack()) else {
                 return None;
             };
             Some((*rel, saved_data::held(&*lv.host, block, &data)?))
@@ -1719,7 +1673,6 @@ fn cannon_button(
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     run_uploads(lv);
-    run_prints(lv);
     settings::answer(lv);
     let dim = lv.dim;
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
@@ -2454,14 +2407,13 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
 }
 
 /// `ItemRequirement.of(Entity)`: an item frame its frame and the item in it, an armor stand
-/// itself and what it wears and holds; any other entity can't be printed. `registered` gives an
-/// item's id as the game knows it: one the file made up is no item.
-fn entity_requirement(nbt: &Compound, registered: impl Fn(&str) -> Option<String>) -> Requirement {
+/// itself and what it wears and holds; any other entity can't be printed.
+fn entity_requirement(nbt: &Compound) -> Requirement {
     let kind = text(nbt.get(&"id".into()));
     let item_of = |t: &Tag| match t {
         Tag::Compound(c) => {
-            let id = registered(&text(c.get(&"id".into())))?;
-            (id != "minecraft:air").then_some((id, 1))
+            let id = text(c.get(&"id".into()));
+            (!id.is_empty() && id != "minecraft:air").then_some((id, 1))
         }
         _ => None,
     };
@@ -2473,17 +2425,13 @@ fn entity_requirement(nbt: &Compound, registered: impl Fn(&str) -> Option<String
         }
         "minecraft:armor_stand" => {
             let mut items = vec![("minecraft:armor_stand".to_owned(), 1)];
-            for (key, slots) in [("ArmorItems", 4), ("HandItems", 2)] {
+            for key in ["ArmorItems", "HandItems"] {
                 if let Some(Tag::List(l)) = nbt.get(&key.into()) {
-                    items.extend(l.iter().take(slots).filter_map(item_of));
+                    items.extend(l.iter().filter_map(item_of));
                 }
             }
             if let Some(Tag::Compound(eq)) = nbt.get(&"equipment".into()) {
-                // `EquipmentSlot`'s names.
-                let slots = [
-                    "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
-                ];
-                items.extend(slots.iter().filter_map(|s| item_of(eq.get(&(*s).into())?)));
+                items.extend(eq.values().filter_map(item_of));
             }
             Requirement::Items(items)
         }
@@ -2594,57 +2542,60 @@ fn debug_save(
     }
 }
 
+/// `SchematicTableMenu.canWrite` and its input slot's `mayPlace`, or why not.
+fn table_ready(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Result<(), Vec<String>> {
+    if block_of(lv.block(pos)) != Some(Block::SchematicTable) {
+        let [x, y, z] = pos;
+        return Err(vec![format!("no schematic table at {x} {y} {z}")]);
+    }
+    let items = slots(lv, pos);
+    let writable = items[0].as_ref().is_some_and(|s| {
+        let id = packages::body::item_id(&*lv.host, s);
+        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC)
+    });
+    if !writable || items[1].is_some() {
+        return Err(vec![
+            "the table needs a blank schematic in and nothing out".into(),
+        ]);
+    }
+    Ok(())
+}
+
 /// The table copies a root file to the player's upload folder or reuses their checked scoped
-/// save, then empties the input and issues a written schematic (`handleFinishedUpload`). False
-/// when the file couldn't be read.
+/// save, then empties the input and issues a written schematic (`handleFinishedUpload`).
 fn upload(
     lv: &mut ServerLevel<'_>,
     player: &str,
     pos: [i32; 3],
     source: &body::TableFile,
-) -> (Vec<String>, bool) {
+) -> Result<Vec<String>, Vec<String>> {
+    table_ready(lv, pos)?;
     let file = source.name();
-    if block_of(lv.block(pos)) != Some(Block::SchematicTable) {
-        let [x, y, z] = pos;
-        return (vec![format!("no schematic table at {x} {y} {z}")], true);
-    }
-    let items = slots(lv, pos);
-    // `SchematicTableMenu.canWrite` and its input slot's `mayPlace`.
     let host: &dyn Host = &*lv.host;
-    let writable = items[0].as_ref().is_some_and(|s| {
-        let id = packages::body::item_id(host, s);
-        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC)
-    });
-    if !writable || items[1].is_some() {
-        return (
-            vec!["the table needs a blank schematic in and nothing out".into()],
-            true,
-        );
-    }
     let Ok(target) = body::Uploaded::new(player, file) else {
         crate::create_log!(
             "[create] Attempted Schematic Upload with non-supported Format: {player}/{file}"
         );
-        return (vec![format!("not a schematic file: {file}")], true);
+        return Err(vec![format!("not a schematic file: {file}")]);
     };
     let bytes = match body::read_for_table(&host.instance_dir(), target, source) {
         Ok(bytes) => bytes,
         Err(body::UploadError::TooLarge(size)) => {
-            return (quill::too_large_plain(size).into(), true);
+            return Err(quill::too_large_plain(size).into());
         }
         Err(body::UploadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (vec![format!("no schematic {file} in schematics/")], true);
+            return Err(vec![format!("no schematic {file} in schematics/")]);
         }
         Err(body::UploadError::Io(e)) => {
             crate::create_log!("[create] Failed to open schematic: {file}: {e}");
-            return (vec![format!("upload of {file} failed")], true);
+            return Err(vec![format!("upload of {file} failed")]);
         }
     };
     let Some(structure) = body::decode_structure(file, &bytes, |p| keeps_data(host, p)) else {
-        return (vec![format!("upload of {file} failed")], false);
+        return Err(vec![format!("upload of {file} failed")]);
     };
     let Some(mut stack) = packages::body::new_stack(host, SCHEMATIC, 1) else {
-        return (vec![format!("upload of {file} failed")], true);
+        return Err(vec![format!("upload of {file} failed")]);
     };
     let bounds = structure.size;
     // `handleNewUpload` excludes a same-name copy before counting.
@@ -2653,7 +2604,7 @@ fn upload(
             crate::create_log!(
                 "[create] Exception Thrown when starting Upload: {player}/{file}: {e}"
             );
-            return (vec![format!("upload of {file} failed")], true);
+            return Err(vec![format!("upload of {file} failed")]);
         }
         crate::create_log!("[create] New Schematic Uploaded: {player}/{file}");
     }
@@ -2662,10 +2613,10 @@ fn upload(
         crate::create_log!(
             "[create] Failed to finish schematic upload: {player}/{file}: table slots not written"
         );
-        return (vec![format!("upload of {file} failed")], true);
+        return Err(vec![format!("upload of {file} failed")]);
     }
     let [x, y, z] = bounds;
-    (vec![format!("uploaded {file}: {x}x{y}x{z}")], true)
+    Ok(vec![format!("uploaded {file}: {x}x{y}x{z}")])
 }
 
 /// The held schematic deployed (`DeployTool.handleRightClick`, then `SchematicSyncPacket`):
@@ -2765,7 +2716,7 @@ pub(super) fn synced(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) 
     }
 }
 
-/// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed for free, each
+/// `SchematicPlacePacket.handle`: in creative, the schematic in the slot printed at once, each
 /// block the world doesn't have already (and isn't unbreakable there) placed as the cannon
 /// places it, air left out (`creativePrintIncludesAir`, false by default), then its entities.
 pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8]) {
@@ -2779,7 +2730,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
         return;
     };
-    let Some(lv) = ServerLevel::new(host, &dimension) else {
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
     let Some(stack) = schematic_in(&lv, player, u32::from(slot)) else {
@@ -2789,46 +2740,20 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
     if data.anchor.is_none() || data.deployed.is_none() {
         return;
     }
-    let Some(name) = player.name(&*lv.host).map(str::to_owned) else {
-        return;
-    };
-    PRINTS.with_borrow_mut(|p| {
-        p.retain(|waiting| waiting.player != name || waiting.loaded.is_some());
-        p.push(Print {
-            dim: lv.dim,
-            player: name,
-            data,
-            access,
-            loaded: None,
-        });
-    });
-}
-
-/// `SchematicPlacePacket.handle`'s print for `time`, from where it stands: whether it is done.
-fn print_some(
-    lv: &mut ServerLevel<'_>,
-    loaded: &mut Loaded,
-    access: Access,
-    time: std::time::Duration,
-) -> bool {
-    let start = std::time::Instant::now();
     let Loaded {
-        printer,
+        mut printer,
         entries,
         entities,
         air,
-    } = loaded;
+    } = load(&lv, &data, access);
     let mut w = World {
         access,
-        lv,
+        lv: &mut lv,
         pos: [0; 3],
         found: None,
         turn: None,
     };
-    while start.elapsed() < time {
-        if !printer.advance_placed(|i| entries[i as usize].defer) {
-            return true;
-        }
+    while printer.advance_placed(|i| entries[i as usize].defer) {
         let target = printer.target();
         if printer.stage == cn::Stage::Entities {
             if let Some((_, e)) = entities.get(printer.entity_index as usize) {
@@ -2841,7 +2766,7 @@ fn print_some(
             continue;
         }
         let rel = printer.current;
-        let entry = printer.at(rel).map_or(&*air, |i| &entries[i as usize]);
+        let entry = printer.at(rel).map_or(&air, |i| &entries[i as usize]);
         let here = w.spot(target);
         if here.state == entry.state || here.unbreakable {
             continue;
@@ -2862,7 +2787,7 @@ fn print_some(
         if entry.ignore {
             continue;
         }
-        let (state, belt_to, casings) = cn::launch(printer, entries, rel, target, entry);
+        let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
         match belt_to {
             Some(to) => w.place_belt(target, state, to, &casings),
             None => w.place_data(
@@ -2873,7 +2798,6 @@ fn print_some(
             ),
         }
     }
-    false
 }
 
 /// A cannon's options (`ConfigureSchematicannonPacket`) and state.
@@ -2958,7 +2882,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
                             entity.push((
                                 "Entity",
                                 Tag::compound([
-                                    ("Nbt", body::to_game(&e.nbt)),
+                                    ("Nbt", body::to_game(&e.nbt.unpack())),
                                     (
                                         "Pos",
                                         Tag::List(
@@ -3012,7 +2936,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
                                         ]),
                                     )
                                 }))
-                                .chain(f.data.iter().map(|d| ("Data", body::to_game(d)))),
+                                .chain(f.data.iter().map(|d| ("Data", body::to_game(&d.unpack())))),
                         )
                     })
                     .collect();
@@ -3088,7 +3012,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                             let b = ints(e.get(&"Block".into()));
                             e.get(&"Nbt".into()).map(|n| {
                                 Box::new(cn::PlacedEntity {
-                                    nbt: body::to_engine(n),
+                                    nbt: Packed::new(&body::to_engine(n)),
                                     pos,
                                     block_pos: [
                                         b.first().copied().unwrap_or(0),
@@ -3134,7 +3058,7 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                             .map(|c| (*c).clamp(0, 2) as u8)
                             .collect(),
                         stack,
-                        data: f.get(&"Data".into()).map(body::to_engine),
+                        data: (f.get(&"Data".into())).map(|d| Packed::new(&body::to_engine(d))),
                         entity,
                         total: u32::try_from(t[4].max(0)).unwrap_or(0),
                         land_at: lands_at(now, t[3]),
