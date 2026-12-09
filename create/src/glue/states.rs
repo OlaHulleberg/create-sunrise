@@ -1085,6 +1085,76 @@ mod tests {
         }
     }
 
+    /// A machine acting as Create's needs Create's properties with all their values and no
+    /// value Create's lacks: a harvester facing up or down, a drill that can't face up, a press
+    /// without `facing` or a plough without `waterlogged` is refused, with the reason the world
+    /// log gives. Placed, such a block doesn't act as Create's.
+    #[test]
+    fn a_machine_with_other_properties_than_create_s_is_refused() {
+        use super::{aliased, id};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        let refusal = |create: &str, theirs: Props| {
+            let (_, name, props_of) = MACHINES.iter().find(|(_, n, _)| *n == create).unwrap();
+            let ours: Vec<_> = machine_states(&format!("create:{name}"), props_of, &[])
+                .iter()
+                .map(|(t, _)| props(t))
+                .collect();
+            let ours: Vec<&[(String, String)]> = ours.iter().map(Vec::as_slice).collect();
+            let theirs: Vec<_> = machine_states("mymod:copper", theirs, &[])
+                .iter()
+                .map(|(t, _)| props(t))
+                .collect();
+            map_alias(&theirs, &ours).unwrap_err()
+        };
+        const SIX: &[&str] = &["up", "down", "north", "south", "west", "east"];
+        const FOUR: &[&str] = &["north", "south", "west", "east"];
+        const WET: &[&str] = &["false", "true"];
+        assert_eq!(
+            refusal(
+                "mechanical_harvester",
+                &[("facing", SIX), ("waterlogged", WET)]
+            ),
+            "its state [facing=up,waterlogged=false] is none of Create's"
+        );
+        assert_eq!(
+            refusal(
+                "mechanical_drill",
+                &[("facing", FOUR), ("waterlogged", WET)]
+            ),
+            "it has no state for Create's [facing=up,waterlogged=false]"
+        );
+        assert_eq!(
+            refusal("mechanical_press", &[]),
+            "it has no property `facing`"
+        );
+        assert_eq!(
+            refusal("mechanical_plough", &[("facing", FOUR)]),
+            "it has no property `waterlogged`"
+        );
+
+        isolated_assembly(
+            "glue::states::tests::a_machine_with_other_properties_than_create_s_is_refused",
+            || {
+                const SIX_WAYS: Props = &[("facing", SIX), ("waterlogged", WET)];
+                let mut extra = machine_states("create:mechanical_harvester", MACHINES[3].2, &[]);
+                extra.extend(machine_states(
+                    "mymod:copper_mechanical_harvester",
+                    SIX_WAYS,
+                    &[],
+                ));
+                let (s, world) = TestServer::with_extra_states(&[], &extra, acting_as_machines);
+                with_test_world(world, || {
+                    let theirs =
+                        s.state("mymod:copper_mechanical_harvester[facing=east,waterlogged=false]");
+                    assert_eq!(aliased(theirs), None);
+                    assert_eq!(id(theirs), None);
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_block_acting_as_a_kinetic_machine_reads_as_it_and_stays_itself_when_create_writes_it() {
         use super::{aliased, as_create, id};
