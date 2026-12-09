@@ -943,6 +943,8 @@ pub struct Cannon {
     /// `printerCooldown`.
     pub cooldown: u32,
     pub loaded: Option<Loaded>,
+    /// Whose schematic is loaded, whatever slot 0 holds since.
+    owner: String,
     pub flying: Vec<Flying>,
     /// `defaultYaw`: where the barrel rests.
     pub default_yaw: f32,
@@ -959,6 +961,8 @@ pub struct Cannon {
     pub checklist: Checklist,
     /// A checklist is being written (the cannon ticks every tick for it).
     printing_paper: bool,
+    /// The fewest of each item not found since this tick began: nothing is put in meanwhile.
+    refused: BTreeMap<String, u32>,
 }
 
 /// `MaterialChecklist`: the items the print still needs, and what the inventories beside the
@@ -1117,11 +1121,7 @@ impl Cannon {
             self.dont_update_checklist = false;
         } else if self.paper >= 1.0 {
             self.printing_paper = true;
-            let owner = match &blueprint {
-                Blueprint::Item(Some(d)) => d.owner.as_deref().unwrap_or_default(),
-                _ => "",
-            };
-            if self.dont_update_checklist || w.turn(owner) {
+            if self.dont_update_checklist || w.turn(&self.owner) {
                 self.paper = 0.0;
                 if !self.dont_update_checklist {
                     self.update_checklist(w);
@@ -1134,6 +1134,7 @@ impl Cannon {
             self.printing_paper = true;
         }
         self.refill(w);
+        self.refused.clear();
         let mut skips = SKIPS_PER_TICK;
         let mut skipped = true;
         while skipped && skips > 0 {
@@ -1230,7 +1231,10 @@ impl Cannon {
             self.init_failed = true;
             return;
         }
-        if !w.turn(data.owner.as_deref().unwrap_or_default()) {
+        let owner = data.owner.clone().unwrap_or_default();
+        if !w.turn(&owner) {
+            // Asked again at the next tick, also after a failed load.
+            self.init_failed = false;
             return;
         }
         let loaded = w.load(data);
@@ -1253,6 +1257,7 @@ impl Cannon {
         }
         self.init_failed = false;
         self.loaded = Some(loaded);
+        self.owner = owner;
         self.state = State::Paused;
         self.status = Status::Ready;
         // updateChecklist, then `blocksToPlace += blocksPlaced`.
@@ -1370,6 +1375,19 @@ impl Cannon {
         skipped
     }
 
+    /// `grabItemsFromAttachedInventories`, simulated, asked of the inventories once a tick for
+    /// what they don't give.
+    fn present(&mut self, w: &mut impl CannonWorld, item: &str, count: u32) -> bool {
+        if self.refused.get(item).is_some_and(|least| count >= *least) {
+            return false;
+        }
+        let present = w.grab(item, count, true);
+        if !present {
+            self.refused.insert(item.to_owned(), count);
+        }
+        present
+    }
+
     /// `tickPrinter` from "Update Target" on.
     fn print(&mut self, now: u64, w: &mut impl CannonWorld, l: &mut Loaded) -> bool {
         if self.missing.is_none() && !self.position_not_loaded {
@@ -1420,7 +1438,7 @@ impl Cannon {
             let absent = match requirement {
                 Requirement::Items(items) => items
                     .iter()
-                    .find(|(item, count)| !w.grab(item, *count, true))
+                    .find(|(item, count)| !self.present(w, item, *count))
                     .map(|(item, _)| item),
                 Requirement::Stacks(stacks) => stacks
                     .iter()
@@ -2196,6 +2214,8 @@ mod tests {
         busy: bool,
         book: bool,
         written: u32,
+        charged: Vec<String>,
+        asked: u32,
         structure: Structure,
         entries: Vec<Entry>,
         entities: Vec<(Requirement, PlacedEntity)>,
@@ -2233,7 +2253,8 @@ mod tests {
         fn creative_crate(&mut self) -> bool {
             false
         }
-        fn turn(&mut self, _: &str) -> bool {
+        fn turn(&mut self, owner: &str) -> bool {
+            self.charged.push(owner.to_owned());
             !self.busy
         }
         fn book_input(&mut self) -> bool {
@@ -2261,6 +2282,7 @@ mod tests {
             }
         }
         fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
+            self.asked += 1;
             let have = self.items.get(item).copied().unwrap_or(0);
             if have < count {
                 return false;
@@ -2321,6 +2343,8 @@ mod tests {
             busy: false,
             book: false,
             written: 0,
+            charged: Vec::new(),
+            asked: 0,
             structure: s,
             entries: vec![entry(5, false)],
             entities: Vec::new(),
@@ -2478,6 +2502,67 @@ mod tests {
         f.busy = false;
         c.tick(40, &mut f);
         assert_eq!(f.written, 1);
+    }
+
+    #[test]
+    fn a_cannon_refused_a_turn_after_a_failed_load_keeps_asking() {
+        let mut f = fake(1);
+        f.blueprint = Blueprint::Item(None);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        assert_eq!((c.init_failed, c.next_wake(1)), (true, None));
+        (f.blueprint, f.busy) = (deployed(), true);
+        c.configure(2, Configure::Play);
+        c.tick(2, &mut f);
+        assert_eq!(c.next_wake(2), Some(3));
+        f.busy = false;
+        c.tick(3, &mut f);
+        assert!(c.loaded.is_some());
+    }
+
+    #[test]
+    fn a_checklist_is_charged_to_the_owner_of_the_loaded_schematic() {
+        let mut f = fake(1);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        let data = SchematicData::written("b.nbt", "Steve", [1; 3]);
+        (f.blueprint, f.book) = (Blueprint::Item(Some(data)), true);
+        for now in 2..40 {
+            c.tick(now, &mut f);
+        }
+        assert_eq!((f.written > 0, f.charged), (true, vec!["Alex".into(); 2]));
+    }
+
+    #[test]
+    fn a_cannon_skipping_asks_once_a_tick_for_what_is_missing() {
+        let mut f = fake(900);
+        f.entries = vec![entry(5, false), entry(6, false), entry(7, false)];
+        f.entries[1].requirement = Requirement::Items(vec![("gem".into(), 2)]);
+        f.entries[2].requirement = Requirement::Items(vec![("gem".into(), 1)]);
+        for (x, b) in f.structure.blocks.iter_mut().enumerate() {
+            b.state = match x {
+                898 => 2,
+                899 => 0,
+                _ => 1,
+            };
+        }
+        f.items = HashMap::from([("gem".to_owned(), 1), ("item5".to_owned(), 1)]);
+        let options = Options {
+            skip_missing: true,
+            ..Options::default()
+        };
+        let mut c = Cannon::new([0, 0, 0], options);
+        c.tick(1, &mut f);
+        c.configure(2, Configure::Play);
+        f.asked = 0;
+        c.tick(2, &mut f);
+        // Two gems are refused once; one is there, and taken.
+        assert_eq!((f.asked, f.items["gem"]), (3, 0));
+        assert_eq!(c.flying[0].target, [10 + 898, 0, 0]);
+        for now in 3..20 {
+            c.tick(now, &mut f);
+        }
+        assert_eq!(f.items["item5"], 0);
     }
 
     #[test]

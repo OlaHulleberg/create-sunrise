@@ -8,6 +8,8 @@
 //! tree to and from the Sunrise mod API's `Tag` for binary serialization.
 
 use crate::glue::Glue;
+use crate::schematic_capture::Capture;
+use crate::schematic_file::Limits;
 use std::collections::BTreeMap;
 
 /// An NBT tag (`net.minecraft.nbt.Tag`); floats keep their bit patterns.
@@ -215,7 +217,7 @@ fn int_list(v: [i32; 3]) -> Nbt {
 pub const DATA_VERSION: i32 = 3955;
 
 /// A palette entry (`NbtUtils.writeBlockState`): the block and its properties.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PaletteState {
     name: String,
     properties: BTreeMap<String, String>,
@@ -224,6 +226,13 @@ pub struct PaletteState {
 }
 
 impl PaletteState {
+    pub(crate) fn renamed(&self, name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// Parse the numeric properties Create uses before the game resolves the rest of the state.
     pub fn new(name: String, properties: BTreeMap<String, String>) -> Option<Self> {
         let parse = |value: &str, range: std::ops::RangeInclusive<u8>| {
@@ -543,37 +552,12 @@ impl Structure {
         size: [i32; 3],
         cells: impl IntoIterator<Item = ([i32; 3], PaletteState, Class)>,
     ) -> Structure {
-        let mut cells: Vec<([i32; 3], PaletteState, Class)> =
-            cells.into_iter().filter(|c| c.1.name != AIR).collect();
-        cells.sort_by_key(|(p, _, class)| (*class, p[1], p[0], p[2]));
-        let mut palette: Vec<PaletteState> = Vec::new();
-        let mut blocks = Vec::with_capacity(cells.len());
-        for (pos, state, _) in cells {
-            let index = match palette.iter().position(|s| *s == state) {
-                Some(i) => i,
-                None => {
-                    palette.push(state);
-                    palette.len() - 1
-                }
-            };
-            blocks.push(BlockInfo {
-                pos,
-                state: index,
-                nbt: None,
-            });
+        let mut capture = Capture::new(&Limits::FILE);
+        for (pos, state, class) in cells {
+            let known = capture.add(pos, state.clone(), || Some((state, class)));
+            debug_assert!(known.is_ok(), "`Limits::FILE` has no such limit");
         }
-        for p in &mut palette {
-            if p.name == STRUCTURE_VOID {
-                p.name = AIR.into();
-            }
-        }
-        Structure {
-            data_version: Some(DATA_VERSION),
-            size,
-            palette,
-            blocks,
-            entities: Vec::new(),
-        }
+        capture.finish(size)
     }
 }
 
@@ -1185,7 +1169,8 @@ pub struct Turns {
     waiting: Vec<Waiting>,
 }
 
-/// What an owner waits for: the cannon of a level at a position, or a table's upload.
+/// What an owner waits for: the cannon of a level at a position, or a table's upload
+/// or a quill's conversion.
 pub type Work = Option<(usize, [i32; 3])>;
 
 struct Waiting {

@@ -75,15 +75,17 @@ use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey,
     BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockShapeKind, BlockState, BlockUpdateFlags,
     ClientHost, Command, CommandArgumentValue, Compound, ContentsChangedEvent, Direction,
-    EntityRef, Flow, Host, HostBlockStates, HostTransaction, ITEMS, ItemPart, ItemResource,
-    ItemStack, LevelRef, MenuPart, MenuScreen, ModContainer, OnBlockPlacedByEvent, PlayerRef,
-    Registrar, RegistrationContext, ServerHost, SoundSource, Tag,
+    EntityRef, Flow, Host, HostBlockStates, HostTransaction, ITEMS, ItemKey, ItemPart,
+    ItemResource, ItemStack, LevelRef, MenuPart, MenuScreen, ModContainer, OnBlockPlacedByEvent,
+    PlayerRef, Registrar, RegistrationContext, ResourceHandler, ServerHost, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::pos::{checked_add, saturating_add};
 use create_engine::schematic::{
     self as sch, Class, Mirror, Need, Packed, PaletteState, Rotation, SchematicData, Structure,
 };
+use create_engine::schematic_capture::{Capture, DataLeft, OverLimit};
+use create_engine::schematic_file::Limits;
 use create_engine::schematicannon::{
     self as cn, Blueprint, Cannon, CannonWorld, Configure, Entry, Like, Loaded, Options, Printer,
     Requirement, Spot,
@@ -497,6 +499,7 @@ impl Subsystem for Schematics {
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
         upload::clear();
         TURNS.take();
+        quill::forget_saves();
         settings::clear();
     }
 
@@ -678,7 +681,7 @@ impl Subsystem for Schematics {
 
 /// An inventory a cannon takes from (`attachedInventories`): any block's `ITEMS` through the
 /// face toward the cannon.
-type Items = crate::platform::Capability<dyn crate::platform::ResourceHandler<ItemResource>>;
+type Items = crate::platform::Capability<dyn ResourceHandler<ItemResource>>;
 
 /// What a cannon reaches of the game while it ticks.
 struct World<'a, 'l> {
@@ -686,6 +689,7 @@ struct World<'a, 'l> {
     lv: &'a mut ServerLevel<'l>,
     pos: [i32; 3],
     found: Option<Found>,
+    stock: Stock,
     /// Whose turn (`sch::Turns`) this tick of the cannon is.
     turn: Option<String>,
 }
@@ -776,41 +780,83 @@ fn item_is(host: &dyn Host, stack: &ItemStack, id: &str) -> bool {
     packages::body::item_id(host, stack) == id
 }
 
-/// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)`: how many it gave.
+/// Where each item lies in the inventories beside a cannon, by inventory and index: read once a
+/// tick, and again after the cannon took something.
+#[derive(Default)]
+struct Stock(Option<HashMap<ItemKey, Vec<(usize, usize)>>>);
+
+impl Stock {
+    fn places(
+        &mut self,
+        host: &mut dyn ServerHost,
+        invs: &[impl ResourceHandler<ItemResource>],
+        item: ItemKey,
+    ) -> &[(usize, usize)] {
+        let all = self.0.get_or_insert_with(|| {
+            let mut all = HashMap::<_, Vec<_>>::new();
+            for (i, inv) in invs.iter().enumerate() {
+                for index in 0..inv.size(host) {
+                    if let Some(r) = inv.resource(host, index) {
+                        all.entry(r.item()).or_default().push((i, index));
+                    }
+                }
+            }
+            all
+        });
+        all.get(&item).map_or(&[], Vec::as_slice)
+    }
+
+    /// [`extract`] from the `i`th inventory.
+    fn extract(
+        &mut self,
+        host: &mut dyn ServerHost,
+        (invs, i): (&[impl ResourceHandler<ItemResource>], usize),
+        item: ItemKey,
+        pays: impl Fn(&ItemStack) -> bool,
+        max: u32,
+        simulate: bool,
+    ) -> u32 {
+        let places = self.places(host, invs, item).iter();
+        let indices = places.filter(|p| p.0 == i).map(|p| p.1);
+        let got = extract(host, &invs[i], indices, item, pays, max, simulate);
+        if got > 0 && !simulate {
+            self.0 = None;
+        }
+        got
+    }
+}
+
+/// `ItemHelper.extract(inv, matching item, UPTO, max, simulate)` from those of `indices` that
+/// still hold the item: how many it gave.
 fn extract(
     host: &mut dyn ServerHost,
-    inv: &dyn crate::platform::ResourceHandler<ItemResource>,
-    item: &str,
-    like: &Like,
+    inv: &impl ResourceHandler<ItemResource>,
+    indices: impl Iterator<Item = usize>,
+    item: ItemKey,
+    pays: impl Fn(&ItemStack) -> bool,
     max: u32,
     simulate: bool,
 ) -> u32 {
-    let pays = saved_data::pays(like);
-    let mut matching = Vec::new();
-    for index in 0..inv.size(host) {
-        if let Some(r) = inv.resource(host, index)
-            && r.item().name(&*host) == item
-            && (*like == Like::Item || r.to_stack(1).is_some_and(|s| pays(&*host, &s)))
-        {
-            matching.push((index, r));
-        }
-    }
-    if matching.is_empty() {
-        return 0;
-    }
     // A simulation is tried, then aborted: the answer comes out in the error.
     match host.transaction(|h, tx| {
         let mut got = 0;
-        for (index, r) in &matching {
+        for index in indices {
             // A toolbox moves its next stack into the emptied slot.
-            while got < max {
+            while got < max
+                && let Some(r) = inv.resource(h, index)
+                && r.item() == item
+                && pays(r.as_stack())
+            {
                 let n = inv
-                    .extract_at(h, tx, *index, r, max - got)
+                    .extract_at(h, tx, index, &r, max - got)
                     .map_err(|_| 0u32)?;
                 if n == 0 {
                     break;
                 }
                 got += n;
+            }
+            if got >= max {
+                break;
             }
         }
         if simulate { Err(got) } else { Ok(got) }
@@ -836,20 +882,30 @@ impl World<'_, '_> {
     }
 
     /// [`extract`] from the `i`th inventory.
-    fn extract(&mut self, i: usize, item: &str, like: &Like, max: u32, simulate: bool) -> u32 {
+    fn extract(
+        &mut self,
+        i: usize,
+        item: ItemKey,
+        pays: impl Fn(&ItemStack) -> bool,
+        max: u32,
+        simulate: bool,
+    ) -> u32 {
         let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
-        let Some(inv) = invs.get(i) else {
-            return 0;
-        };
-        extract(&mut *self.lv.host, inv, item, like, max, simulate)
+        let host = &mut *self.lv.host;
+        (self.stock).extract(host, (invs, i), item, pays, max, simulate)
     }
 
     fn grab_like(&mut self, item: &str, like: &Like, count: u32, simulate: bool) -> bool {
+        let host: &dyn Host = &*self.lv.host;
+        let Some(item) = packages::body::item_key(host, item) else {
+            return false;
+        };
+        let pays = saved_data::pays(host, like);
         let n = self.found().0.len();
         let mut found = 0;
         let mut success = false;
         for i in 0..n {
-            found += self.extract(i, item, like, count, true);
+            found += self.extract(i, item, &pays, count, true);
             if found >= count {
                 success = true;
                 break;
@@ -859,7 +915,7 @@ impl World<'_, '_> {
             // As Create, each inventory is asked for the whole count.
             let mut found = 0;
             for i in 0..n {
-                found += self.extract(i, item, like, count, false);
+                found += self.extract(i, item, &pays, count, false);
                 if found >= count {
                     break;
                 }
@@ -906,7 +962,10 @@ impl CannonWorld for World<'_, '_> {
     }
     fn external_gunpowder(&mut self) -> bool {
         let n = self.found().0.len();
-        (0..n).any(|i| self.extract(i, GUNPOWDER, &Like::Item, 1, false) > 0)
+        let Some(item) = packages::body::item_key(&*self.lv.host, GUNPOWDER) else {
+            return false;
+        };
+        (0..n).any(|i| self.extract(i, item, |_| true, 1, false) > 0)
     }
     fn creative_crate(&mut self) -> bool {
         self.found().1
@@ -1120,40 +1179,40 @@ impl CannonWorld for World<'_, '_> {
     fn grab_damage(&mut self, item: &str, simulate: bool) -> bool {
         let (invs, _) = inventories(&mut self.found, &mut *self.lv, self.pos);
         let host = &mut *self.lv.host;
-        for inv in invs {
-            for index in 0..inv.size(host) {
-                let Some(r) = inv.resource(host, index) else {
-                    continue;
-                };
-                if r.item().name(&*host) != item
-                    || !r.damageable(&*host)
-                    || inv.amount(host, index) == 0
-                {
-                    continue;
-                }
-                if simulate {
-                    return true;
-                }
-                let max_damage = host.max_damage(r.item()).unwrap_or(0);
-                let worn = host.transaction(|h, tx| {
-                    if inv.extract_at(h, tx, index, &r, 1).map_err(|_| ())? != 1 {
-                        return Err(());
-                    }
-                    let mut stack = r.to_stack(1).ok_or(())?;
-                    stack.set_damage(stack.damage() + 1);
-                    if stack.damage() <= max_damage {
-                        let resource = ItemResource::of(&stack);
-                        let put = if inv.amount(h, index) == 0 {
-                            inv.insert_at(h, tx, index, &resource, 1)
-                        } else {
-                            inv.insert(h, tx, &resource, 1)
-                        };
-                        put.map_err(|_| ())?;
-                    }
-                    Ok::<(), ()>(())
-                });
-                return worn.is_ok();
+        let Some(item) = packages::body::item_key(&*host, item) else {
+            return false;
+        };
+        for &(i, index) in self.stock.places(host, invs, item) {
+            let inv = &invs[i];
+            let Some(r) = inv.resource(host, index) else {
+                continue;
+            };
+            if r.item() != item || !r.damageable(&*host) || inv.amount(host, index) == 0 {
+                continue;
             }
+            if simulate {
+                return true;
+            }
+            let max_damage = host.max_damage(r.item()).unwrap_or(0);
+            let worn = host.transaction(|h, tx| {
+                if inv.extract_at(h, tx, index, &r, 1).map_err(|_| ())? != 1 {
+                    return Err(());
+                }
+                let mut stack = r.to_stack(1).ok_or(())?;
+                stack.set_damage(stack.damage() + 1);
+                if stack.damage() <= max_damage {
+                    let resource = ItemResource::of(&stack);
+                    let put = if inv.amount(h, index) == 0 {
+                        inv.insert_at(h, tx, index, &resource, 1)
+                    } else {
+                        inv.insert(h, tx, &resource, 1)
+                    };
+                    put.map_err(|_| ())?;
+                }
+                Ok::<(), ()>(())
+            });
+            self.stock = Stock::default();
+            return worn.is_ok();
         }
         false
     }
@@ -1622,6 +1681,7 @@ fn cannon_button(
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     upload::level_tick(lv);
+    quill::run_saves(lv);
     settings::answer(lv);
     let dim = lv.dim;
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
@@ -1700,6 +1760,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             lv: &mut *lv,
             pos,
             found: None,
+            stock: Stock::default(),
             turn: None,
         };
         c.tick(now, &mut w);
@@ -2013,23 +2074,29 @@ fn span(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
 
 /// `SchematicExport.saveSchematic` on the server of the box between two corners: the blocks and
 /// the entities in it, saved with all their data (printing filters it), and the glue boxes
-/// clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`).
-fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
+/// clamped to the box (`SchematicAndQuillItem.clampGlueBoxes`). None over `limits`.
+fn export(
+    lv: &mut ServerLevel<'_>,
+    a: [i32; 3],
+    b: [i32; 3],
+    limits: &'static Limits,
+) -> Option<Structure> {
     let (min, max) = span(a, b);
     let host: &dyn Host = &*lv.host;
-    let mut structure = export_blocks(host, lv.level, min, max)?;
-    let mut entities = Vec::new();
+    let keep = |p: &PaletteState| keeps_data(host, p);
+    let (mut structure, mut left) =
+        export_blocks(host, lv.level, (min, max), limits, keep, |add| {
+            loaded_blocks(host, lv.level, min, max, add)
+        })?;
     for (e, kind, at) in box_entities(host, lv.level, min, max) {
-        let Some(mut nbt) = e.nbt(&mut *lv.host) else {
+        let Some(nbt) = e.nbt(&mut *lv.host) else {
             continue;
         };
-        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
-        entities.extend(entity_info(min, &kind, at, nbt));
+        add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
     }
-    structure.entities = entities;
     let dim = lv.dim;
     super::world::with_world(|w| structure.clamp_glue_boxes(min, max, &w.dims[dim].glue));
-    Some(structure)
+    (structure.entities.len() <= limits.entities).then_some(structure)
 }
 
 /// `SchematicExport.saveSchematic` on the client's level (`SchematicAndQuillHandler.saveSchematic`):
@@ -2038,69 +2105,129 @@ fn export(lv: &mut ServerLevel<'_>, a: [i32; 3], b: [i32; 3]) -> Option<Structur
 fn export_client(host: &dyn ClientHost, a: [i32; 3], b: [i32; 3]) -> Option<Structure> {
     let level = host.level(host.dimension())?;
     let (min, max) = span(a, b);
-    let mut structure = export_blocks(host, level, min, max)?;
-    let mut entities = Vec::new();
+    let (mut structure, mut left) = export_blocks(
+        host,
+        level,
+        (min, max),
+        &Limits::FILE,
+        |_| true,
+        |add| {
+            for y in min[1]..=max[1] {
+                for x in min[0]..=max[0] {
+                    for z in min[2]..=max[2] {
+                        if let Some(state) = level.block_state(host, [x, y, z]) {
+                            add([x, y, z], state)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
     for (e, kind, at) in box_entities(host, level, min, max) {
-        let Some(mut nbt) = e.client_nbt(host) else {
+        let Some(nbt) = e.client_nbt(host) else {
             continue;
         };
-        nbt.insert("id".into(), Tag::String(kind.as_str().into()));
-        entities.extend(entity_info(min, &kind, at, nbt));
+        add_entity(&mut structure, &mut left, min, &kind, at, nbt)?;
     }
-    structure.entities = entities;
     structure.clamp_glue_boxes(min, max, &super::contraptions::superglue::seen());
     Some(structure)
 }
 
-/// `StructureTemplate.fillFromWorld`'s blocks: each one's state and, for a block entity, its
-/// data with its `id` (`saveWithId`).
-fn export_blocks(
+/// Takes a block of the box; an error ends the walk.
+type AddBlock<'a> = dyn FnMut([i32; 3], BlockState) -> Result<(), OverLimit> + 'a;
+
+/// The blocks of the box in the server's loaded chunks, but air.
+fn loaded_blocks(
     host: &dyn Host,
     level: LevelRef,
     min: [i32; 3],
     max: [i32; 3],
-) -> Option<Structure> {
+    add: &mut AddBlock<'_>,
+) -> Result<(), OverLimit> {
+    let air = host.block_key(sch::AIR);
+    let is_air = |s: BlockState| Some(s.block()) == air;
+    // What the box has of the 16 blocks from `from` on.
+    let part = |i: usize, from: i32| {
+        (0..16u8).filter(move |l| (min[i]..=max[i]).contains(&(from + i32::from(*l))))
+    };
+    for cx in min[0] >> 4..=max[0] >> 4 {
+        for cz in min[2] >> 4..=max[2] >> 4 {
+            let Some(chunk) = level
+                .chunk_ref(host, [cx, cz])
+                .and_then(|c| c.snapshot(host))
+            else {
+                continue;
+            };
+            for section in (0..chunk.section_count()).filter_map(|i| chunk.section(i)) {
+                if section.uniform_block().is_some_and(is_air) {
+                    continue;
+                }
+                let from = [cx << 4, section.section_y() << 4, cz << 4];
+                for y in part(1, from[1]) {
+                    for x in part(0, from[0]) {
+                        for z in part(2, from[2]) {
+                            if let Some(state) = section.block_state(x, y, z)
+                                && !is_air(state)
+                            {
+                                let [x, y, z] = [x, y, z].map(i32::from);
+                                add([from[0] + x, from[1] + y, from[2] + z], state)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `StructureTemplate.fillFromWorld`'s blocks, of those `walk` hands over: each one's state and,
+/// for a block entity, its data with its `id` (`saveWithId`). With what `limits` leave the
+/// entities.
+fn export_blocks(
+    host: &dyn Host,
+    level: LevelRef,
+    (min, max): ([i32; 3], [i32; 3]),
+    limits: &'static Limits,
+    keep: impl Fn(&PaletteState) -> bool,
+    walk: impl FnOnce(&mut AddBlock<'_>) -> Result<(), OverLimit>,
+) -> Option<(Structure, DataLeft)> {
     let [Some(x), Some(y), Some(z)] =
         [0, 1, 2].map(|i| max[i].checked_sub(min[i]).and_then(|d| d.checked_add(1)))
     else {
         return None;
     };
-    let size = [x, y, z];
     let facts = host.block_states();
-    let mut cells = Vec::new();
-    for y in min[1]..=max[1] {
-        for x in min[0]..=max[0] {
-            for z in min[2]..=max[2] {
-                let pos = [x, y, z];
-                let Some(state) = level.block_state(host, pos) else {
-                    continue;
-                };
-                let Some(text) = host.block_state_string(state) else {
-                    continue;
-                };
-                let (name, props) = states::split(&text);
-                let class = if facts.has_block_entity(state) == Some(true) {
-                    Class::WithEntity
-                } else if facts.is_solid_render(state) == Some(true) {
-                    Class::Full
-                } else {
-                    Class::Special
-                };
-                cells.push((
-                    [x - min[0], y - min[1], z - min[2]],
-                    PaletteState::new(
-                        name.to_owned(),
-                        props
-                            .into_iter()
-                            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                            .collect(),
-                    )?,
-                    class,
-                ));
-            }
-        }
+    let mut capture = Capture::new(limits);
+    let mut invalid = false;
+    walk(&mut |at, state| {
+        capture.add([0, 1, 2].map(|i| at[i] - min[i]), state, || {
+            let text = host.block_state_string(state)?;
+            let (name, props) = states::split(&text);
+            let class = if facts.has_block_entity(state) == Some(true) {
+                Class::WithEntity
+            } else if facts.is_solid_render(state) == Some(true) {
+                Class::Full
+            } else {
+                Class::Special
+            };
+            let props = props
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            let saved = PaletteState::new(name.to_owned(), props);
+            invalid |= saved.is_none();
+            Some((saved?, class))
+        })
+    })
+    .ok()?;
+    if invalid {
+        return None;
     }
-    let mut structure = Structure::capture(size, cells);
+    let mut structure = capture.finish([x, y, z]);
+    let keeps: Vec<bool> = structure.palette.iter().map(keep).collect();
+    let mut left = DataLeft::new(limits);
     for b in &mut structure.blocks {
         let at = [0, 1, 2].map(|i| b.pos[i] + min[i]);
         let Some(be) = host.block_entity(level, at) else {
@@ -2111,13 +2238,33 @@ fn export_blocks(
             continue;
         };
         data.insert("id".into(), Tag::String(kind.into()));
-        b.nbt = Some(body::to_engine(&Tag::Compound(data)));
+        let data = body::to_engine(&Tag::Compound(data));
+        left.block(&data, keeps[b.state]).ok()?;
+        b.nbt = Some(data);
     }
-    Some(structure)
+    Some((structure, left))
+}
+
+/// Adds an entity to the capture; none when that passes a limit.
+fn add_entity(
+    structure: &mut Structure,
+    left: &mut DataLeft,
+    min: [i32; 3],
+    kind: &str,
+    at: [f64; 3],
+    mut nbt: Compound,
+) -> Option<()> {
+    nbt.insert("id".into(), Tag::String(kind.into()));
+    if let Some(entity) = entity_info(min, kind, at, nbt) {
+        left.entity(&entity, structure.entities.len()).ok()?;
+        structure.entities.push(entity);
+    }
+    Some(())
 }
 
 /// The entities `StructureTemplate.fillEntityList` takes from the box: all but players and
-/// passengers (`Entity.save` writes none for a passenger), with their type and position.
+/// passengers (`Entity.save` writes none for a passenger), with their type and position. Glue is
+/// saved by `clamp_glue_boxes`.
 fn box_entities(
     host: &dyn Host,
     level: LevelRef,
@@ -2132,7 +2279,9 @@ fn box_entities(
         .into_iter()
         .filter_map(|e| {
             let kind = e.kind(host).map(|k| k.name(host))?;
-            if kind == "minecraft:player" || e.is_passenger(host) == Some(true) {
+            if matches!(&*kind, "minecraft:player" | sch::SUPER_GLUE)
+                || e.is_passenger(host) == Some(true)
+            {
                 return None;
             }
             Some((e, kind, e.position(host)?))
@@ -2371,55 +2520,52 @@ fn save_quill(
 ) -> QuillSave {
     let host: &dyn Host = &*lv.host;
     let Some(owner) = player.name(host).map(str::to_owned) else {
-        return QuillSave::Lines(vec!["No schematic owner".into()]);
+        return QuillSave::Failed;
     };
     let selected = held(lv, player)
         .filter(|(_, stack)| item_is(host, stack, QUILL))
         .map(|(slot, _)| slot);
     let Some(mut item) = packages::body::new_stack(host, SCHEMATIC, 1) else {
-        return QuillSave::Lines(vec!["No schematic item".into()]);
+        return QuillSave::Failed;
     };
     let instance = host.instance_dir();
     let level = RefCell::new(&mut *lv);
     let keep = |p: &PaletteState| keeps_data(&*level.borrow().host, p);
-    let capture = || export(&mut level.borrow_mut(), a, b);
+    let capture = || export(&mut level.borrow_mut(), a, b, &Limits::UPLOAD);
     let receipt = match body::capture_to_upload(&instance, &owner, file, selected, keep, capture) {
         Ok(Some(receipt)) => receipt,
         Ok(None) => return QuillSave::NotHeld,
         Err(body::UploadError::TooLarge(size)) => return QuillSave::TooLarge(size),
         Err(body::UploadError::Io(e)) => {
             crate::create_log!("[create] An error occurred while saving schematic [{file}]: {e}");
-            return QuillSave::Lines(vec![
-                "Failed to save schematic, check logs for details".into(),
-            ]);
+            return QuillSave::Failed;
         }
     };
     let file = receipt.file;
-    let mut lines = vec![format!("Saved as {file}")];
     body::set_schematic_data(
         &mut item,
         &SchematicData::written(&file, &owner, receipt.size),
     );
     if player
         .set_inventory_slot(&mut *lv.host, receipt.slot, Some(item))
-        .is_ok()
+        .is_err()
     {
-        lines.push(format!("{file} written to the held schematic"));
+        crate::create_log!("[create] {file} could not be written to the held schematic");
     }
-    QuillSave::Lines(lines)
+    QuillSave::Saved
 }
 
-/// What `save_quill` did: the lines it reports, the refusal for a file over the size limit, or
-/// nothing to say.
 enum QuillSave {
-    Lines(Vec<String>),
+    Saved,
+    Failed,
     /// The main hand holds no quill: `handleInstantSchematic` returns without a word.
     NotHeld,
+    /// The file's size, over Create's limit.
     TooLarge(u64),
 }
 
 /// Operator export is independent of the quill packet. Keep the ordinary root export available
-/// to the command and to manually supplied files; an instant command uses the checked quill path.
+/// to the command and to manually supplied files; an instant command asks as the quill's packet does.
 fn debug_save(
     lv: &mut ServerLevel<'_>,
     player: Option<PlayerRef>,
@@ -2429,16 +2575,15 @@ fn debug_save(
     instant: bool,
 ) -> Vec<String> {
     if instant {
-        return match player {
-            Some(player) => match save_quill(lv, player, a, b, name) {
-                QuillSave::Lines(lines) => lines,
-                QuillSave::NotHeld => vec!["Hold a schematic and quill in the main hand".into()],
-                QuillSave::TooLarge(size) => quill::too_large_plain(size).into(),
-            },
-            None => vec!["Instant conversion needs a player holding a schematic and quill".into()],
-        };
+        return vec![match player {
+            Some(player) if quill::ask(lv, player, a, b, name.to_owned()) => {
+                "Converting the held schematic and quill".into()
+            }
+            _ => "Needs a player near the box with a schematic and quill in the main hand".into(),
+        }];
     }
-    let Some(bytes) = export(lv, a, b).and_then(|structure| body::encode_structure(&structure))
+    let Some(bytes) =
+        export(lv, a, b, &Limits::FILE).and_then(|structure| body::encode_structure(&structure))
     else {
         return vec!["Failed to encode schematic".into()];
     };
@@ -2583,6 +2728,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         lv: &mut lv,
         pos: [0; 3],
         found: None,
+        stock: Stock::default(),
         turn: None,
     };
     while printer.advance_placed(|i| entries[i as usize].defer) {
@@ -3665,7 +3811,7 @@ mod hardening_tests {
                     _ => unreachable!(),
                 };
                 let held = |b, k, t: &Tag| saved_data::held(&s, b, &nbt(&[(k, t.clone())]));
-                let pays = |h: &cn::Held, t: &Tag| saved_data::pays(&h.like)(&s, &stack(t));
+                let pays = |h: &cn::Held, t: &Tag| saved_data::pays(&s, &h.like)(&stack(t));
 
                 let plain = named("minecraft:diamond", &[], None);
                 let gem = named("minecraft:diamond", &[], Some("gem"));
@@ -3739,7 +3885,7 @@ mod hardening_tests {
                 assert_eq!((gem.item.as_str(), gem.count), ("minecraft:diamond", 64));
                 let pays = |h: &cn::Held, t: &Tag| {
                     let Tag::Compound(c) = t else { return false };
-                    saved_data::pays(&h.like)(&s, &ItemStack::from_nbt(&s, c).unwrap())
+                    saved_data::pays(&s, &h.like)(&ItemStack::from_nbt(&s, c).unwrap())
                 };
                 assert!(pays(gem, &stack("minecraft:diamond", 1, &[name])));
                 assert!(!pays(gem, &item("minecraft:diamond", 1)));
@@ -3749,7 +3895,75 @@ mod hardening_tests {
         );
     }
 
-    use crate::platform::{Overanswered, ResourceHandler, TransactionContext, TransactionError};
+    #[test]
+    fn stacks_pay_as_their_saved_components_match() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        fn saved(s: &TestServer, stack: &ItemStack, filter: bool) -> Compound {
+            let Some(Tag::Compound(mut all)) =
+                (stack.to_nbt(s).unwrap()).remove(&"components".into())
+            else {
+                return Compound::new();
+            };
+            let custom = "minecraft:custom_data".into();
+            if filter && let Some(Tag::Compound(c)) = all.get_mut(&custom) {
+                c.remove(&"create:filter_items_blacklist".into());
+                if c.is_empty() {
+                    all.remove(&custom);
+                }
+            }
+            all
+        }
+        isolated_assembly(
+            "glue::schematics::hardening_tests::stacks_pay_as_their_saved_components_match",
+            || {
+                let (s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let custom = |keys: &[&'static str]| {
+                    let data = Tag::compound(keys.iter().map(|k| (*k, Tag::Byte(1))));
+                    ("minecraft:custom_data", data)
+                };
+                let name = ("minecraft:custom_name", Tag::String("gem".into()));
+                let damage = |n| ("minecraft:damage", Tag::Int(n));
+                let set = "create:filter_items_blacklist";
+                let stacks: Vec<ItemStack> = [
+                    vec![],
+                    vec![name.clone()],
+                    vec![damage(0)],
+                    vec![damage(3)],
+                    vec![name.clone(), damage(3)],
+                    vec![("!minecraft:damage", Tag::Compound(Compound::new()))],
+                    vec![custom(&[])],
+                    vec![custom(&["a"])],
+                    vec![custom(&[set])],
+                    vec![custom(&["a", set])],
+                    vec![name, custom(&[set])],
+                ]
+                .into_iter()
+                .map(|components| {
+                    let Tag::Compound(mut c) = item("minecraft:coal", 1) else {
+                        unreachable!()
+                    };
+                    c.insert("components".into(), Tag::compound(components));
+                    ItemStack::from_nbt(&s, &c).unwrap()
+                })
+                .collect();
+                for wanted in &stacks {
+                    let nbt = Tag::Compound(wanted.to_nbt(&s).unwrap());
+                    let nbt = || Packed::new(&body::to_engine(&nbt));
+                    for (filter, like) in [(false, Like::Exact(nbt())), (true, Like::Filter(nbt()))]
+                    {
+                        let pays = saved_data::pays(&s, &like);
+                        for stack in &stacks {
+                            let same = saved(&s, wanted, filter) == saved(&s, stack, filter);
+                            assert_eq!(pays(stack), same, "{like:?} {stack:?}");
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    use crate::platform::{Overanswered, TransactionContext, TransactionError};
 
     /// 64 coal, of which it gives `.0` in all, one at a time: a furnace's fuel and a mechanical
     /// crafter's items stay in.
@@ -3793,6 +4007,84 @@ mod hardening_tests {
         }
     }
 
+    /// Slots of one item each that count how often they are read.
+    struct Shelf(std::sync::Mutex<(Vec<Option<ItemResource>>, u32)>);
+
+    impl ResourceHandler<ItemResource> for Shelf {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            self.0.lock().unwrap().0.len()
+        }
+        fn resource(&self, _: &mut dyn ServerHost, i: usize) -> Option<ItemResource> {
+            let mut shelf = self.0.lock().unwrap();
+            shelf.1 += 1;
+            shelf.0[i].clone()
+        }
+        fn amount(&self, _: &mut dyn ServerHost, i: usize) -> u32 {
+            self.0.lock().unwrap().0[i].is_some().into()
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            64
+        }
+        fn insert_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &ItemResource,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(0)
+        }
+        /// Doesn't undo: only real takes are asked of it with something to give.
+        fn extract_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            i: usize,
+            _: &ItemResource,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(self.0.lock().unwrap().0[i].take().is_some().into())
+        }
+    }
+
+    #[test]
+    fn a_cannon_reads_whole_inventories_once_until_it_takes() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_reads_whole_inventories_once_until_it_takes",
+            || {
+                let (mut s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let of = |id| ItemResource::of(&packages::body::new_stack(&s, id, 1).unwrap());
+                let (coal, gem) = (of("minecraft:coal"), of("minecraft:diamond"));
+                let mut slots = vec![Some(coal.clone()); 100];
+                slots[7] = Some(gem.clone());
+                slots[9] = Some(gem.clone());
+                let invs = [Shelf(std::sync::Mutex::new((slots, 0)))];
+                let reads = || std::mem::take(&mut invs[0].0.lock().unwrap().1);
+                let host = s.level().host;
+                let mut stock = Stock::default();
+                let filter = packages::body::item_key(&*host, "create:filter").unwrap();
+                for _ in 0..1000 {
+                    assert_eq!(
+                        stock.extract(host, (&invs, 0), filter, |_| true, 1, true),
+                        0
+                    );
+                }
+                assert_eq!(reads(), 100);
+                let gem = gem.item();
+                for (got, read) in [(1, 1), (1, 100 + 1), (0, 100)] {
+                    assert_eq!(
+                        stock.extract(host, (&invs, 0), gem, |_| true, 1, false),
+                        got
+                    );
+                    assert_eq!(reads(), read);
+                }
+            },
+        );
+    }
+
     #[test]
     fn a_cannon_counts_only_what_an_inventory_gives() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
@@ -3808,8 +4100,9 @@ mod hardening_tests {
                 for (gives, asked) in [(0, 1), (3, 4), (4, 4)] {
                     for simulate in [true, false] {
                         let coal = Coal(gives.into(), ItemResource::of(&coal));
-                        let (id, like) = ("minecraft:coal", &Like::Item);
-                        let got = extract(s.level().host, &coal, id, like, asked, simulate);
+                        let item = coal.1.item();
+                        let host = s.level().host;
+                        let got = extract(host, &coal, 0..1, item, |_| true, asked, simulate);
                         assert_eq!(got, gives, "{asked} asked");
                     }
                 }

@@ -271,38 +271,48 @@ pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Hel
 }
 
 /// Whether a stack of the held item pays for it.
-pub(super) fn pays(like: &Like) -> impl Fn(&dyn Host, &ItemStack) -> bool {
-    let (wanted, filter) = match like {
-        Like::Item => (None, false),
-        Like::Exact(s) => (Some(s), false),
-        Like::Filter(s) => (Some(s), true),
-    };
-    let wanted = wanted.map(|s| match super::body::to_game(&s.unpack()) {
-        Tag::Compound(s) => Some(components(s, filter)),
+pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool + use<> {
+    enum Wanted {
+        Any,
+        None,
+        Exact(ItemStack),
+        Filter((Option<u32>, Compound)),
+    }
+    let stack = |s: &Packed| match super::body::to_game(&s.unpack()) {
+        Tag::Compound(s) => ItemStack::from_nbt(host, &s),
         _ => None,
-    });
-    move |host, stack| match &wanted {
-        None => true,
-        Some(wanted) => {
-            let has = stack.to_nbt(host).map(|s| components(s, filter));
-            has.is_some() && has == *wanted
+    };
+    let wanted = match like {
+        Like::Item => Wanted::Any,
+        Like::Exact(s) => stack(s).map_or(Wanted::None, Wanted::Exact),
+        Like::Filter(s) => stack(s).map_or(Wanted::None, |s| Wanted::Filter(without_settings(&s))),
+    };
+    move |stack| match &wanted {
+        Wanted::Any => true,
+        Wanted::None => false,
+        Wanted::Exact(wanted) => {
+            wanted.damage_component() == stack.damage_component() && patch(wanted) == patch(stack)
         }
+        Wanted::Filter(wanted) => *wanted == without_settings(stack),
     }
 }
 
-/// A saved stack's components, without a filter's settings.
-fn components(mut stack: Compound, filter: bool) -> Compound {
-    let Some(Tag::Compound(mut all)) = stack.remove(&"components".into()) else {
-        return Compound::new();
-    };
+fn patch(stack: &ItemStack) -> Option<&Compound> {
+    let patch = stack.components()?.as_nbt();
+    (!patch.is_empty()).then_some(patch)
+}
+
+/// A filter's damage and its other components, without how it is set.
+fn without_settings(stack: &ItemStack) -> (Option<u32>, Compound) {
+    let mut all = patch(stack).cloned().unwrap_or_default();
     let custom = "minecraft:custom_data".into();
-    if filter && let Some(Tag::Compound(c)) = all.get_mut(&custom) {
+    if let Some(Tag::Compound(c)) = all.get_mut(&custom) {
         c.retain(|key, _| !filters::SETTINGS.contains(&&*key.to_string_lossy()));
         if c.is_empty() {
             all.remove(&custom);
         }
     }
-    all
+    (stack.damage_component(), all)
 }
 
 /// A stack a file holds. The game keeps one of an unregistered item; Create reads none.

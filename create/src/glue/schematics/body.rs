@@ -399,7 +399,12 @@ pub(super) fn capture_to_upload(
     let plan = UploadPlan::new(&dir, file_leaf(&file)?, SchematicUpload::Instant)?;
     let (size, bytes) = capture()
         .and_then(|structure| Some((structure.size, encode_structure(&structure)?)))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "schematic cannot be encoded"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "over the limits or cannot be encoded",
+            )
+        })?;
     let compressed_size = bytes.len() as u64;
     if !sch::size_allowed(compressed_size) {
         return Err(UploadError::TooLarge(compressed_size));
