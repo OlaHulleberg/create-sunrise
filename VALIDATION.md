@@ -13,6 +13,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Schematics uploaded from the client (branch `fix/schematic-uploads`), in game on Dev `814d486`
+
+The schematic table sends the chosen file from the client's `schematics/` folder to the server, in single player too,
+as Create's `ClientSchematicLoader` and `ServerSchematicLoader` do. Before, the client sent the file's place in its list
+and the server looked that up in its own folder. The rules are in `create/src/engine/src/schematic_upload.rs`.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (612 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1501 + 1: 11 new) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `tools/create-data/` | `run --locked -- compile --create <Create at b62e837> --out ../..` | Only `menu/schematic_table.json` and `menu/schematicannon.json` changed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+
+Dedicated server with a separate client and game folder, headless, survival players who are not operators. Tables and
+items were set up from the server's console; other files than the quill's were written by a script into the client's
+folder.
+
+| Check | Result |
+|---|---|
+| A file saved with the quill, which the server's folder didn't have, uploaded, deployed by hand and printed by a cannon | The blank became the schematic; the one block in it printed and was taken from the chest |
+| A 164 KB file | Uploaded in about 90 s |
+| The screen during a 45 KB upload | "Uploading...", the file's name, the bar filling, the button off |
+| The cannon's screen | Shows its fuel and status. Before, its data never reached a client |
+| Halfway: the screen closed, the table broken, the player moved 20 blocks or to the Nether, the blank taken out, the client killed | The upload ended, no file stored, the blank kept (dropped by the broken table) |
+| The blank put back in the same screen and the button pressed again | Uploaded |
+| A file of 260 KB, and one that isn't gzip | Create's chat lines, nothing sent |
+| Random bytes in gzip, and 40 MB of zeros in 39 KB | Refused once whole, the blank kept, nothing stored |
+| The button clicked 1158 times in 15 s with the random file | 10 refusals logged, no upload left hanging |
+| An eleventh file | The oldest deleted, 10 left |
+| Two players with a file of the same name, at two tables at once | Both uploaded, each to their own folder |
+| A second player at a table in use | Sees the bar, can't start; the first one's upload finished |
+
+Single player, survival: the 45 KB file uploaded with the bar shown, and the 260 KB one was refused by the server with
+the same two chat lines.
+
+Engine tests only: messages in the wrong order, of the wrong size, too many or too fast, bad names, the timeout and the
+limit of 64 uploads, as the client sends none of these. Not run: a connection that stalls, a lagging server,
+`/tick rate` and `/tick freeze`.
+
 ## Limits on schematic files (branch `fix/schematic-limits`), in game on Dev `814d486`
 
 A schematic file of at most 256 KB, the most a player can upload, is now read under limits (`Limits::UPLOAD` in
