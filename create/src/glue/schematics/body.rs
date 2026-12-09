@@ -27,13 +27,17 @@ fn folder(instance: &Path, create: bool) -> io::Result<DataDir> {
 }
 
 fn file_leaf(file: &str) -> io::Result<Leaf<'_>> {
+    existing_leaf(file).and_then(|_| Leaf::new(file))
+}
+
+fn existing_leaf(file: &str) -> io::Result<Leaf<'_>> {
     if !sch::valid_file(file) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not an .nbt schematic name",
         ));
     }
-    Leaf::new(file)
+    Leaf::existing(file)
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +54,14 @@ impl<'a> Uploaded<'a> {
         })
     }
 
+    /// One to read.
+    pub(super) fn existing(owner: &'a str, file: &'a str) -> io::Result<Self> {
+        Ok(Self {
+            owner: owner_leaf(owner)?,
+            file: existing_leaf(file)?,
+        })
+    }
+
     fn folder(self, instance: &Path, create: bool) -> io::Result<DataDir> {
         owner_folder(&folder(instance, create)?, self.owner, create)
     }
@@ -62,7 +74,7 @@ fn owner_leaf(owner: &str) -> io::Result<Leaf<'_>> {
             "not a schematic owner",
         ));
     }
-    Leaf::new(owner)
+    Leaf::existing(owner)
 }
 
 fn owner_folder(root: &DataDir, owner: Leaf<'_>, create: bool) -> io::Result<DataDir> {
@@ -214,10 +226,10 @@ fn integrated_owner(host: &dyn ClientHost) -> Option<String> {
     host.local_player()?.entity().name(host)
 }
 
-/// `ClientSchematicLoader.refresh`: the files in this client's `schematics/`.
+/// `ClientSchematicLoader.refresh`: the files in this client's `schematics/` a server takes.
 pub(super) fn table_files(instance: &Path) -> Vec<String> {
     let mut out: Vec<_> = folder(instance, false)
-        .and_then(|root| root.regular_files(sch::valid_file))
+        .and_then(|root| root.regular_files(|file| file_leaf(file).is_ok()))
         .unwrap_or_default()
         .into_iter()
         .map(|(name, _)| name)
@@ -236,14 +248,14 @@ pub(super) fn preview_structure(
     let instance = host.instance_dir();
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
-        && let Ok(target) = Uploaded::new(owner, file)
+        && let Ok(target) = Uploaded::existing(owner, file)
         && let Some(structure) = read_uploaded(&instance, target, |_| false)
     {
         return Some(structure);
     }
     read_structure(
         &folder(&instance, false).ok()?,
-        file_leaf(file).ok()?,
+        existing_leaf(file).ok()?,
         |_| false,
     )
 }
@@ -348,7 +360,7 @@ impl<'a> UploadPlan<'a> {
             self.dir.write_new(self.file, bytes)?;
         }
         if let Some(oldest) = self.evict
-            && let Err(e) = self.dir.remove(file_leaf(&oldest)?)
+            && let Err(e) = self.dir.remove(existing_leaf(&oldest)?)
         {
             if !self.replaces {
                 // A failed eviction must not increase the owner's count.

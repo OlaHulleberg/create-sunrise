@@ -394,6 +394,9 @@ pub trait Subsystem: Sync {
     /// The client left its world: drop what it kept.
     fn client_reset(&self) {}
 
+    /// `Hooks::client_player_logging_out`: the client leaves its server, not only its level.
+    fn client_logging_out(&self) {}
+
     /// `MultiPosDestructionHandler.getExtraPositions`: the other parts of the multiblock the
     /// Create block `block` in state `info` at `pos` of a client's level `level` belongs to,
     /// which a crack on it is drawn on too (`glue::cracks`); `None` for a block that is no part

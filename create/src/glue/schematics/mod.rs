@@ -45,10 +45,15 @@ mod saved_data;
 mod screens;
 mod settings;
 pub(crate) use quill::leave;
-pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in, player_logged_out};
+pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in};
 mod tools;
 mod transform;
 mod upload;
+
+pub(crate) fn player_logged_out(player: u128) {
+    settings::player_logged_out(player);
+    upload::player_logged_out(player);
+}
 
 /// Drop resolved schematic preview `ModelRef`s on client resource reload.
 pub(crate) fn forget_models() {
@@ -295,8 +300,11 @@ impl Subsystem for Schematics {
         upload::client_tick(host);
     }
 
+    fn client_logging_out(&self) {
+        upload::client_logging_out();
+    }
+
     fn client_reset(&self) {
-        upload::client_reset();
         quill::reset();
         deploy::reset();
         tools::reset();
@@ -1417,7 +1425,7 @@ fn keeps_data(host: &dyn Host, p: &PaletteState) -> bool {
 /// `SchematicPrinter.loadSchematic` from the server's uploaded copy.
 fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
     let mut structure = match (&data.owner, &data.file) {
-        (Some(o), Some(f)) => body::Uploaded::new(o, f)
+        (Some(o), Some(f)) => body::Uploaded::existing(o, f)
             .ok()
             .and_then(|target| {
                 let keep = |p: &PaletteState| keeps_data(&*lv.host, p);
@@ -1881,15 +1889,16 @@ fn table_screen(
     open: crate::platform::MenuScreenOpen<'_>,
 ) -> Option<MenuScreen> {
     (open.block == Some("create:schematic_table")).then_some(())?;
+    let pos = open.pos;
     Some(
         MenuScreen::new(screens::table_screen())
-            .with_draw(|host, frame, draw| {
+            .with_draw(move |host, frame, draw| {
                 TABLE_OPEN.set(true);
-                screens::draw_table(host, draw, frame.data, frame.origin);
+                screens::draw_table(host, draw, pos, frame.data, frame.origin);
             })
-            .with_click(|host, frame, right| {
+            .with_click(move |host, frame, right| {
                 if !right {
-                    screens::click_table(host, frame.data, frame.at);
+                    screens::click_table(host, pos, frame.data, frame.at);
                 }
                 None
             })

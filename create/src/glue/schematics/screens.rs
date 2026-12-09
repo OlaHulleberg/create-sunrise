@@ -500,6 +500,7 @@ fn uploading(data: &[i32]) -> Option<f32> {
 pub(super) fn draw_table(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
+    pos: Option<[i32; 3]>,
     data: &[i32],
     origin: [f32; 2],
 ) {
@@ -552,7 +553,7 @@ pub(super) fn draw_table(
         let i = CHOSEN.get().min(files.len() - 1);
         let colour = if busy { 0xFFCC_DDFF } else { 0xFFFF_FFFF };
         let label = match uploading {
-            Some(_) => super::upload::sending().unwrap_or_default(),
+            Some(_) => super::upload::sending(pos).unwrap_or_default(),
             None => files[i].clone(),
         };
         draw.text(&label, [x + 51.0, y + 2.0 + 26.0], colour, true);
@@ -599,7 +600,12 @@ fn slot_filled(host: &dyn ClientHost, slot: usize) -> bool {
 }
 
 /// The upload button pressed: the chosen schematic is sent, if the table can take it.
-pub(super) fn click_table(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) {
+pub(super) fn click_table(
+    host: &dyn ClientHost,
+    pos: Option<[i32; 3]>,
+    data: &[i32],
+    at: [f32; 2],
+) {
     if !inside(at, [44.0, 58.0, 18.0, 18.0]) || uploading(data).is_some() || slot_filled(host, 1) {
         return;
     }
@@ -610,7 +616,7 @@ pub(super) fn click_table(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) {
     let mut files = super::body::table_files(&host.instance_dir());
     if slot_filled(host, 0) && !files.is_empty() {
         let i = CHOSEN.get().min(files.len() - 1);
-        super::upload::ask(files.swap_remove(i));
+        super::upload::ask(files.swap_remove(i), pos);
     }
 }
 

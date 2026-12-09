@@ -11,16 +11,17 @@ mod platform;
 use crate::platform::{
     AttackEntityEvent, BlockChangedEvent, BlockPart, BreakBlockEvent, BreakProgressPositionsEvent,
     ChunkLoadEvent, ChunkSentEvent, ChunkUnloadEvent, ChunkUnwatchEvent, ClientChunkUnloadEvent,
-    ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent, ClientTickPostEvent,
-    EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent, EntityMountEvent,
-    EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent, InteractionKeyMappingTriggeredEvent,
-    InteractionResult, KeyMappingPreEvent, LeftClickBlockEvent, LevelHost, LevelLoadEvent,
-    LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent, MapDecorationsEvent,
-    ModContainerViewersEvent, MouseScrollingEvent, NeighborChangedEvent,
-    PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
-    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
-    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent,
+    ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent,
+    EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
+    LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent,
+    LevelWriteHost, LivingDropsEvent, MapDecorationsEvent, ModContainerViewersEvent,
+    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
+    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ShouldCheckWeakPowerEvent, StandaloneModelsEvent,
     TagsUpdatedEvent, WorldSaveStartEvent,
@@ -973,6 +974,16 @@ impl Hooks for Create {
         _event: &mut ClientLevelUnloadEvent<'_>,
     ) {
         glue::client_reset(host);
+    }
+
+    fn client_player_logging_out(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut ClientPlayerLoggingOutEvent,
+    ) {
+        for s in SUBSYSTEMS {
+            s.client_logging_out();
+        }
     }
 
     fn client_setup(
