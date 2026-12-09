@@ -55,6 +55,7 @@ impl Hooks for Create {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         glue::log::register(cx);
         states::register(r);
+        glue::contraptions::actors::reset_controlled();
         persist::register(r);
         glue::trains::portal::register(r);
         glue::packages::riding::register(r);

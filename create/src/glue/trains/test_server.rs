@@ -199,6 +199,7 @@ struct CartRegistration {
 impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
+        crate::glue::contraptions::actors::reset_controlled();
         (self.attachments)(r);
         for name in [
             AIR,

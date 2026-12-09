@@ -4254,6 +4254,32 @@ pub(crate) fn mounted_filter(dim: usize, pos: [i32; 3], roller: bool) -> Option<
 /// another mod's included.
 fn controls_take(host: &dyn Host, item: &str) -> bool {
     crate::glue::processing::stacks::item_tagged(host, item, "create:contraption_controlled")
+        || CONTROLLED
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|i| i == item)
+}
+
+/// Items other mods let the controls take as their filter as if they were in
+/// `create:contraption_controlled` (`create::api::contraptions::controlled`), which a mod can't
+/// add to in Sunrise. In the order they were given; each game's registration starts anew.
+static CONTROLLED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Lets the controls take `item` as their filter ([`CONTROLLED`]); a second call changes nothing.
+pub(crate) fn add_controlled(item: &str) {
+    let mut items = CONTROLLED.write().unwrap_or_else(|e| e.into_inner());
+    if !items.iter().any(|i| i == item) {
+        items.push(item.to_owned());
+    }
+}
+
+/// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
+pub(crate) fn reset_controlled() {
+    CONTROLLED
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// `FilteringBehaviour.setFilter` on the contraption controls or roller at `pos`: refused when
@@ -7400,6 +7426,49 @@ mod tests {
                 s.tag_item("create:contraption_controlled", "minecraft:diamond");
                 assert!(controls_take(&s, "minecraft:diamond"));
                 assert!(!controls_take(&s, "minecraft:stone"));
+            },
+        );
+    }
+
+    /// `create::api::contraptions::controlled`: the controls take an item another mod opted in
+    /// as their filter, as if it were in `create:contraption_controlled`, without the tag; a
+    /// malformed id is refused, and a new game's registration starts with none.
+    #[test]
+    fn the_controls_take_an_item_another_mod_opted_in_without_the_tag() {
+        use crate::api::contraptions::{ControlledError, controlled};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        fn opt_in(r: &mut dyn crate::platform::Registrar) {
+            assert_eq!(controlled(r, "minecraft:diamond"), Ok(()));
+            assert_eq!(controlled(r, "minecraft:diamond"), Ok(()), "twice");
+            for bad in [
+                "diamond",
+                "Minecraft:diamond",
+                "minecraft:",
+                ":diamond",
+                "a:b c",
+            ] {
+                assert_eq!(
+                    controlled(r, bad),
+                    Err(ControlledError::InvalidId {
+                        item: bad.to_owned()
+                    }),
+                    "{bad}"
+                );
+            }
+        }
+        fn none(_: &mut dyn crate::platform::Registrar) {}
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::the_controls_take_an_item_another_mod_opted_in_without_the_tag",
+            || {
+                let (s, _) = TestServer::with_extra_states(&[], &[], opt_in);
+                assert!(controls_take(&s, "minecraft:diamond"));
+                assert!(!controls_take(&s, "minecraft:stone"));
+                assert_eq!(*CONTROLLED.read().unwrap(), ["minecraft:diamond"]);
+                // The next game's mods opt nothing in.
+                let (s, _) = TestServer::with_extra_states(&[], &[], none);
+                assert!(!controls_take(&s, "minecraft:diamond"));
             },
         );
     }

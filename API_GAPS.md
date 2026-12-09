@@ -203,16 +203,14 @@ API, and remove it once the API has it and the port uses it.
   mixin counts every decoration whose type tracks, banners included
   ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). Not filed.
 
-- **Another mod adding its own item to one of Create's tags**: contraption controls take any item in
-  `#create:contraption_controlled` as their filter, and turn off an actor by its block's own item, so a mod whose block
-  acts as Create's drill, harvester or plough needs its item in that tag for players to pick it. A mod can't put it
-  there: `cargo sunrise-mod check` refuses `data/create/tags/...` in a mod ("a mod adds files in its own namespaces ...,
-  to vanilla and convention (c, neoforge) tags"), and listing `create` in the mod's `namespaces` passes the check but
-  the game won't start ("mod apiprobe claims namespace create, which is the primary namespace of mod create"). A world
-  or server datapack can add it (checked in game, PR #831). Create uses: `filtering.withPredicate(
-  AllItemTags.CONTRAPTION_CONTROLLED::matches)`
-  ([`ContraptionControlsBlockEntity.java:56`](https://github.com/Creators-of-Create/Create/blob/1526635fb69afb525577c13479fd3a4ca90032fb/src/main/java/com/simibubi/create/content/contraptions/actors/contraptionControls/ContraptionControlsBlockEntity.java#L56)),
-  and in Java any mod's data adds to the tag (tags merge across data packs). Not filed.
+- **A mod adding entries to another namespace's tags**: `cargo sunrise-mod check` refuses a mod's
+  `data/<other namespace>/tags/...` ("a mod adds files in its own namespaces ..., to vanilla and convention (c,
+  neoforge) tags"), and listing the other namespace in the mod's `namespaces` passes the check but the game won't start
+  ("mod apiprobe claims namespace create, which is the primary namespace of mod create"); only a world or server
+  datapack can. In Java any mod's data adds to any tag (tags merge across data packs). For Create this mattered for
+  `#create:contraption_controlled`, the contraption controls' filter
+  ([`ContraptionControlsBlockEntity.java:56`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/contraptionControls/ContraptionControlsBlockEntity.java#L56)),
+  which `create::api::contraptions::controlled` now covers without the tag (PR #831). Not filed.
 
 ## Client
 

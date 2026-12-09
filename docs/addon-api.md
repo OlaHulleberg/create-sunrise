@@ -311,9 +311,23 @@ pipes and tanks) come in later families.
     `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
   - Contraption controls turn your actor off by your block's own item (`MovementBehaviour.canBeDisabledVia`), not by
     Create's. A block without an item is turned off only by controls with no filter (all actors), as upstream's empty
-    `new ItemStack(block)`. A controls block takes any item in `#create:contraption_controlled` as its filter. Sunrise doesn't let
-    a mod add to Create's tags (`API_GAPS.md`), so players pick your item only when a world or server datapack puts
-    it in that tag; without it, controls can still turn off every actor at once.
+    `new ItemStack(block)`. A controls block takes as its filter any item in `#create:contraption_controlled`, and
+    any item a mod opted in with `create::api::contraptions::controlled` (below): opt your block's item in so players
+    can pick your actor.
+
+### Contraption controls' filter (`create::api::contraptions::controlled`)
+
+In Java an addon adds its item to `#create:contraption_controlled` so that contraption controls take it as their
+filter. Sunrise doesn't let a mod add to another namespace's tags (`API_GAPS.md`), so call this instead, from
+`Hooks::register`, once per item:
+
+```rust
+create::api::contraptions::controlled(r, "mymod:copper_drill")?;
+```
+
+It's opt-in per item, as tagging is in Java: `acts_as` doesn't do it for you, and the item needn't be an actor's own.
+A malformed id is refused (`ControlledError::InvalidId`). The item still isn't *in* the tag: datapacks, other mods'
+tag queries and recipe viewers don't see it there.
 
 ---
 
