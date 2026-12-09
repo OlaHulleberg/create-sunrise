@@ -75,6 +75,9 @@ pub struct Railway {
     pub(super) present_seen: std::collections::HashSet<Place>,
     /// The revision of each level's curves the graph was built from, by level index.
     curves_seen: Vec<u64>,
+    /// The last train id given out ([`Railway::next_id`]), kept with the railway so an id is
+    /// never reused, even after its train is taken apart.
+    pub last_train_id: u32,
 }
 
 impl Railway {
@@ -130,8 +133,11 @@ impl Railway {
         }
     }
 
-    pub fn next_id(&self) -> u32 {
-        self.trains.iter().map(|t| t.id).max().unwrap_or(0) + 1
+    /// The next train id: the counter goes up only, so an id is not reused in a session (nor
+    /// after a reload, which keeps the counter).
+    pub fn next_id(&mut self) -> u32 {
+        self.last_train_id = self.last_train_id.wrapping_add(1);
+        self.last_train_id
     }
 
     /// Whether a level's `curves` are not the revision the graph was built from.
@@ -535,6 +541,15 @@ mod tests {
             }
         }
         assert_eq!(r.trains[0].train.at_station, Some(at([11, 64, 40])));
+    }
+
+    #[test]
+    fn a_train_id_is_never_given_out_twice() {
+        let mut r = Railway::default();
+        assert_eq!((r.next_id(), r.next_id()), (1, 2));
+        // The counter is what the railway saved, not the highest train left.
+        r.last_train_id = 41;
+        assert_eq!(r.next_id(), 42);
     }
 
     #[test]

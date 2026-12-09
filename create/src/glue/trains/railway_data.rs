@@ -68,6 +68,12 @@ pub fn forget() {
     DIRTY.set(false);
 }
 
+/// A test world counts as loaded (it has no attachment to read).
+#[cfg(test)]
+pub(crate) fn mark_loaded() {
+    LOADED.set(true);
+}
+
 /// `markTracksDirty`: written at the next world save.
 pub fn mark_unsaved() {
     DIRTY.set(true);
@@ -281,6 +287,10 @@ mod tests {
                         assert_eq!(w.railway.signals.len(), 1);
                         assert_eq!(w.railway.trains.len(), 1);
                         assert_eq!(w.railway.trains[0].name, "Express");
+                        // The id counter came back with the railway: the loaded train took
+                        // the next ids, so a new train can't take one that was already given.
+                        let next = w.railway.next_id();
+                        assert!(next > 2, "ids go on after a reload: {next}");
                     })
                     .expect("a world");
                 });

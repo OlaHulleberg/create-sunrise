@@ -864,7 +864,7 @@ impl Runtime {
             let measure = probes.measure((g, *done));
             // `requestDisplayIfNecessary`: the first group's status shows a new time.
             let timed = |time: i32, total: i32| {
-                let left = total - time;
+                let left = total.wrapping_sub(time);
                 (left < 20 * 60 && left % 100 == 0) || (left >= 20 * 60 && left % (20 * 60) == 0)
             };
             let first = g == 0;
@@ -920,7 +920,7 @@ impl Runtime {
                     let looked = *time % LAZY == 0;
                     let met = looked && op.test(measure, threshold * unit);
                     if !met {
-                        *time = if looked { 1 } else { *time + 1 };
+                        *time = if looked { 1 } else { time.wrapping_add(1) };
                     }
                     met
                 }

@@ -970,6 +970,8 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         .collect();
     data.insert("Curves".into(), Tag::List(curves));
     data.insert("Dimensions".into(), palette.names());
+    // The id counter, so a train assembled after a reload never takes a gone train's id.
+    data.insert("TrainId".into(), Tag::Int(r.last_train_id as i32));
     data
 }
 
@@ -996,6 +998,9 @@ pub fn structure_levels(data: &Compound) -> Vec<Option<usize>> {
 /// What [`structure_to_nbt`] saved, put into the railway. A level the server lacks keeps its place
 /// in the world, as in Create (`DimensionPalette.decode`); what is in it comes back with the level.
 pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &Compound) {
+    if let Some(Tag::Int(last)) = data.get(&"TrainId".into()) {
+        w.railway.last_train_id = *last as u32;
+    }
     let level = |i: i32| usize::try_from(i).ok().and_then(|i| *levels.get(i)?);
     let place = |row: &[i32]| {
         Some(Place {
