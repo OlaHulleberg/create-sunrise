@@ -16,8 +16,8 @@ use crate::platform::{BlockEntityTypeKey, Registrar};
 use create_engine::Block;
 
 /// Create's blocks another mod's block may act as: the shafts, cogwheels, their encased forms,
-/// gearboxes, clutches and gearshifts, and the kinetic machines that keep nothing in an inventory
-/// and write no state of their own: the press, the mixer, the drill, the harvester and the plough.
+/// gearboxes, clutches and gearshifts, and the kinetic machines that keep nothing in an
+/// inventory: the press, the mixer, the drill, the harvester and the plough.
 /// Others are left for later; [`acts_as`] refuses them.
 const SUPPORTED: &[Block] = &[
     Block::Shaft,

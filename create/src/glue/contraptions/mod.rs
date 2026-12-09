@@ -1393,7 +1393,9 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
 /// upstream's subclasses are (`instanceof`): it hangs on to the block behind it and pushes
 /// nothing in front. The rules that take Create's block alone (`AllBlocks.MECHANICAL_DRILL.has`
 /// in `isNotSupportiveFallback`) read its own name, so another mod's drill pushes what it faces,
-/// as upstream.
+/// as upstream. When rollers come: a roller of another mod hangs on as an `AttachedActorBlock`
+/// but is not Create's roller to `isNotSupportiveFallback` (`!AllBlocks.MECHANICAL_ROLLER.has`),
+/// so it pushes nothing in front, as a harvester; it must not read as Create's roller here.
 pub(crate) fn class_name(state: BlockState, name: &str) -> &str {
     match states::aliased(state) {
         Some(Block::MechanicalHarvester) => "create:mechanical_harvester",
