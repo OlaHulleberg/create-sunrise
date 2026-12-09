@@ -52,7 +52,9 @@ Single player, survival: the 45 KB file uploaded with the bar shown, and the 260
 the same two chat lines.
 
 Engine tests only: messages in the wrong order, of the wrong size, too many or too fast, bad names, the timeout and the
-limit of 64 uploads, as the client sends none of these. Not run: a connection that stalls, a lagging server,
+limit of 64 uploads, as the client sends none of these. Which file is the oldest is the existing `UploadRetention`
+test's. The print and the 164 KB file ran before the menus had their data slots, the interruptions on `886df169`, and
+the rest from the clicks on with `fb526ff8`'s change. Not run: a connection that stalls, a lagging server,
 `/tick rate` and `/tick freeze`.
 
 ## Limits on schematic files (branch `fix/schematic-limits`), in game on Dev `814d486`
