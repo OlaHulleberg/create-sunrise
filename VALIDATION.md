@@ -17,7 +17,8 @@ the builds named in their headings.
 
 `create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and
 plough. Checked against Create's source at the pin, `b62e837` (`mc1.21.1/dev`; first read at `1526635`, which differs
-from the pin in none of the code below: of the files these checks read, only the basin's output stack limit changed),
+from the pin in none of the code below: of the files these checks read, only the basin's output stack limit changed,
+and a `@Nullable` annotation in `Contraption` is spelled with its import instead of its full name),
 each place that tests these blocks:
 
 | Upstream check (at `b62e837`) | Kind | What the port does for a block acting as Create's |
@@ -80,8 +81,8 @@ A second probe pass (same branch, `d2af0cf6`) added three rigs, in single player
 - The tag: a world datapack (`datapacks/apiprobe_tags`) adds `apiprobe:copper_drill` to `create:contraption_controlled`.
   A mod can't add to `create:` tags in Sunrise: `cargo sunrise-mod check` refuses the probe's `data/create/tags/...`,
   and with `namespaces = ["create"]` in its `sunrise-mod.toml` the check passes but the game won't start ("mod
-  apiprobe claims namespace create, which is the primary namespace of mod create"). Recorded in `API_GAPS.md`; the
-  guide now says a datapack is needed.
+  apiprobe claims namespace create, which is the primary namespace of mod create"). Recorded in `API_GAPS.md`. (The next
+  round replaced the datapack step with `create::api::contraptions::controlled`, below.)
 
 | Check | Single player | Dedicated server + remote client |
 |---|---|---|
@@ -120,6 +121,25 @@ on a dedicated server joined by a remote client, the server driven from its cons
 The carried `Actors.Off` read right after a toggle can show the old list until the next sync; each value above was read
 a second after the command. Logs: `run-S7-machines-sp-review.log`, `run-S8-machines-sp-review-reopen.log`,
 `run-S9-machines-ds-review-server.log`, `run-S9-machines-ds-review-client-game.log`.
+
+After the second review, `create::api::contraptions::controlled(r, item)` lets a mod opt an item in to the controls'
+filter, checked next to `#create:contraption_controlled` (`controls_take`), from a list each game's registration
+starts anew. The guide drops the datapack step and says the item still isn't in the tag. `API_GAPS.md` keeps only the
+general limit (a mod can't add to another namespace's tags). Gates on this round: fmt and clippy clean, 628 glue tests
+(one new: an opted-in item is taken without the tag, a second call changes nothing, malformed ids are refused, and the
+next game's registration starts with none), 1511 + 1 engine tests, `cargo sunrise-mod check` passes. The probe now
+opts in `apiprobe:copper_drill` (and logs `Err(InvalidId)` for `"Copper Drill"`); no datapack in either world
+(`/datapack list`: vanilla only):
+
+| Check | Single player | Dedicated server + remote client (survival) |
+|---|---|---|
+| The controls' filter clicked with the probe's drill item | Taken: `create_debug controls 6 200 20 block` named `apiprobe:copper_drill`; turned off, only it is in `Off` (`[-1, 2, 0]`) | The same, clicked by the remote client |
+| The filter clicked with a diamond (not opted in) | Refused: the filter kept the drill | Clicked before the drill; the drill then set the filter |
+| Server stopped and started again | | The opt-in registered again; the saved filter still names the drill, and toggling turned it back on |
+
+Logs: `run-S10-machines-sp-controlled.log`, `run-S11-machines-ds-controlled-server.log`,
+`run-S11-machines-ds-controlled-client.log`, `run-S12-machines-ds-controlled-restart-server.log`,
+`run-S12-machines-ds-controlled-restart-client.log`.
 
 Not tried in game: survival placement of the probe's blocks (no textures or models of their own; `/setblock` only).
 
