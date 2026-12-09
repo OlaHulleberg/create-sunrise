@@ -335,17 +335,10 @@ pub(super) fn claimable(block: &str) -> Result<(), RegisterPartError> {
     let invalid = || RegisterPartError::InvalidId {
         block: block.to_owned(),
     };
-    let (namespace, path) = block.split_once(':').ok_or_else(invalid)?;
-    let valid = |s: &str, slash: bool| {
-        !s.is_empty()
-            && s.bytes().all(|b| {
-                matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') || (slash && b == b'/')
-            })
-    };
-    if !valid(namespace, false) || !valid(path, true) {
+    if !super::is_id(block) {
         return Err(invalid());
     }
-    if matches!(namespace, "create" | "minecraft") {
+    if matches!(block.split_once(':'), Some(("create" | "minecraft", _))) {
         return Err(RegisterPartError::ReservedNamespace {
             block: block.to_owned(),
         });

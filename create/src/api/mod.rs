@@ -6,8 +6,24 @@
 //! [`VERSION`]; a change that breaks a caller raises it.
 
 pub mod blocks;
+pub mod contraptions;
 pub mod kinetics;
 pub mod trains;
 
 /// The version of this API.
 pub const VERSION: u32 = 1;
+
+/// Whether `id` is a namespaced id of lowercase letters, digits and `_-.` (and `/` in its path),
+/// as `mymod:copper_drill` (`ResourceLocation`'s rules).
+pub(crate) fn is_id(id: &str) -> bool {
+    let Some((namespace, path)) = id.split_once(':') else {
+        return false;
+    };
+    let valid = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') || (slash && b == b'/')
+            })
+    };
+    valid(namespace, false) && valid(path, true)
+}

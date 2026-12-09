@@ -13,6 +13,140 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Addon API: `acts_as` for Create's kinetic machines (branch `addon-api-machines-kinetic`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and
+plough. Checked against Create's source at the pin, `b62e837` (`mc1.21.1/dev`; first read at `1526635`, which differs
+from the pin in none of the code below: of the files these checks read, only the basin's output stack limit changed,
+and a `@Nullable` annotation in `Contraption` is spelled with its import instead of its full name),
+each place that tests these blocks:
+
+| Upstream check (at `b62e837`) | Kind | What the port does for a block acting as Create's |
+|---|---|---|
+| `DrillBlock.PlacementHelper` (`AllBlocks.MECHANICAL_DRILL::isIn` / `::has`, `DrillBlock.java:170`, `:175`) | exact | Nothing: the port has no drill placement helper at all (older gap, below) |
+| `BlockMovementChecksImpl.isNotSupportiveFallback`: `AllBlocks.MECHANICAL_DRILL.has` (`:344`) | exact | Not Create's drill: it pushes the block it faces, as upstream's subclass (was so already, by name; the draft's guide said the opposite and is fixed) |
+| `isNotSupportiveFallback` and `isBlockAttachedTowardsFallback`: `instanceof AttachedActorBlock` (`:355`, `:304`) | class | **Fixed:** a harvester or plough hangs on to the block behind it and pushes nothing in front. Before, read by name, it did neither, so it rode a contraption only when glued. (`:355` leaves out `AllBlocks.MECHANICAL_ROLLER` alone, so a roller of another mod must not read as Create's roller there when rollers come: noted at `class_name`) |
+| `AttachedActorBlock.getStateForPlacement`: `instanceof AttachedActorBlock` behind the clicked face (`:75`) | class | Nothing: the port's placement never copies that facing, for Create's own either (older gap, below) |
+| `MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)` (`:59`), matched by `ContraptionControlsMovement.isSameFilter` (`:44`) | the block's own item | **Fixed:** contraption controls turn the block off by its own item, not Create's. A block with no item has the empty stack, which no filter names: only controls without a filter turn it off (it fell back to Create's item before the review) |
+| `ContraptionControlsBlockEntity`'s filter: `#create:contraption_controlled` (`:56`) | tag | **Fixed:** the filter takes any item in the tag. It was a fixed list of Create's 23, which refused every other mod's. A mod can't add to the tag in Sunrise (`API_GAPS.md`); a datapack can |
+| `Contraption.containsBlockBreakers`: the actor's `MovementBehaviour` is a `BlockBreakingMovementBehaviour` or `HarvesterMovementBehaviour` (`:1506`) | behaviour | As Create's: the advancement's check (`advancements.rs`, `breakers`) reads the engine's facts for the state, which for a block acting as Create's are Create's block's |
+| `ContraptionCollider.isCollidingWithWorld`: a breaker that `canBreak`, or a harvester that can harvest, isn't stopped by the block there (`:689`, `:694`); `BlockBreakingMovementBehaviour.damageEntities` | behaviour | As Create's: by the actor's kind, which is Create's block's (`breaker_clears`, engine `actors`) |
+| `MechanicalMixerBlock implements ICogWheel` (`:23`) | interface | As Create's: the kinetic parts are Create's mixer's, a small cog with no shaft. In game the probe's mixer was driven by a cogwheel beside it |
+| `AllBlockEntityTypes`' `validBlocks` for the press, mixer and drill (`:723`, `:730`, `:619`) | registration | The block brings its own block entity type, and `acts_as` gives that type what Create gives its own |
+| `BasinBlockEntity`: `instanceof MechanicalMixerBlockEntity` (`:268`), `BasinOperatingBlockEntity` (`:498`); `BasinBlock` likewise (`:74`) | block entity class | The same as Create's (the glue reads the block's Create facts). In game the probe's press compacted in a basin and its mixer mixed |
+| `PressingRecipe.addRequiredMachines` (`:61`), JEI catalysts, advancements' icons, ponder tags, recipe generation, `RemapHelper`, game tests | display or data | Not ported, or not about the block in the world |
+
+Also in this branch: a contraption keeps a block's own `Items` key when the block acts as Create's and its block entity
+has no item slots (the #818 review's first condition for machines). Before, `Items` was dropped for every block on a
+contraption.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 627 glue tests, 5 new (an alias's own `Items` key on a contraption; every state of the five machines acting as Create's; a machine with other properties than Create's refused; harvester, plough and drill movement checks; an actor's own item, an actor with no item, and the tagged filter). The movement checks and the actors' items fail on the code before the fixes |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1511 + 1. Two new (another mod's actor is turned off by its own item; one with no item only by controls without a filter); one removed with the fixed list it checked |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| Probe mod (`machines`) | `cargo sunrise-mod check --with create` | Pass |
+
+Single player, headless (`cargo sunrise-mod run --with` this branch's `create/`, a game folder of its own on Xvfb),
+with a probe mod whose five blocks (stone-textured, with a property of their own, `oxidation=weathered`) act as the
+five machines, each beside Create's own:
+
+| Check | Result |
+|---|---|
+| `acts_as` for the five, and for `create:deployer` | `Ok(())` for each; the deployer `Err(Unsupported)` |
+| A press (64 rpm) over an iron ingot on the ground | An iron sheet, the same as Create's press beside it |
+| A mixer (64 rpm) over a basin with andesite and an iron nugget | Andesite alloy, the same as Create's |
+| A bearing turning a glued column of planks with a harvester and a plough outside the glue, and two drills | Every actor rode, the probe's harvester and plough included (they hang on to the planks). The harvesters harvested the wheat they passed, as Create's did |
+| `/create_debug controls` with Create's drill as the filter on each bearing | On the probe's bearing, Create's drill stopped and the probe's drill went on breaking stone; on Create's, both drills stopped |
+| The bearings stopped | Every block came back as itself, turned a half turn, with `oxidation=weathered` |
+| Save, quit and reopen | The probe's blocks kept their states; the mixers made a second alloy, and the presses pressed fresh ingots |
+| The client | Create's press head is drawn under the probe's press, as under Create's |
+
+No errors in the log, other than the missing narrator library of a headless machine. A first run had a wrong rig
+(ingots two blocks under the presses, 16 rpm mixers, glue from an air corner): Create's own machines failed there in
+the same way. A mixer idles under medium speed, as in Create (`MechanicalMixerBlock`).
+
+A second probe pass (same branch, `d2af0cf6`) added three rigs, in single player and on a dedicated server:
+
+- Pistons: `create:mechanical_piston[facing=east]` at x=20, y=200, three extension poles behind it and a creative motor
+  `[facing=down]` on top (16 rpm, extending), pushing a drill or a plough facing east at x=21. Drills with stone at
+  x=22 (the probe's at z=20, Create's at z=22); ploughs over dirt at x 21–26, y=199 (the probe's at z=26, Create's at
+  z=28). `gamerule random_tick_speed 0`, so that farmland left dry doesn't go back to dirt on its own.
+- Contraption controls on a bearing at (6, 200, 20): planks y 201–203, Create's drill at y=201 and the probe's at y=202,
+  both facing out, the controls on top, glued; stone where each drill's head reaches. A player clicks the controls'
+  filter slot holding the probe's drill item, a motor starts the bearing, and `/create_debug controls 6 200 20 block`
+  toggles the actors the controls' own filter names.
+- The tag: a world datapack (`datapacks/apiprobe_tags`) adds `apiprobe:copper_drill` to `create:contraption_controlled`.
+  A mod can't add to `create:` tags in Sunrise: `cargo sunrise-mod check` refuses the probe's `data/create/tags/...`,
+  and with `namespaces = ["create"]` in its `sunrise-mod.toml` the check passes but the game won't start ("mod
+  apiprobe claims namespace create, which is the primary namespace of mod create"). Recorded in `API_GAPS.md`. (The next
+  round replaced the datapack step with `create::api::contraptions::controlled`, below.)
+
+| Check | Single player | Dedicated server + remote client |
+|---|---|---|
+| The probe's drill on a piston, stone in front | It pushed the stone along: drill at x=24 and the stone at x=25, no cobblestone. As upstream: `isNotSupportiveFallback` exempts only `AllBlocks.MECHANICAL_DRILL` | The same |
+| Create's drill on a piston, stone in front | The piston stalled while it drilled; cobblestone dropped at t=160, the drill ended at x=24 and x=25 stayed air | The same |
+| Ploughs on pistons over dirt | Both tilled x 21–24 the same way, tick by tick (farmland at 21–22 at t=100, 23 at t=120, 24 at t=160) | The same |
+| After the pistons stopped | Farmland under the poles stays; under the heads (x=23) it goes back to dirt for both. Under the plough (x=24): Create's stays farmland, the probe's goes back to dirt. The probe's block is a full stone cube (template `minecraft:stone`), and vanilla farmland turns to dirt under a solid block; Create's plough isn't solid. Not the port | The same |
+| The controls' filter clicked with the probe's drill item, **without the tag** (pack disabled) | Refused: the toggle read the controls' filter as empty, `all actors off` | The same, through the remote client (in survival) |
+| The same, **with the tag** (pack enabled, `/reload` in single player) | Taken: `apiprobe:copper_drill off`, the carried `Off` list naming only the probe's drill. Create's drill broke both y=201 stones, the probe's drill (off) left both y=202 stones. Toggled on again, it broke them | The same: `apiprobe:copper_drill off`, Create's y=201 stones broken, the y=202 stones kept |
+| All of the first pass's rigs (presses, mixers, bearings with harvesters, ploughs and drills, `/create_debug controls` with Create's drill as filter) | As in the first pass above | The same as single player: an iron sheet from each press, andesite alloy in each basin, every actor rode, both harvesters harvested; on the probe's bearing Create's drill stopped and the probe's broke its stones, on Create's both stopped |
+| Server stopped and started again (`stop`, then `run` with the world kept) | | The probe's blocks kept their states (`oxidation=weathered`); both presses pressed new ingots and both mixers made a second alloy (Create's and the probe's alike, later than the probe's t=300 check); the controls bearing came back assembled with the probe's drill still off, and `create_debug controls … block` from the console turned it on (`apiprobe:copper_drill on`), after which it broke both y=202 stones |
+
+How the dedicated server was run: `sunrise-launcher native-build <folder with create/ and the probe> --server-output
+<dir> --version dev-2026-12-02-814d486 --allow-jar-downloads --trust-native-code`, then `sunrise-server --dir <run>
+init --eula --world mds1 --no-whitelist --offline --yes`, port 25577, `run`; the datapack was put in the world's
+`datapacks/` before the first start. The client: `cargo sunrise-mod run --with` this branch's `create/` from the probe
+folder, `--server 127.0.0.1:25577`, its own game folder and control socket, on its own Xvfb display; made an operator
+from the server console. No errors in either log beyond the headless machine's (no narrator library, no sound device,
+a software renderer). The probe's blocks have no textures of their own, so screenshots don't tell them apart; the
+checks are block states and command results in the server log. Logs in `create-api-probes`: `run-S3-machines-sp-rigs.log`,
+`run-S4-machines-sp-pistons.log`, `run-S5-machines-ds-server.log`, `run-S5-machines-ds-client-game.log`,
+`run-S6-machines-ds-reload-server.log`.
+
+After the review's fixes (an actor with no item; the refusal test; docs), a third pass on the same rigs plus presses
+over basins (x=4, y=202, 64 rpm, nine snow blocks dropped in each basin), in single player (and the world reopened) and
+on a dedicated server joined by a remote client, the server driven from its console:
+
+| Check | Single player | Dedicated server |
+|---|---|---|
+| A press over a basin with nine snow blocks (compacting) | Ice in the probe's basin, as in Create's | The same |
+| On the probe's bearing (its harvester and plough have no item; its drill has one), `create_debug controls … create:mechanical_harvester` | `create:mechanical_harvester off`, and no actor off (`Off: []`): the probe's harvester went on. Before the fix it fell back to Create's item and would have stopped | The same |
+| Then `… all` | All four actors off, the probe's harvester and plough included | The same |
+| Then `… create:mechanical_drill` | Create's drill on; the probe's harvester, plough and drill stay off, as Java's `ContraptionControlsMovingInteraction` puts the empty stack back in the list, where it reads as all | The same |
+| Every other rig of the second pass | As before | As before |
+
+The carried `Actors.Off` read right after a toggle can show the old list until the next sync; each value above was read
+a second after the command. Logs: `run-S7-machines-sp-review.log`, `run-S8-machines-sp-review-reopen.log`,
+`run-S9-machines-ds-review-server.log`, `run-S9-machines-ds-review-client-game.log`.
+
+After the second review, `create::api::contraptions::controlled(r, item)` lets a mod opt an item in to the controls'
+filter, checked next to `#create:contraption_controlled` (`controls_take`), from a list each game's registration
+starts anew. The guide drops the datapack step and says the item still isn't in the tag. `API_GAPS.md` keeps only the
+general limit (a mod can't add to another namespace's tags). Gates on this round: fmt and clippy clean, 628 glue tests
+(one new: an opted-in item is taken without the tag, a second call changes nothing, malformed ids are refused, and the
+next game's registration starts with none), 1511 + 1 engine tests, `cargo sunrise-mod check` passes. The probe now
+opts in `apiprobe:copper_drill` (and logs `Err(InvalidId)` for `"Copper Drill"`); no datapack in either world
+(`/datapack list`: vanilla only):
+
+| Check | Single player | Dedicated server + remote client (survival) |
+|---|---|---|
+| The controls' filter clicked with the probe's drill item | Taken: `create_debug controls 6 200 20 block` named `apiprobe:copper_drill`; turned off, only it is in `Off` (`[-1, 2, 0]`) | The same, clicked by the remote client |
+| The filter clicked with a diamond (not opted in) | Refused: the filter kept the drill | Clicked before the drill; the drill then set the filter |
+| Server stopped and started again | | The opt-in registered again; the saved filter still names the drill, and toggling turned it back on |
+
+Logs: `run-S10-machines-sp-controlled.log`, `run-S11-machines-ds-controlled-server.log`,
+`run-S11-machines-ds-controlled-client.log`, `run-S12-machines-ds-controlled-restart-server.log`,
+`run-S12-machines-ds-controlled-restart-client.log`.
+
+Not tried in game: survival placement of the probe's blocks (no textures or models of their own; `/setblock` only).
+
+Found on the way, older than this branch and left for their own: the port has no drill placement helper
+(`DrillBlock.PlacementHelper`), and its harvester and plough placement never takes the facing of an `AttachedActorBlock`
+behind the clicked face (`AttachedActorBlock.getStateForPlacement`).
+
 ## Addon API: railway reads (`create::api::trains`, branch `addon-api-railway`), in game on Dev `814d486`
 
 Adds `create::api::trains` (`stations`, `trains`, `Station`, `Train`, `Schedule`, `Entry`, `Instruction`, `Phase`) for

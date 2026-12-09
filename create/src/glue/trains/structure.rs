@@ -97,11 +97,15 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
         push_only: facts.push_reaction
             == Some(create_engine::movement_checks::PushReaction::PushOnly),
         chassis,
-        attached: create_engine::movement_checks::attached(&name, &props)
-            | crate::glue::contraptions::joined_sides(dim, p, &name),
-        unsupportive: create_engine::movement_checks::unsupportive(&name, &props, || {
-            facts.tags.brittle
-        }),
+        attached: create_engine::movement_checks::attached(
+            crate::glue::contraptions::class_name(state, &name),
+            &props,
+        ) | crate::glue::contraptions::joined_sides(dim, p, &name),
+        unsupportive: create_engine::movement_checks::unsupportive(
+            crate::glue::contraptions::class_name(state, &name),
+            &props,
+            || facts.tags.brittle,
+        ),
         belt: (name == "create:belt")
             .then(|| crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt))
             .flatten(),

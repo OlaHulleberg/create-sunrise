@@ -199,6 +199,7 @@ struct CartRegistration {
 impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
+        crate::glue::contraptions::actors::reset_controlled();
         (self.attachments)(r);
         for name in [
             AIR,
@@ -293,6 +294,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
     block_tags: HashMap<TagKey<BlockKey>, HashSet<BlockKey>>,
+    /// The items a test put in an item tag, beside the SDK fake's.
+    item_tags: HashMap<TagKey<ItemKey>, HashSet<ItemKey>>,
     /// The engine's index of the level the fake one stands for: where the mod is told of writes.
     dim: usize,
 }
@@ -357,6 +360,7 @@ impl TestServer {
             standing: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
+            item_tags: HashMap::new(),
             dim: 0,
         }
     }
@@ -457,6 +461,16 @@ impl TestServer {
             .typed();
         let block = self.state(name).block();
         self.block_tags.entry(key).or_default().insert(block);
+    }
+
+    /// Puts the item `id` in the item tag `tag`.
+    pub(in crate::glue) fn tag_item(&mut self, tag: &str, id: &str) {
+        let key = TagsHost::tags(&self.fake)
+            .key(&Identifier::parse(tag).unwrap())
+            .unwrap()
+            .typed();
+        let item = self.item_key(&Identifier::parse(id).unwrap()).unwrap();
+        self.item_tags.entry(key).or_default().insert(item);
     }
 
     pub(in crate::glue) fn place(&mut self, pos: [i32; 3], name: &str) {
@@ -666,6 +680,9 @@ impl Tags for TestServer {
         TagsHost::tags(&self.fake).key(id)
     }
     fn is_in_tag(&self, item: ItemKey, tag: TagKey<ItemKey>) -> Option<bool> {
+        if self.item_tags.get(&tag).is_some_and(|i| i.contains(&item)) {
+            return Some(true);
+        }
         TagsHost::tags(&self.fake).is_in_tag(item, tag)
     }
     fn item_tags(&self, item: ItemKey) -> Option<Vec<Identifier>> {

@@ -195,10 +195,13 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 /// `PoweredShaftBlockEntity.read` keeps and the port leaves out on purpose (the engine in front
 /// drives the shaft again); a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
-/// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots.
-fn derived_key(block: Option<Block>, k: &str) -> bool {
+/// `wasMoved`) and `initBelt` writes again; and its item slots, carried as slots (`items_as_slots`:
+/// not for a block of another mod acting as one of Create's whose block entity has no slots,
+/// whose own data may keep something under `Items`).
+fn derived_key(block: Option<Block>, k: &str, items_as_slots: bool) -> bool {
     use super::super::kinetics;
-    kinetics::network_key(k)
+    (items_as_slots && k == "Items")
+        || kinetics::network_key(k)
         || (block == Some(Block::PoweredShaft)
             && [kinetics::ENGINE, crate::glue::fluids::engine::STEAM].contains(&k))
         || [
@@ -206,8 +209,6 @@ fn derived_key(block: Option<Block>, k: &str) -> bool {
             super::draw::KEY,
             super::super::interaction::values::LOOKS,
             crate::glue::kinetics::BELT_STATE,
-            // Its item slots ride as slots.
-            "Items",
         ]
         .contains(&k)
 }
@@ -1547,6 +1548,16 @@ fn entity_kind(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> Opti
     e.kind(&*lv.host).map(|k| k.name(&*lv.host).to_string())
 }
 
+/// Whether the `Items` of block entity `e` ride as its slots: always for Create's own blocks, and
+/// for a block acting as one of Create's only when its block entity has slots. Without them
+/// nothing carries what its own data keeps under `Items`.
+fn items_as_slots(lv: &ServerLevel<'_>, e: crate::platform::BlockEntityRef) -> bool {
+    e.item_slot(&*lv.host, 0).is_ok()
+        || !e
+            .position(&*lv.host)
+            .is_some_and(|pos| lv.acts_as_create(pos))
+}
+
 /// Reads a Create block entity's own carried data and slots, without changing it.
 fn read_create_entity(
     lv: &ServerLevel<'_>,
@@ -1554,9 +1565,10 @@ fn read_create_entity(
     out: &mut BlockData,
 ) {
     if let Some(data) = e.data(&*lv.host) {
+        let items_as_slots = items_as_slots(lv, e);
         let own: Compound = data
             .iter()
-            .filter(|(k, _)| !derived_key(out.block, &k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(out.block, &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         out.own = (!own.is_empty()).then_some(own);
@@ -1940,9 +1952,10 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
     ) {
         let lv = &mut *self.0;
         // What a structure saved before a key stopped being carried still holds it.
+        let items_as_slots = items_as_slots(lv, entity);
         let own: Compound = own
             .iter()
-            .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy()))
+            .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let _ = entity.merge_data(&mut *lv.host, own);
@@ -3059,11 +3072,21 @@ pub(crate) fn structure_actors(
 }
 
 /// The actor of the block of state `state` at offset `o` (`MovementBehaviour.REGISTRY`): a
-/// Create block's, or a lit campfire's (`AllMovementBehaviours`).
+/// Create block's, or a lit campfire's (`AllMovementBehaviours`). Another mod's block acting as
+/// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`);
+/// one with no item has the empty stack, so only controls without a filter turn it off.
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     if let Some((block, info)) = states::id(state).and_then(create_info) {
         let (kind, facing) = (Kind::of(block)?, info.facing?);
-        return Some(Actor::new(o, kind, facing, next_breaker()));
+        let mut actor = Actor::new(o, kind, facing, next_breaker());
+        if states::aliased(state).is_some() {
+            actor.item = Some(
+                host.block_item(state.block())
+                    .map(|i| i.name(host).to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        return Some(actor);
     }
     let text = host.block_state_string(state)?;
     let (name, props) = states::split(&text);
@@ -4227,8 +4250,40 @@ pub(crate) fn mounted_filter(dim: usize, pos: [i32; 3], roller: bool) -> Option<
     .flatten()
 }
 
+/// `ContraptionControlsBlockEntity`'s filter predicate: an item in `create:contraption_controlled`,
+/// another mod's included.
+fn controls_take(host: &dyn Host, item: &str) -> bool {
+    crate::glue::processing::stacks::item_tagged(host, item, "create:contraption_controlled")
+        || CONTROLLED
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|i| i == item)
+}
+
+/// Items other mods let the controls take as their filter as if they were in
+/// `create:contraption_controlled` (`create::api::contraptions::controlled`), which a mod can't
+/// add to in Sunrise. In the order they were given; each game's registration starts anew.
+static CONTROLLED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Lets the controls take `item` as their filter ([`CONTROLLED`]); a second call changes nothing.
+pub(crate) fn add_controlled(item: &str) {
+    let mut items = CONTROLLED.write().unwrap_or_else(|e| e.into_inner());
+    if !items.iter().any(|i| i == item) {
+        items.push(item.to_owned());
+    }
+}
+
+/// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
+pub(crate) fn reset_controlled() {
+    CONTROLLED
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// `FilteringBehaviour.setFilter` on the contraption controls or roller at `pos`: refused when
-/// the item fails its predicate (`CONTRAPTION_CONTROLLED`, `isValidMaterial`); a roller's is
+/// the item fails its predicate (`create:contraption_controlled`, `isValidMaterial`); a roller's is
 /// shared with the rollers in line. Whether it was set.
 pub(crate) fn set_mounted_filter(
     lv: &mut ServerLevel<'_>,
@@ -4239,7 +4294,7 @@ pub(crate) fn set_mounted_filter(
     let fits = match item.as_deref() {
         None => true,
         Some(i) if roller => valid_pave_material(lv, i),
-        Some(i) => actors::CONTRAPTION_CONTROLLED.contains(&i),
+        Some(i) => controls_take(&*lv.host, i),
     };
     if !fits {
         return false;
@@ -5231,7 +5286,7 @@ fn toggle_controls(
         }
     };
     let mut effects = Vec::new();
-    let kinds: Vec<&str> = carried.actors.iter().map(|a| a.kind.item()).collect();
+    let kinds: Vec<&str> = carried.actors.iter().map(Actor::disabled_via).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
     for a in &mut carried.actors {
         let mut own = Vec::new();
@@ -7248,9 +7303,13 @@ mod tests {
                 assert!(
                     engine
                         .iter()
-                        .all(|k| derived_key(Some(Block::PoweredShaft), k))
+                        .all(|k| derived_key(Some(Block::PoweredShaft), k, true))
                 );
-                assert!(!engine.iter().any(|k| derived_key(Some(Block::Shaft), k)));
+                assert!(
+                    !engine
+                        .iter()
+                        .any(|k| derived_key(Some(Block::Shaft), k, true))
+                );
                 with_test_world(world, || {
                     let taken = take_block_data(&mut s.level(), pos, &mut TakenParts::new());
                     assert_eq!(
@@ -7258,6 +7317,203 @@ mod tests {
                         Some(Compound::from([("Custom".into(), Tag::Int(42))]))
                     );
                 });
+            },
+        );
+    }
+
+    fn register_machines(r: &mut dyn crate::platform::Registrar) {
+        for (name, block) in [
+            ("mymod:copper_drill", Block::MechanicalDrill),
+            ("mymod:copper_harvester", Block::MechanicalHarvester),
+            ("mymod:copper_plough", Block::MechanicalPlough),
+        ] {
+            assert_eq!(crate::glue::states::add_alias(r, name, block), Ok(()));
+        }
+    }
+
+    const MACHINES_EAST: [(&str, u16); 6] = [
+        ("create:mechanical_drill[facing=east,waterlogged=false]", 0),
+        ("mymod:copper_drill[facing=east,waterlogged=false]", 0),
+        (
+            "create:mechanical_harvester[facing=east,waterlogged=false]",
+            0,
+        ),
+        ("mymod:copper_harvester[facing=east,waterlogged=false]", 0),
+        ("create:mechanical_plough[facing=east,waterlogged=false]", 0),
+        ("mymod:copper_plough[facing=east,waterlogged=false]", 0),
+    ];
+
+    /// `BlockMovementChecks` for another mod's machines acting as Create's. A harvester or
+    /// plough is an `AttachedActorBlock` (`instanceof`): it hangs on to the block behind it and
+    /// pushes nothing in front, as Create's does. A drill is not Create's drill to
+    /// `isNotSupportiveFallback` (`AllBlocks.MECHANICAL_DRILL.has`): it pushes what it faces.
+    #[test]
+    fn another_mods_harvester_hangs_on_as_create_s_and_its_drill_pushes_what_it_faces() {
+        use crate::glue::contraptions::{found, pushes_nothing_toward};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_harvester_hangs_on_as_create_s_and_its_drill_pushes_what_it_faces",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &MACHINES_EAST, register_machines);
+                let at = |n: usize| [n as i32 * 2, 64, 0];
+                for (n, (text, _)) in MACHINES_EAST.iter().enumerate() {
+                    s.place(at(n), text);
+                }
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let f = |n: usize| found(&lv, at(n)).unwrap();
+                    let (front, back) = (Dir::East.bit(), Dir::West.bit());
+                    // Create's drill pushes nothing ahead; the other mod's pushes what it faces.
+                    assert_eq!((f(0).unsupportive, f(1).unsupportive), (front, 0));
+                    assert_eq!((f(0).attached, f(1).attached), (0, 0));
+                    assert!(pushes_nothing_toward(&lv, at(0), Dir::East));
+                    assert!(!pushes_nothing_toward(&lv, at(1), Dir::East));
+                    for (n, (text, _)) in MACHINES_EAST.iter().enumerate().skip(2) {
+                        assert_eq!(f(n).attached, back, "{text}");
+                        assert_eq!(f(n).unsupportive, front, "{text}");
+                        assert!(pushes_nothing_toward(&lv, at(n), Dir::East), "{text}");
+                        assert!(!pushes_nothing_toward(&lv, at(n), Dir::West), "{text}");
+                    }
+                });
+            },
+        );
+    }
+
+    /// Contraption controls turn another mod's actor off by its own block's item
+    /// (`canBeDisabledVia`: `new ItemStack(block)`; empty for a block with no item, not
+    /// Create's), and take as a filter any item in `create:contraption_controlled`, another
+    /// mod's included.
+    #[test]
+    fn another_mods_actor_is_turned_off_by_its_own_item_and_tagged_items_filter() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::Identifier;
+        use crate::platform::prelude::ItemsHost as _;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_actor_is_turned_off_by_its_own_item_and_tagged_items_filter",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &MACHINES_EAST, register_machines);
+                // The diamond stands in for the other mod's drill item.
+                let item = |s: &TestServer, id: &str| s.item_key(&Identifier::parse(id).unwrap());
+                let (create, copper) = (s.state(MACHINES_EAST[0].0), s.state(MACHINES_EAST[1].0));
+                let diamond = item(&s, "minecraft:diamond").unwrap();
+                s.block_items.push((copper.block(), diamond));
+                with_test_world(world, || {
+                    // Their harvester has no item.
+                    let harvester = s.state(MACHINES_EAST[3].0);
+                    let ids = [
+                        ([0, 0, 0], states::id(create).unwrap()),
+                        ([1, 0, 0], states::id(copper).unwrap()),
+                        ([2, 0, 0], states::id(harvester).unwrap()),
+                    ];
+                    let carried = structure_actors(&s, &ids, states::state);
+                    let [ours, theirs, itemless] = carried.actors.as_slice() else {
+                        panic!("two drills and a harvester: {:?}", carried.actors);
+                    };
+                    assert_eq!((ours.kind, theirs.kind), (Kind::Drill, Kind::Drill));
+                    assert_eq!(ours.disabled_via(), "create:mechanical_drill");
+                    assert_eq!(theirs.disabled_via(), "minecraft:diamond");
+                    assert_eq!(itemless.kind, Kind::Harvester);
+                    assert_eq!(itemless.disabled_via(), "");
+                    // The filter: only what the tag holds.
+                    assert!(!controls_take(&s, "minecraft:diamond"));
+                });
+                s.tag_item("create:contraption_controlled", "minecraft:diamond");
+                assert!(controls_take(&s, "minecraft:diamond"));
+                assert!(!controls_take(&s, "minecraft:stone"));
+            },
+        );
+    }
+
+    /// `create::api::contraptions::controlled`: the controls take an item another mod opted in
+    /// as their filter, as if it were in `create:contraption_controlled`, without the tag; a
+    /// malformed id is refused, and a new game's registration starts with none.
+    #[test]
+    fn the_controls_take_an_item_another_mod_opted_in_without_the_tag() {
+        use crate::api::contraptions::{ControlledError, controlled};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        fn opt_in(r: &mut dyn crate::platform::Registrar) {
+            assert_eq!(controlled(r, "minecraft:diamond"), Ok(()));
+            assert_eq!(controlled(r, "minecraft:diamond"), Ok(()), "twice");
+            for bad in [
+                "diamond",
+                "Minecraft:diamond",
+                "minecraft:",
+                ":diamond",
+                "a:b c",
+            ] {
+                assert_eq!(
+                    controlled(r, bad),
+                    Err(ControlledError::InvalidId {
+                        item: bad.to_owned()
+                    }),
+                    "{bad}"
+                );
+            }
+        }
+        fn none(_: &mut dyn crate::platform::Registrar) {}
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::the_controls_take_an_item_another_mod_opted_in_without_the_tag",
+            || {
+                let (s, _) = TestServer::with_extra_states(&[], &[], opt_in);
+                assert!(controls_take(&s, "minecraft:diamond"));
+                assert!(!controls_take(&s, "minecraft:stone"));
+                assert_eq!(*CONTROLLED.read().unwrap(), ["minecraft:diamond"]);
+                // The next game's mods opt nothing in.
+                let (s, _) = TestServer::with_extra_states(&[], &[], none);
+                assert!(!controls_take(&s, "minecraft:diamond"));
+            },
+        );
+    }
+
+    /// A block acting as one of Create's whose block entity has no slots keeps what its own data
+    /// holds under `Items` (Create's own blocks' `Items` are their slots).
+    #[test]
+    fn an_alias_without_slots_keeps_its_own_items_key_on_a_contraption() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::an_alias_without_slots_keeps_its_own_items_key_on_a_contraption",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:copper_shaft[axis=x,waterlogged=false]", 0),
+                        ("mymod:bad_clutch", 0),
+                    ],
+                    register_alias_and_bad_clutch,
+                );
+                let pos = [1, 64, 0];
+                s.place(pos, "mymod:copper_shaft[axis=x,waterlogged=false]");
+                s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
+                let items = Tag::List(vec![Tag::Compound(Compound::from([(
+                    "id".into(),
+                    Tag::String("mymod:ingot".into()),
+                )]))]);
+                let own =
+                    Compound::from([("Items".into(), items), ("Custom".into(), Tag::Int(42))]);
+                s.entity_data.insert(pos, own.clone());
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(lv.acts_as_create(pos));
+                    let taken = take_block_data(&mut lv, pos, &mut TakenParts::new()).unwrap();
+                    assert_eq!(taken.own, Some(own.clone()));
+                    // And back onto a block entity that holds none of it.
+                    let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                    entity.merge_data(&mut *lv.host, Compound::new()).ok();
+                    ServerHeld(&mut lv).merge_own(pos, entity, Block::Shaft, &own);
+                });
+                for (k, v) in &own {
+                    assert_eq!(s.entity_data[&pos].get(k), Some(v), "{k:?}");
+                }
             },
         );
     }

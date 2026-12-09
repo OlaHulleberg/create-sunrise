@@ -265,7 +265,7 @@ What `acts_as` gives your block automatically:
 
 ### Supported Create blocks
 
-`acts_as` currently accepts these 12 Create blocks (others return `ActsAsError::Unsupported`):
+`acts_as` currently accepts these 17 Create blocks (others return `ActsAsError::Unsupported`):
 
 | Create block(s) | Required block-state properties |
 |---|---|
@@ -273,6 +273,14 @@ What `acts_as` gives your block automatically:
 | `create:andesite_encased_shaft`, `create:brass_encased_shaft`, `create:gearbox` | `axis` (`x`, `y`, `z`) |
 | `create:andesite_encased_cogwheel`, `create:brass_encased_cogwheel`, `create:andesite_encased_large_cogwheel`, `create:brass_encased_large_cogwheel` | `axis` (`x`, `y`, `z`), `top_shaft` (`true`, `false`), `bottom_shaft` (`true`, `false`) |
 | `create:clutch`, `create:gearshift` | `axis` (`x`, `y`, `z`), `powered` (`true`, `false`) |
+| `create:mechanical_press` | `facing` (`north`, `south`, `west`, `east`) |
+| `create:mechanical_mixer` | none |
+| `create:mechanical_drill` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+| `create:mechanical_harvester`, `create:mechanical_plough` | `facing` (`north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+
+The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
+Create never writes another block over them. The machines that hold items or fluids (the deployer, the saw, the depot,
+pipes and tanks) come in later families.
 
 ### Contracts and constraints
 
@@ -292,7 +300,34 @@ What `acts_as` gives your block automatically:
   takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
   its line too, but the placement preview shows only on Create's own shafts, as upstream.
 - **Contraptions:** a contraption carries the block and puts it back as itself, preserving both its own block-state
-  properties and custom NBT fields on its block entity.
+  properties and custom NBT fields on its block entity, including a key `Items` where its block entity has no item
+  slots. Where your block entity has slots, `Items` rides as those slots, as Create's does: anything else you keep
+  under `Items` is lost on a contraption (a Java subclass keeps its whole NBT), so keep it under another key.
+- **Machines:** your machine works as Create's does: a press over a depot, belt or basin, a mixer over a basin, and a
+  drill, harvester or plough on a moving contraption. On a contraption:
+  - A harvester or plough acting as Create's is an `AttachedActorBlock`, as upstream's subclasses are: it hangs on to
+    the block behind it and pushes nothing in front.
+  - A drill acting as Create's is not Create's drill to the contraption search (`isNotSupportiveFallback` takes only
+    `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
+  - Contraption controls turn your actor off by your block's own item (`MovementBehaviour.canBeDisabledVia`), not by
+    Create's. A block without an item is turned off only by controls with no filter (all actors), as upstream's empty
+    `new ItemStack(block)`. A controls block takes as its filter any item in `#create:contraption_controlled`, and
+    any item a mod opted in with `create::api::contraptions::controlled` (below): opt your block's item in so players
+    can pick your actor.
+
+### Contraption controls' filter (`create::api::contraptions::controlled`)
+
+In Java an addon adds its item to `#create:contraption_controlled` so that contraption controls take it as their
+filter. Sunrise doesn't let a mod add to another namespace's tags (`API_GAPS.md`), so call this instead, from
+`Hooks::register`, once per item:
+
+```rust
+create::api::contraptions::controlled(r, "mymod:copper_drill")?;
+```
+
+It's opt-in per item, as tagging is in Java: `acts_as` doesn't do it for you, and the item needn't be an actor's own.
+A malformed id is refused (`ControlledError::InvalidId`). The item still isn't *in* the tag: datapacks, other mods'
+tag queries and recipe viewers don't see it there.
 
 ---
 
