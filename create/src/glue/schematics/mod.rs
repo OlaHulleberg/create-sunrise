@@ -856,31 +856,26 @@ fn extract(
     max: u32,
     simulate: bool,
 ) -> u32 {
-    let mut matching = Vec::new();
-    for index in indices {
-        if let Some(r) = inv.resource(host, index)
-            && r.item() == item
-            && pays(r.as_stack())
-        {
-            matching.push((index, r));
-        }
-    }
-    if matching.is_empty() {
-        return 0;
-    }
     // A simulation is tried, then aborted: the answer comes out in the error.
     match host.transaction(|h, tx| {
         let mut got = 0;
-        for (index, r) in &matching {
+        for index in indices {
             // A toolbox moves its next stack into the emptied slot.
-            while got < max {
+            while got < max
+                && let Some(r) = inv.resource(h, index)
+                && r.item() == item
+                && pays(r.as_stack())
+            {
                 let n = inv
-                    .extract_at(h, tx, *index, r, max - got)
+                    .extract_at(h, tx, index, &r, max - got)
                     .map_err(|_| 0u32)?;
                 if n == 0 {
                     break;
                 }
                 got += n;
+            }
+            if got >= max {
+                break;
             }
         }
         if simulate { Err(got) } else { Ok(got) }
@@ -4273,7 +4268,7 @@ mod hardening_tests {
                 }
                 assert_eq!(reads(), 100);
                 let gem = gem.item();
-                for (got, read) in [(1, 2), (1, 100 + 1), (0, 100)] {
+                for (got, read) in [(1, 1), (1, 100 + 1), (0, 100)] {
                     assert_eq!(
                         stock.extract(host, (&invs, 0), gem, |_| true, 1, false),
                         got
