@@ -296,7 +296,36 @@ What `acts_as` gives your block automatically:
 
 ---
 
-## 5. What comes next
+## 5. Reading Create's railway (`create::api::trains`)
+
+Server thread only. Returns snapshots of Create's live railway (`GlobalRailwayManager`, `Train`, `ScheduleRuntime`),
+empty while no world is open, before the overworld's first tick loads the railway, or when called re-entrantly from
+inside one of Create's own callbacks.
+
+| Function | Returns | Create anchor |
+|---|---|---|
+| `stations()` | `Vec<Station>` | `GlobalRailwayManager.stations` (`GlobalStation`) — sorted by `(dimension, pos)` |
+| `trains()` | `Vec<Train>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
+
+`Train` carries `id` (kept while the world runs, reassigned on reload), `name` (empty when unnamed), `derailed`, `speed`
+(blocks/tick along the track, `0.0` if non-finite), `schedule`, `station` (`None` when off the track or crashed), and
+`destination` (`None` when off the track or crashed). `Schedule` carries `entries` (each with `instruction`, last
+measured `transit` ticks, and delay-only `dwell` ticks), `cyclic`, `current` (may briefly equal `entries.len()` for one
+tick before wrapping or pausing), `phase` (`BeforeTransit`, `InTransit`, `AfterTransit`), `waited` (while it waits
+at the current entry, the ticks of that entry's `dwell` already waited, kept across a reload as Create keeps them, so
+`dwell - waited` is left), `paused`, and `title`. All exported types are `#[non_exhaustive]`.
+
+```rust
+for train in create::api::trains::trains() {
+    if let Some(dest) = train.destination {
+        log::info!("{} heading to {}", train.name, dest.name);
+    }
+}
+```
+
+---
+
+## 6. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

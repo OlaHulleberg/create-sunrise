@@ -105,6 +105,10 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     if bracketed(block) {
+        if states::any_alias() && !super::super::kinetics::alias_entity_kept(lv, pos, Some(entity))
+        {
+            return;
+        }
         let b = with(lv.dim, |d| d.brackets.get(&pos).copied());
         let text = brackets::shown_text(b);
         let data = Compound::from([(super::BRACKET.into(), Tag::String(text.as_str().into()))]);
