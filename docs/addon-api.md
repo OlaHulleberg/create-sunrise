@@ -265,7 +265,7 @@ What `acts_as` gives your block automatically:
 
 ### Supported Create blocks
 
-`acts_as` currently accepts these 12 Create blocks (others return `ActsAsError::Unsupported`):
+`acts_as` currently accepts these 17 Create blocks (others return `ActsAsError::Unsupported`):
 
 | Create block(s) | Required block-state properties |
 |---|---|
@@ -273,6 +273,14 @@ What `acts_as` gives your block automatically:
 | `create:andesite_encased_shaft`, `create:brass_encased_shaft`, `create:gearbox` | `axis` (`x`, `y`, `z`) |
 | `create:andesite_encased_cogwheel`, `create:brass_encased_cogwheel`, `create:andesite_encased_large_cogwheel`, `create:brass_encased_large_cogwheel` | `axis` (`x`, `y`, `z`), `top_shaft` (`true`, `false`), `bottom_shaft` (`true`, `false`) |
 | `create:clutch`, `create:gearshift` | `axis` (`x`, `y`, `z`), `powered` (`true`, `false`) |
+| `create:mechanical_press` | `facing` (`north`, `south`, `west`, `east`) |
+| `create:mechanical_mixer` | none |
+| `create:mechanical_drill` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+| `create:mechanical_harvester`, `create:mechanical_plough` | `facing` (`north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+
+The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
+Create never writes another block over them. The machines that hold items or fluids (the deployer, the saw, the depot,
+pipes and tanks) come in later families.
 
 ### Contracts and constraints
 
@@ -294,6 +302,12 @@ What `acts_as` gives your block automatically:
 - **Contraptions:** a contraption carries the block and puts it back as itself, preserving both its own block-state
   properties and custom NBT fields on its block entity, including a key `Items` where its block entity has no item
   slots (Create's `Items` of a block with slots ride as those slots).
+- **Machines:** your machine works as Create's does: a press over a depot, belt or basin, a mixer over a basin, and a
+  drill, harvester or plough on a moving contraption. On a contraption:
+  - A harvester or plough acting as Create's is an `AttachedActorBlock`, as upstream's subclasses are: it hangs on to
+    the block behind it and pushes nothing in front.
+  - A drill acting as Create's is not Create's drill to the contraption search (`isNotSupportiveFallback` takes only
+    `AllBlocks.MECHANICAL_DRILL`), so, as upstream's subclass, it pushes the block it faces.
 
 ---
 

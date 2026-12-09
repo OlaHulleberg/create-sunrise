@@ -1379,10 +1379,27 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         movable: movement_checks::allowed(&name, &props, &facts),
         push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
-        attached: movement_checks::attached(&name, &props) | joined_sides(lv.dim, p, &name),
-        unsupportive: movement_checks::unsupportive(&name, &props, || facts.tags.brittle),
+        attached: movement_checks::attached(class_name(state, &name), &props)
+            | joined_sides(lv.dim, p, &name),
+        unsupportive: movement_checks::unsupportive(class_name(state, &name), &props, || {
+            facts.tags.brittle
+        }),
         belt: create_info(num(state)).and_then(|(_, i)| i.belt),
     })
+}
+
+/// The name `BlockMovementChecks`' class rules read for the block of `state` named `name`.
+/// Another mod's block acting as Create's harvester or plough is an `AttachedActorBlock`, as
+/// upstream's subclasses are (`instanceof`): it hangs on to the block behind it and pushes
+/// nothing in front. The rules that take Create's block alone (`AllBlocks.MECHANICAL_DRILL.has`
+/// in `isNotSupportiveFallback`) read its own name, so another mod's drill pushes what it faces,
+/// as upstream.
+pub(crate) fn class_name(state: BlockState, name: &str) -> &str {
+    match states::aliased(state) {
+        Some(Block::MechanicalHarvester) => "create:mechanical_harvester",
+        Some(Block::MechanicalPlough) => "create:mechanical_plough",
+        _ => name,
+    }
 }
 
 /// An extended sticker's facing (`StickerBlock.EXTENDED`): the block it takes, unless that
@@ -1406,8 +1423,9 @@ pub(crate) fn pushes_nothing_toward(lv: &ServerLevel<'_>, p: [i32; 3], facing: D
         return false;
     };
     name_props(&*lv.host, num(state)).is_some_and(|(name, props)| {
-        movement_checks::unsupportive(&name, &props, || in_tag(&*lv.host, state, "create:brittle"))
-            & facing.bit()
+        movement_checks::unsupportive(class_name(state, &name), &props, || {
+            in_tag(&*lv.host, state, "create:brittle")
+        }) & facing.bit()
             != 0
             || sail_facing(&name, &props).is_some_and(|d| d.axis() == facing.axis())
     })

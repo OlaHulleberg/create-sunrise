@@ -7279,6 +7279,70 @@ mod tests {
         );
     }
 
+    fn register_machines(r: &mut dyn crate::platform::Registrar) {
+        for (name, block) in [
+            ("mymod:copper_drill", Block::MechanicalDrill),
+            ("mymod:copper_harvester", Block::MechanicalHarvester),
+            ("mymod:copper_plough", Block::MechanicalPlough),
+        ] {
+            assert_eq!(crate::glue::states::add_alias(r, name, block), Ok(()));
+        }
+    }
+
+    const MACHINES_EAST: [(&str, u16); 6] = [
+        ("create:mechanical_drill[facing=east,waterlogged=false]", 0),
+        ("mymod:copper_drill[facing=east,waterlogged=false]", 0),
+        (
+            "create:mechanical_harvester[facing=east,waterlogged=false]",
+            0,
+        ),
+        ("mymod:copper_harvester[facing=east,waterlogged=false]", 0),
+        ("create:mechanical_plough[facing=east,waterlogged=false]", 0),
+        ("mymod:copper_plough[facing=east,waterlogged=false]", 0),
+    ];
+
+    /// `BlockMovementChecks` for another mod's machines acting as Create's. A harvester or
+    /// plough is an `AttachedActorBlock` (`instanceof`): it hangs on to the block behind it and
+    /// pushes nothing in front, as Create's does. A drill is not Create's drill to
+    /// `isNotSupportiveFallback` (`AllBlocks.MECHANICAL_DRILL.has`): it pushes what it faces.
+    #[test]
+    fn another_mods_harvester_hangs_on_as_create_s_and_its_drill_pushes_what_it_faces() {
+        use crate::glue::contraptions::{found, pushes_nothing_toward};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_harvester_hangs_on_as_create_s_and_its_drill_pushes_what_it_faces",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &MACHINES_EAST, register_machines);
+                let at = |n: usize| [n as i32 * 2, 64, 0];
+                for (n, (text, _)) in MACHINES_EAST.iter().enumerate() {
+                    s.place(at(n), text);
+                }
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let f = |n: usize| found(&lv, at(n)).unwrap();
+                    let (front, back) = (Dir::East.bit(), Dir::West.bit());
+                    // Create's drill pushes nothing ahead; the other mod's pushes what it faces.
+                    assert_eq!((f(0).unsupportive, f(1).unsupportive), (front, 0));
+                    assert_eq!((f(0).attached, f(1).attached), (0, 0));
+                    assert!(pushes_nothing_toward(&lv, at(0), Dir::East));
+                    assert!(!pushes_nothing_toward(&lv, at(1), Dir::East));
+                    for (n, (text, _)) in MACHINES_EAST.iter().enumerate().skip(2) {
+                        assert_eq!(f(n).attached, back, "{text}");
+                        assert_eq!(f(n).unsupportive, front, "{text}");
+                        assert!(pushes_nothing_toward(&lv, at(n), Dir::East), "{text}");
+                        assert!(!pushes_nothing_toward(&lv, at(n), Dir::West), "{text}");
+                    }
+                });
+            },
+        );
+    }
+
+    /// Contraption controls turn another mod's actor off by its own block's item
+    /// (`canBeDisabledVia`: `new ItemStack(block)`), and take as a filter any item in
+    /// `create:contraption_controlled`, another mod's included.
     /// A block acting as one of Create's whose block entity has no slots keeps what its own data
     /// holds under `Items` (Create's own blocks' `Items` are their slots).
     #[test]
