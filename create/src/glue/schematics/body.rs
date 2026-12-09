@@ -475,6 +475,18 @@ mod tests {
     }
 
     #[test]
+    fn an_old_file_with_a_control_character_loads_but_no_new_one_is_made() {
+        let instance = crate::glue::temp_dir::TempDir::new("create-schematic-control");
+        let file = "old\u{7f}.nbt";
+        assert!(Uploaded::new("Alex", file).is_err());
+        let target = Uploaded::existing("Alex", file).unwrap();
+        let dir = target.folder(instance.path(), true).unwrap();
+        dir.write_new(target.file, b"old").unwrap();
+        assert!(matches!(read_bounded(&dir, target.file), Ok(bytes) if bytes == b"old"));
+        assert_eq!(dir.regular_files(sch::valid_file).unwrap().len(), 1);
+    }
+
+    #[test]
     fn upload_reads_and_replaces_a_regular_file() {
         let instance = TempDir::new("create-schematics");
         let target = Uploaded::new("Alex", "build.nbt").unwrap();
