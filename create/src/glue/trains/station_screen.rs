@@ -1410,6 +1410,11 @@ pub fn debug_command(
                     assembly::enter_assembly(&mut lv, pos, None);
                 }
                 let ok = assembly::assemble(&mut lv, pos);
+                // As the screen (`StationEditPacket`): a complete assembly leaves assembly mode,
+                // so trains may come to the station again (`GlobalStation.assembling`).
+                if ok {
+                    assembly::exit_assembly(&mut lv, pos);
+                }
                 format!(
                     "assemble {pos:?}: {ok} {:?}",
                     assembly::failure(dim, pos).map(|f| f.0)

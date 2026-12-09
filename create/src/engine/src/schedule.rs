@@ -361,7 +361,7 @@ impl Condition {
 
     /// `TimedWaitCondition.totalWaitTicks`.
     pub fn ticks(value: i32, unit: TimeUnit) -> i32 {
-        value * unit.ticks_per()
+        value.wrapping_mul(unit.ticks_per())
     }
 }
 
@@ -864,7 +864,7 @@ impl Runtime {
             let measure = probes.measure((g, *done));
             // `requestDisplayIfNecessary`: the first group's status shows a new time.
             let timed = |time: i32, total: i32| {
-                let left = total - time;
+                let left = total.wrapping_sub(time);
                 (left < 20 * 60 && left % 100 == 0) || (left >= 20 * 60 && left % (20 * 60) == 0)
             };
             let first = g == 0;
@@ -920,7 +920,7 @@ impl Runtime {
                     let looked = *time % LAZY == 0;
                     let met = looked && op.test(measure, threshold * unit);
                     if !met {
-                        *time = if looked { 1 } else { *time + 1 };
+                        *time = if looked { 1 } else { time.wrapping_add(1) };
                     }
                     met
                 }
@@ -961,6 +961,33 @@ pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
         return total;
     }
     INVALID
+}
+
+/// How much of [`stay_duration`] a train waiting at its current entry has stayed: in the group
+/// that is taken from, the delays it has met and the current one's ticks (`ConditionProgress`,
+/// `ConditionContext`'s `Time`). `None` unless it waits there (`POST_TRANSIT`) and the entry has
+/// a group made only of delays. Create's predictions leave this out (they count the whole stay);
+/// a mod that counts the stay down reads it.
+pub fn stayed(schedule: &Schedule, runtime: &Runtime) -> Option<i32> {
+    if runtime.state != State::PostTransit {
+        return None;
+    }
+    let entry = schedule.entries.get(runtime.current)?;
+    let (g, group) = entry
+        .conditions
+        .iter()
+        .enumerate()
+        .find(|(_, group)| group.iter().all(|c| matches!(c, Condition::Delay { .. })))?;
+    let (done, time) = runtime.progress.get(g).copied().unwrap_or((0, 0));
+    let met = group.iter().take(done).fold(0i32, |sum, c| match c {
+        Condition::Delay { value, unit } => sum.wrapping_add(Condition::ticks(*value, *unit)),
+        _ => sum,
+    });
+    Some(if done < group.len() {
+        met.wrapping_add(time)
+    } else {
+        met
+    })
 }
 
 /// Java's `(int) d`: NaN is 0, out of range saturates.
@@ -1220,6 +1247,75 @@ mod tests {
         r.tick(&s, false, idle(0), &at(11, 3000));
         r.tick(&s, false, idle(0), &none());
         assert_eq!(r.current, 1);
+    }
+
+    #[test]
+    fn a_delay_overflows_as_javas_int_does_and_then_ends_at_once() {
+        // `getValue() * getUnit().ticksPer` wraps in Java: (2^31 - 1) * 1200 is -1200.
+        assert_eq!(Condition::ticks(i32::MAX, TimeUnit::Minutes), -1200);
+        assert_eq!(Condition::ticks(121, TimeUnit::Minutes), 145_200);
+        let s = Schedule {
+            entries: vec![Entry::station(
+                "A",
+                vec![vec![Condition::Delay {
+                    value: i32::MAX,
+                    unit: TimeUnit::Minutes,
+                }]],
+            )],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert_eq!(stay_duration(&s, 0), -1200);
+        let mut r = Runtime::new();
+        r.tick(&s, false, idle(0), &none());
+        r.already_there(&s);
+        // `ScheduledDelay.tickCompletion`: 0 ticks waited is already past -1200.
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress[0].0, 1);
+    }
+
+    #[test]
+    fn a_waiting_train_has_stayed_the_delays_met_and_the_current_ones_ticks() {
+        let delay = |value| Condition::Delay {
+            value,
+            unit: TimeUnit::Ticks,
+        };
+        let s = Schedule {
+            entries: vec![
+                // The stay is the second group's, the first made only of delays: 2 + 3 ticks.
+                Entry::station(
+                    "A",
+                    vec![vec![Condition::Powered], vec![delay(2), delay(3)]],
+                ),
+                Entry::station("B", vec![vec![Condition::Powered, delay(4)]]),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert_eq!(stay_duration(&s, 0), 5);
+        let mut r = Runtime::new();
+        r.tick(&s, false, idle(0), &none());
+        // Not there yet.
+        assert_eq!(stayed(&s, &r), None);
+        r.already_there(&s);
+        let mut seen = vec![stayed(&s, &r)];
+        while r.current == 0 {
+            r.tick(&s, false, idle(0), &none());
+            seen.push(stayed(&s, &r));
+        }
+        // `tickCompletion` counts a delay up to its total, and meets it on the tick after.
+        let counted = [0, 1, 2, 2, 3, 4, 5, 5].map(Some);
+        assert_eq!(seen[..8], counted);
+        // All met: on to the next entry.
+        assert_eq!(seen[8..], [None]);
+        // An entry whose groups all wait on something else has no stay to count.
+        r.state = State::PostTransit;
+        r.current = 1;
+        r.progress = vec![(1, 2)];
+        assert_eq!(stayed(&s, &r), None);
+        // Past the last entry (for one tick): none either.
+        r.current = 2;
+        assert_eq!(stayed(&s, &r), None);
     }
 
     #[test]

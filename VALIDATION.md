@@ -13,6 +13,113 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Addon API: railway reads (`create::api::trains`, branch `addon-api-railway`), in game on Dev `814d486`
+
+Adds `create::api::trains` (`stations`, `trains`, `Station`, `Train`, `Schedule`, `Entry`, `Instruction`, `Phase`) for
+other native Sunrise mods to read Create's live railway on the server thread without decoding `create:railway` NBT.
+`Schedule::waited` gives how much of the current entry's `dwell` a waiting train has waited (the engine's
+`schedule::stayed`, from `ConditionProgress` and `ConditionContext`'s `Time`), so a mod can count a departure down,
+also across a reload. Also fixes the #818 review nit so `publish_saved` (both `REPUBLISH` and `changed` loops),
+`show_freeze`, and `decor::tick::show` leave wrong-type `acts_as` block entities untouched, and makes
+`/create_debug station <pos> assemble` leave assembly mode after a complete assembly, as the station's screen does
+(`StationEditPacket`).
+
+To match Java Create (`ScheduleRuntime.write`/`read`, `TimedWaitCondition`), checked against Create's source:
+
+- A train's saved schedule keeps `Completed` and, while waiting, each condition group's progress (`ConditionProgress`,
+  `ConditionContext`). Before, a reload restarted a waiting train's delays from 0, and a finished non-cyclic schedule
+  came back not completed, so a conductor could start it again.
+- `Condition::ticks` multiplies as Java's `int` does (wrapping), so an overflowing saved delay ends at once as in
+  Create, instead of panicking `stay_duration` in debug builds.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #828 (`3bd85cdf`) (622 glue tests: 4 new in `api::trains` (`waited` among them), 1 new in `trains::saved` (fails on the old code), plus `speeds_are_kept_only_by_the_block_entity_type_given_to_acts_as` covering `publish_saved` `changed`, `REPUBLISH`, and `set_speeds`) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` clippy | Pass (1509 + 1 engine tests: 1 new for the wrapping delay, 1 new for `stayed` counting a waiting train's delays tick by tick as `ScheduledDelay.tickCompletion` does) |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| Probe mods (`railway`, `aliases`, `client3`, `client2`, `kinetic-parts`, `edge`, `reload`, `rewrite`) | `cargo sunrise-mod check --with create` | Pass (all 8) |
+
+Single player, headless (`run-local.sh` with the `railway` probe mod, `native-814d486-baa17dd95395`), driven with
+`sunrise-ctl`:
+
+| Check | Result |
+|---|---|
+| Client-thread call (`client_tick_post`) to `trains::stations()` and `trains::trains()` | Returned empty (`0`, `0`), no panic |
+| Station placement, rename (`Alpha`, `Beta`, `Gamma`), ordering, and removal (`/setblock ... air`) | All reflected live on the exact tick, sorted by `(dimension, pos)` |
+| Train assembly (`/create_debug station ... assemble`) | Reported `id=1`, `at=Some("Alpha")`, `speed=0.0`, `schedule=None` |
+| Non-cyclic trip (`/create_debug station ... go ...`) | Signed `speed` (`-` backing out, `+` forward), `InTransit`, `to=Some(...)`, `AfterTransit` on arrival with measured `transit=Some(77)` and `dwell=None` |
+| Cyclic auto-schedule (`Rename("Express")`, `Throttle(75)`, `Destination("G*")` + `Delay(2s)`, `Destination("Beta")` + `Delay(2s)`) | `title="Express"` updated live; both legs measured `transit=Some(77)` and `dwell=Some(40)`; 1-tick wrap (`cur=4 -> 0`) observed cleanly |
+| Save, quit, and reopen (`APIPROBE_KEEP=1`) | On `t=0`, all 3 stations and the moving train (`speed=0.2475`, `InTransit`, `to=Some("Gamma")`, `title="Express"`, `transit=Some(77)` on both legs, `dwell=Some(40)`) read back cleanly and averaged the next arrival (`61`, then `69`) |
+| Package schedule (`/create_debug station ... packages mail*`) | Reported `DeliverPackages` and `FetchPackages("mail*")`, each with `dwell=Some(20)` |
+| Train disassembly (`/create_debug station ... disassemble`) | `trains()` immediately dropped to empty |
+
+Not tried in game: cross-dimension (Nether portal) stations and trains, crashed/derailed/unbound trains in game,
+re-entrant reads inside a Create callback, or wrong-type `acts_as` block entity `publish_saved` in game (all covered
+by unit tests).
+
+First consumer: Sunrise-Mods' Railways Navigator port switched from decoding the saved `create:railway` attachment to
+`create::api::trains` (in Sunrise-Mods, not this branch). Its unit tests pass (33) and `cargo sunrise-mod check --with`
+this branch passes. In game, single player, headless (`native-814d486-c690335ed134`), with a throwaway probe module in a
+copy of the port that built an eastbound line (Alpha, Mid, Beta, Delta) and logged what the Navigator read and
+predicted beside the raw `trains()`:
+
+| Check | Result |
+|---|---|
+| Assembled train with no schedule | Left out by the Navigator (`schedule=None`) |
+| `go Mid`, then an auto-schedule picked up at Mid (`Rename`, `Throttle`, `B*` + 30 s, `Delta` + 2 s, not cyclic) | Rename and throttle entries passed to the next stop; heading to `Beta`, then standing at `Beta`, then heading to `Delta`, each on the 20-tick refresh after Create's change |
+| Measured times | `transit` 69 to Beta, then 104 to Delta, `dwell` 600 and 40, as `trains()` gave them |
+| Beta departure while waiting | Counted down from 600 to 20, and the train left on the predicted tick |
+| Schedule swapped at the same phase and entry | The time in the phase restarted (it did not before the fix: 60 ticks carried over; unit test added) |
+| Non-cyclic schedule finished | Create pauses the train at entry 0; the Navigator shows it paused, with no calls |
+| Save, quit, reopen while waiting at Beta (before the persistence fix above) | Read on the first refresh; transit 69 kept; departure predicted 600 ticks out and the train left 600 ticks after the reopen, as its delay had restarted |
+
+Found on the way, in the port and not in this branch: the port attached its display and clock parts with both
+`block_part` and `block_entity_part`, which the game refuses at startup ("attached ... twice"); fixed there, and
+placing both blocks and using glow ink on them was checked in game.
+
+A train reversing between stations, single player (`native-814d486-9cd78503bf81`), a throwaway probe driving the
+double-ended train with `create_debug station ... go` from each station it stood at to the next: Alpha to Delta
+(backwards, east), Delta to Mid (forwards, west), Mid to Beta (backwards), Beta to Alpha (forwards), Alpha to Mid
+(backwards), Mid to Alpha (forwards). Every leg read as `InTransit` with the destination and a signed `speed`, then
+`AfterTransit` at the station.
+
+| Check | Result |
+|---|---|
+| Before the debug command's fix | Beta to Alpha stayed in `BeforeTransit`, as did Mid to Alpha and Mid to the same station renamed: `create_debug station ... assemble` left Alpha, where the train was assembled, in assembly mode, and a station in assembly mode is no destination (`GlobalStation.assembling`, `Railway::matching`). `create_debug station 10 200 1 exit` sent the waiting train on at once. The station's screen leaves assembly mode after a complete assembly (`StationEditPacket`), so a player never sees this |
+| The earlier attempt's westbound train to a station placed with `TargetDirection:0b` | Right as it was: along an x track `NEGATIVE` makes the east node primary (`TrackGraphHelper.getGraphLocationAt`), and a station takes only trains running toward it (`GlobalStation.canApproachFrom`), so that station takes eastbound trains only |
+| After it | All six legs ran, three backwards and three forwards (`run-R2-reverse-sp-fixed.log`) |
+
+Found on the way, not in this branch (pre-existing in the trains engine, against Create's source): the port runs a
+schedule on a train with no conductor and drives it either way without a conductor facing that way (Create's
+`DestinationInstruction.start` refuses with `missingConductor`, and `findPathTo`/`startNavigation` need
+`hasForwardConductor`/`hasBackwardConductor` unless paused); and `Train::find_path` never searches behind a train
+rolling forward with no destination, which `findPathTo` doesn't do. The probes' trains have no conductor, so they run
+where Create's would wait.
+
+Dedicated server, headless (`sunrise-launcher native-build --server-output`, the same probe copy of the Navigator,
+`pause-when-empty-seconds=0`, no player), with the persistence fix:
+
+| Check | Result |
+|---|---|
+| Same line and schedule as above | Same reads as single player: unnamed train shown as `Unnamed Train` (`create.train.unnamed` from the server's language), auto-schedule taken at Mid, `transit` 69 to Beta, `dwell` 600 and 40 |
+| `stop` about 220 ticks into the 600-tick wait at Beta, then `start` (`APIPROBE_KEEP=1`) | Read on the first refresh, still waiting at Beta. The train left about 360 ticks after the restart (arrived by t=300, stopped at t=520, left at t=900): the delay carried on, as in Create; the old code waited 600 more |
+| Rest of the trip | `transit` 104 to Delta, then the finished non-cyclic schedule paused at entry 0 and completed (`schedule=(0, BeforeTransit, paused)`) |
+| Logs | No `ERROR` or panic in either run |
+
+The Navigator itself still predicted the Beta departure 600 ticks out after the restart, as the API didn't give the
+conditions' progress then. With `Schedule::waited` (below) it counts from Create's own count.
+
+With `Schedule::waited`, single player (`run-R3-navigator-waited-1.log`, `run-R4-navigator-waited-reload.log`), the
+port taking a waiting train's time at its stop from it (34 port unit tests pass, one new, which fails without it):
+
+| Check | Result |
+|---|---|
+| Waiting at Beta (600-tick delay) | `waited` 77 at t=360, then 20 more each refresh; the Navigator's departure `600 - waited` (383 at t=500) |
+| Quit at t=500, 217 ticks into the wait, and reopen (`KEEP_WORLD=1 APIPROBE_KEEP=1`) | First refresh t=520: `waited` 237 and departure 363, carrying on from before the quit; counted down to 3 at t=880, and the train had left by t=900 (`InTransit` to Delta, `waited` `None`) |
+| Logs | No panic; the only `ERROR` is the narrator's missing `libflite` |
+
 ## Schematics uploaded from the client (branch `fix/schematic-uploads`), in game on Dev `814d486`
 
 The schematic table sends the chosen file from the client's `schematics/` folder to the server, in single player too,

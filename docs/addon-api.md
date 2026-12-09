@@ -296,7 +296,40 @@ What `acts_as` gives your block automatically:
 
 ---
 
-## 5. What comes next
+## 5. Reading Create's railway (`create::api::trains`)
+
+Server thread only. Returns snapshots of Create's live railway (`GlobalRailwayManager`, `Train`, `ScheduleRuntime`),
+`None` while no world is open, before the overworld's first tick loads the railway, or when called re-entrantly from
+inside one of Create's own callbacks. So an empty list always means an empty railway.
+
+| Function | Returns | Create anchor |
+|---|---|---|
+| `stations()` | `Option<Vec<Station>>` | Each track graph's `EdgePointType.STATION` points (`GlobalStation`) — sorted by `(dimension, pos)` |
+| `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
+
+A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
+an edge point.
+
+`Train` carries `id` (never reused while the world runs, nor after a reload: the counter is saved with the railway; a
+train is given a new one as the railway loads), `name` (empty when unnamed), `derailed`, `speed`
+(blocks/tick along the track, `0.0` if non-finite), `schedule`, `station` (`None` when off the track or crashed), and
+`destination` (`None` when off the track or crashed). `Schedule` carries `entries` (each with `instruction`, a running
+average of `transit` ticks, and delay-only `dwell` ticks), `cyclic`, `current` (may briefly equal `entries.len()` for one
+tick before wrapping or pausing), `phase` (`BeforeTransit`, `InTransit`, `AfterTransit`), `waited` (while it waits
+at the current entry, the ticks of that entry's `dwell` already waited, kept across a reload as Create keeps them, so
+`dwell - waited` is left), `paused`, and `title`. All exported types are `#[non_exhaustive]`.
+
+```rust
+for train in create::api::trains::trains().unwrap_or_default() {
+    if let Some(dest) = train.destination {
+        log::info!("{} heading to {}", train.name, dest.name);
+    }
+}
+```
+
+---
+
+## 6. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

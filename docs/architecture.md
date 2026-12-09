@@ -10,7 +10,7 @@ Create as a native Rust mod on the mod SDK (`mod_api`). Paths are under `create/
 | `src/lib.rs` | The one `impl Hooks`. Each hook hands off to every subsystem; every Create block carries the `CreateBlock` part. |
 | `src/engine/` | `create-engine`: Create's rules as plain Rust, no game types, unit-tested. |
 | `src/platform.rs` | The one place the glue reaches `mod_api`; a plain re-export. Glue files name `crate::platform::...`. |
-| `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads, other mods' blocks as kinetic parts, other mods' blocks acting as Create's; guide in [addon-api.md](addon-api.md)). |
+| `src/api/` | `create::api`: what another mod calls when it declares `create` under `[dependencies]` (kinetic reads, other mods' blocks as kinetic parts, other mods' blocks acting as Create's, railway reads; guide in [addon-api.md](addon-api.md)). |
 | `src/glue/` | Game glue on `mod_api`, one module per subsystem. |
 | `data/`, `assets/` | Generated block, item and fluid declarations and partial-model block states. |
 | `../tools/create-data/` | `compile`: Create's MIT data → `data/`, `assets/`, `src/engine/src/generated.rs`. `registry`: the jar's MIT data, and references to its assets by id. |

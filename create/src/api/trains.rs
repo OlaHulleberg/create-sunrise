@@ -1,0 +1,557 @@
+//! Create's railway as another mod reads it: its stations, and its trains with their schedules
+//! (`GlobalRailwayManager`, `Train`, `ScheduleRuntime`). Server thread only. Each read is a copy
+//! of the railway as it stands, `None` while no world is open, before the overworld's first tick
+//! loads the railway, or when made from inside one of Create's own callbacks.
+
+use crate::glue::world::{level_id, try_with_world};
+use create_engine::network::Place;
+use create_engine::schedule::{self as s, INVALID, TBD};
+
+/// A train station (`GlobalStation`): its level (`minecraft:overworld`), its block's position
+/// and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Station {
+    pub dimension: String,
+    pub pos: [i32; 3],
+    pub name: String,
+}
+
+/// What a schedule entry does (`ScheduleInstruction`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Instruction {
+    /// `DestinationInstruction`: to a station whose name matches the filter (`*` any text).
+    Destination(String),
+    /// `DeliverPackagesInstruction`.
+    DeliverPackages,
+    /// `FetchPackagesInstruction`, with its address filter.
+    FetchPackages(String),
+    /// `ChangeTitleInstruction`.
+    Rename(String),
+    /// `ChangeThrottleInstruction`: the top speed in percent.
+    Throttle(i32),
+}
+
+/// One entry of a schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Entry {
+    pub instruction: Instruction,
+    /// Ticks the train took to reach this entry's station, a running average of its trips
+    /// (`predictionTicks`, `(last + this) / 2`): `None` until it has.
+    pub transit: Option<i32>,
+    /// Ticks it waits there (`estimateStayDuration`): the delays of its first group of
+    /// conditions that holds only delays; `None` when none does, for instructions without
+    /// conditions, or when the delays add up to less than nothing (only an edited or overflowing
+    /// save can: Create's screen offers 0 to 121 of a unit).
+    pub dwell: Option<i32>,
+}
+
+/// Where a train is in its schedule (`ScheduleRuntime.State`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Phase {
+    /// About to set off for the current entry (`PRE_TRANSIT`).
+    BeforeTransit,
+    /// On its way (`IN_TRANSIT`).
+    InTransit,
+    /// Arrived, waiting for the entry's conditions (`POST_TRANSIT`).
+    AfterTransit,
+}
+
+/// A train's schedule and its place in it (`Schedule`, `ScheduleRuntime`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Schedule {
+    pub entries: Vec<Entry>,
+    pub cyclic: bool,
+    /// The entry it is on (`currentEntry`); may briefly equal `entries.len()` for one tick after
+    /// finishing the last entry before wrapping or pausing.
+    pub current: usize,
+    pub phase: Phase,
+    /// While it waits at the current entry ([`Phase::AfterTransit`]), the ticks of that entry's
+    /// [`Entry::dwell`] it has waited (`ConditionProgress`, and `ConditionContext`'s `Time`), kept
+    /// across a reload as Create keeps them; it leaves when this reaches `dwell` (or another
+    /// group's conditions are met first). `None` otherwise, or when that `dwell` is `None`.
+    pub waited: Option<i32>,
+    pub paused: bool,
+    /// The title a rename entry gave it (`currentTitle`).
+    pub title: String,
+}
+
+/// A train (`Train`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Train {
+    /// Its id in the railway: never reused while the world runs, nor after a reload (the
+    /// counter is saved with the railway); a train is given a new one as the railway loads.
+    pub id: u32,
+    /// Its name; empty for one never named (`train.unnamed`).
+    pub name: String,
+    pub derailed: bool,
+    /// Blocks a tick along the track, signed by direction (`speed`).
+    pub speed: f64,
+    pub schedule: Option<Schedule>,
+    /// The station it stands at (`getCurrentStation`), `None` when off the track or crashed.
+    pub station: Option<Station>,
+    /// The station it is driving to (`navigation.destination`), `None` when off the track or
+    /// crashed.
+    pub destination: Option<Station>,
+}
+
+/// The stations on the track graphs (`EdgePointType.STATION`, `GlobalStation`): every station
+/// bound to a graph, by level, then position. A station block standing on no track is not one
+/// in Create, so it is left out. `None` while the railway can't be read.
+pub fn stations() -> Option<Vec<Station>> {
+    if !crate::glue::trains::railway_loaded() {
+        return None;
+    }
+    let mut out = try_with_world(|w| {
+        let r = &w.railway;
+        r.stations
+            .iter()
+            .filter(|(place, _)| r.net.bound.contains_key(place))
+            .filter_map(|(place, name)| station(*place, name))
+            .collect::<Vec<_>>()
+    })?;
+    out.sort_by(|a, b| (&a.dimension, a.pos).cmp(&(&b.dimension, b.pos)));
+    Some(out)
+}
+
+/// Every train, by id. `None` while the railway can't be read.
+pub fn trains() -> Option<Vec<Train>> {
+    if !crate::glue::trains::railway_loaded() {
+        return None;
+    }
+    let mut out = try_with_world(|w| {
+        let r = &w.railway;
+        let at = |place: Option<Place>| {
+            let place = place?;
+            station(place, r.stations.get(&place)?)
+        };
+        r.trains
+            .iter()
+            .map(|t| Train {
+                id: t.id,
+                name: t.name.clone(),
+                derailed: t.train.derailed,
+                speed: if t.train.speed.is_finite() {
+                    t.train.speed
+                } else {
+                    0.0
+                },
+                schedule: t.schedule.as_ref().map(|sc| schedule(sc, &t.runtime)),
+                station: at(t.train.current_station()),
+                destination: at((t.train.bound && !t.train.crashed)
+                    .then(|| t.train.nav.as_ref().map(|n| n.station))
+                    .flatten()),
+            })
+            .collect::<Vec<_>>()
+    })?;
+    out.sort_by_key(|t| t.id);
+    Some(out)
+}
+
+fn station(place: Place, name: &str) -> Option<Station> {
+    Some(Station {
+        dimension: level_id(place.dim)?,
+        pos: place.pos,
+        name: name.to_owned(),
+    })
+}
+
+fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
+    let known = |t: i32| (t != TBD && t != INVALID && t >= 0).then_some(t);
+    let entries: Vec<Entry> = sc
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let stop = e.instruction.supports_conditions();
+            Entry {
+                instruction: instruction(&e.instruction),
+                transit: stop
+                    .then(|| rt.predictions.get(i).copied())
+                    .flatten()
+                    .and_then(known),
+                dwell: stop.then(|| s::stay_duration(sc, i)).and_then(known),
+            }
+        })
+        .collect();
+    // Only an edited save holds a `Time` past its delay or below 0.
+    let waited = entries
+        .get(rt.current)
+        .and_then(|e| e.dwell)
+        .zip(s::stayed(sc, rt))
+        .map(|(dwell, waited)| waited.clamp(0, dwell));
+    Schedule {
+        entries,
+        cyclic: sc.cyclic,
+        current: rt.current,
+        phase: match rt.state {
+            s::State::PreTransit => Phase::BeforeTransit,
+            s::State::InTransit => Phase::InTransit,
+            s::State::PostTransit => Phase::AfterTransit,
+        },
+        waited,
+        paused: rt.paused,
+        title: rt.title.clone(),
+    }
+}
+
+fn instruction(i: &s::Instruction) -> Instruction {
+    match i {
+        s::Instruction::Destination(f) => Instruction::Destination(f.clone()),
+        s::Instruction::DeliverPackages => Instruction::DeliverPackages,
+        s::Instruction::FetchPackages(f) => Instruction::FetchPackages(f.clone()),
+        s::Instruction::Rename(t) => Instruction::Rename(t.clone()),
+        s::Instruction::Throttle(p) => Instruction::Throttle(*p),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::world::{with_test_world, with_world};
+    use create_engine::schedule::{Condition, TimeUnit};
+    use create_engine::trains::{BogeySize, CarriageShape, Nav, TrainOnTrack};
+    use create_engine::world::{CreateWorld, StateTable};
+
+    const ALPHA: Place = Place {
+        dim: 0,
+        pos: [0, 64, 0],
+    };
+    const BETA: Place = Place {
+        dim: 1,
+        pos: [8, 64, 8],
+    };
+    const MISSING: Place = Place {
+        dim: 0,
+        pos: [99, 64, 99],
+    };
+    const UNKNOWN_DIM: Place = Place {
+        dim: 99,
+        pos: [1, 64, 1],
+    };
+
+    fn world() -> CreateWorld {
+        CreateWorld::new(StateTable::new(
+            10,
+            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+        ))
+    }
+
+    fn train(id: u32, at: Option<Place>, to: Option<Place>) -> TrainOnTrack {
+        TrainOnTrack::new(
+            id,
+            create_engine::trains::Train {
+                points: Vec::new(),
+                bogeys: vec![BogeySize::Small],
+                carriages: vec![CarriageShape {
+                    first: 0,
+                    two: false,
+                    bogey_spacing: 0,
+                }],
+                spacing: Vec::new(),
+                double_ended: false,
+                speed: 0.5,
+                nav: to.map(|station| Nav {
+                    station,
+                    distance: 10.0,
+                    started_at: 20.0,
+                    path: Vec::new(),
+                    behind: false,
+                    signal: None,
+                    ticks_waiting: 0,
+                }),
+                at_station: at,
+                manual: None,
+                throttle: 1.0,
+                reserved: Vec::new(),
+                placed: Vec::new(),
+                bound: true,
+                stalled: false,
+                speed_before_stall: None,
+                derailed: false,
+                crashed: false,
+                backwards: false,
+                presence: Vec::new(),
+            },
+        )
+    }
+
+    /// Two stations, a train with a schedule standing at Alpha and one with none bound for Beta.
+    fn railway() {
+        with_world(|w| {
+            let r = &mut w.railway;
+            r.stations.insert(ALPHA, "Alpha".into());
+            r.stations.insert(BETA, "Beta".into());
+            let mut t = train(7, Some(ALPHA), None);
+            t.name = "Express".into();
+            let delay = |value| Condition::Delay {
+                value,
+                unit: TimeUnit::Seconds,
+            };
+            t.schedule = Some(s::Schedule {
+                entries: vec![
+                    s::Entry::station("Alpha", vec![vec![delay(5), delay(3)]]),
+                    s::Entry {
+                        instruction: s::Instruction::Rename("Night".into()),
+                        conditions: vec![vec![delay(4)]],
+                    },
+                    s::Entry::station("B*", vec![vec![Condition::Powered], vec![delay(2)]]),
+                    s::Entry::station("Gamma", vec![vec![Condition::Powered]]),
+                    s::Entry {
+                        instruction: s::Instruction::DeliverPackages,
+                        conditions: vec![vec![]],
+                    },
+                    s::Entry {
+                        instruction: s::Instruction::FetchPackages("mail*".into()),
+                        conditions: Vec::new(),
+                    },
+                    s::Entry {
+                        instruction: s::Instruction::Throttle(50),
+                        conditions: Vec::new(),
+                    },
+                ],
+                cyclic: true,
+                saved_progress: 0,
+            });
+            t.runtime.current = 0;
+            t.runtime.state = s::State::PostTransit;
+            // The 5 s delay met, 37 ticks into the 3 s one.
+            t.runtime.progress = vec![(1, 37)];
+            t.runtime.title = "Night".into();
+            // Even a stray positive prediction on Rename (index 1) is ignored.
+            t.runtime.predictions = vec![400, 99, TBD, INVALID, -5];
+            r.trains.push(t);
+            r.trains.push(train(3, None, Some(BETA)));
+        });
+    }
+
+    #[test]
+    fn stations_read_with_their_level_position_and_name() {
+        with_test_world(world(), || {
+            crate::glue::trains::mark_railway_loaded();
+            railway();
+            with_world(|w| {
+                // Track beside each station binds it to the graph.
+                for x in -5..=5 {
+                    w.railway.set_track(
+                        Place {
+                            dim: 0,
+                            pos: [x, 64, 0],
+                        },
+                        create_engine::track::TrackShape::Xo,
+                    );
+                }
+                for z in 4..=12 {
+                    w.railway.set_track(
+                        Place {
+                            dim: 1,
+                            pos: [8, 64, z],
+                        },
+                        create_engine::track::TrackShape::Zo,
+                    );
+                }
+                // A station block standing on no track.
+                w.railway.add_station(Place {
+                    dim: 0,
+                    pos: [40, 64, 40],
+                });
+                w.ensure_railway();
+            });
+            with_world(|w| {
+                w.railway.stations.insert(UNKNOWN_DIM, "Ghost".into());
+            });
+            let alpha = Station {
+                dimension: "minecraft:overworld".into(),
+                pos: ALPHA.pos,
+                name: "Alpha".into(),
+            };
+            let beta = Station {
+                dimension: "minecraft:the_nether".into(),
+                pos: BETA.pos,
+                name: "Beta".into(),
+            };
+            assert_eq!(stations().unwrap(), vec![alpha, beta]);
+            // Renamed: read as it stands.
+            with_world(|w| w.railway.stations.insert(BETA, "Gamma".into()));
+            assert_eq!(stations().unwrap()[1].name, "Gamma");
+        });
+    }
+
+    #[test]
+    fn trains_read_with_their_schedule_and_stations() {
+        with_test_world(world(), || {
+            crate::glue::trains::mark_railway_loaded();
+            railway();
+            let trains = trains().unwrap();
+            assert_eq!(trains.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 7]);
+            let (bound, express) = (&trains[0], &trains[1]);
+            assert_eq!(bound.schedule, None);
+            assert_eq!(bound.station, None);
+            assert_eq!(bound.destination.as_ref().map(|s| &*s.name), Some("Beta"));
+            assert_eq!(express.name, "Express");
+            assert_eq!(express.speed, 0.5);
+            assert_eq!(express.station.as_ref().map(|s| &*s.name), Some("Alpha"));
+            let sc = express.schedule.as_ref().unwrap();
+            assert_eq!(
+                (
+                    sc.cyclic,
+                    sc.current,
+                    sc.phase,
+                    sc.waited,
+                    sc.paused,
+                    sc.title.as_str(),
+                ),
+                (true, 0, Phase::AfterTransit, Some(137), false, "Night")
+            );
+            let entries: Vec<_> = sc
+                .entries
+                .iter()
+                .map(|e| (e.instruction.clone(), e.transit, e.dwell))
+                .collect();
+            assert_eq!(
+                entries,
+                [
+                    (
+                        Instruction::Destination("Alpha".into()),
+                        Some(400),
+                        Some(160)
+                    ),
+                    // Non-station instructions never report a transit or dwell even with stray
+                    // predictions or conditions.
+                    (Instruction::Rename("Night".into()), None, None),
+                    // The first group of delays alone is the second.
+                    (Instruction::Destination("B*".into()), None, Some(40)),
+                    // No group of delays alone: no dwell can be told.
+                    (Instruction::Destination("Gamma".into()), None, None),
+                    // Empty condition group is immediately satisfied (0-tick dwell); negative
+                    // transit is ignored.
+                    (Instruction::DeliverPackages, None, Some(0)),
+                    (Instruction::FetchPackages("mail*".into()), None, None),
+                    (Instruction::Throttle(50), None, None),
+                ]
+            );
+            // An edited save's `Time` past its delay reads as the whole stay.
+            with_world(|w| w.railway.trains[0].runtime.progress = vec![(1, 9999)]);
+            assert_eq!(
+                super::trains().unwrap()[1]
+                    .schedule
+                    .as_ref()
+                    .unwrap()
+                    .waited,
+                Some(160)
+            );
+            // On its way, nothing is waited.
+            with_world(|w| w.railway.trains[0].runtime.state = s::State::InTransit);
+            assert_eq!(
+                super::trains().unwrap()[1]
+                    .schedule
+                    .as_ref()
+                    .unwrap()
+                    .waited,
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn crashed_unbound_non_finite_and_extreme_delays_read_cleanly() {
+        with_test_world(world(), || {
+            crate::glue::trains::mark_railway_loaded();
+            with_world(|w| {
+                w.railway.stations.insert(ALPHA, "Alpha".into());
+                w.railway.stations.insert(BETA, "Beta".into());
+                // Crashed: off the graph (`getCurrentStation` is None).
+                let mut crashed = train(1, Some(ALPHA), None);
+                crashed.train.speed = f64::NAN;
+                crashed.train.derailed = true;
+                crashed.train.crashed = true;
+                crashed.schedule = Some(s::Schedule {
+                    entries: vec![
+                        s::Entry::station(
+                            "Negative",
+                            vec![vec![Condition::Delay {
+                                value: -10,
+                                unit: TimeUnit::Ticks,
+                            }]],
+                        ),
+                        s::Entry::station(
+                            "Huge",
+                            vec![vec![Condition::Delay {
+                                value: i32::MAX,
+                                unit: TimeUnit::Minutes,
+                            }]],
+                        ),
+                    ],
+                    cyclic: false,
+                    saved_progress: 0,
+                });
+                crashed.runtime.current = 2;
+                crashed.runtime.paused = true;
+                w.railway.trains.push(crashed);
+                // Derailed by stress (not crashed): stays on its graph and keeps its station.
+                let mut stressed = train(2, Some(ALPHA), None);
+                stressed.train.derailed = true;
+                w.railway.trains.push(stressed);
+                // Unbound (track gone): neither station nor stale destination is reported.
+                let mut unbound = train(3, Some(ALPHA), Some(BETA));
+                unbound.train.bound = false;
+                unbound.train.speed = f64::INFINITY;
+                w.railway.trains.push(unbound);
+                // Bound to removed stations: both resolve to None.
+                w.railway
+                    .trains
+                    .push(train(4, Some(MISSING), Some(MISSING)));
+            });
+            let list = trains().unwrap();
+            assert_eq!(list.len(), 4);
+            let [crashed, stressed, unbound, missing] = list.as_slice() else {
+                panic!("expected 4 trains");
+            };
+            assert_eq!(crashed.speed, 0.0);
+            assert!(crashed.derailed);
+            assert_eq!(crashed.station, None);
+            assert_eq!(crashed.destination, None);
+            let sc = crashed.schedule.as_ref().unwrap();
+            assert!(sc.paused);
+            assert_eq!(sc.current, 2);
+            assert_eq!(sc.waited, None);
+            assert_eq!(sc.entries[0].dwell, None);
+            // `totalWaitTicks` overflows as Java's int does (to -1200 here), with no panic: not a
+            // time.
+            assert_eq!(sc.entries[1].dwell, None);
+
+            assert!(stressed.derailed);
+            assert_eq!(stressed.station.as_ref().map(|s| &*s.name), Some("Alpha"));
+
+            assert_eq!(unbound.speed, 0.0);
+            assert_eq!(unbound.station, None);
+            assert_eq!(unbound.destination, None);
+
+            assert_eq!(missing.station, None);
+            assert_eq!(missing.destination, None);
+        });
+    }
+
+    #[test]
+    fn no_world_a_read_inside_a_write_or_before_the_railway_loads_reads_nothing() {
+        assert!(stations().is_none() && trains().is_none(), "no world");
+        with_test_world(world(), || {
+            railway();
+            assert!(
+                stations().is_none() && trains().is_none(),
+                "the railway is not loaded yet"
+            );
+            crate::glue::trains::mark_railway_loaded();
+            assert_eq!(
+                with_world(|_| (stations(), trains())),
+                Some((None, None)),
+                "inside a write"
+            );
+        });
+    }
+}

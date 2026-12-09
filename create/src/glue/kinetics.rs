@@ -1224,8 +1224,12 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
             let output = speed * w.sequencer_modifier(dim, pos).unwrap_or(0.0);
             Some(([speed, output], first, part))
         });
+        let entity = lv.host.block_entity(lv.level, pos);
+        if states::any_alias() && !alias_entity_kept(lv, pos, entity) {
+            continue;
+        }
         if let Some(Some((speeds, first, part))) = now
-            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+            && let Some(entity) = entity
         {
             let mut data = speed_fields(dim, pos, speeds, Some(first));
             if part.generated != 0.0 || part.capacity != 0.0 {
@@ -1246,6 +1250,9 @@ fn publish_saved(lv: &mut ServerLevel<'_>) {
     }
     let changed = with_world(|w| w.dims[dim].kinetics.take_saved_changes()).unwrap_or_default();
     for pos in changed {
+        if states::any_alias() && !alias_entity_kept(lv, pos, lv.host.block_entity(lv.level, pos)) {
+            continue;
+        }
         for (key, value) in saved_fields(dim, pos) {
             match value {
                 Tag::Compound(value) => {
@@ -1421,7 +1428,7 @@ fn set_speeds(
 /// which the registrar can't check against the block. A block whose block entity is of another
 /// type (or which has none) still turns, but nothing is saved or drawn for it, so its block
 /// entity is left alone and the game's log warns once for that block. True for other blocks.
-fn alias_entity_kept(
+pub(crate) fn alias_entity_kept(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
     entity: Option<crate::platform::BlockEntityRef>,
@@ -1500,7 +1507,11 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
     let count = FREEZE_COUNT.get().wrapping_add(1);
     FREEZE_COUNT.set(count);
     for pos in turning {
-        if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+        let entity = lv.host.block_entity(lv.level, pos);
+        if states::any_alias() && !alias_entity_kept(lv, pos, entity) {
+            continue;
+        }
+        if let Some(entity) = entity {
             let data = Compound::from([(FREEZES.into(), Tag::Int(count))]);
             let _ = entity.merge_data(&mut *lv.host, data);
         }
@@ -2533,14 +2544,38 @@ mod saved_state_tests {
                         .insert(pos, Compound::from([("Custom".into(), Tag::Int(1))]));
                 }
                 with_test_world(world, || {
-                    let mut lv = s.level();
-                    for pos in [kept, other] {
-                        super::set_speeds(&mut lv, pos, Some([16.0, 0.0]), Some((16.0, false)));
+                    let shaft_id = states::id(s.state(COPPER)).unwrap();
+                    with_world(|w| {
+                        for pos in [kept, other] {
+                            super::apply_change(w, 0, pos, 0, shaft_id, false);
+                        }
+                        let mut events = Vec::new();
+                        w.tick(0, &mut events);
+                    });
+                    super::publish_saved(&mut s.level());
+                    assert!(s.entity_data[&kept].contains_key(&super::SAVED_KINETICS.into()));
+                    assert!(!s.entity_data[&other].contains_key(&super::SAVED_KINETICS.into()));
+                    // Also cover the `REPUBLISH` path (copied/moved blocks from #820).
+                    with_world(|w| {
+                        for pos in [kept, other] {
+                            super::republish(w, 0, pos);
+                        }
+                    });
+                    super::publish_saved(&mut s.level());
+                    assert!(s.entity_data[&kept].contains_key(&super::SPEEDS.into()));
+                    assert!(!s.entity_data[&other].contains_key(&super::SPEEDS.into()));
+                    {
+                        let mut lv = s.level();
+                        for pos in [kept, other] {
+                            super::set_speeds(&mut lv, pos, Some([16.0, 0.0]), Some((16.0, false)));
+                        }
                     }
-                    let has_speeds = |pos| s.entity_data[&pos].contains_key(&super::SPEEDS.into());
-                    assert!(has_speeds(kept));
-                    // The other type keeps its own data only: Create's fields aren't written in.
-                    assert!(!has_speeds(other));
+                    let has = |pos, key: &str| s.entity_data[&pos].contains_key(&key.into());
+                    assert!(has(kept, super::SPEEDS));
+                    // The other type keeps its own data only: neither speeds, republished
+                    // fields nor KineticState are written in.
+                    assert!(!has(other, super::SPEEDS));
+                    assert!(!has(other, super::SAVED_KINETICS));
                     assert_eq!(s.entity_data[&other].len(), 1);
                 });
             },

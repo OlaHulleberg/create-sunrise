@@ -7,6 +7,7 @@
 
 pub mod blocks;
 pub mod kinetics;
+pub mod trains;
 
 /// The version of this API.
 pub const VERSION: u32 = 1;

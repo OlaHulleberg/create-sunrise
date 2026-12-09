@@ -173,8 +173,24 @@ pub fn trains_to_nbt(
                             t.runtime.current as i32,
                             t.runtime.state as i32,
                             i32::from(t.runtime.paused),
+                            // `Completed`.
+                            i32::from(t.runtime.completed),
                         ]),
                     );
+                    // `ConditionProgress` and `ConditionContext`: per group, the conditions met
+                    // and the current one's ticks.
+                    if !t.runtime.progress.is_empty() {
+                        c.insert(
+                            "conditions".into(),
+                            Tag::IntArray(
+                                t.runtime
+                                    .progress
+                                    .iter()
+                                    .flat_map(|&(done, time)| [done as i32, time])
+                                    .collect(),
+                            ),
+                        );
+                    }
                     if !t.runtime.title.is_empty() {
                         c.insert("title".into(), Tag::String(t.runtime.title.as_str().into()));
                     }
@@ -582,7 +598,11 @@ pub fn trains_from_nbt(
             {
                 runtime.auto = r[0] != 0;
                 runtime.current = r[1].max(0) as usize;
-                // In transit it looks for its way again; waiting, it waits anew.
+                // An older save has no `Completed`.
+                runtime.completed = r.get(4).is_some_and(|&c| c != 0);
+                // In transit it looks for its way again (Create keeps its path; the way found
+                // again is the same, and `ticksInTransit` starts again in both); waiting, it
+                // keeps how far its conditions are, as Create does.
                 runtime.state = match r[2] {
                     2 => State::PostTransit,
                     _ => State::PreTransit,
@@ -596,10 +616,20 @@ pub fn trains_from_nbt(
                     runtime.predictions.clone_from(t);
                 }
                 if runtime.state == State::PostTransit {
-                    runtime.progress = s
+                    let groups = s
                         .entries
                         .get(runtime.current)
-                        .map_or_else(Vec::new, |e| vec![(0, 0); e.conditions.len()]);
+                        .map_or(0, |e| e.conditions.len());
+                    runtime.progress = match ints(c, "conditions") {
+                        Some(p) if p.len() == groups * 2 => p
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&[done, time]| (done.max(0) as usize, time))
+                            .collect(),
+                        // An older save, or one that doesn't fit the entry: from the start.
+                        _ => vec![(0, 0); groups],
+                    };
                 }
             }
             // A train in transit without a schedule keeps its destination.
@@ -940,6 +970,8 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         .collect();
     data.insert("Curves".into(), Tag::List(curves));
     data.insert("Dimensions".into(), palette.names());
+    // The id counter, so a train assembled after a reload never takes a gone train's id.
+    data.insert("TrainId".into(), Tag::Int(r.last_train_id as i32));
     data
 }
 
@@ -966,6 +998,9 @@ pub fn structure_levels(data: &Compound) -> Vec<Option<usize>> {
 /// What [`structure_to_nbt`] saved, put into the railway. A level the server lacks keeps its place
 /// in the world, as in Create (`DimensionPalette.decode`); what is in it comes back with the level.
 pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &Compound) {
+    if let Some(Tag::Int(last)) = data.get(&"TrainId".into()) {
+        w.railway.last_train_id = *last as u32;
+    }
     let level = |i: i32| usize::try_from(i).ok().and_then(|i| *levels.get(i)?);
     let place = |row: &[i32]| {
         Some(Place {
@@ -1282,6 +1317,62 @@ mod tests {
                         read[0].0.train.placed.iter().map(|p| p.from.dim).collect();
                     assert_eq!(dims, [0, 1]);
                     assert_eq!(read[0].0.train.at_station, Some(station));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_waiting_train_keeps_its_condition_progress_and_a_finished_one_stays_completed() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_waiting_train_keeps_its_condition_progress_and_a_finished_one_stays_completed",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let wait = |value| Condition::Delay {
+                        value,
+                        unit: TimeUnit::Seconds,
+                    };
+                    let schedule = Schedule {
+                        entries: vec![Entry::station(
+                            "Beta",
+                            vec![vec![wait(30)], vec![wait(5), wait(5)]],
+                        )],
+                        cyclic: false,
+                        saved_progress: 0,
+                    };
+                    let mut t = train([0, 0], None);
+                    t.schedule = Some(schedule.clone());
+                    t.runtime.state = create_engine::schedule::State::PostTransit;
+                    t.runtime.progress = vec![(0, 240), (1, 37)];
+                    t.runtime.predictions = vec![69];
+                    let mut data = saved(&t, &*lv.host);
+                    let read = &trains_from_nbt(&*lv.host, 0, &data)[0].0.runtime;
+                    assert_eq!(read.progress, [(0, 240), (1, 37)]);
+                    assert!(!read.completed);
+                    // A save from before has neither: the wait starts again.
+                    let Some(Tag::List(list)) = data.get_mut(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &mut list[0] else {
+                        panic!("not a train");
+                    };
+                    c.remove(&"conditions".into());
+                    c.insert("runtime".into(), Tag::IntArray(vec![0, 0, 2, 0]));
+                    let read = &trains_from_nbt(&*lv.host, 0, &data)[0].0.runtime;
+                    assert_eq!(read.progress, [(0, 0), (0, 0)]);
+                    assert!(!read.completed);
+                    // Finished: paused and completed, so a conductor can't start it again.
+                    let mut done = train([0, 0], None);
+                    done.schedule = Some(schedule);
+                    done.runtime.paused = true;
+                    done.runtime.completed = true;
+                    let read = &trains_from_nbt(&*lv.host, 0, &saved(&done, &*lv.host))[0]
+                        .0
+                        .runtime;
+                    assert!(read.paused && read.completed);
+                    assert!(read.progress.is_empty());
                 });
             },
         );

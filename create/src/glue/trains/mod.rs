@@ -108,6 +108,18 @@ use crate::platform::{BlockState, Host, HostBlockStates, PlayerRef, ServerHost, 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+/// Whether the railway has been read into the world (the overworld's first tick does it): the
+/// reads of the railway answer nothing before.
+pub(crate) fn railway_loaded() -> bool {
+    railway_data::loaded()
+}
+
+/// A test world has no attachment to read: its railway counts as loaded.
+#[cfg(test)]
+pub(crate) fn mark_railway_loaded() {
+    railway_data::mark_loaded();
+}
+
 /// `TrainStatusDisplaySource`: the schedule status of the train at the station at `pos`
 /// (None: `EMPTY_LINE`).
 pub(crate) fn waiting_status(lv: &super::server::ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
