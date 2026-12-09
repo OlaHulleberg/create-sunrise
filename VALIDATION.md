@@ -13,6 +13,60 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Addon API: per-face ratios and chain drives (branch `addon-api-ratios`), in game on Dev `814d486`
+
+`create::api::kinetics` gets `Rotation::Faces` (built with `Rotation::faces(|from, to| ratio)`), a ratio for every
+pair of source and output faces, and `KineticPart::with_chain(Chain { along, positive, negative, modifier })`, which
+makes a part a chain drive. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | What the port does for another mod's part |
+|---|---|
+| `RotationPropagator.getRotationSpeedModifier`, connected by axis: `getAxisModifier(from, d)` times the inverse of `getAxisModifier(to, d.opposite())`, 0 staying 0 | `Faces` is a `getAxisModifier` of the mod's own: `ratios[source][face]`, the source face passing 1, a face with ratio 0 not connected. A part with no source yet passes 1 on every face, as Create's (`hasSource() \|\| isSource()`) |
+| `getAxisModifier` for `GearboxBlockEntity` and `SplitShaftBlockEntity` | Unchanged (`Gearbox`, `Split`); a test shows a face table that says what a gearbox says turns everything as `Gearbox` does |
+| `fromBlock instanceof ChainDriveBlock && toBlock instanceof ChainDriveBlock`: `areBlocksConnected(stateFrom, stateTo, direction)` from the source's side, then `ChainDriveBlock.getRotationSpeedModifier` (`fromMod / toMod`) | A part with a `Chain` is a chain drive to the engine, Create's or not: the faces its chain reaches, its modifier over theirs. A modifier not above 0 counts as 1 (`ChainGearshiftBlockEntity.getModifier` is 1 to 2) |
+| `ChainDriveBlock.updateShape` / `getStateForPlacement`: a neighbour `instanceof ChainDriveBlock` joins the chain | **New:** Create's own drives and gearshifts read another mod's chain part as a drive in their chain (its `positive`/`negative` as `START`/`MIDDLE`/`END`), and are told when its part's chain changes or it goes. They never write the other mod's block state: that is its mod's |
+| `KineticBlockEntity.addPropagationLocations`, `propagateRotationTo` | Not offered: no started port needs a link past a part's neighbours. Create Connected's cross connector forwards through a block with no block entity by that mod's own `IConnectionForwardingBlock` (not in Create at any revision); not offered either. The guide says so |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 625 glue tests. New: a face table built from every pair; an addon six-way gearbox turning Create's shafts at 8 and 32 from a 16 RPM motor (`face_speed` too); a chain modifier not above 0 counting as 1; `create:part` round trips of a face table and a chain, and refusals of incomplete or out-of-range ones (35 or 37 ratios, NaN, past the limit, a missing key, a bad axis, a modifier of 0 or below) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1516 + 1. New: face-table ratios (each pair, as a gearbox, scaling the speed past it); another mod's chain read as the drive state it stands for; another mod's drive read but never reshaped; Create's drive taking another mod's drive into its chain (it starts its chain toward it, turns at the addon's modifier over its own, keeps the chain while a drive is beside it, and is alone again once the part goes) |
+| Old code | The new world test, on `d5494c14` with only the test added | Fails: Create's drive is left alone (`[]` shape changes) beside another mod's chain part |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+| Probe mod (`ratios`) | `cargo sunrise-mod check --with create` | Pass |
+| `tools/create-data/` | Not run: untouched | |
+
+In game, single player (headless, `cargo sunrise-mod run --with` this branch's `create/`, its own game folder and Xvfb
+display) and on a dedicated server joined by a remote client, with a probe mod of four blocks, each driven by a
+creative motor at 16 RPM facing east: a six-way gearbox (half speed out of the face opposite its source, twice out of
+the other four), a parallel gearbox (`[axis=y]`: a face on the source's side of its axis turns as it does, one on the
+other side turns back), a freewheel (`[facing=east]`: from its input the output turns as it does; from its output the
+input not at all) and a chain drive (about x, its chain along z, `part` from its state, `modifier` from its block
+entity's data, 1 until set):
+
+| Check | Single player | Dedicated server + client |
+|---|---|---|
+| Six-way gearbox, shafts on all five other faces | East shaft 8, up, down, north and south 32; `face_speed` east 8, up and north 32 | The same |
+| Parallel gearbox, shafts east, north, south | East -16, north 16, south -16 (Create's gearbox: -16, -16, 16) | The same |
+| Freewheel driven from its input / from its output | The output shaft at 16 / the input shaft at 0 while the freewheel turns at -16 | The same |
+| The probe's drive (`part=start`) placed, then Create's encased chain drive south of it | Create's took `part=end`, turned at 16, a shaft east of it too | The same |
+| The probe's modifier set to 2 (`refresh`) | Create's drive and its shaft at 32, the probe's at 16. At the refresh's tick both drives read 0, as the part reattaches; 20 ticks later the new speeds | The same |
+| The probe's drive removed | Create's back to `part=none`, stopped | The same |
+| Create's drive placed first, then the probe's (`part=start`) beside it | Create's took `part=end`, at 16 | The same |
+| Create's drive driven by the motor, the probe's (`part=end`) beside it with a shaft | Create's took `part=start`; the probe's and its shaft at 16 | The same |
+| The client (`client::face_speed`, `client::speed`) | Six-way W 16, E 8, U 32; parallel W 16, E -16, N 16, S -16; freewheel from its output E -16, W 0; Create's drive 32 after the modifier change, 0 once the probe's went | The same, on the remote client |
+| Saved and reopened (single player) / server stopped and started again with the world kept | Every speed and drive state above came back as it was, nothing rebuilt | The same; the client that joined the restarted server read the same faces |
+
+No errors in the logs other than the headless machine's (no narrator library, no sound device). The probe's blocks
+have no textures of their own and the player fell from the rig, so screenshots show nothing; the checks are the API's
+reads and `execute if block` results in the logs. Logs in `create-api-probes`: `run-T0-ratios-sp-first.log`,
+`run-T1-ratios-sp.log`, `run-T2-ratios-sp-reopen.log`, `run-T3-ratios-ds-server.log`, `run-T3-ratios-ds-client.log`,
+`run-T4-ratios-ds-restart-server.log`, `run-T4-ratios-ds-restart-client.log`.
+
+Not tried in game: how Create's drive is drawn beside another mod's drive (its block state is right; nothing was
+looked at), survival placement of the probe's blocks (`/setblock` only), and a contraption carrying either.
+
 ## Addon API: `acts_as` for Create's kinetic machines (branch `addon-api-machines-kinetic`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and
