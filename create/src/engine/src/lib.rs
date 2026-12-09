@@ -108,6 +108,7 @@ pub mod scheduled;
 pub mod schematic;
 pub mod schematic_file;
 pub mod schematic_java;
+pub mod schematic_upload;
 pub mod schematicannon;
 pub mod seat;
 pub mod sequenced;

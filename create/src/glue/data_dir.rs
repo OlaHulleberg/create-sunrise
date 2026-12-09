@@ -10,8 +10,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Leaf<'a>(&'a str);
 
+fn not_portable() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "not a plain, portable file name",
+    )
+}
+
 impl<'a> Leaf<'a> {
     pub(super) fn new(name: &'a str) -> io::Result<Self> {
+        if name.contains(char::is_control) {
+            return Err(not_portable());
+        }
+        Self::existing(name)
+    }
+
+    /// A name a file may already have: `new` once took U+007F to U+009F.
+    pub(super) fn existing(name: &'a str) -> io::Result<Self> {
         // Apply the same filename rules on both ends of a connection. Windows recognizes
         // device names even with an extension, and ':' can select an alternate data stream.
         let stem = name
@@ -38,10 +53,7 @@ impl<'a> Leaf<'a> {
             || name.bytes().any(|b| b < b' ')
             || reserved
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a plain, portable file name",
-            ));
+            return Err(not_portable());
         }
         Ok(Self(name))
     }
@@ -132,7 +144,7 @@ impl DataDir {
                 continue;
             };
             if accept(&name)
-                && Leaf::new(&name).is_ok()
+                && Leaf::existing(&name).is_ok()
                 && let Ok(meta) = entry.metadata()
                 && check_file(&meta).is_ok()
             {
@@ -266,6 +278,11 @@ mod tests {
             "a\0b",
         ] {
             assert!(Leaf::new(name).is_err(), "{name:?}");
+            assert!(Leaf::existing(name).is_err(), "{name:?}");
+        }
+        for name in ["a\u{7f}.nbt", "a\u{85}.nbt", "\u{9b}31m.nbt"] {
+            assert!(Leaf::new(name).is_err(), "{name:?}");
+            assert!(Leaf::existing(name).is_ok(), "{name:?}");
         }
         for name in ["a.nbt", "hello world.nbt", "日.nbt"] {
             assert!(Leaf::new(name).is_ok(), "{name:?}");

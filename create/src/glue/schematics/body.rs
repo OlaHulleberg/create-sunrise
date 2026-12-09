@@ -27,13 +27,17 @@ fn folder(instance: &Path, create: bool) -> io::Result<DataDir> {
 }
 
 fn file_leaf(file: &str) -> io::Result<Leaf<'_>> {
+    existing_leaf(file).and_then(|_| Leaf::new(file))
+}
+
+fn existing_leaf(file: &str) -> io::Result<Leaf<'_>> {
     if !sch::valid_file(file) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not an .nbt schematic name",
         ));
     }
-    Leaf::new(file)
+    Leaf::existing(file)
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +54,14 @@ impl<'a> Uploaded<'a> {
         })
     }
 
+    /// One to read.
+    pub(super) fn existing(owner: &'a str, file: &'a str) -> io::Result<Self> {
+        Ok(Self {
+            owner: owner_leaf(owner)?,
+            file: existing_leaf(file)?,
+        })
+    }
+
     fn folder(self, instance: &Path, create: bool) -> io::Result<DataDir> {
         owner_folder(&folder(instance, create)?, self.owner, create)
     }
@@ -62,7 +74,7 @@ fn owner_leaf(owner: &str) -> io::Result<Leaf<'_>> {
             "not a schematic owner",
         ));
     }
-    Leaf::new(owner)
+    Leaf::existing(owner)
 }
 
 fn owner_folder(root: &DataDir, owner: Leaf<'_>, create: bool) -> io::Result<DataDir> {
@@ -206,29 +218,6 @@ fn free_name(dir: &DataDir, name: &str) -> io::Result<String> {
     error.into_inner().map_or(Ok(file), Err)
 }
 
-/// The existing table selection remains ordinal; both sides of an integrated game enumerate
-/// the same regular root files and its owner's saved ones in the same order.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TableFile {
-    Local(String),
-    Saved(String),
-}
-
-impl TableFile {
-    pub(super) fn name(&self) -> &str {
-        match self {
-            Self::Local(name) | Self::Saved(name) => name,
-        }
-    }
-
-    pub(super) fn label(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::Local(name) => name.as_str().into(),
-            Self::Saved(name) => format!("{name} [saved]").into(),
-        }
-    }
-}
-
 fn integrated_owner(host: &dyn ClientHost) -> Option<String> {
     host.client_session()
         .client_server()?
@@ -237,39 +226,15 @@ fn integrated_owner(host: &dyn ClientHost) -> Option<String> {
     host.local_player()?.entity().name(host)
 }
 
-pub(super) fn client_table_files(host: &dyn ClientHost) -> Vec<TableFile> {
-    table_files(host, integrated_owner(host).as_deref())
-}
-
-pub(super) fn table_files(host: &dyn Host, owner: Option<&str>) -> Vec<TableFile> {
-    list_files(&host.instance_dir(), owner)
-}
-
-fn list_files(instance: &Path, owner: Option<&str>) -> Vec<TableFile> {
-    let Ok(root) = folder(instance, false) else {
-        return Vec::new();
-    };
-    let mut out: Vec<_> = root
-        .regular_files(sch::valid_file)
+/// `ClientSchematicLoader.refresh`: the files in this client's `schematics/` a server takes.
+pub(super) fn table_files(instance: &Path) -> Vec<String> {
+    let mut out: Vec<_> = folder(instance, false)
+        .and_then(|root| root.regular_files(|file| file_leaf(file).is_ok()))
         .unwrap_or_default()
         .into_iter()
-        .map(|(name, _)| TableFile::Local(name))
+        .map(|(name, _)| name)
         .collect();
-    if let Some(owner) = owner.and_then(|owner| owner_leaf(owner).ok())
-        && let Ok(dir) = owner_folder(&root, owner, false)
-    {
-        out.extend(
-            dir.regular_files(sch::valid_file)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(name, _)| TableFile::Saved(name)),
-        );
-    }
-    out.sort_by(|a, b| {
-        a.name()
-            .cmp(b.name())
-            .then_with(|| matches!(a, TableFile::Saved(_)).cmp(&matches!(b, TableFile::Saved(_))))
-    });
+    out.sort();
     out
 }
 
@@ -283,14 +248,14 @@ pub(super) fn preview_structure(
     let instance = host.instance_dir();
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
-        && let Ok(target) = Uploaded::new(owner, file)
+        && let Ok(target) = Uploaded::existing(owner, file)
         && let Some(structure) = read_uploaded(&instance, target, |_| false)
     {
         return Some(structure);
     }
     read_structure(
         &folder(&instance, false).ok()?,
-        file_leaf(file).ok()?,
+        existing_leaf(file).ok()?,
         |_| false,
     )
 }
@@ -322,16 +287,9 @@ fn read_bounded(dir: &DataDir, file: Leaf<'_>) -> Result<Vec<u8>, UploadError> {
     Ok(bytes)
 }
 
-pub(super) fn read_for_table(
-    instance: &Path,
-    target: Uploaded<'_>,
-    source: &TableFile,
-) -> Result<Vec<u8>, UploadError> {
-    let dir = match source {
-        TableFile::Local(_) => folder(instance, false)?,
-        TableFile::Saved(_) => target.folder(instance, false)?,
-    };
-    read_bounded(&dir, target.file)
+/// A file of `schematics/` to upload.
+pub(super) fn read_for_table(instance: &Path, file: &str) -> Result<Vec<u8>, UploadError> {
+    read_bounded(&folder(instance, false)?, file_leaf(file)?)
 }
 
 /// Publish already-validated upload bytes. Table replacement doesn't count the old destination;
@@ -402,7 +360,7 @@ impl<'a> UploadPlan<'a> {
             self.dir.write_new(self.file, bytes)?;
         }
         if let Some(oldest) = self.evict
-            && let Err(e) = self.dir.remove(file_leaf(&oldest)?)
+            && let Err(e) = self.dir.remove(existing_leaf(&oldest)?)
         {
             if !self.replaces {
                 // A failed eviction must not increase the owner's count.
@@ -517,6 +475,18 @@ mod tests {
     }
 
     #[test]
+    fn an_old_file_with_a_control_character_loads_but_no_new_one_is_made() {
+        let instance = crate::glue::temp_dir::TempDir::new("create-schematic-control");
+        let file = "old\u{7f}.nbt";
+        assert!(Uploaded::new("Alex", file).is_err());
+        let target = Uploaded::existing("Alex", file).unwrap();
+        let dir = target.folder(instance.path(), true).unwrap();
+        dir.write_new(target.file, b"old").unwrap();
+        assert!(matches!(read_bounded(&dir, target.file), Ok(bytes) if bytes == b"old"));
+        assert_eq!(dir.regular_files(sch::valid_file).unwrap().len(), 1);
+    }
+
+    #[test]
     fn upload_reads_and_replaces_a_regular_file() {
         let instance = TempDir::new("create-schematics");
         let target = Uploaded::new("Alex", "build.nbt").unwrap();
@@ -593,15 +563,10 @@ mod tests {
             "minecraft:stone"
         );
         assert_eq!(read_structure(&root, target.file, |_| true), Some(loaded));
-        for source in [
-            TableFile::Local(target.file.name().into()),
-            TableFile::Saved(target.file.name().into()),
-        ] {
-            assert!(matches!(
-                read_for_table(instance.path(), target, &source),
-                Err(UploadError::TooLarge(n)) if n == size
-            ));
-        }
+        assert!(matches!(
+            read_for_table(instance.path(), target.file.name()),
+            Err(UploadError::TooLarge(n)) if n == size
+        ));
     }
 
     #[test]
@@ -800,28 +765,17 @@ mod tests {
     }
 
     #[test]
-    fn table_listing_keeps_root_and_own_saved_files_separate() {
+    fn the_table_lists_only_the_schematics_folder() {
         let instance = TempDir::new("create-table-listing");
+        assert!(table_files(instance.path()).is_empty());
         let root = folder(instance.path(), true).unwrap();
         let alex = owner_folder(&root, owner_leaf("Alex").unwrap(), true).unwrap();
-        let steve = owner_folder(&root, owner_leaf("Steve").unwrap(), true).unwrap();
-        let name = file_leaf("same.nbt").unwrap();
-        root.write_new(name, b"root").unwrap();
-        alex.write_new(name, b"alex").unwrap();
-        steve
-            .write_new(file_leaf("other.nbt").unwrap(), b"steve")
+        alex.write_new(file_leaf("saved.nbt").unwrap(), b"alex")
             .unwrap();
-        assert_eq!(
-            list_files(instance.path(), Some("Alex")),
-            [
-                TableFile::Local("same.nbt".into()),
-                TableFile::Saved("same.nbt".into()),
-            ]
-        );
-        assert_eq!(
-            list_files(instance.path(), None),
-            [TableFile::Local("same.nbt".into())]
-        );
+        for name in ["b.nbt", "a.nbt"] {
+            root.write_new(file_leaf(name).unwrap(), b"root").unwrap();
+        }
+        assert_eq!(table_files(instance.path()), ["a.nbt", "b.nbt"]);
     }
 
     #[test]
@@ -881,7 +835,8 @@ mod tests {
             )
         };
         assert!(save(Limits::UPLOAD.entities + 1).is_err());
-        assert!(list_files(instance.path(), Some("Alex")).is_empty());
+        let saved = Uploaded::new("Alex", "stands.nbt").unwrap();
+        assert!(read_uploaded(instance.path(), saved, |_| true).is_none());
         assert!(save(Limits::UPLOAD.entities).is_ok());
     }
 }

@@ -13,6 +13,75 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Schematics uploaded from the client (branch `fix/schematic-uploads`), in game on Dev `814d486`
+
+The schematic table sends the chosen file from the client's `schematics/` folder to the server, in single player too,
+as Create's `ClientSchematicLoader` and `ServerSchematicLoader` do. Before, the client sent the file's place in its list
+and the server looked that up in its own folder. The rules are in `create/src/engine/src/schematic_upload.rs`.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (613 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1499 + 1: 9 new) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `tools/create-data/` | `run --locked -- compile --create <Create at b62e837> --out ../..` | Only `menu/schematic_table.json` and `menu/schematicannon.json` changed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+
+Dedicated server with a separate client and game folder, headless, survival players who are not operators. Tables and
+items were set up from the server's console; other files than the quill's were written by a script into the client's
+folder.
+
+| Check | Result |
+|---|---|
+| A file saved with the quill, which the server's folder didn't have, uploaded, deployed by hand and printed by a cannon | The blank became the schematic; the one block in it printed and was taken from the chest |
+| A 164 KB file | Uploaded in about 90 s |
+| The screen during a 45 KB upload | "Uploading...", the file's name, the bar filling, the button off |
+| The cannon's screen | Shows its fuel and status. Before, its data never reached a client |
+| The blank put back in the same screen and the button pressed again | Uploaded |
+| A file of 260 KB, and one that isn't gzip | Create's chat lines, nothing sent |
+| Random bytes in gzip, and 40 MB of zeros in 39 KB | Refused once whole, the blank kept, nothing stored |
+| An eleventh file | The oldest deleted, 10 left |
+| Two players with a file of the same name, at two tables at once | Both uploaded, each to their own folder |
+| A second player at a table in use | Sees the bar, can't start; the first one's upload finished |
+
+These ran before the upload went on with the screen closed. Since then, with a 45 KB file (25 s) and one survival player;
+where the server's or the client's state is named, it was read from a test build that logged it:
+
+| Check | Result |
+|---|---|
+| The screen closed for 8 s and opened again, then closed until the end | The file's name and the bar were right; the schematic was made |
+| To the Nether and back, halfway | Finished after the return |
+| The end of the file sent from the Nether, with nobody in the overworld (the player also died there) | The game doesn't tick an empty overworld for mods, so the schematic was made on the return |
+| 3000 blocks away until all was sent | The table's chunk unloaded and stayed so; made on the return |
+| A second upload at a table there while the first waited | It replaced the first, whose table kept its blank and could be used again |
+| The table broken with the screen closed | The blank and the table dropped, the upload ended |
+| The blank taken out by hand and the screen closed | The player had it, the upload ended |
+| Disconnected with the button, kicked, or the client killed, then rejoined | The blank was in the table. After the button and the kick the same client sent nothing more. A new upload worked |
+| The same under `/tick freeze` | The upload was gone after the thaw |
+| All of the file sent under `/tick freeze` | Made after the thaw |
+| Random bytes in gzip | Create's "corrupt or encoded wrongly" line, the blank kept |
+| A test client sending 200 or 2000 bad begin messages a tick | Disconnected by the game after about 10,000 |
+
+A hopper under the table doesn't take the blank. Single player, survival:
+
+| Check | Result |
+|---|---|
+| A normal upload | Made |
+| Paused for 45 s in the middle | The client goes on sending; made as the game resumed |
+| The world left in the middle and another opened | Nothing more was sent; a new upload worked there; the first world's blank was kept |
+| A 260 KB file and one that isn't gzip tried at a second table during an upload | Create's chat lines; the first upload finished |
+| The buttons of the table and the cannon, and a bearing's value box | Their icons show |
+
+The icons were blank on `main` too: #325 named `create:gui/icons` in `atlases/blocks.json`, for the value boxes, and the
+GUI atlas then lacks it (`DrawContext::sprite` answered false). `atlases/gui.json` now names it as well.
+
+Engine tests only: messages in the wrong order, of the wrong size or too many, bad names and the timeout, as the client
+sends none of these. Glue test only: a file already stored under a name with a control character. Which file is the
+oldest is the existing `UploadRetention` test's. Not run: a connection that stalls, a lagging server, `/tick rate`, and
+another player taking the blank.
+
 ## One changed slot of a large vault (branch `fix/vault-slot-cost`), in game on Dev `814d486`
 
 After a slot changed, each of the vault's blocks read the whole vault again for its comparators. Now the vault is read

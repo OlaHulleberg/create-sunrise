@@ -29,7 +29,7 @@
 //! and links, and copycats; not a chest's items). Then `setPlacedBy` runs with the launched stack
 //! but no player.
 //!
-//! Table and instant uploads keep the player's latest schematics in the mod's game data folder
+//! Table (`upload`) and instant uploads keep the player's latest schematics in the mod's game data folder
 //! (`ServerSchematicLoader`, `maxSchematics`).
 //!
 //! Schematic palette entries use the state's redstone conduction. Where it needs a block entity
@@ -45,9 +45,15 @@ mod saved_data;
 mod screens;
 mod settings;
 pub(crate) use quill::leave;
-pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in, player_logged_out};
+pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in};
 mod tools;
 mod transform;
+mod upload;
+
+pub(crate) fn player_logged_out(player: u128) {
+    settings::player_logged_out(player);
+    upload::player_logged_out(player);
+}
 
 /// Drop resolved schematic preview `ModelRef`s on client resource reload.
 pub(crate) fn forget_models() {
@@ -255,12 +261,7 @@ fn lands_at(now: u64, left: i32) -> u64 {
     now.saturating_add(left).saturating_add(1)
 }
 
-/// An upload asked for: level, player, table, file.
-type Upload = (usize, String, [i32; 3], body::TableFile);
-
 thread_local! {
-    /// Uploads asked for by tables' buttons: level, player, table, file.
-    static UPLOADS: RefCell<Vec<Upload>> = const { RefCell::new(Vec::new()) };
     static TURNS: RefCell<sch::Turns> = RefCell::default();
     /// Whether the table's screen drew this frame: the wheel then chooses its schematic.
     static TABLE_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -276,10 +277,11 @@ impl Subsystem for Schematics {
         channel: &str,
         data: &[u8],
     ) -> bool {
-        if channel != quill::CHANNEL {
-            return false;
+        match channel {
+            quill::CHANNEL => quill::client_message(host, player, data),
+            upload::CHANNEL => upload::client_message(host, player, data),
+            _ => return false,
         }
-        quill::client_message(host, player, data);
         true
     }
 
@@ -295,6 +297,11 @@ impl Subsystem for Schematics {
         quill::tick(host);
         deploy::tick(host);
         tools::tick(host);
+        upload::client_tick(host);
+    }
+
+    fn client_logging_out(&self) {
+        upload::client_logging_out();
     }
 
     fn client_reset(&self) {
@@ -455,8 +462,8 @@ impl Subsystem for Schematics {
                     menu: Some(menu.into()),
                 },
             );
-            r.menu_part(menu, SchematicMenus);
         }
+        r.menu_part(CANNON_MENU, CannonMenu);
         for (menu, factory) in [
             (
                 CANNON_MENU,
@@ -488,7 +495,7 @@ impl Subsystem for Schematics {
         CANNONS.with_borrow_mut(|c| *c = None);
         EVENTS.with_borrow_mut(Vec::clear);
         INTERNED.with_borrow_mut(|t| *t = Interned::default());
-        UPLOADS.with_borrow_mut(Vec::clear);
+        upload::clear();
         TURNS.take();
         settings::clear();
     }
@@ -586,7 +593,7 @@ impl Subsystem for Schematics {
             // The schematic and quill's two corners and its prompt (`instant`: the creative
             // convert button).
             "create_debug schematic save <from:block_pos> <to:block_pos> <name:word> [instant:word]",
-            // The schematic table's upload of a file from `schematics/`.
+            // The schematic table given a file from the server's own `schematics/`.
             "create_debug schematic upload <pos:block_pos> <name:word>",
             // The held schematic deployed (`SchematicHandler` deploy and its tools).
             "create_debug schematic deploy <name:word> <anchor:block_pos> [rotation:word] [mirror:word]",
@@ -643,10 +650,7 @@ impl Subsystem for Schematics {
                 ],
             },
             (_, Some("upload")) => match (pos("pos"), word("name")) {
-                (Some(p), Some(file)) => {
-                    let file = body::TableFile::Local(nbt_file(&file));
-                    upload(&mut lv, &name, p, &file).unwrap_or_else(|refused| refused)
-                }
+                (Some(p), Some(file)) => upload::from_server(&mut lv, &name, p, &nbt_file(&file)),
                 _ => vec!["usage: create_debug schematic upload <x y z> <name>".into()],
             },
             (_, Some("deploy")) => match (word("name"), pos("anchor")) {
@@ -684,29 +688,6 @@ struct World<'a, 'l> {
     found: Option<Found>,
     /// Whose turn (`sch::Turns`) this tick of the cannon is.
     turn: Option<String>,
-}
-
-/// The uploads asked for in the level that have their turn now; those of tables that can't take
-/// one are dropped, and the others wait.
-fn run_uploads(lv: &mut ServerLevel<'_>) {
-    let now = now(lv);
-    let mut waiting = UPLOADS.take();
-    waiting.retain(|(dim, name, pos, file)| {
-        if *dim != lv.dim {
-            return true;
-        }
-        if table_ready(lv, *pos).is_err() {
-            return false;
-        }
-        if !TURNS.with_borrow_mut(|t| t.take(name, None, now)) {
-            return true;
-        }
-        let start = std::time::Instant::now();
-        let refused = upload(lv, name, *pos, file).is_err();
-        TURNS.with_borrow_mut(|t| t.done(name, now, start.elapsed(), refused));
-        false
-    });
-    UPLOADS.set(waiting);
 }
 
 /// The inventories beside a cannon and whether one is a creative crate.
@@ -1444,7 +1425,7 @@ fn keeps_data(host: &dyn Host, p: &PaletteState) -> bool {
 /// `SchematicPrinter.loadSchematic` from the server's uploaded copy.
 fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
     let mut structure = match (&data.owner, &data.file) {
-        (Some(o), Some(f)) => body::Uploaded::new(o, f)
+        (Some(o), Some(f)) => body::Uploaded::existing(o, f)
             .ok()
             .and_then(|target| {
                 let keep = |p: &PaletteState| keeps_data(&*lv.host, p);
@@ -1605,56 +1586,6 @@ fn send_screen_data(lv: &mut ServerLevel<'_>, c: &Cannon) {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct TableUpload(usize);
-
-impl TableUpload {
-    fn decode(id: i32) -> Option<Self> {
-        Some(Self(
-            usize::try_from(id.checked_sub(screens::UPLOAD)?).ok()?,
-        ))
-    }
-
-    /// An encoded selection is not permission to read a file. Resolve it only within the
-    /// current list authorized for the clicking player, without substituting another entry.
-    fn select(self, files: Vec<body::TableFile>) -> Option<body::TableFile> {
-        files.into_iter().nth(self.0)
-    }
-}
-
-/// The table's upload button (`SchematicUploadPacket`): the schematic chosen, by its place
-/// among the saved ones, uploaded at the level's next tick (the table's block entity is out of
-/// the world while its button is handled).
-fn table_button(
-    host: &mut dyn ServerHost,
-    context: &crate::platform::item::menu::MenuButtonContext,
-    action: TableUpload,
-) {
-    let Some(player) = host.player(context.player) else {
-        return;
-    };
-    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
-        return;
-    };
-    let Some(dim) = level_index(&dimension) else {
-        return;
-    };
-    let Some(name) = player.name(&*host) else {
-        return;
-    };
-    let local_owner = player.is_singleplayer_owner(&*host).then_some(name);
-    let Some(file) = action.select(body::table_files(&*host, local_owner)) else {
-        return;
-    };
-    let Some(pos) = context.pos else {
-        return;
-    };
-    UPLOADS.with_borrow_mut(|u| {
-        u.retain(|waiting| waiting.1 != name);
-        u.push((dim, name.to_owned(), pos, file));
-    });
-}
-
 /// `ConfigureSchematicannonPacket` from the cannon's screen.
 fn cannon_button(
     host: &mut dyn ServerHost,
@@ -1690,7 +1621,7 @@ fn cannon_button(
 /// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
 /// are told where barrels point now. Nothing runs without a cannon.
 fn level_tick(lv: &mut ServerLevel<'_>) {
-    run_uploads(lv);
+    upload::level_tick(lv);
     settings::answer(lv);
     let dim = lv.dim;
     if !present() && EVENTS.with_borrow(Vec::is_empty) {
@@ -1958,14 +1889,18 @@ fn table_screen(
     open: crate::platform::MenuScreenOpen<'_>,
 ) -> Option<MenuScreen> {
     (open.block == Some("create:schematic_table")).then_some(())?;
+    let pos = open.pos;
     Some(
         MenuScreen::new(screens::table_screen())
-            .with_draw(|host, frame, draw| {
+            .with_draw(move |host, frame, draw| {
                 TABLE_OPEN.set(true);
-                screens::draw_table(host, draw, frame.data, frame.origin);
+                screens::draw_table(host, draw, pos, frame.data, frame.origin);
             })
-            .with_click(|host, frame, right| {
-                (!right).then(|| screens::click_table(host, frame.at))?
+            .with_click(move |host, frame, right| {
+                if !right {
+                    screens::click_table(host, pos, frame.data, frame.at);
+                }
+                None
             })
             .with_tooltip(|host, frame, _slot, lines| {
                 screens::tooltip_table(host, frame.at, lines);
@@ -1973,33 +1908,23 @@ fn table_screen(
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum SchematicAction {
-    Cannon(screens::CannonAction),
-    Upload(TableUpload),
+fn cannon_action(menu: &str, block: Option<&str>, id: i32) -> Option<screens::CannonAction> {
+    ((menu, block) == (CANNON_MENU, Some(CANNON_MENU)))
+        .then(|| screens::CannonAction::decode(id))
+        .flatten()
 }
 
-impl SchematicAction {
-    fn decode(menu: &str, block: Option<&str>, id: i32) -> Option<Self> {
-        match (menu, block) {
-            (CANNON_MENU, Some(CANNON_MENU)) => screens::CannonAction::decode(id).map(Self::Cannon),
-            (TABLE_MENU, Some(TABLE_MENU)) => TableUpload::decode(id).map(Self::Upload),
-            _ => None,
-        }
-    }
-}
-
-/// The cannon's and the table's menu buttons.
-struct SchematicMenus;
+/// The cannon's menu buttons.
+struct CannonMenu;
 
 #[crate::platform::sunrise_part]
-impl MenuPart for SchematicMenus {
+impl MenuPart for CannonMenu {
     fn menu_button_valid(
         &self,
         _host: &dyn Host,
         event: &mut crate::platform::MenuButtonValidEvent<'_>,
     ) -> Flow {
-        if SchematicAction::decode(event.menu, event.block, event.id).is_some() {
+        if cannon_action(event.menu, event.block, event.id).is_some() {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -2008,7 +1933,7 @@ impl MenuPart for SchematicMenus {
 
     fn menu_button(&self, event: &mut crate::platform::MenuButtonEvent<'_>) {
         let context = event.context;
-        let Some(action) = SchematicAction::decode(event.menu, event.block, context.id) else {
+        let Some(action) = cannon_action(event.menu, event.block, context.id) else {
             return;
         };
         if event.subject.with_view(|v| v.id() == event.menu) != Some(true) {
@@ -2016,13 +1941,12 @@ impl MenuPart for SchematicMenus {
         }
         let host = event.subject.host();
         match action {
-            SchematicAction::Cannon(screens::CannonAction::Confirm) => {
+            screens::CannonAction::Confirm => {
                 crate::glue::close_menu(host, context.player);
             }
-            SchematicAction::Cannon(screens::CannonAction::Configure(option)) => {
+            screens::CannonAction::Configure(option) => {
                 cannon_button(host, context, option);
             }
-            SchematicAction::Upload(action) => table_button(host, context, action),
         }
     }
 }
@@ -2527,83 +2451,6 @@ fn debug_save(
     }
 }
 
-/// `SchematicTableMenu.canWrite` and its input slot's `mayPlace`, or why not.
-fn table_ready(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Result<(), Vec<String>> {
-    if block_of(lv.block(pos)) != Some(Block::SchematicTable) {
-        let [x, y, z] = pos;
-        return Err(vec![format!("no schematic table at {x} {y} {z}")]);
-    }
-    let items = slots(lv, pos);
-    let writable = items[0].as_ref().is_some_and(|s| {
-        let id = packages::body::item_id(&*lv.host, s);
-        matches!(id.as_str(), EMPTY_SCHEMATIC | QUILL | SCHEMATIC)
-    });
-    if !writable || items[1].is_some() {
-        return Err(vec![
-            "the table needs a blank schematic in and nothing out".into(),
-        ]);
-    }
-    Ok(())
-}
-
-/// The table copies a root file to the player's upload folder or reuses their checked scoped
-/// save, then empties the input and issues a written schematic (`handleFinishedUpload`).
-fn upload(
-    lv: &mut ServerLevel<'_>,
-    player: &str,
-    pos: [i32; 3],
-    source: &body::TableFile,
-) -> Result<Vec<String>, Vec<String>> {
-    table_ready(lv, pos)?;
-    let file = source.name();
-    let host: &dyn Host = &*lv.host;
-    let Ok(target) = body::Uploaded::new(player, file) else {
-        crate::create_log!(
-            "[create] Attempted Schematic Upload with non-supported Format: {player}/{file}"
-        );
-        return Err(vec![format!("not a schematic file: {file}")]);
-    };
-    let bytes = match body::read_for_table(&host.instance_dir(), target, source) {
-        Ok(bytes) => bytes,
-        Err(body::UploadError::TooLarge(size)) => {
-            return Err(quill::too_large_plain(size).into());
-        }
-        Err(body::UploadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(vec![format!("no schematic {file} in schematics/")]);
-        }
-        Err(body::UploadError::Io(e)) => {
-            crate::create_log!("[create] Failed to open schematic: {file}: {e}");
-            return Err(vec![format!("upload of {file} failed")]);
-        }
-    };
-    let Some(structure) = body::decode_structure(file, &bytes, |p| keeps_data(host, p)) else {
-        return Err(vec![format!("upload of {file} failed")]);
-    };
-    let Some(mut stack) = packages::body::new_stack(host, SCHEMATIC, 1) else {
-        return Err(vec![format!("upload of {file} failed")]);
-    };
-    let bounds = structure.size;
-    // `handleNewUpload` excludes a same-name copy before counting.
-    if let body::TableFile::Local(_) = source {
-        if let Err(e) = body::store_upload(host, target, sch::SchematicUpload::Table, &bytes) {
-            crate::create_log!(
-                "[create] Exception Thrown when starting Upload: {player}/{file}: {e}"
-            );
-            return Err(vec![format!("upload of {file} failed")]);
-        }
-        crate::create_log!("[create] New Schematic Uploaded: {player}/{file}");
-    }
-    body::set_schematic_data(&mut stack, &SchematicData::written(file, player, bounds));
-    if !write_own(lv, pos, &[(0, None), (1, Some(stack))]) {
-        crate::create_log!(
-            "[create] Failed to finish schematic upload: {player}/{file}: table slots not written"
-        );
-        return Err(vec![format!("upload of {file} failed")]);
-    }
-    let [x, y, z] = bounds;
-    Ok(vec![format!("uploaded {file}: {x}x{y}x{z}")])
-}
-
 /// The held schematic deployed (`DeployTool.handleRightClick`, then `SchematicSyncPacket`):
 /// deployed at `anchor`, turned and mirrored as given.
 fn deploy(
@@ -3067,49 +2914,17 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
-    use body::TableFile::{Local, Saved};
 
     #[test]
-    fn table_only_decodes_indexed_uploads_for_its_own_backing() {
-        assert_eq!(
-            SchematicAction::decode(TABLE_MENU, Some(TABLE_MENU), screens::UPLOAD + 1),
-            Some(SchematicAction::Upload(TableUpload(1)))
-        );
-        for id in [i32::MIN, 0, screens::UPLOAD - 1] {
-            assert_eq!(TableUpload::decode(id), None);
-        }
-        assert_eq!(
-            TableUpload::decode(i32::MAX),
-            Some(TableUpload((i32::MAX - screens::UPLOAD) as usize))
-        );
+    fn only_the_cannon_s_own_menu_has_buttons() {
+        assert!(cannon_action(CANNON_MENU, Some(CANNON_MENU), screens::CONFIRM).is_some());
         for (menu, block) in [
-            (TABLE_MENU, None),
-            (TABLE_MENU, Some(CANNON_MENU)),
-            (CANNON_MENU, Some(CANNON_MENU)),
-            ("create:toolbox", Some(TABLE_MENU)),
+            (TABLE_MENU, Some(TABLE_MENU)),
+            (CANNON_MENU, Some(TABLE_MENU)),
+            (CANNON_MENU, None),
         ] {
-            assert_eq!(SchematicAction::decode(menu, block, screens::UPLOAD), None);
+            assert_eq!(cannon_action(menu, block, screens::CONFIRM), None);
         }
-    }
-
-    #[test]
-    fn table_selection_cannot_escape_the_players_current_list() {
-        let root = || Local("root.nbt".into());
-        let saved = || Saved("saved.nbt".into());
-        let select = |id, files| match SchematicAction::decode(TABLE_MENU, Some(TABLE_MENU), id) {
-            Some(SchematicAction::Upload(action)) => action.select(files),
-            _ => None,
-        };
-        assert_eq!(select(screens::UPLOAD, vec![root()]), Some(root()));
-        // The same ordinal resolves to the owner's save only if the authenticated list includes it.
-        assert_eq!(
-            select(screens::UPLOAD + 1, vec![root(), saved()]),
-            Some(saved())
-        );
-        assert_eq!(select(screens::UPLOAD + 1, vec![root()]), None);
-        assert_eq!(select(screens::UPLOAD, vec![]), None);
-        assert_eq!(select(screens::UPLOAD - 1, vec![root()]), None);
-        assert_eq!(select(i32::MAX, vec![root(), saved()]), None);
     }
 
     #[test]
@@ -3269,7 +3084,7 @@ mod hardening_tests {
     }
 
     #[test]
-    fn world_closed_forgets_cannons_events_states_and_uploads() {
+    fn world_closed_forgets_cannons_events_and_states() {
         let host = FakeHost::new();
         let state = crate::platform::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
         assert_eq!(intern(state), 1);
@@ -3278,21 +3093,12 @@ mod hardening_tests {
                 .insert([0; 3], Cannon::new([0; 3], Options::default()));
         });
         EVENTS.with_borrow_mut(|e| e.push(Event::Wake(0, [0; 3], true)));
-        UPLOADS.with_borrow_mut(|u| {
-            u.push((
-                0,
-                "p".into(),
-                [0; 3],
-                body::TableFile::Local("a.nbt".into()),
-            ))
-        });
         assert!(present());
 
         Schematics.world_closed();
 
         assert!(!present());
         assert!(EVENTS.with_borrow(Vec::is_empty));
-        assert!(UPLOADS.with_borrow(Vec::is_empty));
         assert_eq!(interned(1), None);
     }
 
