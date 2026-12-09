@@ -82,6 +82,30 @@ sends none of these. Glue test only: a file already stored under a name with a c
 oldest is the existing `UploadRetention` test's. Not run: a connection that stalls, a lagging server, `/tick rate`, and
 another player taking the blank.
 
+## One changed slot of a large vault (branch `fix/vault-slot-cost`), in game on Dev `814d486`
+
+After a slot changed, each of the vault's blocks read the whole vault again for its comparators. Now the vault is read
+once after the tick, and a change itself reads only the block it happened in.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked`, and with `-p create-engine` | Pass (614 glue tests, 1 new; 1490 + 1) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/` | Its checks | Not run on this branch, which doesn't touch them |
+
+Dedicated server with a separate client, headless, a 3x3x9 vault and no cannon. Times come from test builds that logged
+them; "before" is `f717904f`.
+
+| One slot changed | Before | Now |
+|---|---|---|
+| 285 written books of 100 full pages | 25 to 35 ms at the change, 2.4 to 2.8 s after the tick | Under 1 ms, then 33 to 43 ms over nine changes; 92 ms once |
+| 1620 stacks of cobblestone | 28 ms | 1.6 ms |
+| Empty | 13 ms | 1.5 ms |
+
+Comparators at two of the vault's blocks gave the same power before and after: 0 empty, 1 with one stone, 0 again, 15
+full, 14 with one stone among the cobblestone, and 15 for each half once the vault was cut in two.
+
 ## Limits on schematic files (branch `fix/schematic-limits`), in game on Dev `814d486`
 
 A schematic file of at most 256 KB, the most a player can upload, is now read under limits (`Limits::UPLOAD` in
