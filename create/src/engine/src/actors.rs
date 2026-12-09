@@ -219,7 +219,8 @@ pub struct Actor {
     pub timer: i32,
     /// The item that turns it off on contraption controls when its block is another mod's,
     /// acting as one of Create's (`canBeDisabledVia`: `new ItemStack(block)`, its own block's
-    /// item); None for Create's own, whose item is its kind's ([`Actor::disabled_via`]).
+    /// item; empty for a block with no item, which only controls without a filter turn off);
+    /// None for Create's own, whose item is its kind's ([`Actor::disabled_via`]).
     pub item: Option<String>,
 }
 
@@ -249,7 +250,8 @@ impl Actor {
         }
     }
 
-    /// The item that turns it off on contraption controls (`canBeDisabledVia`): its block's.
+    /// The item that turns it off on contraption controls (`canBeDisabledVia`): its block's,
+    /// empty when its block has none (an empty `ItemStack`).
     pub fn disabled_via(&self) -> &str {
         self.item.as_deref().unwrap_or(self.kind.item())
     }
@@ -1271,8 +1273,10 @@ pub fn stays_disabled(disabled: &[Filter], filter: &Filter) -> bool {
 
 /// `ContraptionControlsMovingInteraction.handlePlayerInteraction` (not an elevator): the list
 /// of turned-off actor kinds changes for a click on controls with `filter`; `kinds` are the
-/// items of the contraption's actors (`canBeDisabledVia`). Returns whether `filter` is now off,
-/// and the actors' items whose `disabled` follows (`setActorsActive`): every one for no filter.
+/// items of the contraption's actors (`canBeDisabledVia`; an empty one, a block with no item,
+/// is the empty stack, which `isSameFilter` takes for no filter). Returns whether `filter` is now
+/// off, and the actors' items whose `disabled` follows (`setActorsActive`): every one for no
+/// filter.
 pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bool {
     let mut disable = true;
     let mut invert = false;
@@ -1298,7 +1302,7 @@ pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bo
     }
     if invert {
         for k in kinds {
-            let item = Some((*k).to_owned());
+            let item = Some((*k).to_owned()).filter(|k| !k.is_empty());
             if item == *filter || disabled.contains(&item) {
                 continue;
             }
@@ -1617,6 +1621,27 @@ mod tests {
         let kinds: Vec<&str> = actors.iter().map(Actor::disabled_via).collect();
         assert!(!toggle(&mut off, &drill, &kinds));
         assert_eq!(off, vec![copper]);
+    }
+
+    /// Another mod's drill with no item has the empty stack (`new ItemStack(block)`): a filter
+    /// never names it (`isSameFilter`), so only controls without a filter turn it off, and with
+    /// everything off a click on another kind puts the empty stack back, which reads as all.
+    #[test]
+    fn another_mods_actor_with_no_item_is_turned_off_only_by_all() {
+        let drill = Some("create:mechanical_drill".to_owned());
+        let mut theirs = Actor::new([1, 0, 0], Kind::Drill, Dir::East, 0);
+        theirs.item = Some(String::new());
+        assert_eq!(theirs.disabled_via(), "");
+        let mut actors = vec![Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0), theirs];
+        let mut effects = Vec::new();
+        set_active(&mut actors, &drill, false, &mut effects);
+        assert!(actors[0].disabled && !actors[1].disabled);
+        set_active(&mut actors, &None, false, &mut effects);
+        assert!(actors[0].disabled && actors[1].disabled);
+        let mut off = vec![None];
+        let kinds: Vec<&str> = actors.iter().map(Actor::disabled_via).collect();
+        assert!(!toggle(&mut off, &drill, &kinds));
+        assert_eq!(off, vec![None]);
     }
 
     #[test]

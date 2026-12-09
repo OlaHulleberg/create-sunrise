@@ -3073,15 +3073,18 @@ pub(crate) fn structure_actors(
 
 /// The actor of the block of state `state` at offset `o` (`MovementBehaviour.REGISTRY`): a
 /// Create block's, or a lit campfire's (`AllMovementBehaviours`). Another mod's block acting as
-/// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`).
+/// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`);
+/// one with no item has the empty stack, so only controls without a filter turn it off.
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
     if let Some((block, info)) = states::id(state).and_then(create_info) {
         let (kind, facing) = (Kind::of(block)?, info.facing?);
         let mut actor = Actor::new(o, kind, facing, next_breaker());
         if states::aliased(state).is_some() {
-            actor.item = host
-                .block_item(state.block())
-                .map(|i| i.name(host).to_string());
+            actor.item = Some(
+                host.block_item(state.block())
+                    .map(|i| i.name(host).to_string())
+                    .unwrap_or_default(),
+            );
         }
         return Some(actor);
     }
@@ -7354,8 +7357,9 @@ mod tests {
     }
 
     /// Contraption controls turn another mod's actor off by its own block's item
-    /// (`canBeDisabledVia`: `new ItemStack(block)`), and take as a filter any item in
-    /// `create:contraption_controlled`, another mod's included.
+    /// (`canBeDisabledVia`: `new ItemStack(block)`; empty for a block with no item, not
+    /// Create's), and take as a filter any item in `create:contraption_controlled`, another
+    /// mod's included.
     #[test]
     fn another_mods_actor_is_turned_off_by_its_own_item_and_tagged_items_filter() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
@@ -7374,17 +7378,22 @@ mod tests {
                 let diamond = item(&s, "minecraft:diamond").unwrap();
                 s.block_items.push((copper.block(), diamond));
                 with_test_world(world, || {
+                    // Their harvester has no item.
+                    let harvester = s.state(MACHINES_EAST[3].0);
                     let ids = [
                         ([0, 0, 0], states::id(create).unwrap()),
                         ([1, 0, 0], states::id(copper).unwrap()),
+                        ([2, 0, 0], states::id(harvester).unwrap()),
                     ];
                     let carried = structure_actors(&s, &ids, states::state);
-                    let [ours, theirs] = carried.actors.as_slice() else {
-                        panic!("two drills: {:?}", carried.actors);
+                    let [ours, theirs, itemless] = carried.actors.as_slice() else {
+                        panic!("two drills and a harvester: {:?}", carried.actors);
                     };
                     assert_eq!((ours.kind, theirs.kind), (Kind::Drill, Kind::Drill));
                     assert_eq!(ours.disabled_via(), "create:mechanical_drill");
                     assert_eq!(theirs.disabled_via(), "minecraft:diamond");
+                    assert_eq!(itemless.kind, Kind::Harvester);
+                    assert_eq!(itemless.disabled_via(), "");
                     // The filter: only what the tag holds.
                     assert!(!controls_take(&s, "minecraft:diamond"));
                 });
