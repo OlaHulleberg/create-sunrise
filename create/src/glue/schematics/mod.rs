@@ -1419,8 +1419,10 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             if access.entities(&*lv.host, &mut nbt).is_none() {
                 return false;
             }
-            let requirement = entity_requirement(&nbt);
-            (body::to_engine(&Tag::Compound(nbt)), requirement)
+            let mut nbt = body::to_engine(&Tag::Compound(nbt));
+            let requirement =
+                cn::entity_requirement(&mut nbt, |s| saved_data::read_stack(&*lv.host, s));
+            (nbt, requirement)
         };
         if !e.pos.iter().all(|p| p.is_finite()) {
             return false;
@@ -2362,39 +2364,6 @@ fn checklist_clipboard(host: &dyn Host, c: &cn::Checklist) -> Option<ItemStack> 
     patch.insert("minecraft:custom_name".into(), checklist_name(None));
     clip.apply_components(&patch).ok()?;
     Some(clip)
-}
-
-/// `ItemRequirement.of(Entity)`: an item frame its frame and the item in it, an armor stand
-/// itself and what it wears and holds; any other entity can't be printed.
-fn entity_requirement(nbt: &Compound) -> Requirement {
-    let kind = text(nbt.get(&"id".into()));
-    let item_of = |t: &Tag| match t {
-        Tag::Compound(c) => {
-            let id = text(c.get(&"id".into()));
-            (!id.is_empty() && id != "minecraft:air").then_some((id, 1))
-        }
-        _ => None,
-    };
-    match kind.as_str() {
-        "minecraft:item_frame" | "minecraft:glow_item_frame" => {
-            let mut items = vec![(kind.clone(), 1)];
-            items.extend(nbt.get(&"Item".into()).and_then(item_of));
-            Requirement::Items(items)
-        }
-        "minecraft:armor_stand" => {
-            let mut items = vec![("minecraft:armor_stand".to_owned(), 1)];
-            for key in ["ArmorItems", "HandItems"] {
-                if let Some(Tag::List(l)) = nbt.get(&key.into()) {
-                    items.extend(l.iter().filter_map(item_of));
-                }
-            }
-            if let Some(Tag::Compound(eq)) = nbt.get(&"equipment".into()) {
-                items.extend(eq.values().filter_map(item_of));
-            }
-            Requirement::Items(items)
-        }
-        _ => Requirement::Invalid,
-    }
 }
 
 /// The stack in the player's selected slot, and that slot.
@@ -3848,6 +3817,63 @@ mod hardening_tests {
                 assert!(pays(&h, &named("create:filter", &[], None)));
                 assert!(!pays(&h, &named("create:filter", &[], Some("mine"))));
                 assert_eq!(held(Block::BrassFunnel, "Filter", &plain), None);
+            },
+        );
+    }
+
+    #[test]
+    fn a_printed_entitys_stacks_are_charged_exactly() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_entitys_stacks_are_charged_exactly",
+            || {
+                let (s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let stack = |id: &str, count, components: &[(&str, Tag)]| {
+                    let mut stack = item(id, count);
+                    if let Tag::Compound(c) = &mut stack
+                        && !components.is_empty()
+                    {
+                        let components = Tag::compound(components.iter().cloned());
+                        c.insert("components".into(), components);
+                    }
+                    stack
+                };
+                let name = ("minecraft:custom_name", Tag::String("gem".into()));
+                let damage = ("minecraft:damage", Tag::Int(3));
+                let data = ("minecraft:custom_data", Tag::compound([("a", Tag::Int(1))]));
+                let gem = stack("minecraft:diamond", 64, &[name.clone(), data]);
+                let coal = stack("minecraft:coal", 1, std::slice::from_ref(&damage));
+                let stand = nbt(&[
+                    ("id", Tag::String("minecraft:armor_stand".into())),
+                    (
+                        "equipment",
+                        Tag::compound([
+                            ("mainhand", gem),
+                            ("offhand", stack("made:up", 64, &[])),
+                            ("head", coal.clone()),
+                        ]),
+                    ),
+                ]);
+                let mut stand = body::to_engine(&Tag::Compound(stand));
+                let requirement =
+                    cn::entity_requirement(&mut stand, |t| saved_data::read_stack(&s, t));
+                let Requirement::Stacks(held) = requirement else {
+                    panic!("not printed")
+                };
+                let [own, gem, worn] = held.as_slice() else {
+                    panic!("{held:?}")
+                };
+                assert_eq!((own.count, &own.like), (1, &Like::Item));
+                assert_eq!((gem.item.as_str(), gem.count), ("minecraft:diamond", 64));
+                let pays = |h: &cn::Held, t: &Tag| {
+                    let Tag::Compound(c) = t else { return false };
+                    saved_data::pays(&s, &h.like, &ItemStack::from_nbt(&s, c).unwrap())
+                };
+                assert!(pays(gem, &stack("minecraft:diamond", 1, &[name])));
+                assert!(!pays(gem, &item("minecraft:diamond", 1)));
+                assert!(pays(worn, &coal) && !pays(worn, &item("minecraft:coal", 1)));
+                assert_eq!(stand.get("equipment").unwrap().get("offhand"), None);
             },
         );
     }
