@@ -13,6 +13,53 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## What a cannon beside a full vault and an instant save cost (branch `fix/schematic-costs`), in game on Dev `814d486`
+
+A cannon reads the inventories beside it once a tick, and again after it took something. It remembers where each item
+lies, and still asks an inventory before counting on an item. Held items are compared without turning each stack into
+NBT. The quill's instant save takes a turn like the other schematic work and stops at the first block, state, entity or
+data over `Limits::UPLOAD`.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (616 glue tests, 3 new) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1498 + 1, 8 new) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests), on the branch's first commit |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1), on the branch's first commit |
+
+Dedicated server with a separate client, headless, one player (an operator). Times come from test builds that logged
+them; "before" is `f717904f`. The vault is 3x3x9; "books" are 285 written books of 100 full pages. The cannon's times
+and prints were taken on the branch's first commit, the rows marked * on the last.
+
+| Case | Before | Now |
+|---|---|---|
+| "Skip missing", 5000 diorite, 1620 stacks of cobblestone | 338 to 343 ms a tick | Under 3 ms |
+| "Skip missing", 5000 diorite, books | 13 to 30 s a tick | 28 to 29 ms |
+| Placards that want another book, books | 66 to 69 ms a tick | 35 to 37 ms |
+| Instant save, 1.2 million blocks | 2.5 s, memory to 2452 MB, refused | 7 ms, no more memory, refused |
+| Instant save, about 4 million blocks | 8.4 s, memory to 6063 MB, refused | 7 ms, no more memory, refused |
+| Instant save, 257x201x257, nearly all air | 3.6 s | 2 ms |
+| The same box with a block in nearly every section | Saved, not timed | 82 ms, a file of the same size |
+| Instant save, 93,150 stone (239 KB)* | 131 MB more, not timed | 166 ms, 130 MB more |
+| Instant save, 12 barrels of 324 books* | Refused (338 KB), not timed | Refused (338 KB), 430 ms |
+
+| Check | Result |
+|---|---|
+| Five diamond blocks printed from a vault with 8 in two slots | 3 left |
+| "Skip missing" with stone there, and diorite and diorite slabs not | The 5 stone placed, the rest skipped, 5 of 10 stone left |
+| A mechanical crafter holding the block wanted, alone and beside a vault of books | Nothing printed, the crafter keeps it |
+| 500 placards that want a book, two such books and two with another title in the vault* | 2 placards printed with their book, the other books left |
+| A refused save | The quill is kept; one stopped early shows the red `instant_failed`, not the file's size |
+| The 12 barrels asked for 110 times in 15 s* | 4 captures, 4.3 s apart |
+| A save asked for while waiting, and the quill put away / kept | Dropped / saved |
+| The quill's prompt: Save, and Convert* | Save's file holds the same blocks, data and armor stand as before; Convert gives the schematic |
+| `/create_debug schematic save` of the same boxes before and after | Byte for byte the same for two boxes (cave air, void air, a structure void, a chest, an armor stand; one across the world's bottom). The same blocks for 257x201x257* and 58x36x63* |
+| A cannon refused a turn after a failed load, and swapping the schematic in its slot | Not tried in game; tested in the engine |
+
+Turns don't come while `/tick freeze` is on.
+
 ## Limits on schematic files (branch `fix/schematic-limits`), in game on Dev `814d486`
 
 A schematic file of at most 256 KB, the most a player can upload, is now read under limits (`Limits::UPLOAD` in
