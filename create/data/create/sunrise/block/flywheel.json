@@ -5,7 +5,8 @@
     "explosion_resistance": 6.0,
     "requires_tool": true,
     "sounds": "minecraft:gold_block",
-    "render_shape": "ENTITYBLOCK_ANIMATED"
+    "render_shape": "ENTITYBLOCK_ANIMATED",
+    "occludes": false
   },
   "item": true,
   "shapes": {

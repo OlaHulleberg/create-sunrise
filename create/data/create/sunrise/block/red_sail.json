@@ -2,7 +2,8 @@
   "template": "minecraft:oak_planks",
   "properties": {
     "hardness": 2.0,
-    "explosion_resistance": 2.0
+    "explosion_resistance": 2.0,
+    "occludes": false
   },
   "item": true,
   "shapes": {

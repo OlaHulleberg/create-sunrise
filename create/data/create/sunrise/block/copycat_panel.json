@@ -6,7 +6,8 @@
     "requires_tool": true,
     "sounds": "minecraft:gold_block",
     "render_shape": "ENTITYBLOCK_ANIMATED",
-    "dynamic_light": true
+    "dynamic_light": true,
+    "occludes": false
   },
   "item": true,
   "components": {

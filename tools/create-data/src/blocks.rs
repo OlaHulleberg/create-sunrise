@@ -3957,26 +3957,8 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     }
     // Declared full cubes whose Create block is a 12 px casing (`CASING_12PX`: saw, drill): they
     // hide no neighbour's face and let light through, so the floor under a saw shows and the
-    // blade drawn inside it is lit. (The crafter's and mixer's `noOcclusion` is the general rule
-    // below.)
-    // The factory gauge and the chain conveyor (`noOcclusion`, with declared shapes): nothing
-    // behind them is hidden, and light reaches the wheel and chains a conveyor draws inside.
-    // Packagers and the redstone requester (`noOcclusion`) on a full block's template.
-    if matches!(
-        b.name.as_str(),
-        "packager" | "repackager" | "redstone_requester"
-    ) {
-        props.insert("occludes".into(), json!(false));
-    }
-    if b.name == "factory_gauge" || b.name == "chain_conveyor" {
-        props.insert("occludes".into(), json!(false));
-    }
+    // blade drawn inside it is lit. (A `noOcclusion` block is the general rule below.)
     if matches!(b.name.as_str(), "mechanical_saw" | "mechanical_drill") {
-        props.insert("occludes".into(), json!(false));
-    }
-    // AllBlocks.CHUTE, SMART_CHUTE: `noOcclusion` with shapes of their own; light reaches the
-    // stack drawn inside (`ChuteRenderer`) and the filter on a smart chute's side.
-    if matches!(b.name.as_str(), "chute" | "smart_chute") && b.java.no_occlusion {
         props.insert("occludes".into(), json!(false));
     }
     // AllBlocks.ROSE_QUARTZ_LAMP: `mapColor(TERRACOTTA_PINK)` (MapColor id 42), and
@@ -4007,10 +3989,13 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
         props.insert("render_shape".into(), json!("ENTITYBLOCK_ANIMATED"));
         props.insert("dynamic_light".into(), json!(true));
     }
-    // `noOcclusion()` on a block with its template's full cube: the faces beside it are drawn
-    // and light reaches inside, where its block entity draws its parts (a gearbox's shafts, an
-    // encased cog, a bearing's top and the structure it turns).
-    if b.java.no_occlusion && shapes.is_none() {
+    // `noOcclusion()`, whatever shape the block has: the faces beside it are drawn and light
+    // reaches inside, where its block entity draws its parts (a gearbox's shafts, an encased
+    // cog, a bearing's top and the structure it turns). A shaped block that occluded would
+    // hide the face of the block under it (`AllBlocks.TRACK`).
+    // A dyed sail's chain is `DYED_SAILS`' lambda, which no literal block name marks, so its
+    // family's `noOcclusion` is read by name (as its shapes are in `block_shape`).
+    if b.java.no_occlusion || b.name.ends_with("_sail") {
         props.insert("occludes".into(), json!(false));
     }
     insert_face_rules(b, &mut props);
@@ -4560,6 +4545,61 @@ mod tests {
                     .unwrap()
                     .contains("owner's template-data decision")
             }));
+        }
+    }
+
+    #[test]
+    fn a_no_occlusion_block_hides_no_face_of_the_block_under_it() {
+        // `AllBlocks.TRACK`'s `noOcclusion`, with shapes of its own: the block under it shows
+        // between the ties.
+        let block = |no_occlusion| CreateBlock {
+            name: "track".into(),
+            props: Props::new(),
+            hardness: 0.8,
+            blast_resistance: 0.8,
+            stack: 64,
+            java: JavaFacts {
+                no_occlusion,
+                ..JavaFacts::default()
+            },
+        };
+        let declared = |b: &CreateBlock| declaration(b, &decide(b, &BTreeMap::new())).unwrap();
+        assert_eq!(
+            declared(&block(true))["properties"]["occludes"],
+            json!(false)
+        );
+        assert!(
+            declared(&block(false))["properties"]
+                .get("occludes")
+                .is_none()
+        );
+        // A dyed sail: `DYED_SAILS`' lambda sets `noOcclusion` for every colour, and no
+        // literal block name marks it.
+        let sail = CreateBlock {
+            name: "red_sail".into(),
+            ..block(false)
+        };
+        assert_eq!(declared(&sail)["properties"]["occludes"], json!(false));
+
+        // The committed declarations, one for each way Create sets `noOcclusion`: in the chain
+        // (the track, a chute), a sail's family, a `BuilderTransformers` method (a bogey, a
+        // copycat, a belt tunnel, a bell, a packager), and `noCollission` with it (fake track).
+        for name in [
+            "track",
+            "chute",
+            "red_sail",
+            "small_bogey",
+            "copycat_panel",
+            "andesite_tunnel",
+            "peculiar_bell",
+            "packager",
+            "fake_track",
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../create/data/create/sunrise/block/{name}.json"
+            ));
+            let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(doc["properties"]["occludes"], json!(false), "{name}");
         }
     }
 
