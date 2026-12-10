@@ -30,9 +30,9 @@ makes a part a chain drive. Checked against Create's source at the pin, `b62e837
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #829 (`d5494c14`): 625 glue tests. New: a face table built from every pair; an addon six-way gearbox turning Create's shafts at 8 and 32 from a 16 RPM motor (`face_speed` too); a chain modifier not above 0 counting as 1; `create:part` round trips of a face table and a chain, and refusals of incomplete or out-of-range ones (35 or 37 ratios, NaN, past the limit, a missing key, a bad axis, a modifier of 0 or below) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1516 + 1. New: face-table ratios (each pair, as a gearbox, scaling the speed past it); another mod's chain read as the drive state it stands for; another mod's drive read but never reshaped; Create's drive taking another mod's drive into its chain (it starts its chain toward it, turns at the addon's modifier over its own, keeps the chain while a drive is beside it, and is alone again once the part goes) |
-| Old code | The new world test, on `d5494c14` with only the test added | Fails: Create's drive is left alone (`[]` shape changes) beside another mod's chain part |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #831 (`a4d35484`): 631 glue tests. New: a face table built from every pair; an addon six-way gearbox turning Create's shafts at 8 and 32 from a 16 RPM motor (`face_speed` too); a chain modifier not above 0 counting as 1; `create:part` round trips of a face table and a chain, and refusals of incomplete or out-of-range ones (35 or 37 ratios, NaN, past the limit, a missing key, a bad axis, a modifier of 0 or below) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1517 + 1. New: face-table ratios (each pair, as a gearbox, scaling the speed past it); another mod's chain read as the drive state it stands for; another mod's drive read but never reshaped; Create's drive taking another mod's drive into its chain (it starts its chain toward it, turns at the addon's modifier over its own, keeps the chain while a drive is beside it, and is alone again once the part goes); an addon drive loading with its chunk leaving a saved chain as it was |
+| Old code | The new world test, on main (`a4d35484`) with only the test added | Fails: Create's drive is left alone (`[]` shape changes) beside another mod's chain part |
 | `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
 | Probe mod (`ratios`) | `cargo sunrise-mod check --with create` | Pass |
 | `tools/create-data/` | Not run: untouched | |
@@ -62,7 +62,11 @@ No errors in the logs other than the headless machine's (no narrator library, no
 have no textures of their own and the player fell from the rig, so screenshots show nothing; the checks are the API's
 reads and `execute if block` results in the logs. Logs in `create-api-probes`: `run-T0-ratios-sp-first.log`,
 `run-T1-ratios-sp.log`, `run-T2-ratios-sp-reopen.log`, `run-T3-ratios-ds-server.log`, `run-T3-ratios-ds-client.log`,
-`run-T4-ratios-ds-restart-server.log`, `run-T4-ratios-ds-restart-client.log`.
+`run-T4-ratios-ds-restart-server.log`, `run-T4-ratios-ds-restart-client.log`. Run again after the rebase onto main
+(8050787c): single player, reopened, dedicated server with a remote client and server restart
+(`run-T5-ratios-sp-rebased.log`, `run-T5b-ratios-sp-rebased-reopen.log`, `run-T6-ratios-ds-rebased-server.log`,
+`run-T7-ratios-ds-restart-rebased-server.log`, `run-T7-ratios-ds-restart-rebased-client.log`); every probe line matched
+the earlier runs' line for line.
 
 Not tried in game: how Create's drive is drawn beside another mod's drive (its block state is right; nothing was
 looked at), survival placement of the probe's blocks (`/setblock` only), and a contraption carrying either.
