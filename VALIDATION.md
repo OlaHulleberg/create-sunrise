@@ -47,9 +47,11 @@ In game, single player (headless, `cargo sunrise-mod run --with` this branch's `
 display) and on a dedicated server (`native-build --server-output`, `sunrise-server`) joined by a separate client, with
 a probe mod of one block, `energiser`, whose `mode` picks its answer: `press` holds an iron ingot 20 asks, then turns
 one of it into 3 gold nuggets (the rest held, as the press leaves it), and passes anything else; `instant` turns an
-arriving iron ingot into a nugget; `same` answers a conversion to the same stack. A 5-long belt facing east at -64 rpm
-with an energiser over its middle segment, a hopper under its end into a chest and stone past it; a depot with an
-energiser two above it. Each phase drops an iron ingot (two for `press`) on the belt's start and on the depot:
+arriving iron ingot into a nugget; `same` answers a conversion to the same stack; `relay` holds a stack 5 asks, then
+hands it back as an output beside a gold nugget and passes after that. A 5-long belt facing east at -64 rpm with an
+energiser over its middle segment, a hopper under its end into a chest and stone past it; a depot with an energiser
+two above it; a second belt at -256 rpm with an `instant` energiser over its second segment, into its own chest. Each
+phase drops an iron ingot (two for `press`) on the belt's start and on the depot:
 
 | Phase | Belt | Depot | Dedicated server + client |
 |---|---|---|---|
@@ -61,18 +63,24 @@ energiser two above it. Each phase drops an iron ingot (two for `press`) on the 
 | `same` | Held, asked held; the energiser removed at t=1250: let go, 1 iron in the chest | Locked, still an iron ingot | The same |
 | `pass`, a named ingot | The query's stack had `minecraft:custom_name`; the chest got it, name kept | The same | The same |
 | `pass`, glass over the belt's space, over the depot's 40 ticks in | Never asked (`isBlocked`); 1 iron in the chest | Asked as it arrived until the glass, then never | The same |
+| `relay`, a transitional item (`create:incomplete_precision_mechanism`, `create:sequenced_assembly` step 1, progress 0.067) | Asked with the component; held 5 asks, handed back with a nugget, both passed: the chest got the item with its `id`, `step` and `progress` and the nugget | Held, then the item held again (the first output) with its component and the nugget in a slot; passed and unlocked | The same |
+| `instant` on the 256 rpm belt (0.533 of a block a tick, past .51) | Asked as it arrived, answered `Convert`, but too far from the centre: only held. The next tick, asked held, converted; the nugget passed: 1 nugget in that chest | | The same |
+| Survival: the energiser placed by a player's hand (`sunrise-ctl place`, a stone beside the space to place against), its default `mode=pass` | Placed at t=2213; the ingot dropped then asked once and passed: 1 iron in the chest | | The same, placed by the client that joined (not an operator) |
 | `hold`, then reopened / server restarted with the world kept | Asked held from the first tick, the ingot still at the middle | Locked, asked held | The same; the client that rejoined sees the ingot at the middle |
 | The client | | | Never asked: processing runs on the server |
 
 No loose items were left in any phase, and no errors in the logs apart from the headless machine's (no narrator). The
 probe's block has no texture of its own, so the checks are the logged asks and reads. Logs in `create-api-probes`:
 `run-V3-belt-sp.log`, `run-V4-belt-sp-reopen.log`, `run-V5-belt-ds-server.log`, `run-V5-belt-ds-client.log`,
-`run-V6-belt-ds-restart-server.log`, `run-V6-belt-ds-restart-client.log`; screenshots `belt-sp-reopen.png`,
-`belt-ds-held.png`, `belt-ds-restart.png`. Earlier runs `V0` to `V2` fixed the probe's rig (a motor turning the belt
-the wrong way, then a hopper too slow for an open end), not the branch.
+`run-V6-belt-ds-restart-server.log`, `run-V6-belt-ds-restart-client.log`; the `relay`, 256 rpm and survival phases
+in `run-V7-belt-sp-extra.log` (and `-placer.log`), `run-V8-belt-sp-extra-reopen.log`,
+`run-V9-belt-ds-extra-{server,client,placer}.log` and `run-V10-belt-ds-extra-restart-{server,client}.log`;
+screenshots `belt-sp-reopen.png`, `belt-ds-held.png`, `belt-ds-restart.png`. Earlier runs `V0` to `V2` fixed the
+probe's rig (a motor turning the belt the wrong way, then a hopper too slow for an open end), and `W0`, `W1` the
+probe's extra phases (a `relay` that started again each time the depot let the stack go, as Java's depot would ask it
+too; the stone to place against out of the player's sight), not the branch.
 
-Not tried in game: a sequenced assembly's transitional item under another mod's machine, a conversion of an arriving
-stack farther than half a block from the centre (a belt moves that far in a tick only above about 245 rpm), and survival placement of the probe's block.
+Not tried in game: a contraption carrying the probe's block.
 
 ## Heat under a basin from any block's `blaze` property (branch `fix/basin-heat`)
 
