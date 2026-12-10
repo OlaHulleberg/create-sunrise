@@ -13,8 +13,8 @@ use super::world::{
 use crate::api::kinetics::{PartFn, PartQuery, engine_part};
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityPartError, BlockEntitySaveAdditionalEvent,
-    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockPart, BlockState, ClientHost, Compound,
-    LevelHost, LevelRef, Registrar, ServerHost,
+    BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockPart, BlockState, BlockUpdateFlags,
+    ClientHost, Compound, LevelHost, LevelRef, Registrar, ServerHost,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -93,7 +93,14 @@ fn ask(
 /// Before Create's own subsystems hear a block change at `pos`: the part of a registered block
 /// that went, so the block replacing it starts clean. A change between two states of one
 /// block is [`placed`]'s.
-pub fn removed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState, new: BlockState) {
+pub fn removed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+    flags: BlockUpdateFlags,
+) {
     if !ANY.load(Ordering::Relaxed) || old == new {
         return;
     }
@@ -103,12 +110,36 @@ pub fn removed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState
     if level.state_block(new) == Some(was) || part_fn(was).is_none() {
         return;
     }
-    with_world(|w| w.set_addon_part(dim, pos, None));
+    with_world(|w| set_part(w, dim, pos, None, flags));
+}
+
+/// A registered block's part after a block change written with `flags`: Create's chain drives
+/// beside it are told unless the write skipped neighbour shape updates (`UPDATE_KNOWN_SHAPE`,
+/// as a contraption takes its blocks from the level).
+fn set_part(
+    w: &mut create_engine::world::CreateWorld,
+    dim: usize,
+    pos: [i32; 3],
+    part: Option<create_engine::kinetics::Part>,
+    flags: BlockUpdateFlags,
+) {
+    if flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
+        w.set_addon_part_quietly(dim, pos, part);
+    } else {
+        w.set_addon_part(dim, pos, part);
+    }
 }
 
 /// After Create's own subsystems heard a block change at `pos`: the part of the registered
 /// block there now, placed or changed.
-pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState, new: BlockState) {
+pub fn placed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+    flags: BlockUpdateFlags,
+) {
     if !ANY.load(Ordering::Relaxed) {
         return;
     }
@@ -124,7 +155,7 @@ pub fn placed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], old: BlockState,
         .unwrap_or_default();
     let part = ask(f, new, &text, &data);
     with_world(|w| {
-        w.set_addon_part(dim, pos, part);
+        set_part(w, dim, pos, part, flags);
         if old.block() != new.block() {
             w.mark_moved(dim, pos);
         }
@@ -273,7 +304,8 @@ impl BlockEntityPart for AddonKinetics {
         let data = entity.data(&*host).unwrap_or_default();
         let part = ask(f, state, &text, &data);
         with_world(|w| {
-            w.set_addon_part(dim, pos, part);
+            // Java's load shapes nothing: Create's drives beside it keep their saved chain.
+            w.set_addon_part_quietly(dim, pos, part);
             if let Some(part) = part {
                 super::kinetics::restore_addon_state(w, dim, pos, &data);
                 // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part

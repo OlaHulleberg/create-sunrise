@@ -938,19 +938,22 @@ fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> 
         }
         _ => return None,
     };
-    let chain = match byte("ChainAxis") {
+    // No `ChainAxis` is no chain; one that isn't a byte, isn't an axis, or is the part's own axis
+    // (`ChainDriveBlock.getConnectionAxis` never is) is a broken save, and the part is refused.
+    let chain = match nbt.get(&"ChainAxis".into()) {
         None => None,
-        Some(along) => Some(create_engine::kinetics::Chain {
+        Some(Tag::Byte(along)) => Some(create_engine::kinetics::Chain {
             along: match along {
-                0 => Axis::X,
-                1 => Axis::Y,
-                2 => Axis::Z,
+                0 if axis != Axis::X => Axis::X,
+                1 if axis != Axis::Y => Axis::Y,
+                2 if axis != Axis::Z => Axis::Z,
                 _ => return None,
             },
             positive: byte("ChainPositive")? != 0,
             negative: byte("ChainNegative")? != 0,
             modifier: float("ChainModifier").filter(|m| *m > 0.0)?,
         }),
+        Some(_) => return None,
     };
     let cog = match byte("Cog")? {
         0 => Cog::None,
@@ -2442,6 +2445,19 @@ mod saved_state_tests {
         });
         bad_axis.insert("ChainAxis".into(), Tag::Byte(3));
         assert_eq!(addon_part_from_nbt(&bad_axis), None);
+        // A chain axis is a byte, not some other tag that happens to hold an axis.
+        for value in [Tag::Int(2), Tag::Short(2), Tag::Float(2.0f32.to_bits())] {
+            let mut nbt = bad_axis.clone();
+            nbt.insert("ChainAxis".into(), value.clone());
+            assert_eq!(addon_part_from_nbt(&nbt), None, "{value:?}");
+        }
+        // `ChainDriveBlock.getConnectionAxis` is never the drive's own axis, and the API never
+        // writes one: a save that says so is broken.
+        for (along, kept) in [(0, false), (1, true), (2, true)] {
+            let mut nbt = bad_axis.clone();
+            nbt.insert("ChainAxis".into(), Tag::Byte(along));
+            assert_eq!(addon_part_from_nbt(&nbt).is_some(), kept, "along {along}");
+        }
         // Speeds across a chain divide by its modifier: none at 0 or below.
         for m in [0.0f32, -1.0] {
             let mut nbt = addon_part_to_nbt(Part {

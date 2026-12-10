@@ -2784,20 +2784,34 @@ impl CreateWorld {
     /// leaves the level with its column. `None` is only for a position another mod's block
     /// held, which the caller knows: it also clears what a part the solve already broke left
     /// listed.
+    ///
+    /// The block's state changed, so Create's chain drives beside it are told
+    /// (`Level.setBlock` → `updateNeighbourShapes` → `ChainDriveBlock.updateShape`): they take an
+    /// addon chain drive into their chain as they would a `ChainDriveBlock` subclass, and end a
+    /// chain toward one that isn't. [`Self::set_addon_part_quietly`] is for the changes that
+    /// tell no one.
     pub fn set_addon_part(
         &mut self,
         dim: usize,
         pos: [i32; 3],
         part: Option<crate::kinetics::Part>,
     ) {
-        // Create's drives beside it take an addon chain drive into their chain as they would a
-        // `ChainDriveBlock` subclass, whose own state changes tell them (`updateShape`).
-        let chain = |p: Option<crate::kinetics::Part>| p.and_then(|p| p.chain.map(|c| (p.axis, c)));
-        if chain(self.dims[dim].kinetics.part(pos)) != chain(part) {
-            let mut shapes = std::mem::take(&mut self.dims[dim].chain_shapes);
-            shapes.changed(pos, |at| self.creates_chain_drive(dim, at));
-            self.dims[dim].chain_shapes = shapes;
-        }
+        let mut shapes = std::mem::take(&mut self.dims[dim].chain_shapes);
+        shapes.changed(pos, |at| self.creates_chain_drive(dim, at));
+        self.dims[dim].chain_shapes = shapes;
+        self.set_addon_part_quietly(dim, pos, part);
+    }
+
+    /// [`Self::set_addon_part`] without telling Create's chain drives beside it: a part whose
+    /// block entity loaded with its chunk (Java shapes nothing on a load, so a chain is as it was
+    /// saved), or a change written with `UPDATE_KNOWN_SHAPE` (as a contraption takes blocks
+    /// from the level), which skips `updateNeighbourShapes`.
+    pub fn set_addon_part_quietly(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        part: Option<crate::kinetics::Part>,
+    ) {
         let d = &mut self.dims[dim];
         let column = (pos[0] >> 4, pos[2] >> 4);
         match part {
@@ -14484,9 +14498,9 @@ mod tests {
         );
     }
 
-    /// Another mod's chain drive whose block entity loads with its chunk tells Create's drives
-    /// beside it, as a placed one does; a chain that was saved whole is left as it was, as a load
-    /// in Java shapes nothing.
+    /// Another mod's chain drive whose block entity loads with its chunk tells no one: Java
+    /// shapes nothing on a load, so Create's drives beside it keep the chain they were saved
+    /// with.
     #[test]
     fn another_mods_drive_loading_leaves_a_saved_chain_as_it_was() {
         use crate::chain::Part as P;
@@ -14523,10 +14537,71 @@ mod tests {
             id("create:encased_chain_drive", Axis::X, false, P::Start),
         );
         let _ = w.take_chain_shapes(0);
+        w.set_addon_part_quietly(0, addon, Some(chain(true, true)));
+        assert!(w.take_chain_shapes(0).is_empty());
+        w.set_addon_part_quietly(0, [5, 64, 1], Some(chain(false, true)));
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Placed whole, the chain is as Create would shape it: nothing changes.
         w.set_addon_part(0, addon, Some(chain(true, true)));
         assert!(w.take_chain_shapes(0).is_empty());
-        w.set_addon_part(0, [5, 64, 1], Some(chain(false, true)));
+    }
+
+    /// A save that doesn't agree with itself (Create's drive alone, another mod's drive beside it
+    /// whose chain reaches it) loads as it was, as in Java, where nothing reshapes on a load; the
+    /// next change to the addon's block reshapes Create's drive (`updateNeighbourShapes`), and
+    /// one written with `UPDATE_KNOWN_SHAPE`, as a contraption takes the block, doesn't.
+    #[test]
+    fn another_mods_drive_reshapes_create_s_on_a_change_and_not_on_a_load() {
+        use crate::chain::{Drive, Part as P};
+        use crate::kinetics::{Axis, Chain, Part};
+        let (mut w, id) = chain_world();
+        let (create, addon) = ([0, 64, 0], [0, 64, 1]);
+        let lone = id("create:encased_chain_drive", Axis::X, false, P::None);
+        w.block_changed(0, create, 0, lone);
         assert!(w.take_chain_shapes(0).is_empty());
+        let part = Part {
+            chain: Some(Chain {
+                along: Axis::Z,
+                positive: false,
+                negative: true,
+                modifier: 1.0,
+            }),
+            ..Part::shaft(Axis::X)
+        };
+        w.set_addon_part_quietly(0, addon, Some(part));
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Its block changed (or its mod refreshed it) with the same part: Create's drive starts
+        // the chain toward it.
+        w.set_addon_part(0, addon, Some(part));
+        let start = Drive {
+            axis: Axis::X,
+            part: P::Start,
+            along_first: false,
+        };
+        assert_eq!(w.take_chain_shapes(0), [(create, start)]);
+        w.block_changed(
+            0,
+            create,
+            lone,
+            id("create:encased_chain_drive", Axis::X, false, P::Start),
+        );
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Taken without shape updates, Create's drive keeps its chain toward the empty space.
+        w.set_addon_part_quietly(0, addon, None);
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Another mod's block beside it that isn't a chain drive: a change to it ends the chain
+        // toward it, as `updateShape` does for any block that isn't a drive.
+        w.set_addon_part(0, addon, Some(Part::shaft(Axis::X)));
+        assert_eq!(
+            w.take_chain_shapes(0),
+            [(
+                create,
+                Drive {
+                    part: P::None,
+                    ..start
+                }
+            )]
+        );
     }
 
     #[test]
