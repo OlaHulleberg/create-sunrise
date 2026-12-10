@@ -6,6 +6,7 @@
 //! [`VERSION`]; a change that breaks a caller raises it.
 
 pub mod blocks;
+pub mod boiler;
 pub mod contraptions;
 pub mod kinetics;
 pub mod processing;

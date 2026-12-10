@@ -442,7 +442,63 @@ processing::register_belt_processing("mymod:energiser", energise)?;
 
 ---
 
-## 7. What comes next
+## 7. Boiler heaters (`create::api::boiler`)
+
+For a block that heats Create's boilers by a level of its own (`com.simibubi.create.api.boiler.BoilerHeater`), as
+Crafts & Additions' liquid blaze burner does. A block that only needs passive heat goes in the
+`create:passive_boiler_heaters` block tag instead, and a fuel item in `create:blaze_burner_fuel/regular` or
+`.../special`; neither needs code.
+
+| Item | Create anchor |
+|---|---|
+| `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
+| `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
+| `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
+| `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
+
+```rust
+use create::api::boiler::{self, HeaterQuery, NO_HEAT, PASSIVE_HEAT};
+
+// A block whose `level` property says how hot it is.
+fn coil_heat(q: &HeaterQuery<'_>) -> f32 {
+    match q.property("level") {
+        Some("off") => NO_HEAT,
+        Some("warm") => PASSIVE_HEAT,
+        Some(n) => n.parse().unwrap_or(NO_HEAT),
+        None => NO_HEAT,
+    }
+}
+
+// Inside Hooks::register:
+boiler::register_heater("mymod:heating_coil", coil_heat)?;
+// A block with a `blaze` property heating as Create's burner does:
+boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
+```
+
+- **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
+  the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
+  anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under
+  the boiler gives a positive one. Create's burner gives `1` fading or kindled and `2` seething.
+- **Order:** a registered block is asked before the `create:passive_boiler_heaters` tag, as Create asks a block's own
+  registration before the tag's. Create's own blaze burner keeps its rule.
+- **When it's asked:** when the boiler forms, when its engines or whistles change, and when a block under it changes
+  state (`FluidTankBlock.updateShape` from below: any write that updates shapes, a `BlockUpdateFlags::CLIENTS` one
+  included). A change beside or above the boiler doesn't ask again, and neither does loading the world: a loaded boiler
+  keeps the heat it saved. A heater whose heat depends on its block entity's data should change its block state when
+  that heat changes, as Create's burner changes its `blaze` property: a change of its data alone isn't seen.
+- **Where it runs:** on the server thread, outside Create's own writes, so it may read the block's block entity through
+  `host()` or call the other `create::api` reads.
+- **Ids:** ids must be valid `namespace:path`, outside `create:` and `minecraft:`. Registering a block again replaces
+  its function (Create's registry refuses a second registration; here a mod's registration may run on both sides of
+  one process).
+
+Feeding Create's own blaze burner from another mod (Liquid Fuel's liquid burning) isn't offered yet: it sets the
+burner's heat and burn time directly, which needs more of the burner than this section covers. It is on
+[issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814).
+
+---
+
+## 8. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

@@ -114,18 +114,20 @@ impl Boiler {
         self.supply_over_time = [0.0; 10];
     }
 
-    /// `updateTemperature`: the heat of each block under the boiler (`BoilerHeater.findHeat`);
-    /// true when it changed.
-    pub fn update_temperature(&mut self, heats: impl IntoIterator<Item = i32>) -> bool {
+    /// `updateTemperature`: the heat of each block under the boiler (`BoilerHeater.findHeat`,
+    /// a float); true when it changed. Zero is passive and a negative heat none. A positive one
+    /// is added to the int level as Java's `activeHeat += heat` does, through a float and cut
+    /// toward zero, so a heat below 1 adds nothing and a sum past `i32::MAX` stays there.
+    pub fn update_temperature(&mut self, heats: impl IntoIterator<Item = f32>) -> bool {
         self.needs_heat_level_update = false;
         let (prev_passive, prev_active) = (self.passive_heat, self.active_heat);
         self.passive_heat = false;
         self.active_heat = 0;
         for heat in heats {
-            if heat == PASSIVE_HEAT {
+            if heat == PASSIVE_HEAT as f32 {
                 self.passive_heat = true;
-            } else if heat > 0 {
-                self.active_heat += heat;
+            } else if heat > 0.0 {
+                self.active_heat = (self.active_heat as f32 + heat) as i32;
             }
         }
         self.passive_heat &= self.active_heat == 0;
@@ -579,12 +581,36 @@ mod tests {
         assert_eq!(blaze_burner_heat(Heat::Seething), 2);
         assert_eq!(passive_heat(false), NO_HEAT);
         let mut b = Boiler::default();
-        assert!(b.update_temperature([PASSIVE_HEAT]));
+        assert!(b.update_temperature([PASSIVE_HEAT as f32]));
         assert!((b.passive_heat, b.active_heat) == (true, 0));
         // Any active heater makes the boiler active, not passive.
-        assert!(b.update_temperature([PASSIVE_HEAT, 2, 1, NO_HEAT]));
+        assert!(b.update_temperature([PASSIVE_HEAT as f32, 2.0, 1.0, NO_HEAT as f32]));
         assert!((b.passive_heat, b.active_heat) == (false, 3));
-        assert!(!b.update_temperature([1, 2]), "same heat");
+        assert!(!b.update_temperature([1.0, 2.0]), "same heat");
+    }
+
+    /// `BoilerData.updateTemperature` sums `BoilerHeater.findHeat`'s floats into an int:
+    /// `activeHeat += heat` casts after each addition.
+    #[test]
+    fn another_mod_s_heats_sum_as_java_s_float_into_int() {
+        let mut b = Boiler::default();
+        let mut heat = |heats: &[f32]| {
+            b.update_temperature(heats.iter().copied());
+            (b.passive_heat, b.active_heat)
+        };
+        // Below 1 adds nothing, and is not passive either.
+        assert_eq!(heat(&[0.5, 0.5]), (false, 0));
+        // Cut after each addition: 0 + 1.5 is 1, then 1 + 1.5 is 2.
+        assert_eq!(heat(&[1.5, 1.5]), (false, 2));
+        // Any negative is none, as is NaN; minus zero is zero, passive.
+        assert_eq!(heat(&[-0.5, -3.0, f32::NAN]), (false, 0));
+        assert_eq!(heat(&[-0.0]), (true, 0));
+        // Fractions with passive: passive stays only while nothing is active.
+        assert_eq!(heat(&[0.0, 0.25]), (true, 0));
+        assert_eq!(heat(&[0.0, 1.25]), (false, 1));
+        // Past the int range it stays at the top, as Java's cast does, and never wraps.
+        assert_eq!(heat(&[f32::MAX, f32::MAX, 1.0]), (false, i32::MAX));
+        assert_eq!(heat(&[f32::INFINITY]), (false, i32::MAX));
     }
 
     #[test]
