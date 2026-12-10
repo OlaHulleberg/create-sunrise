@@ -387,9 +387,49 @@ for train in create::api::trains::trains().unwrap_or_default() {
 }
 ```
 
+## 6. Machines over a belt or depot (`create::api::processing`)
+
+For a block that works the item on the belt segment or depot two below it, as Create's press,
+deployer and spout do (`BeltProcessingBehaviour`, `BeltProcessingCallbacks`).
+
+```rust
+use create::api::processing::{self, Process, ProcessingQuery};
+
+fn energise(q: &ProcessingQuery<'_>) -> Process {
+    // q.item(), q.pos(), q.block_pos(), q.level(), q.host(), q.locked()
+    Process::Pass
+}
+
+// Inside Hooks::register, on the server:
+processing::register_belt_processing("mymod:energiser", energise)?;
+```
+
+| Item | Create anchor |
+|---|---|
+| `Process` (`Pass`, `Hold`, `Remove`, `Convert { held, outputs }`) | `BeltProcessingBehaviour.ProcessingResult` |
+| `ProcessingQuery` (`item`, `pos`, `block_pos`, `level`, `host`, `locked`) | what the callbacks are given |
+| `register_belt_processing(block, fn(&ProcessingQuery) -> Process)` | the block's `BeltProcessingBehaviour` |
+
+- `pos` is the belt segment or depot, and `block_pos` the registered block two above it.
+- `locked` is whether the item is held there being worked (`handleHeldItem`) rather than arriving
+  (`handleReceivedItem`).
+- `Pass` lets it move on, `Hold` keeps it in place and `Remove` takes it away (Create's
+  `ProcessingResult`). `Convert { held, outputs }` is what Create's press, spout and deployer do when
+  they finish: `handleProcessingOnItem` with a `TransportedResult`, then HOLD. On a belt, `held` goes
+  back to the segment's centre unlocked and `outputs` take the item's place locked; an arriving
+  item is converted only within half a block of the centre. On a depot, `held` (else the first
+  output) stays on it, locked, and the other outputs go into its output slots. The stacks are copied
+  as the press copies them: fan processing cleared, the outputs at a new angle.
+- Each tick an item is held there, the function is asked again with `locked` true, as
+  `handleHeldItem` is: it keeps its own progress (a timer in its block entity, say) and answers
+  `Hold` until it converts or lets the item go.
+- Register on the server. It is asked only while your block stands two above the space; with it
+  gone, a held item on a belt is let go, as Create's belt does.
+- Registering the same block again replaces its function.
+
 ---
 
-## 6. What comes next
+## 7. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

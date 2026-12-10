@@ -1675,6 +1675,16 @@ impl Inventory {
                     out.changed = true;
                     return Step::Removed;
                 }
+                // A machine that converts the item as it arrives (`handleProcessingOnItem` in
+                // `handleReceivedItem`): the belt's `applyToEachWithin` reaches it only within
+                // .51 of the segment's centre; farther, only the HOLD that follows counts.
+                Some(Process::Convert { held, outputs })
+                    if (segment as f32 + 0.5 - item.position).abs() < 0.51 =>
+                {
+                    self.replace(segment, held, outputs);
+                    out.changed = true;
+                    return Step::Replaced;
+                }
                 Some(Process::Hold) | Some(Process::Convert { .. }) => {
                     item.position =
                         segment as f32 + 0.5 + if positive { 1.0 / 512.0 } else { -1.0 / 512.0 };
@@ -2954,6 +2964,58 @@ mod tests {
         }
         assert_eq!(inv.items.len(), 1);
         assert_eq!(inv.items[0].item, "sheet");
+    }
+
+    /// A machine that converts an item as it arrives (`handleReceivedItem` calling
+    /// `handleProcessingOnItem`, then HOLD): the belt's `applyToEachWithin` reaches the item only
+    /// within .51 of the segment's centre, so a near one is converted and a far one only held.
+    #[test]
+    fn a_conversion_as_an_item_arrives_reaches_it_only_near_the_segment_centre() {
+        struct Instant;
+        impl Surroundings for Instant {
+            fn ending(&mut self) -> Ending {
+                Ending::Blocked
+            }
+            fn insert(&mut self, _: &Item) -> Option<u8> {
+                None
+            }
+            fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process> {
+                if segment != 1 || locked || item.item != "ingot" {
+                    return None;
+                }
+                let mut sheet = item.clone();
+                sheet.item = "sheet".into();
+                Some(Process::Convert {
+                    held: None,
+                    outputs: vec![sheet],
+                })
+            }
+        }
+        // From 1.3, 0.25 a tick: it reaches the centre (1.5) 0.2 away, and is converted.
+        let mut near = Inventory {
+            positive: true,
+            ..Inventory::default()
+        };
+        let mut i = Item::new("ingot", 1, 0, false);
+        i.position = 1.3;
+        near.items.push(i);
+        near.tick(3, 0.25, true, &mut Instant);
+        near.tick(3, 0.25, true, &mut Instant);
+        assert_eq!(near.items.len(), 1);
+        assert_eq!(near.items[0].item, "sheet");
+        // From 0.6, a whole block a tick: it crosses the centre 0.9 away, and is only held.
+        let mut far = Inventory {
+            positive: true,
+            ..Inventory::default()
+        };
+        let mut i = Item::new("ingot", 1, 0, false);
+        i.position = 0.6;
+        far.items.push(i);
+        far.tick(3, 1.0, true, &mut Instant);
+        assert_eq!(far.items.len(), 1);
+        assert_eq!(far.items[0].item, "ingot");
+        assert!(far.items[0].locked);
+        assert!((far.items[0].position - (1.5 + 1.0 / 512.0)).abs() < 1e-6);
     }
 
     #[test]

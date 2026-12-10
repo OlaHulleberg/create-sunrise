@@ -8,6 +8,7 @@
 pub mod blocks;
 pub mod contraptions;
 pub mod kinetics;
+pub mod processing;
 pub mod trains;
 
 /// The version of this API.

@@ -301,10 +301,16 @@ pub(super) fn tick_depot(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// else the spout's, press's or deployer's callbacks run now.
 fn process_held(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((block, _)) = super::info_at(lv, [pos[0], pos[1] + 2, pos[2]]) else {
+    let above = [pos[0], pos[1] + 2, pos[2]];
+    let Some((block, _)) = super::info_at(lv, above) else {
+        // Another mod's registered machine (`create::api::processing`).
+        crate::glue::processing::addon::depot_process(lv, pos, above);
         return;
     };
     if !create_engine::belt::processes_below(block) {
+        // Another mod's registered machine (`create::api::processing`), asked as Create
+        // asks a `BeltProcessingBehaviour` attached to any block above.
+        crate::glue::processing::addon::depot_process(lv, pos, above);
         return;
     }
     let locked = with_world(|w| matches!(w.dims[dim].depots.get(&pos), Some(Some(h)) if h.locked));
