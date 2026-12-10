@@ -1390,6 +1390,42 @@ In game, the probe gained two rigs, and its chain drive is built with `Chain::ne
 Logs in `create-api-probes`: `run-U4-ratios-sp.log`, `run-U5-ratios-sp-reopen.log`, `run-U6-ratios-ds-server.log`,
 `run-U6-ratios-ds-client.log`, `run-U7-ratios-ds-restart-server.log`, `run-U7-ratios-ds-restart-client.log`.
 
+## Backtanks by `#create:pressurized_air_sources` (branch `fix/backtank-tag`)
+
+`BacktankUtil`'s supplier takes every armour stack whose item is in `#create:pressurized_air_sources`, so other
+mods' backtanks breathe, pay for tools and count for the netherite diving set like Create's. The port matched only
+Create's two item ids. Fire resistance now comes from the stack's `minecraft:damage_resistant` component with
+`types` `"#minecraft:is_fire"` (what `fireResistant()` becomes on this version), as `NetheriteDivingHandler` reads
+`DataComponents.FIRE_RESISTANT`. An air-using tool's bar is `BacktankUtil.getBarWidth`'s: each worn tank with air
+gets its own width and they are averaged (an empty tank no longer pulls it down), in
+`create_engine::equipment::bar_width`. The set's legs and boots check the same fire-resistant component in their
+slot, as `NetheriteDivingHandler.isNetheriteArmor` does; its helmet is still Create's own, as no API names an
+addon's diving helmet.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (775 glue tests: 1 new for `resists_fire`) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1617 + 1 engine tests: 1 new for `Tank::worn`, 1 for `bar_width`) |
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+
+In game on Dev `814d486` (single player, driven with `sunrise-ctl`; a world datapack adds
+`minecraft:netherite_chestplate` and `minecraft:leather_chestplate` to `#create:pressurized_air_sources`):
+- Underwater in survival with `create:copper_diving_helmet`: `create:copper_backtank` pays (900 -> 896 in 80 ticks,
+  player air stays 300) both before and after `/reload`; tagged `minecraft:netherite_chestplate` pays (900 -> 896 in
+  80 ticks, player air stays 300); untagged `minecraft:diamond_chestplate` is ignored (stays 900, player air drains
+  300 -> 241 in 60 ticks).
+- Full netherite diving set in lava in survival (`create:netherite_diving_helmet` + legs + boots): `create:netherite_backtank`
+  and tagged `minecraft:netherite_chestplate` keep health at 20.0 over 80 ticks while draining air (900 -> 896), and
+  `minecraft:diamond_leggings[minecraft:damage_resistant={types:"#minecraft:is_fire"}]` also keeps health at 20.0.
+  Non-fire `minecraft:damage_resistant={types:"#minecraft:is_explosion"}` on either a tagged leather chestplate
+  (health 10.6 in 60 ticks) or diamond leggings (health 14.0), `minecraft:netherite_leggings[!minecraft:damage_resistant]`
+  (health 14.4), and an empty `create:netherite_backtank` (health 13.5) all burn as expected.
+- Tool payment with tagged `minecraft:netherite_chestplate` in survival: firing `create:potato_cannon` drains air
+  (900 -> 896) with 0 tool wear; breaking dirt with `create:extendo_grip` drains air (900 -> 899) with 0 tool wear.
+- Not looked at in game: the rendered tool bar's per-tank average pixel width (covered by the engine test).
+
 ## Addon API: `acts_as` for Create's kinetic machines (branch `addon-api-machines-kinetic`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes five more Create blocks: the mechanical press, mixer, drill, harvester and

@@ -38,7 +38,7 @@ use crate::platform::{
     EntityRef, EquipmentSlot, Flow, GameMode, Hand, HostSide, HostTransaction, Identifier, ItemKey,
     ItemPart, ItemPlace, ItemStack, LevelHost, LivingRef, ModifierLifetime, PlayerRef,
     PlayerTickPostEvent, Registrar, RegistrationContext, ServerHost, SetPlacedByEvent, SoundSource,
-    StackError, Tag, TransactionContext,
+    StackError, Tag, TagKey, TransactionContext,
 };
 use create_engine::Block;
 use create_engine::equipment::{
@@ -97,6 +97,10 @@ const HEAD_INVENTORY_SLOT: i32 = 103;
 
 /// The copper and netherite backtanks' item keys, requested at registration.
 static BACKTANK_ITEMS: std::sync::OnceLock<[ItemKey; 2]> = std::sync::OnceLock::new();
+/// The netherite diving helmet's item key, requested at registration.
+static NETHERITE_HELMET_ITEM: std::sync::OnceLock<ItemKey> = std::sync::OnceLock::new();
+/// `#create:pressurized_air_sources`, resolved at registration so worn-tank checks allocate nothing.
+static PRESSURIZED_AIR_SOURCES: std::sync::OnceLock<TagKey<ItemKey>> = std::sync::OnceLock::new();
 
 thread_local! {
     /// The gear each item seen in a gear slot is.
@@ -389,6 +393,8 @@ impl Subsystem for Equipment {
         }
         let _ = BACKTANK_ITEMS.set(keys);
         let _ = GRIP_ITEM.set(r.item_key("create:extendo_grip"));
+        let _ = NETHERITE_HELMET_ITEM.set(r.item_key("create:netherite_diving_helmet"));
+        let _ = PRESSURIZED_AIR_SOURCES.set(r.tag_key("create:pressurized_air_sources").typed());
     }
 
     fn entity_leave_level(
@@ -779,9 +785,7 @@ impl ItemPart for BacktankBar {
         _host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::ItemBarEvent<'_>,
     ) {
-        let max = eq::max_air(capacity(event.stack));
-        let air = eq::air(stack_air(event.stack), capacity(event.stack));
-        let width = (13.0 * (air as f32 / max as f32).clamp(0.0, 1.0)).round() as i32;
+        let width = eq::air_bar_width(stack_air(event.stack), capacity(event.stack));
         *event.bar = Some((width, BAR_COLOR));
     }
 }
@@ -924,24 +928,52 @@ fn set_capacity(stack: &mut ItemStack, level: i32) {
     let _ = stack.apply_components(&patch);
 }
 
+/// Whether `stack` is a pressurized air source: `#create:pressurized_air_sources`
+/// (`BacktankUtil`'s supplier), which Create's own backtanks and other mods' are in.
+fn is_pressurized_air_source(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
+    let tag = PRESSURIZED_AIR_SOURCES.get().copied().or_else(|| {
+        Identifier::parse("create:pressurized_air_sources")
+            .ok()
+            .and_then(|t| host.tags().key(&t))
+            .map(TagKey::typed)
+    });
+    tag.is_some_and(|tag| host.tags().is_in_tag(stack.item(), tag) == Some(true))
+}
+
+/// Whether a `minecraft:damage_resistant` component tag resists `#minecraft:is_fire`
+/// (`DataComponents.FIRE_RESISTANT` on earlier versions).
+fn resists_fire(component: Option<&Tag>) -> bool {
+    match component {
+        Some(Tag::Compound(c)) => matches!(
+            c.get(&"types".into()),
+            Some(Tag::String(t)) if t.to_string_lossy() == "#minecraft:is_fire"
+        ),
+        _ => false,
+    }
+}
+
+/// `stack.has(DataComponents.FIRE_RESISTANT)`: the stack's `minecraft:damage_resistant`
+/// component (patched on it or by its item's default) resists `#minecraft:is_fire`.
+fn is_fire_resistant(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
+    resists_fire(
+        super::items::filters::component(host, stack, "minecraft:damage_resistant").as_ref(),
+    )
+}
+
 /// The worn tanks (`BacktankUtil`'s supplier: every armour slot holding a backtank).
-fn tanks(host: &dyn ServerHost, living: LivingRef) -> Vec<Tank> {
+fn worn_tanks(host: &dyn crate::platform::Host, living: LivingRef) -> Vec<Tank> {
     ARMOR
         .iter()
         .enumerate()
         .filter_map(|(slot, &s)| {
             let stack = living.equipment(host, s)?;
-            let air = stack_air(&stack);
-            let cap = capacity(&stack);
-            match gear(host, Some(stack)) {
-                Gear::Backtank(fire_resistant) => Some(Tank {
-                    slot,
-                    stored: air,
-                    capacity: cap,
-                    fire_resistant,
-                }),
-                _ => None,
-            }
+            Tank::worn(slot, is_pressurized_air_source(host, &stack), || {
+                (
+                    stack_air(&stack),
+                    capacity(&stack),
+                    is_fire_resistant(host, &stack),
+                )
+            })
         })
         .collect()
 }
@@ -952,19 +984,32 @@ fn full_netherite(host: &dyn crate::platform::Host, player: PlayerRef) -> bool {
     let Some(living) = host.living(player.entity()) else {
         return false;
     };
-    let worn = ARMOR.map(|slot| living.equipment(host, slot));
-    let is = |s: &Option<ItemStack>, ids: &[&str]| {
-        s.as_ref()
-            .is_some_and(|s| ids.contains(&s.item().name(host).as_str()))
+    let Some(head) = living.equipment(host, ARMOR[0]) else {
+        return false;
     };
-    is(&worn[0], &["create:netherite_diving_helmet"])
-        && is(&worn[1], &["create:netherite_backtank"])
-        && worn[1].as_ref().is_some_and(|s| stack_air(s) > 0)
-        && is(&worn[2], &["minecraft:netherite_leggings"])
-        && is(
-            &worn[3],
-            &["minecraft:netherite_boots", "create:netherite_diving_boots"],
-        )
+    let helmet = match NETHERITE_HELMET_ITEM.get() {
+        Some(&key) => head.item() == key,
+        None => head.item().name(host) == "create:netherite_diving_helmet",
+    };
+    if !helmet {
+        return false;
+    }
+    let Some(chest) = living.equipment(host, ARMOR[1]) else {
+        return false;
+    };
+    if !(is_pressurized_air_source(host, &chest)
+        && is_fire_resistant(host, &chest)
+        && stack_air(&chest) > 0)
+    {
+        return false;
+    }
+    // `isNetheriteArmor`: any fire-resistant piece in the legs and boots slots.
+    living
+        .equipment(host, ARMOR[2])
+        .is_some_and(|s| is_fire_resistant(host, &s))
+        && living
+            .equipment(host, ARMOR[3])
+            .is_some_and(|s| is_fire_resistant(host, &s))
 }
 
 /// `NetheriteDivingHandler`: a netherite diving helmet, a netherite backtank with air, and
@@ -1013,7 +1058,7 @@ fn breathe(host: &mut dyn ServerHost, player: PlayerRef, fire_resistant: bool) -
     let Some(living) = host.living(player.entity()) else {
         return false;
     };
-    let tanks = tanks(&*host, living);
+    let tanks = worn_tanks(&*host, living);
     if tanks.is_empty() {
         return false;
     }
@@ -1167,7 +1212,7 @@ pub(crate) fn debit_backtank(
         return Ok(Some(Vec::new()));
     }
     let living = host.living(player.entity()).ok_or(())?;
-    let tanks = tanks(host, living);
+    let tanks = worn_tanks(host, living);
     let available = eq::with_air(&tanks);
     let Some(first) = available.first() else {
         return Ok(None);
@@ -1416,20 +1461,7 @@ impl crate::platform::BlockEntityPart for BacktankCogs {
 pub(crate) fn backtank_bar(host: &dyn crate::platform::ClientHost) -> Option<(i32, u32)> {
     let player = host.local_player()?;
     let living = host.living(player.entity())?;
-    let (mut air, mut max) = (0, 0);
-    for slot in ARMOR {
-        if let Some(s) = living.equipment(host, slot)
-            && matches!(gear_of(host, &s), Gear::Backtank(_))
-        {
-            let cap = capacity(&s);
-            air += eq::air(stack_air(&s), cap);
-            max += eq::max_air(cap);
-        }
-    }
-    (air > 0 && max > 0).then(|| {
-        let width = (13.0 * (air as f32 / max as f32).clamp(0.0, 1.0)).round() as i32;
-        (width, BAR_COLOR)
-    })
+    eq::bar_width(&worn_tanks(host, living)).map(|width| (width, BAR_COLOR))
 }
 
 /// `ExtendoGripItemRenderer` for one pose its node names: the grip, its scissor arms folded to
@@ -1749,7 +1781,7 @@ mod grip_render_tests {
 
 #[cfg(test)]
 mod backtank_tests {
-    use super::backtank;
+    use super::{Compound, Tag, backtank, resists_fire};
 
     #[test]
     fn carried_saved_and_legacy_backtanks_share_their_bounds() {
@@ -1759,5 +1791,21 @@ mod backtank_tests {
         assert_eq!((b.air, b.timer, b.capacity), (i32::MAX, 20, i32::MAX));
         let b = backtank(300, 7, 1000);
         assert_eq!((b.air, b.timer, b.capacity), (300, 7, 1000));
+    }
+
+    #[test]
+    fn fire_resistance_requires_is_fire_damage_tag() {
+        let of = |types: &str| {
+            Tag::Compound(Compound::from([(
+                "types".into(),
+                Tag::String(types.into()),
+            )]))
+        };
+        assert!(!resists_fire(None));
+        assert!(resists_fire(Some(&of("#minecraft:is_fire"))));
+        assert!(!resists_fire(Some(&of("#minecraft:is_explosion"))));
+        assert!(!resists_fire(Some(&of("#minecraft:is_fall"))));
+        assert!(!resists_fire(Some(&Tag::Compound(Compound::new()))));
+        assert!(!resists_fire(Some(&Tag::Int(1))));
     }
 }

@@ -164,6 +164,41 @@ impl Tank {
     pub fn air(&self) -> i32 {
         air(self.stored, self.capacity)
     }
+
+    /// `BacktankUtil.maxAir`.
+    pub fn max_air(&self) -> i32 {
+        max_air(self.capacity)
+    }
+
+    /// `BacktankItem.getBarWidth`: 13 steps of the air left.
+    pub fn bar_width(&self) -> i32 {
+        air_bar_width(self.stored, self.capacity)
+    }
+
+    /// A worn armour stack as `BacktankUtil`'s supplier takes it: only a stack whose item is
+    /// in `#create:pressurized_air_sources` is a tank. `read` runs only for tagged stacks.
+    pub fn worn(
+        slot: usize,
+        pressurized_air_source: bool,
+        read: impl FnOnce() -> (i32, i32, bool),
+    ) -> Option<Tank> {
+        pressurized_air_source.then(|| {
+            let (stored, capacity, fire_resistant) = read();
+            Tank {
+                slot,
+                stored,
+                capacity,
+                fire_resistant,
+            }
+        })
+    }
+}
+
+/// `BacktankItem.getBarWidth`: 13 steps of the air left for `stored` air and `capacity_level`.
+pub fn air_bar_width(stored: i32, capacity_level: i32) -> i32 {
+    let max = max_air(capacity_level);
+    let air = air(stored, capacity_level);
+    (13.0 * (air as f32 / max as f32).clamp(0.0, 1.0)).round() as i32
 }
 
 /// `BacktankUtil.getAllWithAir`: the tanks with air left, the emptiest first (a stable sort, as
@@ -172,6 +207,17 @@ pub fn with_air(tanks: &[Tank]) -> Vec<Tank> {
     let mut all: Vec<Tank> = tanks.iter().copied().filter(|t| t.air() > 0).collect();
     all.sort_by_key(|t| t.air());
     all
+}
+
+/// `BacktankUtil.getBarWidth` over the worn tanks: none without air; one tank's width, or the
+/// rounded average of each tank's.
+pub fn bar_width(tanks: &[Tank]) -> Option<i32> {
+    let widths: Vec<i32> = with_air(tanks).iter().map(Tank::bar_width).collect();
+    match widths.as_slice() {
+        [] => None,
+        [one] => Some(*one),
+        many => Some((many.iter().sum::<i32>() as f32 / many.len() as f32).round() as i32),
+    }
 }
 
 /// What the diving helmet does this tick (`DivingHelmetItem.breatheUnderwater`).
@@ -375,8 +421,6 @@ pub enum Gear {
     Other,
     /// A diving helmet; `true` for the netherite one (fire resistant).
     Helmet(bool),
-    /// A backtank (`#create:pressurized_air_sources`); `true` for the netherite one.
-    Backtank(bool),
     /// Diving boots; `true` for the netherite ones.
     Boots(bool),
     ExtendoGrip,
@@ -384,13 +428,12 @@ pub enum Gear {
 
 impl Gear {
     /// The gear an item id is. A string match: the glue caches it per item, so a tick
-    /// compares pointers only.
+    /// compares pointers only. Backtanks are matched by `#create:pressurized_air_sources`
+    /// rather than by item id.
     pub fn of(item: &str) -> Gear {
         match item {
             "create:copper_diving_helmet" => Gear::Helmet(false),
             "create:netherite_diving_helmet" => Gear::Helmet(true),
-            "create:copper_backtank" => Gear::Backtank(false),
-            "create:netherite_backtank" => Gear::Backtank(true),
             "create:copper_diving_boots" => Gear::Boots(false),
             "create:netherite_diving_boots" => Gear::Boots(true),
             "create:extendo_grip" => Gear::ExtendoGrip,
@@ -499,6 +542,42 @@ mod tests {
         assert_eq!(at(450), 8);
         assert_eq!(at(899), 14);
         assert_eq!(at(900), 15);
+    }
+
+    #[test]
+    fn only_a_stack_in_pressurized_air_sources_is_a_worn_tank() {
+        assert_eq!(
+            Tank::worn(2, false, || panic!("non-backtank stack should not be read")),
+            None
+        );
+        assert_eq!(
+            Tank::worn(2, true, || (900, 1, true)),
+            Some(Tank {
+                slot: 2,
+                stored: 900,
+                capacity: 1,
+                fire_resistant: true,
+            })
+        );
+    }
+
+    #[test]
+    fn the_tool_bar_averages_each_tank_with_air() {
+        let tank = |stored, capacity| Tank {
+            slot: 0,
+            stored,
+            capacity,
+            fire_resistant: false,
+        };
+        assert_eq!(bar_width(&[]), None);
+        assert_eq!(bar_width(&[tank(0, 0)]), None);
+        assert_eq!(bar_width(&[tank(900, 0)]), Some(13));
+        // An empty tank is not in getAllWithAir, so it does not pull the bar down.
+        assert_eq!(bar_width(&[tank(900, 0), tank(0, 0)]), Some(13));
+        // Each tank's width is rounded before the average: (7 + 13) / 2.
+        assert_eq!(bar_width(&[tank(450, 0), tank(900, 0)]), Some(10));
+        // A Capacity level raises the tank's maximum, so 900 is 3/4 of 1200.
+        assert_eq!(bar_width(&[tank(900, 1)]), Some(10));
     }
 
     #[test]
@@ -762,7 +841,7 @@ mod tests {
             Gear::of("create:netherite_diving_helmet"),
             Gear::Helmet(true)
         );
-        assert_eq!(Gear::of("create:copper_backtank"), Gear::Backtank(false));
+        assert_eq!(Gear::of("create:copper_backtank"), Gear::Other);
         assert_eq!(Gear::of("create:copper_diving_boots"), Gear::Boots(false));
         assert_eq!(Gear::of("create:extendo_grip"), Gear::ExtendoGrip);
         assert_eq!(Gear::of("minecraft:iron_helmet"), Gear::Other);
