@@ -106,6 +106,84 @@ pub enum Rotation {
     /// The source end turns as the part does, every other end at this many times its speed
     /// (`SplitShaftBlockEntity.getRotationSpeedModifier`: a clutch's 0, a gearshift's -1).
     Split(f32),
+    /// A ratio for each pair of faces, `ratios[from][to]`, the face the rotation comes from
+    /// first: what a block whose `getRotationSpeedModifier(from, to)` follows no Create pattern
+    /// needs (a six-way gearbox's axis speeds, a brass gearbox's inversions). Both indices are
+    /// [`Direction`]s in vanilla's order, `Direction.get3DDataValue`: Down 0, Up 1, North 2,
+    /// South 3, West 4, East 5. The source face always passes 1. Built with [`Rotation::faces`].
+    Faces([[f32; 6]; 6]),
+}
+
+impl Rotation {
+    /// A ratio for every pair of faces: `f(from, to)` is called once for each, `from` the
+    /// face the rotation comes from and `to` the face it leaves by
+    /// (`RotationPropagator.getAxisModifier`). The source face passes 1 whatever `f` says
+    /// for it.
+    ///
+    /// ```
+    /// use create::api::kinetics::Rotation;
+    /// // A six-way gearbox: half speed to the opposite face, twice to the others.
+    /// let rotation = Rotation::faces(|from, to| if from.opposite() == to { 0.5 } else { 2.0 });
+    /// ```
+    pub fn faces(f: impl Fn(Direction, Direction) -> f32) -> Self {
+        let mut ratios = [[1.0; 6]; 6];
+        for from in Dir::ALL {
+            for to in Dir::ALL {
+                ratios[from as usize][to as usize] =
+                    f(Direction::ALL[from as usize], Direction::ALL[to as usize]);
+            }
+        }
+        Rotation::Faces(ratios)
+    }
+}
+
+/// A chain drive's chain (`ChainDriveBlock`): the chain drives beside it on the faces it reaches
+/// turn with it, at its modifier over theirs (`ChainDriveBlock.getRotationSpeedModifier`), and
+/// Create's own drives beside it take it into their chain (`updateShape`). Built with
+/// [`Chain::new`] and attached with [`KineticPart::with_chain`].
+///
+/// ```
+/// use create::api::kinetics::{Axis, Chain, KineticPart};
+/// // About x, in the middle of a chain along z, at an adjustable chain gearshift's 1.5.
+/// let part = KineticPart::shaft(Axis::X).with_chain(Chain::new(Axis::Z, true, true).with_modifier(1.5));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Chain {
+    /// The axis the chain runs along: one of the two other than the part's own axis, as
+    /// `ChainDriveBlock.getConnectionAxis` always is. A chain along the part's own axis is
+    /// dropped: the part is no chain drive.
+    pub along: Axis,
+    /// Whether it reaches the drive on the positive side of `along` (Create's `START` and
+    /// `MIDDLE`).
+    pub positive: bool,
+    /// Whether it reaches the drive on the negative side (`MIDDLE` and `END`).
+    pub negative: bool,
+    /// The speed modifier across it, 1 for a plain chain. Create's adjustable chain gearshift
+    /// gives 1 without a signal and `1 + (signal + 1) / 16`, 1.125 to 2, with one
+    /// (`ChainGearshiftBlockEntity.getModifierForSignal`); any other modifier up to
+    /// [`FIGURE_LIMIT`] works the same way. One that isn't above 0 (or isn't a number) counts as
+    /// 1, since the speeds across a chain divide by it.
+    pub modifier: f32,
+}
+
+impl Chain {
+    /// A plain chain (modifier 1) along `along`, reaching the drive on its positive side, its
+    /// negative side, or both: Create's `START` is `(true, false)`, `MIDDLE` `(true, true)`,
+    /// `END` `(false, true)`, and a drive alone `(false, false)`.
+    pub fn new(along: Axis, positive: bool, negative: bool) -> Self {
+        Self {
+            along,
+            positive,
+            negative,
+            modifier: 1.0,
+        }
+    }
+
+    /// With the speed modifier `modifier` across it (see [`Chain::modifier`]).
+    pub fn with_modifier(self, modifier: f32) -> Self {
+        Self { modifier, ..self }
+    }
 }
 
 /// One state of another mod's block as Create's network sees it: where it connects, what it
@@ -123,6 +201,8 @@ pub struct KineticPart {
     pub shafts: [bool; 6],
     pub cog: Cog,
     pub rotation: Rotation,
+    /// The chain it runs on, joining it to the chain drives beside it (`ChainDriveBlock`).
+    pub chain: Option<Chain>,
     /// The speed it drives its network at, in RPM, signed along its axis
     /// (`GeneratingKineticBlockEntity.getGeneratedSpeed`): 0 for a part that drives nothing.
     pub generated: f32,
@@ -144,6 +224,7 @@ impl KineticPart {
             shafts,
             cog: Cog::None,
             rotation: Rotation::Straight,
+            chain: None,
             generated: 0.0,
             capacity: 0.0,
             impact: 0.0,
@@ -182,6 +263,14 @@ impl KineticPart {
     /// With `rotation`.
     pub fn with_rotation(self, rotation: Rotation) -> Self {
         Self { rotation, ..self }
+    }
+
+    /// Running on `chain`, joined to the chain drives beside it.
+    pub fn with_chain(self, chain: Chain) -> Self {
+        Self {
+            chain: Some(chain),
+            ..self
+        }
     }
 
     /// Driving its network at `rpm` (signed along its axis), with `capacity` stress units per RPM.
@@ -579,7 +668,20 @@ pub(crate) fn engine_part(p: KineticPart) -> create_engine::kinetics::Part {
             Rotation::Straight => R::Straight,
             Rotation::Gearbox => R::Gearbox,
             Rotation::Split(m) => R::Split(finite(m)),
+            Rotation::Faces(ratios) => R::Faces(ratios.map(|row| row.map(finite))),
         },
+        // `ChainDriveBlock.getConnectionAxis` is never the drive's own axis: a chain along it
+        // is no chain.
+        chain: p
+            .chain
+            .filter(|c| c.along != p.axis)
+            .map(|c| create_engine::kinetics::Chain {
+                along: engine_axis(c.along),
+                positive: c.positive,
+                negative: c.negative,
+                // Speeds across a chain divide by it (`fromMod / toMod`).
+                modifier: Some(finite(c.modifier)).filter(|m| *m > 0.0).unwrap_or(1.0),
+            }),
         generated: finite(p.generated),
         capacity: finite(p.capacity).max(0.0),
         impact: finite(p.impact).max(0.0),
@@ -934,9 +1036,49 @@ mod tests {
             KineticPart::shaft(A::Z).with_rotation(Rotation::Split(-1.0)),
             Part::split_shaft(Axis::Z, -1.0),
         );
+        let mut ratios = [[0.0; 6]; 6];
+        ratios[Dir::East as usize][Dir::Up as usize] = 0.5;
+        same(
+            KineticPart::shaft(A::Y).with_rotation(Rotation::Faces(ratios)),
+            Part {
+                rotation: create_engine::kinetics::ShaftRotation::Faces(ratios),
+                ..Part::shaft(Axis::Y)
+            },
+        );
+        same(
+            KineticPart::shaft(A::X).with_chain(Chain::new(A::Z, true, false).with_modifier(1.5)),
+            Part {
+                chain: Some(create_engine::kinetics::Chain {
+                    along: Axis::Z,
+                    positive: true,
+                    negative: false,
+                    modifier: 1.5,
+                }),
+                ..Part::shaft(Axis::X)
+            },
+        );
         let half = KineticPart::half(Direction::Up);
         assert!(half.has_shaft(Direction::Up) && !half.has_shaft(Direction::Down));
         assert_eq!(half.axis, A::Y);
+    }
+
+    #[test]
+    fn a_face_table_is_built_from_every_source_and_output_pair() {
+        use super::Axis as A;
+        let rotation = Rotation::faces(|from, to| {
+            if from == Direction::East && to == Direction::Up {
+                2.0
+            } else {
+                0.5
+            }
+        });
+        let part = engine_part(KineticPart::shaft(A::Y).with_rotation(rotation));
+        let source = Some(Dir::East);
+        assert_eq!(part.rotation.modifier(source, Dir::Up), 2.0);
+        assert_eq!(part.rotation.modifier(source, Dir::West), 0.5);
+        // The face the rotation comes from passes 1, whatever the table says for it.
+        assert_eq!(part.rotation.modifier(source, Dir::East), 1.0);
+        assert_eq!(part.rotation.modifier(Some(Dir::Down), Dir::Up), 0.5);
     }
 
     #[test]
@@ -955,6 +1097,58 @@ mod tests {
         assert_eq!(
             part.rotation,
             create_engine::kinetics::ShaftRotation::Split(0.0)
+        );
+        // A face table clamps each entry the same way; the source face still passes 1.
+        let faces =
+            engine_part(KineticPart::shaft(A::X).with_rotation(Rotation::faces(|_, _| f32::NAN)));
+        assert_eq!(
+            faces.rotation,
+            create_engine::kinetics::ShaftRotation::Faces([[0.0; 6]; 6])
+        );
+        assert_eq!(faces.rotation.modifier(Some(Dir::East), Dir::East), 1.0);
+    }
+
+    #[test]
+    fn a_chain_modifier_not_above_zero_counts_as_one() {
+        use super::Axis as A;
+        for (given, taken) in [
+            (0.0, 1.0),
+            (-2.0, 1.0),
+            (f32::NAN, 1.0),
+            (f32::NEG_INFINITY, 1.0),
+            (f32::INFINITY, 1.0),
+            (1.5, 1.5),
+            (2e6, FIGURE_LIMIT),
+        ] {
+            let part = engine_part(
+                KineticPart::shaft(A::X)
+                    .with_chain(Chain::new(A::Z, true, false).with_modifier(given)),
+            );
+            assert_eq!(part.chain.map(|c| c.modifier), Some(taken), "{given}");
+        }
+    }
+
+    /// `ChainDriveBlock.getConnectionAxis` is always one of the two axes other than the drive's
+    /// own: a chain along the part's own axis can't be Create's, and the part is no chain drive.
+    #[test]
+    fn a_chain_along_the_part_s_own_axis_is_dropped() {
+        use super::Axis as A;
+        for axis in [A::X, A::Y, A::Z] {
+            for along in [A::X, A::Y, A::Z] {
+                let part =
+                    engine_part(KineticPart::shaft(axis).with_chain(Chain::new(along, true, true)));
+                assert_eq!(
+                    part.chain.is_some(),
+                    along != axis,
+                    "{axis:?} along {along:?}"
+                );
+            }
+        }
+        // `Chain::new` is a plain chain.
+        let chain = Chain::new(A::Y, false, true);
+        assert_eq!(
+            (chain.along, chain.positive, chain.negative, chain.modifier),
+            (A::Y, false, true, 1.0)
         );
     }
 
@@ -1284,6 +1478,43 @@ mod tests {
                     overstressed: false,
                 })
             );
+        });
+    }
+
+    #[test]
+    fn an_addon_face_table_turns_creates_shafts_at_its_ratios() {
+        use super::Axis as A;
+        let (east, up) = ([2, 64, 0], [1, 64 + 1, 0]);
+        with_test_world(world(), || {
+            with_world(|w| {
+                // A six-way gearbox: half speed out of the face opposite its source, twice out
+                // of the other four.
+                let mut six_way =
+                    KineticPart::shaft(A::X).with_rotation(Rotation::faces(|from, to| {
+                        if from.opposite() == to { 0.5 } else { 2.0 }
+                    }));
+                six_way.shafts = [true; 6];
+                w.set_addon_part(0, SHAFT, Some(engine_part(six_way)));
+                let k = &mut w.dims[0].kinetics;
+                k.set(
+                    MOTOR,
+                    Part {
+                        generated: 16.0,
+                        capacity: 64.0,
+                        ..Part::shaft(Axis::X)
+                    },
+                );
+                k.set(east, Part::shaft(Axis::X));
+                k.set(up, Part::shaft(Axis::Y));
+                k.solve(&mut Vec::new());
+            });
+            let level = overworld();
+            let face = |d| face_speed(&RUNNING, level, SHAFT, d);
+            assert_eq!(face(Direction::West), Some(16.0), "its source");
+            assert_eq!(face(Direction::East), Some(8.0));
+            assert_eq!(face(Direction::Up), Some(32.0));
+            assert_eq!(speed(&RUNNING, level, east), Some(8.0));
+            assert_eq!(speed(&RUNNING, level, up), Some(32.0));
         });
     }
 

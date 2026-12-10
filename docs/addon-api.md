@@ -81,11 +81,36 @@ Available since #816. Lets an addon's own block carry, generate, or consume rota
 Start from a shape builder and chain modifiers:
 
 - Shapes: `KineticPart::shaft(axis)`, `KineticPart::half(face)`, `KineticPart::gearbox(axis)`
-- Modifiers: `.with_cog(Cog::None | Small | Large)`, `.with_rotation(Rotation::Straight | Gearbox | Split(f32))`,
-  `.generating(rpm, capacity_per_rpm)`, `.with_impact(impact_per_rpm)`
+- Modifiers: `.with_cog(Cog::None | Small | Large)`, `.with_rotation(Rotation::Straight | Gearbox | Split(f32) |
+  Faces(...))`, `.with_chain(Chain::new(along, positive, negative).with_modifier(m))`, `.generating(rpm, capacity_per_rpm)`,
+  `.with_impact(impact_per_rpm)`
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
+
+`Rotation::faces(|from, to| ...)` builds a ratio for every pair of faces, `from` the face the rotation comes from
+and `to` the face it leaves by (`RotationPropagator.getAxisModifier`); the source face always passes `1`. Use it for
+a block whose ratios follow no Create pattern: a six-way gearbox's axis speeds, a brass gearbox's inversions, an
+output face that uncouples (a ratio of `0`). Faces index the table in vanilla's order (`Direction.get3DDataValue`):
+Down 0, Up 1, North 2, South 3, West 4, East 5.
+
+`Chain` makes the part a chain drive (`ChainDriveBlock`): it turns with the drives beside it on the faces its chain
+reaches, at its `modifier` over theirs. Create's own encased chain drives and adjustable chain gearshifts take it into
+their chain as they would one of their own (`updateShape`) once its part says so; the addon's own block state is its
+own to shape, from the drives beside it. A part's chain counts from its own side: Create's drive reaching it doesn't
+let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed`).
+
+- `along` is one of the two axes other than the part's own (`getConnectionAxis` never is the drive's axis); a chain
+  along the part's own axis is dropped, and the part is no chain drive.
+- `modifier` defaults to `1`. Create's adjustable chain gearshift gives `1` with no signal and `1 + (signal + 1) / 16`,
+  `1.125` to `2`, with one (`getModifierForSignal`); any value above `0` up to `FIGURE_LIMIT` works.
+- Create's drives beside the part are reshaped when its block changes or `refresh` asks it again, as Java's
+  `updateNeighbourShapes` does; not when its chunk loads, as Java reshapes nothing on a load, and not when a contraption
+  takes the block (`UPDATE_KNOWN_SHAPE`). A chain saved whole comes back as it was.
+
+Not yet: a block with no block entity that forwards a connection between other blocks (Create Connected's cross
+connector, whose `IConnectionForwardingBlock` is that mod's own hook into Create, not Create's), and links to parts
+beyond the blocks beside a part (`addPropagationLocations`), which no started port needs.
 
 ### Registering and refreshing
 

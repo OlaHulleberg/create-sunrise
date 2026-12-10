@@ -77,6 +77,22 @@ impl Drive {
         connection_axis(self.axis, self.along_first)
     }
 
+    /// Another mod's chain drive, a part about `axis` whose chain runs `along` and goes on
+    /// toward its `positive` and `negative` sides, as the chain rules of Create's drives beside
+    /// it read it: Create reads a `ChainDriveBlock` subclass's own state.
+    pub fn of_chain(axis: Axis, along: Axis, positive: bool, negative: bool) -> Drive {
+        Drive {
+            axis,
+            part: match (positive, negative) {
+                (true, true) => Part::Middle,
+                (true, false) => Part::Start,
+                (false, true) => Part::End,
+                (false, false) => Part::None,
+            },
+            along_first: connection_axis(axis, true) == along,
+        }
+    }
+
     /// Whether the chain goes on toward the positive (`START`, `MIDDLE`) and the negative
     /// (`MIDDLE`, `END`) side of its axis (`areBlocksConnected`).
     pub fn goes_on(self) -> (bool, bool) {
@@ -216,11 +232,17 @@ impl Shapes {
     }
 
     /// Carry out the updates due, reading drives from `world` (None: no chain drive there)
-    /// overlaid with what the updates made of them. Returns each drive that changed, in the
-    /// order they first changed, with its final state.
-    pub fn run(&mut self, world: impl Fn([i32; 3]) -> Option<Drive>) -> Vec<([i32; 3], Drive)> {
+    /// overlaid with what the updates made of them. Only the drives that are `own` (Create's)
+    /// change; another mod's drive is read as it is, its state being its mod's. Returns each
+    /// drive that changed, in the order they first changed, with its final state.
+    pub fn run(
+        &mut self,
+        world: impl Fn([i32; 3]) -> Option<Drive>,
+        own: impl Fn([i32; 3]) -> bool,
+    ) -> Vec<([i32; 3], Drive)> {
         let mut run = Run {
             world: &world,
+            own: &own,
             now: HashMap::new(),
             changed: Vec::new(),
         };
@@ -238,6 +260,7 @@ impl Shapes {
 /// One [`Shapes::run`]: the drives changed so far.
 struct Run<'a> {
     world: &'a dyn Fn([i32; 3]) -> Option<Drive>,
+    own: &'a dyn Fn([i32; 3]) -> bool,
     now: HashMap<[i32; 3], Drive>,
     changed: Vec<[i32; 3]>,
 }
@@ -248,7 +271,7 @@ impl Run<'_> {
     }
 
     fn update(&mut self, pos: [i32; 3], update: Update, budget: u32) {
-        let Some(now) = self.drive(pos) else {
+        let Some(now) = self.drive(pos).filter(|_| (self.own)(pos)) else {
             return;
         };
         let next = match update {
@@ -302,6 +325,56 @@ mod tests {
         assert_eq!(modifier_for_signal(1), 1.125);
         assert_eq!(modifier_for_signal(7), 1.5);
         assert_eq!(modifier_for_signal(15), 2.0);
+    }
+
+    #[test]
+    fn another_mods_chain_reads_as_the_drive_state_it_stands_for() {
+        let of = Drive::of_chain;
+        assert_eq!(
+            of(Axis::X, Axis::Y, true, true),
+            drive(Axis::X, Part::Middle, true)
+        );
+        assert_eq!(
+            of(Axis::X, Axis::Z, true, false),
+            drive(Axis::X, Part::Start, false)
+        );
+        assert_eq!(
+            of(Axis::Y, Axis::X, false, true),
+            drive(Axis::Y, Part::End, true)
+        );
+        assert_eq!(
+            of(Axis::Z, Axis::Y, false, false),
+            drive(Axis::Z, Part::None, false)
+        );
+    }
+
+    #[test]
+    fn another_mods_drive_is_read_but_never_reshaped() {
+        // Create's drive placed beside another mod's lone drive: Create's starts its chain
+        // toward it, and the other, told of the change, stays as its mod has it.
+        let (here, addon) = ([0, 0, 0], [0, 0, 1]);
+        let world = |p: [i32; 3]| match p {
+            [0, 0, 0] => Some(drive(Axis::X, Part::None, false)),
+            [0, 0, 1] => Some(Drive::of_chain(Axis::X, Axis::Z, false, false)),
+            _ => None,
+        };
+        let mut shapes = Shapes::default();
+        shapes.placed(here);
+        shapes.changed(here, |p| world(p).is_some());
+        assert_eq!(
+            shapes.run(world, |p| p != addon),
+            [(here, drive(Axis::X, Part::Start, false))]
+        );
+        // Were it Create's own, it would end the chain.
+        shapes.placed(here);
+        shapes.changed(here, |p| world(p).is_some());
+        assert_eq!(
+            shapes.run(world, |_| true),
+            [
+                (here, drive(Axis::X, Part::Start, false)),
+                (addon, drive(Axis::X, Part::End, false)),
+            ]
+        );
     }
 
     #[test]
@@ -382,7 +455,7 @@ mod tests {
         shapes.changed(north, |p| world(p).is_some());
         assert!(!shapes.is_empty());
         assert_eq!(
-            shapes.run(world),
+            shapes.run(world, |_| true),
             [
                 (here, drive(Axis::X, Part::Start, true)),
                 (above, drive(Axis::X, Part::End, true)),

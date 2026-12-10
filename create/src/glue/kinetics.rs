@@ -859,8 +859,10 @@ fn addon_part_to_nbt(part: create_engine::kinetics::Part) -> Compound {
         R::Straight => (0, 1.0),
         R::Gearbox => (1, 1.0),
         R::Split(m) => (2, m),
+        // The face table is saved below as its 36 ratios' bits.
+        R::Faces(_) => (3, 1.0),
     };
-    Compound::from([
+    let mut nbt = Compound::from([
         ("Axis".into(), Tag::Byte(part.axis as i8)),
         ("Shafts".into(), Tag::Byte(part.shafts as i8)),
         ("Rotation".into(), Tag::Byte(rotation)),
@@ -876,7 +878,22 @@ fn addon_part_to_nbt(part: create_engine::kinetics::Part) -> Compound {
         ("Generated".into(), float(part.generated)),
         ("Capacity".into(), float(part.capacity)),
         ("Impact".into(), float(part.impact)),
-    ])
+    ]);
+    if let R::Faces(ratios) = part.rotation {
+        let bits = ratios
+            .into_iter()
+            .flatten()
+            .map(|v| v.to_bits() as i32)
+            .collect();
+        nbt.insert("Faces".into(), Tag::IntArray(bits));
+    }
+    if let Some(chain) = part.chain {
+        nbt.insert("ChainAxis".into(), Tag::Byte(chain.along as i8));
+        nbt.insert("ChainPositive".into(), Tag::Byte(chain.positive as i8));
+        nbt.insert("ChainNegative".into(), Tag::Byte(chain.negative as i8));
+        nbt.insert("ChainModifier".into(), float(chain.modifier));
+    }
+    nbt
 }
 
 /// [`addon_part_to_nbt`]'s part, or `None` for one it didn't write: a value out of range, or a
@@ -902,7 +919,41 @@ fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> 
         0 => R::Straight,
         1 => R::Gearbox,
         2 => R::Split(float("Split")?),
+        3 => {
+            let Some(Tag::IntArray(bits)) = nbt.get(&"Faces".into()) else {
+                return None;
+            };
+            if bits.len() != 36 {
+                return None;
+            }
+            let mut ratios = [[0.0; 6]; 6];
+            for (entry, bits) in ratios.iter_mut().flatten().zip(bits) {
+                let v = f32::from_bits(*bits as u32);
+                if !v.is_finite() || v.abs() > crate::api::kinetics::FIGURE_LIMIT {
+                    return None;
+                }
+                *entry = v;
+            }
+            R::Faces(ratios)
+        }
         _ => return None,
+    };
+    // No `ChainAxis` is no chain; one that isn't a byte, isn't an axis, or is the part's own axis
+    // (`ChainDriveBlock.getConnectionAxis` never is) is a broken save, and the part is refused.
+    let chain = match nbt.get(&"ChainAxis".into()) {
+        None => None,
+        Some(Tag::Byte(along)) => Some(create_engine::kinetics::Chain {
+            along: match along {
+                0 if axis != Axis::X => Axis::X,
+                1 if axis != Axis::Y => Axis::Y,
+                2 if axis != Axis::Z => Axis::Z,
+                _ => return None,
+            },
+            positive: byte("ChainPositive")? != 0,
+            negative: byte("ChainNegative")? != 0,
+            modifier: float("ChainModifier").filter(|m| *m > 0.0)?,
+        }),
+        Some(_) => return None,
     };
     let cog = match byte("Cog")? {
         0 => Cog::None,
@@ -918,6 +969,7 @@ fn addon_part_from_nbt(nbt: &Compound) -> Option<create_engine::kinetics::Part> 
         shafts,
         rotation,
         cog,
+        chain,
         generated: float("Generated")?,
         capacity: float("Capacity")?.max(0.0),
         impact: float("Impact")?.max(0.0),
@@ -2307,6 +2359,19 @@ mod saved_state_tests {
                 ..Part::shaft(Axis::Y)
             },
             Part::gearbox(Axis::Y),
+            Part {
+                rotation: ShaftRotation::Faces([[0.5; 6]; 6]),
+                ..Part::shaft(Axis::X)
+            },
+            Part {
+                chain: Some(create_engine::kinetics::Chain {
+                    along: Axis::Z,
+                    positive: true,
+                    negative: false,
+                    modifier: 1.5,
+                }),
+                ..Part::shaft(Axis::X)
+            },
         ];
         for part in parts {
             assert_eq!(addon_part_from_nbt(&addon_part_to_nbt(part)), Some(part));
@@ -2332,6 +2397,81 @@ mod saved_state_tests {
         });
         nbt.insert("Split".into(), Tag::Float(f32::NAN.to_bits()));
         assert_eq!(addon_part_from_nbt(&nbt), None);
+        // A face table's bits must be 36 finite ratios within the limit, and a chain complete.
+        let faces = |bits: Vec<i32>| {
+            let mut nbt = addon_part_to_nbt(Part {
+                rotation: ShaftRotation::Faces([[0.5; 6]; 6]),
+                ..Part::shaft(Axis::X)
+            });
+            nbt.insert("Faces".into(), Tag::IntArray(bits));
+            addon_part_from_nbt(&nbt)
+        };
+        let one = |v: f32| v.to_bits() as i32;
+        assert!(faces(vec![one(0.5); 36]).is_some());
+        assert_eq!(faces(vec![one(0.5); 35]), None);
+        assert_eq!(faces(vec![one(0.5); 37]), None);
+        let mut bad = vec![one(0.5); 36];
+        bad[17] = one(f32::NAN);
+        assert_eq!(faces(bad.clone()), None);
+        bad[17] = one(2e6);
+        assert_eq!(faces(bad), None);
+        let mut no_faces = addon_part_to_nbt(Part {
+            rotation: ShaftRotation::Faces([[0.5; 6]; 6]),
+            ..Part::shaft(Axis::X)
+        });
+        no_faces.remove(&"Faces".into());
+        assert_eq!(addon_part_from_nbt(&no_faces), None);
+        for key in ["ChainPositive", "ChainNegative", "ChainModifier"] {
+            let mut nbt = addon_part_to_nbt(Part {
+                chain: Some(create_engine::kinetics::Chain {
+                    along: Axis::Z,
+                    positive: true,
+                    negative: true,
+                    modifier: 1.0,
+                }),
+                ..Part::shaft(Axis::X)
+            });
+            nbt.remove(&key.into());
+            assert_eq!(addon_part_from_nbt(&nbt), None, "{key}");
+        }
+        let mut bad_axis = addon_part_to_nbt(Part {
+            chain: Some(create_engine::kinetics::Chain {
+                along: Axis::Z,
+                positive: true,
+                negative: true,
+                modifier: 1.0,
+            }),
+            ..Part::shaft(Axis::X)
+        });
+        bad_axis.insert("ChainAxis".into(), Tag::Byte(3));
+        assert_eq!(addon_part_from_nbt(&bad_axis), None);
+        // A chain axis is a byte, not some other tag that happens to hold an axis.
+        for value in [Tag::Int(2), Tag::Short(2), Tag::Float(2.0f32.to_bits())] {
+            let mut nbt = bad_axis.clone();
+            nbt.insert("ChainAxis".into(), value.clone());
+            assert_eq!(addon_part_from_nbt(&nbt), None, "{value:?}");
+        }
+        // `ChainDriveBlock.getConnectionAxis` is never the drive's own axis, and the API never
+        // writes one: a save that says so is broken.
+        for (along, kept) in [(0, false), (1, true), (2, true)] {
+            let mut nbt = bad_axis.clone();
+            nbt.insert("ChainAxis".into(), Tag::Byte(along));
+            assert_eq!(addon_part_from_nbt(&nbt).is_some(), kept, "along {along}");
+        }
+        // Speeds across a chain divide by its modifier: none at 0 or below.
+        for m in [0.0f32, -1.0] {
+            let mut nbt = addon_part_to_nbt(Part {
+                chain: Some(create_engine::kinetics::Chain {
+                    along: Axis::Z,
+                    positive: true,
+                    negative: true,
+                    modifier: 1.0,
+                }),
+                ..Part::shaft(Axis::X)
+            });
+            nbt.insert("ChainModifier".into(), Tag::Float(m.to_bits()));
+            assert_eq!(addon_part_from_nbt(&nbt), None, "{m}");
+        }
         assert_eq!(addon_part_from_nbt(&Compound::new()), None);
     }
 
