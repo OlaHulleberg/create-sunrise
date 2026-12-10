@@ -14670,6 +14670,50 @@ mod tests {
     }
 
     #[test]
+    fn creates_drive_wrenched_beside_another_mods_drive_joins_its_chain() {
+        // `ChainDriveBlock.updateAfterWrenched` reads its neighbours through `updateShape`,
+        // which takes any chain drive's state, another mod's included.
+        use crate::chain::{Drive, Part as P};
+        use crate::kinetics::{Axis, Chain, Part};
+        let (mut w, id) = chain_world();
+        let drive = "create:encased_chain_drive";
+        let (addon, drive_at) = ([0, 8, 2], [0, 8, 3]);
+        set_chain_block(&mut w, drive_at, id(drive, Axis::Z, true, P::None));
+        // Another mod's drive about x north of it, starting a chain south along z.
+        w.set_addon_part(
+            0,
+            addon,
+            Some(Part {
+                chain: Some(Chain {
+                    along: Axis::Z,
+                    positive: true,
+                    negative: false,
+                    modifier: 1.0,
+                }),
+                generated: 16.0,
+                capacity: 4.0,
+                ..Part::shaft(Axis::X)
+            }),
+        );
+        assert!(w.take_chain_shapes(0).is_empty());
+        // Turned about y onto x, Create's drive ends the addon's chain.
+        let end = Drive {
+            axis: Axis::X,
+            part: P::End,
+            along_first: false,
+        };
+        assert_eq!(w.chain_after_wrenched(0, drive_at, Axis::X), end);
+        // Set in that state, nothing is reshaped, the addon's state stays its mod's, and its
+        // speed carries through the chain.
+        let turned = id(drive, Axis::X, false, P::End);
+        w.switching_block_state(0, drive_at, turned);
+        set_chain_block(&mut w, drive_at, turned);
+        assert!(w.take_chain_shapes(0).is_empty());
+        assert_eq!(addon_ticks(&mut w, 4), NO_BREAKS);
+        assert_eq!(w.speed(0, drive_at), Some(16.0));
+    }
+
+    #[test]
     fn a_drive_placed_as_its_column_unloads_still_joins() {
         // create-sunrise#98: Java at tick 6 and, after the drive is placed and the column
         // reloads in the same tick, 7.
