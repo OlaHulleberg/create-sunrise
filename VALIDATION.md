@@ -9,6 +9,75 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: boiler heaters (branch `addon-api-heaters`), in game on Dev `814d486`
+
+`create::api::boiler` lets another mod's block heat Create's boilers by a level of its own
+(`com.simibubi.create.api.boiler.BoilerHeater`): `register_heater(block, fn(&HeaterQuery) -> f32)`, `HeaterQuery`
+(the block's state, properties, position, level and the server), `NO_HEAT`, `PASSIVE_HEAT`, and `blaze_burner`
+(`BoilerHeater.BLAZE_BURNER`, for a block with a `blaze` property). Checked against Create's source at the pin,
+`b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BoilerHeater.getHeat` returns a `float`; "any negative number counts as no heat" | `HeaterFn` returns `f32`; a negative heat (or NaN) is none |
+| `BoilerData.updateTemperature`: `heat == 0` passive, `heat > 0` `activeHeat += heat` on an `int` | The engine's `update_temperature` takes the floats and adds each as Java does, through a float and cut toward zero (`(active as f32 + heat) as i32`): 0.5 adds nothing and isn't passive, 1.5 + 1.5 is 2, a sum past the int range stays at `i32::MAX`. The draft summed `i32`s, which wrapped or panicked on a large heat |
+| `BoilerHeater.findHeat`: `REGISTRY.get(state)`, a block's own registration before the passive tag's provider (`SimpleRegistry`) | A registered block is asked before `create:passive_boiler_heaters`; Create's burner keeps its rule. `create:` and `minecraft:` ids are refused, as `register_part` does |
+| `SimpleRegistry.register` throws on a second registration | A second call replaces the first, as `register_part`: a mod's registration may run on both sides of one process |
+| `BoilerHeaters.blazeBurner` | `boiler::blaze_burner`: none without a blaze, passive smouldering, 1 fading or kindled, 2 seething; a state without a `blaze` value Create knows gives none (Java's `getValue` would throw) |
+
+Left out: feeding Create's own blaze burner (Liquid Fuel's liquid burning sets the burner's heat and burn time
+directly, through an accessor mixin; a draft `try_add_fuel` followed Create's item insertion instead, which no port
+calls). When a boiler asks its heaters is Create's (`updateShape` from below, `evaluate`, never on load): this branch is
+stacked on `fix/boiler-heat-reads`, whose section follows.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (658 glue tests: new, a heater found and replaced, ids refused, and a registered heater asked with its state and position before the passive tag, whose `lit` is read only on a campfire) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1529 + 1: new, heats summed as Java's float into int) |
+| `create/` | `cargo clippy -p create-engine --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (`heaters`) with four blocks: `coil[heat=off|warm|half|one|one_half|three]` (-1, 0, 0.5, 1, 1.5,
+3), `liquid_burner[blaze=...]` registered with `boiler::blaze_burner`, `dial`, whose heat is its block entity's
+`heat` read through `HeaterQuery::host`, and `plate`, not registered. The rig: a 2×2×3 tank (level 3 at most) with a
+steam engine, water from a roofed pool through an open pipe end and a pump at 128 rpm (supply 64), the heaters under
+it changed every 100 ticks. Read: the tank's `BoilerState` (`/data get block`), the engine shaft's speed and capacity.
+
+| Under the boiler | `ActiveHeat`, `PassiveHeat` | Engine shaft |
+|---|---|---|
+| `coil[heat=off]` | 0, false | 0 |
+| `coil[heat=warm]` | 0, true | 16 rpm, 2048 su (passive) |
+| `coil[heat=one]` / `[heat=three]` | 1 / 3 | 64 rpm, 16384 su |
+| `coil[heat=half]` | 0, false (not passive) | 0 |
+| Two `coil[heat=one_half]` | 2 | 64 rpm |
+| `coil[heat=warm]` beside `coil[heat=one]` | 1, false | 64 rpm |
+| `liquid_burner` seething / kindled / smouldering / none | 2 / 1 / passive / 0 | 64 / 64 / 16 / 0 |
+| `plate` | 0, false | 0 |
+| `dial`, no `heat`; then `heat` 3.0 merged in with no state change | 0: asked once, at placement | 0 |
+| `dial` set to another state of itself, its block entity kept | 3: asked again, read 3.0 | 64 rpm |
+| `coil[heat=three]`, then its `heat` set to `one` with `BlockUpdateFlags::CLIENTS` alone | 3, then 1 (`updateShape` from below) | 64 rpm |
+| `dial`, `heat` 3.0 merged in, then stone set beside the tank | 0: a side neighbour doesn't ask | 0 |
+| `coil[heat=three]` placed beside that dial (both asked), then the dial's `heat` set to 1.0 | 6, kept | 64 rpm |
+| `register_heater("create:fluid_tank")`, `("minecraft:magma_block")` | `ReservedNamespace` | |
+
+| Run | Result |
+|---|---|
+| Single player (`cargo sunrise-mod run --with` this branch, headless) | Every row above |
+| Reopened, nothing rebuilt | `ActiveHeat` 6, the engine at 64 rpm, the dial not asked (`BoilerData.read`). The build before `fix/boiler-heat-reads`'s load fix asked the dial as the boiler loaded and read 4 |
+| Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25591), the probe run on the server | Every row above, the same |
+| A separate client joined to it | `client::speed` of the engine's shaft 64, as the server |
+| Server restarted, nothing rebuilt, the client joined again | `ActiveHeat` 6, the engine at 64 rpm on the server and the client, the dial not asked |
+
+Before the `updateShape` fix (the first in-game run of this branch): after the `CLIENTS`-only write the boiler stayed
+at 3, and the stone beside the tank asked the dial again (3). In two runs the pump ran dry (supply 0, the engine
+stopped; the heat levels were still as above); in the second, looked at, the open pool had frozen at its intake (a cold
+biome from the random seed, at y=201). The pool is roofed since, and no run ran dry after. No errors in the logs apart from the headless machine's (no narrator, no sound card).
+
+Not tried in game: a heater on a contraption (a boiler doesn't run on one), and survival placement of the probe's
+blocks.
+
 ## When a boiler reads its heat (branch `fix/boiler-heat-reads`), in game on Dev `814d486`
 
 Create reads a boiler's heat again in two places only, checked against its source at the pin, `b62e837`:
