@@ -44,20 +44,26 @@ pub fn recipes_changed() {
     COMPRESSED.with_borrow_mut(HashMap::clear);
 }
 
-/// The heat under a basin (`BasinBlockEntity.getHeatLevelOf`): a blaze burner's, smouldering for
-/// a lit burner or another passive heater, else none.
+/// The heat under a basin (`BasinBlockEntity.getHeatLevelOf`): any block's `blaze` property,
+/// smouldering for another passive heater, else none.
 pub fn basin_heat(lv: &ServerLevel<'_>, basin: [i32; 3]) -> Heat {
     let under = [basin[0], basin[1] - 1, basin[2]];
-    if let Some(h) = lv.info(under).and_then(|(_, i)| i.heat) {
-        return h;
-    }
-    if lv.block_tagged(under, "create:passive_boiler_heaters") {
-        // BlockHelper.isNotUnheated: an unlit campfire is no heater.
-        if lv.property(under, "lit").as_deref() != Some("false") {
-            return Heat::Smouldering;
-        }
-    }
-    Heat::None
+    // Not only a blaze burner: any block with Create's `blaze` property heats by it.
+    let blaze = lv
+        .property(under, "blaze")
+        .as_deref()
+        .and_then(Heat::from_name);
+    // `BlockHelper.isNotUnheated` reads a campfire's `lit`, and only a campfire's.
+    let campfire_lit = if lv.block_tagged(under, "minecraft:campfires") {
+        lv.property(under, "lit").map(|lit| lit != "false")
+    } else {
+        None
+    };
+    basin::heat_of(
+        blaze,
+        lv.block_tagged(under, "create:passive_boiler_heaters"),
+        campfire_lit,
+    )
 }
 
 /// Whether the block at `p` is a basin.
@@ -1101,4 +1107,58 @@ pub fn feed_burner(
         crate::glue::server::update_all(),
     );
     Some(remainder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::TestServer;
+
+    #[test]
+    fn a_basin_reads_a_blaze_property_from_any_block() {
+        let mut s = TestServer::with_states(&[
+            ("mymod:heater[blaze=kindled]", 0),
+            ("mymod:heater[blaze=none]", 1),
+        ]);
+        let basin = [0, 65, 0];
+        let under = [0, 64, 0];
+        for (state, heat) in [
+            ("mymod:heater[blaze=kindled]", Heat::Kindled),
+            ("mymod:heater[blaze=none]", Heat::None),
+        ] {
+            s.place(under, state);
+            assert_eq!(basin_heat(&s.level(), basin), heat, "{state}");
+        }
+    }
+
+    /// A `blaze` property whose values are not Create's heat levels is not `HEAT_LEVEL`
+    /// (`hasProperty` is false): a passive heater with one smoulders, as any other.
+    #[test]
+    fn a_blaze_property_of_other_values_is_not_a_heat_level() {
+        let mut s = TestServer::with_states(&[("mymod:stove[blaze=on]", 0)]);
+        let basin = [0, 65, 0];
+        s.place([0, 64, 0], "mymod:stove[blaze=on]");
+        assert_eq!(basin_heat(&s.level(), basin), Heat::None);
+        s.tag_block("create:passive_boiler_heaters", "mymod:stove[blaze=on]");
+        assert_eq!(basin_heat(&s.level(), basin), Heat::Smouldering);
+    }
+
+    #[test]
+    fn a_passive_heaters_campfire_lit_is_read_only_on_a_campfire() {
+        let mut s = TestServer::with_states(&[
+            ("mymod:campfire[lit=true]", 0),
+            ("mymod:campfire[lit=false]", 1),
+        ]);
+        s.tag_block("create:passive_boiler_heaters", "mymod:campfire[lit=true]");
+        let basin = [0, 65, 0];
+        let under = [0, 64, 0];
+        s.place(under, "mymod:campfire[lit=false]");
+        assert_eq!(
+            basin_heat(&s.level(), basin),
+            Heat::Smouldering,
+            "a heater that is no campfire is not put out by its lit"
+        );
+        s.tag_block("minecraft:campfires", "mymod:campfire[lit=true]");
+        assert_eq!(basin_heat(&s.level(), basin), Heat::None);
+    }
 }

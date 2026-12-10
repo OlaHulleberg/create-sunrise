@@ -13,6 +13,58 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## Heat under a basin from any block's `blaze` property (branch `fix/basin-heat`)
+
+`BasinBlockEntity.getHeatLevelOf` takes `BlazeBurnerBlock.HEAT_LEVEL` from any block state that has it, then a
+`#create:passive_boiler_heaters` block that `BlockHelper.isNotUnheated` says is not out (an unlit campfire). The port
+read heat only through its own state table, so a heater from another mod gave a basin no heat.
+
+The rule is now `create_engine::basin::heat_of` (with `not_unheated`), and the glue reads the `blaze` property of any
+block and a campfire's `lit` only on `#minecraft:campfires`. `Heat::from_name` is shared with the kinetic part table
+and the fan catalyst read, and `not_unheated` now also serves the boiler heater lookup, which read `lit` on any
+passive heater and ignored a `blaze=none`. A `blaze` property whose values are not Create's heat levels is not
+`HEAT_LEVEL` (`hasProperty` is false), so it is read as none and a passive heater with it smoulders. Nothing else
+reads a basin's heat (`getHeatLevel` feeds only `BasinRecipe.apply`'s `HeatCondition`), and no other mod's block can
+act as Create's blaze burner (`acts_as` takes kinetic blocks and machines), so the property is the only way in.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (636 glue tests: the basin's three new tests place a non-Create block with `blaze`, a tagged campfire, and a tagged block whose `blaze` has other values in a test level; the boiler's reads a passive heater's `blaze` and a campfire's `lit`) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1522 engine tests: 2 new for `heat_of`/`not_unheated` and `Heat::from_name`'s round trip) |
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+
+With main's `basin_heat` and `boiler_heater` put back, three of the four glue tests fail; the fourth (another
+mod's own `blaze` values) passes on both, as a guard.
+
+In game on Dev `814d486`, the probe `create-api-probes/basin-heat`: `apiprobe:liquid_burner` has Create's `blaze`
+property and `apiprobe:stove` a `lit` (no campfire); the world pack `apiprobe_tags` puts both in
+`#create:passive_boiler_heaters`. Six mixers at 64 rpm over basins over a liquid burner, copper and zinc dropped
+in each (cobblestone in one), and a 2x2x3 boiler with one engine whose heater changes every 100 ticks; the
+basins' contents, the tank's `BoilerState` and the engine shaft's speed are read from the server.
+
+| Under the basin / boiler | Java | Main | This branch: single player, reopened, dedicated server, server restarted |
+|---|---|---|---|
+| Basin: `blaze=kindled` | brass | none | 2 brass ingots |
+| Basin: `blaze=seething`, cobblestone | lava (superheated) | none | 50 mB lava |
+| Basin: `blaze=none`, then `kindled` and two more ingots | none, then brass | none | none, then 4 brass ingots |
+| Basin: `blaze=fading` | brass | none | 2 brass ingots |
+| Basin: `blaze=smouldering` | none | none | none |
+| Basin: `blaze=seething` | brass | none | 2 brass ingots |
+| Boiler: `stove[lit=false]` (tagged, no campfire) | passive | none | passive, 16 rpm |
+| Boiler: `stove[lit=true]` | passive | passive | passive, 16 rpm |
+| Boiler: `campfire[lit=false]` | none | none | none |
+| Boiler: `campfire[lit=true]` | passive | passive | passive, 16 rpm |
+| Boiler: `liquid_burner[blaze=none]` (tagged) | none | passive | none |
+| Boiler: `liquid_burner[blaze=kindled]` (tagged) | passive | passive | passive, 16 rpm |
+
+Reopened in single player and restarted on the server (the probe building nothing), the basins kept their results
+and the boiler read passive at once. The dedicated server was a `native-build --server-output` export run by
+`sunrise-server` (offline, port 25592), the pack in the world's `datapacks/` before its first start, joined by a
+separate client with its own game folder and control socket (it drew the rig). No errors in either log beyond the
+headless machine's (no narrator library). Logs in `create-api-probes`: `basin2-fix-sp.log`,
+`basin2-fix-sp-reopen.log`, `basin3-main-sp.log`, `basinds-server-1.log`, `basinds-server-2.log`.
+
 ## Addon API: per-face ratios and chain drives (branch `addon-api-ratios`), in game on Dev `814d486`
 
 `create::api::kinetics` gets `Rotation::Faces` (built with `Rotation::faces(|from, to| ratio)`), a ratio for every

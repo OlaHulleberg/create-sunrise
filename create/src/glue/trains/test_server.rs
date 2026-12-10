@@ -1209,6 +1209,10 @@ impl LevelChunksBackendMut for TestServer {
 }
 
 impl LevelBlocksBackend for TestServer {
+    fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+        self.level_block_state(level, pos).map(|s| s.block())
+    }
+
     fn level_block_state(&self, _: LevelRef, pos: [i32; 3]) -> Option<BlockState> {
         self.blocks.get(&pos).copied().or(self.fill)
     }

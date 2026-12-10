@@ -125,6 +125,29 @@ impl HeatReq {
     }
 }
 
+/// `BlockHelper.isNotUnheated`: a campfire with its `lit` is out when unlit, and a block with
+/// Create's `blaze` property is out at `none`; anything else is not unheated.
+pub fn not_unheated(campfire_lit: Option<bool>, blaze: Option<Heat>) -> bool {
+    if let Some(lit) = campfire_lit {
+        return lit;
+    }
+    blaze.is_none_or(|heat| heat != Heat::None)
+}
+
+/// `BasinBlockEntity.getHeatLevelOf` from what the glue read of the block under the basin: a
+/// `blaze` property (`BlazeBurnerBlock.HEAT_LEVEL`, any block's) gives its heat; else a passive
+/// boiler heater smoulders unless `BlockHelper.isNotUnheated` says it is out, which for a
+/// campfire is its `lit`.
+pub fn heat_of(blaze: Option<Heat>, passive_heater: bool, campfire_lit: Option<bool>) -> Heat {
+    if let Some(heat) = blaze {
+        return heat;
+    }
+    if passive_heater && not_unheated(campfire_lit, blaze) {
+        return Heat::Smouldering;
+    }
+    Heat::None
+}
+
 /// A basin recipe: one item per ingredient, its results and time, and the heat it needs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
@@ -1373,5 +1396,46 @@ mod admits_tests {
         let mut out = [None, None];
         assert_eq!(fill_variety(&mut out, Fluid::Honey, 1500), 1500);
         assert_eq!(out, [Some((Fluid::Honey, 1000)), Some((Fluid::Honey, 500))]);
+    }
+
+    #[test]
+    fn heat_below_a_basin_is_any_blocks_blaze_property_then_a_passive_heater() {
+        // Any block's `blaze`, even when it is also in the passive heater tag.
+        assert_eq!(
+            heat_of(Some(Heat::Kindled), true, Some(true)),
+            Heat::Kindled
+        );
+        assert_eq!(heat_of(Some(Heat::None), true, Some(true)), Heat::None);
+        // A passive heater smoulders, unless it is a campfire that is out.
+        assert_eq!(heat_of(None, true, None), Heat::Smouldering);
+        assert_eq!(heat_of(None, true, Some(true)), Heat::Smouldering);
+        assert_eq!(heat_of(None, true, Some(false)), Heat::None);
+        assert_eq!(heat_of(None, false, Some(true)), Heat::None);
+        // `BlockHelper.isNotUnheated`: a campfire's lit wins over a blaze property, and a
+        // `blaze` of `none` is unheated.
+        assert!(!not_unheated(None, Some(Heat::None)));
+        assert!(not_unheated(None, Some(Heat::Smouldering)));
+        assert!(not_unheated(Some(true), Some(Heat::None)));
+        assert!(!not_unheated(Some(false), Some(Heat::Kindled)));
+        assert!(not_unheated(None, None));
+    }
+
+    #[test]
+    fn a_blaze_property_names_create_s_heats_and_nothing_else() {
+        assert_eq!(Heat::from_name("none"), Some(Heat::None));
+        assert_eq!(Heat::from_name("smouldering"), Some(Heat::Smouldering));
+        assert_eq!(Heat::from_name("fading"), Some(Heat::Fading));
+        assert_eq!(Heat::from_name("kindled"), Some(Heat::Kindled));
+        assert_eq!(Heat::from_name("seething"), Some(Heat::Seething));
+        assert_eq!(Heat::from_name("hot"), None);
+        for heat in [
+            Heat::None,
+            Heat::Smouldering,
+            Heat::Fading,
+            Heat::Kindled,
+            Heat::Seething,
+        ] {
+            assert_eq!(Heat::from_name(crate::burner::heat_name(heat)), Some(heat));
+        }
     }
 }

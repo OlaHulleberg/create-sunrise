@@ -25,6 +25,20 @@ pub enum Heat {
     Seething,
 }
 
+impl Heat {
+    /// The heat a `blaze` property value names.
+    pub fn from_name(name: &str) -> Option<Heat> {
+        Some(match name {
+            "none" => Heat::None,
+            "smouldering" => Heat::Smouldering,
+            "fading" => Heat::Fading,
+            "kindled" => Heat::Kindled,
+            "seething" => Heat::Seething,
+            _ => return None,
+        })
+    }
+}
+
 /// What lies at a block of the current, as `isValidAt` reads it: the catalyst fluid tags, the
 /// catalyst block tags, and the state properties they look at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
