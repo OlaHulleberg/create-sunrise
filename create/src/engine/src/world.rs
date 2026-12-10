@@ -6519,7 +6519,7 @@ impl CreateWorld {
 
     /// The heat of each block under the boiler at `tank` (`updateTemperature`, `notifyUpdate`
     /// when it changed); its engines follow.
-    pub fn set_boiler_heat(&mut self, dim: usize, tank: [i32; 3], heats: &[i32]) {
+    pub fn set_boiler_heat(&mut self, dim: usize, tank: [i32; 3], heats: &[f32]) {
         let Some(b) = self.dims[dim].boilers.get_mut(&tank) else {
             return;
         };
@@ -12600,7 +12600,7 @@ mod tests {
         assert_eq!(w.shaft_changes(0), vec![(shaft, true)]);
         w.block_changed(0, shaft, 12, 13);
         assert_eq!(w.take_heat_checks(0), vec![(tank, 1)]);
-        w.set_boiler_heat(0, tank, &[2]);
+        w.set_boiler_heat(0, tank, &[2.0]);
         assert!(w.take_heat_checks(0).is_empty());
         // A neighbour update of the tank, from any side, reads no heat (only `updateShape` from
         // below does).
@@ -12656,7 +12656,7 @@ mod tests {
         w.set_boiler_heat(0, tank, &[]);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, shaft), Some(0.0));
-        w.set_boiler_heat(0, tank, &[2]);
+        w.set_boiler_heat(0, tank, &[2.0]);
         // Broken: the boiler goes, the shaft is a plain one again.
         w.block_changed(0, engine, 11, 0);
         w.tick(0, &mut Vec::new());
@@ -12706,7 +12706,7 @@ mod tests {
         assert!(w.take_sound_checks(0).contains(&whistle));
         // Unheated: silent. A passive heater under it: it sounds; its heat changing tells it.
         assert!(!crate::whistle::sounds(true, w.whistle_boiler(0, whistle)));
-        w.set_boiler_heat(0, tank, &[crate::steam::PASSIVE_HEAT]);
+        w.set_boiler_heat(0, tank, &[crate::steam::PASSIVE_HEAT as f32]);
         assert_eq!(w.take_sound_checks(0), vec![whistle]);
         assert!(crate::whistle::sounds(true, w.whistle_boiler(0, whistle)));
         // An extension placed on it: its pitch is counted again.
@@ -13089,7 +13089,7 @@ mod tests {
         w.block_changed(0, shaft, 12, 13);
         // Heat from the four burners under it.
         assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
-        w.set_boiler_heat(0, c, &[1, 1, 1, 1]);
+        w.set_boiler_heat(0, c, &[1.0, 1.0, 1.0, 1.0]);
         // 50 mB of water into any of its blocks: 10 mB a tick, level 1 (a 4-block tank's most).
         assert_eq!(
             w.fill_boiler(0, [1, 0, 0], crate::tank::Fluid::Water, 50),
@@ -13111,7 +13111,7 @@ mod tests {
         );
         assert_eq!(w.dims[0].boilers[&[1, 0, 1]].size, 1);
         assert_eq!(w.take_heat_checks(0), vec![([1, 0, 1], 1)]);
-        w.set_boiler_heat(0, [1, 0, 1], &[1]);
+        w.set_boiler_heat(0, [1, 0, 1], &[1.0]);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, shaft), Some(0.0));
         assert_eq!(w.dims[0].shaft_engine.get(&shaft), Some(&engine));
@@ -13485,7 +13485,7 @@ mod tests {
         let changes = w.shaft_changes(0);
         assert_eq!(changes, vec![(shaft, true)]);
         w.block_changed(0, shaft, 12, 13);
-        w.set_boiler_heat(0, c, &[1, 1, 1, 1]);
+        w.set_boiler_heat(0, c, &[1.0, 1.0, 1.0, 1.0]);
         w.fill_boiler(0, [1, 0, 0], crate::tank::Fluid::Water, 50);
         w.tick_boilers(0);
         w.tick(0, &mut Vec::new());
@@ -13588,9 +13588,9 @@ mod tests {
         w.dims[0].boiler_checks.push(c);
         w.evaluate_boilers(0);
         assert!(w.take_unsaved(0).is_empty(), "the same engines");
-        w.set_boiler_heat(0, c, &[1, 1, 1, 1]);
+        w.set_boiler_heat(0, c, &[1.0, 1.0, 1.0, 1.0]);
         assert_eq!(w.take_unsaved(0), [(0, 0)]);
-        w.set_boiler_heat(0, c, &[1, 1, 1, 1]);
+        w.set_boiler_heat(0, c, &[1.0, 1.0, 1.0, 1.0]);
         assert!(w.take_unsaved(0).is_empty(), "the same heat");
         w.fill_boiler(0, [1, 0, 0], crate::tank::Fluid::Water, 50);
         w.tick_boilers(0);
