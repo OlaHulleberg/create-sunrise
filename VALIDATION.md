@@ -17,9 +17,10 @@ the builds named in their headings.
 
 `create::api::processing::register_belt_processing(block, f)` makes another mod's block a machine over the belt
 segment or depot two below it, as Create's press, deployer and spout are (`BeltProcessingBehaviour`). `f` gets a
-`ProcessingQuery` (the stack as the game holds it, the space, the block's position, the level and host, and `locked`:
-`handleHeldItem` rather than `handleReceivedItem`) and answers `Process::Pass`, `Hold`, `Remove` or
-`Convert { held, outputs }`. Checked against Create's source at the pin, `b62e837`:
+`&mut ProcessingQuery` (the stack as the game holds it, the space, the block's position, the level, the host, `host_mut`
+to change the machine's own state, and `locked`: `handleHeldItem` rather than `handleReceivedItem`) and answers
+`Process::Pass`, `Hold`, `Remove` or `Process::convert(held, outputs)`. Checked against Create's source at the pin,
+`b62e837`:
 
 | Upstream (at `b62e837`) | What the port does for another mod's machine |
 |---|---|
@@ -31,13 +32,17 @@ segment or depot two below it, as Create's press, deployer and spout are (`BeltP
 | `DepotBehaviour.tick`: `heldItem.locked = result == HOLD` | **Fixed:** a `Pass` for a held stack left it locked; a `Hold` also moved it to the centre. Now only the lock changes |
 | `DepotBehaviour.applyToAllItems`: the held output, else the first output, becomes the held stack (`setCenteredHeldItem`); the others go into the output slots (`insertItemStacked`), the rest dropped half a block above | **Fixed:** with no held output the depot was left empty and every output went into the slots. The rule is now the engine's `depot::convert`; stacks are named with their components, so a named or enchanted output stacks only with its like |
 | The stack a callback sees is the `TransportedItemStack`'s, with all its components | **Fixed:** a belt stack was rebuilt without its sequenced-assembly progress; now `belt_stack`, and outputs come back through `belt_name` |
+| The callbacks change their machine's state as they answer (`BeltPressingCallbacks` calls the press's `start`; the spout and deployer set theirs) | Review: the function gets `&mut ProcessingQuery` with `host_mut()`; what it changes is in place before its answer applies. A depot answer is not applied if the depot no longer holds the stack it was asked about (Java's `applyToAllItems` would find no `heldItem`) |
+| `TransportedItemStack` and the depot's `heldItem` hold any count | Review: a returned stack was cut to 255. Now split: on a belt into belt items of 255, pieces of `held` past the first staying as it does; on a depot into stacks of the item's stack size, which its slots hold (a bigger held stack was refused by the slot, so the whole conversion was lost), the rest with the outputs |
+| A block acting as Create's press is Create's press (`acts_as`) | Review: `register_belt_processing` refuses it (`ActsAsCreate`), and `acts_as` refuses a registered machine |
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #832 (`5619eb1b`): 634 glue tests. New: a registered block found and replaced; ids refused |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #834 (`e4d2d584`): 639 glue tests. New: a registered block found and replaced; ids refused; a machine changes its own state as it answers, and the answer applies after; an answer for a stack the machine took out of the depot through `ITEMS` is not applied; a belt stack of 300 comes back as 255 held, 45 beside it and the outputs; pieces of at most 255; `Process::convert`; `acts_as` and `register_belt_processing` refuse each other's blocks |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1522 + 1. New: a conversion as a stack arrives reaches it near the centre and only holds it farther out; a depot conversion holds the held output else the first, stacks the rest, drops what doesn't fit, and leaves an unchanged result alone |
 | Old code | The new belt test with the fix taken out | Fails: the stack is held, not converted |
+| Old code | The review's tests with the depot re-check taken out, and with the 255 clamp put back | Each fails: the `Hold` locks a stack that is gone; the belt gets 255 iron and the nugget, not 300 |
 | `create/` | `cargo sunrise-mod check` | Pass (`Made for 814d486`, the same warnings as main) |
 | `tools/create-fuzz/rust` | fmt, clippy, `cargo test --locked` | Pass: 173 + 1 |
 | Probe mod (`belt-processing`) | `cargo sunrise-mod check --with create` | Pass |
@@ -67,6 +72,10 @@ phase drops an iron ingot (two for `press`) on the belt's start and on the depot
 | `instant` on the 256 rpm belt (0.533 of a block a tick, past .51) | Asked as it arrived, answered `Convert`, but too far from the centre: only held. The next tick, asked held, converted; the nugget passed: 1 nugget in that chest | | The same |
 | Survival: the energiser placed by a player's hand (`sunrise-ctl place`, a stone beside the space to place against), its default `mode=pass` | Placed at t=2213; the ingot dropped then asked once and passed: 1 iron in the chest | | The same, placed by the client that joined (not an operator) |
 | `hold`, then reopened / server restarted with the world kept | Asked held from the first tick, the ingot still at the middle | Locked, asked held | The same; the client that rejoined sees the ingot at the middle |
+| Review: `charge` holds an iron ingot and sets its own block to `mode=charged` through `host_mut`; `charged` turns it into a nugget and sets `mode=charge` back | Held, then converted the next tick; the mode flipped both times (`set_block` `Ok(true)`); 1 nugget in the chest | The same: the nugget held, then passed | The same |
+| Review: `take` takes the depot's stack out through its `ITEMS` handler, then answers a nugget for it | | Took 1 iron; no nugget: the answer was not applied, the depot empty | The same |
+| Review: `heap` answers 300 iron held and a nugget, once | 255 iron held at the centre, 45 beside it and the nugget as outputs, all passed on and queued at the belt's end (the hopper replaced by stone); the hopper drained them into the chest after | 64 iron held, 64, 64, 64 and 44 iron and the nugget in the output slots: all 300 kept | The same |
+| Review: then `hold`, reopened / restarted | The belt's stacks of 255 and 45 came back and went on into the chest | Locked, asked held from the first tick | The same |
 | The client | | | Never asked: processing runs on the server |
 
 No loose items were left in any phase, and no errors in the logs apart from the headless machine's (no narrator). The
@@ -75,7 +84,12 @@ probe's block has no texture of its own, so the checks are the logged asks and r
 `run-V6-belt-ds-restart-server.log`, `run-V6-belt-ds-restart-client.log`; the `relay`, 256 rpm and survival phases
 in `run-V7-belt-sp-extra.log` (and `-placer.log`), `run-V8-belt-sp-extra-reopen.log`,
 `run-V9-belt-ds-extra-{server,client,placer}.log` and `run-V10-belt-ds-extra-restart-{server,client}.log`;
-screenshots `belt-sp-reopen.png`, `belt-ds-held.png`, `belt-ds-restart.png`. Earlier runs `V0` to `V2` fixed the
+screenshots `belt-sp-reopen.png`, `belt-ds-held.png`, `belt-ds-restart.png`. The review's phases:
+`run-X2-belt-sp-review.log` (and `-placer.log`), `run-X3-belt-sp-review-reopen.log`,
+`run-X4-belt-ds-review-{server,client,placer}.log`, `run-X5-belt-ds-review-restart-{server,client}.log`, screenshot
+`belt-ds-review.png` (the 255 and 45 stacks queued on the belt). `run-X1-belt-sp-review-depot-heap-dropped.log` is the
+first run, in which the depot's slot refused a held stack of 255 and the conversion was lost; that found the depot's
+stack-size split. Earlier runs `V0` to `V2` fixed the
 probe's rig (a motor turning the belt the wrong way, then a hopper too slow for an open end), and `W0`, `W1` the
 probe's extra phases (a `relay` that started again each time the depot let the stack go, as Java's depot would ask it
 too; the stone to place against out of the player's sight), not the branch.
