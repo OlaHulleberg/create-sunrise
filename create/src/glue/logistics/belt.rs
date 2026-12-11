@@ -1337,12 +1337,12 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         locked: bool,
     ) -> Option<belt::Process> {
         let at = self.at(segment);
-        // `getBeltProcessingAtSegment`: none, and nothing acts. Another mod's registered
-        // machine (`create::api::processing`) counts as one.
+        // `getBeltProcessingAtSegment`: none, and nothing acts.
         let above_pos = [at[0], at[1] + 2, at[2]];
         let above = self.lv.info(above_pos).map(|(b, _)| b);
-        let addon = crate::glue::processing::addon::is_processing(self.lv, above_pos);
-        if !above.is_some_and(belt::processes_below) && !addon {
+        if !above.is_some_and(belt::processes_below)
+            && !crate::glue::processing::addon::is_processing(self.lv, above_pos)
+        {
             return None;
         }
         if !locked && self.lv.processing_blocked(at) {

@@ -316,6 +316,8 @@ pub(in crate::glue) struct TestServer {
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
+    /// The block entities whose own item slots read as their container's ([`Self::container`]).
+    containers: HashSet<[i32; 3]>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -394,6 +396,7 @@ impl TestServer {
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             entity_kinds: HashMap::new(),
+            containers: HashSet::new(),
             held_notices: None,
             standing: Vec::new(),
             spectators: Vec::new(),
@@ -605,6 +608,36 @@ impl TestServer {
             .unwrap()
             .slots[299] = Some(stack.clone());
         stack
+    }
+
+    /// The block of state `name` at `pos`, its block entity's own `slots` item slots empty
+    /// (read, not written, through the block entity: the fake's transactions don't write them).
+    pub(in crate::glue) fn container(&mut self, pos: [i32; 3], name: &str, slots: usize) {
+        self.place(pos, name);
+        self.fake.level.block_entity(pos).with_items(slots);
+        self.containers.insert(pos);
+    }
+
+    /// Puts `stack` in slot `slot` of the block entity at `pos`.
+    pub(in crate::glue) fn put_slot(
+        &mut self,
+        pos: [i32; 3],
+        slot: usize,
+        stack: Option<ItemStack>,
+    ) {
+        self.fake
+            .level
+            .block_entity(pos)
+            .items
+            .as_mut()
+            .unwrap()
+            .slots[slot] = stack;
+    }
+
+    /// `count` of the item `id`, one of the items the fake game knows.
+    pub(in crate::glue) fn stack(&self, id: &str, count: u32) -> ItemStack {
+        let item = self.item_key(&Identifier::parse(id).unwrap()).unwrap();
+        ItemStack::new(item, count).unwrap()
     }
 
     pub(in crate::glue) fn barrel_slot(&self, pos: [i32; 3]) -> Option<&ItemStack> {
@@ -1128,13 +1161,32 @@ impl BlockEntitiesBackend for TestServer {
         self.entity_data.get(&entity.fields().position).cloned()
     }
 
-    /// A Create block entity of the fake level declares no item slots.
+    /// A Create block entity of the fake level declares no item slots, but those a test made
+    /// with [`TestServer::container`], whose slots are its container's.
     fn block_entity_item_slot(
         &self,
-        _: BlockEntityRef,
-        _: u32,
+        entity: BlockEntityRef,
+        slot: u32,
     ) -> Result<Option<ItemStack>, crate::platform::BlockEntityItemError> {
-        Err(crate::platform::BlockEntityItemError::Unavailable)
+        use crate::platform::BlockEntityItemError;
+        let pos = entity.fields().position;
+        if !self.containers.contains(&pos) {
+            return Err(BlockEntityItemError::Unavailable);
+        }
+        let slots = &self
+            .fake
+            .level
+            .block_entity_at(pos)
+            .and_then(|e| e.items.as_ref())
+            .ok_or(BlockEntityItemError::Stale)?
+            .slots;
+        slots
+            .get(slot as usize)
+            .cloned()
+            .ok_or(BlockEntityItemError::SlotOutOfBounds {
+                slot,
+                slots: slots.len() as u32,
+            })
     }
 }
 

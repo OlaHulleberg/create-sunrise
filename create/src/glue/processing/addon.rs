@@ -60,17 +60,34 @@ pub fn is_processing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 
 /// Asks the registered block at `above` about `stack` on the space at `pos`: the item as the
 /// game holds it, and whether it is held there (`handleHeldItem`) or arriving
-/// (`handleReceivedItem`). `None` when no block is registered there.
+/// (`handleReceivedItem`). `None` when no block is registered there. The function may change
+/// the level (its block entity, as Create's callbacks change their machine's state).
 fn ask(
-    lv: &ServerLevel<'_>,
+    lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     above: [i32; 3],
     stack: ItemStack,
     locked: bool,
 ) -> Option<Process> {
     let f = processor_at(lv, above)?;
-    let query = ProcessingQuery::new(&*lv.host, lv.level, pos, above, stack, locked);
-    Some(f(&query))
+    let mut query = ProcessingQuery::new(&mut *lv.host, lv.level, pos, above, stack, locked);
+    Some(f(&mut query))
+}
+
+/// `stack` in pieces of at most 255, the most one belt item counts (the whole stack when it
+/// fits, as any stack of an item's at most 99 does).
+fn pieces(stack: &ItemStack) -> Vec<ItemStack> {
+    let mut out = Vec::new();
+    let mut left = stack.count();
+    while left > 0 {
+        let n = left.min(u32::from(u8::MAX));
+        match items::with_count(stack, n) {
+            Some(piece) => out.push(piece),
+            None => break,
+        }
+        left -= n;
+    }
+    out
 }
 
 /// The angle a machine's output comes to rest at: 180 for an upright item, else a random one
@@ -98,7 +115,7 @@ fn belt_copy(lv: &ServerLevel<'_>, base: &belt::Item, stack: &ItemStack) -> belt
 /// The belt segment at `at` under another mod's registered block: its answer, in the engine's
 /// terms. Called after Create's subsystems found nothing.
 pub fn belt_process(
-    lv: &ServerLevel<'_>,
+    lv: &mut ServerLevel<'_>,
     at: [i32; 3],
     above: [i32; 3],
     item: &belt::Item,
@@ -122,18 +139,22 @@ pub fn belt_process(
         {
             belt::Process::Hold
         }
-        Process::Convert { held, outputs } => belt::Process::Convert {
-            held: held.map(|s| belt_copy(lv, item, &s)),
-            outputs: outputs
-                .iter()
-                .map(|s| {
-                    let mut o = belt_copy(lv, item, s);
-                    o.locked = true;
-                    o.angle = output_angle(lv, at, &o.item);
-                    o
-                })
-                .collect(),
-        },
+        Process::Convert { held, outputs } => {
+            // Past its first piece, `held` stays where the item was, unlocked, as `held` does.
+            let mut held = held.iter().flat_map(pieces);
+            let first = held.next().map(|s| belt_copy(lv, item, &s));
+            let mut out: Vec<_> = held.map(|s| belt_copy(lv, item, &s)).collect();
+            for s in outputs.iter().flat_map(pieces) {
+                let mut o = belt_copy(lv, item, &s);
+                o.locked = true;
+                o.angle = output_angle(lv, at, &o.item);
+                out.push(o);
+            }
+            belt::Process::Convert {
+                held: first,
+                outputs: out,
+            }
+        }
     })
 }
 
@@ -155,9 +176,21 @@ pub fn depot_process(lv: &mut ServerLevel<'_>, pos: [i32; 3], above: [i32; 3]) {
     let Some(stack) = lv.slot(pos, 0) else {
         return;
     };
+    let state = lv.block_state(pos);
     let Some(answer) = ask(lv, pos, above, stack.clone(), held.locked) else {
         return;
     };
+    // The function may have changed the level: its answer is for the depot and stack it was
+    // asked about, and is not applied to another.
+    let unchanged = lv.block_state(pos) == state
+        && with_world(|w| w.dims[dim].depots.get(&pos).copied().flatten()).flatten() == Some(held)
+        && lv.slot(pos, 0).is_some_and(|now| {
+            now.count() == stack.count()
+                && items::key_of(&*lv.host, &now) == items::key_of(&*lv.host, &stack)
+        });
+    if !unchanged {
+        return;
+    }
     // `heldItem.locked = result == HOLD`; a conversion is followed by HOLD.
     let lock = |locked: bool| {
         if locked == held.locked {
@@ -207,10 +240,17 @@ fn convert_on_depot(
         .iter()
         .map(|s| s.as_ref().map(name))
         .collect();
+    // Past its first piece, `held` goes with the outputs.
+    let mut held = held.iter().flat_map(pieces);
+    let first = held.next();
+    let outputs: Vec<_> = held
+        .chain(outputs.iter().flat_map(pieces))
+        .map(|s| name(&s))
+        .collect();
     let Some(c) = depot::convert(
         &name(stack),
-        held.as_ref().map(name),
-        outputs.iter().map(name).collect(),
+        first.as_ref().map(name),
+        outputs,
         &buffer,
         |id| items::stack_limit(host, id),
     ) else {
@@ -254,5 +294,162 @@ fn convert_on_depot(
     ];
     for (id, n) in c.dropped {
         lv.spawn_items(at, &id, u32::from(n));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::processing::register_belt_processing;
+    use crate::glue::server::update_all;
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::BlockState;
+    use std::sync::OnceLock;
+
+    const DEPOT: [i32; 3] = [0, 64, 0];
+    const MACHINE: [i32; 3] = [0, 66, 0];
+    const IDLE: &str = "mymod:energiser[lit=false]";
+    const LIT: &str = "mymod:energiser[lit=true]";
+    const DIAMOND: &str = "minecraft:diamond";
+    const COAL: &str = "minecraft:coal";
+
+    /// The state a test's machine writes.
+    static WRITES: OnceLock<BlockState> = OnceLock::new();
+
+    /// The level: `mymod:energiser`, doing `f`, at [`MACHINE`] over [`DEPOT`]; there, a depot
+    /// holding `count` diamonds, unlocked.
+    fn machine(f: ProcessFn, count: u32, test: impl FnOnce(&mut TestServer)) {
+        let extra = [("create:depot", 0), (IDLE, 0), (LIT, 1)];
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+            r.block_key("mymod:energiser");
+        });
+        with_test_world(world, || {
+            register_belt_processing("mymod:energiser", f).unwrap();
+            s.hollow.insert(s.state(AIR));
+            s.place(MACHINE, IDLE);
+            s.container(DEPOT, "create:depot", depot::SLOTS);
+            s.put_slot(DEPOT, 0, Some(s.stack(DIAMOND, count)));
+            with_world(|w| {
+                w.dims[0]
+                    .depots
+                    .insert(DEPOT, Some(depot::Held::new(0, false)))
+            });
+            test(&mut s);
+        });
+    }
+
+    /// Writes [`WRITES`] at `at` through the query's server.
+    fn write(q: &mut ProcessingQuery<'_>, at: [i32; 3]) {
+        let level = q.level();
+        let state = *WRITES.get().unwrap();
+        assert_eq!(
+            level.set_block(q.host_mut(), at, state, update_all()),
+            Ok(true)
+        );
+    }
+
+    /// Lights up as it starts work on what it is asked about, and holds it.
+    fn light_up(q: &mut ProcessingQuery<'_>) -> Process {
+        let at = q.block_pos();
+        write(q, at);
+        Process::Hold
+    }
+
+    #[test]
+    fn a_machine_changes_its_own_state_as_it_answers() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_machine_changes_its_own_state_as_it_answers",
+            || {
+                machine(light_up, 1, |s| {
+                    WRITES.set(s.state(LIT)).unwrap();
+                    depot_process(&mut s.level(), DEPOT, MACHINE);
+                    assert_eq!(s.blocks[&MACHINE], s.state(LIT));
+                    // Its answer is applied after: the stack is held.
+                    let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
+                    assert!(held.unwrap().locked);
+                });
+            },
+        );
+    }
+
+    /// Takes the depot's stack out through its `ITEMS` handler, as a machine pulling its input
+    /// in, and still answers `Hold` for it.
+    fn take_it(q: &mut ProcessingQuery<'_>) -> Process {
+        use crate::platform::{HostTransaction as _, ITEMS};
+        let (level, at) = (q.level(), q.pos());
+        let host = q.host_mut();
+        let from = level.capability(host, &ITEMS, at, None).unwrap();
+        let resource = from.resource(host, 0).unwrap();
+        let taken = host.transaction(|host, tx| from.extract_at(host, tx, 0, &resource, 64));
+        assert_eq!(taken, Ok(1));
+        Process::Hold
+    }
+
+    #[test]
+    fn an_answer_is_not_applied_to_a_stack_the_machine_took() {
+        isolated_assembly(
+            "glue::processing::addon::tests::an_answer_is_not_applied_to_a_stack_the_machine_took",
+            || {
+                machine(take_it, 1, |s| {
+                    depot_process(&mut s.level(), DEPOT, MACHINE);
+                    assert_eq!(items::slot(&s.level(), DEPOT, 0), None);
+                    // The `Hold` was for the diamond: nothing it held is locked.
+                    let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
+                    assert!(!held.unwrap().locked);
+                });
+            },
+        );
+    }
+
+    /// Keeps 300 diamonds and puts out a coal: more than one belt item counts.
+    fn heap(q: &mut ProcessingQuery<'_>) -> Process {
+        let held = items::with_count(q.item(), 300);
+        let coal = items::stack_of(q.host(), COAL, 1);
+        Process::convert(held, coal.into_iter().collect())
+    }
+
+    #[test]
+    fn a_belt_stack_of_more_than_255_is_split_not_cut() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_belt_stack_of_more_than_255_is_split_not_cut",
+            || {
+                machine(heap, 1, |s| {
+                    let item = belt::Item::new(DIAMOND, 1, 90, false);
+                    let at = [0, 64, 0];
+                    let answer = belt_process(&mut s.level(), at, MACHINE, &item, true);
+                    let Some(belt::Process::Convert { held, outputs }) = answer else {
+                        panic!("{answer:?}");
+                    };
+                    let held = held.unwrap();
+                    assert_eq!((held.item.as_str(), held.count), (DIAMOND, 255));
+                    assert!(!held.locked);
+                    // The rest of the held stack stays as held does; the coal is an output.
+                    let out: Vec<_> = outputs
+                        .iter()
+                        .map(|o| (o.item.as_str(), o.count, o.locked))
+                        .collect();
+                    assert_eq!(out, [(DIAMOND, 45, false), (COAL, 1, true)]);
+                    assert_eq!(outputs[0].angle, 90);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_stack_is_cut_into_pieces_of_at_most_255() {
+        let (s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            let counts = |n| {
+                pieces(&s.stack(DIAMOND, n))
+                    .iter()
+                    .map(ItemStack::count)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(counts(5), [5]);
+            assert_eq!(counts(255), [255]);
+            assert_eq!(counts(256), [255, 1]);
+            assert_eq!(counts(600), [255, 255, 90]);
+        });
     }
 }

@@ -31,18 +31,31 @@ pub enum Process {
     ///   locked; the other outputs go into its output slots, and what doesn't fit drops above
     ///   it (`DepotBehaviour.applyToAllItems`).
     ///
-    /// `Convert { held: None, outputs: vec![] }` removes the item; one output equal to the item
-    /// with no `held` changes nothing and holds it (`TransportedResult.didntChangeFrom`).
+    /// A stack of more than 255 is split into stacks of 255, the most one belt item holds: the
+    /// pieces of `held` past the first go on as it does (on a depot, into the output slots).
+    ///
+    /// Built with [`Process::convert`]. `convert(None, vec![])` removes the item; one output
+    /// equal to the item with no `held` changes nothing and holds it
+    /// (`TransportedResult.didntChangeFrom`).
+    #[non_exhaustive]
     Convert {
         held: Option<ItemStack>,
         outputs: Vec<ItemStack>,
     },
 }
 
+impl Process {
+    /// [`Process::Convert`]: the item becomes `outputs`, and `held` stays where it was
+    /// (`TransportedResult.convertToAndLeaveHeld`; `convertTo` with no `held`).
+    pub fn convert(held: Option<ItemStack>, outputs: Vec<ItemStack>) -> Self {
+        Self::Convert { held, outputs }
+    }
+}
+
 /// What a processing block is asked: the item on the belt segment or depot two below it.
 #[non_exhaustive]
 pub struct ProcessingQuery<'a> {
-    host: &'a dyn ServerHost,
+    host: &'a mut dyn ServerHost,
     level: LevelRef,
     pos: [i32; 3],
     block_pos: [i32; 3],
@@ -52,7 +65,7 @@ pub struct ProcessingQuery<'a> {
 
 impl<'a> ProcessingQuery<'a> {
     pub(crate) fn new(
-        host: &'a dyn ServerHost,
+        host: &'a mut dyn ServerHost,
         level: LevelRef,
         pos: [i32; 3],
         block_pos: [i32; 3],
@@ -70,7 +83,15 @@ impl<'a> ProcessingQuery<'a> {
     }
 
     /// The server, for the other `create::api` calls.
-    pub fn host(&self) -> &'a dyn ServerHost {
+    pub fn host(&self) -> &dyn ServerHost {
+        self.host
+    }
+
+    /// The server, to change the machine's own state as Create's callbacks do (the press's
+    /// `start`, a deployer's or spout's state): its block entity at [`block_pos`](Self::block_pos),
+    /// say. What it changes is in place before the answer is applied; an answer for a depot that
+    /// no longer holds the item it was asked about is not applied.
+    pub fn host_mut(&mut self) -> &mut dyn ServerHost {
         self.host
     }
 
@@ -102,7 +123,7 @@ impl<'a> ProcessingQuery<'a> {
 }
 
 /// What a processing block does with an item.
-pub type ProcessFn = fn(&ProcessingQuery<'_>) -> Process;
+pub type ProcessFn = fn(&mut ProcessingQuery<'_>) -> Process;
 
 /// Why [`register_belt_processing`] refused a block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +135,9 @@ pub enum RegisterProcessingError {
     /// The block id is in a namespace whose blocks Create or the game already decide
     /// (`create:`, `minecraft:`).
     ReservedNamespace { block: String },
+    /// The block acts as one of Create's ([`acts_as`](super::blocks::acts_as)), whose own
+    /// processing (a press's) is the one it has.
+    ActsAsCreate { block: String },
 }
 
 impl std::fmt::Display for RegisterProcessingError {
@@ -126,6 +150,9 @@ impl std::fmt::Display for RegisterProcessingError {
                     "`{block}` is in a namespace another mod can't register processing in"
                 )
             }
+            Self::ActsAsCreate { block } => {
+                write!(f, "`{block}` acts as one of Create's blocks")
+            }
         }
     }
 }
@@ -135,7 +162,8 @@ impl std::error::Error for RegisterProcessingError {}
 /// Makes `block` a machine over a belt segment or depot: when an item arrives at the space two
 /// below it, or is held there, `process` is asked, after Create's own machines have had their
 /// turn. Its state changes need no call; registering the same block again replaces its
-/// function.
+/// function. A block that acts as one of Create's is refused, and so is `acts_as` for a block
+/// registered here.
 ///
 /// Register on the server, where items move. A block registered on a client too is asked the
 /// same way there, but the client's belt never processes.
@@ -152,6 +180,11 @@ pub fn register_belt_processing(
             block: block.to_owned(),
         },
     })?;
+    if crate::glue::states::is_alias_name(block) {
+        return Err(RegisterProcessingError::ActsAsCreate {
+            block: block.to_owned(),
+        });
+    }
     crate::glue::processing::addon::register(block, process);
     Ok(())
 }
@@ -161,10 +194,10 @@ mod tests {
     use super::*;
     use crate::glue::processing::addon::process_fn;
 
-    fn give_pass(_: &ProcessingQuery<'_>) -> Process {
+    fn give_pass(_: &mut ProcessingQuery<'_>) -> Process {
         Process::Pass
     }
-    fn give_hold(_: &ProcessingQuery<'_>) -> Process {
+    fn give_hold(_: &mut ProcessingQuery<'_>) -> Process {
         Process::Hold
     }
 
@@ -181,6 +214,17 @@ mod tests {
             give_hold as ProcessFn
         ));
         assert!(process_fn("mymod:other").is_none());
+    }
+
+    #[test]
+    fn convert_builds_a_conversion() {
+        assert_eq!(
+            Process::convert(None, Vec::new()),
+            Process::Convert {
+                held: None,
+                outputs: Vec::new()
+            }
+        );
     }
 
     #[test]
