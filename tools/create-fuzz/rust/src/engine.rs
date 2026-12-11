@@ -613,6 +613,20 @@ impl Run {
         {
             self.cover_checks.push(below);
         }
+        // `FluidTankBlock.updateShape` from below: a tank block over a changed block of another
+        // kind reads its boiler's heat again (the glue's `TankShape`).
+        let above = [p[0], p[1] + 1, p[2]];
+        if !skip_shape_updates && old != new {
+            let tank = self.w.table.get(self.at(above)).map(|(b, _)| b);
+            if let Some(
+                tank @ (create_engine::Block::FluidTank | create_engine::Block::CreativeFluidTank),
+            ) = tank
+            {
+                let same_block = self.w.table.get(new).map(|(b, _)| b) == Some(tank);
+                self.w
+                    .tank_shape_updated(0, above, create_engine::kinetics::Dir::Down, same_block);
+            }
+        }
         if old_block == Some(create_engine::Block::BrassTunnel) && new_block != old_block {
             // `BrassTunnelBlockEntity.destroy`: the stack it shares out.
             let held = self.w.dims[0].brass.get(&p).and_then(|b| b.stack.clone());

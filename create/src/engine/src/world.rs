@@ -1795,10 +1795,6 @@ impl CreateWorld {
                 .push([pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]);
             d.engine_shafts.push(crate::steam::shaft_pos(pos, c));
         }
-        if block == Block::BlazeBurner {
-            // A burner's heat changed under a boiler (`FluidTankBlock.updateShape`).
-            self.boiler_heat_changed(dim, [pos[0], pos[1] + 1, pos[2]]);
-        }
         let d = &mut self.dims[dim];
         if block == Block::FluidTank {
             d.boiler_checks.push(pos);
@@ -2531,7 +2527,6 @@ impl CreateWorld {
                 }
             }
             Block::FluidTank => self.dims[dim].boiler_checks.push(pos),
-            Block::BlazeBurner => self.boiler_heat_changed(dim, [pos[0], pos[1] + 1, pos[2]]),
             _ => {}
         }
         let d = &mut self.dims[dim];
@@ -3745,8 +3740,6 @@ impl CreateWorld {
                 | Block::AndesiteBeltFunnel
                 | Block::BrassBeltFunnel,
             ) => self.dims[dim].funnel_shapes.push(pos),
-            // `FluidTankBlock.updateShape`: what lies under a boiler may heat it differently.
-            Some(Block::FluidTank) => self.boiler_heat_changed(dim, pos),
             // `BeltBlock.updateShape`: the tunnel over a belt follows its neighbours.
             Some(Block::Belt) => self.dims[dim]
                 .tunnel_fresh
@@ -6285,6 +6278,22 @@ impl CreateWorld {
         let old = d.settings.get(&shaft).copied().unwrap_or_default();
         if old.steam.differs(&out) {
             self.set_settings(dim, shaft, state, Settings { steam: out, ..old });
+        }
+    }
+
+    /// `FluidTankBlock.updateShape` of tank block `tank`, told by its neighbour on side `from`,
+    /// `same_block` when that neighbour is the tank's own block: from below and another block,
+    /// the boiler reads its heat again (`updateBoilerTemperature`). The game calls it on each
+    /// write that updates shapes, so no other neighbour's change reads the heat.
+    pub fn tank_shape_updated(
+        &mut self,
+        dim: usize,
+        tank: [i32; 3],
+        from: crate::kinetics::Dir,
+        same_block: bool,
+    ) {
+        if from == crate::kinetics::Dir::Down && !same_block {
+            self.boiler_heat_changed(dim, tank);
         }
     }
 
@@ -12440,6 +12449,10 @@ mod tests {
         assert_eq!(w.take_heat_checks(0), vec![(tank, 1)]);
         w.set_boiler_heat(0, tank, &[2]);
         assert!(w.take_heat_checks(0).is_empty());
+        // A neighbour update of the tank, from any side, reads no heat (only `updateShape` from
+        // below does).
+        w.neighbor_changed(0, tank, 10);
+        assert!(w.take_heat_checks(0).is_empty());
         w.tick(0, &mut Vec::new());
         assert_eq!(
             w.speed(0, shaft),
@@ -12475,8 +12488,17 @@ mod tests {
         w.tick_boilers(0);
         w.tick(0, &mut Vec::new());
         assert_eq!(w.speed(0, shaft), Some(64.0));
-        // The burner goes out: the engine stops.
+        // The burner goes out: the engine stops. Its own change reads no heat; the tank above
+        // it is told through `FluidTankBlock.updateShape` from below.
         w.block_changed(0, [0, -1, 0], 14, 0);
+        assert!(w.take_heat_checks(0).is_empty());
+        // From a side or above, or from a tank block below it, the heat isn't read either.
+        use crate::kinetics::Dir;
+        w.tank_shape_updated(0, tank, Dir::North, false);
+        w.tank_shape_updated(0, tank, Dir::Up, false);
+        w.tank_shape_updated(0, tank, Dir::Down, true);
+        assert!(w.take_heat_checks(0).is_empty());
+        w.tank_shape_updated(0, tank, Dir::Down, false);
         assert_eq!(w.take_heat_checks(0), vec![(tank, 1)]);
         w.set_boiler_heat(0, tank, &[]);
         w.tick(0, &mut Vec::new());

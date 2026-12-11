@@ -517,6 +517,13 @@ pub(super) fn tick_boilers(lv: &mut ServerLevel<'_>) {
             lv.set_state(pos, state, all());
         }
     }
+    let shapes: Vec<TankShapeUpdate> =
+        TANK_SHAPES.with_borrow_mut(|v| v.extract_if(.., |u| u.0 == dim).collect());
+    with_world(|w| {
+        for (dim, tank, from, same_block) in shapes {
+            w.tank_shape_updated(dim, tank, from, same_block);
+        }
+    });
     for (tank, width) in with_world(|w| w.take_heat_checks(dim)).unwrap_or_default() {
         // `updateTemperature`: every block under the tank's bottom layer.
         let w = i32::from(width);
@@ -528,6 +535,48 @@ pub(super) fn tick_boilers(lv: &mut ServerLevel<'_>) {
     }
     with_world(|w| w.tick_boilers(dim));
     crate::glue::advancements::boilers(lv);
+}
+
+/// A tank block's `updateShape`: its level, position, the side its neighbour changed on, and
+/// whether that neighbour is the tank's own block.
+type TankShapeUpdate = (usize, [i32; 3], Dir, bool);
+
+thread_local! {
+    /// `updateShape` calls on tank blocks, told to the engine at the level's next tick: the
+    /// call comes in the middle of a write, which may be one of the glue's own, where the world
+    /// is already borrowed. Java's boiler reads the heat at its next tick too
+    /// (`needsHeatLevelUpdate`).
+    static TANK_SHAPES: std::cell::RefCell<Vec<TankShapeUpdate>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn reset() {
+    TANK_SHAPES.with_borrow_mut(Vec::clear);
+}
+
+/// The part on Create's tank blocks (`FluidTankBlock`, which the creative tank extends).
+pub(super) struct TankShape;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for TankShape {
+    /// `FluidTankBlock.updateShape`: the block below changing to another than the tank's own
+    /// makes its boiler read its heat again (the engine's `tank_shape_updated`, at the tick).
+    fn update_shape(
+        &self,
+        _level: &mut dyn crate::platform::LevelTicksHost,
+        event: &mut crate::platform::UpdateShapeEvent,
+    ) -> Option<BlockState> {
+        let dim = super::super::world::level_index(event.dimension.key().id())?;
+        let tank = [event.pos.x, event.pos.y, event.pos.z];
+        let from = Dir::ALL[event.direction as usize];
+        let same_block = event.neighbour.block() == event.state.block();
+        queue_tank_shape((dim, tank, from, same_block));
+        None
+    }
+}
+
+fn queue_tank_shape(update: TankShapeUpdate) {
+    TANK_SHAPES.with_borrow_mut(|v| v.push(update));
 }
 
 /// `BoilerHeater.findHeat` under a boiler: a blaze burner by its heat (`BoilerHeaters
@@ -678,6 +727,25 @@ mod tests {
         assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
         s.place(p, "mymod:campfire[lit=true]");
         assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
+    }
+
+    /// A tank's `updateShape` is kept until its level's tick, which tells the engine (it comes in
+    /// the middle of a write, perhaps the glue's own, where the world can't be borrowed): from
+    /// below, the boiler reads its heat again; another level's call waits for that level.
+    #[test]
+    fn a_tank_s_shape_update_is_told_at_its_level_s_tick() {
+        use create_engine::kinetics::Dir;
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            super::reset();
+            super::queue_tank_shape((0, [0, 64, 0], Dir::Down, false));
+            super::queue_tank_shape((1, [5, 64, 5], Dir::Down, false));
+            super::tick_boilers(&mut s.level());
+            let left = super::TANK_SHAPES.with_borrow(Clone::clone);
+            assert_eq!(left, [(1, [5, 64, 5], Dir::Down, false)]);
+            super::reset();
+            assert!(super::TANK_SHAPES.with_borrow(Vec::is_empty));
+        });
     }
 
     /// `SteamEngineBlock.isShaftValid` takes Create's shaft only: an engine placed facing a
