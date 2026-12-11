@@ -295,6 +295,13 @@ pub(in crate::glue) struct TestServer {
     pub(super) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
     pub(super) refuse_persistent: bool,
+    /// The level is parked while another is in place, as every level but the overworld is at a
+    /// world save: it is not in place, and its entities' passengers and data cannot be read.
+    pub(super) parked: bool,
+    /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
+    pub(super) unreadable: bool,
+    /// The level's game time.
+    pub(super) game_time: i64,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
@@ -374,6 +381,9 @@ impl TestServer {
             summons: Vec::new(),
             not_ticking: HashSet::new(),
             refuse_persistent: false,
+            parked: false,
+            unreadable: false,
+            game_time: 0,
             spawned: Vec::new(),
             rider: None,
             mounted: None,
@@ -1218,10 +1228,10 @@ impl ItemsBackend for TestServer {
     }
 }
 
-/// The fake level is the one in place.
+/// The fake level is the one in place, unless a test parked it.
 impl LevelTickingBackend for TestServer {
     fn level_in_place(&self, level: LevelRef) -> bool {
-        LevelTickingBackend::level_in_place(&self.fake, level)
+        !self.parked && LevelTickingBackend::level_in_place(&self.fake, level)
     }
 
     fn level_entity_ticking(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
@@ -1616,10 +1626,11 @@ impl MinecartsBackend for TestServer {
     }
 }
 
-/// The fake level never ticks: the contraption blocks' carried state is stamped at tick 0.
+/// The fake level stays at the game time a test gave it, 0 unless set: the contraption blocks'
+/// carried state is stamped at tick 0.
 impl LevelTimeBackend for TestServer {
     fn level_game_time(&self, _: LevelRef) -> Option<i64> {
-        Some(0)
+        Some(self.game_time)
     }
 
     fn level_day_time(&self, _: LevelRef) -> Option<i64> {
@@ -1657,6 +1668,9 @@ impl EntityIdentityBackendMut for TestServer {
 /// A seat test's mob saves its data with its UUID, as `saveWithoutId` does.
 impl EntityDataBackendMut for TestServer {
     fn entity_nbt(&mut self, entity: EntityRef) -> Option<Compound> {
+        if self.parked || self.unreadable {
+            return None;
+        }
         let m = self.live_mob(entity)?;
         let mut nbt = m.nbt.clone();
         let u = m.uuid;
@@ -1789,11 +1803,10 @@ impl EntityPositionBackendMut for TestServer {
         _: Option<[f32; 2]>,
     ) -> bool {
         self.teleports.push(entity);
-        self.carts
-            .iter_mut()
-            .find(|cart| cart.entity == entity)
-            .unwrap()
-            .pos = pos;
+        // A seat test's stand-in has no place of its own to move.
+        if let Some(cart) = self.carts.iter_mut().find(|cart| cart.entity == entity) {
+            cart.pos = pos;
+        }
         true
     }
 
@@ -1824,6 +1837,9 @@ impl EntityRidingBackend for TestServer {
         entity: EntityRef,
         visit: &mut dyn FnMut(EntityRef) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, crate::platform::EntityReadError> {
+        if self.parked {
+            return Err(crate::platform::EntityReadError::Unavailable);
+        }
         for m in &self.mobs {
             if !m.gone && m.vehicle == Some(entity) && visit(m.entity).is_break() {
                 return Ok(ControlFlow::Break(()));

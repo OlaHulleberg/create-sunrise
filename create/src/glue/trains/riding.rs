@@ -29,7 +29,9 @@
 //! again from the data its seat last kept (`SNAPSHOT_TICKS`), unless it is found in the level.
 //! The train's save keeps each seated mob's data and each one waiting (`Carriage.write`'s
 //! `Passengers`), so a conductor is neither lost nor counted again while its carriage is away;
-//! it is written at every world save while a mob is seated, so the copy is the mob as it is.
+//! it is written at every world save while a mob is seated, so the copy is the mob as it is. The
+//! save runs with the overworld in place and cannot read another level's mobs, so a seat there
+//! keeps its mob's data each tick and the save writes that, the mob as its level last left it.
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
@@ -92,6 +94,9 @@ const GRACE_TICKS: u8 = 40;
 /// Ticks between reads of a seated mob's data, kept in case its stand-in goes with its chunk
 /// before the mob could be put away.
 const SNAPSHOT_TICKS: i64 = 20;
+
+/// The level the railway is saved from (`world_save_start`), whose seated mobs are read then.
+const SAVED_FROM: &str = "minecraft:overworld";
 
 thread_local! {
     static SEATS: RefCell<Vec<Seat>> = const { RefCell::new(Vec::new()) };
@@ -168,11 +173,15 @@ pub fn riders_to_save(host: &mut dyn ServerHost, train: u32) -> Vec<Rider> {
         .filter_map(|s| {
             let data = match s.state {
                 State::Seated { .. } if host.player(s.rider).is_some() => None,
+                // A level parked while another is in place (the railway is saved from the
+                // overworld's) shows neither passengers nor its mobs' data: its seats are as its
+                // last tick left them, which kept the mob's data (`follow`).
+                State::Seated { .. } if !in_place(&*host, s.dim) => s.data,
                 State::Seated { stand } => match host.entity(stand) {
                     Some(e) => {
                         let mob =
                             crate::glue::passengers(e, &*host).and_then(|p| p.first().copied())?;
-                        passenger_data(host, mob)
+                        passenger_data(host, mob).or(s.data)
                     }
                     None if loaded_in(&*host, s.dim, s.rider) => return None,
                     None => s.data,
@@ -182,6 +191,13 @@ pub fn riders_to_save(host: &mut dyn ServerHost, train: u32) -> Vec<Rider> {
             Some((s.at.car, s.at.local, s.rider, data))
         })
         .collect()
+}
+
+/// Whether level `dim` is the one in place, whose entities' passengers can be read now.
+fn in_place(host: &dyn ServerHost, dim: usize) -> bool {
+    level_id(dim)
+        .and_then(|id| host.level(&id))
+        .is_some_and(|level| level.in_place(host))
 }
 
 /// Whether the entity `uuid` is loaded in level `dim`.
@@ -709,7 +725,12 @@ fn follow(lv: &mut ServerLevel<'_>) {
                 if e.position(&*lv.host) != Some(to) {
                     e.teleport_to(lv.host, to, None);
                 }
-                if lv.game_time() % SNAPSHOT_TICKS == 0 && lv.host.player(s.rider).is_none() {
+                // Outside the overworld, the level the railway is saved from, the data kept is
+                // what the save will write, so it is kept each tick.
+                let saved_from_here = level_id(dim).as_deref() == Some(SAVED_FROM);
+                if lv.host.player(s.rider).is_none()
+                    && (!saved_from_here || lv.game_time() % SNAPSHOT_TICKS == 0)
+                {
                     snapshot(lv.host, id, rider);
                 }
             }
@@ -1074,13 +1095,18 @@ mod tests {
 
     /// A one-carriage train standing on a straight track in the test world: its id.
     fn one_car_train(world: &mut create_engine::world::CreateWorld) -> u32 {
+        one_car_train_in(world, 0)
+    }
+
+    /// [`one_car_train`] in level `dim`.
+    fn one_car_train_in(world: &mut create_engine::world::CreateWorld, dim: usize) -> u32 {
         use create_engine::network::Place;
         use create_engine::track::TrackShape;
         use create_engine::trains::{Train, TrainOnTrack};
         for x in 0..5 {
             world.railway.set_track(
                 Place {
-                    dim: 0,
+                    dim,
                     pos: [x, 64, 0],
                 },
                 TrackShape::Xo,
@@ -1090,7 +1116,7 @@ mod tests {
         let train = Train::on_bogeys(
             &world.railway.net,
             &[Place {
-                dim: 0,
+                dim,
                 pos: [2, 64, 0],
             }],
             [1.0, 0.0, 0.0],
@@ -1380,6 +1406,13 @@ mod tests {
                     let saved = riders_to_save(&mut s, id);
                     assert_eq!(saved.len(), 1);
                     assert!(saved[0].3.is_some(), "the train's save has the mob");
+                    // Its data unreadable now: the train keeps what its seat kept, not its UUID
+                    // alone.
+                    s.unreadable = true;
+                    let saved = riders_to_save(&mut s, id);
+                    let data = saved[0].3.clone().expect("the data kept at sitting down");
+                    assert_eq!(data.get(&"UUID".into()), Some(&uuid_ints(99)));
+                    s.unreadable = false;
                     // A seated mob's kept data is not a waiting passenger's.
                     assert_eq!(riders_of(id)[0].3, None);
                     forget();
@@ -1595,6 +1628,45 @@ mod tests {
                     assert_eq!(
                         data.get(&"CustomName".into()),
                         Some(&Tag::String("Bob".into()))
+                    );
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_seated_in_a_level_parked_at_the_save_is_saved_as_its_level_last_left_it() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_seated_in_a_level_parked_at_the_save_is_saved_as_its_level_last_left_it",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train_in(&mut world, 1);
+                let at = Target {
+                    train: id,
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                let named =
+                    |name: &str| Compound::from([("CustomName".into(), Tag::String(name.into()))]);
+                with_test_world(world, || {
+                    let mob = s.mob(VILLAGER, 99, named("Nina"));
+                    assert!(sit_entity(&mut s, 1, mob, at));
+                    // A tick of the Nether between the overworld's reads (`SNAPSHOT_TICKS`).
+                    s.mobs[0].nbt = named("Nina the conductor");
+                    s.game_time = 1;
+                    follow(&mut s.level_as(1, "minecraft:the_nether"));
+                    assert_eq!(seat_of(&s, mob), Some(at), "still seated");
+                    // The world saves with the overworld in place and the Nether parked.
+                    s.parked = true;
+                    let saved = riders_to_save(&mut s, id);
+                    assert_eq!(saved.len(), 1, "the seat is saved");
+                    let data = saved[0].3.clone().expect("with its mob");
+                    assert_eq!(data.get(&"UUID".into()), Some(&uuid_ints(99)));
+                    assert_eq!(
+                        data.get(&"CustomName".into()),
+                        Some(&Tag::String("Nina the conductor".into())),
+                        "as its level's last tick left it"
                     );
                     forget();
                 });
