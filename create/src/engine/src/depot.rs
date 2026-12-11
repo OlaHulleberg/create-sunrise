@@ -429,9 +429,124 @@ pub fn decode(mut d: &[u8]) -> Vec<Contents> {
     out
 }
 
+/// A stack on a depot as the engine names it (by `key_of`, its components in the name) and its
+/// count.
+pub type Stack = (String, u8);
+
+/// What a processing result leaves on a depot (`DepotBehaviour.applyToAllItems` applying a
+/// `TransportedResult`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Converted {
+    /// The new held stack: the held output, else the first output (`setCenteredHeldItem`).
+    pub held: Option<Stack>,
+    /// Whether `held` is the first output rather than a held output, so it comes to rest at an
+    /// output's angle.
+    pub first_output_held: bool,
+    /// The output slots after the other outputs went in (`insertItemStacked`).
+    pub buffer: Vec<crate::processing::Slot>,
+    /// What found no room, dropped above the depot.
+    pub dropped: Vec<Stack>,
+}
+
+/// [`Converted`] for the held stack `before` turned into `held` and `outputs`, with the output
+/// slots `buffer` and each item's stack limit `limit`. None when the result leaves the stack as
+/// it was (`TransportedResult.didntChangeFrom`: one output equal to it, and nothing held).
+pub fn convert(
+    before: &Stack,
+    held: Option<Stack>,
+    outputs: Vec<Stack>,
+    buffer: &[crate::processing::Slot],
+    limit: impl Fn(&str) -> u8,
+) -> Option<Converted> {
+    if held.is_none() && outputs.len() == 1 && outputs[0] == *before {
+        return None;
+    }
+    let mut out = Converted {
+        first_output_held: false,
+        held,
+        buffer: buffer.to_vec(),
+        dropped: Vec::new(),
+    };
+    for (item, n) in outputs {
+        if out.held.is_none() {
+            out.held = Some((item, n));
+            out.first_output_held = true;
+            continue;
+        }
+        let left = crate::processing::insert_stacked(&mut out.buffer, &item, n, limit(&item));
+        if left > 0 {
+            out.dropped.push((item, left));
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversion_holds_its_held_output_else_its_first_and_stacks_the_rest() {
+        let s = |i: &str, n: u8| (i.to_owned(), n);
+        let empty = vec![None; 8];
+        // Pressed in bulk with no held output: the first output is held, the second goes in.
+        let c = convert(
+            &s("ingot", 2),
+            None,
+            vec![s("sheet", 2), s("nugget", 1)],
+            &empty,
+            |_| 64,
+        )
+        .unwrap();
+        assert_eq!(c.held, Some(s("sheet", 2)));
+        assert!(c.first_output_held);
+        assert_eq!(c.buffer[0], Some(s("nugget", 1)));
+        // One of a stack: the rest stays held and every output goes in.
+        let c = convert(
+            &s("ingot", 2),
+            Some(s("ingot", 1)),
+            vec![s("sheet", 1)],
+            &empty,
+            |_| 64,
+        )
+        .unwrap();
+        assert_eq!(c.held, Some(s("ingot", 1)));
+        assert!(!c.first_output_held);
+        assert_eq!(c.buffer[0], Some(s("sheet", 1)));
+        // Nothing at all: the depot is left empty.
+        let c = convert(&s("ingot", 1), None, vec![], &empty, |_| 64).unwrap();
+        assert_eq!(c.held, None);
+        // Onto a stack of the same item first, then empty slots; the rest is dropped.
+        let mut full = vec![Some(s("sheet", 60)); 8];
+        full[3] = Some(s("nugget", 1));
+        let c = convert(
+            &s("ingot", 1),
+            Some(s("x", 1)),
+            vec![s("sheet", 40)],
+            &full,
+            |_| 64,
+        )
+        .unwrap();
+        assert_eq!(c.buffer[0], Some(s("sheet", 64)));
+        assert_eq!(c.buffer[6], Some(s("sheet", 64)));
+        assert_eq!(c.buffer[7], Some(s("sheet", 64)));
+        assert_eq!(c.dropped, vec![s("sheet", 12)]);
+        // The same stack back, nothing held: unchanged.
+        assert_eq!(
+            convert(&s("ingot", 1), None, vec![s("ingot", 1)], &empty, |_| 64),
+            None
+        );
+        assert!(
+            convert(
+                &s("ingot", 1),
+                Some(s("ingot", 1)),
+                vec![s("ingot", 1)],
+                &empty,
+                |_| 64
+            )
+            .is_some()
+        );
+    }
 
     #[test]
     fn a_stack_arrives_while_it_still_slides() {

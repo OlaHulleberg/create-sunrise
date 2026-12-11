@@ -63,8 +63,8 @@ pub use arms::Arms;
 // What the processing machines hand their results to beside them: a belt or depot taking a stack
 // from a side, and the two facts every stack placed on one needs.
 pub(crate) use belt::{
-    belt_segment, belt_stack, direct_input_accepts, direct_input_at, drop_skipped_segment,
-    insert_into_from, put_on_from_above, set_casing,
+    belt_name, belt_segment, belt_stack, direct_input_accepts, direct_input_at,
+    drop_skipped_segment, insert_into_from, put_on_from_above, set_casing,
 };
 // `BeltBlock.getDrops`, wherever a segment drops.
 pub(crate) use belt::{pulley_drop, register_drops as register_belt_drops};

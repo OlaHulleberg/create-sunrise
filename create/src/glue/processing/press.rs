@@ -438,7 +438,7 @@ pub fn press_on_belt(
     }
     crate::glue::advancements::pressed(lv, above, outputs.first().map(|o| (&*o.item, o.count)));
     Some(Process::Convert {
-        held: item.left_after_one(),
+        held: item.left_after_one().into_iter().collect(),
         outputs,
     })
 }

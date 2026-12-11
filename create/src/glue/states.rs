@@ -1359,10 +1359,30 @@ mod tests {
                 })
             );
         }
+        // Nor a machine over a belt or depot: Create's own blocks are its subsystems'.
+        use crate::api::processing::{
+            Process, ProcessingQuery, RegisterProcessingError, register_belt_processing,
+        };
+        fn pass(_: &mut ProcessingQuery<'_>) -> Process {
+            Process::Pass
+        }
+        assert_eq!(register_belt_processing("mymod:shaft_press", pass), Ok(()));
+        assert_eq!(
+            acts_as(r, "mymod:shaft_press", &kind, "create:shaft"),
+            Err(ActsAsError::AlreadyRegistered {
+                block: "mymod:shaft_press".into()
+            })
+        );
         // Nor the other way round (as `acts_as` does in a game with Create's kinetic type).
         assert_eq!(
             super::add_alias(r, "mymod:copper_shaft", create_engine::Block::Shaft),
             Ok(())
+        );
+        assert_eq!(
+            register_belt_processing("mymod:copper_shaft", pass),
+            Err(RegisterProcessingError::ActsAsCreate {
+                block: "mymod:copper_shaft".into()
+            })
         );
         crate::glue::kinetics::attach_to_alias(r, &kind);
         for (block, kind) in [

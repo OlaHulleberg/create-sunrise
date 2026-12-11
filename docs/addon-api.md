@@ -387,9 +387,62 @@ for train in create::api::trains::trains().unwrap_or_default() {
 }
 ```
 
+## 6. Machines over a belt or depot (`create::api::processing`)
+
+For a block that works the item on the belt segment or depot two below it, as Create's press,
+deployer and spout do (`BeltProcessingBehaviour`, `BeltProcessingCallbacks`).
+
+```rust
+use create::api::processing::{self, Process, ProcessingQuery};
+
+fn energise(q: &mut ProcessingQuery<'_>) -> Process {
+    // q.item(), q.pos(), q.block_pos(), q.level(), q.host(), q.locked()
+    // q.host_mut(): the machine's own state, its block entity at q.block_pos(), say
+    Process::Pass // or Hold, Remove, Process::convert(held, outputs)
+}
+
+// Inside Hooks::register, on the server:
+processing::register_belt_processing("mymod:energiser", energise)?;
+```
+
+| Item | Create anchor |
+|---|---|
+| `Process` (`Pass`, `Hold`, `Remove`, `Convert { held, outputs }`, built with `Process::convert(held, outputs)`) | `BeltProcessingBehaviour.ProcessingResult`; `TransportedResult.convertTo`, `convertToAndLeaveHeld` |
+| `ProcessingQuery` (`item`, `pos`, `block_pos`, `level`, `host`, `host_mut`, `locked`) | what the callbacks are given |
+| `register_belt_processing(block, fn(&mut ProcessingQuery) -> Process)` | the block's `BeltProcessingBehaviour` |
+
+- `pos` is the belt segment or depot, and `block_pos` the registered block two above it.
+- `locked` is whether the item is held there being worked (`handleHeldItem`) rather than arriving
+  (`handleReceivedItem`).
+- `Pass` lets it move on, `Hold` keeps it in place and `Remove` takes it away (Create's
+  `ProcessingResult`). `Convert { held, outputs }` is what Create's press, spout and deployer do when
+  they finish: `handleProcessingOnItem` with a `TransportedResult`, then HOLD. On a belt, `held` goes
+  back to the segment's centre unlocked and `outputs` take the item's place locked; an arriving
+  item is converted only within half a block of the centre. On a depot, `held` (else the first
+  output) stays on it, locked, and the other outputs go into its output slots. The stacks are copied
+  as the press copies them: fan processing cleared, the outputs at a new angle. A stack too big for one
+  place is split, not cut: on a belt into stacks of 255 (the most one belt item holds), each piece of
+  `held` put back as `held` is and asked again; on a depot into stacks of the item's stack size (the most
+  its slots hold, where Java's depot holds any count), the pieces of `held` past the first going
+  with the outputs. `Convert` is built with `Process::convert`,
+  so it can grow fields.
+- Each tick an item is held there, the function is asked again with `locked` true, as
+  `handleHeldItem` is: it keeps its own progress (a timer in its block entity, say, written through
+  `host_mut`, as Create's callbacks start the press or fill the spout) and answers `Hold` until it
+  converts or lets the item go. What it changes is in place before its answer is applied. An answer
+  for a depot whose stack is no longer the one it was asked about (it took it, say) is not applied.
+- A stack it puts on the belt it is asked about, through the belt's `ITEMS`, goes on as Create's `insertItem`
+  puts it: refused where a stack put on that segment from above is still within a block, else on from the
+  belt's next tick. While it is asked, that belt's own stacks are out of the world for the belt's tick, so
+  `ITEMS` finds none there to read or take; a depot's are there.
+- Register on the server. It is asked only while your block stands two above the space; with it
+  gone, a held item on a belt is let go, as Create's belt does.
+- Registering the same block again replaces its function. A block acting as one of Create's
+  (`create::api::blocks::acts_as`) can't be registered, nor can a registered block act as one.
+
 ---
 
-## 6. What comes next
+## 7. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

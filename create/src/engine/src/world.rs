@@ -282,6 +282,10 @@ pub struct Dimension {
     /// (`clearKineticInformation`): nothing saves, moves or drops it, and it is the belt's again
     /// if `initBelt` makes the segment a controller.
     belt_hidden: HashMap<[i32; 3], crate::belt::Inventory>,
+    /// The belt whose turn is running, with its stacks as they stand, while another mod's machine
+    /// over it is asked: its `items` is empty for the turn, and an insert onto it checks against
+    /// these, as Java's against the live `BeltInventory`.
+    belt_turn: Option<([i32; 3], crate::belt::Inventory)>,
     /// Latches whose inputs may have changed, looked at after the tick
     /// (`checkTickOnNeighbor`), and their scheduled ticks (position, game time due).
     pub latch_checks: Vec<[i32; 3]>,
@@ -4913,6 +4917,42 @@ impl CreateWorld {
         d.belt_changes.push(controller);
     }
 
+    /// What the turn of the belt controlled from `controller` (`BeltInventory.tick`, its items
+    /// taken out for it) leaves, put back. Stacks put on it meanwhile, by another belt or by a
+    /// machine asked in the turn, wait to go on, as `addItem` leaves them. A controller rewritten
+    /// during its turn (by a machine over it) keeps them all in its block entity, as one
+    /// rewritten between turns does. A belt broken during its turn ejects them
+    /// (`BeltBlockEntity.destroy`'s `ejectAll`, which found them taken out) from `segment` of a
+    /// belt of `length` turning at `rpm`: whether it did.
+    pub fn belt_turn_done(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        mut items: crate::belt::Inventory,
+        segment: crate::belt::Segment,
+        length: i32,
+        rpm: f32,
+    ) -> bool {
+        let d = &mut self.dims[dim];
+        d.belt_turn = None;
+        if let Some(b) = d.belts.get_mut(&controller) {
+            let added = std::mem::replace(&mut b.items, items);
+            b.items.absorb(added);
+            return false;
+        }
+        if let Some(hidden) = d.belt_hidden.get_mut(&controller) {
+            let added = std::mem::replace(hidden, items);
+            hidden.absorb(added);
+            return false;
+        }
+        let ejected = items.eject_all();
+        let dropped = !ejected.is_empty();
+        for item in ejected {
+            d.belt_drops.push((controller, segment, length, item, rpm));
+        }
+        dropped
+    }
+
     /// `BeltBlockEntity.read` of a controller's `Inventory`: a formed belt's items are replaced
     /// at once; one whose chain has not formed takes them when it does.
     pub fn read_belt_items(
@@ -5226,17 +5266,52 @@ impl CreateWorld {
         movement: crate::kinetics::Dir,
         item: crate::belt::Item,
     ) -> bool {
+        let up = crate::kinetics::Dir::Up;
+        if self.belt_can_insert(dim, controller, index, up, movement) != Some(true) {
+            return false;
+        }
         let Some(b) = self.dims[dim].belts.get_mut(&controller) else {
             return false;
         };
-        if !b
-            .items
-            .can_insert_at_from_side(index, crate::kinetics::Dir::Up, movement)
-        {
-            return false;
-        }
         b.items.add(item);
         true
+    }
+
+    /// `canInsertAtFromSide` of segment `index` of the belt `controller`, against its stacks as
+    /// they stand: while its turn runs and another mod's machine over it is asked, those of the
+    /// turn and what was put on since (which waits in `items` until the turn ends). None when no
+    /// belt is controlled from there.
+    pub fn belt_can_insert(
+        &self,
+        dim: usize,
+        controller: [i32; 3],
+        index: i32,
+        side: crate::kinetics::Dir,
+        movement: crate::kinetics::Dir,
+    ) -> Option<bool> {
+        let d = &self.dims[dim];
+        let b = d.belts.get(&controller)?;
+        Some(match &d.belt_turn {
+            Some((c, live)) if *c == controller => {
+                live.can_insert_with(&b.items, index, side, movement)
+            }
+            _ => b.items.can_insert_at_from_side(index, side, movement),
+        })
+    }
+
+    /// `beltMovementPositive` of the belt `controller`, as it stands during its turn too.
+    pub fn belt_positive(&self, dim: usize, controller: [i32; 3]) -> Option<bool> {
+        let d = &self.dims[dim];
+        match &d.belt_turn {
+            Some((c, live)) if *c == controller => Some(live.positive),
+            _ => d.belts.get(&controller).map(|b| b.items.positive),
+        }
+    }
+
+    /// The belt `controller`'s stacks as they stand while another mod's machine over it is asked
+    /// in its turn (`live`), or None once it has answered.
+    pub fn set_belt_turn(&mut self, dim: usize, turn: Option<([i32; 3], crate::belt::Inventory)>) {
+        self.dims[dim].belt_turn = turn;
     }
 
     /// `ItemHandlerBeltSegment.extractItem` inside a host transaction: up to `amount` split off
@@ -9019,6 +9094,59 @@ mod tests {
         assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
     }
 
+    /// The stacks on the belt `c` and waiting to go on, by item and count.
+    fn on_belt(w: &CreateWorld, c: [i32; 3]) -> Vec<(String, u8)> {
+        let mut out: Vec<_> = w.dims[0].belts[&c]
+            .items
+            .transported()
+            .items
+            .into_iter()
+            .map(|i| (i.item, i.count))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// While a belt's turn runs (its items taken out of the world) and a machine over it is
+    /// asked, an insert onto it checks against the turn's stacks, as Java's `canInsertAt` reads
+    /// the live inventory, and waits to go on until the turn ends; nothing put on is lost.
+    #[test]
+    fn an_insert_during_a_belts_turn_checks_its_stacks_and_waits_for_its_end() {
+        let (mut w, _) = quiet_split_belt();
+        let c = SPLIT_CONTROLLER;
+        let mut turn = std::mem::take(&mut w.dims[0].belts.get_mut(&c).unwrap().items);
+        // Put on segment 0 from above before the turn, still where it went on.
+        turn.add(put_from_above(0, 5));
+        w.set_belt_turn(0, Some((c, turn.clone())));
+        assert!(!w.belt_tx_insert(0, c, 0, EAST, put_from_above(0, 1)));
+        assert!(w.belt_tx_insert(0, c, 1, EAST, put_from_above(1, 2)));
+        assert!(!w.belt_tx_insert(0, c, 1, EAST, put_from_above(1, 2)));
+        let segment = w.dims[0].belts[&c].segment;
+        assert!(!w.belt_turn_done(0, c, turn, segment, 2, 0.0));
+        assert_eq!(w.dims[0].belt_turn, None);
+        let gold = |n| ("minecraft:gold_ingot".to_owned(), n);
+        let iron = ("minecraft:iron_ingot".to_owned(), 3);
+        assert_eq!(on_belt(&w, c), [gold(2), gold(5), iron]);
+        // A controller rewritten during its turn keeps the turn's stacks, those waiting to go
+        // on and those put on in it.
+        let mut turn = crate::belt::Inventory::from_saved(Vec::new(), true);
+        w.dims[0].belts.get_mut(&c).unwrap().items = crate::belt::Inventory::default();
+        turn.add(put_from_above(0, 7));
+        w.set_belt_turn(0, Some((c, turn.clone())));
+        assert!(w.belt_tx_insert(0, c, 1, EAST, put_from_above(1, 4)));
+        let b = w.dims[0].belts.remove(&c).unwrap();
+        w.dims[0].belt_hidden.insert(c, b.items);
+        assert!(!w.belt_turn_done(0, c, turn, segment, 2, 0.0));
+        let mut kept: Vec<_> = w.dims[0].belt_hidden[&c]
+            .transported()
+            .items
+            .into_iter()
+            .map(|i| (i.item, i.count))
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [gold(4), gold(7)]);
+    }
+
     #[test]
     fn a_second_insert_on_a_segment_in_one_transaction_is_refused_as_in_create() {
         let (mut w, _) = quiet_split_belt();
@@ -10384,6 +10512,7 @@ mod tests {
             _: i32,
             _: &mut crate::belt::Item,
             _: bool,
+            _: &crate::belt::Live<'_>,
         ) -> Option<crate::belt::Process> {
             None
         }

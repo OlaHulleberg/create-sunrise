@@ -1124,7 +1124,7 @@ fn fan_on_belt(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
                 })
                 .collect();
             belt::Process::Convert {
-                held: None,
+                held: Vec::new(),
                 outputs,
             }
         })

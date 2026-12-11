@@ -55,7 +55,9 @@ pub enum ActsAsError {
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, or is a kinetic part of its own
     /// ([`register_part`](super::kinetics::register_part)), or its block entity type is a
-    /// kinetic part's: a type has Create's kinetic parts one way only.
+    /// kinetic part's: a type has Create's kinetic parts one way only. Or it is a machine over a
+    /// belt or depot of its own
+    /// ([`register_belt_processing`](super::processing::register_belt_processing)).
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -77,7 +79,7 @@ impl std::fmt::Display for ActsAsError {
             }
             Self::AlreadyRegistered { block } => write!(
                 f,
-                "`{block}` already acts as one of Create's blocks, is a kinetic part, or has a kinetic part's block entity type"
+                "`{block}` already acts as one of Create's blocks, is a kinetic part or a belt processing machine, or has a kinetic part's block entity type"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
         }
@@ -134,7 +136,9 @@ pub fn acts_as(
             create_block: create_block.to_owned(),
         });
     }
-    if crate::glue::addon_parts::is_registered_id(block) || crate::glue::addon_parts::has_type(kind)
+    if crate::glue::addon_parts::is_registered_id(block)
+        || crate::glue::addon_parts::has_type(kind)
+        || crate::glue::processing::addon::process_fn(block).is_some()
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),

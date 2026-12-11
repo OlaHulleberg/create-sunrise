@@ -1021,7 +1021,13 @@ impl belt::Surroundings for ClientSide<'_> {
     fn insert(&mut self, _: &belt::Item) -> Option<u8> {
         None
     }
-    fn process(&mut self, _: i32, item: &mut belt::Item, locked: bool) -> Option<belt::Process> {
+    fn process(
+        &mut self,
+        _: i32,
+        item: &mut belt::Item,
+        locked: bool,
+        _: &belt::Live<'_>,
+    ) -> Option<belt::Process> {
         (locked || item.locked).then_some(belt::Process::Hold)
     }
     fn funnel(&mut self, segment: i32) -> Option<(create_engine::funnel::OnBelt, Dir)> {

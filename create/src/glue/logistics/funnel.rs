@@ -659,7 +659,7 @@ fn push_onto_belt(
         Some(
             rpm != 0.0
                 && movement != facing.opposite()
-                && b.items.can_insert_at_from_side(index, facing, movement),
+                && w.belt_can_insert(dim, c, index, facing, movement)?,
         )
     })
     .flatten()?;

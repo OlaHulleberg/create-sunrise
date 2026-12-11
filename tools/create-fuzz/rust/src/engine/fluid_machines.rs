@@ -231,7 +231,7 @@ impl Run {
                 filled.count = 1;
                 filled.progress = None;
                 belt::Process::Convert {
-                    held: item.left_after_one(),
+                    held: item.left_after_one().into_iter().collect(),
                     outputs: vec![filled],
                 }
             }
