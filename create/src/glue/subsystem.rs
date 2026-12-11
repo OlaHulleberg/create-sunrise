@@ -174,6 +174,10 @@ pub trait Subsystem: Sync {
     /// A column left level `dim`.
     fn chunk_unload(&self, _dim: usize, _chunk: [i32; 2]) {}
 
+    /// Column `chunk` of level `lv` stopped ticking entities (`Hooks::chunk_ticket_level_updated`
+    /// to a level above 31), before the game unloads its entities.
+    fn chunk_left_ticking(&self, _lv: &mut ServerLevel<'_>, _chunk: [i32; 2]) {}
+
     /// `SmartBlockEntity.write`: the fields of this subsystem's block entities in column `chunk`,
     /// each under its own position in `out` (see `entity_data`).
     fn save_entities(

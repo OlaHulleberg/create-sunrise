@@ -174,6 +174,16 @@ impl Ord for Frontier {
     }
 }
 
+/// Which of a train's ends may lead it to a station (`findPathTo`'s `canDriveForward` and
+/// `canDriveBackward`), and whether of two paths the nearer is taken, not the cheaper (a
+/// driver's approach, `maxCost == -1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drive {
+    pub forward: bool,
+    pub backward: bool,
+    pub nearest: bool,
+}
+
 /// What a search knows of the world besides the graph: the train asking, the penalties other
 /// trains put on edges, the stations a train stands at, sections held and how long it waited.
 pub struct SearchContext<'a> {
@@ -509,21 +519,28 @@ impl Train {
     }
 
     /// `Navigation.findPathTo`: searched ahead of its front and behind its back (not back
-    /// out of a path it is already running, and behind only when it has controls facing
-    /// backwards, `doubleEnded`), the cheaper one.
-    pub fn find_path(&self, net: &Network, targets: &[usize], cx: &SearchContext) -> Option<Found> {
+    /// out of a path it is already running), only toward an end that may lead (`drive`); of
+    /// two, the cheaper, or the nearer when `drive.nearest`.
+    pub fn find_path(
+        &self,
+        net: &Network,
+        targets: &[usize],
+        cx: &SearchContext,
+        drive: Drive,
+    ) -> Option<Found> {
         let g = &net.graph;
         let mut found: [Option<Found>; 2] = [None, None];
         for (k, forward) in [true, false].into_iter().enumerate() {
-            if !forward && !self.double_ended {
+            if !(if forward {
+                drive.forward
+            } else {
+                drive.backward
+            }) {
                 continue;
             }
             if let Some(nav) = &self.nav
                 && nav.behind == forward
             {
-                continue;
-            }
-            if !forward && self.nav.is_none() && self.speed > 0.0 {
                 continue;
             }
             found[k] = search(net, self.leading(g, forward), targets, cx).map(|mut f| {
@@ -535,7 +552,17 @@ impl Train {
         match (front, back) {
             (None, b) => b,
             (f, None) => f,
-            (Some(f), Some(b)) => Some(if b.cost > f.cost { f } else { b }),
+            (Some(f), Some(b)) => Some(if drive.nearest {
+                if b.distance.abs() > f.distance.abs() {
+                    f
+                } else {
+                    b
+                }
+            } else if b.cost > f.cost {
+                f
+            } else {
+                b
+            }),
         }
     }
 
@@ -555,13 +582,31 @@ impl Train {
 }
 
 impl Railway {
-    /// Train `i` finds its way to the nearest of `targets` and sets off (`findPathTo`,
+    /// Train `i` finds its way to the cheapest of `targets` and sets off (`findPathTo`,
     /// `startNavigation`); false when there is none.
     pub fn navigate(&mut self, i: usize, targets: &[usize]) -> bool {
+        let paused = self.trains[i].runtime.paused;
+        self.navigate_by(i, targets, false, paused)
+    }
+
+    /// A driver approaches the nearer target (`maxCost == -1`), without other trains' path
+    /// penalties. Used by the controls while space is held.
+    pub(super) fn approach(&mut self, i: usize, targets: &[usize]) -> bool {
+        let paused = self.trains[i].runtime.paused;
+        self.navigate_by(i, targets, true, paused)
+    }
+
+    fn navigate_by(&mut self, i: usize, targets: &[usize], nearest: bool, paused: bool) -> bool {
         if targets.is_empty() || !self.trains[i].train.bound || self.trains[i].train.derailed {
             return false;
         }
-        let me = self.trains[i].id;
+        let t = &self.trains[i];
+        let drive = Drive {
+            forward: paused || t.has_conductor(true),
+            backward: paused || (t.train.double_ended && t.has_conductor(false)),
+            nearest,
+        };
+        let me = t.id;
         // Other trains weigh on the edges their ends stand on.
         let mut penalties: HashMap<usize, i32> = HashMap::new();
         // `GlobalStation.getPresentTrain` of each station.
@@ -571,15 +616,17 @@ impl Railway {
             .iter()
             .filter_map(|(p, _)| Some((*p, self.present_train(*p)?.id)))
             .collect();
-        for t in &self.trains {
-            if t.id == me || !t.train.bound {
-                continue;
-            }
-            let p = t.navigation_penalty();
-            if let (Some(a), Some(b)) = (t.train.points.first(), t.train.points.last()) {
-                for e in [a.edge, b.edge] {
-                    for e in [e, Graph::reverse(e)] {
-                        *penalties.entry(e).or_default() += p / 2;
+        if !nearest {
+            for t in &self.trains {
+                if t.id == me || !t.train.bound {
+                    continue;
+                }
+                let p = t.navigation_penalty();
+                if let (Some(a), Some(b)) = (t.train.points.first(), t.train.points.last()) {
+                    for e in [a.edge, b.edge] {
+                        for e in [e, Graph::reverse(e)] {
+                            *penalties.entry(e).or_default() += p / 2;
+                        }
                     }
                 }
             }
@@ -595,7 +642,10 @@ impl Railway {
                 .as_ref()
                 .map_or(0, |n| n.ticks_waiting),
         };
-        match self.trains[i].train.find_path(&self.net, targets, &cx) {
+        match self.trains[i]
+            .train
+            .find_path(&self.net, targets, &cx, drive)
+        {
             Some(found) => {
                 self.trains[i].train.start(&self.net, found);
                 true
@@ -695,6 +745,7 @@ impl Railway {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::{Entry, Schedule};
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::test_support::{
@@ -878,6 +929,109 @@ mod tests {
             b.blocks[crate::network::side_of(loc.edge)],
             [at([7, 64, 5])]
         );
+    }
+
+    fn two_way_line() -> (Railway, usize, usize, usize) {
+        let mut r = straight(100);
+        r.add_station(at([10, 64, 1]));
+        r.add_station(at([80, 64, 1]));
+        r.stations.insert(at([10, 64, 1]), "Back".into());
+        r.stations.insert(at([80, 64, 1]), "Front".into());
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let a = assemble(&mut r, &[[40, 64, 0]], [1.0, 0.0, 0.0]);
+        r.trains[a].schedule = Some(Schedule::default());
+        let back = r.station_index(at([10, 64, 1])).unwrap();
+        let front = r.station_index(at([80, 64, 1])).unwrap();
+        (r, a, back, front)
+    }
+
+    #[test]
+    fn only_the_end_with_a_conductor_can_drive_a_schedule() {
+        let (mut r, a, back, front) = two_way_line();
+        r.trains[a].conductors = vec![[true, false]];
+        assert!(r.navigate(a, &[back, front]));
+        assert!(!r.trains[a].train.nav.as_ref().unwrap().behind);
+
+        r.trains[a].train.nav = None;
+        r.trains[a].conductors = vec![[false, true]];
+        // As `canDriveBackward`: a back-facing mob cannot drive a single-ended train.
+        r.trains[a].train.double_ended = false;
+        assert!(!r.navigate(a, &[back, front]));
+        r.trains[a].train.double_ended = true;
+        assert!(r.navigate(a, &[back, front]));
+        assert!(r.trains[a].train.nav.as_ref().unwrap().behind);
+
+        r.trains[a].train.nav = None;
+        r.trains[a].conductors = vec![[false, false]];
+        assert!(!r.navigate(a, &[back, front]));
+        // A paused driver's approach may use either end, even on a single-ended train.
+        r.trains[a].runtime.paused = true;
+        assert!(r.navigate(a, &[back, front]));
+    }
+
+    #[test]
+    fn a_moving_train_can_choose_a_new_path_behind_it() {
+        let (mut r, a, back, _) = two_way_line();
+        r.trains[a].conductors = vec![[false, true]];
+        r.trains[a].train.speed = 1.0;
+        assert!(r.trains[a].train.nav.is_none());
+        assert!(r.navigate(a, &[back]));
+        assert!(r.trains[a].train.nav.as_ref().unwrap().behind);
+    }
+
+    #[test]
+    fn losing_the_driver_at_the_navigating_end_cancels_the_trip() {
+        use crate::schedule::State;
+        let (mut r, a, _, front) = two_way_line();
+        r.trains[a].schedule = Some(Schedule {
+            entries: vec![Entry::station("Front", Vec::new())],
+            cyclic: true,
+            saved_progress: 0,
+        });
+        r.trains[a].conductors = vec![[true, false]];
+        assert!(r.navigate(a, &[front]));
+        r.trains[a].runtime.started();
+        r.trains[a].train.reserved.push(0);
+        // A conductor at the other end does not keep a forward trip alive.
+        r.trains[a].conductors = vec![[false, true]];
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert!(r.trains[a].train.nav.is_none());
+        assert!(r.trains[a].train.reserved.is_empty());
+        assert_eq!(r.trains[a].runtime.state, State::PreTransit);
+        // The runtime ticked first, as in Create; the next looks for a driver and waits.
+        assert_eq!(r.trains[a].runtime.cooldown, 0);
+        r.tick(&mut events);
+        assert_eq!(r.trains[a].runtime.cooldown, crate::schedule::INTERVAL);
+    }
+
+    #[test]
+    fn a_schedule_tick_cannot_bypass_the_conductor_check() {
+        let (mut r, a, _, _) = two_way_line();
+        r.trains[a].schedule = Some(Schedule {
+            entries: vec![Entry::station("Front", Vec::new())],
+            cyclic: true,
+            saved_progress: 0,
+        });
+        r.trains[a].conductors = vec![[false, false]];
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert!(r.trains[a].train.nav.is_none());
+        assert_eq!(r.trains[a].runtime.cooldown, crate::schedule::INTERVAL);
+    }
+
+    #[test]
+    fn a_driver_takes_the_nearer_path_without_train_penalties() {
+        let (mut r, a, back, front) = two_way_line();
+        let _idle_on_the_back_edge = assemble(&mut r, &[[15, 64, 0]], [1.0, 0.0, 0.0]);
+        // Cost-based schedule navigation avoids the idle train despite the station beyond it.
+        assert!(r.navigate(a, &[back, front]));
+        assert!(!r.trains[a].train.nav.as_ref().unwrap().behind);
+        r.trains[a].train.nav = None;
+        r.trains[a].runtime.paused = true;
+        // A driver's approach ignores train penalties and simply takes the nearer station.
+        assert!(r.approach(a, &[back, front]));
+        assert!(r.trains[a].train.nav.as_ref().unwrap().behind);
     }
 
     #[test]

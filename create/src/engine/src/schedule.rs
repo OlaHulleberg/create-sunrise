@@ -471,6 +471,9 @@ pub struct Inputs {
     pub players: i32,
     /// The station it stands at has a redstone signal.
     pub powered: bool,
+    /// A conductor drives it one way or the other (`hasForwardConductor() ||
+    /// hasBackwardConductor()`); without one, no station instruction sets off.
+    pub conductor: bool,
 }
 
 /// `ScheduleRuntime`: where the train is in its schedule.
@@ -698,7 +701,7 @@ impl Runtime {
                 self.tick_conditions(schedule, inputs, probes);
                 Order::Nothing
             }
-            State::PreTransit => self.start_current(schedule, probes),
+            State::PreTransit => self.start_current(schedule, inputs.conductor, probes),
         }
     }
 
@@ -736,12 +739,25 @@ impl Runtime {
     }
 
     /// `startCurrentInstruction`: a station is looked for; a title or throttle takes effect
-    /// and the next entry follows.
-    fn start_current(&mut self, schedule: &Schedule, probes: &Probes) -> Order {
+    /// and the next entry follows. A station or package instruction first wants a conductor
+    /// (`status.missingConductor`): without one it waits and looks again (`startCooldown`).
+    fn start_current(&mut self, schedule: &Schedule, conductor: bool, probes: &Probes) -> Order {
         if self.end_reached(schedule) {
             return Order::Nothing;
         }
-        match &schedule.entries[self.current].instruction {
+        let instruction = &schedule.entries[self.current].instruction;
+        if !conductor
+            && matches!(
+                instruction,
+                Instruction::Destination(_)
+                    | Instruction::DeliverPackages
+                    | Instruction::FetchPackages(_)
+            )
+        {
+            self.no_path();
+            return Order::Nothing;
+        }
+        match instruction {
             Instruction::Destination(filter) => Order::Navigate(filter.clone()),
             // `DeliverPackagesInstruction.start`: no station takes the packages aboard: wait
             // and look again, or with none aboard, on to the next entry.
@@ -1027,6 +1043,7 @@ mod tests {
     fn idle(n: i32) -> Inputs {
         Inputs {
             idle_cargo: n,
+            conductor: true,
             ..Inputs::default()
         }
     }
@@ -1154,6 +1171,7 @@ mod tests {
         assert_eq!(r.current, 2);
         let on = Inputs {
             powered: true,
+            conductor: true,
             ..Inputs::default()
         };
         r.tick(&s, false, on, &none());
@@ -1185,6 +1203,7 @@ mod tests {
         let at = |day_time, players| Inputs {
             day_time,
             players,
+            conductor: true,
             ..Inputs::default()
         };
         let mut r = Runtime::new();
@@ -1397,6 +1416,40 @@ mod tests {
         assert_eq!(r.current, 1);
         r.tick(&s, false, idle(0), &found(vec![], false));
         assert_eq!((r.current, r.cooldown), (2, INTERVAL));
+    }
+
+    #[test]
+    fn travel_instructions_wait_for_a_conductor_before_their_other_outcomes() {
+        for instruction in [
+            Instruction::Destination("A".into()),
+            Instruction::DeliverPackages,
+            Instruction::FetchPackages("A*".into()),
+        ] {
+            let s = Schedule {
+                entries: vec![Entry {
+                    instruction,
+                    conditions: Vec::new(),
+                }],
+                cyclic: true,
+                saved_progress: 0,
+            };
+            let mut r = Runtime::new();
+            // No `Probes` stations or packages: a missing conductor still wins first.
+            assert_eq!(
+                r.tick(&s, false, Inputs::default(), &none()),
+                Order::Nothing
+            );
+            assert_eq!((r.current, r.cooldown), (0, INTERVAL));
+            r.cooldown = 0;
+            assert_eq!(
+                r.tick(&s, false, idle(0), &none()),
+                if matches!(s.entries[0].instruction, Instruction::Destination(_)) {
+                    Order::Navigate("A".into())
+                } else {
+                    Order::Nothing
+                }
+            );
+        }
     }
 
     #[test]

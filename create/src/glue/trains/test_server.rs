@@ -62,6 +62,10 @@ pub(in crate::glue) const BELT_VERTICAL_TURNED: &str =
     "create:belt[facing=west,part=end,slope=vertical]";
 pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false]";
 pub(super) const MINECART: &str = "minecraft:minecart";
+pub(super) const VILLAGER: &str = "minecraft:villager";
+pub(super) const ITEM_DISPLAY: &str = "minecraft:item_display";
+/// The first id of the seat tests' entities, past any cart's.
+const SEAT_KINDS_FROM: u32 = 900;
 const DIAMOND: &str = "minecraft:diamond";
 pub(super) const COAL: &str = "minecraft:coal";
 const PACKAGE: &str = "create:cardboard_package_12x12";
@@ -226,6 +230,18 @@ impl Hooks for CartRegistration {
 static KINETIC: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
     std::sync::OnceLock::new();
 
+/// A mob or seat stand-in of a seat test: its UUID, what it rides, its saved data
+/// (`EntityRef::nbt`), whether it was taken away, and whether it is saved with its chunk
+/// (`EntityRef::set_persistent`).
+pub(super) struct FakeMob {
+    pub(super) entity: EntityRef,
+    pub(super) uuid: u128,
+    pub(super) vehicle: Option<EntityRef>,
+    pub(super) nbt: Compound,
+    pub(super) gone: bool,
+    pub(super) persistent: bool,
+}
+
 /// A minecart the fake level holds: what the cart tests' own cart records are made from.
 #[derive(Clone)]
 pub(super) struct FakeCart {
@@ -271,6 +287,21 @@ pub(in crate::glue) struct TestServer {
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
     pub(super) carts: Vec<FakeCart>,
+    /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
+    pub(super) mobs: Vec<FakeMob>,
+    /// What was summoned: the kind, where, and the data it was given.
+    pub(super) summons: Vec<(String, [f64; 3], Compound)>,
+    /// Loaded chunks that do not tick entities (`isPositionEntityTicking`).
+    pub(super) not_ticking: HashSet<[i32; 2]>,
+    /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
+    pub(super) refuse_persistent: bool,
+    /// The level is parked while another is in place, as every level but the overworld is at a
+    /// world save: it is not in place, and its entities' passengers and data cannot be read.
+    pub(super) parked: bool,
+    /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
+    pub(super) unreadable: bool,
+    /// The level's game time.
+    pub(super) game_time: i64,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
@@ -346,6 +377,13 @@ impl TestServer {
             dropped: Vec::new(),
             dropped_items: Vec::new(),
             carts: Vec::new(),
+            mobs: Vec::new(),
+            summons: Vec::new(),
+            not_ticking: HashSet::new(),
+            refuse_persistent: false,
+            parked: false,
+            unreadable: false,
+            game_time: 0,
             spawned: Vec::new(),
             rider: None,
             mounted: None,
@@ -444,9 +482,32 @@ impl TestServer {
                 pos,
             });
         }
+        // The kinds seat tests put in the level, declared before the table is frozen.
+        server.fake.level.entity(SEAT_KINDS_FROM, VILLAGER);
+        server.fake.level.entity(SEAT_KINDS_FROM + 1, ITEM_DISPLAY);
         server.fake.resolve_entity_types().unwrap();
         let world = CreateWorld::new(states::open(&server).unwrap());
         (server, world)
+    }
+
+    /// A mob of kind `kind` with UUID `uuid` and data `nbt` in the level, riding nothing.
+    pub(super) fn mob(&mut self, kind: &str, uuid: u128, nbt: Compound) -> EntityRef {
+        let id = SEAT_KINDS_FROM + 2 + self.mobs.len() as u32;
+        self.fake.level.entity(id, kind).uuid = uuid;
+        let entity = self.fake.entity(id).unwrap();
+        self.mobs.push(FakeMob {
+            entity,
+            uuid,
+            vehicle: None,
+            nbt,
+            gone: false,
+            persistent: true,
+        });
+        entity
+    }
+
+    fn live_mob(&self, entity: EntityRef) -> Option<&FakeMob> {
+        self.mobs.iter().find(|m| m.entity == entity && !m.gone)
     }
 
     pub(in crate::glue) fn state(&self, name: &str) -> BlockState {
@@ -610,6 +671,7 @@ crate::platform::__mod_api_impl_host_areas!(
         block_states,
         items,
         living,
+        mobs,
         mod_state,
         players,
         tags
@@ -648,6 +710,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         block_entities,
         level_chunks,
         level_datapacks,
+        entity_data,
         entity_identity,
         entity_lifetime,
         entity_position,
@@ -743,8 +806,18 @@ impl EntitiesHost for TestServer {
         (dimension == "minecraft:overworld").then(|| self.fake.level.level())
     }
 
+    /// A mob or stand-in taken away no longer resolves, as a removed entity's ID does not.
     fn entity(&self, id: u32) -> Option<EntityRef> {
-        self.fake.entity(id)
+        self.fake
+            .entity(id)
+            .filter(|&e| !self.mobs.iter().any(|m| m.entity == e && m.gone))
+    }
+}
+
+/// The seat tests' mobs have no vanilla `Mob` side here (no sitting pose to set).
+impl MobsHost for TestServer {
+    fn mob(&self, _: EntityRef) -> Option<crate::platform::MobRef> {
+        None
     }
 }
 
@@ -1155,10 +1228,17 @@ impl ItemsBackend for TestServer {
     }
 }
 
-/// The fake level is the one in place.
+/// The fake level is the one in place, unless a test parked it.
 impl LevelTickingBackend for TestServer {
     fn level_in_place(&self, level: LevelRef) -> bool {
-        LevelTickingBackend::level_in_place(&self.fake, level)
+        !self.parked && LevelTickingBackend::level_in_place(&self.fake, level)
+    }
+
+    fn level_entity_ticking(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        Some(
+            self.level_is_loaded(level, pos)
+                && !self.not_ticking.contains(&[pos[0] >> 4, pos[2] >> 4]),
+        )
     }
 }
 
@@ -1431,6 +1511,12 @@ impl LevelEntitiesBackend for TestServer {
             .iter()
             .find(|cart| cart.uuid == uuid.0)
             .map(|cart| cart.entity)
+            .or_else(|| {
+                self.mobs
+                    .iter()
+                    .find(|m| m.uuid == uuid.0 && !m.gone)
+                    .map(|m| m.entity)
+            })
     }
 
     fn level_visit_entities_in(
@@ -1486,6 +1572,28 @@ impl LevelEntitiesBackendMut for TestServer {
 }
 
 impl LevelSpawningBackendMut for TestServer {
+    /// A summoned mob joins the seat tests' mobs; one whose UUID is in the level already is
+    /// refused, as the game refuses it.
+    fn level_summon(
+        &mut self,
+        _: LevelRef,
+        kind: &str,
+        pos: [f64; 3],
+        nbt: Compound,
+    ) -> Result<Option<EntityRef>, LevelWriteError> {
+        self.summons.push((kind.to_owned(), pos, nbt.clone()));
+        let uuid = match nbt.get(&"UUID".into()) {
+            Some(crate::platform::Tag::IntArray(v)) if v.len() == 4 => v
+                .iter()
+                .fold(0u128, |u, &i| (u << 32) | u128::from(i as u32)),
+            _ => 0xF000 + self.summons.len() as u128,
+        };
+        if self.mobs.iter().any(|m| m.uuid == uuid && !m.gone) {
+            return Ok(None);
+        }
+        Ok(Some(self.mob(kind, uuid, nbt)))
+    }
+
     fn level_spawn_entity(
         &mut self,
         level: LevelRef,
@@ -1522,10 +1630,11 @@ impl MinecartsBackend for TestServer {
     }
 }
 
-/// The fake level never ticks: the contraption blocks' carried state is stamped at tick 0.
+/// The fake level stays at the game time a test gave it, 0 unless set: the contraption blocks'
+/// carried state is stamped at tick 0.
 impl LevelTimeBackend for TestServer {
     fn level_game_time(&self, _: LevelRef) -> Option<i64> {
-        Some(0)
+        Some(self.game_time)
     }
 
     fn level_day_time(&self, _: LevelRef) -> Option<i64> {
@@ -1556,6 +1665,29 @@ impl EntityIdentityBackendMut for TestServer {
             .iter()
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.uuid)
+            .or_else(|| self.live_mob(entity).map(|m| m.uuid))
+    }
+}
+
+/// A seat test's mob saves its data with its UUID, as `saveWithoutId` does.
+impl EntityDataBackendMut for TestServer {
+    fn entity_nbt(&mut self, entity: EntityRef) -> Option<Compound> {
+        if self.parked || self.unreadable {
+            return None;
+        }
+        let m = self.live_mob(entity)?;
+        let mut nbt = m.nbt.clone();
+        let u = m.uuid;
+        nbt.insert(
+            "UUID".into(),
+            crate::platform::Tag::IntArray(vec![
+                (u >> 96) as i32,
+                (u >> 64) as i32,
+                (u >> 32) as i32,
+                u as i32,
+            ]),
+        );
+        Some(nbt)
     }
 }
 
@@ -1675,11 +1807,10 @@ impl EntityPositionBackendMut for TestServer {
         _: Option<[f32; 2]>,
     ) -> bool {
         self.teleports.push(entity);
-        self.carts
-            .iter_mut()
-            .find(|cart| cart.entity == entity)
-            .unwrap()
-            .pos = pos;
+        // A seat test's stand-in has no place of its own to move.
+        if let Some(cart) = self.carts.iter_mut().find(|cart| cart.entity == entity) {
+            cart.pos = pos;
+        }
         true
     }
 
@@ -1700,15 +1831,53 @@ impl EntityRidingBackend for TestServer {
     fn entity_is_vehicle(&self, entity: EntityRef) -> Option<bool> {
         Some(self.mounted.is_some_and(|(_, cart)| cart == entity))
     }
+
+    fn entity_vehicle(&self, entity: EntityRef) -> Option<EntityRef> {
+        self.live_mob(entity)?.vehicle
+    }
+
+    fn entity_visit_passengers(
+        &self,
+        entity: EntityRef,
+        visit: &mut dyn FnMut(EntityRef) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, crate::platform::EntityReadError> {
+        if self.parked {
+            return Err(crate::platform::EntityReadError::Unavailable);
+        }
+        for m in &self.mobs {
+            if !m.gone && m.vehicle == Some(entity) && visit(m.entity).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
 }
 
 impl EntityRidingBackendMut for TestServer {
+    /// Every seat test mob riding `entity` gets off. False when none rode it.
+    fn entity_eject_passengers(&mut self, entity: EntityRef) -> bool {
+        let mut any = false;
+        for m in self
+            .mobs
+            .iter_mut()
+            .filter(|m| m.vehicle == Some(entity) && !m.gone)
+        {
+            m.vehicle = None;
+            any = true;
+        }
+        any
+    }
+
     fn entity_start_riding(
         &mut self,
         entity: EntityRef,
         vehicle: EntityRef,
         force: bool,
     ) -> Result<(), StartRidingRefusal> {
+        if let Some(m) = self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
+            m.vehicle = Some(vehicle);
+            return Ok(());
+        }
         assert_eq!(self.rider, Some(entity));
         assert!(!force);
         assert_eq!(self.mounted.replace((entity, vehicle)), None);
@@ -1716,6 +1885,9 @@ impl EntityRidingBackendMut for TestServer {
     }
 
     fn entity_stop_riding(&mut self, entity: EntityRef) -> bool {
+        if let Some(m) = self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
+            return m.vehicle.take().is_some();
+        }
         if self.mounted.is_some_and(|(rider, _)| rider == entity) {
             self.mounted = None;
             return true;
@@ -1725,6 +1897,32 @@ impl EntityRidingBackendMut for TestServer {
 }
 
 impl EntityLifetimeBackendMut for TestServer {
+    fn entity_discard(&mut self, entity: EntityRef) -> bool {
+        if let Some(m) = self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
+            m.gone = true;
+            for r in self.mobs.iter_mut().filter(|r| r.vehicle == Some(entity)) {
+                r.vehicle = None;
+            }
+            return true;
+        }
+        self.entity_remove(entity, RemovalReason::Discarded)
+    }
+
+    fn entity_set_persistent(
+        &mut self,
+        entity: EntityRef,
+        persistent: bool,
+    ) -> Result<bool, LevelWriteError> {
+        match self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
+            Some(_) if self.refuse_persistent => Ok(false),
+            Some(m) => {
+                m.persistent = persistent;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool {
         assert_eq!(self.rider, Some(entity));
         if self.mounted.is_some_and(|(rider, _)| rider == entity) {

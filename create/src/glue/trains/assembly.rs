@@ -668,6 +668,8 @@ fn commit_assembly(
     }
     let place = Place { dim, pos };
     train.at_station = Some(place);
+    // `CarriageContraption.assemble` counts the burners beside controls once.
+    let block_conductors = super::conductor::block_conductors(&*lv.host, &cars, heading);
     if with_world(|w| {
         let r = &mut w.railway;
         // `lastDisassembledTrainName`.
@@ -687,6 +689,9 @@ fn commit_assembly(
             icon: 0,
             players: 0,
             probes: Default::default(),
+            // `Carriage.presentConductors`: counted before its first tick.
+            conductors: vec![[false, false]; cars.len()],
+            block_conductors,
         });
     })
     .is_none()

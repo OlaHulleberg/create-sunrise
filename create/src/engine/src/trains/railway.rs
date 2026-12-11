@@ -302,6 +302,7 @@ impl Railway {
                     .train
                     .at_station
                     .is_some_and(|p| self.powered.contains(&p)),
+                conductor: t.has_conductor(true) || t.has_conductor(false),
             };
             let probes = std::mem::take(&mut t.probes);
             let order = t
@@ -342,6 +343,20 @@ impl Railway {
                 } else {
                     self.trains[i].runtime.no_path();
                 }
+            }
+            // `Navigation.tick`, after the runtime's: a path needs a driver at the end it
+            // goes toward, not merely anywhere on the train. Losing that one cancels the
+            // trip and interrupts it; a paused driver is exempt.
+            let t = &mut self.trains[i];
+            if !t.runtime.paused
+                && t.train
+                    .nav
+                    .as_ref()
+                    .is_some_and(|n| !t.has_conductor(!n.behind))
+            {
+                t.train.nav = None;
+                t.train.reserved.clear();
+                t.runtime.interrupted();
             }
             self.trains[i].schedule = Some(schedule);
         }

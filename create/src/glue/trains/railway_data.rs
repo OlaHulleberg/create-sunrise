@@ -79,6 +79,12 @@ pub fn mark_unsaved() {
     DIRTY.set(true);
 }
 
+/// Whether the railway is written at the next save; then marks it saved.
+#[cfg(test)]
+pub(crate) fn take_unsaved() -> bool {
+    DIRTY.replace(false)
+}
+
 /// `GlobalRailwayManager.loadTrackData`, once from the overworld's first tick: puts the saved
 /// railway into the world and sits the trains' riders. Without a saved railway nothing is put;
 /// the attachment being unreadable leaves the next tick to ask again. True when it loaded, for
@@ -138,12 +144,21 @@ pub fn put_trains(
 
 /// `SavedData.save`: writes the railway when it changed, as the world starts saving.
 pub fn flush(lv: &mut ServerLevel<'_>) {
-    if !DIRTY.get() || !LOADED.get() || lv.dimension != "minecraft:overworld" {
+    // A seated mob's only copy is the train's: written at every save while one sits.
+    let dirty = DIRTY.get() || riding::any_seated_mob(&*lv.host);
+    if !dirty || !LOADED.get() || lv.dimension != "minecraft:overworld" {
         return;
     }
     let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
         return;
     };
+    // `Carriage.write` saves its seated mobs' data as it is now.
+    let ids: Vec<u32> = with_world(|w| w.railway.trains_to_save().iter().map(|t| t.id).collect())
+        .unwrap_or_default();
+    let mut riders: std::collections::HashMap<u32, saved::Riders> = ids
+        .into_iter()
+        .map(|id| (id, riding::riders_to_save(lv.host, id)))
+        .collect();
     let Some((trains, mut data)) = with_world(|w| {
         (
             w.railway.trains_to_save().to_vec(),
@@ -154,9 +169,12 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
     };
     data.insert(
         "trains".into(),
-        saved::trains_to_nbt(&*lv.host, &trains, &riding::riders_of, &|t| {
-            cargo::to_nbt(lv, t.id, t.cars.len())
-        }),
+        saved::trains_to_nbt(
+            &*lv.host,
+            &trains,
+            &mut |id| riders.remove(&id).unwrap_or_default(),
+            &|t| cargo::to_nbt(lv, t.id, t.cars.len()),
+        ),
     );
     super::station_map::to_nbt(&mut data);
     match key.set(&mut *lv.host, Holder::Level, data) {
@@ -212,6 +230,8 @@ mod tests {
                 icon: 0,
                 players: 0,
                 probes: Default::default(),
+                conductors: Vec::new(),
+                block_conductors: Vec::new(),
             });
         })
         .expect("a world");
@@ -418,9 +438,12 @@ mod tests {
                     straight(0.0);
                     let lv = s.level();
                     let trains = with_world(|w| {
-                        saved::trains_to_nbt(&*lv.host, &w.railway.trains, &|_| Vec::new(), &|_| {
-                            None
-                        })
+                        saved::trains_to_nbt(
+                            &*lv.host,
+                            &w.railway.trains,
+                            &mut |_| Vec::new(),
+                            &|_| None,
+                        )
                     })
                     .expect("a world");
                     with_world(|w| w.railway.trains.clear());

@@ -410,6 +410,11 @@ pub fn key(block: Block) -> BlockKey {
         .expect("Create's block keys are requested at registration")[block as usize]
 }
 
+/// The key of `block` if the game registered Create's blocks, `None` before.
+pub fn key_of(block: Block) -> Option<BlockKey> {
+    KEYS.get().map(|keys| keys[block as usize])
+}
+
 /// A hasher for `BlockKey`, whose hash is one `u32` slot: the slot itself is the hash.
 #[derive(Default)]
 pub struct SlotHasher(u64);

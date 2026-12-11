@@ -601,6 +601,8 @@ mod tests {
             icon: 0,
             players: 0,
             probes: Default::default(),
+            conductors: Vec::new(),
+            block_conductors: Vec::new(),
         }
     }
 

@@ -566,6 +566,15 @@ pub struct TrainOnTrack {
     pub players: i32,
     /// What the glue measured for its schedule before this tick (taken by the tick).
     pub probes: Probes,
+    /// Per carriage, whether a conductor drives it toward its front and toward its back
+    /// (`Carriage.presentConductors`): a lit blaze burner or a mob seated behind controls
+    /// facing that way. The glue counts them while it can see the carriage and keeps them
+    /// (saved) while it cannot.
+    pub conductors: Vec<[bool; 2]>,
+    /// Per carriage, the conductors its blocks give (a lit blaze burner beside controls),
+    /// worked out when it is assembled or loaded, as `CarriageContraption.blockConductors` is.
+    /// [`TrainOnTrack::conductors`] adds the seated mobs each tick.
+    pub block_conductors: Vec<[bool; 2]>,
 }
 
 impl TrainOnTrack {
@@ -587,12 +596,27 @@ impl TrainOnTrack {
             icon: 0,
             players: 0,
             probes: Default::default(),
+            conductors: Vec::new(),
+            block_conductors: Vec::new(),
         }
+    }
+
+    /// `hasForwardConductor` (`forward`) or `hasBackwardConductor`.
+    pub fn has_conductor(&self, forward: bool) -> bool {
+        let side = if forward { 0 } else { 1 };
+        self.conductors.iter().any(|c| c[side])
+    }
+
+    /// No schedule drives it, for its navigation penalty (`ScheduleRuntime.paused`, which a
+    /// runtime without a schedule is: `reset` sets it). The path search checks only
+    /// `runtime.paused`, as Create's `findPathTo` does.
+    pub fn paused(&self) -> bool {
+        self.schedule.is_none() || self.runtime.paused
     }
 
     /// `Train.getNavigationPenalty`.
     pub fn navigation_penalty(&self) -> i32 {
-        if self.schedule.is_none() || self.runtime.paused {
+        if self.paused() {
             return IDLE_TRAIN;
         }
         if let Some(nav) = &self.train.nav {
