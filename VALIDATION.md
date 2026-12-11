@@ -5,13 +5,55 @@ Checks below were run on branch `cs-integrator-pin-814d486` (Linux x86_64, Rust 
 (`dev-2026-12-02-814d486`). A Dev build is a test build with no stable mod API. `cargo sunrise-mod` used the release
 tool and SDK of `sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`.
 
-In game on `814d486`: see "The pin moved to Dev `814d486`" and "`/create debuginfo`" below. `tools/create-fuzz/`'s Rust checks were run on
+In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`" and "A crack on one part of a belt,
+wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
+running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
-In game on `814d486`: see "A crack on one part of a belt, wheel or curve" and "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
+## When a boiler reads its heat (branch `fix/boiler-heat-reads`), in game on Dev `814d486`
 
-In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-fuzz/`'s Rust checks were run on
-`814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
-the builds named in their headings.
+Create reads a boiler's heat again in two places only, checked against its source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `FluidTankBlock.updateShape`: from `DOWN`, a neighbour that isn't the tank's own block → `updateBoilerTemperature` (`needsHeatLevelUpdate`, for an active boiler). `updateShape` runs on every `setBlock` that updates shapes, `UPDATE_CLIENTS` alone included | Read again on a neighbour update of any tank block from any side, and on a blaze burner's change under it. A write without neighbour updates (`UPDATE_CLIENTS` alone) went unseen; a change beside or above the tank read it again | A block part on `create:fluid_tank` and `create:creative_fluid_tank` keeps each `update_shape` (it may come inside the glue's own write) until its level's tick, where the engine applies Create's rule (`tank_shape_updated`) |
+| `BoilerData.evaluate` (`updateBoilerState`): an engine or whistle placed or removed, a tank formed or split; never on load. `FluidTankBlockEntity.read` → `BoilerData.read` keeps the saved heat and `Update` | Every load (the port counts a loaded boiler's engines again, as it keeps their positions) also flagged the heat to be read | A tank, engine or whistle loaded, or a boiler's data read (`read_boiler`, also by `/data`), is counted without reading the heat; a boiler saved with `Update` reads it at its next tick |
+
+The difference shows for a heater whose state changes with a write that skips neighbour updates, for one whose heat
+changes with no state change (another mod's), and for a change beside or above a boiler. `tools/create-fuzz/`'s Rust
+driver calls `tank_shape_updated` where its `commit_with` updates shapes, as the glue does.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (655 glue tests: new, a tank's `update_shape` kept for its level's tick and cleared with the world) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1528 + 1: an engine boiler test now checks that a neighbour update, a burner change, and `updateShape` from a side, from above or from the tank's own block read no heat, and from below does; the reloaded boiler test, that a loaded boiler keeps its heat, a `/data` read with `Update` reads it, and a placed engine does). Both fail on the old code |
+| `create/` | `cargo clippy -p create-engine --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (`boilerfix`, Create's and vanilla blocks only) with the rig of the boiler heater probe: a 2×2×3
+tank with a steam engine, water from a roofed pool through a pump at 128 rpm (supply 64), one heater under it, changed
+every 100 ticks. Read: the tank's `BoilerState` (`/data get block`) and the engine shaft's speed.
+
+| Under the boiler | Main (`50ee0f0d`) | This branch |
+|---|---|---|
+| `campfire[lit=true]` | passive, 16 rpm | passive, 16 rpm |
+| its `lit` set to `false` with `BlockUpdateFlags::CLIENTS` alone | passive, 16 rpm | idle, 0 |
+| `campfire[lit=true]` by `/setblock` | passive | passive |
+| `create:blaze_burner[blaze=kindled]` with no fuel (its first tick writes `smouldering`) | passive, not level 1 | passive, not level 1 |
+| `magma_block`, then stone beside the tank and on it | passive | passive |
+| `campfire[lit=false]` | idle | idle |
+
+| Run | Result |
+|---|---|
+| Single player, this branch and main (`cargo sunrise-mod run --with`, headless) | The rows above |
+| Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25592), the probe on the server, twice | The rows above, the same each time |
+| A separate client joined to it | `client::speed` of the engine's shaft 16 for a lit campfire, 0 for an unlit one, as the server |
+| Server restarted with a lit campfire under the boiler, nothing rebuilt, the client joined again | Passive and 16 rpm from the first read, on the server and the client |
+
+Another mod's heater whose heat changes with no state change shows the load rule in game; that runs with the boiler
+heater API (branch `addon-api-heaters`): reopened, the build before this fix asked it again, this one keeps the saved
+heat. No errors in the logs apart from the headless machine's (no narrator, no sound card).
 
 ## Heat under a basin from any block's `blaze` property (branch `fix/basin-heat`)
 
