@@ -5,7 +5,8 @@
     "explosion_resistance": 0.8,
     "requires_tool": true,
     "push_reaction": "IMMOVEABLE",
-    "sounds": "minecraft:iron_block"
+    "sounds": "minecraft:iron_block",
+    "occludes": false
   },
   "item": true,
   "shapes": {

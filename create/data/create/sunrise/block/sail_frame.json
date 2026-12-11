@@ -4,7 +4,8 @@
     "hardness": 2.0,
     "explosion_resistance": 2.0,
     "requires_tool": false,
-    "sounds": "minecraft:scaffolding"
+    "sounds": "minecraft:scaffolding",
+    "occludes": false
   },
   "item": true,
   "shapes": {

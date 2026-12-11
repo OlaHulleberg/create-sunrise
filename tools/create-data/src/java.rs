@@ -467,8 +467,9 @@ fn facts(body: &str) -> JavaFacts {
         base,
         transformer_base,
         sound,
-        // `BuilderTransformers.encasedBase` (under the encased shafts and cogwheels), `bearing`
-        // and `mechanicalPiston` set it in their own chains.
+        // `BuilderTransformers.encasedBase` (under the encased shafts and cogwheels), `bearing`,
+        // `mechanicalPiston`, `bogey`, `copycat`, `beltTunnel`, `bell` and `packager` set it in
+        // their own chains.
         no_occlusion: body.contains("noOcclusion()")
             || body.contains("Properties::noOcclusion")
             || [
@@ -477,6 +478,11 @@ fn facts(body: &str) -> JavaFacts {
                 "BuilderTransformers.encasedLargeCogwheel(",
                 "BuilderTransformers.bearing(",
                 "BuilderTransformers.mechanicalPiston(",
+                "BuilderTransformers.bogey(",
+                "BuilderTransformers.copycat(",
+                "BuilderTransformers.beltTunnel(",
+                "BuilderTransformers.bell(",
+                "BuilderTransformers.packager(",
             ]
             .iter()
             .any(|t| body.contains(t)),
@@ -525,6 +531,55 @@ mod tests {
         assert_eq!(c[0].1.base.as_deref(), Some("stone"));
         assert_eq!(c[0].1.sound.as_deref(), Some("wood"));
         assert_eq!(c[2].1.class.as_deref(), Some("EncasedShaftBlock"));
+    }
+
+    /// `noOcclusion` set by a `BuilderTransformers` method rather than in the chain itself:
+    /// `bogey`, `copycat`, `beltTunnel`, `bell` and `packager` (each `.properties(p ->
+    /// p.noOcclusion())` in Create's `BuilderTransformers`).
+    #[test]
+    fn reads_no_occlusion_from_a_transformer() {
+        let java = r#"
+	public static final BlockEntry<StandardBogeyBlock> SMALL_BOGEY =
+		REGISTRATE.block("small_bogey", p -> new StandardBogeyBlock(p, BogeySizes.SMALL))
+			.properties(p -> p.mapColor(MapColor.PODZOL))
+			.transform(BuilderTransformers.bogey())
+			.register();
+	public static final BlockEntry<CopycatStepBlock> COPYCAT_STEP =
+		REGISTRATE.block("copycat_step", CopycatStepBlock::new)
+			.transform(BuilderTransformers.copycat())
+			.register();
+	public static final BlockEntry<BeltTunnelBlock> ANDESITE_TUNNEL =
+		REGISTRATE.block("andesite_tunnel", BeltTunnelBlock::new)
+			.transform(BuilderTransformers.beltTunnel("andesite", ResourceLocation.withDefaultNamespace("block/polished_andesite")))
+			.register();
+	public static final BlockEntry<PeculiarBellBlock> PECULIAR_BELL =
+		REGISTRATE.block("peculiar_bell", PeculiarBellBlock::new)
+			.transform(BuilderTransformers.bell())
+			.register();
+	public static final BlockEntry<PackagerBlock> PACKAGER = REGISTRATE.block("packager", PackagerBlock::new)
+		.transform(BuilderTransformers.packager())
+		.register();
+	public static final BlockEntry<ShaftBlock> SHAFT = REGISTRATE.block("shaft", ShaftBlock::new)
+		.initialProperties(SharedProperties::stone)
+		.properties(p -> p.mapColor(MapColor.METAL).forceSolidOff())
+		.register();
+"#;
+        let c = chains(java, ".block(\"");
+        let occluding: Vec<_> = c
+            .iter()
+            .map(|(name, f)| (name.as_str(), f.no_occlusion))
+            .collect();
+        assert_eq!(
+            occluding,
+            [
+                ("small_bogey", true),
+                ("copycat_step", true),
+                ("andesite_tunnel", true),
+                ("peculiar_bell", true),
+                ("packager", true),
+                ("shaft", false),
+            ]
+        );
     }
 
     /// The windows and framed glass are registered by `WindowGen`'s helpers from a name their

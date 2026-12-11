@@ -4,7 +4,8 @@
     "hardness": 0.0,
     "explosion_resistance": 0.0,
     "sounds": "minecraft:stone",
-    "render_shape": "INVISIBLE"
+    "render_shape": "INVISIBLE",
+    "occludes": false
   },
   "item": false,
   "shapes": {
