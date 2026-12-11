@@ -13,6 +13,64 @@ In game on `814d486`: see "The pin moved to Dev `814d486`" below. `tools/create-
 `814d486`; `./run.sh fuzz check` against a running server was not. Earlier in-game results below are historical, from
 the builds named in their headings.
 
+## A noOcclusion block shows the faces of its neighbours (branch `fix/track-occlusion`)
+
+`AllBlocks.TRACK` is `noOcclusion`, but the port's declaration occluded, so the track's flat collision box hid
+the top face of the block under it: from above the ground showed through between the ties, while from below the
+track was solid.
+
+`tools/create-data` declared `occludes: false` from `noOcclusion` only for blocks with no shapes of their own, so
+every shaped `noOcclusion` block still occluded. The rule is now unconditional, and a dyed sail's family chain
+(`DYED_SAILS`, which no literal block name marks) is read by name. The tool also missed the `noOcclusion` that five
+`BuilderTransformers` methods set in Create's chains (`bogey`, `copycat`, `beltTunnel`, `bell` and `packager`); it
+now reads them as it read `encasedShaft`, `bearing` and `mechanicalPiston`. The packagers', redstone requester's,
+factory gauge's, chain conveyor's and chutes' own `occludes` rules are now the general rule (their declarations are
+unchanged). `create/data` is regenerated from Create at `b62e837`: thirty-eight declarations become non-occluding
+besides `track`: `andesite_door`, `brass_door`, `copper_door`, `framed_glass_door`, `train_door`,
+`crushing_wheel`, `crushing_wheel_controller`, `fake_track`, `flywheel`, `glass_fluid_pipe`, `mechanical_press`,
+`package_frogport`, `sail_frame`, `weighted_ejector`, all sixteen sails, `small_bogey`, `large_bogey`,
+`copycat_step`, `copycat_panel`, `andesite_tunnel`, `brass_tunnel`, `peculiar_bell` and `haunted_bell`.
+
+Every declaration was compared with Create's chain at `b62e837` (`noOcclusion` in the chain, in a
+`BuilderTransformers` method, or from the vanilla block it copies, and `noCollission`, which sets it too): every
+block Create makes `noOcclusion` is now non-occluding. The other way round was already so on main and is left as
+it is: `shaft`, `powered_shaft`, `cogwheel`, `large_cogwheel`, `metal_girder`, `metal_girder_encased_shaft`
+(`iron_chain`'s template), `clipboard`, `placard` (`lever`'s), `minecart_anchor` (`glass`'s) and `train_trapdoor`
+(`iron_trapdoor`'s) inherit their template's non-occlusion where Create's occlude, and `mechanical_saw` and
+`mechanical_drill` are declared full cubes that don't occlude in place of Create's 12 px casing. No face those
+blocks would hide in Create was found that can be seen (their shapes leave the face beside them partly open, or cover it themselves), so this change leaves them.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (632 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1520 engine tests) |
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked` | Pass (67 tests) |
+| `tools/create-data/` | `run --locked -- compile --create <Create at b62e837> --out ../..`, then `registry --out ../../create --check` | The committed `create/data` unchanged; registry check passes |
+
+The tool's tests: one reads the five transformers' chains as Create writes them (and a shaft's, which occludes),
+one calls the declaration for a shaped `noOcclusion` block and a dyed sail and reads nine committed declarations
+(one for each way Create sets it). Both fail on the code before this change.
+
+In game on Dev `814d486`, the probe `create-api-probes/occlusion` (each block at y=201 over red concrete, the
+camera straight down from 5 blocks above), driven with `sunrise-ctl`; red pixels of the concrete in the 90x90 px
+under the camera:
+
+| Block over the concrete | Main (single player) | This branch (single player) | This branch (dedicated server + remote client) |
+|---|---|---|---|
+| `track[shape=zo]` | 0 | 2832 | 2832 |
+| `copycat_panel[facing=up]` of glass | 0 (the sky shows through the glass) | 4622 | 4622 |
+| `sail_frame[facing=up]`, `glass_fluid_pipe[axis=y]`, `peculiar_bell` | 3547, 2720, 2892 | the same | the same |
+| `minecraft:rail` (control, vanilla `noOcclusion`) | 2616 | 2616 | 2616 |
+| `minecraft:oak_slab` (control, occludes) | 0 | 0 | 0 |
+
+The sail frame's, pipe's and bell's shapes don't cover the concrete's top face, so they hide nothing either way.
+(A red sail was also placed; its own red cloth makes its count meaningless.) The dedicated server was a
+`native-build --server-output` export run by `sunrise-server` (offline, port 25591), joined by a separate client
+with its own game folder and control socket, made an operator from the console; no errors in its log. Logs in
+`create-api-probes`: `run-occ-fix-sp.log`, `run-occ-main-sp.log`, `run-occ-ds-server.log`.
+
 ## Addon API: per-face ratios and chain drives (branch `addon-api-ratios`), in game on Dev `814d486`
 
 `create::api::kinetics` gets `Rotation::Faces` (built with `Rotation::faces(|from, to| ratio)`), a ratio for every

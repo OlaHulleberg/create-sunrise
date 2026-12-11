@@ -4,7 +4,8 @@
     "hardness": 3.0,
     "explosion_resistance": 6.0,
     "requires_tool": true,
-    "sounds": "minecraft:stone"
+    "sounds": "minecraft:stone",
+    "occludes": false
   },
   "item": true,
   "shapes": {

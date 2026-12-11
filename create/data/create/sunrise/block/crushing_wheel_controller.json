@@ -5,7 +5,8 @@
     "explosion_resistance": 0.0,
     "requires_tool": false,
     "push_reaction": "IMMOVEABLE",
-    "render_shape": "INVISIBLE"
+    "render_shape": "INVISIBLE",
+    "occludes": false
   },
   "item": false,
   "shapes": {
