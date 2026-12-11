@@ -1163,6 +1163,33 @@ pub enum Process {
     Convert { held: Vec<Item>, outputs: Vec<Item> },
 }
 
+/// The belt's stacks as they stand while a machine over it is asked, partway through the tick:
+/// those already moved, those still to move, and those waiting to go on. Java's machine asks the
+/// live `BeltInventory`, so `canInsertAt` from its callback sees these and the stack asked.
+pub struct Live<'a> {
+    moved: &'a [Item],
+    rest: &'a [Item],
+    queued: &'a [Item],
+    positive: bool,
+}
+
+impl Live<'_> {
+    /// The stacks as an inventory, `asked` among them, to check an insert against.
+    pub fn inventory(&self, asked: &Item) -> Inventory {
+        Inventory {
+            items: self
+                .moved
+                .iter()
+                .chain(std::iter::once(asked))
+                .chain(self.rest)
+                .cloned()
+                .collect(),
+            positive: self.positive,
+            to_insert: self.queued.to_vec(),
+        }
+    }
+}
+
 /// The belt's surroundings as its inventory asks them.
 pub trait Surroundings {
     /// `resolveEnding`.
@@ -1172,8 +1199,15 @@ pub trait Surroundings {
     fn insert(&mut self, item: &Item) -> Option<u8>;
     /// Whether a machine above segment `segment` would act, and what it does:
     /// `handleReceivedItem` (not `locked`) or `handleHeldItem` (`locked`). None when there is no
-    /// machine there, or something blocks it (`isBlocked`, received only).
-    fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process>;
+    /// machine there, or something blocks it (`isBlocked`, received only). `live` is the rest of
+    /// the belt as it stands.
+    fn process(
+        &mut self,
+        segment: i32,
+        item: &mut Item,
+        locked: bool,
+        live: &Live<'_>,
+    ) -> Option<Process>;
     /// `BeltTunnelInteractionHandler.flapTunnelsAndCheckIfStuck`: `item` enters segment
     /// `segment` (-1 past the start); a tunnel over it may take some of it or stop it.
     fn tunnel(&mut self, segment: i32, item: &mut Item) -> TunnelStep {
@@ -1308,6 +1342,18 @@ impl Inventory {
     /// `canInsertAtFromSide`: no item just put on segment `segment` from `side` is still in
     /// the way. `movement` is the belt's movement facing.
     pub fn can_insert_at_from_side(&self, segment: i32, side: Dir, movement: Dir) -> bool {
+        self.can_insert_with(&Inventory::default(), segment, side, movement)
+    }
+
+    /// `canInsertAtFromSide` with `queued`'s stacks waiting to go on as well: the stacks put on
+    /// a belt while its turn runs, kept apart from it until the turn ends.
+    pub fn can_insert_with(
+        &self,
+        queued: &Inventory,
+        segment: i32,
+        side: Dir,
+        movement: Dir,
+    ) -> bool {
         let mut at = segment as f32;
         if movement == side.opposite() {
             return false;
@@ -1326,7 +1372,22 @@ impl Inventory {
                     s.position >= at - 1.0
                 }
         };
-        !self.items.iter().chain(self.to_insert.iter()).any(blocking)
+        !self
+            .items
+            .iter()
+            .chain(&self.to_insert)
+            .chain(&queued.items)
+            .chain(&queued.to_insert)
+            .any(blocking)
+    }
+
+    /// Takes `other`'s stacks in: its items onto the belt where they stand, and those waiting to
+    /// go on still waiting (`addItem`).
+    pub fn absorb(&mut self, other: Inventory) {
+        for item in other.items {
+            self.insert(item);
+        }
+        self.to_insert.extend(other.to_insert);
     }
 
     /// `applyToEachWithin` taking every item within `max` of `position` off the belt (a player's
@@ -1479,7 +1540,8 @@ impl Inventory {
         // BeltInventory.tick retains currentItem after iterator.remove(); only an item
         // already empty at entry clears it. Keep ownership through every exit path so
         // processing, funnels, insertion and ejection all leave their final position.
-        for mut item in std::mem::take(&mut self.items) {
+        let mut rest = std::mem::take(&mut self.items).into_iter();
+        while let Some(mut item) = rest.next() {
             if item.count == 0 {
                 front = None;
                 continue;
@@ -1521,7 +1583,14 @@ impl Inventory {
                 let next = current + limited;
 
                 if horizontal {
-                    match self.process(&mut item, next, no_movement, world, &mut out) {
+                    match self.process(
+                        &mut item,
+                        next,
+                        no_movement,
+                        world,
+                        &mut out,
+                        rest.as_slice(),
+                    ) {
                         Step::Removed => return false,
                         Step::Replaced => return false,
                         Step::Held => {
@@ -1618,6 +1687,16 @@ impl Inventory {
         out
     }
 
+    /// The belt as it stands partway through the tick, `rest` still to move.
+    fn live<'a>(&'a self, rest: &'a [Item]) -> Live<'a> {
+        Live {
+            moved: &self.items,
+            rest,
+            queued: &self.to_insert,
+            positive: self.positive,
+        }
+    }
+
     /// `handleBeltProcessingAndCheckIfRemoved` for an item about to move to `next`.
     fn process(
         &mut self,
@@ -1626,11 +1705,12 @@ impl Inventory {
         no_movement: bool,
         world: &mut impl Surroundings,
         out: &mut Ticked,
+        rest: &[Item],
     ) -> Step {
         let positive = self.positive;
         let segment = item.position as i32;
         if item.locked {
-            let result = world.process(segment, item, true);
+            let result = world.process(segment, item, true, &self.live(rest));
             return match result {
                 None => {
                     item.locked = false;
@@ -1668,7 +1748,7 @@ impl Inventory {
         } else {
             segment as f32 + 0.5 >= next
         } {
-            match world.process(segment, item, false) {
+            match world.process(segment, item, false, &self.live(rest)) {
                 None | Some(Process::Pass) => {}
                 Some(Process::Remove) => {
                     out.changed = true;
@@ -2478,7 +2558,7 @@ mod tests {
         fn insert(&mut self, _: &Item) -> Option<u8> {
             Some(0)
         }
-        fn process(&mut self, _: i32, _: &mut Item, _: bool) -> Option<Process> {
+        fn process(&mut self, _: i32, _: &mut Item, _: bool, _: &Live<'_>) -> Option<Process> {
             None
         }
     }
@@ -2553,7 +2633,7 @@ mod tests {
         fn insert(&mut self, _: &Item) -> Option<u8> {
             None
         }
-        fn process(&mut self, _: i32, _: &mut Item, _: bool) -> Option<Process> {
+        fn process(&mut self, _: i32, _: &mut Item, _: bool, _: &Live<'_>) -> Option<Process> {
             None
         }
         fn funnel(&mut self, segment: i32) -> Option<(crate::funnel::OnBelt, Dir)> {
@@ -2842,7 +2922,7 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, _: i32, _: &mut Item, _: bool) -> Option<Process> {
+            fn process(&mut self, _: i32, _: &mut Item, _: bool, _: &Live<'_>) -> Option<Process> {
                 None
             }
             fn tunnel(&mut self, segment: i32, item: &mut Item) -> TunnelStep {
@@ -2928,7 +3008,13 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process> {
+            fn process(
+                &mut self,
+                segment: i32,
+                item: &mut Item,
+                locked: bool,
+                _: &Live<'_>,
+            ) -> Option<Process> {
                 if segment != 1 {
                     return None;
                 }
@@ -2977,7 +3063,13 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process> {
+            fn process(
+                &mut self,
+                segment: i32,
+                item: &mut Item,
+                locked: bool,
+                _: &Live<'_>,
+            ) -> Option<Process> {
                 if segment != 1 {
                     return None;
                 }
@@ -3021,6 +3113,82 @@ mod tests {
         assert_eq!(inv.items.len(), 2);
     }
 
+    /// A machine is asked with the belt as it stands (Java's live `BeltInventory`): the stacks
+    /// already moved this tick, the one asked and those still to move.
+    #[test]
+    fn a_machine_is_asked_with_the_belt_as_it_stands() {
+        struct Look(Vec<(Vec<(String, f32)>, bool)>);
+        impl Surroundings for Look {
+            fn ending(&mut self) -> Ending {
+                Ending::Blocked
+            }
+            fn insert(&mut self, _: &Item) -> Option<u8> {
+                None
+            }
+            fn process(
+                &mut self,
+                segment: i32,
+                item: &mut Item,
+                _: bool,
+                live: &Live<'_>,
+            ) -> Option<Process> {
+                if segment != 1 || item.item != "ingot" {
+                    return None;
+                }
+                let inv = live.inventory(item);
+                let mut seen: Vec<_> = inv
+                    .items
+                    .iter()
+                    .map(|i| (i.item.clone(), i.position))
+                    .collect();
+                seen.sort_by(|a, b| a.1.total_cmp(&b.1));
+                self.0.push((seen, inv.positive));
+                Some(Process::Hold)
+            }
+        }
+        let at = |name: &str, position: f32| {
+            let mut i = Item::new(name, 1, 0, false);
+            i.position = position;
+            i
+        };
+        let mut inv = Inventory::from_saved(
+            vec![at("ahead", 3.0), at("ingot", 1.45), at("behind", 0.2)],
+            true,
+        );
+        let mut machine = Look(Vec::new());
+        let speed = movement_speed(96.0);
+        inv.tick(5, speed, true, &mut machine);
+        let (seen, positive) = &machine.0[0];
+        assert!(*positive);
+        // The one ahead has moved; the ingot and the one behind have not yet.
+        assert_eq!(
+            seen.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["behind", "ingot", "ahead"]
+        );
+        assert_eq!((seen[0].1, seen[1].1), (0.2, 1.45));
+        assert!(seen[2].1 > 3.0);
+    }
+
+    /// `canInsertAtFromSide` counts the stacks put on while the belt's turn runs, kept apart, and
+    /// `absorb` leaves those waiting to go on still waiting.
+    #[test]
+    fn stacks_put_on_during_the_turn_block_and_wait_to_go_on() {
+        let mut live = Inventory::from_saved(Vec::new(), true);
+        let mut queued = Inventory::default();
+        assert!(live.can_insert_with(&queued, 1, Dir::Up, Dir::South));
+        let mut put = Item::new("coal", 1, 0, false);
+        put.inserted_at = 1;
+        put.inserted_from = Some(Dir::Up);
+        put.position = 1.5 - 1.0 / 16.0;
+        queued.add(put);
+        assert!(!live.can_insert_with(&queued, 1, Dir::Up, Dir::South));
+        assert!(live.can_insert_with(&queued, 2, Dir::Up, Dir::South));
+        live.absorb(queued);
+        assert!(live.items.is_empty());
+        assert_eq!(live.to_insert.len(), 1);
+        assert!(!live.can_insert_at_from_side(1, Dir::Up, Dir::South));
+    }
+
     /// A machine that converts an item as it arrives (`handleReceivedItem` calling
     /// `handleProcessingOnItem`, then HOLD): the belt's `applyToEachWithin` reaches the item only
     /// within .51 of the segment's centre, so a near one is converted and a far one only held.
@@ -3034,7 +3202,13 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process> {
+            fn process(
+                &mut self,
+                segment: i32,
+                item: &mut Item,
+                locked: bool,
+                _: &Live<'_>,
+            ) -> Option<Process> {
                 if segment != 1 || locked || item.item != "ingot" {
                     return None;
                 }
@@ -3279,7 +3453,7 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, _: i32, _: &mut Item, _: bool) -> Option<Process> {
+            fn process(&mut self, _: i32, _: &mut Item, _: bool, _: &Live<'_>) -> Option<Process> {
                 None
             }
             fn tunnel(&mut self, segment: i32, item: &mut Item) -> TunnelStep {
@@ -3329,7 +3503,7 @@ mod tests {
             fn insert(&mut self, _: &Item) -> Option<u8> {
                 None
             }
-            fn process(&mut self, _: i32, _: &mut Item, _: bool) -> Option<Process> {
+            fn process(&mut self, _: i32, _: &mut Item, _: bool, _: &Live<'_>) -> Option<Process> {
                 None
             }
             fn tunnel(&mut self, segment: i32, _: &mut Item) -> TunnelStep {

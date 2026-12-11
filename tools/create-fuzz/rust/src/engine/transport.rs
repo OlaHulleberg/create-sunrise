@@ -1032,6 +1032,7 @@ impl belt::Surroundings for Side<'_> {
         index: i32,
         item: &mut belt::Item,
         locked: bool,
+        _: &belt::Live<'_>,
     ) -> Option<belt::Process> {
         let p = belt::position_for_offset(self.controller, &self.segment, self.length, index);
         // The glue's `BeltSide::process`: no machine two above, or (arriving) `isBlocked`, and

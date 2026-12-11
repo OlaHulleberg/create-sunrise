@@ -392,17 +392,17 @@ pub fn put_on_from_above(
     let dim = lv.dim;
     let n = put.item.count;
     let added = with_world(|w| {
-        let b = w.dims[dim].belts.get_mut(&put.controller)?;
-        if !b
-            .items
-            .can_insert_at_from_side(put.index, Dir::Up, put.movement)
-        {
+        if !w.belt_can_insert(dim, put.controller, put.index, Dir::Up, put.movement)? {
             return None;
         }
         if simulate {
             return Some(());
         }
-        b.items.add(put.item);
+        w.dims[dim]
+            .belts
+            .get_mut(&put.controller)?
+            .items
+            .add(put.item);
         w.belt_mutated(dim, put.controller);
         Some(())
     })
@@ -438,12 +438,13 @@ pub fn from_above(
     let angle = items::random_angle(lv, pos);
     let up = items::upright(&*lv.host, id);
     with_world(|w| {
+        let positive = w.belt_positive(dim, c)?;
         let b = w.dims[dim].belts.get(&c)?;
         let mut i = belt::Item::new(id, n, angle, up);
         i.progress = progress;
         i.inserted_at = index;
         i.inserted_from = Some(Dir::Up);
-        i.position = index as f32 + 0.5 + if b.items.positive { -1.0 } else { 1.0 } / 16.0;
+        i.position = index as f32 + 0.5 + if positive { -1.0 } else { 1.0 } / 16.0;
         Some(FromAbove {
             controller: c,
             index,
@@ -583,14 +584,14 @@ pub fn handle_insertion(
     let rpm2 = with_world(|w| w.speed(dim, c2)).flatten().unwrap_or(0.0);
     let speed2 = belt::direction_aware_speed(rpm2, seg2.facing);
     with_world(|w| {
-        let b = w.dims[dim].belts.get_mut(&c2)?;
-        let movement2 = belt::movement_facing(rpm2, b.segment.facing);
+        let movement2 = belt::movement_facing(rpm2, w.dims[dim].belts.get(&c2)?.segment.facing);
         if rpm2 == 0.0
             || movement2 == side.opposite()
-            || !b.items.can_insert_at_from_side(index, side, movement2)
+            || !w.belt_can_insert(dim, c2, index, side, movement2)?
         {
             return Some(item.count);
         }
+        let b = w.dims[dim].belts.get_mut(&c2)?;
         if simulate {
             return Some(0);
         }
@@ -1333,6 +1334,7 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         segment: i32,
         item: &mut belt::Item,
         locked: bool,
+        live: &belt::Live<'_>,
     ) -> Option<belt::Process> {
         let at = self.at(segment);
         // `getBeltProcessingAtSegment`: none, and nothing acts.
@@ -1352,7 +1354,15 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         if found.is_some() {
             return found;
         }
-        crate::glue::processing::addon::belt_process(self.lv, at, above_pos, item, locked)
+        // Another mod's machine may put a stack on this belt as it answers, through `ITEMS`: it
+        // checks against the belt as it stands, its items being out of the world for the turn.
+        let dim = self.lv.dim;
+        let turn = (self.controller, live.inventory(item));
+        with_world(|w| w.set_belt_turn(dim, Some(turn)));
+        let answer =
+            crate::glue::processing::addon::belt_process(self.lv, at, above_pos, item, locked);
+        with_world(|w| w.set_belt_turn(dim, None));
+        answer
     }
 }
 

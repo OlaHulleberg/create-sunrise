@@ -1112,6 +1112,10 @@ impl ItemsHost for TestServer {
         None
     }
 
+    fn max_stack_size(&self, item: ItemKey) -> Option<u32> {
+        self.fake.max_stack_size(item)
+    }
+
     fn built_creative_tabs(
         &self,
     ) -> Result<

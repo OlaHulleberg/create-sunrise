@@ -431,6 +431,10 @@ processing::register_belt_processing("mymod:energiser", energise)?;
   `host_mut`, as Create's callbacks start the press or fill the spout) and answers `Hold` until it
   converts or lets the item go. What it changes is in place before its answer is applied. An answer
   for a depot whose stack is no longer the one it was asked about (it took it, say) is not applied.
+- A stack it puts on the belt it is asked about, through the belt's `ITEMS`, goes on as Create's `insertItem`
+  puts it: refused where a stack put on that segment from above is still within a block, else on from the
+  belt's next tick. While it is asked, that belt's own stacks are out of the world for the belt's tick, so
+  `ITEMS` finds none there to read or take; a depot's are there.
 - Register on the server. It is asked only while your block stands two above the space; with it
   gone, a held item on a belt is let go, as Create's belt does.
 - Registering the same block again replaces its function. A block acting as one of Create's

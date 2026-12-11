@@ -419,11 +419,16 @@ mod tests {
         Process::Hold
     }
 
-    /// A belt carrying two diamonds, its machine breaking the segment under it as it holds them:
-    /// they drop, as `BeltBlockEntity.destroy`'s `ejectAll` drops them. With `held`, the game
-    /// tells Create of the break after the belt's turn, as it holds the notices of a mod's own
-    /// writes (in game, so); else at once, during the turn.
-    fn belt_broken_by_its_machine(held: bool) {
+    /// A motor turning a south belt of three with the machine `f` over its middle, two diamonds on
+    /// it that reach the middle's centre the way the belt moves, ticked until `asked` is set and
+    /// once more (with `held`, the notices of the machine's writes held until after each tick, as
+    /// the game holds them); then `then` with the belt's controller.
+    fn belt_under_machine(
+        f: crate::api::processing::ProcessFn,
+        held: bool,
+        asked: &std::sync::atomic::AtomicBool,
+        then: impl FnOnce(&mut TestServer, [i32; 3]),
+    ) {
         use crate::glue::subsystem::Subsystem as _;
         use crate::glue::trains::test_server::{BELT, BELT_END, BELT_MIDDLE, MOTOR};
         use std::sync::atomic::Ordering::Relaxed;
@@ -432,15 +437,14 @@ mod tests {
             r.block_key("mymod:energiser");
         });
         with_test_world(world, || {
-            register_belt_processing("mymod:energiser", break_belt).unwrap();
+            register_belt_processing("mymod:energiser", f).unwrap();
             s.hollow.insert(s.state(AIR));
             WRITES.set(s.state(AIR)).unwrap();
-            let (start, middle) = ([0, 64, 0], [0, 64, 1]);
-            // A motor turning a south belt of three, the machine over its middle.
+            let start = [0, 64, 0];
             for (p, name) in [
                 ([-1, 64, 0], MOTOR),
                 (start, BELT),
-                (middle, BELT_MIDDLE),
+                ([0, 64, 1], BELT_MIDDLE),
                 ([0, 64, 2], BELT_END),
             ] {
                 let state = s.state(name);
@@ -448,8 +452,12 @@ mod tests {
             }
             s.place([0, 66, 1], IDLE);
             let tick = |s: &mut TestServer| {
+                if held {
+                    s.held_notices = Some(Vec::new());
+                }
                 with_world(|w| w.tick(0, &mut Vec::new()));
                 crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                s.release_notices();
             };
             tick(&mut s);
             tick(&mut s);
@@ -459,24 +467,28 @@ mod tests {
             })
             .unwrap();
             assert_ne!(speed, 0.0, "the motor turns the belt");
-            // Two diamonds that reach the middle's centre the way the belt moves.
             let mut diamonds = belt::Item::new(DIAMOND, 2, 0, false);
             diamonds.position = if speed > 0.0 { 0.3 } else { 2.7 };
             with_world(|w| w.read_belt_items(0, start, belt::Inventory::fresh(vec![diamonds])));
             for _ in 0..40 {
-                if held {
-                    s.held_notices = Some(Vec::new());
-                }
                 tick(&mut s);
-                s.release_notices();
-                if BROKE.load(Relaxed) {
+                if asked.load(Relaxed) {
                     break;
                 }
             }
-            assert!(BROKE.load(Relaxed), "the machine was asked");
-            assert_eq!(s.blocks[&middle], s.state(AIR));
-            // The break cascade and the drops of a break told after the turn.
+            assert!(asked.load(Relaxed), "the machine was asked");
             tick(&mut s);
+            then(&mut s, start);
+        });
+    }
+
+    /// A belt carrying two diamonds, its machine breaking the segment under it as it holds them:
+    /// they drop, as `BeltBlockEntity.destroy`'s `ejectAll` drops them. With `held`, the game
+    /// tells Create of the break after the belt's turn, as it holds the notices of a mod's own
+    /// writes (in game, so); else at once, during the turn.
+    fn belt_broken_by_its_machine(held: bool) {
+        belt_under_machine(break_belt, held, &BROKE, |s, _| {
+            assert_eq!(s.blocks[&[0, 64, 1]], s.state(AIR));
             // Only the diamonds are spawned items; the belt's connector is a block's loot.
             let diamonds: Vec<_> = s
                 .dropped_items
@@ -486,6 +498,50 @@ mod tests {
             let spawned: u32 = s.dropped.iter().map(|(_, n)| n).sum();
             assert_eq!((diamonds.len(), spawned), (1, 2), "{:?}", s.dropped_items);
         });
+    }
+
+    /// What each insert of `put_on` reported.
+    static PUT_ON: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    /// Whether `put_on` was asked three times.
+    static PUT_THRICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Puts one of what it holds onto its own segment from above each time it is asked, during the
+    /// belt's turn, as the belt's `ITEMS` handler does (`insertItem`), and holds the stack.
+    fn put_on(q: &mut ProcessingQuery<'_>) -> Process {
+        let at = q.pos();
+        let id = q.item().item().name(q.host()).to_string();
+        let mut lv =
+            crate::glue::server::ServerLevel::new(q.host_mut(), "minecraft:overworld").unwrap();
+        let left = crate::glue::logistics::put_on_from_above(&mut lv, at, &id, 1, None, false);
+        let mut put_on = PUT_ON.lock().unwrap();
+        put_on.push(1 - u32::from(left.unwrap()));
+        if put_on.len() >= 3 {
+            PUT_THRICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Process::Hold
+    }
+
+    #[test]
+    fn a_stack_its_machine_puts_on_the_belt_in_its_turn_waits_to_go_on() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_stack_its_machine_puts_on_the_belt_in_its_turn_waits_to_go_on",
+            || {
+                belt_under_machine(put_on, true, &PUT_THRICE, |_, start| {
+                    // `canInsertAt` on the live belt: the first is put on; the next ones find it
+                    // still where it went on, held up behind the diamonds.
+                    let put = PUT_ON.lock().unwrap().clone();
+                    assert_eq!(put[..3], [1, 0, 0], "{put:?}");
+                    let on: Vec<_> = with_world(|w| w.dims[0].belts[&start].items.to_save().items)
+                        .unwrap()
+                        .into_iter()
+                        .map(|i| (i.item, i.count))
+                        .collect();
+                    let mut on = on;
+                    on.sort();
+                    assert_eq!(on, [(DIAMOND.to_owned(), 1), (DIAMOND.to_owned(), 2)]);
+                });
+            },
+        );
     }
 
     #[test]
