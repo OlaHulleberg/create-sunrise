@@ -963,16 +963,7 @@ fn catalyst_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Kind> {
         c.campfire_lit = lv.property(p, "lit").map(|v| v == "true");
     }
     c.soul_flame = lv.property(p, "flame_type").map(|v| v == "soul");
-    c.heat = lv.property(p, "blaze").and_then(|v| {
-        Some(match v.as_str() {
-            "none" => Heat::None,
-            "smouldering" => Heat::Smouldering,
-            "fading" => Heat::Fading,
-            "kindled" => Heat::Kindled,
-            "seething" => Heat::Seething,
-            _ => return None,
-        })
-    });
+    c.heat = lv.property(p, "blaze").as_deref().and_then(Heat::from_name);
     fan::kind_at(&c)
 }
 

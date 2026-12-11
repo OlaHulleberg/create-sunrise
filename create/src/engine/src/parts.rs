@@ -145,17 +145,7 @@ impl StateInfo {
                 "type" => s.cross_signal = v == "cross_signal",
                 "flame_type" => s.soul = v == "soul",
                 "axis_along_first" => s.along_first = v == "true",
-                "blaze" => {
-                    use crate::fan::Heat;
-                    s.heat = match v {
-                        "none" => Some(Heat::None),
-                        "smouldering" => Some(Heat::Smouldering),
-                        "fading" => Some(Heat::Fading),
-                        "kindled" => Some(Heat::Kindled),
-                        "seething" => Some(Heat::Seething),
-                        _ => None,
-                    }
-                }
+                "blaze" => s.heat = crate::fan::Heat::from_name(v),
                 _ => {}
             }
         }

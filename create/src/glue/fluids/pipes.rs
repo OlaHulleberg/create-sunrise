@@ -549,8 +549,20 @@ fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> i32 {
     {
         return steam::NO_HEAT;
     }
-    let lit = super::property(lv, p, "lit");
-    steam::passive_heat(lit.as_deref() != Some("false"))
+    // `BlockHelper.isNotUnheated`: an unlit campfire, or a `blaze` property of `none`, is no
+    // heater.
+    let blaze = super::property(lv, p, "blaze")
+        .as_deref()
+        .and_then(create_engine::fan::Heat::from_name);
+    let campfire_lit =
+        if crate::glue::block_in_tag(lv.host.tags(), state.block(), "minecraft:campfires")
+            == Some(true)
+        {
+            super::property(lv, p, "lit").map(|v| v != "false")
+        } else {
+            None
+        };
+    steam::passive_heat(create_engine::basin::not_unheated(campfire_lit, blaze))
 }
 
 /// Tank blocks whose tank formed, split or became a boiler take its `top`, `bottom` and window
@@ -630,6 +642,42 @@ mod tests {
             states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
             Ok(())
         );
+    }
+
+    /// `BoilerHeaters.passive`: a passive heater is heated unless `BlockHelper.isNotUnheated`
+    /// says it is out, which reads a campfire's `lit` (only a campfire's) and a `blaze`
+    /// property of `none`.
+    #[test]
+    fn a_passive_boiler_heater_reads_only_a_campfires_lit_and_a_blaze() {
+        use create_engine::steam;
+        let mut s = TestServer::with_states(&[
+            ("mymod:heater[blaze=kindled]", 0),
+            ("mymod:heater[blaze=none]", 1),
+            ("mymod:campfire[lit=true]", 2),
+            ("mymod:campfire[lit=false]", 3),
+        ]);
+        let p = [0, 64, 0];
+        s.place(p, "mymod:heater[blaze=kindled]");
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+        s.tag_block(
+            "create:passive_boiler_heaters",
+            "mymod:heater[blaze=kindled]",
+        );
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
+        s.place(p, "mymod:heater[blaze=none]");
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+
+        s.place(p, "mymod:campfire[lit=false]");
+        s.tag_block("create:passive_boiler_heaters", "mymod:campfire[lit=false]");
+        assert_eq!(
+            super::boiler_heater(&s.level(), p),
+            steam::PASSIVE_HEAT,
+            "lit is read only on a campfire"
+        );
+        s.tag_block("minecraft:campfires", "mymod:campfire[lit=false]");
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+        s.place(p, "mymod:campfire[lit=true]");
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
     }
 
     /// `SteamEngineBlock.isShaftValid` takes Create's shaft only: an engine placed facing a
