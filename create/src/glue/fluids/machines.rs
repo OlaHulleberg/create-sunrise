@@ -226,7 +226,10 @@ pub(super) fn spout_on_belt(
                 }
             };
             let held = item.left_after_one();
-            Process::Convert { held, outputs }
+            Process::Convert {
+                held: held.into_iter().collect(),
+                outputs,
+            }
         }
     })
 }

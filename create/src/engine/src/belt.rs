@@ -1151,17 +1151,16 @@ pub fn processing_blocked(above: Option<crate::Block>, collides: impl FnOnce() -
 }
 
 /// What a machine over a segment does with an item (`BeltProcessingBehaviour.ProcessingResult`),
-/// or what it turned it into (`TransportedResult`: the item is replaced by `held`, put back held
-/// at the segment's centre, and `outputs` beside it).
+/// or what it turned it into (`TransportedResult`: the item is replaced by `held`, put back
+/// just before the segment's centre to be asked again as it arrives, and `outputs` in its
+/// place). Create's machines leave at most one stack `held`; another mod's that leaves more than
+/// one belt item counts leaves each piece there.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Process {
     Pass,
     Hold,
     Remove,
-    Convert {
-        held: Option<Item>,
-        outputs: Vec<Item>,
-    },
+    Convert { held: Vec<Item>, outputs: Vec<Item> },
 }
 
 /// The belt's surroundings as its inventory asks them.
@@ -1404,12 +1403,12 @@ impl Inventory {
                 Process::Convert { held, outputs } => {
                     dirty = true;
                     self.items[i].removing = true;
-                    if let Some(mut h) = held {
-                        let nudge = if self.positive {
-                            1.0 / 512.0
-                        } else {
-                            -1.0 / 512.0
-                        };
+                    let nudge = if self.positive {
+                        1.0 / 512.0
+                    } else {
+                        -1.0 / 512.0
+                    };
+                    for mut h in held {
                         h.position = position.trunc() + 0.5 - nudge;
                         self.to_insert.push(h);
                     }
@@ -1758,8 +1757,8 @@ impl Inventory {
 
     /// `applyToEachWithin` applying a `TransportedResult`: the item is replaced by what it was
     /// turned into, inserted next tick (`toInsert`).
-    fn replace(&mut self, segment: i32, held: Option<Item>, outputs: Vec<Item>) {
-        if let Some(mut h) = held {
+    fn replace(&mut self, segment: i32, held: Vec<Item>, outputs: Vec<Item>) {
+        for mut h in held {
             h.position = segment as f32 + 0.5
                 - if self.positive {
                     1.0 / 512.0
@@ -2941,7 +2940,7 @@ mod tests {
                     let mut sheet = item.clone();
                     sheet.item = "sheet".into();
                     return Some(Process::Convert {
-                        held: None,
+                        held: Vec::new(),
                         outputs: vec![sheet],
                     });
                 }
@@ -2966,6 +2965,62 @@ mod tests {
         assert_eq!(inv.items[0].item, "sheet");
     }
 
+    /// Each stack a conversion leaves held is put back just before the segment's centre, so each
+    /// is asked again as it arrives: another mod's machine leaving more than one belt item counts.
+    #[test]
+    fn every_stack_a_conversion_leaves_held_is_asked_again_as_it_arrives() {
+        struct Split(Vec<(String, u8, bool)>);
+        impl Surroundings for Split {
+            fn ending(&mut self) -> Ending {
+                Ending::Blocked
+            }
+            fn insert(&mut self, _: &Item) -> Option<u8> {
+                None
+            }
+            fn process(&mut self, segment: i32, item: &mut Item, locked: bool) -> Option<Process> {
+                if segment != 1 {
+                    return None;
+                }
+                self.0.push((item.item.clone(), item.count, locked));
+                if item.item != "ingot" {
+                    return Some(Process::Pass);
+                }
+                if !locked {
+                    return Some(Process::Hold);
+                }
+                let mut a = item.processing_copy();
+                a.item = "plate".into();
+                a.count = 255;
+                let mut b = a.clone();
+                b.count = 45;
+                Some(Process::Convert {
+                    held: vec![a, b],
+                    outputs: Vec::new(),
+                })
+            }
+        }
+        let mut inv = Inventory::default();
+        inv.add(Item::new("ingot", 1, 0, false));
+        let mut machine = Split(Vec::new());
+        for _ in 0..60 {
+            inv.tick(4, movement_speed(96.0), true, &mut machine);
+        }
+        for count in [255, 45] {
+            assert!(
+                machine.0.contains(&("plate".into(), count, false)),
+                "{count}: {:?}",
+                machine.0
+            );
+        }
+        // Both went on past the machine.
+        assert!(
+            inv.items
+                .iter()
+                .all(|i| i.item == "plate" && i.position > 1.5)
+        );
+        assert_eq!(inv.items.len(), 2);
+    }
+
     /// A machine that converts an item as it arrives (`handleReceivedItem` calling
     /// `handleProcessingOnItem`, then HOLD): the belt's `applyToEachWithin` reaches the item only
     /// within .51 of the segment's centre, so a near one is converted and a far one only held.
@@ -2986,7 +3041,7 @@ mod tests {
                 let mut sheet = item.clone();
                 sheet.item = "sheet".into();
                 Some(Process::Convert {
-                    held: None,
+                    held: Vec::new(),
                     outputs: vec![sheet],
                 })
             }

@@ -4913,6 +4913,41 @@ impl CreateWorld {
         d.belt_changes.push(controller);
     }
 
+    /// What the turn of the belt controlled from `controller` (`BeltInventory.tick`, its items
+    /// taken out for it) leaves, put back. Items another belt put on it meanwhile go after these.
+    /// A controller rewritten during its turn (by a machine over it) keeps them in its block
+    /// entity, as one rewritten between turns does. A belt broken during its turn ejects them
+    /// (`BeltBlockEntity.destroy`'s `ejectAll`, which found them taken out) from `segment` of a
+    /// belt of `length` turning at `rpm`: whether it did.
+    pub fn belt_turn_done(
+        &mut self,
+        dim: usize,
+        controller: [i32; 3],
+        mut items: crate::belt::Inventory,
+        segment: crate::belt::Segment,
+        length: i32,
+        rpm: f32,
+    ) -> bool {
+        let d = &mut self.dims[dim];
+        if let Some(b) = d.belts.get_mut(&controller) {
+            let added = std::mem::replace(&mut b.items, items);
+            for i in added.items {
+                b.items.add(i);
+            }
+            return false;
+        }
+        if let Some(hidden) = d.belt_hidden.get_mut(&controller) {
+            hidden.add_all(items.eject_all());
+            return false;
+        }
+        let ejected = items.eject_all();
+        let dropped = !ejected.is_empty();
+        for item in ejected {
+            d.belt_drops.push((controller, segment, length, item, rpm));
+        }
+        dropped
+    }
+
     /// `BeltBlockEntity.read` of a controller's `Inventory`: a formed belt's items are replaced
     /// at once; one whose chain has not formed takes them when it does.
     pub fn read_belt_items(

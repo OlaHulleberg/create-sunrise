@@ -381,7 +381,7 @@ impl Run {
                 self.deployer_used(above, &mut d, &r);
                 self.w.set_deployer(0, above, d);
                 Process::Convert {
-                    held: Some(item.left_of_one()),
+                    held: vec![item.left_of_one()],
                     outputs,
                 }
             }

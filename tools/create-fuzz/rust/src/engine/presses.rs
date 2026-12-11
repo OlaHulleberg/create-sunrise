@@ -154,7 +154,7 @@ impl Run {
         out.progress = None;
         out.locked = true;
         Some(Process::Convert {
-            held: item.left_after_one(),
+            held: item.left_after_one().into_iter().collect(),
             outputs: vec![out],
         })
     }

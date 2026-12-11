@@ -265,7 +265,7 @@ pub fn deployer_on_belt(
             deployer_used(lv, &mut d, &r, above);
             with_world(|w| w.set_deployer(dim, above, d.clone()));
             Process::Convert {
-                held: Some(item.left_of_one()),
+                held: vec![item.left_of_one()],
                 outputs,
             }
         }

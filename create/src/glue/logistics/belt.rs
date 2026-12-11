@@ -1024,21 +1024,19 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         };
         let horizontal = seg.slope == belt::Slope::Horizontal;
         let ticked = belt_items.tick(length, speed, horizontal, &mut side);
-        with_world(|w| {
-            if let Some(b) = w.dims[dim].belts.get_mut(&c) {
-                // Items another belt put here meanwhile go after ours.
-                let added = std::mem::replace(&mut b.items, belt_items);
-                for i in added.items {
-                    b.items.add(i);
-                }
-            }
+        let broken = with_world(|w| {
+            let broken = w.belt_turn_done(dim, c, belt_items, seg, length, rpm);
             if ticked.saved_changed {
                 w.belt_inventory_changed(dim, c);
             }
             if ticked.changed {
                 w.dims[dim].belt_changes.push(c);
             }
-        });
+            broken
+        }) == Some(true);
+        if broken {
+            flush_belt_drops(lv);
+        }
         for item in &ticked.ejected {
             eject_item(lv, c, &seg, length, rpm, item);
         }

@@ -32,9 +32,9 @@ pub enum Process {
     ///   it (`DepotBehaviour.applyToAllItems`).
     ///
     /// A stack too big for one place is split, not cut: on a belt into stacks of 255, the most
-    /// one belt item holds, and the pieces of `held` past the first stay as it does; on a depot
-    /// into stacks of the item's stack size, the most its slots hold, and the pieces of `held`
-    /// past the first go with the outputs.
+    /// one belt item holds, each piece of `held` put back as `held` is and asked again; on a
+    /// depot into stacks of the item's stack size, the most its slots hold, and the pieces of
+    /// `held` past the first go with the outputs.
     ///
     /// Built with [`Process::convert`]. `convert(None, vec![])` removes the item; one output
     /// equal to the item with no `held` changes nothing and holds it

@@ -139,22 +139,25 @@ pub fn belt_process(
             belt::Process::Hold
         }
         Process::Convert { held, outputs } => {
-            // Pieces of at most 255, the most one belt item counts. Past its first piece,
-            // `held` stays where the item was, unlocked, as `held` does.
+            // In pieces of at most 255, the most one belt item counts: each piece of `held` is
+            // put back as `held` is, to be asked again.
             let belt_item = |s: &ItemStack| pieces(s, u32::from(u8::MAX));
-            let mut held = held.iter().flat_map(belt_item);
-            let first = held.next().map(|s| belt_copy(lv, item, &s));
-            let mut out: Vec<_> = held.map(|s| belt_copy(lv, item, &s)).collect();
-            for s in outputs.iter().flat_map(belt_item) {
-                let mut o = belt_copy(lv, item, &s);
-                o.locked = true;
-                o.angle = output_angle(lv, at, &o.item);
-                out.push(o);
-            }
-            belt::Process::Convert {
-                held: first,
-                outputs: out,
-            }
+            let held = held
+                .iter()
+                .flat_map(belt_item)
+                .map(|s| belt_copy(lv, item, &s))
+                .collect();
+            let outputs = outputs
+                .iter()
+                .flat_map(belt_item)
+                .map(|s| {
+                    let mut o = belt_copy(lv, item, &s);
+                    o.locked = true;
+                    o.angle = output_angle(lv, at, &o.item);
+                    o
+                })
+                .collect();
+            belt::Process::Convert { held, outputs }
         }
     })
 }
@@ -405,6 +408,102 @@ mod tests {
         );
     }
 
+    /// Whether `break_belt` was asked.
+    static BROKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Breaks the belt segment under it (writes [`WRITES`] there) as it holds the item.
+    fn break_belt(q: &mut ProcessingQuery<'_>) -> Process {
+        let at = q.pos();
+        write(q, at);
+        BROKE.store(true, std::sync::atomic::Ordering::Relaxed);
+        Process::Hold
+    }
+
+    /// A belt carrying two diamonds, its machine breaking the segment under it as it holds them:
+    /// they drop, as `BeltBlockEntity.destroy`'s `ejectAll` drops them. With `held`, the game
+    /// tells Create of the break after the belt's turn, as it holds the notices of a mod's own
+    /// writes (in game, so); else at once, during the turn.
+    fn belt_broken_by_its_machine(held: bool) {
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{BELT, BELT_END, BELT_MIDDLE, MOTOR};
+        use std::sync::atomic::Ordering::Relaxed;
+        let extra = [(IDLE, 0), (LIT, 1)];
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+            r.block_key("mymod:energiser");
+        });
+        with_test_world(world, || {
+            register_belt_processing("mymod:energiser", break_belt).unwrap();
+            s.hollow.insert(s.state(AIR));
+            WRITES.set(s.state(AIR)).unwrap();
+            let (start, middle) = ([0, 64, 0], [0, 64, 1]);
+            // A motor turning a south belt of three, the machine over its middle.
+            for (p, name) in [
+                ([-1, 64, 0], MOTOR),
+                (start, BELT),
+                (middle, BELT_MIDDLE),
+                ([0, 64, 2], BELT_END),
+            ] {
+                let state = s.state(name);
+                assert!(s.level().set_state(p, state, update_all()));
+            }
+            s.place([0, 66, 1], IDLE);
+            let tick = |s: &mut TestServer| {
+                with_world(|w| w.tick(0, &mut Vec::new()));
+                crate::glue::logistics::Logistics.level_tick(&mut s.level());
+            };
+            tick(&mut s);
+            tick(&mut s);
+            let speed = with_world(|w| {
+                let facing = w.dims[0].belts[&start].segment.facing;
+                belt::direction_aware_speed(w.speed(0, start).unwrap_or(0.0), facing)
+            })
+            .unwrap();
+            assert_ne!(speed, 0.0, "the motor turns the belt");
+            // Two diamonds that reach the middle's centre the way the belt moves.
+            let mut diamonds = belt::Item::new(DIAMOND, 2, 0, false);
+            diamonds.position = if speed > 0.0 { 0.3 } else { 2.7 };
+            with_world(|w| w.read_belt_items(0, start, belt::Inventory::fresh(vec![diamonds])));
+            for _ in 0..40 {
+                if held {
+                    s.held_notices = Some(Vec::new());
+                }
+                tick(&mut s);
+                s.release_notices();
+                if BROKE.load(Relaxed) {
+                    break;
+                }
+            }
+            assert!(BROKE.load(Relaxed), "the machine was asked");
+            assert_eq!(s.blocks[&middle], s.state(AIR));
+            // The break cascade and the drops of a break told after the turn.
+            tick(&mut s);
+            // Only the diamonds are spawned items; the belt's connector is a block's loot.
+            let diamonds: Vec<_> = s
+                .dropped_items
+                .iter()
+                .filter(|(_, id)| id == DIAMOND)
+                .collect();
+            let spawned: u32 = s.dropped.iter().map(|(_, n)| n).sum();
+            assert_eq!((diamonds.len(), spawned), (1, 2), "{:?}", s.dropped_items);
+        });
+    }
+
+    #[test]
+    fn a_belt_its_machine_breaks_drops_its_items_told_after_its_turn() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_belt_its_machine_breaks_drops_its_items_told_after_its_turn",
+            || belt_broken_by_its_machine(true),
+        );
+    }
+
+    #[test]
+    fn a_belt_its_machine_breaks_drops_its_items_told_during_its_turn() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_belt_its_machine_breaks_drops_its_items_told_during_its_turn",
+            || belt_broken_by_its_machine(false),
+        );
+    }
+
     /// Keeps 300 diamonds and puts out a coal: more than one belt item counts.
     fn heap(q: &mut ProcessingQuery<'_>) -> Process {
         let held = items::with_count(q.item(), 300);
@@ -424,16 +523,18 @@ mod tests {
                     let Some(belt::Process::Convert { held, outputs }) = answer else {
                         panic!("{answer:?}");
                     };
-                    let held = held.unwrap();
-                    assert_eq!((held.item.as_str(), held.count), (DIAMOND, 255));
-                    assert!(!held.locked);
-                    // The rest of the held stack stays as held does; the coal is an output.
+                    // Every piece of the held stack stays as held does, unlocked at the
+                    // item's angle; the coal is an output.
+                    let held: Vec<_> = held
+                        .iter()
+                        .map(|h| (h.item.as_str(), h.count, h.locked, h.angle))
+                        .collect();
+                    assert_eq!(held, [(DIAMOND, 255, false, 90), (DIAMOND, 45, false, 90)]);
                     let out: Vec<_> = outputs
                         .iter()
                         .map(|o| (o.item.as_str(), o.count, o.locked))
                         .collect();
-                    assert_eq!(out, [(DIAMOND, 45, false), (COAL, 1, true)]);
-                    assert_eq!(outputs[0].angle, 90);
+                    assert_eq!(out, [(COAL, 1, true)]);
                 });
             },
         );
