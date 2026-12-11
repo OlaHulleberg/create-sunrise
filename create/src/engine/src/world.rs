@@ -563,6 +563,10 @@ pub struct Dimension {
     boiler_saved: HashMap<[i32; 3], crate::steam::SavedBoiler>,
     /// Tanks whose engines are counted again (`FluidTankBlockEntity.updateBoilerState`).
     pub boiler_checks: Vec<[i32; 3]>,
+    /// Tanks loaded, or whose boiler data was read: their engines are counted (the port keeps
+    /// them, Create only their number), but nothing evaluates in Create, so the heat stays the
+    /// saved one unless it was saved still to be read (`BoilerData.read`'s `Update`).
+    boiler_load_checks: Vec<[i32; 3]>,
     /// Boilers whose heat is read again (`needsHeatLevelUpdate`).
     pub boiler_heat_checks: Vec<[i32; 3]>,
     /// Scratch for the boilers sampling their supply this tick, kept to not allocate.
@@ -2774,7 +2778,12 @@ impl CreateWorld {
             self.dims[dim].block_entities.register(pos, view);
         }
         if self.table.is_kinetic(state) {
+            let before = self.dims[dim].boiler_checks.len();
             self.place(dim, pos, state, false);
+            // A loaded tank, engine or whistle isn't placed: its boiler isn't evaluated.
+            let d = &mut self.dims[dim];
+            let loaded: Vec<[i32; 3]> = d.boiler_checks.drain(before..).collect();
+            d.boiler_load_checks.extend(loaded);
         }
     }
 
@@ -3053,6 +3062,8 @@ impl CreateWorld {
                 d.boiler_saved.insert(p, saved);
             }
             d.boiler_checks
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.boiler_load_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.boiler_heat_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -5032,7 +5043,7 @@ impl CreateWorld {
             size: 0,
         });
         boiler.data = saved.read();
-        d.boiler_checks.push(pos);
+        d.boiler_load_checks.push(pos);
     }
 
     /// `HosePulleyBlockEntity.read`: a placed pulley's hose `Offset` and tank at once.
@@ -6389,15 +6400,24 @@ impl CreateWorld {
     /// every block of the tank counted (`BoilerData.evaluate`, `notifyUpdate` when they
     /// changed); a tank without engines is no boiler, a new boiler loses its windows
     /// (`setWindows(false)`), and engines no longer on a boiler stop their shafts.
+    ///
+    /// A tank only loaded (or whose boiler data was read) is counted the same, but isn't
+    /// evaluated in Create: its heat is read again only if it was saved still to be read.
     pub fn evaluate_boilers(&mut self, dim: usize) {
-        if self.dims[dim].boiler_checks.is_empty() {
+        let d = &mut self.dims[dim];
+        if d.boiler_checks.is_empty() && d.boiler_load_checks.is_empty() {
             return;
         }
-        let mut checks = std::mem::take(&mut self.dims[dim].boiler_checks);
+        // `(pos, loaded)`, a position both placed and loaded counted as placed.
+        let mut checks: Vec<([i32; 3], bool)> = std::mem::take(&mut d.boiler_checks)
+            .into_iter()
+            .map(|p| (p, false))
+            .chain(std::mem::take(&mut d.boiler_load_checks).into_iter().map(|p| (p, true)))
+            .collect();
         checks.sort();
-        checks.dedup();
+        checks.dedup_by_key(|c| c.0);
         let mut stopped = Vec::new();
-        for p in checks {
+        for (p, loaded) in checks {
             let controller = self.dims[dim].tanks.controller(p);
             // A boiler whose tank went or joined another (`BoilerData.clear`).
             if controller != Some(p)
@@ -6443,11 +6463,15 @@ impl CreateWorld {
             b.size = m.blocks();
             b.data.attached_engines = engines.len() as i32;
             b.data.attached_whistles = whistles.len() as i32;
-            b.data.needs_heat_level_update = true;
+            if !loaded {
+                b.data.needs_heat_level_update = true;
+            }
             let changed = attached != (b.data.attached_engines, b.data.attached_whistles);
             b.engines = engines;
             b.whistles = whistles;
-            d.boiler_heat_checks.push(c);
+            if b.data.needs_heat_level_update {
+                d.boiler_heat_checks.push(c);
+            }
             if changed {
                 d.unsaved.push((c[0] >> 4, c[2] >> 4));
             }
@@ -13492,8 +13516,10 @@ mod tests {
             w.restore_shaft_steam(0, p, out);
         }
         w.evaluate_boilers(0);
-        assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
-        w.set_boiler_heat(0, c, &[1, 1, 1, 1]);
+        // Nothing evaluates a loaded boiler in Create (`BoilerData.read`): it keeps its saved
+        // heat, and reads it again only if it was saved still to be read (`Update`).
+        assert_eq!(w.take_heat_checks(0), vec![]);
+        assert_eq!(w.dims[0].boilers[&c].data.active_heat, 4);
         w.tick(0, &mut Vec::new());
         assert_eq!(
             w.speed(0, shaft),
@@ -13502,6 +13528,21 @@ mod tests {
         );
         let reloaded = w.dims[0].kinetics.saved_state(shaft).unwrap();
         assert_eq!(reloaded.network.map(|n| n.size), Some(1));
+        // A boiler's data read again (`/data`), saved with `Update`: its next tick reads the heat.
+        let pending = crate::steam::SavedBoiler {
+            needs_heat_level_update: true,
+            ..boiler
+        };
+        w.read_boiler(0, c, pending);
+        w.evaluate_boilers(0);
+        assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
+        // An engine placed (not loaded) evaluates it as `updateBoilerState` does.
+        w.read_boiler(0, c, boiler);
+        w.evaluate_boilers(0);
+        assert_eq!(w.take_heat_checks(0), vec![]);
+        w.block_changed(0, [0, 0, 2], 0, 11);
+        w.evaluate_boilers(0);
+        assert_eq!(w.take_heat_checks(0), vec![(c, 2)]);
     }
 
     #[test]
