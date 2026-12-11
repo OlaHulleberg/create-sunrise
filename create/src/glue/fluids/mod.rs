@@ -265,6 +265,9 @@ impl Subsystem for Fluids {
         for block in clicks::CLICKED {
             super::states::block_part(r, block, clicks::Clicks);
         }
+        for block in [Block::FluidTank, Block::CreativeFluidTank] {
+            super::states::block_part(r, block, pipes::TankShape);
+        }
         let tank = r.item_key("create:fluid_tank");
         r.item_part(tank, place::TankItem);
     }
@@ -360,6 +363,7 @@ impl Subsystem for Fluids {
 
     fn world_closed(&self) {
         open_end::reset();
+        pipes::reset();
         flows::reset();
         place::reset();
         rims::reset();
