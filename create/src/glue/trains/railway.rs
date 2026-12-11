@@ -246,6 +246,10 @@ impl Subsystem for Trains {
         railway_data::flush(overworld);
     }
 
+    fn chunk_left_ticking(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+        riding::chunk_left_ticking(lv, chunk);
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         let loaded = railway_data::open(lv);
         let removed =
@@ -676,6 +680,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         }
     }
     let seated = riding::passengers();
+    super::conductor::refresh(lv.host);
     let levels = with_world(|w| w.dims.len()).unwrap_or(0);
     let mut probes = Vec::new();
     for dim in 0..levels {
@@ -825,7 +830,7 @@ fn crashed(lv: &mut ServerLevel<'_>, c: &create_engine::trains::Crash) {
     }
     for (k, &train) in c.trains.iter().enumerate() {
         let drivers = super::controls::drivers(train);
-        for (_, _, rider) in riding::riders_of(train) {
+        for (_, _, rider, _) in riding::riders_of(train) {
             if drivers.contains(&rider) {
                 continue;
             }

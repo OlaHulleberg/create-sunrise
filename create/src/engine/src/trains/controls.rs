@@ -163,7 +163,7 @@ impl Railway {
             match self.nearest_approachable(i, forward) {
                 Some(s) if space => {
                     self.trains[i].train.manual = None;
-                    if self.navigate(i, &[s]) {
+                    if self.approach(i, &[s]) {
                         driving.nav_total = self.trains[i]
                             .train
                             .nav

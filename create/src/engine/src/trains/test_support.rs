@@ -79,6 +79,9 @@ pub(super) fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usiz
         icon: 0,
         players: 0,
         probes: Default::default(),
+        // Driven both ways, as its controls allow (`double_ended`).
+        conductors: vec![[true, true]; under.len()],
+        block_conductors: Vec::new(),
     });
     r.trains.len() - 1
 }
@@ -116,7 +119,10 @@ pub(super) fn three_carriage_layout() -> Layout {
 
 pub(super) fn push(r: &mut Railway, train: Train) -> usize {
     let id = r.next_id();
-    r.trains.push(TrainOnTrack::new(id, train));
+    let mut on = TrainOnTrack::new(id, train);
+    // Driven both ways, as its controls allow (`double_ended`).
+    on.conductors = vec![[true, true]; on.train.carriages.len()];
+    r.trains.push(on);
     r.trains.len() - 1
 }
 

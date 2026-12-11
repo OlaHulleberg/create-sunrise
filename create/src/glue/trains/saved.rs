@@ -28,7 +28,7 @@ fn ints<'a>(c: &'a Compound, k: &str) -> Option<&'a Vec<i32>> {
 pub fn trains_to_nbt(
     host: &dyn Host,
     all: &[TrainOnTrack],
-    riders: &dyn Fn(u32) -> Vec<(u16, [i32; 3], u128)>,
+    riders: &mut dyn FnMut(u32) -> Riders,
     cargo: &dyn Fn(&TrainOnTrack) -> Option<Tag>,
 ) -> Tag {
     let f = |v: f64| (v as f32).to_bits() as i32;
@@ -111,10 +111,25 @@ pub fn trains_to_nbt(
                     c.insert("name".into(), Tag::String(t.name.as_str().into()));
                 }
                 c.insert("icon".into(), Tag::Int(i32::from(t.icon)));
-                // Who sits on its seats: carriage, seat, UUID as four ints.
-                let seated: Vec<i32> = riders(t.id)
+                // Who sits on its seats: carriage, seat, UUID as four ints; a mob's data
+                // (`Passengers`) by its place in that list.
+                let riders = riders(t.id);
+                let kept: Vec<Tag> = riders
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| {
+                        let mut p = Compound::new();
+                        p.insert("Rider".into(), Tag::Int(i as i32));
+                        p.insert("Data".into(), Tag::Compound(r.3.clone()?));
+                        Some(Tag::Compound(p))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    c.insert("passengers".into(), Tag::List(kept));
+                }
+                let seated: Vec<i32> = riders
                     .into_iter()
-                    .flat_map(|(car, l, u)| {
+                    .flat_map(|(car, l, u, _)| {
                         [
                             i32::from(car),
                             l[0],
@@ -130,6 +145,16 @@ pub fn trains_to_nbt(
                 if !seated.is_empty() {
                     c.insert("riders".into(), Tag::IntArray(seated));
                 }
+                // `FrontConductor` and `BackConductor` of each carriage, as bit 0 and bit 1.
+                c.insert(
+                    "conductors".into(),
+                    Tag::IntArray(
+                        t.conductors
+                            .iter()
+                            .map(|[f, b]| i32::from(*f) | i32::from(*b) << 1)
+                            .collect(),
+                    ),
+                );
                 // What its carriages' storage blocks hold (`cargo`).
                 if let Some(cargo) = cargo(t) {
                     c.insert("cargo".into(), cargo);
@@ -451,11 +476,11 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
     }
 }
 
-/// A train's riders as saved: carriage, local seat and the rider's uuid.
-pub type Riders = Vec<(u16, [i32; 3], u128)>;
+/// A train's riders as saved: carriage, local seat, the rider's uuid and a mob's data.
+pub type Riders = Vec<super::riding::Rider>;
 
 fn riders_of(c: &Compound) -> Riders {
-    ints(c, "riders").map_or_else(Vec::new, |v| {
+    let mut riders: Riders = ints(c, "riders").map_or_else(Vec::new, |v| {
         v.as_chunks::<8>()
             .0
             .iter()
@@ -464,10 +489,22 @@ fn riders_of(c: &Compound) -> Riders {
                     | (u128::from(r[5] as u32) << 64)
                     | (u128::from(r[6] as u32) << 32)
                     | u128::from(r[7] as u32);
-                (r[0] as u16, [r[1], r[2], r[3]], u)
+                (r[0] as u16, [r[1], r[2], r[3]], u, None)
             })
             .collect()
-    })
+    });
+    if let Some(Tag::List(kept)) = c.get(&"passengers".into()) {
+        for p in kept {
+            let Tag::Compound(p) = p else { continue };
+            if let (Some(Tag::Int(i)), Some(Tag::Compound(d))) =
+                (p.get(&"Rider".into()), p.get(&"Data".into()))
+                && let Some(r) = usize::try_from(*i).ok().and_then(|i| riders.get_mut(i))
+            {
+                r.3 = Some(d.clone());
+            }
+        }
+    }
+    riders
 }
 
 /// Trains saved (`trains_to_nbt`), each with its riders and its cargo as saved with it; saves
@@ -646,6 +683,10 @@ pub fn trains_from_nbt(
                 ticks_waiting: 0,
             });
             let derailed = matches!(c.get(&"derailed".into()), Some(Tag::Byte(1)));
+            let conductor_count = carriages.len();
+            // `CarriageContraption.assemble` counted the burners beside controls; the saved
+            // blocks give the same answer as the contraption's own data did.
+            let block_conductors = super::conductor::block_conductors(host, &cars, m.heading);
             let train = TrainOnTrack {
                 id: 0,
                 train: Train {
@@ -702,6 +743,16 @@ pub fn trains_from_nbt(
                 },
                 players: 0,
                 probes: Default::default(),
+                // As `Carriage.read`: none where the save has none (`getBoolean`).
+                conductors: (0..conductor_count)
+                    .map(|k| {
+                        let bits = ints(c, "conductors")
+                            .and_then(|v| v.get(k).copied())
+                            .unwrap_or(0);
+                        [bits & 1 != 0, bits & 2 != 0]
+                    })
+                    .collect(),
+                block_conductors,
             };
             Some((train, riders_of(c), c.get(&"cargo".into()).cloned()))
         })
@@ -1154,13 +1205,18 @@ mod tests {
             icon: 0,
             players: 0,
             probes: Default::default(),
+            conductors: vec![[true, false]],
+            block_conductors: Vec::new(),
         }
     }
 
     fn saved(train: &TrainOnTrack, host: &dyn crate::platform::Host) -> Compound {
-        let list = trains_to_nbt(host, std::slice::from_ref(train), &|_| Vec::new(), &|_| {
-            None
-        });
+        let list = trains_to_nbt(
+            host,
+            std::slice::from_ref(train),
+            &mut |_| Vec::new(),
+            &|_| None,
+        );
         Compound::from([("trains".into(), list)])
     }
 
@@ -1261,10 +1317,12 @@ mod tests {
                 with_test_world(world, || {
                     let lv = s.level();
                     let all = [train([0, 0], None), train([0, 0], None)];
-                    let list =
-                        trains_to_nbt(&*lv.host, &all, &|_| vec![(0, [1, 2, 3], 7)], &|_| {
-                            Some(Tag::Int(42))
-                        });
+                    let list = trains_to_nbt(
+                        &*lv.host,
+                        &all,
+                        &mut |_| vec![(0, [1, 2, 3], 7, None)],
+                        &|_| Some(Tag::Int(42)),
+                    );
                     let Tag::List(mut list) = list else {
                         panic!("not a list");
                     };
@@ -1281,8 +1339,39 @@ mod tests {
                     let data = Compound::from([("trains".into(), Tag::List(list))]);
                     let read = trains_from_nbt(&*lv.host, 0, &data);
                     assert_eq!(read.len(), 1);
-                    assert_eq!(read[0].1, vec![(0, [4, 5, 6], 9)]);
+                    assert_eq!(read[0].1, vec![(0, [4, 5, 6], 9, None)]);
                     assert_eq!(read[0].2, Some(Tag::Int(99)));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_s_data_is_saved_with_its_seat_and_read_back() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_mob_s_data_is_saved_with_its_seat_and_read_back",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mob = Compound::from([
+                        ("id".into(), Tag::String("minecraft:villager".into())),
+                        ("Health".into(), Tag::Int(7)),
+                    ]);
+                    let riders = vec![
+                        (0, [1, 2, 3], 7, None),
+                        (1, [0, 1, 0], 8, Some(mob.clone())),
+                    ];
+                    let list = trains_to_nbt(
+                        &*lv.host,
+                        &[train([0, 0], None)],
+                        &mut |_| riders.clone(),
+                        &|_| None,
+                    );
+                    let data = Compound::from([("trains".into(), list)]);
+                    // `Carriage.read`'s `Passengers`: the player by UUID, the mob with its data.
+                    let read = trains_from_nbt(&*lv.host, 0, &data);
+                    assert_eq!(read[0].1, riders);
                 });
             },
         );
@@ -1420,6 +1509,31 @@ mod tests {
             saved_progress: 1,
         };
         assert_eq!(schedule_from_nbt(&schedule_to_nbt(&s)), s);
+    }
+
+    #[test]
+    fn a_trains_conductors_survive_a_save_and_an_older_save_has_none() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_trains_conductors_survive_a_save_and_an_older_save_has_none",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mut data = saved(&train([0, 0], None), &*lv.host);
+                    let read = trains_from_nbt(&*lv.host, 0, &data);
+                    assert_eq!(read[0].0.conductors, [[true, false]]);
+                    let Some(Tag::List(list)) = data.get_mut(&"trains".into()) else {
+                        panic!("no trains");
+                    };
+                    let Tag::Compound(c) = &mut list[0] else {
+                        panic!("not a train");
+                    };
+                    c.remove(&"conductors".into());
+                    let read = trains_from_nbt(&*lv.host, 0, &data);
+                    assert_eq!(read[0].0.conductors, [[false, false]]);
+                });
+            },
+        );
     }
 
     #[test]

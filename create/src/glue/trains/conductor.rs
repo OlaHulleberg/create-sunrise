@@ -2,7 +2,10 @@
 //! controls (`CarriageContraption.conductorSeats`), handed a schedule by a click
 //! (`ScheduleItem.handScheduleTo`, `ScheduleItemEntityInteraction`); or a station holding a
 //! schedule (`StationBlockEntity.applyAutoSchedule`): one dropped on it, given to each train
-//! that arrives there, taken back by a click.
+//! that arrives there, taken back by a click. A blaze burner holding a blaze beside controls
+//! conducts too (`CarriageContraption.blockConductors`). Create's train status messages
+//! (`TrainStatus.missingConductor`) are not shown: the port keeps no train owner to send them
+//! to.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -15,6 +18,7 @@ use crate::platform::{
 };
 use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
+use create_engine::trains::TrainOnTrack;
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
 fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32, pitch: f32) {
@@ -64,6 +68,43 @@ pub fn take_schedule(train: u32) -> Option<Option<Schedule>> {
     .flatten()
 }
 
+/// The ways a seat or block conductor at `local` can drive: train controls next to it along
+/// the train, facing it (`CarriageContraption.inControl`). Index 0 is the train's front.
+fn conductor_sides(
+    host: &dyn crate::platform::Host,
+    blocks: &[([i32; 3], u32)],
+    heading: [i32; 2],
+    local: [i32; 3],
+) -> [bool; 2] {
+    let controls = super::super::states::key(create_engine::Block::Controls);
+    let axis = if heading[0] != 0 { 0 } else { 2 };
+    let mut out = [false, false];
+    for s in [1, -1] {
+        let mut d = [0, 0, 0];
+        d[axis] = s;
+        let at = [local[0] + d[0], local[1], local[2] + d[2]];
+        // The way back toward the seat (`direction.getOpposite()`), by its name.
+        let back = match (axis, -s) {
+            (0, 1) => "east",
+            (0, _) => "west",
+            (_, 1) => "south",
+            _ => "north",
+        };
+        let in_control = blocks.iter().any(|(o, id)| {
+            *o == at
+                && super::car_state(*id).is_some_and(|st| {
+                    st.block() == controls
+                        && super::property(host, st, "facing").as_deref() == Some(back)
+                })
+        });
+        if in_control {
+            let h = if axis == 0 { heading[0] } else { heading[1] };
+            out[usize::from(h * s < 0)] = true;
+        }
+    }
+    out
+}
+
 /// `CarriageContraption.inControl` for the carriage seat at `local` of carriage `car`: train
 /// controls next to it along the train, facing it.
 fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost) -> bool {
@@ -76,27 +117,89 @@ fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost
     let Some((blocks, heading)) = found else {
         return false;
     };
-    let controls = super::super::states::key(create_engine::Block::Controls);
-    let axis = if heading[0] != 0 { 0 } else { 2 };
-    [1, -1].into_iter().any(|s| {
-        let mut d = [0, 0, 0];
-        d[axis] = s;
-        let at = [local[0] + d[0], local[1], local[2] + d[2]];
-        // The way back toward the seat (`direction.getOpposite()`), by its name.
-        let back = match (axis, -s) {
-            (0, 1) => "east",
-            (0, _) => "west",
-            (_, 1) => "south",
-            _ => "north",
-        };
-        blocks.iter().any(|(o, id)| {
-            *o == at
-                && super::car_state(*id).is_some_and(|st| {
-                    st.block() == controls
-                        && super::property(host, st, "facing").as_deref() == Some(back)
-                })
+    conductor_sides(host, &blocks, heading, local)
+        .into_iter()
+        .any(|c| c)
+}
+
+/// The conductors a carriage's blocks give, per carriage: a blaze burner with a blaze beside
+/// controls, on the side the controls face (`CarriageContraption.assemble` counts them once).
+pub(super) fn block_conductors(
+    host: &dyn crate::platform::Host,
+    cars: &[Vec<([i32; 3], u32)>],
+    heading: [i32; 2],
+) -> Vec<[bool; 2]> {
+    let Some(burner) = super::super::states::key_of(create_engine::Block::BlazeBurner) else {
+        return vec![[false, false]; cars.len()];
+    };
+    cars.iter()
+        .map(|car| {
+            let mut flags = [false, false];
+            for (at, state) in car {
+                let lit = super::car_state(*state).is_some_and(|st| {
+                    st.block() == burner
+                        && super::property(host, st, "blaze").as_deref() != Some("none")
+                });
+                if lit {
+                    let sides = conductor_sides(host, car, heading, *at);
+                    flags[0] |= sides[0];
+                    flags[1] |= sides[1];
+                }
+            }
+            flags
         })
-    })
+        .collect()
+}
+
+/// `Carriage.updateConductors` / `CarriageContraptionEntity.checkConductors`: the block
+/// conductors counted at assembly or load, and non-player riders in conductor seats. Carriages
+/// with passengers still to load keep the conductors saved with them.
+pub fn refresh(host: &dyn ServerHost) {
+    with_world(|w| {
+        for t in &mut w.railway.trains {
+            let TrainOnTrack {
+                id,
+                train,
+                cars,
+                heading,
+                conductors,
+                block_conductors: block,
+                ..
+            } = t;
+            conductors.resize(cars.len(), [false, false]);
+            // Trains made by tests or commands have none yet.
+            if block.len() != cars.len() {
+                *block = block_conductors(host, cars, *heading);
+            }
+            // A carriage whose saved passengers are still loading, or that is in two
+            // levels, keeps what it saved (`updateConductors` returns early).
+            let mut waiting = 0u64;
+            super::riding::for_each_seat(*id, host, |car, _, _, waits| {
+                if waits && usize::from(car) < 64 {
+                    waiting |= 1 << car;
+                }
+            });
+            for car in 0..cars.len() {
+                let across = train.presence.get(car).is_some_and(|l| l.len() > 1);
+                if across || waiting & (1 << car) != 0 {
+                    continue;
+                }
+                conductors[car] = block[car];
+            }
+            super::riding::for_each_seat(*id, host, |car, local, mob, waits| {
+                let car = usize::from(car);
+                if !mob || waits {
+                    return;
+                }
+                let Some(flags) = conductors.get_mut(car) else {
+                    return;
+                };
+                let sides = conductor_sides(host, &cars[car], *heading, local);
+                flags[0] |= sides[0];
+                flags[1] |= sides[1];
+            });
+        }
+    });
 }
 
 /// `ScheduleItemEntityInteraction`: a click on a mob sitting on a carriage seat. With a
@@ -346,5 +449,261 @@ pub fn give_back_schedule(host: &mut dyn ServerHost, player: PlayerRef, train: u
     match taken {
         Some(s) => give_schedule(host, player, &s),
         None => sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5),
+    }
+}
+
+/// `/create_debug railway`, for tests: the railway's stations and trains as they stand, with
+/// each train's position, speed, conductors, schedule place and destination.
+pub fn debug_command(
+    host: &mut dyn ServerHost,
+    event: &mut crate::glue::subsystem::CommandCall<'_>,
+) -> crate::platform::Flow {
+    let cmd = event.command;
+    if cmd
+        .literals
+        .iter()
+        .map(String::as_str)
+        .ne(["create_debug", "railway"])
+    {
+        return crate::platform::Flow::Continue;
+    }
+    let mut lines = Vec::new();
+    with_world(|w| {
+        let r = &w.railway;
+        let mut stations: Vec<_> = r.stations.iter().collect();
+        stations.sort_by_key(|(p, _)| **p);
+        for (p, name) in stations {
+            lines.push(format!(
+                "station {} {:?} \"{name}\" bound={}",
+                p.dim,
+                p.pos,
+                r.net.bound.contains_key(p)
+            ));
+        }
+        for t in &r.trains {
+            let at = t.train.points.first().map(|p| p.at(&r.net.graph));
+            let nav = t
+                .train
+                .nav
+                .as_ref()
+                .map(|n| (n.station.dim, n.station.pos, n.behind, n.distance));
+            lines.push(format!(
+                "train {} at {at:?} speed {:.3} conductors {:?} schedule {} paused {} current {} state {:?} station {:?} nav {nav:?}",
+                t.id,
+                t.train.speed,
+                t.conductors,
+                t.schedule.is_some(),
+                t.runtime.paused,
+                t.runtime.current,
+                t.runtime.state,
+                t.train.at_station.map(|p| (p.dim, p.pos)),
+            ));
+        }
+    });
+    if lines.is_empty() {
+        lines.push("no railway".to_owned());
+    }
+    for line in lines {
+        let _ = host
+            .commands()
+            .feedback(crate::platform::Text::literal(line), false);
+    }
+    crate::platform::Flow::Cancel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::network::Place;
+    use create_engine::track::TrackShape;
+    use create_engine::trains::{Train, TrainOnTrack};
+
+    #[test]
+    fn a_burner_between_controls_drives_both_sides_on_an_x_or_z_track() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_burner_between_controls_drives_both_sides_on_an_x_or_z_track",
+            || {
+                let (s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        (
+                            "create:controls[facing=west,open=false,virtual=false,waterlogged=false]",
+                            0,
+                        ),
+                        (
+                            "create:controls[facing=east,open=false,virtual=false,waterlogged=false]",
+                            1,
+                        ),
+                        (
+                            "create:controls[facing=north,open=false,virtual=false,waterlogged=false]",
+                            2,
+                        ),
+                        (
+                            "create:controls[facing=south,open=false,virtual=false,waterlogged=false]",
+                            3,
+                        ),
+                        ("create:blaze_burner[blaze=kindled,facing=north]", 0),
+                    ],
+                    |_| {},
+                );
+                let id = |text: &str| super::super::car_id(s.state(text));
+                let burner = id("create:blaze_burner[blaze=kindled,facing=north]");
+                let west =
+                    id("create:controls[facing=west,open=false,virtual=false,waterlogged=false]");
+                let east =
+                    id("create:controls[facing=east,open=false,virtual=false,waterlogged=false]");
+                let north =
+                    id("create:controls[facing=north,open=false,virtual=false,waterlogged=false]");
+                let south =
+                    id("create:controls[facing=south,open=false,virtual=false,waterlogged=false]");
+                with_test_world(world, || {
+                    let x = vec![([0, 2, 0], burner), ([1, 2, 0], west), ([-1, 2, 0], east)];
+                    for heading in [[1, 0], [-1, 0]] {
+                        assert_eq!(
+                            block_conductors(&s, std::slice::from_ref(&x), heading),
+                            [[true, true]],
+                            "{heading:?}"
+                        );
+                    }
+                    let z = vec![([0, 2, 0], burner), ([0, 2, 1], north), ([0, 2, -1], south)];
+                    for heading in [[0, 1], [0, -1]] {
+                        assert_eq!(
+                            block_conductors(&s, std::slice::from_ref(&z), heading),
+                            [[true, true]],
+                            "{heading:?}"
+                        );
+                    }
+                    // Controls facing away from the burner (as a carriage has them): the
+                    // burner in front of each conducts.
+                    let outward = vec![
+                        ([-2, 2, 0], burner),
+                        ([2, 2, 0], burner),
+                        ([1, 2, 0], east),
+                        ([-1, 2, 0], west),
+                    ];
+                    assert_eq!(block_conductors(&s, &[outward], [-1, 0]), [[true, true]]);
+                    let z_outward = vec![
+                        ([0, 2, -2], burner),
+                        ([0, 2, 2], burner),
+                        ([0, 2, 1], south),
+                        ([0, 2, -1], north),
+                    ];
+                    assert_eq!(
+                        block_conductors(&s, &[z_outward], [0, 1]),
+                        [[true, true]],
+                        "north-south track reads heading[1], never past its two"
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_lit_blaze_burner_beside_controls_drives_both_ways_once_counted() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_lit_blaze_burner_beside_controls_drives_both_ways_once_counted",
+            || {
+                let (mut s, mut world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        (
+                            "create:controls[facing=west,open=false,virtual=false,waterlogged=false]",
+                            0,
+                        ),
+                        (
+                            "create:controls[facing=east,open=false,virtual=false,waterlogged=false]",
+                            1,
+                        ),
+                        (
+                            "create:controls[facing=north,open=false,virtual=false,waterlogged=false]",
+                            2,
+                        ),
+                        (
+                            "create:controls[facing=south,open=false,virtual=false,waterlogged=false]",
+                            3,
+                        ),
+                        ("create:blaze_burner[blaze=kindled,facing=north]", 0),
+                        ("create:blaze_burner[blaze=none,facing=north]", 1),
+                    ],
+                    |_| {},
+                );
+                let id = |text: &str| super::super::car_id(s.state(text));
+                let west =
+                    id("create:controls[facing=west,open=false,virtual=false,waterlogged=false]");
+                let east =
+                    id("create:controls[facing=east,open=false,virtual=false,waterlogged=false]");
+                let north =
+                    id("create:controls[facing=north,open=false,virtual=false,waterlogged=false]");
+                let south =
+                    id("create:controls[facing=south,open=false,virtual=false,waterlogged=false]");
+                let lit = id("create:blaze_burner[blaze=kindled,facing=north]");
+                let out = id("create:blaze_burner[blaze=none,facing=north]");
+                for x in 0..3 {
+                    world.railway.set_track(
+                        Place {
+                            dim: 0,
+                            pos: [x, 64, 0],
+                        },
+                        TrackShape::Xo,
+                    );
+                }
+                world.ensure_railway();
+                let train = Train::on_bogeys(
+                    &world.railway.net,
+                    &[Place {
+                        dim: 0,
+                        pos: [1, 64, 0],
+                    }],
+                    [1.0, 0.0, 0.0],
+                )
+                .unwrap();
+                let mut train = TrainOnTrack::new(3, train);
+                train.cars = vec![
+                    vec![([0, 0, 0], lit), ([1, 0, 0], west), ([-1, 0, 0], east)],
+                    vec![([0, 0, 0], out), ([1, 0, 0], west), ([-1, 0, 0], east)],
+                    vec![([1, 0, 0], west)],
+                    vec![([-1, 0, 0], east)],
+                    vec![],
+                ];
+                // Saved values a pending passenger keeps.
+                train.conductors = vec![[false, false]; 4];
+                train.conductors.push([false, true]);
+                world.railway.trains.push(train);
+                s.join(7);
+                super::super::riding::seat_for_test(3, 2, [0, 0, 0], 100, false);
+                super::super::riding::seat_for_test(3, 3, [0, 0, 0], 7, false);
+                super::super::riding::seat_for_test(3, 4, [0, 0, 0], 101, true);
+                with_test_world(world, || {
+                    refresh(&s);
+                    with_world(|w| {
+                        assert_eq!(
+                            w.railway.trains[0].conductors,
+                            [
+                                [true, true],
+                                [false, false],
+                                [true, false],
+                                [false, false],
+                                [false, true],
+                            ]
+                        );
+                        // North-south track: the axis is z, and the sides follow the heading.
+                        let t = &mut w.railway.trains[0];
+                        t.heading = [0, 1];
+                        t.cars = vec![vec![
+                            ([0, 0, 0], lit),
+                            ([0, 0, 1], north),
+                            ([0, 0, -1], south),
+                        ]];
+                        t.conductors = vec![[false, false]];
+                    });
+                    refresh(&s);
+                    with_world(|w| {
+                        assert_eq!(w.railway.trains[0].conductors, [[true, true]]);
+                    });
+                });
+            },
+        );
     }
 }

@@ -773,6 +773,7 @@ impl Subsystem for Carts {
             "create_debug station <args:text>",
             2,
         ));
+        commands.push(crate::platform::Command::op("create_debug railway", 2));
     }
 
     fn run_mod_command(
@@ -781,6 +782,9 @@ impl Subsystem for Carts {
         event: &mut crate::glue::subsystem::CommandCall<'_>,
     ) -> Flow {
         if super::station_screen::debug_command(host, event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        if super::conductor::debug_command(host, event) == Flow::Cancel {
             return Flow::Cancel;
         }
         debug_command(host, event)

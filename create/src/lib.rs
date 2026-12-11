@@ -713,6 +713,33 @@ impl Hooks for Create {
         }
     }
 
+    /// A column whose ticket level leaves entity ticking (`ChunkLevel` above 31, or unloaded).
+    fn chunk_ticket_level_updated(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ChunkTicketLevelUpdatedEvent,
+    ) {
+        if event.new.level().is_some_and(|l| l <= 31) {
+            return;
+        }
+        let Some(dimension) = event
+            .chunk
+            .level()
+            .dimension()
+            .id(&*host)
+            .map(|d| d.to_string())
+        else {
+            return;
+        };
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return;
+        };
+        let chunk = event.chunk.pos();
+        for s in SUBSYSTEMS {
+            s.chunk_left_ticking(&mut lv, chunk);
+        }
+    }
+
     fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;
