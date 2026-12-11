@@ -74,13 +74,12 @@ fn ask(
     Some(f(&mut query))
 }
 
-/// `stack` in pieces of at most 255, the most one belt item counts (the whole stack when it
-/// fits, as any stack of an item's at most 99 does).
-fn pieces(stack: &ItemStack) -> Vec<ItemStack> {
+/// `stack` in pieces of at most `most` (the whole stack when it fits).
+fn pieces(stack: &ItemStack, most: u32) -> Vec<ItemStack> {
     let mut out = Vec::new();
     let mut left = stack.count();
     while left > 0 {
-        let n = left.min(u32::from(u8::MAX));
+        let n = left.min(most.max(1));
         match items::with_count(stack, n) {
             Some(piece) => out.push(piece),
             None => break,
@@ -140,11 +139,13 @@ pub fn belt_process(
             belt::Process::Hold
         }
         Process::Convert { held, outputs } => {
-            // Past its first piece, `held` stays where the item was, unlocked, as `held` does.
-            let mut held = held.iter().flat_map(pieces);
+            // Pieces of at most 255, the most one belt item counts. Past its first piece,
+            // `held` stays where the item was, unlocked, as `held` does.
+            let belt_item = |s: &ItemStack| pieces(s, u32::from(u8::MAX));
+            let mut held = held.iter().flat_map(belt_item);
             let first = held.next().map(|s| belt_copy(lv, item, &s));
             let mut out: Vec<_> = held.map(|s| belt_copy(lv, item, &s)).collect();
-            for s in outputs.iter().flat_map(pieces) {
+            for s in outputs.iter().flat_map(belt_item) {
                 let mut o = belt_copy(lv, item, &s);
                 o.locked = true;
                 o.angle = output_angle(lv, at, &o.item);
@@ -240,11 +241,13 @@ fn convert_on_depot(
         .iter()
         .map(|s| s.as_ref().map(name))
         .collect();
-    // Past its first piece, `held` goes with the outputs.
-    let mut held = held.iter().flat_map(pieces);
+    // Pieces of at most the item's stack size, the most the depot's slots hold (Java's depot
+    // holds any count). Past its first piece, `held` goes with the outputs.
+    let slot = |s: &ItemStack| pieces(s, host.max_stack_size(s.item()).unwrap_or(64));
+    let mut held = held.iter().flat_map(slot);
     let first = held.next();
     let outputs: Vec<_> = held
-        .chain(outputs.iter().flat_map(pieces))
+        .chain(outputs.iter().flat_map(slot))
         .map(|s| name(&s))
         .collect();
     let Some(c) = depot::convert(
@@ -441,7 +444,7 @@ mod tests {
         let (s, world) = TestServer::with_carts(&[], |_| {});
         with_test_world(world, || {
             let counts = |n| {
-                pieces(&s.stack(DIAMOND, n))
+                pieces(&s.stack(DIAMOND, n), 255)
                     .iter()
                     .map(ItemStack::count)
                     .collect::<Vec<_>>()

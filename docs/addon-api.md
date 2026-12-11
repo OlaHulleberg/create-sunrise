@@ -420,9 +420,11 @@ processing::register_belt_processing("mymod:energiser", energise)?;
   back to the segment's centre unlocked and `outputs` take the item's place locked; an arriving
   item is converted only within half a block of the centre. On a depot, `held` (else the first
   output) stays on it, locked, and the other outputs go into its output slots. The stacks are copied
-  as the press copies them: fan processing cleared, the outputs at a new angle. A stack of more than
-  255 is split into stacks of 255, the most one belt item holds; the pieces of `held` past the first
-  go on as it does (on a depot, into the output slots). `Convert` is built with `Process::convert`,
+  as the press copies them: fan processing cleared, the outputs at a new angle. A stack too big for one
+  place is split, not cut: on a belt into stacks of 255 (the most one belt item holds), the pieces of
+  `held` past the first staying as it does; on a depot into stacks of the item's stack size (the most
+  its slots hold, where Java's depot holds any count), the pieces of `held` past the first going
+  with the outputs. `Convert` is built with `Process::convert`,
   so it can grow fields.
 - Each tick an item is held there, the function is asked again with `locked` true, as
   `handleHeldItem` is: it keeps its own progress (a timer in its block entity, say, written through

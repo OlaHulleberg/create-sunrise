@@ -31,8 +31,10 @@ pub enum Process {
     ///   locked; the other outputs go into its output slots, and what doesn't fit drops above
     ///   it (`DepotBehaviour.applyToAllItems`).
     ///
-    /// A stack of more than 255 is split into stacks of 255, the most one belt item holds: the
-    /// pieces of `held` past the first go on as it does (on a depot, into the output slots).
+    /// A stack too big for one place is split, not cut: on a belt into stacks of 255, the most
+    /// one belt item holds, and the pieces of `held` past the first stay as it does; on a depot
+    /// into stacks of the item's stack size, the most its slots hold, and the pieces of `held`
+    /// past the first go with the outputs.
     ///
     /// Built with [`Process::convert`]. `convert(None, vec![])` removes the item; one output
     /// equal to the item with no `held` changes nothing and holds it
