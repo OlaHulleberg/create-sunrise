@@ -479,8 +479,9 @@ boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under
   the boiler gives a positive one. Create's burner gives `1` fading or kindled and `2` seething.
-- **Order:** a registered block is asked before the `create:passive_boiler_heaters` tag, as Create asks a block's own
-  registration before the tag's. Create's own blaze burner keeps its rule.
+- **Order:** a block's own registration is asked first, then Create's blaze burner rule and the
+  `create:passive_boiler_heaters` tag, as Create's one registry (`SimpleRegistry.get`) takes a block's registration
+  before any provider. Create's own blaze burner keeps its rule.
 - **When it's asked:** when the boiler forms, when its engines or whistles change, and when a block under it changes
   state (`FluidTankBlock.updateShape` from below: any write that updates shapes, a `BlockUpdateFlags::CLIENTS` one
   included). A change beside or above the boiler doesn't ask again, and neither does loading the world: a loaded boiler
