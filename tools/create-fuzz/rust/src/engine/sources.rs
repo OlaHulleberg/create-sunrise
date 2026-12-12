@@ -211,9 +211,9 @@ impl Run {
         for (tank, width) in self.w.take_heat_checks(0) {
             // `updateTemperature`: every block under the tank's bottom layer.
             let w = i32::from(width);
-            let heats: Vec<i32> = (0..w)
+            let heats: Vec<f32> = (0..w)
                 .flat_map(|x| (0..w).map(move |z| [tank[0] + x, tank[1] - 1, tank[2] + z]))
-                .map(|p| self.boiler_heater(p))
+                .map(|p| self.boiler_heater(p) as f32)
                 .collect();
             self.w.set_boiler_heat(0, tank, &heats);
         }
