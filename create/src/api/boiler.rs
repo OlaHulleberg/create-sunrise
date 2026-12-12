@@ -112,9 +112,9 @@ impl std::fmt::Display for RegisterHeaterError {
 impl std::error::Error for RegisterHeaterError {}
 
 /// Makes `block` (`mymod:heater`) a boiler heater (`BoilerHeater.REGISTRY.register`): when a
-/// boiler reads its heat, `heat` is asked for each of its blocks under the boiler, before the
-/// `create:passive_boiler_heaters` tag, as Create asks a heater registered for the block before
-/// the tag's. A boiler reads its heat when it forms, when its engines or whistles change and
+/// boiler reads its heat, `heat` is asked for each of its blocks under the boiler, before
+/// Create's burner rule and the `create:passive_boiler_heaters` tag, as Create's registry takes
+/// a block's own registration before any provider. A boiler reads its heat when it forms, when its engines or whistles change and
 /// when a block under it changes state (`FluidTankBlock.updateShape` from below: any write that
 /// updates shapes, `BlockUpdateFlags::CLIENTS` alone included); a loaded boiler keeps the heat
 /// it saved. So a heater whose heat follows its block entity should change its block state when
@@ -134,7 +134,7 @@ pub fn register_heater(block: &str, heat: HeaterFn) -> Result<(), RegisterHeater
             block: block.to_owned(),
         },
     })?;
-    crate::glue::fluids::pipes::register_heater(block, heat);
+    crate::glue::fluids::heaters::register(block, heat);
     Ok(())
 }
 
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn a_registered_heater_is_found_and_a_second_registration_replaces_it() {
-        let find = crate::glue::fluids::pipes::addon_heater;
+        let find = crate::glue::fluids::heaters::heater_fn;
         register_heater("apitest:heater_a", heat_none).unwrap();
         assert!(std::ptr::fn_addr_eq(
             find("apitest:heater_a").unwrap(),
@@ -186,7 +186,7 @@ mod tests {
                 }),
                 "{invalid}"
             );
-            assert!(crate::glue::fluids::pipes::addon_heater(invalid).is_none());
+            assert!(crate::glue::fluids::heaters::heater_fn(invalid).is_none());
         }
         for reserved in ["create:blaze_burner", "minecraft:campfire"] {
             assert_eq!(
@@ -196,7 +196,7 @@ mod tests {
                 }),
                 "{reserved}"
             );
-            assert!(crate::glue::fluids::pipes::addon_heater(reserved).is_none());
+            assert!(crate::glue::fluids::heaters::heater_fn(reserved).is_none());
         }
     }
 }

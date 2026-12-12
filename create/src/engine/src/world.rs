@@ -6412,7 +6412,11 @@ impl CreateWorld {
         let mut checks: Vec<([i32; 3], bool)> = std::mem::take(&mut d.boiler_checks)
             .into_iter()
             .map(|p| (p, false))
-            .chain(std::mem::take(&mut d.boiler_load_checks).into_iter().map(|p| (p, true)))
+            .chain(
+                std::mem::take(&mut d.boiler_load_checks)
+                    .into_iter()
+                    .map(|p| (p, true)),
+            )
             .collect();
         checks.sort();
         checks.dedup_by_key(|c| c.0);

@@ -51,6 +51,7 @@ mod connections;
 mod flows;
 mod goggles;
 pub(crate) mod handler;
+pub(crate) mod heaters;
 mod lava;
 pub(crate) mod machines;
 mod open_end;

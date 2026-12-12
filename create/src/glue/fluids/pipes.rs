@@ -579,47 +579,22 @@ fn queue_tank_shape(update: TankShapeUpdate) {
     TANK_SHAPES.with_borrow_mut(|v| v.push(update));
 }
 
-/// Other mods' boiler heaters (`create::api::boiler::register_heater`), by block id.
-static ADDON_HEATERS: std::sync::RwLock<Vec<(String, crate::api::boiler::HeaterFn)>> =
-    std::sync::RwLock::new(Vec::new());
-
-/// Registers `block`'s heat, replacing any earlier function for it.
-pub(crate) fn register_heater(block: &str, heat: crate::api::boiler::HeaterFn) {
-    let mut heaters = ADDON_HEATERS.write().unwrap_or_else(|e| e.into_inner());
-    heaters.retain(|(b, _)| b != block);
-    heaters.push((block.to_owned(), heat));
-}
-
-/// `block`'s registered heat, if any.
-pub(crate) fn addon_heater(block: &str) -> Option<crate::api::boiler::HeaterFn> {
-    ADDON_HEATERS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(b, _)| b == block)
-        .map(|(_, f)| *f)
-}
-
-/// `BoilerHeater.findHeat` under a boiler: a blaze burner by its heat (`BoilerHeaters
-/// .blazeBurner`), a block another mod registered as a heater by what it says, another block in
+/// `BoilerHeater.findHeat` under a boiler (`SimpleRegistry.get`: a block's own registration,
+/// then the providers): a block another mod registered as a heater by what it says, Create's
+/// blaze burner by its heat (`BoilerHeaters.blazeBurner`), another block in
 /// `create:passive_boiler_heaters` passive unless it is out (`BoilerHeaters.passive`: an unlit
-/// campfire), anything else none. A registered heater comes before the tag, as
-/// `SimpleRegistry.get` takes a block's own registration before a tag's provider.
+/// campfire), anything else none.
 fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> f32 {
     use create_engine::steam;
+    if let Some(heat) = super::heaters::registered_heat(lv, p) {
+        return heat;
+    }
     if let Some((Block::BlazeBurner, info)) = info_at(lv, p) {
         return info.heat.map_or(steam::NO_HEAT, steam::blaze_burner_heat) as f32;
     }
     let Some(state) = lv.block_state(p) else {
         return steam::NO_HEAT as f32;
     };
-    if let Some(heat) = addon_heater(&state.block().name(&*lv.host)) {
-        let text = lv.host.block_state_string(state).unwrap_or_default();
-        let (_, properties) = crate::glue::states::split(&text);
-        let query =
-            crate::api::boiler::HeaterQuery::new(&*lv.host, lv.level, p, state, &properties);
-        return heat(&query);
-    }
     if crate::glue::block_in_tag(
         lv.host.tags(),
         state.block(),

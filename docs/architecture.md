@@ -38,6 +38,7 @@ Core glue modules:
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
+| `glue/fluids/heaters.rs` | Other mods' blocks registered with `create::api::boiler::register_heater`: asked for their heat when a boiler reads its heat, before Create's burner rule and the passive tag (`BoilerHeater.REGISTRY`). |
 | `glue/processing/addon.rs` | Other mods' blocks registered with `create::api::processing::register_belt_processing`: asked about the item on the belt segment or depot two below them after Create's own machines, and their answers applied as Create's `TransportedResult`. |
 
 ## Subsystems
