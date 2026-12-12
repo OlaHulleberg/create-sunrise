@@ -21,7 +21,7 @@ running server was not. Earlier in-game results below are historical, from the b
 |---|---|
 | `BoilerHeater.getHeat` returns a `float`; "any negative number counts as no heat" | `HeaterFn` returns `f32`; a negative heat (or NaN) is none |
 | `BoilerData.updateTemperature`: `heat == 0` passive, `heat > 0` `activeHeat += heat` on an `int` | The engine's `update_temperature` takes the floats and adds each as Java does, through a float and cut toward zero (`(active as f32 + heat) as i32`): 0.5 adds nothing and isn't passive, 1.5 + 1.5 is 2, a sum past the int range stays at `i32::MAX`. The draft summed `i32`s, which wrapped or panicked on a large heat |
-| `BoilerHeater.findHeat`: `REGISTRY.get(state)`, a block's own registration before the passive tag's provider (`SimpleRegistry`) | A registered block is asked before `create:passive_boiler_heaters`; Create's burner keeps its rule. `create:` and `minecraft:` ids are refused, as `register_part` does |
+| `BoilerHeater.findHeat`: `REGISTRY.get(state)`, a block's own registration before the passive tag's provider (`SimpleRegistry`); Create's burner is one registration in that registry | A block's own registration is asked first, then Create's burner rule, then `create:passive_boiler_heaters` (review: the burner was checked first, which a block acting as the burner would one day have shown; the registry is in `glue/fluids/heaters.rs`, and with nothing registered a heat read neither names the block nor takes its lock). Create's burner keeps its rule. `create:` and `minecraft:` ids are refused, as `register_part` does |
 | `SimpleRegistry.register` throws on a second registration | A second call replaces the first, as `register_part`: a mod's registration may run on both sides of one process |
 | `BoilerHeaters.blazeBurner` | `boiler::blaze_burner`: none without a blaze, passive smouldering, 1 fading or kindled, 2 seething; a state without a `blaze` value Create knows gives none (Java's `getValue` would throw) |
 
@@ -33,9 +33,9 @@ stacked on `fix/boiler-heat-reads`, whose section follows.
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (658 glue tests: new, a heater found and replaced, ids refused, and a registered heater asked with its state and position before the passive tag, whose `lit` is read only on a campfire) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1529 + 1: new, heats summed as Java's float into int) |
-| `create/` | `cargo clippy -p create-engine --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #833 (`809ec6d3`) with `fix/boiler-heat-reads` below (668 glue tests: new, a heater found and replaced, ids refused, and a registered heater asked with its state and position before the passive tag, whose `lit` is read only on a campfire) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1535 + 1: new, heats summed as Java's float into int) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings`, as CI runs them | Pass. The engine's own `fmt --check` refused a line of `fix/boiler-heat-reads`'s load fix (`create/`'s `fmt` doesn't cover the engine), now formatted |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
@@ -69,6 +69,7 @@ it changed every 100 ticks. Read: the tank's `BoilerState` (`/data get block`), 
 | Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25591), the probe run on the server | Every row above, the same |
 | A separate client joined to it | `client::speed` of the engine's shaft 64, as the server |
 | Server restarted, nothing rebuilt, the client joined again | `ActiveHeat` 6, the engine at 64 rpm on the server and the client, the dial not asked |
+| Review round, rebased on main after #833 with the registry first and in its own module: single player, reopened, dedicated server (port 25874) with a separate client, server restarted and the client joined again | Every read the same as the run before, line for line (`ActiveHeat`, `PassiveHeat`, speed and capacity at each read, and when the dial was asked); 6 and 64 rpm after the reopen and the restart, the dial not asked; the client's shaft at 64 (`run-AH1` to `run-AH3`) |
 
 Before the `updateShape` fix (the first in-game run of this branch): after the `CLIENTS`-only write the boiler stayed
 at 3, and the stone beside the tank asked the dial again (3). In two runs the pump ran dry (supply 0, the engine
