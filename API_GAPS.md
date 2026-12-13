@@ -11,7 +11,8 @@ API, and remove it once the API has it and the port uses it.
   other than the ticking one (a write from the server tick's end answered `Unavailable`; `portal_destination` only reads
   and builds nothing). `AllPortalTracks.fromPortal` finds the exit and lays the far track in one call. The port finds
   the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is forced meanwhile,
-  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's.
+  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's. Nothing asked
+  upstream: the difference is those few ticks.
 
 ## Entities and movement
 
@@ -24,7 +25,7 @@ API, and remove it once the API has it and the port uses it.
   Meanwhile a dedicated server refuses the ride to a player who can't fly, with a message, even where `allow-flight`
   is on, since the port can't read it. At Dev `814d486` nothing else stops the kick: `player_kicked` is told after it,
   `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
-  Not filed.
+  sunrise-org/sunrise#5073.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
@@ -34,7 +35,7 @@ API, and remove it once the API has it and the port uses it.
   places, are saved as the owner's.
   Create uses: the owner's UUID and last known name, online or not
   ([`DeployerFakePlayer.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L104),
-  [`:165`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L165)). Not filed.
+  [`:165`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L165)). sunrise-org/sunrise#6122 and sunrise-org/sunrise#8320.
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
@@ -53,7 +54,7 @@ API, and remove it once the API has it and the port uses it.
   (`passenger_attachment`, which the seat uses), but nothing reads the point on the rider, so a part for a vehicle with
   more than one seat cannot place each rider as Create does. The port's train seats use a stand-in, whose vanilla
   placement subtracts it. Create uses: overrides
-  vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. Not filed.
+  vanilla `Entity.positionRider` ([`SeatEntity.java:60`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/seat/SeatEntity.java#L60), [`AbstractContraptionEntity.java:208`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java#L208)). Related: sunrise-org/sunrise#5276. sunrise-org/sunrise#8328.
 - **`entity_size` for a general entity row** (a Sunrise bug against its documented hook): `Hooks::entity_size`
   (version 3) says every entity asks, of every kind, on both sides, the first time from its constructor and on the
   server before and after its tick. On Dev `814d486` a listener hears mobs from world load, but never a
@@ -65,13 +66,13 @@ API, and remove it once the API has it and the port uses it.
   the floor (with the blocks under that overlap removed, it falls). The passenger point is the type's too, a block
   and 2/16 up whatever the style. The port's own checks (in-wall, standing on and pushing packages, the blocks it is
   in, placing) use the style's box.
-  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). Not filed.
+  Create uses: overrides vanilla `Entity.getDefaultDimensions` ([`PackageEntity.java:200`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L200)). sunrise-org/sunrise#4681.
 - **Block contacts for a general entity's move**: a package moved by `EntityRef::move_by` doesn't reach the blocks'
   `step_on`, `fall_on` or `entity_inside` (Dev `814d486`, checked in game: Create's own depot and seat hooks hear a pig
   but not a package). The package calls Create's belts, depots, chutes, funnels and seats from its own tick, but other
   blocks don't act on it: a fire block doesn't set it burning, a magma block doesn't hurt it, a cobweb doesn't slow
   it (a pig stays stuck in the same webs). It also stands on top of a lava source instead of sinking into it. Create
-  uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). Not filed.
+  uses: extends vanilla `LivingEntity` and moves by its `travel` ([`PackageEntity.java:58`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L58)). sunrise-org/sunrise#5076.
 - **What another entity's `isPushable` says** (`Entity.isPushable`), **what kind of vehicle it is, and a general entity
   type's own pushable flag**: a package pushes and is pushed by living entities and other packages, and plays
   vanilla's minecarts and boats from both sides, boarding them as their own ticks would. It knows a vanilla boat by
@@ -83,7 +84,7 @@ API, and remove it once the API has it and the port uses it.
   and a modded cart is pushed but never takes it in. `declare_general_entity` takes pickable, fire immunity and piston
   reaction but no pushable flag. Create uses: vanilla
   `LivingEntity.pushEntities`
-  ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). Not filed.
+  ([`PackageEntity.java:236`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageEntity.java#L236)). sunrise-org/sunrise#8327.
 - **A general entity position update that isn't a teleport, and the shared projectile impact path**: potato cannon
   shots fly by `EntityRef::teleport_to`. `EntityRef::set_pos` and `EntityRef::move_by` move a general entity but leave
   it in the entity section it was in, so once it has left that section `LevelRef::visit_entities_in` around it no
@@ -93,18 +94,18 @@ API, and remove it once the API has it and the port uses it.
   spot doesn't file it). The shots' hits aren't
   vanilla's `hitTargetOrDeflectSelf`: nothing deflects them, other mods' projectile-impact listeners don't hear them, and a block's own `onProjectileHit` (a target block's
   signal, a bell's ring) doesn't run. Create uses: extends vanilla `AbstractHurtingProjectile` and runs its `tick` ([`PotatoProjectileEntity.java:153`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L153)). sunrise-org/sunrise#5072, sunrise-org/sunrise#5083.
-  Not filed.
+  sunrise-org/sunrise#5072 and sunrise-org/sunrise#5083.
 - **A general entity's render distance** (`Entity.shouldRenderAtSqrDistance`): `declare_general_entity` takes no
   render distance, so clients draw a shot only within vanilla's plain-entity cutoff (box size times 64 times the view scale, about
   20 blocks for the 0.25 shot) and it disappears from a watcher further away. Create uses: extends vanilla
   `AbstractHurtingProjectile`, whose override draws it four times further, so the 4-chunk tracking range ends it first
-  ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). Not filed.
+  ([`PotatoProjectileEntity.java:47`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/equipment/potatoCannon/PotatoProjectileEntity.java#L47)). sunrise-org/sunrise#8327.
 - **A player's portal cooldown** (`entity_set_portal_cooldown` is refused by name for a player): a player a train
   takes into the other level across a portal track is not given the cooldown, so one who arrives standing in a portal
   block can be sent through it. Canceling `entity_travel_to_dimension` doesn't give the same result: it is asked only
   once the portal's wait is over, so the player still gets the portal's overlay and wait (checked in game on Dev
   `814d486`). Create uses: calls vanilla `Entity.setPortalCooldown` on the `ServerPlayer` in
-  `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). Not filed.
+  `Carriage.DimensionalCarriageEntity.dismountPlayer` ([`Carriage.java:802`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/entity/Carriage.java#L802)). sunrise-org/sunrise#974.
 
 ## Contraptions
 
@@ -118,7 +119,7 @@ API, and remove it once the API has it and the port uses it.
   and the client's `set_section_dirty` and `set_blocks_dirty` queue a remesh as `LevelExtractor.setSectionDirty` does,
   not an immediate one. A structure's blocks leave the world with every other flag of Create's write but this one.
   Create uses: vanilla `Level.setBlock` with `UPDATE_MOVE_BY_PISTON | UPDATE_SUPPRESS_DROPS | UPDATE_KNOWN_SHAPE |
-  UPDATE_CLIENTS | UPDATE_IMMEDIATE` in `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). Not filed.
+  UPDATE_CLIENTS | UPDATE_IMMEDIATE` in `removeBlocksFromWorld` ([`Contraption.java:1053`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1053)). sunrise-org/sunrise#8338.
 - **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
   neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
   `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
@@ -130,19 +131,19 @@ API, and remove it once the API has it and the port uses it.
   `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
   cleared cell facing away from it pulsed on every assembly. Create uses: vanilla `markAndNotifyBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_ALL` (no `UPDATE_KNOWN_SHAPE`), then `BlockState.updateIndirectNeighbourShapes`, in
-  `removeBlocksFromWorld` ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). Not filed.
+  `removeBlocksFromWorld` ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). sunrise-org/sunrise#8323.
 
 ## Rendering
 
 - **An entity renderer's shadow** (`EntityRenderer.shadowRadius`): `EntityRenderer::submit` draws the entity but
   sets no shadow, so a package casts none. At Dev `814d486` neither `EntityRenderState` nor
   `register_render_state_modifiers` carries one; `DisplayRef::set_shadow_radius` is only a display entity's. Create uses: sets vanilla's `shadowRadius` to 0.5
-  ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). Not filed.
+  ([`PackageRenderer.java:27`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/box/PackageRenderer.java#L27)). sunrise-org/sunrise#8327.
 - **Whether a state skips its face against a neighbour** (`skipRendering(state, neighbour, dir)` for an arbitrary
   pair of vanilla or modded states): the 814d486 surface has no read of a state's `skip_rendering` or
   `hides_neighbor_face`, only the data rules a mod declares for its own blocks. So copycats aren't culled by their
   material. Create uses: `hidesNeighborFace` asking the material's `skipRendering`
-  ([`CopycatPanelBlock.java:182-187`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L182-L187), [`CopycatStepBlock.java:169-175`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L169-L175)). Not filed.
+  ([`CopycatPanelBlock.java:182-187`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L182-L187), [`CopycatStepBlock.java:169-175`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L169-L175)). sunrise-org/sunrise#8325.
   The connected glass, panes, encased cogwheels, metal ladders and metal scaffolding are declared with the rules (sunrise-org/sunrise#5080)
 - **A connected-texture table tile that keeps the face's own sprite, and a join that tests a neighbour's property
   against a fixed value** (a table's `tiles` are sheet indices only: `-1`, `null` and a name are refused by the rule
@@ -168,7 +169,7 @@ API, and remove it once the API has it and the port uses it.
   which another mod's block hasn't. Create uses: `RoofBlockCTBehaviour.connects` reading `other.getSoundType() !=
   SoundType.COPPER`
   ([`RoofBlockCTBehaviour.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/RoofBlockCTBehaviour.java#L114)).
-  Not filed (drafted).
+  sunrise-org/sunrise#8334.
 - **An appearance presented only to the face being drawn** (`Appearance::faces` names the sides of the block that
   face the drawn block, not which of its faces is drawn, nor what the drawn block is): a copycat presents no material
   to its neighbours' connected textures. Create's panel presents its material only to a face flush with its back
@@ -177,7 +178,7 @@ API, and remove it once the API has it and the port uses it.
   behind. Create uses: `CopycatBlock.getAppearance` asking `isIgnoredConnectivitySide`
   ([`CopycatPanelBlock.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatPanelBlock.java#L92),
   [`CopycatStepBlock.java:68`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/decoration/copycat/CopycatStepBlock.java#L68)),
-  read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. Not filed.
+  read with the drawn face by `ConnectedTextureBehaviour.getCTBlockState`. sunrise-org/sunrise#5081.
 - **Whether a block's face is culled (`Block.shouldRenderFace`: a neighbour's face occlusion shape, `skipRendering`
   and `hidesNeighborFace`)**: a table cloth's corners can't be culled by their neighbours as Create culls them. Each
   corner is drawn unless its side or the next one clockwise is culled, so it needs that answer for two faces. At Dev
@@ -189,14 +190,14 @@ API, and remove it once the API has it and the port uses it.
   Create uses: `TableClothModel` adding the corner partials' quads, with their UVs moved onto the cloth's own sprite,
   to each side's quads of the baked model, culled by `Block.shouldRenderFace` in `gatherModelData` against the
   cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
-  ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). Not filed.
+  ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). sunrise-org/sunrise#8324.
 - **A fluid's still sprite and tint, by fluid** (`IClientFluidTypeExtensions.getStillTexture`, `getTintColor`): pipes,
   spouts and drains pour and drip no particles for a fluid the port doesn't name (another mod's), since an
   `ItemParticleOption` needs the sprite's name. `FluidModel` (`register_fluid_models`) only sets sprites,
   `fluid_box` draws a stack without naming its sprite, `fluid_name` gives only the name, and
   `FluidTypeProperties` has no sprite or tint. Create uses: its fluid particle reads the stack's still texture and
   tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
-  [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). Not filed.
+  [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). sunrise-org/sunrise#7565 (closed as done; not in Dev `814d486` yet).
 
 ## Blocks and world
 
@@ -207,13 +208,13 @@ API, and remove it once the API has it and the port uses it.
 - **A map decoration's name label** (`MapDecoration` from `map_decorations` is a sprite, a position, a rotation and
   `shown_on_frame`, with no text; a registered `MapDecorationType` has none either): a station marker
   shows its icon but not the station's name under it. Create passes `Optional.of(marker.getName())` to its
-  `MapDecoration` ([`MapItemSavedDataMixin.java:103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L103)). Not filed.
+  `MapDecoration` ([`MapItemSavedDataMixin.java:103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L103)). sunrise-org/sunrise#8329.
 - **A map's count of tracked decorations** (`MapItemSavedData.isTrackedCountOverLimit`): `MapState` from
   `visit_map_data` says "The markers (players, banners, frames) are not part of it", so only the port's own station
   markers can be counted against the 256 limit, and a mod decoration type never counts toward `trackCount`
   (`map_decoration_types` notes); a map could hold more than 256 tracked decorations in total. Create's
   mixin counts every decoration whose type tracks, banners included
-  ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). Not filed.
+  ([`MapItemSavedDataMixin.java:154`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/foundation/mixin/MapItemSavedDataMixin.java#L154)). sunrise-org/sunrise#8329.
 
 - **A mod adding entries to another namespace's tags**: `cargo sunrise-mod check` refuses a mod's
   `data/<other namespace>/tags/...` ("a mod adds files in its own namespaces ..., to vanilla and convention (c,
@@ -222,14 +223,14 @@ API, and remove it once the API has it and the port uses it.
   datapack can. In Java any mod's data adds to any tag (tags merge across data packs). For Create this mattered for
   `#create:contraption_controlled`, the contraption controls' filter
   ([`ContraptionControlsBlockEntity.java:56`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/contraptionControls/ContraptionControlsBlockEntity.java#L56)),
-  which `create::api::contraptions::controlled` now covers without the tag (PR #831). Not filed.
+  which `create::api::contraptions::controlled` now covers without the tag (PR #831). sunrise-org/sunrise#8321.
 - **A block entity in some of a block's states only**: a block entity type's `blocks` are whole blocks
   (`BlockEntityTypeBuilder` has `blocks`, `transform` and `ticker_when`), so an empty blaze burner (`blaze=none`) has
   the `create:kinetic` block entity. The engine keeps no burner for it and reads none of its data, as Create does, but
   `/data get block` shows that block entity's data, and the keys a `/setblock ...[blaze=none]{...}` gave it stay there
   until it is next saved. Create returns no block entity for it
   ([`BlazeBurnerBlock.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerBlock.java#L114)),
-  so the command answers that it is not a block entity. Not filed.
+  so the command answers that it is not a block entity. sunrise-org/sunrise#8322.
 
 ## Client
 
@@ -240,6 +241,6 @@ API, and remove it once the API has it and the port uses it.
   `Memory`, `Total Memory` or `CPU` lines. Create uses: `GlUtil.getRenderer` / `getOpenGLVersion`, Flywheel's backend,
   the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
   ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),
-  [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). Not filed.
+  [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). sunrise-org/sunrise#8332.
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.
