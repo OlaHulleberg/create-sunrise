@@ -6,15 +6,20 @@
 //! `CurvedTrackSelectionPacket`); a wrench with sneak takes the curve up
 //! (`CurvedTrackDestroyPacket`); an attack digs at it (`clientTick`). The picked segment's outline
 //! (`TrackBlockOutline.drawCurveSelection`) and a targeting item's marker where it would go
-//! (`TrackTargetingClient`) are drawn.
+//! (`TrackTargetingClient`) are drawn. Tracks are also picked by their whole outline here
+//! (`BigOutlines.pick`), before the curves.
 
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::schematics::trace_until;
+use crate::glue::states;
 use crate::platform::{
-    ClientHost, ClientPickEvent, Compound, CrosshairTarget, Flow, Hand, HostBlockStates as _,
-    InteractionKey, InteractionKeyMappingTriggeredEvent, LightCoords, LightLayer, ModelInstance,
-    Overlay, Text, WorldDepth, WorldLine,
+    BlockHit, BlockPos, BlockShapeKind, ClientHost, ClientPickEvent, Compound, CrosshairTarget,
+    Flow, Hand, HostBlockStates as _, InteractionKey, InteractionKeyMappingTriggeredEvent,
+    LightCoords, LightLayer, ModelInstance, Overlay, Text, WorldDepth, WorldLine,
 };
+use create_engine::Block;
 use create_engine::bezier::Curve;
+use create_engine::big_outline::Pick;
 use create_engine::network::{Bezier, PointKind, Target};
 use create_engine::processing::Rng;
 use create_engine::track_target::{CurvePick, OverlayPose, pick_curves, selection_edges};
@@ -119,21 +124,15 @@ fn forget_broken(host: &dyn ClientHost) {
     });
 }
 
-/// `pickCurves` at the end of each pick, for the local player as the camera: the reach is the
-/// block interaction range; a curve segment nearer than the pick's hit replaces it with a miss.
-pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
-    RESULT.set(None);
-    let Some(player) = host.local_player() else {
-        return;
-    };
-    let entity = player.entity();
-    if host.camera_entity() != Some(entity) || TURNS.with_borrow(HashMap::is_empty) {
-        return;
+/// A pick's ray for the local player as the camera: its end, one past the nearer of the block
+/// interaction range and `max_range`, and `max_range`, the squared distance to what the pick met
+/// (a miss lies at the end of the longer of the two reaches) plus `slack`.
+fn ray(host: &dyn ClientHost, event: &ClientPickEvent<'_>, slack: f64) -> Option<([f64; 3], f64)> {
+    let entity = host.local_player()?.entity();
+    if host.camera_entity() != Some(entity) {
+        return None;
     }
-    let Some(look) = look(host, entity) else {
-        return;
-    };
-    forget_broken(host);
+    let look = look(host, entity)?;
     let living = host.living(entity);
     let attr = |id: &str, or: f64| {
         living
@@ -147,19 +146,65 @@ pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
         Some(CrosshairTarget::Entity { point, .. }) => Some(*point),
         _ => None,
     };
-    // A miss lies at the end of the pick's ray (the longer of the two reaches).
-    let max_range = match hit {
-        Some(p) => (0..3).map(|i| (p[i] - origin[i]).powi(2)).sum(),
-        None => range
-            .max(attr("minecraft:entity_interaction_range", 3.0))
-            .powi(2),
-    };
+    let max_range = slack
+        + match hit {
+            Some(p) => (0..3).map(|i| (p[i] - origin[i]).powi(2)).sum(),
+            None => range
+                .max(attr("minecraft:entity_interaction_range", 3.0))
+                .powi(2),
+        };
     let reach = max_range.min(range) + 1.0;
-    let target = [
-        origin[0] + look[0] * reach,
-        origin[1] + look[1] * reach,
-        origin[2] + look[2] * reach,
-    ];
+    let target = [0, 1, 2].map(|i| origin[i] + look[i] * reach);
+    Some((target, max_range))
+}
+
+/// `BigOutlines.pick` at the end of each pick, for tracks: one the look meets outside its own
+/// cell becomes the pick.
+pub fn pick_outlines(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
+    let Some((target, max_range)) = ray(host, event, 0.5) else {
+        return;
+    };
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let track = states::key(Block::Track);
+    let pick = RefCell::new(Pick {
+        origin: event.origin,
+        target,
+        max_range,
+        hit: None,
+    });
+    trace_until(event.origin, target, |cell| {
+        pick.borrow_mut().visit(cell, |p| {
+            let state = level.block_state(host, p).filter(|s| s.block() == track)?;
+            crate::glue::block_shape(level, host, state, p, BlockShapeKind::Outline)
+        })
+    });
+    let Some(hit) = pick.into_inner().hit else {
+        return;
+    };
+    let Some(state) = level.block_state(host, hit.pos) else {
+        return;
+    };
+    *event.result = Some(CrosshairTarget::Block {
+        pos: BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]),
+        state,
+        hit: BlockHit::new(hit.point, hit.face.offset(), hit.inside),
+    });
+}
+
+/// `pickCurves` at the end of each pick: a curve segment nearer than the pick's hit replaces it
+/// with a miss.
+pub fn pick(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
+    RESULT.set(None);
+    if TURNS.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let Some((target, max_range)) = ray(host, event, 0.0) else {
+        return;
+    };
+    let origin = event.origin;
+    forget_broken(host);
     let found = TURNS.with_borrow(|t| {
         pick_curves(
             origin,

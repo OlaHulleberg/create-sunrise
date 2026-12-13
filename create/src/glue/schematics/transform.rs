@@ -444,7 +444,7 @@ fn nearest(v: [i32; 3]) -> Dir {
 
 /// `RaycastHelper.rayTraceUntil(start, end, predicate)`: the first block from `start` to `end`
 /// the predicate takes, and the face the line entered it by.
-pub(super) fn trace_until(
+pub(crate) fn trace_until(
     mut start: Vec3,
     end: Vec3,
     test: impl Fn([i32; 3]) -> bool,

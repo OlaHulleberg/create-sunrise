@@ -48,6 +48,7 @@ pub(crate) use quill::leave;
 pub(crate) use settings::{chunk_sent, chunk_unwatched, player_logged_in};
 mod tools;
 mod transform;
+pub(crate) use transform::trace_until;
 mod upload;
 
 pub(crate) fn player_logged_out(player: u128) {

@@ -3,7 +3,8 @@
 
 use create_engine::belt::{Part, Segment, Slope};
 use create_engine::kinetics::Dir;
-use create_engine::shapes::belt_shape;
+use create_engine::shapes::{belt_shape, track_collision, track_outline};
+use create_engine::track::TrackShape;
 use serde_json::{Value, json};
 
 /// A box `[x0, y0, z0, x1, y1, z1]`: in Create's pixels in this file's `AllShapes` tables
@@ -209,6 +210,22 @@ fn simplify(mut boxes: Vec<Px>) -> Vec<Px> {
             return boxes;
         }
     }
+}
+
+/// `TrackBlock.getShape` and `getCollisionShape`, by `shape` in `order`: the engine's
+/// `track_outline` and `track_collision`.
+pub fn track_shapes(order: &[&str]) -> (Value, Value) {
+    let table = |boxes: fn(TrackShape) -> Vec<Px>| {
+        let values: serde_json::Map<String, Value> = order
+            .iter()
+            .map(|name| {
+                let shape = TrackShape::read(name).expect("a track shape");
+                ((*name).to_string(), json!(simplify(boxes(shape))))
+            })
+            .collect();
+        json!({ "property": "shape", "values": values })
+    };
+    (table(track_outline), table(track_collision))
 }
 
 /// Create's `BeltShapes`: a belt's outline (`getShape`: the belt's part and its casing) and its

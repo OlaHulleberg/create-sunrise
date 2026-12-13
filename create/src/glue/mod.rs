@@ -478,6 +478,50 @@ pub fn block_shape(
         .map(|_| boxes)
 }
 
+/// Whether Sunrise's sturdy-face answer is `name`'s own: a mod's block gets that of the vanilla
+/// block it is declared from, whatever its shapes.
+fn answers_its_own_support(name: Option<&str>) -> bool {
+    name.is_none_or(|n| n.starts_with("minecraft:"))
+}
+
+/// `BlockState.isFaceSturdy(level, pos, face)`; a mod's block by its collision shape, which is
+/// what `getBlockSupportShape` gives unless overridden.
+pub fn face_sturdy(
+    level: crate::platform::LevelRef,
+    host: &dyn crate::platform::Host,
+    pos: [i32; 3],
+    face: create_engine::kinetics::Dir,
+) -> bool {
+    use crate::platform::{BlockShapeKind, SupportType};
+    let Some(state) = level.block_state(host, pos) else {
+        return false;
+    };
+    if answers_its_own_support(state.block().id(host)) {
+        return level.block_face_sturdy(host, pos, decor::face_of(face), SupportType::Full)
+            == Some(true);
+    }
+    block_shape(level, host, state, pos, BlockShapeKind::Collision)
+        .is_some_and(|boxes| create_engine::shapes::face_full(&boxes, face))
+}
+
+/// `face_sturdy` in a callback's level.
+pub fn level_face_sturdy(
+    level: &dyn crate::platform::LevelHost,
+    pos: [i32; 3],
+    face: create_engine::kinetics::Dir,
+) -> bool {
+    use crate::platform::SupportType;
+    let Some(state) = level.block_state(pos) else {
+        return false;
+    };
+    if answers_its_own_support(level.state_block(state)) {
+        return level.block_face_sturdy(pos, decor::face_of(face), SupportType::Full) == Some(true);
+    }
+    level.collision_shape(pos).is_some_and(|shape| {
+        create_engine::shapes::face_full(&shape.boxes().collect::<Vec<_>>(), face)
+    })
+}
+
 /// The world-space boxes of the block collision shapes meeting `bounds`
 /// (`CollisionGetter.getBlockCollisions`), none when the level is unavailable.
 pub fn collision_boxes(

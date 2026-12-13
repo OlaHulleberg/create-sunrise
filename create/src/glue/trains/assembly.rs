@@ -796,6 +796,16 @@ impl BlockPart for TrackClick {
         click_track(host, event.click)
     }
 
+    /// `TrackBlock.getStateForPlacement`.
+    fn state_for_placement(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::StateForPlacementEvent<'_>,
+    ) -> Option<Option<BlockState>> {
+        let (level, _) = states::level_view(level);
+        super::tracks::state_for_placement(level, event).map(Some)
+    }
+
     /// `TrackBlock.canSurvive`: a track never stands on another track.
     fn can_survive(
         &self,

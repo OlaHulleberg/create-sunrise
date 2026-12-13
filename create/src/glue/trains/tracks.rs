@@ -21,13 +21,16 @@ use super::super::world::{level_index, with_world};
 use super::saved;
 use crate::glue::items;
 use crate::glue::names::Named as _;
+use crate::platform::world::snapshots::PlacementSource;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
-    BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockFace, BlockPart, BlockState,
+    BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockPart, BlockState,
     ClientHost, Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    OnBlockPlacedByEvent, Registrar, ServerHost, SupportType, Tag, Text, UseItemEvent, UseOnEvent,
+    LevelHost, OnBlockPlacedByEvent, Registrar, ServerHost, StateForPlacementEvent, Tag, Text,
+    UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
+use create_engine::kinetics::Dir;
 use create_engine::network::{Bezier, Overlap, Place, PointKind, Target};
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{self, End, Failure, Request, TrackShape};
@@ -154,33 +157,6 @@ impl ItemPart for TrackItem {
             }
         }
     }
-
-    /// `TrackBlock.getStateForPlacement` with a player: the straight or diagonal shape nearest
-    /// their horizontal look, an orthogonal one becoming a ramp up toward a side whose block has
-    /// a sturdy top under no sturdy bottom.
-    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
-        let Some(player) = event.placer else {
-            return;
-        };
-        if shape_of(&*host, event.state).is_none() {
-            return;
-        }
-        let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
-            return;
-        };
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            return;
-        };
-        let pos = event.pos;
-        let Some(shape) = placement_shape(&lv, player, pos) else {
-            return;
-        };
-        if let Some(next) = super::with_props(&*lv.host, event.state, &[("shape", shape.name())])
-            && next != event.state
-        {
-            place_state(&mut lv, pos, next);
-        }
-    }
 }
 
 /// Sets the state at `pos`; whether it holds `state` afterwards (a write that changes nothing
@@ -193,32 +169,63 @@ fn place_state(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState) -> bo
     held
 }
 
-/// `TrackBlock.getStateForPlacement` for `player` placing track at `pos`: the straight or
-/// diagonal shape nearest their horizontal look, an orthogonal one becoming a ramp up toward a
-/// side whose block has a sturdy top under no sturdy bottom.
-fn placement_shape(
+/// `TrackBlock.getStateForPlacement` with a player, on either side: `state` in the shape it goes
+/// down in; None without a player, for the default state.
+pub(super) fn state_for_placement(
+    level: &dyn LevelHost,
+    event: &StateForPlacementEvent<'_>,
+) -> Option<BlockState> {
+    let c = event.context;
+    let PlacementSource::Player { yaw, pitch, .. } = c.source else {
+        return None;
+    };
+    let flat = placement_look(create_engine::place::look_angle(yaw, pitch), yaw);
+    let shape = shape_in(level, flat, [c.pos.x, c.pos.y, c.pos.z]);
+    let wet = crate::glue::logistics::placement::in_water(level, event);
+    let state = level.state_with_property(event.state, "shape", shape.name())?;
+    level.state_with_property(state, "waterlogged", if wet { "true" } else { "false" })
+}
+
+/// The shape a track at `pos` takes in `level` for the horizontal look `flat`.
+fn shape_in(level: &dyn LevelHost, flat: [f64; 3], pos: [i32; 3]) -> TrackShape {
+    placement_shape(flat, pos, |p, face| {
+        crate::glue::level_face_sturdy(level, p, face)
+    })
+}
+
+/// `TrackBlock.getStateForPlacement` for `player` placing track at `pos`.
+fn player_shape(
     lv: &ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
 ) -> Option<TrackShape> {
     let look = player.entity().view_vector(&*lv.host)?;
-    let flat = placement_look(look, player.entity().rotation(&*lv.host));
+    let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
+    Some(placement_shape(
+        placement_look(look, yaw),
+        pos,
+        |p, face| crate::glue::face_sturdy(lv.level, &*lv.host, p, face),
+    ))
+}
+
+/// The straight or diagonal shape nearest the horizontal look `flat`, an orthogonal one becoming
+/// a ramp up toward a side whose block has a sturdy top under no sturdy bottom.
+fn placement_shape(
+    flat: [f64; 3],
+    pos: [i32; 3],
+    sturdy: impl Fn([i32; 3], Dir) -> bool,
+) -> TrackShape {
     let straight = TrackShape::for_placement(flat, |_| false);
-    let sturdy = |p: [i32; 3], face: BlockFace| {
-        lv.level
-            .block_face_sturdy(&*lv.host, p, face, SupportType::Full)
-            .unwrap_or(false)
-    };
-    Some(TrackShape::for_placement(flat, |negative| {
+    TrackShape::for_placement(flat, |negative| {
         let Some(axis) = straight.axes().first() else {
             return false;
         };
         let Some(o) = ramp_neighbour(pos, *axis, negative) else {
             return false;
         };
-        sturdy(o, BlockFace::Up)
-            && checked_add(o, [0, 1, 0]).is_some_and(|above| !sturdy(above, BlockFace::Down))
-    }))
+        sturdy(o, Dir::Up)
+            && checked_add(o, [0, 1, 0]).is_some_and(|above| !sturdy(above, Dir::Down))
+    })
 }
 
 /// The block a ramp toward one side of a track at `pos` along `axis` would rise to: one axis
@@ -230,12 +237,12 @@ fn ramp_neighbour(pos: [i32; 3], axis: [f64; 3], negative: bool) -> Option<[i32;
 
 /// `getStateForPlacement`'s look: the horizontal part of the view, normalized; straight up or
 /// down, (0, 0, 1) turned by the yaw.
-fn placement_look(view: [f64; 3], rotation: Option<[f32; 2]>) -> [f64; 3] {
+fn placement_look(view: [f64; 3], yaw: f32) -> [f64; 3] {
     let len = (view[0] * view[0] + view[2] * view[2]).sqrt();
     if len > 1.0e-5 {
         return [view[0] / len, 0.0, view[2] / len];
     }
-    let yaw = f64::from(rotation.map_or(0.0, |r| r[0])).to_radians();
+    let yaw = f64::from(yaw).to_radians();
     [-yaw.sin(), 0.0, yaw.cos()]
 }
 
@@ -335,7 +342,7 @@ fn use_track(
             let Some(p) = clicked_pos(lv, here, pos, face) else {
                 return true;
             };
-            let Some(shape) = placement_shape(lv, player, p) else {
+            let Some(shape) = player_shape(lv, player, p) else {
                 return true;
             };
             let Some(s) = lv
@@ -2276,6 +2283,7 @@ mod tests {
         expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, target_data, within_reach,
     };
     use super::{decode_curve_pick, encode_curve_pick};
+    use crate::platform::{BlockState, LevelHost};
 
     #[test]
     fn paving_costs_what_creates_track_paver_charges() {
@@ -2327,6 +2335,83 @@ mod tests {
             (lifted.target, lifted.below),
             ([0, i32::MIN + 1, 0], Some([0, i32::MIN, 0]))
         );
+    }
+
+    /// A callback's level holding one kind of block, which Sunrise calls sturdy on every side,
+    /// as it does any block declared from a full vanilla one.
+    struct FakeLevel {
+        name: &'static str,
+        collision: &'static [[f64; 6]],
+        at: Vec<[i32; 3]>,
+        state: BlockState,
+    }
+
+    impl LevelHost for FakeLevel {
+        fn block_entity_data(&self, _: crate::platform::BlockEntityRef) -> Option<Compound> {
+            None
+        }
+
+        fn block_state(&self, pos: [i32; 3]) -> Option<BlockState> {
+            self.at.contains(&pos).then_some(self.state)
+        }
+
+        fn state_block(&self, _: BlockState) -> Option<&str> {
+            Some(self.name)
+        }
+
+        fn block_face_sturdy(
+            &self,
+            pos: [i32; 3],
+            _: crate::platform::BlockFace,
+            _: crate::platform::SupportType,
+        ) -> Option<bool> {
+            Some(self.at.contains(&pos))
+        }
+
+        fn collision_shape(&self, _: [i32; 3]) -> Option<crate::platform::VoxelShape> {
+            crate::platform::VoxelShape::try_from_boxes(self.collision).ok()
+        }
+    }
+
+    #[test]
+    fn a_track_ramps_up_to_a_full_block_and_lies_flat_beside_a_track() {
+        const CUBE: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
+        let blocks: [(&str, &[[f64; 6]], bool); 6] = [
+            ("minecraft:stone", CUBE, true),
+            // Vanilla's own answer stands, whatever the collision (`SoulSandBlock`).
+            (
+                "minecraft:soul_sand",
+                &[[0.0, 0.0, 0.0, 1.0, 0.875, 1.0]],
+                true,
+            ),
+            ("create:brass_casing", CUBE, true),
+            ("create:track", &[[0.0, 0.0, 0.0, 1.0, 0.125, 1.0]], false),
+            ("create:track", &[], false),
+            ("create:depot", &[[0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]], false),
+        ];
+        let state = LevelHost::block_state(&crate::platform::testing::FakeHost::new(), [0; 3]);
+        let north = [0.0, 0.0, -1.0];
+        let east = [1.0, 0.0, 0.0];
+        for (look, beside, flat, ramp) in [
+            (north, [0, 64, -1], TrackShape::Zo, TrackShape::An),
+            (north, [0, 64, 1], TrackShape::Zo, TrackShape::As),
+            (east, [1, 64, 0], TrackShape::Xo, TrackShape::Ae),
+            (east, [-1, 64, 0], TrackShape::Xo, TrackShape::Aw),
+        ] {
+            for (name, collision, full) in blocks {
+                let mut level = FakeLevel {
+                    name,
+                    collision,
+                    at: vec![beside],
+                    state: state.unwrap(),
+                };
+                let shape = |level: &FakeLevel| super::shape_in(level, look, [0, 64, 0]);
+                let expected = if full { ramp } else { flat };
+                assert_eq!(shape(&level), expected, "{name} at {beside:?}");
+                level.at.push([beside[0], 65, beside[2]]);
+                assert_eq!(shape(&level), flat, "{name} under {name}");
+            }
+        }
     }
 
     #[test]
