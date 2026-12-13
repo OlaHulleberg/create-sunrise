@@ -410,7 +410,7 @@ impl Run {
             return false;
         }
         let held = (item != "minecraft:air").then_some(item);
-        match board::filter_click(tunnel::filter_slot(axis, shape, face), hit, held) {
+        match board::filter_click(tunnel::filter_slot(axis, shape, face), Some(hit), held) {
             FilterClick::Miss => return false,
             FilterClick::Keep => return true,
             FilterClick::Set => {}

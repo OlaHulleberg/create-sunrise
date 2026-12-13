@@ -34,7 +34,7 @@ pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 /// Assemblers on a regular rail: along x, along z, and along x pointing the other way.
 pub(super) const ASSEMBLER_EAST_WEST: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=east_west]";
-pub(super) const ASSEMBLER_NORTH_SOUTH: &str =
+pub(in crate::glue) const ASSEMBLER_NORTH_SOUTH: &str =
     "create:cart_assembler[backwards=false,powered=false,rail_type=regular,shape=north_south]";
 pub(super) const ASSEMBLER_EAST_WEST_BACKWARDS: &str =
     "create:cart_assembler[backwards=true,powered=false,rail_type=regular,shape=east_west]";
@@ -67,6 +67,12 @@ pub(super) const ITEM_DISPLAY: &str = "minecraft:item_display";
 /// The first id of the seat tests' entities, past any cart's.
 const SEAT_KINDS_FROM: u32 = 900;
 /// The first id of the fake players' entities.
+/// A block's own answer to a click on the server.
+pub(in crate::glue) type BlockUse = fn(
+    &mut dyn crate::platform::ServerHost,
+    BlockState,
+    &crate::platform::BlockClick<'_>,
+) -> Option<crate::platform::InteractionResult>;
 const FAKE_PLAYERS_FROM: u32 = 5000;
 const DIAMOND: &str = "minecraft:diamond";
 pub(super) const COAL: &str = "minecraft:coal";
@@ -195,6 +201,31 @@ const CART_STATES: [(&str, u16); 61] = [
     (DISPENSER, 0),
 ];
 
+/// The keys of the plain blocks the tests place.
+fn plain_blocks(r: &mut dyn Registrar) {
+    for name in [
+        AIR,
+        BARREL,
+        STONE,
+        SLIME,
+        GRASS,
+        DISPENSER,
+        "minecraft:nether_portal",
+    ] {
+        r.block_key(name);
+    }
+}
+
+/// Beside the whole mod, the plain blocks the tests place.
+struct PlainBlocks;
+
+#[crate::platform::__subscriptions]
+impl Hooks for PlainBlocks {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        plain_blocks(r);
+    }
+}
+
 /// The mod's registration for the cart tests: Create's block states, the cart module's own
 /// attachments (`attachments`) and the plain blocks the cart tests place.
 struct CartRegistration {
@@ -207,17 +238,7 @@ impl Hooks for CartRegistration {
         states::register(r);
         crate::glue::contraptions::actors::reset_controlled();
         (self.attachments)(r);
-        for name in [
-            AIR,
-            BARREL,
-            STONE,
-            SLIME,
-            GRASS,
-            DISPENSER,
-            "minecraft:nether_portal",
-        ] {
-            r.block_key(name);
-        }
+        plain_blocks(r);
         let kind = r
             .block_entity_type(crate::glue::kinetics::TYPE)
             .blocks(&["create:belt"])
@@ -335,6 +356,10 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// Every player sneaks (`isShiftKeyDown`).
+    pub(in crate::glue) sneaking: bool,
+    /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
+    pub(in crate::glue) clip: Option<crate::platform::ClipOutcome>,
     /// The fake players told to act and who each acted for, in order.
     pub(in crate::glue) acted: Vec<(u128, u128)>,
     /// What `create:net` sent: to whom, the channel and the bytes.
@@ -414,6 +439,8 @@ impl TestServer {
             item_tags: HashMap::new(),
             dim: 0,
             fakes: HashMap::new(),
+            sneaking: false,
+            clip: None,
             acted: Vec::new(),
             sent: Vec::new(),
             player_data: Compound::new(),
@@ -454,11 +481,43 @@ impl TestServer {
         extra: &[(&'static str, u16)],
         attachments: fn(&mut dyn Registrar),
     ) -> (Self, CreateWorld) {
-        crate::platform::__private::part_tests::install_parts_fixture(&[ModEntry::new(
-            "create",
-            Box::new(CartRegistration { attachments }),
-        )])
-        .unwrap();
+        Self::with_mods(
+            cart_positions,
+            extra,
+            &[],
+            vec![ModEntry::new(
+                "create",
+                Box::new(CartRegistration { attachments }),
+            )],
+        )
+    }
+
+    /// The whole mod registered, its hooks and parts answering [`Self::click`], in a game with
+    /// the states `extra` ([`Self::with_extra_states`]) and the items `items` too.
+    pub(in crate::glue) fn with_create(
+        extra: &[(&'static str, u16)],
+        items: &[&str],
+    ) -> (Self, CreateWorld) {
+        Self::with_mods(
+            &[],
+            extra,
+            items,
+            vec![
+                ModEntry::new("create", Box::new(crate::Create)),
+                ModEntry::new("blocks", Box::new(PlainBlocks)),
+            ],
+        )
+    }
+
+    fn with_mods(
+        cart_positions: &[[f64; 3]],
+        extra: &[(&'static str, u16)],
+        more_items: &[&str],
+        mods: Vec<ModEntry>,
+    ) -> (Self, CreateWorld) {
+        let mods: crate::platform::Mods = mods.into();
+        crate::platform::__private::install(mods.clone());
+        crate::platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
         let states = CART_STATES
             .into_iter()
             .chain(extra.iter().copied())
@@ -489,8 +548,19 @@ impl TestServer {
             STONE,
             PACKAGE,
         ]
+        .into_iter()
+        .chain(more_items.iter().copied())
         .map(|id| Identifier::parse(id).unwrap());
-        server.fake.registries.resolve_items(items).unwrap();
+        let mut items: Vec<_> = items.collect();
+        // The whole mod asks for more items than a test names; the error lists them.
+        if let Err(missing) = server.fake.registries.resolve_items(items.iter().cloned()) {
+            items.extend(
+                missing
+                    .into_iter()
+                    .map(|e| Identifier::parse(&e.id).unwrap()),
+            );
+            server.fake.registries.resolve_items(items).unwrap();
+        }
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
             server.fake.level.entity(id, MINECART);
@@ -682,6 +752,72 @@ impl TestServer {
         ));
     }
 
+    /// A click of player `uuid`, holding `stack`, at `point` on `face` of the block at `pos`, as
+    /// `ServerPlayerGameMode.useItemOn` runs it: the mod's hooks, then each of `uses`, the
+    /// block's own (`useItemOn`, `useWithoutItem`). `Pass` when the item's use would follow.
+    pub(in crate::glue) fn click(
+        &mut self,
+        uuid: u128,
+        stack: Option<&ItemStack>,
+        (pos, face, point): ([i32; 3], create_engine::kinetics::Dir, [f64; 3]),
+        uses: &[BlockUse],
+    ) -> crate::platform::InteractionResult {
+        use crate::platform::{HostSide, InteractionResult, TriState};
+        self.act(uuid, stack);
+        let state = self.blocks[&pos];
+        let click = crate::platform::__private::parts_installation::block_click(
+            crate::platform::LogicalSide::Server,
+            crate::platform::LevelDimension::Overworld,
+            pos,
+            crate::platform::BlockHit::new(point, face.offset(), false),
+            Hand::Main,
+            stack,
+            (uuid, 0),
+        );
+        let (mut use_block, mut use_item) = (TriState::Default, TriState::Default);
+        let (mut result, mut cancelled) = (InteractionResult::Pass, false);
+        crate::platform::dispatch_right_click_block(
+            HostSide::Server(self),
+            &click,
+            &mut use_block,
+            &mut use_item,
+            &mut result,
+            &mut cancelled,
+        );
+        if cancelled {
+            return result;
+        }
+        if use_block == TriState::False
+            || create_engine::block_use::skipped(self.sneaking, stack.is_none())
+        {
+            return InteractionResult::Pass;
+        }
+        uses.iter()
+            .filter_map(|f| f(self, state, &click))
+            .find(|r| *r != InteractionResult::TryWithEmptyHand)
+            .unwrap_or(InteractionResult::Pass)
+    }
+
+    /// Player `uuid` drops all they carry.
+    pub(in crate::glue) fn empty(&mut self, uuid: u128) {
+        self.fake.players.get_mut(uuid).unwrap().slots.clear();
+    }
+
+    /// What player `uuid` has: each stack's item and count, the one in hand first.
+    pub(in crate::glue) fn carried(&self, uuid: u128) -> Vec<(String, u32)> {
+        use crate::glue::names::Named as _;
+        let Some(player) = self.fake.players.get(uuid) else {
+            return Vec::new();
+        };
+        let held = player.selected_slot as i32;
+        let mut slots: Vec<_> = player.slots.iter().collect();
+        slots.sort_by_key(|(slot, _)| (**slot != held, **slot));
+        slots
+            .into_iter()
+            .map(|(_, s)| (s.item().name(self), s.count()))
+            .collect()
+    }
+
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
@@ -770,6 +906,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         living,
         minecarts,
         player_fakes,
+        player_inventory,
         player_modes,
         player_session,
         player_world
@@ -795,6 +932,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         living,
         payloads,
         player_fakes,
+        player_inventory,
         player_messages,
         player_progress
     )
@@ -941,7 +1079,7 @@ impl EntityStanceBackend for TestServer {
     }
 
     fn entity_is_shift_key_down(&self, _: EntityRef) -> Option<bool> {
-        Some(false)
+        Some(self.sneaking)
     }
 }
 
@@ -1048,6 +1186,15 @@ impl LevelEffectsBackendMut for TestServer {
 
 /// A fake level has no neighbours to tell.
 impl LevelBlockUpdatesBackendMut for TestServer {
+    fn level_neighbor_changed(
+        &mut self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: BlockState,
+    ) -> Result<bool, LevelWriteError> {
+        Ok(true)
+    }
+
     fn level_update_neighbors(
         &mut self,
         _: LevelRef,
@@ -1114,6 +1261,10 @@ impl BlockStatesHost for TestServer {
 }
 
 impl BlockStatesBackend for TestServer {
+    fn block_state_sound(&self, _: BlockState) -> Option<crate::platform::BlockSoundType> {
+        None
+    }
+
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)
@@ -1177,6 +1328,14 @@ impl BlockStatesBackend for TestServer {
         };
         let (_, props) = states::split(text);
         Ok(props.into_iter().find(|(k, _)| *k == name).map(|(_, v)| v))
+    }
+
+    fn block_metadata_name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
+        self.states
+            .iter()
+            .find(|(_, s)| s.block() == block)
+            .map(|(text, _)| states::split(text).0)
+            .ok_or(BlockStateError::UnknownBlock)
     }
 
     fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
@@ -1253,6 +1412,10 @@ impl ItemsHost for TestServer {
     }
 
     fn max_damage(&self, _: ItemKey) -> Option<u32> {
+        None
+    }
+
+    fn item_default_component(&self, _: ItemKey, _: &str) -> Option<crate::platform::Tag> {
         None
     }
 
@@ -1680,6 +1843,18 @@ impl LevelBlocksBackendMut for TestServer {
 
 /// The fake level's shapes: a full cube, none for a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
+    fn level_clip(
+        &self,
+        _: LevelRef,
+        _: [f64; 3],
+        _: [f64; 3],
+        _: crate::platform::ClipBlock,
+        _: crate::platform::ClipFluid,
+        _: crate::platform::CollisionContext,
+    ) -> Result<crate::platform::ClipOutcome, crate::platform::ClipError> {
+        self.clip.ok_or_else(crate::platform::NoBackend::no_backend)
+    }
+
     /// The fake level answers no sight line: nothing is known to block it.
     fn level_line_of_sight(&self, _: LevelRef, _: [f64; 3], _: [f64; 3]) -> Option<bool> {
         None
@@ -1907,6 +2082,11 @@ impl EntityDataBackendMut for TestServer {
 }
 
 impl EntityPositionBackend for TestServer {
+    fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
+        self.entity_position(entity)
+            .map(|p| p.map(|v| v.floor() as i32))
+    }
+
     fn entity_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
         self.carts
             .iter()
@@ -2019,6 +2199,73 @@ impl PlayerModesBackend for TestServer {
 
     fn player_may_build(&self, _: PlayerRef) -> Option<bool> {
         Some(true)
+    }
+
+    fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
+        Some(self.sneaking)
+    }
+}
+
+impl PlayerInventoryBackend for TestServer {
+    fn player_selected_slot(&self, player: PlayerRef) -> Option<usize> {
+        self.fake.player_selected_slot(player)
+    }
+
+    fn player_inventory_slots(
+        &self,
+        player: PlayerRef,
+        read: &mut dyn for<'a> FnMut(crate::platform::InventoryView<'a>),
+    ) -> Option<()> {
+        self.fake.player_inventory_slots(player, read)
+    }
+}
+
+/// The main slots only, where a given stack joins one like it or takes an empty one.
+impl PlayerInventoryBackendMut for TestServer {
+    fn player_set_inventory_slot(
+        &mut self,
+        player: PlayerRef,
+        slot: u32,
+        stack: Option<ItemStack>,
+    ) -> Result<(), crate::platform::PlayerDataRefusal> {
+        let slots = &mut self.fake.players.get_mut(player.uuid()).unwrap().slots;
+        match stack {
+            Some(stack) => slots.insert(slot as i32, stack),
+            None => slots.remove(&(slot as i32)),
+        };
+        Ok(())
+    }
+
+    fn player_give_stack(
+        &mut self,
+        player: PlayerRef,
+        stack: ItemStack,
+    ) -> Result<Option<ItemStack>, crate::platform::PlayerDataRefusal> {
+        let player = self.fake.players.get_mut(player.uuid()).unwrap();
+        let selected = player.selected_slot as i32;
+        let slots = &mut player.slots;
+        let like = slots
+            .iter()
+            .find(|(_, s)| s.is_stackable_with(&stack) && s.count() + stack.count() <= 64)
+            .map(|(slot, s)| (*slot, s.count()));
+        if let Some((slot, count)) = like {
+            let _ = slots
+                .get_mut(&slot)
+                .unwrap()
+                .set_count(count + stack.count());
+            return Ok(None);
+        }
+        let free = [selected]
+            .into_iter()
+            .chain(0..36)
+            .find(|slot| !slots.contains_key(slot));
+        match free {
+            Some(slot) => {
+                slots.insert(slot, stack);
+                Ok(None)
+            }
+            None => Ok(Some(stack)),
+        }
     }
 }
 

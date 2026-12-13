@@ -6,10 +6,7 @@ use super::super::kinetics;
 use super::super::persist;
 use super::super::server::ServerLevel;
 use super::super::states;
-use super::{
-    BRACKET, block_of, bracketed, creative, girders, give, player_dimension, prop, sneaking,
-    use_one, with,
-};
+use super::{BRACKET, block_of, bracketed, creative, girders, give, prop, sneaking, use_one, with};
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockEntityPart, BlockPart, ClientHost, HostSide, InteractionResult, ItemPart, PlayerRef,
@@ -72,17 +69,34 @@ impl ItemPart for BracketItem {
         let HostSide::Server(host) = host else {
             return Some(InteractionResult::Success);
         };
-        let player = host.player(event.player)?;
-        let dimension = player_dimension(&*host, player)?;
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let wooden = event.stack.item().name(&*lv.host) == "create:wooden_bracket";
-        use_bracket(&mut lv, player, event, wooden);
+        let wooden = event.stack.item().name(&*host) == "create:wooden_bracket";
+        use_bracket(
+            host,
+            (event.player, event.hand),
+            (event.pos, event.face),
+            wooden,
+        );
         Some(InteractionResult::Success)
     }
 }
 
-fn use_bracket(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'_>, wooden: bool) {
-    let pos = event.pos;
+/// `BracketBlockItem.useOn` on the server.
+pub(super) fn use_bracket(
+    host: &mut dyn crate::platform::ServerHost,
+    (player, hand): (u128, crate::platform::Hand),
+    (pos, face): ([i32; 3], [i32; 3]),
+    wooden: bool,
+) {
+    let Some(player) = crate::glue::player_of(&*host, player) else {
+        return;
+    };
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let lv = &mut lv;
     let Some((block, info)) = block_of(lv.block(pos)).filter(|(b, _)| bracketed(*b)) else {
         // `behaviour == null`: FAIL, nothing is placed.
         return;
@@ -102,7 +116,7 @@ fn use_bracket(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'
         }
         _ => (BracketKind::Cog, info.axis),
     };
-    let Some(clicked) = Dir::from_offset(event.face) else {
+    let Some(clicked) = Dir::from_offset(face) else {
         return;
     };
     // `Direction.orderedByNearest(player)[0].getOpposite()`: the face toward the player.
@@ -117,7 +131,7 @@ fn use_bracket(lv: &mut ServerLevel<'_>, player: PlayerRef, event: &UseOnEvent<'
         return;
     }
     let survival = !creative(&*lv.host, player);
-    if survival && !use_one(&mut *lv.host, player, event.hand) {
+    if survival && !use_one(&mut *lv.host, player, hand) {
         return;
     }
     let sound = if wooden {
@@ -178,19 +192,26 @@ impl BlockPart for Bracketed {
         let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
-        let click = event.click;
-        let stack = click.stack?;
-        if stack.item().name(&*host) != "create:wrench" {
-            return None;
-        }
-        let player = host.player(click.player)?;
-        if sneaking(&*host, player) {
-            return None;
-        }
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        wrench(&mut lv, click.pos, player).then_some(InteractionResult::Success)
+        unbracket(host, event.click)
     }
+}
+
+/// `IWrenchableWithBracket.onWrenched` on the server.
+pub(super) fn unbracket(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let stack = click.stack?;
+    if stack.item().name(&*host) != "create:wrench" {
+        return None;
+    }
+    let player = crate::glue::clicker(&*host, click)?;
+    if sneaking(&*host, player) {
+        return None;
+    }
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    wrench(&mut lv, click.pos, player).then_some(InteractionResult::Success)
 }
 
 /// The bracket a shaft's, cog's or pipe's block entity draws.

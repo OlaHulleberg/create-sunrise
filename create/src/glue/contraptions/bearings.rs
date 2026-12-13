@@ -292,27 +292,35 @@ impl BlockPart for WindmillPart {
                 return predict_actuator(host, event.click);
             }
         };
-        let c = clicker(&*host, event.click);
-        if let Err(answer) = actuator_answer(&*host, &c) {
-            return answer;
-        }
-        let pos = event.click.pos;
-        in_click_level(host, event.click, |lv| {
-            let dim = lv.dim;
-            let running = with_world(|w| w.dims[dim].windmills.contains_key(&pos))?;
-            if running {
-                let w = disassemble_bearing(lv, pos)?;
-                put_back(lv, pos, w);
-            } else {
-                with_world(|w| {
-                    if !w.dims[dim].windmill_assemble.contains(&pos) {
-                        w.dims[dim].windmill_assemble.push(pos);
-                    }
-                })?;
-            }
-            Some(InteractionResult::Success)
-        })?
+        use_windmill(host, event.click)
     }
+}
+
+/// `WindmillBearingBlock.useItemOn` on the server.
+pub(in crate::glue) fn use_windmill(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = clicker(&*host, click);
+    if let Err(answer) = actuator_answer(&*host, &c) {
+        return answer;
+    }
+    let pos = click.pos;
+    in_click_level(host, click, |lv| {
+        let dim = lv.dim;
+        let running = with_world(|w| w.dims[dim].windmills.contains_key(&pos))?;
+        if running {
+            let w = disassemble_bearing(lv, pos)?;
+            put_back(lv, pos, w);
+        } else {
+            with_world(|w| {
+                if !w.dims[dim].windmill_assemble.contains(&pos) {
+                    w.dims[dim].windmill_assemble.push(pos);
+                }
+            })?;
+        }
+        Some(InteractionResult::Success)
+    })?
 }
 
 struct MechanicalBearingPart;
@@ -334,26 +342,34 @@ impl BlockPart for MechanicalBearingPart {
                 return predict_actuator(host, event.click);
             }
         };
-        let c = clicker(&*host, event.click);
-        if let Err(answer) = actuator_answer(&*host, &c) {
-            return answer;
-        }
-        let pos = event.click.pos;
-        in_click_level(host, event.click, |lv| {
-            let dim = lv.dim;
-            let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))?;
-            match turn {
-                Some(turn) => {
-                    let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
-                    let quarter = contraption::quarter(turn.angle);
-                    let w = disassemble_bearing(lv, pos)?;
-                    put_back_turned(lv, pos, facing, quarter, w);
-                }
-                None => with_world(|w| w.dims[dim].bearing_checks.push(pos))?,
-            }
-            Some(InteractionResult::Success)
-        })?
+        use_bearing(host, event.click)
     }
+}
+
+/// `MechanicalBearingBlock.useItemOn` on the server.
+pub(in crate::glue) fn use_bearing(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = clicker(&*host, click);
+    if let Err(answer) = actuator_answer(&*host, &c) {
+        return answer;
+    }
+    let pos = click.pos;
+    in_click_level(host, click, |lv| {
+        let dim = lv.dim;
+        let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))?;
+        match turn {
+            Some(turn) => {
+                let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
+                let quarter = contraption::quarter(turn.angle);
+                let w = disassemble_bearing(lv, pos)?;
+                put_back_turned(lv, pos, facing, quarter, w);
+            }
+            None => with_world(|w| w.dims[dim].bearing_checks.push(pos))?,
+        }
+        Some(InteractionResult::Success)
+    })?
 }
 
 /// A turning structure's actors stop and are forgotten (`stopMoving`): the entry in

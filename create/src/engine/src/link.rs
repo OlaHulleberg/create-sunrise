@@ -277,6 +277,23 @@ pub fn hit_slot(facing: Dir, local: [f64; 3]) -> Option<bool> {
     })
 }
 
+/// `LinkHandler.onBlockActivated`'s slots for a fake player whose look ends at `local` in the
+/// block, on `face` of what it met: one it hits, and `fakePlayerChoice`, the first slot when the
+/// second is nearer (as Create has it), else the second.
+pub fn fake_slots(facing: Dir, local: [f64; 3], face: Dir) -> Vec<bool> {
+    let n = face.offset();
+    let at: [f64; 3] = std::array::from_fn(|i| local[i] + f64::from(n[i]) * 0.25);
+    let far = |first| -> f64 {
+        let o = slot_offset(facing, first);
+        (0..3).map(|i| (at[i] - o[i]).powi(2)).sum()
+    };
+    let choice = far(true) > far(false);
+    [false, true]
+        .into_iter()
+        .filter(|&first| hit_slot(facing, local) == Some(first) || choice == first)
+        .collect()
+}
+
 /// The mod message channel for links' frequencies, server to client.
 pub const CHANNEL: &str = "create:link";
 
@@ -370,6 +387,25 @@ mod tests {
             receiver,
             ..Link::default()
         }
+    }
+
+    #[test]
+    fn a_fake_player_sets_the_slot_farther_from_where_it_looks() {
+        // The middle of the face is as far from both: the second.
+        let middle = [0.5, 0.5, 0.1875];
+        assert_eq!(hit_slot(Dir::South, middle), None);
+        assert_eq!(fake_slots(Dir::South, middle, Dir::South), [false]);
+        // Below the middle, the second slot is nearer, so the first is set.
+        assert_eq!(
+            fake_slots(Dir::South, [0.5, 0.4999, 0.1875], Dir::South),
+            [true]
+        );
+        // A look that hits a slot sets it as well.
+        let second = slot_offset(Dir::South, false);
+        assert_eq!(fake_slots(Dir::South, second, Dir::South), [false, true]);
+        // Along a link on the floor, past it: by the way it looks.
+        assert_eq!(fake_slots(Dir::Up, [0.5, 0.5, 9.0], Dir::North), [false]);
+        assert_eq!(fake_slots(Dir::Up, [0.5, 0.5, -9.0], Dir::South), [true]);
     }
 
     #[test]

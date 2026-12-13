@@ -435,7 +435,7 @@ impl Run {
             return false;
         }
         let held = (item != "minecraft:air").then_some(item);
-        match board::filter_click(chute::filter_slot(face), hit, held) {
+        match board::filter_click(chute::filter_slot(face), Some(hit), held) {
             FilterClick::Miss => return false,
             FilterClick::Keep => return true,
             FilterClick::Set => {}

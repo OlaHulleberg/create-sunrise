@@ -55,7 +55,7 @@ pub fn use_funnel_filter(
     if !f.brass {
         return false;
     }
-    let Some(p) = lv.host.player(click.player) else {
+    let Some(p) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
     if !crate::glue::interaction::values::may_use_value_box(&*lv.host, p) {
@@ -66,15 +66,16 @@ pub fn use_funnel_filter(
         return false;
     };
     let slot = create_engine::funnel::filter_slot(f.facing, f.belt, side);
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
+    let local = crate::glue::aim(&*lv.host, p, click);
     match board::filter_click(slot, local, held.as_deref()) {
         FilterClick::Miss => return false,
         FilterClick::Keep => return true,
         FilterClick::Set => {}
     }
     // With its amount board (`acceptsValueSettings`), the client holds the press: its release
-    // (a short click) or the board comes on `create:value_settings` (`amount`).
-    if super::amount::shown(lv, pos).is_some() {
+    // (a short click) or the board comes on `create:value_settings` (`amount`). A fake player's
+    // click is a short one at once.
+    if local.is_some() && super::amount::shown(lv, pos).is_some() {
         return true;
     }
     set_funnel_filter(lv, pos, p, click.hand);

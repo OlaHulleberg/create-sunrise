@@ -74,7 +74,7 @@ pub fn use_belt_with(
     held: Option<&str>,
     hit: (Dir, [f64; 3]),
 ) -> bool {
-    let Some(p) = lv.host.player(player) else {
+    let Some(p) = crate::glue::player_of(&*lv.host, player) else {
         return false;
     };
     if crate::glue::items::sneaking(&*lv.host, p) || p.may_build(&*lv.host) != Some(true) {

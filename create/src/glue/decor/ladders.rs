@@ -138,21 +138,29 @@ impl crate::platform::BlockPart for Ladder {
         let crate::platform::HostSide::Server(host) = host else {
             return None;
         };
-        let click = event.click;
-        let stack = click.stack?;
-        let player = host.player(click.player)?;
-        if super::sneaking(&*host, player) || player.may_build(&*host) != Some(true) {
-            return None;
-        }
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let held = lv.host.item_block(stack.item())?;
-        let base = lv.host.block_state_default(held)?;
-        if !states::id(base).is_some_and(is_ladder) {
-            return None;
-        }
-        extend(&mut lv, player, click, event.state, base)
+        use_ladder(host, event.state, event.click)
     }
+}
+
+/// `MetalLadderBlock.useItemOn` on the server.
+pub(super) fn use_ladder(
+    host: &mut dyn crate::platform::ServerHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let stack = click.stack?;
+    let player = crate::glue::clicker(&*host, click)?;
+    if super::sneaking(&*host, player) || player.may_build(&*host) != Some(true) {
+        return None;
+    }
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let held = lv.host.item_block(stack.item())?;
+    let base = lv.host.block_state_default(held)?;
+    if !states::id(base).is_some_and(is_ladder) {
+        return None;
+    }
+    extend(&mut lv, player, click, state, base)
 }
 
 /// Whether the ladder `state` holds at `pos`: a sturdy wall behind (`LadderBlock.canSurvive`), or

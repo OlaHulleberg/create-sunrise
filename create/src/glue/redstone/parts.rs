@@ -188,8 +188,7 @@ impl BlockPart for RedstoneBlock {
             HostSide::Server(host) => host,
             HostSide::Client(host) => return predict(host, event.state, event.click, true),
         };
-        let held = event.click.stack.map(|s| s.item().name(&*host));
-        use_block(host, event.state, event.click, held.as_deref(), true)
+        use_item_on(host, event.state, event.click)
     }
 
     fn use_without_item(
@@ -452,9 +451,19 @@ fn predict(
     }
 }
 
+/// `useItemOn` of the redstone block `state` on the server.
+pub(in crate::glue) fn use_item_on(
+    host: &mut dyn ServerHost,
+    state: BlockState,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let held = click.stack.map(|s| s.item().name(&*host));
+    use_block(host, state, click, held.as_deref(), true)
+}
+
 /// A click on one of the redstone blocks, with `held` the item id in the clicking hand and
 /// `item_hook` whether it is `useItemOn` that asks.
-fn use_block(
+pub(in crate::glue) fn use_block(
     host: &mut dyn ServerHost,
     state: BlockState,
     click: &BlockClick<'_>,
@@ -472,7 +481,7 @@ fn use_block(
         // `useWithoutItem` takes an empty hand.
         return Some(InteractionResult::TryWithEmptyHand);
     }
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
     let back = player.is_secondary_use_active(&*host).unwrap_or(false);
     let may_build = player.may_build(&*host).unwrap_or(false);
     let dimension = click.dimension.key().id().to_owned();
@@ -561,17 +570,54 @@ fn use_link(
     if held == Some("create:linked_controller") {
         return false;
     }
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
-    let Some(first) = create_engine::link::hit_slot(facing, local) else {
-        return false;
+    let fake =
+        crate::glue::clicker(&*lv.host, click).is_some_and(|p| crate::glue::is_fake(&*lv.host, p));
+    let slots = if fake {
+        deployer_slots(lv, pos, click, facing)
+    } else {
+        let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
+        create_engine::link::hit_slot(facing, local)
+            .into_iter()
+            .collect()
     };
     let dim = lv.dim;
     // `Frequency.of`: the item, and its colour when dyed.
     let key = super::frequency_key(&*lv.host, click.stack.filter(|_| held.is_some()));
-    with_world(|w| w.link_frequency(dim, pos, first, &key));
-    // `LinkHandler.onBlockActivated`: an item frame's add sound.
-    lv.play_block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
-    true
+    for first in &slots {
+        with_world(|w| w.link_frequency(dim, pos, *first, &key));
+        // `LinkHandler.onBlockActivated`: an item frame's add sound.
+        lv.play_block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
+    }
+    !slots.is_empty()
+}
+
+/// The slots a deployer's click on the link at `pos` sets (`LinkHandler.onBlockActivated` with
+/// a fake player), by its own look rather than the click's hit.
+fn deployer_slots(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    click: &BlockClick<'_>,
+    facing: Dir,
+) -> Vec<bool> {
+    let Some(face) = Dir::from_offset(click.hit.face) else {
+        return Vec::new();
+    };
+    let (from, to) = create_engine::deployer::look_ray(pos, face);
+    let hit = lv.level.clip(
+        &*lv.host,
+        from,
+        to,
+        crate::platform::ClipBlock::Collider,
+        crate::platform::ClipFluid::None,
+        crate::platform::CollisionContext::Empty,
+    );
+    let (at, side) = match hit {
+        Ok(crate::platform::ClipOutcome::Hit(hit)) => (hit.location, Dir::ALL[hit.face as usize]),
+        // A miss ends the ray, its face toward where it came from.
+        _ => (to, face),
+    };
+    let local = [0, 1, 2].map(|i| at[i] - f64::from(pos[i]));
+    create_engine::link::fake_slots(facing, local, side)
 }
 
 #[cfg(test)]

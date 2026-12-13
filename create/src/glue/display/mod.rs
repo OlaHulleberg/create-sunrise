@@ -1840,12 +1840,12 @@ impl BlockPart for NixieBlock {
 /// (back to its redstone strength); a named name tag, or a clipboard (the first entry of the
 /// page last viewed), writes its text across the tube's row, each tube its two characters; a
 /// dye recolours the row.
-fn use_nixie(
+pub(super) fn use_nixie(
     host: &mut dyn ServerHost,
     click: &BlockClick<'_>,
     stack: Option<&ItemStack>,
 ) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
     if player.entity().is_shift_key_down(&*host) == Some(true) {
         return None;
     }
@@ -2097,11 +2097,11 @@ fn predict_board(
 /// a clipboard's last viewed entries write it by hand, a dye colours it; the text ones only
 /// while the board turns fast enough; a display board goes beside it (`place_board`). Not while
 /// sneaking.
-fn use_board(
+pub(super) fn use_board(
     host: &mut dyn ServerHost,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
     if super::items::sneaking(&*host, player) {
         return None;
     }

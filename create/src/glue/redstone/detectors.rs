@@ -15,6 +15,7 @@ use crate::platform::{
     PlayerRef, ServerHost, Text,
 };
 use create_engine::Block;
+use create_engine::board::{FilterClick, filter_click};
 use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 use create_engine::observe::{self, CENTRE_REACH, Seen, Slot, Watch};
@@ -103,27 +104,29 @@ pub(super) fn use_detector(
     back: bool,
     may_build: bool,
 ) -> bool {
-    if held == Some("create:wrench") {
+    let Some(player) = crate::glue::clicker(&*lv.host, click) else {
         return false;
-    }
+    };
+    let fake = crate::glue::is_fake(&*lv.host, player);
     let pos = click.pos;
     let side = Dir::from_offset(click.hit.face);
     // `ValueSettingsInputHandler.canInteract`: a builder, not sneaking, no clipboard in hand.
     let may_use_value_box = may_build && !back && held != Some("create:clipboard");
-    let on_slot = may_use_value_box
-        && held != Some("create:mechanical_arm")
-        && match (side, info.target, info.facing) {
-            (Some(side), Some(t), Some(f)) => {
-                let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
-                observe::filter_side(t, f, side, switch)
-                    && create_engine::board::hits_box(observe::filter_slot(side), local)
-            }
-            _ => false,
-        };
-    if on_slot {
-        let Some(player) = lv.host.player(click.player) else {
-            return true;
-        };
+    let slot = match (side, info.target, info.facing) {
+        (Some(side), Some(t), Some(f)) if may_use_value_box => {
+            observe::filter_side(t, f, side, switch).then(|| observe::filter_slot(side))
+        }
+        _ => None,
+    };
+    let on_slot = filter_click(slot, crate::glue::aim(&*lv.host, player, click), held);
+    // `canShortInteract`: a deployer's wrench or arm does nothing, its click is still the slot's.
+    if on_slot == FilterClick::Keep && fake {
+        return true;
+    }
+    if held == Some("create:wrench") {
+        return false;
+    }
+    if on_slot == FilterClick::Set {
         // `FilteringBehaviour.onShortInteract`: the hand's stack becomes the filter (a filter
         // item taken from it), the one it held goes back, with the frame sound.
         let Some(filter) = filters::take_filter(lv.host, player, click.hand) else {
@@ -144,7 +147,7 @@ pub(super) fn use_detector(
         return true;
     }
     // ThresholdSwitchBlock.useItemOn: SUCCESS, and the screen.
-    if switch && let Some(player) = lv.host.player(click.player) {
+    if switch && !fake {
         super::switch_screen::open(lv, player, pos);
     }
     switch

@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(filter_slot(axis, shape, Dir::East), None);
         let slot = filter_slot(axis, shape, Dir::West).unwrap();
         assert!((0..3).all(|i| (slot[i] - west[i]).abs() < 1e-9));
-        let click = |side, at, held| filter_click(filter_slot(axis, shape, side), at, held);
+        let click = |side, at, held| filter_click(filter_slot(axis, shape, side), Some(at), held);
         assert_eq!(
             click(Dir::East, east, Some("minecraft:diamond")),
             FilterClick::Miss

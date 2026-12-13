@@ -47,8 +47,12 @@ fn predict_station(
 /// `StationBlock.useItemOn`: sneaking, or with a wrench in hand, the click is not the station's;
 /// a filled map toggles the station's marker on it and answers `SUCCESS`, or `FAIL` when the
 /// station is off the map; else its screen opens.
-fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+pub(in crate::glue) fn click_station(
+    host: &mut dyn ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = crate::glue::clicker(&*host, click)?;
+    let fake = crate::glue::is_fake(&*host, player);
     let held = click.stack.map(|s| s.item().name(&*host));
     block_use::station(
         crate::glue::items::sneaking(&*host, player),
@@ -69,7 +73,7 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
         }
         // `PackagePortTargetSelectionHandler.onUse`: a postbox chooses the station (its client
         // drew the choice), nothing opens.
-        if id.starts_with("create:") && id.ends_with("_postbox") {
+        if !fake && id.starts_with("create:") && id.ends_with("_postbox") {
             let dim = crate::glue::world::level_index(&dimension)?;
             crate::glue::packages::choose_station(player, dim, click.pos);
             return Some(InteractionResult::SuccessServer);
@@ -90,7 +94,9 @@ fn click_station(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<In
         super::conductor::give_schedule(lv.host, player, &s);
         return Some(InteractionResult::SuccessServer);
     }
-    super::station_screen::open(&mut lv, player, click.pos);
+    if !fake {
+        super::station_screen::open(&mut lv, player, click.pos);
+    }
     Some(InteractionResult::SuccessServer)
 }
 
@@ -749,8 +755,11 @@ fn prune_refused_riders<T>(
 /// The track blocks' part: a click on a station's assembly track (`TrackBlock.useItemOn`).
 pub struct TrackClick;
 
-fn click_track(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+pub(in crate::glue) fn click_track(
+    host: &mut dyn ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = crate::glue::clicker(&*host, click)?;
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
     if super::relocate::picking(player)

@@ -58,7 +58,7 @@ pub fn use_depot(
     if !super::arms::ejector_accepts(lv.dim, pos) {
         return true;
     }
-    let Some(p) = lv.host.player(player) else {
+    let Some(p) = crate::glue::player_of(&*lv.host, player) else {
         return true;
     };
     let Some(selected) = p.selected_slot(&*lv.host) else {

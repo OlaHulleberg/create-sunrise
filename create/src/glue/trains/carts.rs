@@ -1245,47 +1245,55 @@ impl BlockPart for AssemblerBlock {
             HostSide::Server(host) => host,
             HostSide::Client(host) => return predict_rail_swap(host, event),
         };
-        let click = event.click;
-        let stack = click.stack?;
-        let item = stack.item().name(&*host);
-        let player = host.player(click.player)?;
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let info = assembler(lv.block(click.pos))?;
-        let kind = RailType::from_item(&item)?;
-        let previous = info.rail_type.unwrap_or(RailType::PoweredRail);
-        if kind == previous {
-            return None;
-        }
-        let next = super::with_props(&*lv.host, event.state, &[("rail_type", kind.name())])?;
-        // Nothing is spent or given back for a swap the level refused, and a rail that could
-        // not be taken from the hand leaves the assembler as it was.
-        if !lv.set_state(click.pos, next, update_all()) {
-            return Some(InteractionResult::Fail);
-        }
-        let creative = player.is_creative(&*lv.host) == Some(true);
-        if !crate::glue::items::use_one(lv.host, player, click.hand) {
-            lv.set_state(click.pos, event.state, update_all());
-            return Some(InteractionResult::Fail);
-        }
-        if !creative
-            && let Some(back) = item_stack(&*lv.host, previous.item(), 1)
-            && let Err(e) = player.give_stack(lv.host, back)
-        {
-            crate::create_log!("[create] giving back the assembler's rail: {e:?}");
-        }
-        let at = click.pos.map(|v| f64::from(v) + 0.5);
-        lv.level.play_sound(
-            &mut *lv.host,
-            "minecraft:entity.item.pickup",
-            at,
-            SoundSource::Players,
-            1.0,
-            1.0,
-            None,
-        );
-        Some(InteractionResult::SuccessServer)
+        swap_rail(host, event.state, event.click)
     }
+}
+
+/// `CartAssemblerBlock.useItemOn` on the server.
+pub(in crate::glue) fn swap_rail(
+    host: &mut dyn ServerHost,
+    state: BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let stack = click.stack?;
+    let item = stack.item().name(&*host);
+    let player = crate::glue::clicker(&*host, click)?;
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let info = assembler(lv.block(click.pos))?;
+    let kind = RailType::from_item(&item)?;
+    let previous = info.rail_type.unwrap_or(RailType::PoweredRail);
+    if kind == previous {
+        return None;
+    }
+    let next = super::with_props(&*lv.host, state, &[("rail_type", kind.name())])?;
+    // Nothing is spent or given back for a swap the level refused, and a rail that could
+    // not be taken from the hand leaves the assembler as it was.
+    if !lv.set_state(click.pos, next, update_all()) {
+        return Some(InteractionResult::Fail);
+    }
+    let creative = player.is_creative(&*lv.host) == Some(true);
+    if !crate::glue::items::use_one(lv.host, player, click.hand) {
+        lv.set_state(click.pos, state, update_all());
+        return Some(InteractionResult::Fail);
+    }
+    if !creative
+        && let Some(back) = item_stack(&*lv.host, previous.item(), 1)
+        && let Err(e) = player.give_stack(lv.host, back)
+    {
+        crate::create_log!("[create] giving back the assembler's rail: {e:?}");
+    }
+    let at = click.pos.map(|v| f64::from(v) + 0.5);
+    lv.level.play_sound(
+        &mut *lv.host,
+        "minecraft:entity.item.pickup",
+        at,
+        SoundSource::Players,
+        1.0,
+        1.0,
+        None,
+    );
+    Some(InteractionResult::SuccessServer)
 }
 
 /// `CartAssemblerBlock.useItemOn` answers SUCCESS on the client too for another rail's item, so

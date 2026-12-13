@@ -1796,37 +1796,46 @@ impl BlockPart for LiftPart {
                 return super::bearings::predict_actuator(host, event.click);
             }
         };
-        let c = clicker(&*host, event.click);
-        if block == Block::RopePulley {
-            let may_build = c.player.is_some_and(|p| p.may_build(&*host) == Some(true));
-            block_use::rope_pulley(may_build, c.sneaking, c.held.is_none())?;
-        } else if let Err(answer) = super::bearings::actuator_answer(&*host, &c) {
-            return answer;
-        }
-        let pos = event.click.pos;
-        // A click answers only when the level was there to take it.
-        in_click_level(host, event.click, |lv| {
-            let dim = lv.dim;
-            match block {
-                Block::ClockworkBearing => {
-                    let running =
-                        with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
-                    if running {
-                        disassemble_clock(lv, pos);
-                    } else {
-                        with_world(|w| w.dims[dim].lifts.clock_checks.push(pos));
-                    }
-                }
-                Block::RopePulley => {
-                    with_world(|w| w.dims[dim].lifts.pulley_checks.push(pos));
-                }
-                _ => {
-                    with_world(|w| w.dims[dim].lifts.elevator_clicks.push(pos));
+        use_lift(host, block, event.click)
+    }
+}
+
+/// `useItemOn` of the clockwork bearing, rope pulley or elevator pulley `block` on the server.
+pub(in crate::glue) fn use_lift(
+    host: &mut dyn crate::platform::ServerHost,
+    block: Block,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = clicker(&*host, click);
+    if block == Block::RopePulley {
+        let may_build = c.player.is_some_and(|p| p.may_build(&*host) == Some(true));
+        block_use::rope_pulley(may_build, c.sneaking, c.held.is_none())?;
+    } else if let Err(answer) = super::bearings::actuator_answer(&*host, &c) {
+        return answer;
+    }
+    let pos = click.pos;
+    // A click answers only when the level was there to take it.
+    in_click_level(host, click, |lv| {
+        let dim = lv.dim;
+        match block {
+            Block::ClockworkBearing => {
+                let running =
+                    with_world(|w| w.dims[dim].lifts.clocks.contains_key(&pos)) == Some(true);
+                if running {
+                    disassemble_clock(lv, pos);
+                } else {
+                    with_world(|w| w.dims[dim].lifts.clock_checks.push(pos));
                 }
             }
-        })
-        .map(|()| InteractionResult::Success)
-    }
+            Block::RopePulley => {
+                with_world(|w| w.dims[dim].lifts.pulley_checks.push(pos));
+            }
+            _ => {
+                with_world(|w| w.dims[dim].lifts.elevator_clicks.push(pos));
+            }
+        }
+    })
+    .map(|()| InteractionResult::Success)
 }
 
 /// `ElevatorColumn.get(level, new ColumnCoords(x, z, facing)) != null` for a contact at `pos`
@@ -1936,17 +1945,7 @@ impl BlockPart for ContactPart {
                 return block_use::elevator_contact(held.as_deref()).map(crate::glue::click_result);
             }
         };
-        let (Block::ElevatorContact, _) = states::id(event.state).and_then(create_info)? else {
-            return None;
-        };
-        let c = clicker(&*host, event.click);
-        block_use::elevator_contact(c.held.as_deref())?;
-        let player = c.player?;
-        let pos = event.click.pos;
-        in_click_level(host, event.click, |lv| {
-            crate::glue::display::contact_screen::open(lv, player, pos);
-        })
-        .map(|()| InteractionResult::Success)
+        use_contact(host, event.state, event.click)
     }
 
     /// A contact's signal toward the reader on `face` (`getSignal`).
@@ -1989,6 +1988,27 @@ impl BlockPart for ContactPart {
             _ => {}
         }
     }
+}
+
+/// `ElevatorContactBlock.useItemOn` on the server.
+pub(in crate::glue) fn use_contact(
+    host: &mut dyn crate::platform::ServerHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let (Block::ElevatorContact, _) = states::id(state).and_then(create_info)? else {
+        return None;
+    };
+    let c = clicker(&*host, click);
+    block_use::elevator_contact(c.held.as_deref())?;
+    let player = c.player?;
+    let pos = click.pos;
+    in_click_level(host, click, |lv| {
+        if !c.fake {
+            crate::glue::display::contact_screen::open(lv, player, pos);
+        }
+    })
+    .map(|()| InteractionResult::Success)
 }
 
 // ---------------------------------------------------------------------------------------------
