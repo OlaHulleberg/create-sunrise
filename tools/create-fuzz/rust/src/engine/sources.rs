@@ -168,22 +168,25 @@ impl Run {
         true
     }
 
-    /// `BlazeBurnerBlockEntity.tick` on the server: a burner whose block changed takes the heat
-    /// its fuel gives (`updateBlockState`), then each burning burner's heat sets its block.
+    /// `BlazeBurnerBlockEntity.tick` on the server, as the glue's `tick_burners`: a burner without
+    /// fuel whose block changed smoulders, and each heat a tick sets (`updateBlockState`) is
+    /// written to a block that shows another (`setBlockHeat`).
     pub(super) fn tick_burners(&mut self) {
         use create_engine::fan::Heat;
-        let checks = std::mem::take(&mut self.w.dims[0].burner_checks);
-        for p in checks {
+        let mut shown = Vec::new();
+        for p in std::mem::take(&mut self.w.dims[0].burner_checks) {
+            let burner = self.w.dims[0].burners.get(&p).copied();
+            if burner.is_some_and(|b| b.creative.is_none() && !b.burning()) {
+                shown.push((p, Heat::Smouldering));
+            }
+        }
+        shown.extend(self.w.tick_burners(0));
+        for (p, heat) in shown {
             let Some((create_engine::Block::BlazeBurner, info)) =
                 self.w.table.get(self.at(p)).map(|(b, i)| (b, *i))
             else {
                 continue;
             };
-            let burner = self.w.dims[0].burners.get(&p).copied();
-            if burner.is_some_and(|b| b.creative.is_some()) {
-                continue;
-            }
-            let heat = burner.map_or(Heat::Smouldering, |b| b.heat());
             if info.heat != Some(heat) {
                 let next = with_prop(
                     &self.name(self.at(p)),
@@ -192,14 +195,6 @@ impl Run {
                 );
                 self.set(p, self.id(&next));
             }
-        }
-        for (p, heat) in self.w.tick_burners(0) {
-            let next = with_prop(
-                &self.name(self.at(p)),
-                "blaze",
-                create_engine::burner::heat_name(heat),
-            );
-            self.set(p, self.id(&next));
         }
     }
 

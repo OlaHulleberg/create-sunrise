@@ -213,6 +213,13 @@ API, and remove it once the API has it and the port uses it.
   `#create:contraption_controlled`, the contraption controls' filter
   ([`ContraptionControlsBlockEntity.java:56`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/actors/contraptionControls/ContraptionControlsBlockEntity.java#L56)),
   which `create::api::contraptions::controlled` now covers without the tag (PR #831). Not filed.
+- **A block entity in some of a block's states only**: a block entity type's `blocks` are whole blocks
+  (`BlockEntityTypeBuilder` has `blocks`, `transform` and `ticker_when`), so an empty blaze burner (`blaze=none`) has
+  the `create:kinetic` block entity. The engine keeps no burner for it and reads none of its data, as Create does, but
+  `/data get block` shows that block entity's data, and the keys a `/setblock ...[blaze=none]{...}` gave it stay there
+  until it is next saved. Create returns no block entity for it
+  ([`BlazeBurnerBlock.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerBlock.java#L114)),
+  so the command answers that it is not a block entity. Not filed.
 
 ## Client
 
