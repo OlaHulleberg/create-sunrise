@@ -27,6 +27,8 @@ mod gauge_screen;
 pub(crate) mod keeper;
 mod package_filter;
 mod requester;
+#[cfg(test)]
+mod saved_link_tests;
 pub(crate) mod shop;
 
 use super::packages::{self as packages, block_of, body, command_player, coords, feedback};
@@ -189,6 +191,8 @@ struct Net {
     last: HashMap<[i32; 3], Summary<Key>>,
     /// Links in columns not loaded, by network (`getUnloadedLinkCount`).
     unloaded: HashMap<Network, Vec<[i32; 3]>>,
+    /// Columns or the saved networks came in: `unloaded` may name links that are loaded.
+    rejoin: bool,
     /// Links and requesters whose neighbours changed.
     neighbours: Vec<[i32; 3]>,
     /// Each factory gauge's `SmartBlockEntity` lazy tick (the default rate, 10), for
@@ -941,6 +945,9 @@ impl Subsystem for Stock {
         if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
             chunk_load(lv, own);
         }
+        if present() {
+            with(lv.dim, |n| n.rejoin = true);
+        }
     }
 
     /// `PackagerLinkBlockEntity.write`, `StockTickerBlockEntity.write`,
@@ -1119,6 +1126,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     if !present() {
         return;
     }
+    rejoin_links(lv);
     let mut touched = Vec::new();
     for pos in with(dim, |n| std::mem::take(&mut n.neighbours)) {
         match block_at(lv, pos) {
@@ -2578,6 +2586,32 @@ fn chunk_unload(dim: usize, chunk: [i32; 2]) {
     });
 }
 
+/// Links an older version saved without their network get it back (`stock::rejoin`).
+fn rejoin_links(lv: &ServerLevel<'_>) {
+    with(lv.dim, |n| {
+        if !std::mem::take(&mut n.rejoin) || n.unloaded.is_empty() {
+            return;
+        }
+        let links = &n.links;
+        let (back, dropped) = st::rejoin(
+            &mut n.unloaded,
+            |pos| lv.is_loaded(pos),
+            |pos| {
+                (block_at(lv, pos) == Some(Block::StockLink))
+                    .then(|| links.get(&pos).and_then(|l| l.network))
+            },
+        );
+        if dropped {
+            mark_dirty();
+        }
+        for (pos, net) in back {
+            n.links.entry(pos).or_default().network = Some(net);
+            n.neighbours.push(pos);
+            n.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        }
+    });
+}
+
 fn uuid_tag(id: u128) -> Tag {
     Tag::IntArray(st::network_ints(id).to_vec())
 }
@@ -2659,6 +2693,7 @@ fn level_load(lv: &mut ServerLevel<'_>) {
                 }
             }
             n.promises.extend(level.promises);
+            n.rejoin = true;
         });
     }
     OWNERS.with_borrow_mut(|o| *o = owners);

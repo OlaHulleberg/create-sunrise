@@ -864,6 +864,8 @@ fn has_state(block: Block) -> bool {
             | Block::Nozzle
             | Block::FactoryGauge
             | Block::StockTicker
+            | Block::StockLink
+            | Block::RedstoneRequester
             | Block::PackageFrogport
             | Block::DeskBell
             | Block::Packager
