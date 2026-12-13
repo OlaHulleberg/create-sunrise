@@ -27,8 +27,11 @@ API, and remove it once the API has it and the port uses it.
   Not filed.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
-  dedicated server). So every deployer acts as one fake player under Create's fallback profile, and another mod
-  (claims, protection, a block log) can't tell whose deployer it is. The owner is still saved with the deployer.
+  dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
+  the port can tell whose deployer it is: not another mod (claims, protection, a block log), and not the game. Its
+  spawn protection, for one, would treat an operator's deployer as anyone's (inferred from the SDK docs' `Protected`
+  refusal, not tried). What the port itself keeps is right: the deployer, and the deployer, shop or stock network it
+  places, are saved as the owner's.
   Create uses: the owner's UUID and last known name, online or not
   ([`DeployerFakePlayer.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L104),
   [`:165`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L165)). Not filed.

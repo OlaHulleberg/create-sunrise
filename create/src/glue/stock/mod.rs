@@ -31,6 +31,7 @@ pub(crate) mod shop;
 
 use super::packages::{self as packages, block_of, body, command_player, coords, feedback};
 use super::packages::{debug_verb, ints, list, pos_of, text};
+use super::processing::acting_for;
 use super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::states;
 use super::subsystem::Subsystem;
@@ -802,8 +803,7 @@ impl Subsystem for Stock {
         Some(InteractionResult::Success)
     }
 
-    /// `BlazeBurnerBlock.useItemOn`: a burner beside a stock ticker is its keeper (goggles still
-    /// go on it).
+    /// `FactoryPanelConnectionHandler.onRightClick` and the clicks on the panels themselves.
     fn right_click_block(
         &self,
         host: crate::platform::HostSide,
@@ -827,36 +827,7 @@ impl Subsystem for Stock {
                 return Flow::Continue;
             }
         };
-        if gauge::right_click(host, event) == Flow::Cancel {
-            return Flow::Cancel;
-        }
-        let click = event.click;
-        if click.hand != crate::platform::Hand::Main
-            || click
-                .stack
-                .is_some_and(|s| s.item().name(&*host) == "create:goggles")
-        {
-            return Flow::Continue;
-        }
-        let dimension = click.dimension.key().id().to_owned();
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            return Flow::Continue;
-        };
-        if block_at(&lv, click.pos) != Some(Block::BlazeBurner) {
-            return Flow::Continue;
-        }
-        // `BlazeBurnerBlockEntity.getStockTicker`: a ticker on one of its sides.
-        let ticker = Dir::ALL
-            .into_iter()
-            .filter(|d| d.axis() != create_engine::kinetics::Axis::Y)
-            .map(|d| add(click.pos, d.offset()))
-            .find(|p| block_at(&lv, *p) == Some(Block::StockTicker));
-        let (Some(ticker), Some(player)) = (ticker, lv.host.player(click.player)) else {
-            return Flow::Continue;
-        };
-        keeper::interact(&mut lv, player, ticker);
-        *event.cancellation_result = InteractionResult::Success;
-        Flow::Cancel
+        gauge::right_click(host, event)
     }
 
     fn world_closed(&self) {
@@ -1857,6 +1828,35 @@ impl BlockPart for RequesterPlacement {
     }
 }
 
+/// `BlazeBurnerBlock.useItemOn` for a stock keeper: a burner with a ticker on one of its sides
+/// (`getStockTicker`) gives the click to the ticker, and takes no fuel from anyone; goggles still
+/// go on its blaze. An empty burner has no block entity, so it is no keeper. Whether it took the
+/// click.
+pub(super) fn keeper_burner(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    player: PlayerRef,
+    stack: Option<&ItemStack>,
+) -> bool {
+    let lit = lv
+        .info(pos)
+        .and_then(|(_, i)| i.heat)
+        .is_some_and(|h| h != create_engine::fan::Heat::None);
+    if !lit || stack.is_some_and(|s| s.item().name(&*lv.host) == "create:goggles") {
+        return false;
+    }
+    let ticker = Dir::ALL
+        .into_iter()
+        .filter(|d| d.axis() != create_engine::kinetics::Axis::Y)
+        .map(|d| add(pos, d.offset()))
+        .find(|p| block_at(lv, *p) == Some(Block::StockTicker));
+    let Some(ticker) = ticker else {
+        return false;
+    };
+    keeper::interact(lv, player, ticker);
+    true
+}
+
 /// `assignFrequency`: the held linking item tuned to the network of the block at `pos`.
 fn tune(
     host: &mut dyn ServerHost,
@@ -1890,6 +1890,13 @@ fn tune(
         crate::platform::Text::translate("create.logistically_linked.tuned", Vec::new()),
     );
     Some(())
+}
+
+/// `PackagerLinkBlock.setPlacedBy` (`placedBy`): the block `player` placed at `pos` joins `net`
+/// (a new network: None) in its level's tick.
+fn join(dim: usize, net: Option<Network>, pos: [i32; 3], player: PlayerRef) {
+    let owner = acting_for(player.uuid());
+    JOINS.with_borrow_mut(|j| j.push((dim, net, pos, owner)));
 }
 
 /// `LogisticallyLinkedBlockItem`s.
@@ -1951,7 +1958,7 @@ impl ItemPart for StockItem {
             &mut *lv.host,
             crate::platform::Text::translate(key, Vec::new()),
         );
-        JOINS.with_borrow_mut(|j| j.push((lv.dim, net, event.pos, player.uuid())));
+        join(lv.dim, net, event.pos, player);
     }
 
     /// `LogisticallyLinkedBlockItem.useOn` on a linked block, not sneaking: tuned to its network
@@ -2169,13 +2176,7 @@ fn network_at(dim: usize, pos: [i32; 3]) -> Option<Network> {
 
 /// `LogisticsManager.mayInteract`: the block's network unlocked, or `player` its owner.
 pub(super) fn may_interact(dim: usize, pos: [i32; 3], player: PlayerRef) -> bool {
-    let Some(net) = network_at(dim, pos) else {
-        return true;
-    };
-    OWNERS.with_borrow(|o| {
-        o.get(&net)
-            .is_none_or(|o| !o.locked || o.owner.is_none_or(|p| p == player.uuid()))
-    })
+    network_at(dim, pos).is_none_or(|net| gauge::may_interact(net, player))
 }
 
 /// `LogisticallyLinkedBehaviour.mayInteractMessage`: `mayInteract`, saying so when not.
@@ -2797,4 +2798,122 @@ pub(crate) fn gauge_status(lv: &ServerLevel<'_>, link: [i32; 3]) -> Vec<(i64, St
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod deployer_tests {
+    use super::*;
+    use crate::glue::processing::as_deployer;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    const OWNER: u128 = 0xA11CE;
+    const OTHER: u128 = 0xB0B;
+    const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+    const POS: [i32; 3] = [0, 64, 0];
+
+    fn fake(s: &mut TestServer) -> PlayerRef {
+        let lv = s.level();
+        lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap()
+    }
+
+    fn lock_to_owner() {
+        let owner = Some(OWNER);
+        OWNERS.with_borrow_mut(|o| {
+            o.insert(
+                5,
+                Ownership {
+                    owner,
+                    locked: true,
+                },
+            )
+        });
+    }
+
+    /// Through the click the mod is told of: `processing` asks the keeper before the fuel.
+    #[test]
+    fn a_stock_keeper_s_burner_takes_the_click_and_no_fuel() {
+        const BURNER: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
+        const EMPTY: &str = "create:blaze_burner[blaze=none,facing=north]";
+        const TICKER: &str = "create:stock_ticker[facing=north]";
+        isolated_assembly(
+            "glue::stock::deployer_tests::a_stock_keeper_s_burner_takes_the_click_and_no_fuel",
+            || {
+                let extra = [(BURNER, 0), (EMPTY, 1), (TICKER, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    fake(&mut s);
+                    s.join(OTHER);
+                    let coal = s.stack("minecraft:coal", 4);
+                    // Whether the burner took the click, and the coal left in hand.
+                    let click = |s: &mut TestServer, uuid: u128| {
+                        s.act(uuid, Some(&coal));
+                        let click = crate::platform::__private::parts_installation::block_click(
+                            crate::platform::LogicalSide::Server,
+                            crate::platform::LevelDimension::Overworld,
+                            POS,
+                            crate::platform::BlockHit::new([0.5, 65.0, 0.5], [0, 1, 0], false),
+                            crate::platform::Hand::Main,
+                            Some(&coal),
+                            (uuid, 100),
+                        );
+                        let took = crate::glue::processing::clicked(&mut s.level(), &click)
+                            .is_some_and(|(_, took)| took);
+                        let player = crate::glue::clicker(&*s, &click).unwrap();
+                        let held =
+                            super::super::items::held(&*s, player, crate::platform::Hand::Main);
+                        (took, held.map_or(0, |h| h.count()))
+                    };
+                    let empty = s.state(EMPTY);
+                    let [burner, ticker, air] =
+                        [BURNER, TICKER, "minecraft:air"].map(|n| s.state(n));
+                    for uuid in [FAKE, OTHER] {
+                        s.level().set_state(POS, burner, update_all());
+                        s.level().set_state([1, 64, 0], ticker, update_all());
+                        let t = Ticker {
+                            network: Some(5),
+                            ..Ticker::default()
+                        };
+                        with(0, |n| n.tickers.insert([1, 64, 0], t));
+                        // The test host has no menus: the real player is kept out by a lock.
+                        if uuid == OTHER {
+                            lock_to_owner();
+                        }
+                        assert_eq!(click(&mut s, uuid), (true, 4), "a stock keeper's");
+                        s.level().set_state(POS, empty, update_all());
+                        assert_eq!(click(&mut s, uuid), (false, 4), "an empty one");
+                        s.level().set_state(POS, burner, update_all());
+                        s.level().set_state([1, 64, 0], air, update_all());
+                        assert_eq!(click(&mut s, uuid), (true, 3), "an ordinary burner");
+                    }
+                });
+            },
+        );
+    }
+
+    /// `PackagerLinkBlock.setPlacedBy`.
+    #[test]
+    fn a_link_a_deployer_places_joins_for_its_owner() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        let fake = fake(&mut s);
+        as_deployer(Some(OWNER), || join(0, Some(5), POS, fake));
+        as_deployer(None, || join(0, None, POS, fake));
+        assert_eq!(
+            JOINS.with_borrow_mut(std::mem::take),
+            [(0, Some(5), POS, OWNER), (0, None, POS, FAKE)]
+        );
+    }
+
+    /// `GlobalLogisticsManager.mayInteract` and `mayAdministrate`.
+    #[test]
+    fn a_locked_network_takes_its_owner_s_deployers() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        let fake = fake(&mut s);
+        lock_to_owner();
+        let may = |owner| as_deployer(owner, || gauge::may_interact(5, fake));
+        assert_eq!(
+            [Some(OWNER), Some(OTHER), None].map(may),
+            [true, false, false]
+        );
+    }
 }

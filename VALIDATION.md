@@ -15,7 +15,9 @@ Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Before | Now |
 |---|---|---|
-| `DeployerFakePlayer.java:104`: the fake player acts under its owner's UUID, online or not, else the fallback's | The owner's UUID too, but the game refuses that of an online player, so a placed deployer did nothing while its owner was there. With the owner offline it worked, and the game saved the fake's empty statistics over the owner's | One fake player, Create's fallback profile, for every deployer. The owner is still saved; what other mods can't see of them is in API_GAPS.md |
+| `DeployerFakePlayer.java:104`: the fake player acts under its owner's UUID, online or not, else the fallback's | The owner's UUID too, but the game refuses that of an online player, so a placed deployer did nothing while its owner was there. With the owner offline it worked, and the game saved the fake's empty statistics over the owner's | One fake player, Create's fallback profile, for every deployer. The owner is still saved; what other mods and the game can't see of them is in API_GAPS.md |
+| `DeployerBlock.java:89`, `TableClothBlock.java:81`, `PackagerLinkBlock.java:106`: what a deployer places is owned by the player it acts as, its owner; checked in `TableClothFilteringBehaviour.java:41`, `GlobalLogisticsManager.java:36` | The owner's, while they were offline | While a deployer acts, the port reads its fake player as its saved owner wherever it stores or checks one: a deployer, shop cloth or stock network it places is its owner's, and it may use their locked network. An ownerless deployer keeps the fallback. Nobody else's UUID is read so, and it ends with the action |
+| `BlazeBurnerBlock.java:133-139`: a stock keeper's burner gives the click to its ticker before any fuel, whoever clicks; `DeployerFakePlayer.openMenu` (`:62`) opens nothing | The machines' click handler came first, so the burner took a player's fuel instead of opening the stock keeper | The ticker is asked first; only goggles go on before it. An empty burner has no block entity (`:114`), so it is no keeper. For a deployer no screen opens |
 | `BlazeBurnerBlock.useItemOn` runs for a fake player, with `forceOverflow = !(player instanceof FakePlayer)` (`:164`) | The click handlers looked the clicker up among real players only, so a deployer's click on a burner was ignored | The clicker is the real player, or the fake one acting. A burner refuses a deployer's fuel while more than 500 ticks of the same remain, and overflows for a real player only |
 | The same for the other handlers that take any player | Ignored | Also the millstone, basin, deployer, lit burner, filter slots of the basin, saw and deployer, manual application, casings and girders, chutes, copycats, the fluid blocks' clicks, the hand crank, valve handles and analog lever. The rest are listed in the PR |
 | `ValueSettingsInputHandler.java:75`: a fake player's click takes a value box on an active side without `testHit` | (not reached) | The same for those filter slots and the smart fluid pipe's |
@@ -23,7 +25,7 @@ Checked against Create's source at the pin, `b62e837`:
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (677 glue tests, on main `1e022f94`. New: a deployer acts as the one fake player with its owner online, offline or absent; a burner takes a fake player's coal at 400 ticks, refuses it at 600 and takes a real player's there; a fake player's click on a basin's side sets its filter; the clicker is the real player or the fake one acting. The first three fail with their fix taken out) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (685 glue tests, on main `1e022f94`. New: a deployer acts as the one fake player with its owner online, offline or absent; a burner takes a fake player's coal at 400 ticks, refuses it at 600 and takes a real player's there; a fake player's click on a basin's side sets its filter; the clicker is the real player or the fake one acting. A stock keeper's burner takes a fake player's click and a real one's, and no coal, and an empty one does not; the owner saved for a cloth, a stock network and a deployer that a deployer places, who may price the cloth and use the locked network; who a deployer acts for ends with the action, also when it panics, and is not a nested deployer's or a real player's; a smart pipe's filter. Each fails with its condition taken out, except the order the clicker is looked up in: see below) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1536 + 1) |
 | `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
@@ -54,10 +56,30 @@ cobblestone along four blocks.
 | Server, owner online, placed deployers | not run | Shears on a full bee nest: three honeycombs, the nest empty, its bee still inside (a player's shears on the same nest let it out). An empty-handed one over a basin with five diamonds, and over a still millstone with five wheat, ends with all five in its hand |
 | Single player, `/setblock` deployers | not run | andesite casing encases a shaft (not used up), andesite alloy makes a stripped log a casing (used up), a lava bucket feeds a burner and the empty bucket stays in the deployer's hand, an analog lever goes up |
 
+Ownership and the stock keeper, on a dedicated server with two players, the owner of the deployers and a guest:
+
+| Check | Result |
+|---|---|
+| A world saved by main with placed deployers (burner, lever, cobblestone, punching, on a contraption), opened on this branch | All five work: the first four with nobody on the server, then the burner, lever, cobblestone and contraption with their owner there. Each `Owner` is as main saved it |
+| Deployer with 6 coal over a smouldering burner beside a stock ticker; the same over one without | 6 coal left, still smouldering with no fuel; kindled, one coal used |
+| The guest, 5 coal in hand, clicks the stock keeper's burner | The stock keeper opens, 5 coal left. On main, a player's coal goes into the burner and no screen opens |
+| Flint and steel on an empty burner beside a stock ticker, by the owner and by a deployer | Lit, both |
+| A shop cloth placed by the owner's deployer | `Owner` is the owner. The guest's click with a diamond on its price tag sets nothing; the owner's with an emerald sets the price |
+| The same by the guest's deployer | `Owner` is the guest; they can set the price, the other player can't |
+| The same by a `/setblock` deployer | `Owner` is Create's fallback; neither can set the price |
+| A deployer placed by the owner's deployer | `Owner` is the owner |
+| A stock link placed by the owner's deployer, a ticker tuned to it | The owner sees the lock in the stock keeper, the guest doesn't. Once the owner locks it, the guest is refused ("direct access has been locked") and the owner still gets in |
+| The server restarted | The cloth's price and owner, the placed deployer's owner, and the owner's lock button are kept |
+
+Found beside it, on main too and not changed here: a stock link has no network after a server restart, also one placed
+by hand. Its ticker keeps the network.
+
 The burners of the offline run were put back empty (0 ticks) on a server started with nobody on it.
 
 Not tried in game: a deployer clicking a chute, a copycat, a fluid block, a hand crank, a valve handle or a filter slot;
-a punching deployer hitting an entity; a bottle on a hive.
+a punching deployer hitting an entity; a bottle on a hive;
+a deployer using its owner's locked network; spawn protection. No test covers a real player who joins under the UUID
+the deployers act as: the acting player comes first for a click by that UUID, and the test server can't hold both.
 
 ## A blaze burner's data in Create's keys (branch `fix/burner-data`), in game on Dev `814d486`
 

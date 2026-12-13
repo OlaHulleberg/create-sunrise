@@ -335,8 +335,8 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
-    /// The fake players told to act, in order.
-    pub(in crate::glue) acted: Vec<u128>,
+    /// The fake players told to act and who each acted for, in order.
+    pub(in crate::glue) acted: Vec<(u128, u128)>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -786,6 +786,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_spawning,
         living,
         player_fakes,
+        player_messages,
         player_progress
     )
 );
@@ -959,8 +960,20 @@ impl PlayerFakesBackendMut for TestServer {
         _: crate::platform::PlayerAction,
         _: crate::platform::PlayerActionSetup,
     ) -> Result<crate::platform::ScopedActionResult, crate::platform::ActionRefused> {
-        self.acted.push(player.uuid());
+        let uuid = player.uuid();
+        self.acted
+            .push((uuid, crate::glue::processing::acting_for(uuid)));
         Err(crate::platform::ActionRefused::OutOfReach)
+    }
+}
+
+impl PlayerMessagesBackendMut for TestServer {
+    fn player_action_bar(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::Text,
+    ) -> Result<bool, crate::platform::TextFormError> {
+        Ok(true)
     }
 }
 

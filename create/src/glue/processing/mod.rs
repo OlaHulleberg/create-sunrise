@@ -56,7 +56,10 @@ pub use containers::TOOLBOX_TYPE;
 // A deployer riding a contraption (`DeployerMovementBehaviour`) acts and is carried as one in
 // the world does.
 pub(crate) use crafter::crafter_handler_insert;
+pub(crate) use deployer::acting_for;
 pub(crate) use deployer::activate as activate_deployer;
+#[cfg(test)]
+pub(crate) use deployer::as_deployer;
 pub(crate) use deployer::held_stack as deployer_held_stack;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
 pub(crate) use persist::{deployers_from_nbt, deployers_to_nbt};
@@ -1011,7 +1014,7 @@ fn use_block(
 
 /// The Create block clicked, and whether it took the click; None for a click on no Create block
 /// or by a spectator.
-fn clicked(
+pub(super) fn clicked(
     lv: &mut ServerLevel<'_>,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<(Block, bool)> {
@@ -1057,7 +1060,10 @@ fn clicked(
         Block::Deployer => info
             .facing
             .is_some_and(|f| deployer::use_deployer(lv, pos, f, click, player, main)),
-        Block::BlazeBurner => basin::use_burner(lv, pos, player, click.hand, click.stack),
+        Block::BlazeBurner => {
+            crate::glue::stock::keeper_burner(lv, pos, player, click.stack)
+                || basin::use_burner(lv, pos, player, click.hand, click.stack)
+        }
         Block::LitBlazeBurner => basin::use_lit_burner(lv, pos, player, click.hand, click.stack),
         Block::Basin if main => basin::use_basin(lv, pos, player, click.hand, click.stack),
         _ => false,
@@ -1460,6 +1466,32 @@ mod tests {
         );
     }
 
+    /// `DeployerBlock.setPlacedBy`: a deployer placed by a deployer is its owner's.
+    #[test]
+    fn a_deployer_a_deployer_places_has_its_owner() {
+        isolated_assembly(
+            "glue::processing::tests::a_deployer_a_deployer_places_has_its_owner",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    let state = s.state(crate::glue::trains::test_server::DEPLOYER);
+                    let flags = crate::glue::server::update_all();
+                    let mut place = |pos: [i32; 3]| {
+                        deployer::placed_by(0, pos, FAKE);
+                        assert!(s.level().set_state(pos, state, flags));
+                        deployer::placed(0, pos);
+                        with_world(|w| w.dims[0].deployers[&pos].owner).flatten()
+                    };
+                    assert_eq!(
+                        as_deployer(Some(PLAYER), || place([0, 64, 0])),
+                        Some(PLAYER)
+                    );
+                    assert_eq!(as_deployer(None, || place([2, 64, 0])), Some(FAKE));
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_clicker_is_the_real_player_or_the_fake_one_acting() {
         let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
@@ -1479,6 +1511,8 @@ mod tests {
         };
         assert_eq!(clicker(&mut s, PLAYER, PLAYER), Some(PLAYER));
         assert_eq!(clicker(&mut s, FAKE, FAKE), Some(FAKE));
+        // A click of neither: nobody else's is taken for it.
         assert_eq!(clicker(&mut s, FAKE, PLAYER), None);
+        assert_eq!(clicker(&mut s, PLAYER, FAKE), Some(PLAYER));
     }
 }

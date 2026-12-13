@@ -743,10 +743,13 @@ pub(super) fn right_click(
 }
 
 /// `LogisticsManager.mayInteract`: an unlocked network, or its owner.
-fn may_interact(net: Network, player: PlayerRef) -> bool {
+pub(super) fn may_interact(net: Network, player: PlayerRef) -> bool {
     super::OWNERS.with_borrow(|o| {
-        o.get(&net)
-            .is_none_or(|o| !o.locked || o.owner.is_none_or(|p| p == player.uuid()))
+        o.get(&net).is_none_or(|o| {
+            !o.locked
+                || o.owner
+                    .is_none_or(|p| p == crate::glue::processing::acting_for(player.uuid()))
+        })
     })
 }
 

@@ -225,6 +225,10 @@ pub(super) fn open(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
         let _ = player.action_bar(lv.host, line);
         return;
     }
+    // `DeployerFakePlayer.openMenu` opens nothing.
+    if player.is_fake(&*lv.host) == Some(true) {
+        return;
+    }
     let Some((previous, cats, hidden)) = with(dim, |n| {
         n.tickers.get(&pos).map(|t| {
             (
