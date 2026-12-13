@@ -245,7 +245,8 @@ pub fn state_parts(host: &dyn Host, state: BlockState) -> Option<(String, Vec<(S
 
 /// `Contraption.removeBlocksFromWorld` for carriage or cart cells at world positions: brittle
 /// blocks first, each cleared to `air` with `KNOWN_SHAPE | SUPPRESS_DROPS | MOVE_BY_PISTON` so
-/// paired blocks (doors, beds) do not cascade-remove their partner before it is cleared.
+/// paired blocks (doors, beds) do not cascade-remove their partner before it is cleared; a
+/// tank over a cleared cell reads its boiler's heat again (`markAndNotifyBlock`'s shape update).
 /// The cells in `standing` are left alone and count as refused. Returns the positions whose
 /// writes were refused.
 pub(super) fn remove_car_cells(
@@ -272,7 +273,7 @@ pub(super) fn remove_car_cells(
         | crate::platform::BlockUpdateFlags::SUPPRESS_DROPS
         | crate::platform::BlockUpdateFlags::MOVE_BY_PISTON;
     let dim = lv.dim;
-    crate::glue::contraptions::remove_cells_with(
+    let refused = crate::glue::contraptions::remove_cells_with(
         cells,
         &brittle,
         standing,
@@ -284,7 +285,15 @@ pub(super) fn remove_car_cells(
             cleared
         },
         |p| crate::create_log!("[create] refused removing block at {p:?} during {context}"),
-    )
+    );
+    crate::glue::fluids::pipes::cells_taken_under_tanks(
+        lv,
+        cells
+            .iter()
+            .map(|&(p, _)| p)
+            .filter(|p| !refused.contains(p)),
+    );
+    refused
 }
 
 /// Property `key` of `state`.

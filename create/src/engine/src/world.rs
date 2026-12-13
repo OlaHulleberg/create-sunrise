@@ -6370,7 +6370,9 @@ impl CreateWorld {
     /// `FluidTankBlock.updateShape` of tank block `tank`, told by its neighbour on side `from`,
     /// `same_block` when that neighbour is the tank's own block: from below and another block,
     /// the boiler reads its heat again (`updateBoilerTemperature`). The game calls it on each
-    /// write that updates shapes, so no other neighbour's change reads the heat.
+    /// write that updates shapes, and the glue for each cell a moving structure takes out under
+    /// a tank (`Contraption.removeBlocksFromWorld`'s `markAndNotifyBlock`); no other neighbour's
+    /// change reads the heat.
     pub fn tank_shape_updated(
         &mut self,
         dim: usize,
@@ -6392,7 +6394,11 @@ impl CreateWorld {
         };
         if let Some(b) = d.boilers.get_mut(&tank) {
             b.data.needs_heat_level_update = true;
-            d.boiler_heat_checks.push(tank);
+            // Told once per write under it, perhaps many times before the boiler ticks (or
+            // while the server is frozen): kept once.
+            if !d.boiler_heat_checks.contains(&tank) {
+                d.boiler_heat_checks.push(tank);
+            }
         }
     }
 
@@ -6412,7 +6418,11 @@ impl CreateWorld {
         let mut checks: Vec<([i32; 3], bool)> = std::mem::take(&mut d.boiler_checks)
             .into_iter()
             .map(|p| (p, false))
-            .chain(std::mem::take(&mut d.boiler_load_checks).into_iter().map(|p| (p, true)))
+            .chain(
+                std::mem::take(&mut d.boiler_load_checks)
+                    .into_iter()
+                    .map(|p| (p, true)),
+            )
             .collect();
         checks.sort();
         checks.dedup_by_key(|c| c.0);
@@ -12651,7 +12661,10 @@ mod tests {
         w.tank_shape_updated(0, tank, Dir::Up, false);
         w.tank_shape_updated(0, tank, Dir::Down, true);
         assert!(w.take_heat_checks(0).is_empty());
+        // Told twice before the boiler ticks (or while the server is frozen): kept once.
         w.tank_shape_updated(0, tank, Dir::Down, false);
+        w.tank_shape_updated(0, tank, Dir::Down, false);
+        assert_eq!(w.dims[0].boiler_heat_checks, [tank]);
         assert_eq!(w.take_heat_checks(0), vec![(tank, 1)]);
         w.set_boiler_heat(0, tank, &[]);
         w.tick(0, &mut Vec::new());

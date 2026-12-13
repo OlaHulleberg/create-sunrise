@@ -363,7 +363,6 @@ impl Subsystem for Fluids {
 
     fn world_closed(&self) {
         open_end::reset();
-        pipes::reset();
         flows::reset();
         place::reset();
         rims::reset();

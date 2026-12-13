@@ -1451,6 +1451,54 @@ mod tests {
         assert_eq!(preflight(&mut missing, &[[0, 64, 0]]), None);
     }
 
+    /// `Contraption.removeBlocksFromWorld` for a carriage: a cell taken from under a boiler that
+    /// stays makes it read its heat again (`FluidTankBlock.updateShape` from below, by air).
+    #[test]
+    fn a_carriage_cell_taken_from_under_a_boiler_makes_it_read_its_heat() {
+        use crate::glue::fluids::pipes::tests::{TANK_AT, boiler_rig, build_boiler};
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::{with_test_world, with_world};
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_carriage_cell_taken_from_under_a_boiler_makes_it_read_its_heat",
+            || {
+                let (mut s, world) = boiler_rig();
+                with_test_world(world, || {
+                    build_boiler(&mut s);
+                    let (air, stone) = (s.state("minecraft:air"), s.state("minecraft:stone"));
+                    let [x, y, z] = TANK_AT;
+                    let car = [([0, 0, 0], car_id(stone))];
+                    // Beside the tank: nothing read.
+                    s.blocks.insert([x + 1, y, z], stone);
+                    let refused = remove_carriage_blocks(
+                        &mut s.level(),
+                        [x + 1, y, z],
+                        &car,
+                        air,
+                        &HashSet::new(),
+                    );
+                    assert!(refused.is_empty());
+                    assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+                    // Under it, refused (left standing): nothing read either.
+                    let below = [x, y - 1, z];
+                    let standing = HashSet::from([below]);
+                    let refused =
+                        remove_carriage_blocks(&mut s.level(), below, &car, air, &standing);
+                    assert_eq!(refused, standing);
+                    assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+                    // Under it, taken: the boiler reads its heat.
+                    let refused =
+                        remove_carriage_blocks(&mut s.level(), below, &car, air, &HashSet::new());
+                    assert!(refused.is_empty());
+                    assert_eq!(s.blocks[&below], air);
+                    assert_eq!(
+                        with_world(|w| w.take_heat_checks(0)),
+                        Some(vec![(TANK_AT, 1)])
+                    );
+                });
+            },
+        );
+    }
+
     #[test]
     fn remove_carriage_blocks_clears_brittle_first_and_records_refusals() {
         let mut s = TestServer::with_states(&ALL);
