@@ -518,6 +518,7 @@ impl Subsystem for Trains {
 
     fn player_entered_level(&self, host: &mut dyn ServerHost, player: PlayerRef) {
         send_level_trains(host, player);
+        super::station_map::send_all(host, player);
     }
 }
 

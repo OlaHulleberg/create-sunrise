@@ -29,6 +29,7 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::{Key, broadcast, network_at, network_stock, with};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -1934,7 +1935,7 @@ thread_local! {
     /// The client's: the addresses on clipboards placed nearby.
     static NEARBY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The server's: what each player was last told.
-    static TOLD: RefCell<HashMap<u128, Vec<String>>> = RefCell::new(HashMap::new());
+    static TOLD: PerClient<Vec<String>> = PerClient::default();
 }
 
 /// `ClipboardBlockEntity`'s client tick advertising itself (`advertiseClipboard`, within 32
@@ -1956,17 +1957,19 @@ pub(super) fn advertise_clipboards(lv: &mut ServerLevel<'_>) {
                 }
             }
         }
-        let uuid = player.uuid();
-        if TOLD.with_borrow(|t| t.get(&uuid) == Some(&addresses)) {
-            continue;
-        }
-        let mut m = Vec::new();
-        for a in &addresses {
-            put_str(&mut m, a);
-        }
-        TOLD.with_borrow_mut(|t| t.insert(uuid, addresses));
-        net::send_latest_to_players(lv.host, &[player], NEARBY_CHANNEL, &[], &m);
+        tell_nearby(lv.host, player, &addresses);
     }
+}
+
+fn tell_nearby(host: &mut dyn ServerHost, player: PlayerRef, addresses: &Vec<String>) {
+    if !TOLD.with(|t| t.tell(player, addresses)) {
+        return;
+    }
+    let mut m = Vec::new();
+    for a in addresses {
+        put_str(&mut m, a);
+    }
+    net::send_latest_to_players(host, &[player], NEARBY_CHANNEL, &[], &m);
 }
 
 /// The nearby clipboards' addresses, from the server.
@@ -1981,7 +1984,10 @@ pub(super) fn nearby_from_server(data: &[u8]) {
 
 pub(super) fn forget_nearby() {
     NEARBY.with_borrow_mut(Vec::clear);
-    TOLD.with_borrow_mut(HashMap::clear);
+}
+
+pub(super) fn world_closed() {
+    TOLD.with(PerClient::clear);
 }
 
 /// `DestinationSuggestions.updateCommandInfo`: while the box has the focus, the addresses
@@ -2510,6 +2516,12 @@ pub(super) fn screen_closing(_host: &dyn ClientHost, event: &mut ScreenClosingEv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_started_over_is_told_the_nearby_addresses_again() {
+        let now = vec!["Home".to_owned()];
+        crate::glue::clients::tests::told_again(NEARBY_CHANNEL, |s, p| tell_nearby(s, p, &now));
+    }
 
     #[test]
     fn counts_read_as_create_writes_them() {

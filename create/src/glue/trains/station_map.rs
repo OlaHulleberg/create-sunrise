@@ -6,6 +6,7 @@
 //! `map_decorations`.
 //! The marker's name label is left out: `MapDecoration` carries no text.
 
+use super::super::clients::PerClient;
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -375,8 +376,16 @@ pub fn from_server(data: &[u8]) {
     CLIENT.with_borrow_mut(|c| *c = maps);
 }
 
-/// Sends the table to a player who joined.
+thread_local! {
+    /// The players whose clients have the table, kept current by [`broadcast`].
+    static SENT: PerClient<()> = PerClient::default();
+}
+
+/// Sends the table to a player who joined or came into another level.
 pub fn send_all(host: &mut dyn ServerHost, player: PlayerRef) {
+    if !SENT.with(|s| s.tell(player, &())) {
+        return;
+    }
     net::send_latest_to_players(host, &[player], CHANNEL, &[], &encode());
 }
 
@@ -468,6 +477,25 @@ mod tests {
             CLIENT.with_borrow(|c| {
                 assert_eq!(c.get(&7), Some(&vec![[-7, -7], [8, 18]]));
             });
+        });
+    }
+
+    #[test]
+    fn a_player_who_came_into_a_level_is_sent_the_table() {
+        use crate::glue::subsystem::Subsystem as _;
+        let mut s = super::super::test_server::TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(1);
+        let player = crate::platform::prelude::PlayersHost::player(&s, 1).unwrap();
+        with_test_world(world(), || {
+            super::super::Trains.player_entered_level(&mut s, player);
+        });
+        assert_eq!(s.sent, [(1, CHANNEL.to_owned(), encode())]);
+    }
+
+    #[test]
+    fn a_client_that_started_over_is_sent_the_table_again() {
+        crate::glue::clients::tests::told_again(CHANNEL, |s, p| {
+            with_test_world(world(), || send_all(s, p));
         });
     }
 

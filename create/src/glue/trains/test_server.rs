@@ -256,7 +256,7 @@ pub(super) struct FakeCart {
 type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
 
 pub(in crate::glue) struct TestServer {
-    pub(super) fake: FakeHost,
+    pub(in crate::glue) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
     fill: Option<BlockState>,
@@ -337,6 +337,10 @@ pub(in crate::glue) struct TestServer {
     fakes: HashMap<u128, String>,
     /// The fake players told to act and who each acted for, in order.
     pub(in crate::glue) acted: Vec<(u128, u128)>,
+    /// What `create:net` sent: to whom, the channel and the bytes.
+    pub(in crate::glue) sent: Vec<(u128, String, Vec<u8>)>,
+    /// Every player's persistent data.
+    pub(in crate::glue) player_data: Compound,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -411,6 +415,8 @@ impl TestServer {
             dim: 0,
             fakes: HashMap::new(),
             acted: Vec::new(),
+            sent: Vec::new(),
+            player_data: Compound::new(),
         }
     }
 
@@ -765,6 +771,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         minecarts,
         player_fakes,
         player_modes,
+        player_session,
         player_world
     )
 );
@@ -786,6 +793,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_entities,
         level_spawning,
         living,
+        payloads,
         player_fakes,
         player_messages,
         player_progress
@@ -937,6 +945,12 @@ impl EntityStanceBackend for TestServer {
     }
 }
 
+impl PlayerSessionBackend for TestServer {
+    fn player_persistent_data(&self, _: PlayerRef) -> Option<&Compound> {
+        Some(&self.player_data)
+    }
+}
+
 impl PlayerFakesBackend for TestServer {
     fn player_is_fake(&self, player: PlayerRef) -> Option<bool> {
         Some(self.fakes.contains_key(&player.uuid()))
@@ -965,6 +979,27 @@ impl PlayerFakesBackendMut for TestServer {
         self.acted
             .push((uuid, crate::glue::processing::acting_for(uuid)));
         Err(crate::platform::ActionRefused::OutOfReach)
+    }
+}
+
+impl PayloadsBackendMut for TestServer {
+    fn player_send_payload(
+        &mut self,
+        player: PlayerRef,
+        _: &crate::platform::PayloadId,
+        bytes: crate::platform::PayloadBytes,
+    ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
+        let (channel, data) = crate::glue::net::decode(&bytes.0).unwrap();
+        self.sent.push((player.uuid(), channel, data));
+        Ok(crate::platform::PayloadAccepted::Queued)
+    }
+
+    fn player_send_bundled_payloads(
+        &mut self,
+        _: PlayerRef,
+        _: &crate::platform::PayloadBundle,
+    ) -> Result<crate::platform::PayloadAccepted, crate::platform::PayloadSendError> {
+        Err(crate::platform::PayloadSendError::Disconnected)
     }
 }
 
@@ -1421,6 +1456,10 @@ impl LevelTickingBackend for TestServer {
 impl LevelDimensionBackend for TestServer {
     fn level_height(&self, _: LevelRef) -> Option<(i32, i32)> {
         Some((MIN_Y, HEIGHT))
+    }
+
+    fn dimension_key_id(&self, key: crate::platform::DimensionKey) -> Option<&str> {
+        (key == crate::platform::DimensionKey::OVERWORLD).then_some("minecraft:overworld")
     }
 }
 

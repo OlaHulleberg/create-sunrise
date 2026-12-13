@@ -48,7 +48,7 @@ fn encode(channel: &str, data: &[u8]) -> PayloadBytes {
     })
 }
 
-fn decode(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+pub(super) fn decode(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     let mut r = Reader::new(bytes);
     let channel: String = r.take().ok()?;
     let len = r.take_len(1).ok()?;
@@ -320,6 +320,11 @@ pub fn flush(host: &mut dyn ServerHost) {
     });
 }
 
+/// `player` joined: what waits for them was for the client they had before.
+pub fn joined(player: u128) {
+    OUTBOX.with_borrow_mut(|o| o.remove(&player));
+}
+
 /// Forgets what waits (the world closed).
 pub fn clear() {
     OUTBOX.with_borrow_mut(HashMap::clear);
@@ -388,7 +393,7 @@ mod tests {
 
     crate::platform::__mod_api_impl_host_areas!(Link, except(players));
     crate::platform::__mod_api_impl_server_host_areas!(Link);
-    crate::platform::__mod_api_impl_backend_areas!(Link);
+    crate::platform::__mod_api_impl_backend_areas!(Link, except(player_world));
     crate::platform::__mod_api_impl_backend_mut_areas!(Link, except(payloads, player_session));
     impl Host for Link {
         fn backend(&self) -> Option<BackendRef<'_>> {
@@ -405,6 +410,11 @@ mod tests {
     impl PlayersHost for Link {
         fn player(&self, uuid: u128) -> Option<PlayerRef> {
             self.players.iter().copied().find(|p| p.uuid() == uuid)
+        }
+    }
+    impl PlayerWorldBackend for Link {
+        fn player_dimension(&self, _: PlayerRef) -> Option<crate::platform::Identifier> {
+            None
         }
     }
     impl PayloadsBackendMut for Link {
@@ -480,6 +490,26 @@ mod tests {
         flush(&mut host);
         // What came after the disconnect, until the connection closes.
         assert_eq!(bytes_to(&host, 1), 32 * CHUNK.len());
+    }
+
+    #[test]
+    fn a_new_connection_gets_none_of_the_old_ones_backlog() {
+        let mut host = stalled(2);
+        let players = host.players.clone();
+        for &p in &players {
+            send_to_player(&mut host, p, "create:depot", &[1]);
+        }
+        crate::joined(&mut host, 1);
+        host.room = usize::MAX;
+        send_to_player(&mut host, players[0], "create:depot", &[2]);
+        flush(&mut host);
+        assert_eq!(
+            host.delivered,
+            [
+                (1, "create:depot".to_owned(), vec![2]),
+                (2, "create:depot".to_owned(), vec![1]),
+            ]
+        );
     }
 
     #[test]

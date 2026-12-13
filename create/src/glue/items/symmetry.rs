@@ -18,6 +18,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::symmetry_screen::{self as screen, Configure};
 use super::{Item, creative, custom, held, is, set_custom, set_held, sneaking};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -456,7 +457,7 @@ fn decode(data: &[u8]) -> Option<Vec<Shown>> {
 
 thread_local! {
     /// On the server: what each player's client was last sent.
-    static SENT: RefCell<HashMap<u128, Vec<Shown>>> = RefCell::new(HashMap::new());
+    static SENT: PerClient<Vec<Shown>> = PerClient::default();
 }
 
 /// The enabled, non-empty mirrors of the wands in `player`'s hotbar.
@@ -475,17 +476,12 @@ fn shown(host: &dyn Host, player: PlayerRef) -> Vec<Shown> {
 /// Sends `player`'s client its mirrors when they changed (or always, `force`).
 fn sync_player(host: &mut dyn ServerHost, player: PlayerRef, force: bool) {
     let now = shown(&*host, player);
-    let uuid = player.uuid();
-    let changed = SENT.with_borrow_mut(|sent| {
-        let before = sent.get(&uuid);
-        if !force && before == Some(&now) || before.is_none() && now.is_empty() {
-            return false;
-        }
-        sent.insert(uuid, now.clone());
-        true
-    });
-    if changed {
-        net::send_latest_to_players(host, &[player], MIRRORS, &[], &encode(&now));
+    tell(host, player, &now, force);
+}
+
+fn tell(host: &mut dyn ServerHost, player: PlayerRef, now: &Vec<Shown>, force: bool) {
+    if SENT.with(|s| s.tell(player, now)) || force {
+        net::send_latest_to_players(host, &[player], MIRRORS, &[], &encode(now));
     }
 }
 
@@ -500,7 +496,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
 }
 
 pub(super) fn world_closed() {
-    SENT.with_borrow_mut(HashMap::clear);
+    SENT.with(PerClient::clear);
 }
 
 /// The mirrors' models (`AllPartialModels.SYMMETRY_*`), registered as standalone models.
@@ -668,6 +664,16 @@ pub(super) fn submit_custom_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_started_over_is_told_its_mirrors_again() {
+        let now = vec![Shown {
+            kind: Kind::Plane,
+            orientation: 0,
+            position: [0.0; 3],
+        }];
+        crate::glue::clients::tests::told_again(MIRRORS, |s, p| tell(s, p, &now, false));
+    }
 
     #[test]
     fn mirrors_cross_the_wire() {
