@@ -36,7 +36,7 @@ impl BlockPart for Crank {
                 return use_client(host, player, click.pos);
             }
         };
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(host, click)?;
         let held = click.stack.map(|s| s.item().name(&*host));
         let mut lv = ServerLevel::new(host, click.dimension.key().id())?;
         use_crank(&mut lv, player, click.pos, held.as_deref())

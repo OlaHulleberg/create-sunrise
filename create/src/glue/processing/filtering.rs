@@ -101,13 +101,17 @@ pub fn hit(
     point: [f64; 3],
 ) -> bool {
     let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
-    // The saw's slot is not sided: any face of it reaches it.
+    slot_on(block, info, flipped, face).is_some_and(|s| create_engine::board::hits_box(s, local))
+}
+
+/// The slot a click on `face` can reach. The saw's is not sided: any face reaches it.
+fn slot_on(block: Block, info: &StateInfo, flipped: bool, face: Dir) -> Option<[f64; 3]> {
     let side = if block == Block::MechanicalSaw {
         Dir::Up
     } else {
         face
     };
-    slot(block, info, flipped, side).is_some_and(|s| create_engine::board::hits_box(s, local))
+    slot(block, info, flipped, side)
 }
 
 /// The filter of the machine at `pos`.
@@ -163,12 +167,18 @@ pub fn click(
     let Some(face) = Dir::from_offset(click.hit.face) else {
         return false;
     };
-    if !hit(block, &info, flipped, pos, face, click.hit.point) {
-        return false;
-    }
-    let Some(p) = lv.host.player(click.player) else {
+    let Some(p) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
+    // A fake player's click is the slot's wherever it lands on a side that has one.
+    let taken = if p.is_fake(&*lv.host) == Some(true) {
+        slot_on(block, &info, flipped, face).is_some()
+    } else {
+        hit(block, &info, flipped, pos, face, click.hit.point)
+    };
+    if !taken {
+        return false;
+    }
     if !crate::glue::interaction::values::may_use_value_box(&*lv.host, p) {
         return false;
     }

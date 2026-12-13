@@ -220,7 +220,7 @@ impl crate::platform::BlockPart for Clicked {
         let click = event.click;
         let stack = click.stack?;
         let item = stack.item().name(&*host);
-        let player = host.player(click.player)?;
+        let player = super::clicker(host, click)?;
         // `if (player.isShiftKeyDown() || !player.mayBuild()) return PASS`.
         if sneaking(&*host, player) || player.may_build(&*host) != Some(true) {
             return None;

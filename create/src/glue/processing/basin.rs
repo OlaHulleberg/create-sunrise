@@ -992,7 +992,9 @@ pub fn use_burner(
         }
         return false;
     }
-    let Some(remainder) = feed_burner(lv, pos, stack, true, true) else {
+    // `forceOverflow = !(player instanceof FakePlayer)`.
+    let overflow = player.is_fake(&*lv.host) != Some(true);
+    let Some(remainder) = feed_burner(lv, pos, stack, overflow, true) else {
         return false;
     };
     let spent = !lv.creative(player) && held != "create:creative_blaze_cake";
@@ -1010,7 +1012,7 @@ pub fn use_burner(
         }
         leftover = extra;
     }
-    let _ = feed_burner(lv, pos, stack, true, false);
+    let _ = feed_burner(lv, pos, stack, overflow, false);
     if let Some(r) = leftover {
         lv.give(player, r);
     }

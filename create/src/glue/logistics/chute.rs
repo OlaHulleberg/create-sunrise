@@ -111,7 +111,7 @@ pub fn chute_facing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
 /// a block up (or turns the down-facing chute there toward it). True when the click was the
 /// chute's.
 pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>) -> bool {
-    let Some(p) = lv.host.player(click.player) else {
+    let Some(p) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
     let held = click.stack.map(|s| items::id_of(&*lv.host, s));
@@ -129,7 +129,7 @@ pub fn use_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>
             set_chute_stack(lv, pos, None);
             let dim = lv.dim;
             with_world(|w| w.dims[dim].chutes.remove(&pos));
-            items::give(&mut *lv.host, click.player, stack);
+            crate::glue::items::give_back(&mut *lv.host, p, stack);
             true
         }
         Some("create:industrial_iron_block") if block == Block::Chute => {

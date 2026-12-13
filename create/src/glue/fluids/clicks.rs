@@ -50,7 +50,7 @@ impl BlockPart for Clicks {
             HostSide::Client(host) => return predict(host, event.click),
         };
         let click = event.click;
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(host, click)?;
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let (block, _) = info_at(&lv, click.pos)?;
@@ -348,7 +348,8 @@ fn use_smart_pipe(
     let Some((_, info)) = info_at(lv, pos) else {
         return false;
     };
-    if !on_filter_slot(&info, pos, point) {
+    // A fake player's click is the slot's wherever it lands.
+    if player.is_fake(&*lv.host) != Some(true) && !on_filter_slot(&info, pos, point) {
         return false;
     }
     let id = held.map(|s| super::machines::item_name(&*lv.host, s));

@@ -32,19 +32,16 @@ use create_engine::deployer::{self, Deployer};
 use create_engine::kinetics::Dir;
 use create_engine::{belt, processing};
 
-/// `DeployerGameProfile`'s fallback name.
+/// `DeployerGameProfile`'s fallback name. The game keeps the name a UUID's fake player was first
+/// made with and refuses it under any other.
 const FAKE_NAME: &str = "Deployer";
 
-/// The deployer `d`'s fake player (`DeployerFakePlayer`): its owner's UUID, the owner's name
-/// while they are online (Create: the last one known), else Create's fallback profile.
-fn fake_player(lv: &mut ServerLevel<'_>, d: &Deployer) -> Option<PlayerRef> {
-    let uuid = d.fake_uuid();
-    let name = d
-        .owner
-        .and_then(|o| lv.host.player(o))
-        .and_then(|p| p.name(&*lv.host).map(str::to_owned))
-        .unwrap_or_else(|| FAKE_NAME.to_owned());
-    lv.host.fake_player(lv.level, uuid, &name)
+/// The deployers' fake player (`DeployerFakePlayer`), under Create's fallback profile. Create
+/// uses the owner's, but the game refuses the UUID of an online player and saves the fake's
+/// empty statistics over those of an offline one (`API_GAPS.md`).
+fn fake_player(lv: &mut ServerLevel<'_>) -> Option<PlayerRef> {
+    lv.host
+        .fake_player(lv.level, deployer::FAKE_UUID, FAKE_NAME)
 }
 
 /// `minecraft:item`, for the crumbs of what a deployer feeds.
@@ -1215,10 +1212,9 @@ fn prepare_punch_player(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
-    d: &Deployer,
     stack: Option<ItemStack>,
 ) -> Option<PlayerRef> {
-    let fake = fake_player(lv, d)?;
+    let fake = fake_player(lv)?;
     let (eye, yaw, pitch) = fake_pose(pos, facing, false);
     let feet = [eye[0], eye[1] - 1.62, eye[2]];
     let host = &mut *lv.host;
@@ -1247,7 +1243,7 @@ fn attack(
     target: crate::platform::EntityRef,
 ) {
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
         return;
     };
     let host = &mut *lv.host;
@@ -1270,7 +1266,7 @@ fn act_with(
     d: &mut Deployer,
     action: PlayerAction,
 ) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
-    let Some(fake) = fake_player(lv, d) else {
+    let Some(fake) = fake_player(lv) else {
         return (None, Vec::new());
     };
     let stack = held_of(lv, d);
@@ -1329,7 +1325,7 @@ fn punch(
     };
     // `DeployerHandler.activateInner`: `getDestroyProgress(player, ..)` of the fake player
     // holding the whole stack, its components and wear included.
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, Some(stack)) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, Some(stack)) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1385,7 +1381,7 @@ fn harvest(
 ) -> Vec<ItemStack> {
     use crate::glue::owned::OwnedInventory as _;
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1413,22 +1409,13 @@ pub fn calm_hive_harvest(
     event: &mut crate::platform::RightClickBlockEvent<'_>,
 ) -> bool {
     let click = event.click;
-    if *event.use_block == crate::platform::TriState::False
+    if click.player != deployer::FAKE_UUID
+        || *event.use_block == crate::platform::TriState::False
         || host
             .players()
             .acting_player()
             .is_none_or(|p| p.is_fake(&*host) != Some(true))
     {
-        return false;
-    }
-    let deployers = with_world(|w| {
-        w.dims.iter().any(|d| {
-            d.deployers
-                .values()
-                .any(|dp| dp.fake_uuid() == click.player)
-        })
-    });
-    if deployers != Some(true) {
         return false;
     }
     let Some(stack) = click.stack else {
@@ -1687,5 +1674,27 @@ pub fn send_level_deployers(host: &mut dyn ServerHost, player: PlayerRef) {
         with_world(|w| w.dims[dim].deployers.keys().copied().collect()).unwrap_or_default();
     if !deployers.is_empty() {
         send_deployers(&mut lv, &[player], &deployers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::TestServer;
+
+    #[test]
+    fn a_deployer_acts_as_the_one_fake_player_whoever_owns_it() {
+        const ONLINE: u128 = 0xA11CE;
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(ONLINE);
+        for owner in [Some(ONLINE), Some(0xB0B), None] {
+            let mut d = Deployer {
+                owner,
+                ..Deployer::default()
+            };
+            let action = PlayerAction::UseItem { hand: Hand::Main };
+            act_with(&mut s.level(), [0; 3], Dir::Down, &mut d, action);
+        }
+        assert_eq!(s.acted, [deployer::FAKE_UUID; 3]);
     }
 }

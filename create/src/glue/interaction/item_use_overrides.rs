@@ -49,7 +49,7 @@ pub(super) fn answers(host: &dyn Host, player: PlayerRef, block: Block) -> bool 
 /// for a valve handle, whatever the hand holds.
 pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
     let click = event.click;
-    let Some(player) = host.player(click.player) else {
+    let Some(player) = crate::glue::clicker(host, click) else {
         return Flow::Continue;
     };
     let held = click.stack.map(|s| s.item().name(&*host));
