@@ -261,7 +261,7 @@ pub(in crate::glue) struct TestServer {
     /// What a position nothing was placed at reads as; `None`: no block there to read.
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
-    pub(super) unloaded: HashSet<[i32; 2]>,
+    pub(in crate::glue) unloaded: HashSet<[i32; 2]>,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// Writes here answer `Unavailable`, as a level that is not ticking does.
     pub(in crate::glue) unavailable: HashSet<[i32; 3]>,

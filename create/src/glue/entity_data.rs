@@ -441,6 +441,35 @@ mod tests {
     }
 
     #[test]
+    fn every_block_with_saved_fields_has_a_block_entity_type() {
+        let own_type = |b: Block| {
+            let name = b.name();
+            ["_door", "_toolbox", "_table_cloth"]
+                .iter()
+                .any(|s| name.ends_with(s))
+                || matches!(
+                    b,
+                    Block::Placard
+                        | Block::Clipboard
+                        | Block::CopycatPanel
+                        | Block::CopycatStep
+                        | Block::CreativeCrate
+                        | Block::ItemHatch
+                        | Block::SchematicTable
+                        | Block::Schematicannon
+                )
+        };
+        let saves_nothing =
+            |b| matches!(b, Block::FakeTrack | Block::SmallBogey | Block::LargeBogey);
+        let missing: Vec<Block> = Block::ALL
+            .into_iter()
+            .filter(|b| b.has_block_entity() && !own_type(*b) && !saves_nothing(*b))
+            .filter(|b| !create_engine::world::keeps_state(*b))
+            .collect();
+        assert_eq!(missing, []);
+    }
+
+    #[test]
     fn data_placed_without_the_marker_is_read_outside_an_older_column() {
         let filter = Tag::Compound(Compound::from([(
             "id".into(),

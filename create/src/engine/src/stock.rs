@@ -14,7 +14,7 @@
 
 use crate::package::{Packed, SLOTS, Slot};
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 /// `BigItemStack.INF`: a creative crate's count.
@@ -1122,6 +1122,45 @@ pub fn load_networks<K: Clone>(
     (out, owners)
 }
 
+/// Settles the links a level's networks count as unloaded at positions whose columns are loaded.
+/// Versions up to 0.2.0 saved no `Freq` for a stock link, so its network is the only record of
+/// where it belongs: a link without a network (`link_at`: `Some(None)`) rejoins the one network
+/// that names its position, and is returned with it. If several name it (a lost link was replaced
+/// on a new network, and that one lost too), the link joins none and each keeps it, or a network
+/// left without links would lose its owner, lock and promises. Any other such entry is dropped, as
+/// the link it stood for went without `linkRemoved`; the flag says whether one was.
+pub fn rejoin(
+    unloaded: &mut HashMap<Network, Vec<[i32; 3]>>,
+    loaded: impl Fn([i32; 3]) -> bool,
+    link_at: impl Fn([i32; 3]) -> Option<Option<Network>>,
+) -> (Vec<([i32; 3], Network)>, bool) {
+    let mut found: BTreeMap<[i32; 3], Vec<Network>> = BTreeMap::new();
+    for (net, links) in unloaded.iter_mut() {
+        links.retain(|pos| {
+            let here = loaded(*pos);
+            if here {
+                found.entry(*pos).or_default().push(*net);
+            }
+            !here
+        });
+    }
+    unloaded.retain(|_, links| !links.is_empty());
+    let mut back = Vec::new();
+    let mut dropped = false;
+    for (pos, nets) in found {
+        match (link_at(pos), nets.as_slice()) {
+            (Some(None), [net]) => back.push((pos, *net)),
+            (Some(None), nets) => {
+                for net in nets {
+                    unloaded.entry(*net).or_default().push(pos);
+                }
+            }
+            _ => dropped = true,
+        }
+    }
+    (back, dropped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1610,5 +1649,29 @@ mod tests {
         // Ages count on from the save.
         let (later, _) = load_networks(&saved, 3, 5000);
         assert_eq!(later[0].promises[0].1.list[0].2, 4900);
+    }
+
+    #[test]
+    fn links_saved_without_a_network_rejoin_the_one_that_names_them() {
+        let (a, b) = (1, 2);
+        let [lost, gone, kept, both, far] = [0, 1, 2, 3, 100].map(|x| [x, 64, 0]);
+        let mut unloaded = HashMap::from([(a, vec![lost, gone, kept, both, far]), (b, vec![both])]);
+        let at = |pos| match pos {
+            p if p == lost || p == both || p == far => Some(None),
+            p if p == kept => Some(Some(b)),
+            _ => None,
+        };
+        let (back, dropped) = rejoin(&mut unloaded, |p| p[0] < 100, at);
+        assert_eq!(back, [(lost, a)]);
+        assert!(dropped);
+        let kept_by_both = HashMap::from([(a, vec![far, both]), (b, vec![both])]);
+        assert_eq!(unloaded, kept_by_both);
+        assert_eq!(rejoin(&mut unloaded, |_| true, at), (vec![(far, a)], false));
+        let kept_by_both = HashMap::from([(a, vec![both]), (b, vec![both])]);
+        assert_eq!(unloaded, kept_by_both);
+        // Once it has a network, no other names it.
+        let tuned = |_| Some(Some(b));
+        assert_eq!(rejoin(&mut unloaded, |_| true, tuned), (vec![], true));
+        assert!(unloaded.is_empty());
     }
 }

@@ -3685,6 +3685,46 @@ supervisor restarts it.
 The server pauses after 60 s with no player (`Server empty for 60 seconds, pausing`); trains then stand still until a
 player joins. Seen on main too (no save involved), so the runs kept a client connected.
 
+## Stock links and redstone requesters keep their network over a reload (branch `fix/stock-network-restart`)
+
+A stock link and a redstone requester had no block entity (`create_engine::world::keeps_state` left them out), and their
+saved fields are written into one. A link lost its `Freq` and `Power`, a requester its `Freq`, order, address and flags,
+whenever their column unloaded: a server restart, a world reopened, or a chunk unload. Present in 0.2.0. The networks' own
+saved data (`create:logistics_networks`: link positions, owner, lock, promises) was not lost, so a link an older version
+saved without its network takes it back from there (`create_engine::stock::rejoin`) each time its column loads. Such a
+link has no block entity, also after its signal changed, so `/data` can't show it; one placed anew has.
+
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=stocknet`): a dedicated server with a joined client, and single player. Rig,
+placed by hand: a link alone; a link on a packager over a chest of iron; a second link, a ticker, a requester and two
+gauges tuned from it by item; the network locked from the keeper's screen; an anvil promise made by a gauge.
+
+| Case | Main `1e022f94` | 0.2.0 | This branch |
+|---|---|---|---|
+| `/data get block` on a placed link or requester | "not a block entity" | The same (link) | `StockLink` with `Freq` and `Power`; `Requester` with network, order and address |
+| Server: clean stop and start | Links and requester: "no network there". Ticker and gauges keep the network, which finds no links; gauges wait for links forever. Owner, lock and promises kept | Links and requester the same, the ticker's network finds no links; gauges, lock and promises not tried | All kept, the stock found, gauges not waiting, promises counted on |
+| Server: `/save-all flush`, `kill -9` of the engine, restart | Links lost | Not tried | All kept, also a link placed just before and a link at full power (`Power` 15) |
+| Server: column unloaded and loaded again, no restart | Link and requester lost | Not tried | All kept |
+| Single player: quit and reopen | Link lost | Not tried | Links, ticker and requester kept, also after a column unload |
+| Requester pulsed after the restart | Not tried | Not tried | Request succeeded |
+| Locked keeper after the restart | Not tried | Not tried | Another player is refused; the owner's screen opens, locked |
+| A world that lost its networks on main (server, single player) or 0.2.0 (server), opened with this branch, then once more | | | Links back on their networks each time, gauges stop waiting. The requester stays without network, order and address: place it again |
+| The same, started with the player far away, so the column loads later; then unloaded and loaded again | | | Links back both times |
+| The same, after a lost link was replaced on main and lost again | | | On the same network: back. On a new network: two networks name its position, so it joins neither; place it again. Both networks are kept, with owner and lock, until it is (unit tests; the run was before that change) |
+
+Not tried: links in another dimension, links moved by a contraption, a lost link that was broken and not replaced before
+the update (unit test only: its stale entry is dropped).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `check --locked`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (677 glue tests, 4 new: `every_block_with_saved_fields_has_a_block_entity_type` fails without the fix, naming both blocks) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1537 + 1, 1 new) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | `fmt --check`, `check`, `clippy`, `test --locked` (67), `registry --out ../../create --check` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release`, `test --release` (173 + 1) | Pass |
+| `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run |
+
 ## A Schematic and Quill saves a local file with the entities in the area (#378, branch `cs-integrator-client-quill`)
 
 In game on Dev `814d486`: host client plus a second client (`--server`, its own `--game-dir`), a 3 by 1 by 3 area holding an oak planks block and an armor stand.
