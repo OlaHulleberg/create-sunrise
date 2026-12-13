@@ -479,10 +479,11 @@ mod tests {
                         | Block::ItemHatch
                         | Block::SchematicTable
                         | Block::Schematicannon
+                        | Block::SmallBogey
+                        | Block::LargeBogey
                 )
         };
-        let saves_nothing =
-            |b| matches!(b, Block::FakeTrack | Block::SmallBogey | Block::LargeBogey);
+        let saves_nothing = |b| b == Block::FakeTrack;
         let missing: Vec<Block> = Block::ALL
             .into_iter()
             .filter(|b| b.has_block_entity() && !own_type(*b) && !saves_nothing(*b))

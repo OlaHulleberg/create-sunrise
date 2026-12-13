@@ -311,6 +311,7 @@ impl Hooks for Create {
         glue::equipment::player_logged_out(event.player);
         glue::logistics::arms::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
+        glue::trains::player_logged_out(event.player);
     }
 
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {

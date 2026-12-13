@@ -30,6 +30,9 @@
 //!   the world.
 //! - `carriage_draw`: the couplings between carriages, drawn by clients
 //!   (`CarriageCouplingRenderer`).
+//! - `bogey`: a bogey placed on a track, its wheels and frame (`BogeyBlockEntityRenderer`).
+//! - `track_preview`: the join a picked track would make, as the client shows it before the second
+//!   click (`TrackPlacement.clientTick`, `TrackPlacementOverlay`).
 //! - `station_draw`: a station's flag, its marker on the track and its assembly track
 //!   (`StationRenderer`).
 //! - `station_map`: a station's marker on a filled map (`StationMapData`, `StationMarker`), kept
@@ -61,6 +64,7 @@
 
 pub mod actors;
 pub mod assembly;
+pub(in crate::glue) mod bogey;
 mod cargo;
 mod carriage_draw;
 pub(super) mod carts;
@@ -87,6 +91,7 @@ mod structure_renderer;
 pub(crate) use structure_renderer::for_each_cart;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
+mod track_preview;
 mod tracks;
 
 pub(crate) use cargo::key as cargo_key;
@@ -101,7 +106,7 @@ pub use controls::TrainControls;
 pub(crate) use controls::drivers;
 pub use railway::Trains;
 pub(crate) use structure::turned_state;
-pub(crate) use tracks::signal_state_of;
+pub(crate) use tracks::{player_logged_out, signal_state_of};
 
 use super::states;
 use crate::platform::{BlockState, Host, HostBlockStates, PlayerRef, ServerHost, Text};

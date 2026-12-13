@@ -53,6 +53,7 @@ impl Subsystem for Trains {
         super::schedule_screen::register(r);
         super::conductor::register(r);
         super::structure_renderer::register(r);
+        super::bogey::register(r);
         states::block_part(r, Block::TrackStation, assembly::Station);
         states::block_part(r, Block::Track, assembly::TrackClick);
         states::block_part(r, Block::TrackObserver, Observer);
@@ -68,6 +69,17 @@ impl Subsystem for Trains {
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
         super::structure_renderer::renderers(renderers);
+    }
+
+    fn draw_carried(
+        &self,
+        host: &dyn ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        if super::bogey::is_bogey(block) {
+            super::bogey::draw(host, event);
+        }
     }
 
     fn world_closed(&self) {
@@ -311,6 +323,7 @@ impl Subsystem for Trains {
             }
             tracks::CURVE_PICK => tracks::curve_pick_message(host, player, data),
             tracks::CURVE_TURN_START => tracks::turn_start_message(host, player, data),
+            tracks::EXTEND => tracks::extend_message(&*host, player, data),
             tracks::CURVE_DESTROY => tracks::curve_destroy_message(host, player, data),
             tracks::CURVE_DIG => tracks::curve_dig_message(host, player, data),
             tracks::TARGET_CHECK => tracks::target_check_message(host, player, data),
@@ -346,6 +359,7 @@ impl Subsystem for Trains {
         super::client::tick(host);
         super::structure_renderer::client_tick(host);
         super::curve_pick::tick(host);
+        super::track_preview::tick(host);
     }
 
     fn map_decorations(
@@ -421,6 +435,7 @@ impl Subsystem for Trains {
         super::carriage_draw::submit_custom_geometry(host, event);
         super::structure_renderer::submit_carried_boards(host, event);
         super::curve_pick::submit_custom_geometry(host, event);
+        super::track_preview::submit_custom_geometry(host, event);
     }
 
     fn prepare_render_buffers(
@@ -430,6 +445,14 @@ impl Subsystem for Trains {
     ) {
         super::relocate::prepare_render_buffers(event);
         super::curve_pick::prepare_render_buffers(host, event);
+    }
+
+    fn render_gui_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::RenderGuiPostEvent<'_>,
+    ) {
+        super::track_preview::render_gui_post(host, event.draw);
     }
 
     /// A station's flag moving and an invalid signal's blink (`SignalRenderer`) are drawn every
@@ -447,6 +470,7 @@ impl Subsystem for Trains {
 
     fn client_reset(&self) {
         super::curve_pick::reset();
+        super::track_preview::reset();
         super::station_draw::client_reset();
         super::station_map::client_reset();
         super::relocate::client_reset();

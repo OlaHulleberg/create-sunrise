@@ -7,6 +7,7 @@ const COUPLING: &str = "assets/create/models/block/minecart_coupling/";
 const CHAIN: &str = "assets/create/models/block/chain_conveyor/chain_";
 const BLOCK_ATLAS: &str = "assets/minecraft/atlases/blocks.json";
 const SHADER: &str = "assets/create/shaders/core/textured.fsh";
+const SOLID: &str = "assets/create/shaders/core/solid.fsh";
 const CONNECTED: &str = "assets/create/sunrise/connected/";
 const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 
@@ -17,6 +18,7 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 /// conveyor's terrain models; the item atlas is not the block atlas).
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
+    "create:special/thin_checkerboard",
     "create:special/glue",
     "create:gui/icons",
     "create:fluid/milk_still",
@@ -43,7 +45,7 @@ pub(crate) fn spinner_definition(item: &str) -> Value {
 
 /// The asset paths this generator owns, including obsolete generated frames.
 pub(super) fn owns(path: &str) -> bool {
-    matches!(path, BLOCK_ATLAS | SHADER)
+    matches!(path, BLOCK_ATLAS | SHADER | SOLID)
         || (path.ends_with(".json")
             && [COUPLING, CHAIN, CONNECTED, CONNECTED_TABLES]
                 .iter()
@@ -104,6 +106,7 @@ pub(super) fn assets(contains: impl Fn(&str) -> bool) -> Result<BTreeMap<String,
         crate::pretty(&json!({ "sources": sources })),
     );
     out.insert(SHADER.into(), TEXTURED_SHADER.as_bytes().to_vec());
+    out.insert(SOLID.into(), SOLID_SHADER.as_bytes().to_vec());
     for k in 1..16 {
         out.insert(
             format!("{CHAIN}{k}.json"),
@@ -127,6 +130,21 @@ out vec4 fragColor;
 
 void main() {
     fragColor = sampleSprite(texCoord0) * vertexColor * ColorModulator;
+}
+";
+
+/// The same for quads of one colour, which sample nothing.
+const SOLID_SHADER: &str = "#version 330
+
+#include <minecraft:dynamictransforms.glsl>
+
+in vec2 texCoord0;
+in vec4 vertexColor;
+
+out vec4 fragColor;
+
+void main() {
+    fragColor = vertexColor * ColorModulator;
 }
 ";
 

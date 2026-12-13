@@ -170,11 +170,7 @@ impl BlockPart for Station {
 
 /// The size of the bogey whose state is engine id `state`, if it is one.
 fn bogey_size(state: u32) -> Option<BogeySize> {
-    match with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten()? {
-        Block::SmallBogey => Some(BogeySize::Small),
-        Block::LargeBogey => Some(BogeySize::Large),
-        _ => None,
-    }
+    super::bogey::size(with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten()?)
 }
 
 /// Why a station last failed to assemble (`lastException`, `failedCarriageIndex`), shown on

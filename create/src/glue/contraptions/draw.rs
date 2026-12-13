@@ -484,7 +484,10 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let create = super::super::client_state(host, state);
             let entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(e.clone()),
-                _ => None,
+                // A bogey's block entity holds nothing, and draws its wheels.
+                _ => create
+                    .is_some_and(|(b, _)| super::super::trains::bogey::is_bogey(b))
+                    .then(Compound::new),
             };
             Some(Drawn {
                 at: o.map(|v| v as f32),

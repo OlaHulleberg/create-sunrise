@@ -70,6 +70,18 @@ fn segment_t(curve: &Curve, segment: i32, by: i32) -> f64 {
     f64::from(segment + 1 + by) / length
 }
 
+/// `TrackBlock.prepareAssemblyOverlay`: the turn about the block's upright, in degrees, that points
+/// the assembly overlay's way on (`+z`) along `direction`.
+pub fn assembly_yaw(direction: [i32; 2]) -> f32 {
+    use crate::kinetics::Dir;
+    crate::decor::horizontal_angle(match direction {
+        [0, 1] => Dir::South,
+        [-1, 0] => Dir::West,
+        [0, -1] => Dir::North,
+        _ => Dir::East,
+    })
+}
+
 /// `prepareTrackOverlay` for a point on `curve` (the track block's connection toward the picked
 /// end) at `track`: at the curve's point, 4/16 down, turned along the curve there with its up;
 /// then 4/16 up, and half a turn round when not `front`.
@@ -405,6 +417,14 @@ mod tests {
             [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
             [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
         )
+    }
+
+    #[test]
+    fn the_assembly_overlay_runs_along_the_assembly_direction() {
+        for d in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let [x, _, z] = crate::ejector::rotate_y([0.0, 0.0, 1.0], f64::from(assembly_yaw(d)));
+            assert_eq!([x.round() as i32, z.round() as i32], d, "{d:?}");
+        }
     }
 
     #[test]

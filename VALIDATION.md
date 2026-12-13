@@ -9,6 +9,63 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Train visuals: the assembly highlight, placed bogeys, the track preview (branch `fix/train-visuals`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837` (#848, #849, #850):
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `TrackBlock.prepareAssemblyOverlay`: turned by `AngleHelper.horizontalAngle(direction)`, which negates along x | Turned by the plain yaw, so on an east-west track the highlight ran away from the train, since `7d4439a6` | `track_target::assembly_yaw` |
+| `BogeyBlockEntityRenderer.renderSafe`: a placed bogey draws its style's wheels and frame | Only the block's own model; placed bogeys had no block entity | Block entity type `create:bogey`, drawn by `trains/bogey.rs`, with the parts a carriage's bogeys use; also on bearings and pistons |
+| `TrackPlacement.clientTick`, `BlueprintOverlayRenderer.displayTrackRequirements`, `TrackPlacementOverlay` | Never ported | `trains/track_preview.rs`: lines, message, hinted ground, cost, sprint's tip. Worked out by the same `tracks::join` as the click |
+| `PlaceExtendedCurvePacket`: sprint held lays the widest turn | The server never learned of it | Channel `create:place_extended_curve` |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (692 + 2) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1544 + 1) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (67) |
+
+The highlight's and the assembled bogey's tests fail with their fix taken out.
+
+In game, headless. "Both" is single player and a dedicated server with a joined client, which had the single player
+world.
+
+| Check | Result |
+|---|---|
+| Assembly highlight, assembling east, west, south and north | Runs from the station along the track the train is built on, green under bogeys; single player all four, server west |
+| Small and large bogey placed on east-west and north-south track | Wheels and frame, standing on the rails; both (server: east-west) |
+| After a reload | Highlight and bogeys as before |
+| A train of both bogeys assembled on each axis, driven along x, taken apart | One set of wheels, turning as it drives; the bogeys have theirs again once apart; driven in both |
+| A small and a large bogey on a turning mechanical bearing | Turn with their wheels; both |
+| Preview: straight, 90° and 45° turns, S-bend, from a north-south and a diagonal track | Lines along the whole join, green, with "Can Connect"; single player, the 90° turn in both |
+| Too sharp, over 90 degrees, too few tracks | Orange marks and Create's message; the cost in gold when tracks are missing |
+| Cost against what the click took, survival | 22 shown and taken; 21 with sprint, both; 47 stone bricks over a gap |
+| Sprint held | Wider curve shown, and laid; both |
+| Aim taken away | The lines thin and fade out; single player |
+| Creative | No cost shown, none taken; single player |
+| A train an older build assembled, taken apart | Its bogeys have wheels; single player |
+| A railway casing used on the assembly track, planks placed against the bogey | Small bogey with wheels; planks placed; single player |
+
+A first build could not assemble a train at all: the search took the new block entity for another mod's. That is
+fixed, with a test.
+
+Create allows no assembly on diagonal or curved track, and neither does the port, so there is no highlight to check there.
+
+Left out, with an issue: bogeys an older version saved stay bare until placed again (#842), a large bogey's belt doesn't
+scroll (#909), trains leave signs, copycats, placards and hatches behind (#908, older than this branch).
+
+Not run: `tools/create-fuzz/` (unchanged); the preview beside ramps, on slopes, in the off hand and through a resource
+reload; a bogey on a piston, gantry or cart in game; two players at once; a GPU with a screen.
+
+After review the preview and the click work out the second end in one function (`tracks::placed_at`). Before, aiming
+above another track showed no preview while the click laid the run; now neither does anything, as Create. Tried in single
+player, on this branch put on top of `fix/track-ramps`: above a track, beside a depot (9 tracks shown, 9 taken), from a
+slope (11 and 11). In review a bogey also rode a piston, a gantry and a cart, the last two over a reload.
+
 ## Tracks beside tracks, and ramps that can be picked (branch `fix/track-ramps`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`:

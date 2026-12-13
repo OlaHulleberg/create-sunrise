@@ -2875,7 +2875,7 @@ pub fn dye_colors(c: crate::dye::DyeColor) -> (u32, u32) {
 }
 
 /// Catnip's `Color.mixColors`: each channel `a + (b - a) * w`.
-fn mix_colors(a: u32, b: u32, w: f32) -> u32 {
+pub(crate) fn mix_colors(a: u32, b: u32, w: f32) -> u32 {
     let ch = |c: u32, s: u32| ((c >> s) & 255) as f32;
     [16, 8, 0].into_iter().fold(0, |out, s| {
         let v = ch(a, s) + (ch(b, s) - ch(a, s)) * w;

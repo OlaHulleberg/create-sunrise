@@ -155,7 +155,7 @@ impl Curve {
         )
     }
 
-    fn derivative(&self, t: f64) -> Vec3 {
+    pub(crate) fn derivative(&self, t: f64) -> Vec3 {
         bezier_derivative(
             self.starts[0],
             self.starts[1],

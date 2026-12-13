@@ -24,7 +24,7 @@ use crate::platform::{
 };
 use create_engine::network::{Place, Target};
 use create_engine::track::TrackShape;
-use create_engine::track_target::{OverlayPose, curve_pose, straight_pose};
+use create_engine::track_target::{OverlayPose, assembly_yaw, curve_pose, straight_pose};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -677,8 +677,7 @@ pub fn draw(
     draw.push();
     draw.translate([s.track[0] as f32, s.track[1] as f32, s.track[2] as f32]);
     // `prepareAssemblyOverlay`: turned to the assembly direction, one block on per step.
-    let angle = y_rot(s.dir);
-    draw.rotate_about([0.0, 1.0, 0.0], angle, [0.5, 0.5, 0.5]);
+    draw.rotate_about([0.0, 1.0, 0.0], assembly_yaw(s.dir), [0.5; 3]);
     let count = s.bogeys.len();
     for i in 0..s.length {
         draw.translate([0.0, 0.0, 1.0]);

@@ -47,6 +47,8 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
                 && (crate::glue::contraptions::actors::is_storage_block(&*lv.host, &name, state)
                     // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
                     || super::doors::is_sliding_door(&name)))
+            // A bogey's holds nothing: the carriage draws its wheels.
+            && !lv.create_block(p).is_some_and(super::bogey::is_bogey)
     });
     let movable = !foreign_entity && create_engine::movement_checks::allowed(&name, &props, &facts);
     let dim = lv.dim;
@@ -218,6 +220,31 @@ mod tests {
                     let shaft = super::super::car_id(s.state(SHAFT_X));
                     let found = found_carrying(&s.level(), [0, 64, 0]).unwrap();
                     assert_eq!(found.state, shaft);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_takes_a_bogey_with_its_block_entity() {
+        use crate::glue::trains::{bogey, test_server::isolated_assembly};
+        isolated_assembly(
+            "glue::trains::structure::tests::a_train_takes_a_bogey_with_its_block_entity",
+            || {
+                const BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
+                static KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+                    std::sync::OnceLock::new();
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(BOGEY, 0)], |r| {
+                    let kind = r
+                        .block_entity_type(bogey::TYPE)
+                        .blocks(&["create:small_bogey"])
+                        .build();
+                    let _ = KIND.set(kind);
+                });
+                s.place([0, 64, 0], BOGEY);
+                s.set_entity_kind([0, 64, 0], *KIND.get().unwrap());
+                with_test_world(world, || {
+                    assert!(found_carrying(&s.level(), [0, 64, 0]).unwrap().movable);
                 });
             },
         );

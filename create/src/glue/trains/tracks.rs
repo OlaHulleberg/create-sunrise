@@ -13,7 +13,8 @@
 //! sent by the client's curve pick (`CurvedTrackSelectionPacket`, `curve_pick`) and checked
 //! here. The block placed next, within reach, keeps the pick in its block entity
 //! (`TargetTrack`, `TargetDirection`, `Bezier`), which the railway reads as it is placed and
-//! loaded. Create's highlight of the picked track (`TrackTargetingClient`) is not drawn.
+//! loaded. `curve_pick` draws the pick where it would go (`TrackTargetingClient`), and
+//! `track_preview` the join a picked track would make (`TrackPlacement.clientTick`).
 
 use super::super::server::{ServerLevel, is_water_source, update_all, with_waterlogged};
 use super::super::states;
@@ -26,8 +27,8 @@ use crate::platform::{
     BlockEntityDrawContext, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityRenderBoundingBoxEvent, BlockEntityUpdateTagEvent, BlockPart, BlockState,
     ClientHost, Compound, Hand, Host, HostBlockStates, HostSide, InteractionResult, ItemPart,
-    LevelHost, OnBlockPlacedByEvent, Registrar, ServerHost, StateForPlacementEvent, Tag, Text,
-    UseItemEvent, UseOnEvent,
+    LevelHost, LevelRef, OnBlockPlacedByEvent, Registrar, ServerHost, StateForPlacementEvent, Tag,
+    Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -56,12 +57,19 @@ thread_local! {
     /// The pick a player's signal click is placing with (`useOn` sets the block entity data
     /// before `BlockItem.useOn` places it), by player: its level and the pick.
     static PLACING: RefCell<HashMap<u128, (usize, Target)>> = RefCell::new(HashMap::new());
+    /// The players whose next join is laid as wide as it fits (`TRACK_EXTENDED_CURVE`).
+    static EXTENDED: RefCell<HashSet<crate::platform::PlayerRef>> = RefCell::new(HashSet::new());
 }
 
 /// The world closed.
 pub fn forget() {
     LOADED.with_borrow_mut(Vec::clear);
     PLACING.with_borrow_mut(HashMap::clear);
+    EXTENDED.with_borrow_mut(HashSet::clear);
+}
+
+pub fn player_logged_out(player: u128) {
+    EXTENDED.with_borrow_mut(|e| e.retain(|p| p.uuid() != player));
 }
 
 pub fn register(r: &mut dyn Registrar) {
@@ -108,6 +116,9 @@ impl ItemPart for TrackItem {
                 {
                     play_clear_sound(host, player);
                     return Some(InteractionResult::Success);
+                }
+                if picked && crate::glue::keys::down(&*host, "key.sprint") {
+                    crate::glue::net::send_to_server(host, EXTEND, &[]);
                 }
                 let on_track = host
                     .level(host.dimension())
@@ -193,21 +204,6 @@ fn shape_in(level: &dyn LevelHost, flat: [f64; 3], pos: [i32; 3]) -> TrackShape 
     })
 }
 
-/// `TrackBlock.getStateForPlacement` for `player` placing track at `pos`.
-fn player_shape(
-    lv: &ServerLevel<'_>,
-    player: crate::platform::PlayerRef,
-    pos: [i32; 3],
-) -> Option<TrackShape> {
-    let look = player.entity().view_vector(&*lv.host)?;
-    let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
-    Some(placement_shape(
-        placement_look(look, yaw),
-        pos,
-        |p, face| crate::glue::face_sturdy(lv.level, &*lv.host, p, face),
-    ))
-}
-
 /// The straight or diagonal shape nearest the horizontal look `flat`, an orthogonal one becoming
 /// a ramp up toward a side whose block has a sturdy top under no sturdy bottom.
 fn placement_shape(
@@ -226,6 +222,27 @@ fn placement_shape(
         sturdy(o, Dir::Up)
             && checked_add(o, [0, 1, 0]).is_some_and(|above| !sturdy(above, Dir::Down))
     })
+}
+
+/// The track `player` would place at `pos`, on either side (`TrackBlockItem.getPlacementState`);
+/// none on another track (`canSurvive`).
+pub(super) fn placed_at(
+    host: &dyn Host,
+    level: LevelRef,
+    player: crate::platform::PlayerRef,
+    look: [f64; 3],
+    pos: [i32; 3],
+) -> Option<BlockState> {
+    let below = level.block_state(host, checked_sub(pos, [0, 1, 0])?)?;
+    if shape_of(host, below).is_some() {
+        return None;
+    }
+    let yaw = player.entity().rotation(host).map_or(0.0, |r| r[0]);
+    let shape = placement_shape(placement_look(look, yaw), pos, |p, face| {
+        crate::glue::face_sturdy(level, host, p, face)
+    });
+    let base = host.block_state_default(states::key(Block::Track))?;
+    super::with_props(host, base, &[("shape", shape.name())])
 }
 
 /// The block a ramp toward one side of a track at `pos` along `axis` would rise to: one axis
@@ -264,7 +281,7 @@ fn say(
 
 /// The pick `stack` carries (`TRACK_CONNECTING_FROM`, `ConnectingFrom`'s `pos`, `axis`,
 /// `normal` and `end`), kept on the stack as in Create, so it outlasts a save.
-fn selection(stack: &crate::platform::ItemStack) -> Option<End> {
+pub(super) fn selection(stack: &crate::platform::ItemStack) -> Option<End> {
     let custom = items::custom(stack);
     let Some(Tag::Compound(c)) = custom.get(&SELECTION.into()) else {
         return None;
@@ -305,6 +322,27 @@ fn end_to_nbt(end: &End) -> Compound {
     c
 }
 
+/// The channel of `PlaceExtendedCurvePacket`: sprint was held as the second end was clicked.
+pub const EXTEND: &str = "create:place_extended_curve";
+
+/// `PlaceExtendedCurvePacket.handle`: `player`'s click to come lays its turn as wide as it fits
+/// (`TRACK_EXTENDED_CURVE`).
+pub fn extend_message(host: &dyn Host, player: crate::platform::PlayerRef, data: &[u8]) {
+    let picking = |s: crate::platform::ItemStack| {
+        is_track_item(host, &s) && items::custom(&s).contains_key(&SELECTION.into())
+    };
+    if data.is_empty() && items::held(host, player, Hand::Main).is_some_and(picking) {
+        EXTENDED.with_borrow_mut(|e| e.insert(player));
+    }
+}
+
+/// `AllTags.AllBlockTags.TRACKS.matches(stack)`.
+pub(super) fn is_track_item(host: &dyn Host, stack: &crate::platform::ItemStack) -> bool {
+    host.item_block(stack.item())
+        .and_then(|b| crate::glue::block_in_tag(host.tags(), b, "create:tracks"))
+        == Some(true)
+}
+
 /// The track item's click, with `stack` in the main hand; whether it was the track's.
 fn use_track(
     lv: &mut ServerLevel<'_>,
@@ -313,6 +351,7 @@ fn use_track(
     face: [i32; 3],
     stack: &crate::platform::ItemStack,
 ) -> bool {
+    let extended = EXTENDED.with_borrow_mut(|e| e.remove(&player));
     let entity = player.entity();
     let Some(look) = entity.view_vector(&*lv.host) else {
         return false;
@@ -342,20 +381,27 @@ fn use_track(
             let Some(p) = clicked_pos(lv, here, pos, face) else {
                 return true;
             };
-            let Some(shape) = player_shape(lv, player, p) else {
-                return true;
-            };
-            let Some(s) = lv
-                .host
-                .block_state_default(states::key(Block::Track))
-                .and_then(|base| super::with_props(&*lv.host, base, &[("shape", shape.name())]))
-            else {
+            let Some(s) = placed_at(&*lv.host, lv.level, player, look, p) else {
                 return true;
             };
             (p, s)
         }
     };
-    let laid = lay_track(lv, from, (pos2, state2), look, player, stack.item());
+    let dim = lv.dim;
+    let laid = lay_track(
+        lv,
+        from,
+        &Second {
+            pos: pos2,
+            state: state2,
+            look,
+            player,
+            item: stack.item(),
+            extended,
+            preview: false,
+            joined: &|a, b| with_world(|w| w.dims[dim].track_curves.connected(a, b)) == Some(true),
+        },
+    );
     if let Ok(Some(m)) | Err(Some(m)) = laid {
         say(lv, player, &format!("track.{}", m.key()), None);
     }
@@ -365,77 +411,154 @@ fn use_track(
     true
 }
 
-/// `TrackPlacement.tryConnect` and `placeTracks` from end `from` to the track (or the track
-/// state to place) `state2` at `pos2` (`to`), picked along `look`: the straight runs and the
-/// curve between them laid, paid for in `item`, the track in the player's main hand. Ok with
-/// Create's message, if any; Err with the failure's message when they can't be joined (None
+/// The two ends joined as `TrackPlacement.tryConnect` works it out, before anything is laid: the
+/// click lays it, and the client shows it while the player looks for the second end.
+pub(super) struct Join {
+    /// Not valid either when the player has too few tracks or too little pavement.
+    pub(super) info: track::Placement,
+    /// `requiredTracks` and `hasRequiredTracks`.
+    pub(super) tracks: i32,
+    pub(super) has_tracks: bool,
+    /// `requiredPavement` and `hasRequiredPavement`.
+    pub(super) pavement: i32,
+    pub(super) has_pavement: bool,
+    paving: Vec<([i32; 3], BlockState)>,
+    /// The cells each end's straight run puts a track in, flagged when they are paid for (all
+    /// but a track).
+    runs: [Vec<([i32; 3], bool)>; 2],
+    states: [BlockState; 2],
+}
+
+/// What [`join`] is asked besides the first end.
+pub(super) struct Second<'a> {
+    /// The track (or the track state to place) and where it is.
+    pub(super) pos: [i32; 3],
+    pub(super) state: BlockState,
+    pub(super) look: [f64; 3],
+    pub(super) player: crate::platform::PlayerRef,
+    /// The track paid with.
+    pub(super) item: crate::platform::ItemKey,
+    /// `TRACK_EXTENDED_CURVE`: the turn as wide as the ends allow.
+    pub(super) extended: bool,
+    /// On the client: a failed curve is kept to be drawn.
+    pub(super) preview: bool,
+    /// Whether a curve joins two tracks already.
+    pub(super) joined: &'a dyn Fn([i32; 3], [i32; 3]) -> bool,
+}
+
+/// `TrackPlacement.tryConnect` from end `from` to `to`, on either side. None when either is no
+/// track.
+pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>) -> Option<Join> {
+    let shape2 = shape_of(host, to.state)?;
+    let state1 = level.block_state(host, from.pos)?;
+    let info = track::try_connect(
+        from,
+        End::select(to.pos, shape2, to.look),
+        Request {
+            original_present: shape_of(host, state1).is_some(),
+            second_tilted: false,
+            max_length: track::MAX_PLACEMENT_LENGTH,
+            maximise_turn: to.extended,
+            preview: to.preview,
+        },
+    );
+    let mut out = Join {
+        info,
+        tracks: 0,
+        has_tracks: false,
+        pavement: 0,
+        has_pavement: false,
+        paving: Vec::new(),
+        runs: [Vec::new(), Vec::new()],
+        states: [state1, to.state],
+    };
+    if !out.info.valid {
+        return Some(out);
+    }
+    let info = &out.info;
+    // A block in the off hand paves under the run (`paveTracks`), costing what it lays.
+    let paver = paver(host, level, to.player, info.positions[0]);
+    if let Some(p) = &paver {
+        (out.paving, out.pavement) = pave(host, level, info, p);
+    }
+    // Each straight run once: the cells a track goes in (a replaceable block, a flower, or a
+    // track already).
+    let facts = host.block_states();
+    out.runs = std::array::from_fn(|i| {
+        info.straight(i)
+            .filter_map(|p| {
+                let at = level.block_state(host, p)?;
+                let can_place = facts.replaceable(at) == Some(true)
+                    || crate::glue::block_in_tag(host.tags(), at.block(), "minecraft:flowers")
+                        == Some(true);
+                (can_place || shape_of(host, at).is_some()).then_some((p, can_place))
+            })
+            .collect()
+    });
+    // A track for each one laid where the block is replaceable or a flower, and half a track per
+    // sleeper segment of the curve unless its ends are joined already.
+    let straight = out.runs.iter().flatten().filter(|(_, paid)| *paid).count() as i32;
+    let turn = match info.targets {
+        [a, b] if (to.joined)(a, b) => 0,
+        _ => info.turn_tracks(),
+    };
+    out.tracks = straight + turn;
+    // Outside creative the player has to hold them, the tracks checked first.
+    let holds = |item: crate::platform::ItemKey, need: i32| {
+        let stacks = items::payable(host, to.player, |s| s.item() == item);
+        let held: u32 = stacks.iter().map(|(_, s)| s.count()).sum();
+        i64::from(held) >= i64::from(need)
+    };
+    let creative = to.player.is_creative(host) == Some(true);
+    out.has_tracks = creative || holds(to.item, out.tracks);
+    out.has_pavement = creative
+        || out.pavement == 0
+        || items::held(host, to.player, Hand::Off).is_some_and(|s| holds(s.item(), out.pavement));
+    let failure = if !out.has_tracks {
+        Failure::NotEnoughTracks
+    } else if !out.has_pavement {
+        Failure::NotEnoughPavement
+    } else {
+        return Some(out);
+    };
+    out.info.valid = false;
+    out.info.curve = None;
+    out.info.message = Some(failure);
+    Some(out)
+}
+
+/// `placeTracks` from end `from` to the track (or the track state to place) `to`: the straight
+/// runs and the curve between them laid, paid for in the track in the player's main hand. Ok
+/// with Create's message, if any; Err with the failure's message when they can't be joined (None
 /// when there is nothing to join). The curve is kept only when both its ends were written.
 fn lay_track(
     lv: &mut ServerLevel<'_>,
     from: End,
-    to: ([i32; 3], BlockState),
-    look: [f64; 3],
-    player: crate::platform::PlayerRef,
-    item: crate::platform::ItemKey,
+    to: &Second<'_>,
 ) -> Result<Option<Failure>, Option<Failure>> {
-    let (pos2, state2) = to;
-    let Some(shape2) = shape_of(&*lv.host, state2) else {
+    let Some(join) = join(&*lv.host, lv.level, from, to) else {
         return Err(None);
     };
-    let Some(state1) = lv.block_state(from.pos) else {
-        return Err(None);
-    };
-    let info = track::try_connect(
-        from,
-        End::select(pos2, shape2, look),
-        Request {
-            original_present: shape_of(&*lv.host, state1).is_some(),
-            second_tilted: false,
-            max_length: track::MAX_PLACEMENT_LENGTH,
-            maximise_turn: false,
-            preview: false,
-        },
-    );
+    let Join {
+        info,
+        tracks: need,
+        pavement,
+        paving,
+        runs,
+        states: [state1, state2],
+        ..
+    } = join;
     if !info.valid {
         return Err(info.message);
     }
-    // `TrackBlockItem.useOn`: metal girders in the off hand lay a girder curve. A block in the
-    // off hand paves under the run (`paveTracks`), costing what it lays.
+    let player = to.player;
+    // `TrackBlockItem.useOn`: metal girders in the off hand lay a girder curve.
     let girder = items::held(&*lv.host, player, crate::platform::Hand::Off)
         .is_some_and(|s| s.item().name(&*lv.host) == "create:metal_girder");
-    let (paving, pavement) = match paver(lv, player, info.positions[0]) {
-        Some(p) => pave(lv, &info, &p),
-        None => (Vec::new(), 0),
-    };
-    // Each straight run once, read before anything is written: the cells a track goes in (a
-    // replaceable block, a flower, or a track already), flagged when they are paid for (all
-    // but a track).
-    let runs: [Vec<([i32; 3], bool)>; 2] = {
-        let host = &*lv.host;
-        let facts = host.block_states();
-        std::array::from_fn(|i| {
-            info.straight(i)
-                .filter_map(|p| {
-                    let at = lv.block_state(p)?;
-                    let can_place = facts.replaceable(at) == Some(true)
-                        || crate::glue::block_in_tag(host.tags(), at.block(), "minecraft:flowers")
-                            == Some(true);
-                    (can_place || shape_of(host, at).is_some()).then_some((p, can_place))
-                })
-                .collect()
-        })
-    };
-    // `tryConnect` outside creative: the player pays a track for each one laid where the block
-    // is replaceable or a flower, and half a track per sleeper segment of the curve unless its
-    // ends are joined already, from their stacks of the held track (the selected slot after the
-    // others, then the off hand), then the pavement the same way, or nothing is laid; the
-    // tracks are checked first.
+    // `tryConnect` outside creative: paid from the stacks of the held track (the selected slot
+    // after the others, then the off hand), then the pavement the same way, or nothing is laid.
     if player.is_creative(&*lv.host) != Some(true) {
-        let straight = runs.iter().flatten().filter(|(_, paid)| *paid);
-        let [a, b] = info.targets;
-        let joined = with_world(|w| w.dims[lv.dim].track_curves.connected(a, b)) == Some(true);
-        let need = straight.count() as i32 + if joined { 0 } else { info.turn_tracks() };
-        let Some(tracks) = pay_tracks(lv, player, item, need) else {
+        let Some(tracks) = pay_tracks(lv, player, to.item, need) else {
             return Err(Some(Failure::NotEnoughTracks));
         };
         if pavement > 0 && pay_offhand_kind(lv, player, pavement).is_none() {
@@ -509,8 +632,12 @@ struct Paver {
 
 /// `tryConnect`'s `shouldPave` and `paveTracks`' refusals: a block item in the off hand but the
 /// brackets (`INVALID_FOR_TRACK_PAVING`), whose block has no block entity and collides (at `at`).
-fn paver(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef, at: [i32; 3]) -> Option<Paver> {
-    let host = &*lv.host;
+fn paver(
+    host: &dyn Host,
+    level: LevelRef,
+    player: crate::platform::PlayerRef,
+    at: [i32; 3],
+) -> Option<Paver> {
     let stack = items::held(host, player, crate::platform::Hand::Off)?;
     let id = stack.item().name(host);
     if matches!(
@@ -534,7 +661,7 @@ fn paver(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef, at: [i32; 3])
         return None;
     }
     let collides = crate::glue::block_shape(
-        lv.level,
+        level,
         host,
         state,
         at,
@@ -560,9 +687,13 @@ fn paver(lv: &ServerLevel<'_>, player: crate::platform::PlayerRef, at: [i32; 3])
 
 /// `TrackPaver.placeBlockIfFree`: another block that can be replaced is at `p`; what goes
 /// there holds the water source it replaces (`ProperWaterloggedBlock.withWater`).
-fn free_for(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Option<BlockState> {
-    let host = &*lv.host;
-    let at = lv.block_state(p)?;
+fn free_for(
+    host: &dyn Host,
+    level: LevelRef,
+    p: [i32; 3],
+    state: BlockState,
+) -> Option<BlockState> {
+    let at = level.block_state(host, p)?;
     if at.block() == state.block() || host.block_states().replaceable(at) != Some(true) {
         return None;
     }
@@ -608,11 +739,11 @@ fn curve_cell(key: [i32; 2], y: f64, paver_slab: bool) -> Option<CurveCell> {
 /// run along an axis lies along it (`AXIS`, its `x` or `z` side, neither top nor bottom); a
 /// wall-like curve paves nothing but costs a girder curve two girders per two sleeper segments.
 fn pave(
-    lv: &ServerLevel<'_>,
+    host: &dyn Host,
+    level: LevelRef,
     info: &track::Placement,
     paver: &Paver,
 ) -> (Vec<([i32; 3], BlockState)>, i32) {
-    let host = &*lv.host;
     let mut out: Vec<([i32; 3], BlockState)> = Vec::new();
     let mut visited: HashSet<[i32; 3]> = HashSet::new();
     let mut needed = 0;
@@ -643,7 +774,7 @@ fn pave(
             if !visited.insert(p) {
                 continue;
             }
-            if let Some(s) = free_for(lv, p, state) {
+            if let Some(s) = free_for(host, level, p, state) {
                 out.push((p, s));
                 needed += straight_cost(paver.slab);
             }
@@ -671,14 +802,14 @@ fn pave(
         if !visited.insert(cell.target) {
             continue;
         }
-        if let Some(s) = free_for(lv, cell.target, state) {
+        if let Some(s) = free_for(host, level, cell.target, state) {
             out.push((cell.target, s));
             needed += curve_cost(cell.slab);
         }
         if cell.slab
             && let Some(below) = cell.below
             && visited.insert(below)
-            && let Some(s) = half("top").and_then(|top| free_for(lv, below, top))
+            && let Some(s) = half("top").and_then(|top| free_for(host, level, below, top))
         {
             out.push((below, s));
             needed += 1;
