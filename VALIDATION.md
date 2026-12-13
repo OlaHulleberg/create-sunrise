@@ -15,20 +15,21 @@ Create reads a boiler's heat again in two places only, checked against its sourc
 
 | Upstream (at `b62e837`) | Before | Now |
 |---|---|---|
-| `FluidTankBlock.updateShape`: from `DOWN`, a neighbour that isn't the tank's own block → `updateBoilerTemperature` (`needsHeatLevelUpdate`, for an active boiler). `updateShape` runs on every `setBlock` that updates shapes, `UPDATE_CLIENTS` alone included | Read again on a neighbour update of any tank block from any side, and on a blaze burner's change under it. A write without neighbour updates (`UPDATE_CLIENTS` alone) went unseen; a change beside or above the tank read it again | A block part on `create:fluid_tank` and `create:creative_fluid_tank` keeps each `update_shape` (it may come inside the glue's own write) until its level's tick, where the engine applies Create's rule (`tank_shape_updated`) |
+| `FluidTankBlock.updateShape`: from `DOWN`, a neighbour that isn't the tank's own block → `updateBoilerTemperature` (`needsHeatLevelUpdate`, for an active boiler). `updateShape` runs on every `setBlock` that updates shapes, `UPDATE_CLIENTS` alone included | Read again on a neighbour update of any tank block from any side, and on a blaze burner's change under it. A write without neighbour updates (`UPDATE_CLIENTS` alone) went unseen; a change beside or above the tank read it again | A block part on `create:fluid_tank` and `create:creative_fluid_tank` tells the engine at once (`tank_shape_updated`, Create's rule), as the chute's and the girder's `update_shape` do. A structure's cells leave the world with `KNOWN_SHAPE` and `removeBlocksFromWorld` then updates their neighbours' shapes, which the API can't do for a cell already written (API_GAPS.md): `remove_cells` and `remove_car_cells` tell the engine for each Create tank over a cell taken |
 | `BoilerData.evaluate` (`updateBoilerState`): an engine or whistle placed or removed, a tank formed or split; never on load. `FluidTankBlockEntity.read` → `BoilerData.read` keeps the saved heat and `Update` | Every load (the port counts a loaded boiler's engines again, as it keeps their positions) also flagged the heat to be read | A tank, engine or whistle loaded, or a boiler's data read (`read_boiler`, also by `/data`), is counted without reading the heat; a boiler saved with `Update` reads it at its next tick |
 
 The difference shows for a heater whose state changes with a write that skips neighbour updates, for one whose heat
-changes with no state change (another mod's), and for a change beside or above a boiler. `tools/create-fuzz/`'s Rust
+changes with no state change (another mod's), and for a change beside or above a boiler. A boiler told more than once
+before its tick (or while the server is frozen) is kept once in the engine's list. `tools/create-fuzz/`'s Rust
 driver calls `tank_shape_updated` where its `commit_with` updates shapes, as the glue does.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (655 glue tests: new, a tank's `update_shape` kept for its level's tick and cleared with the world) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1528 + 1: an engine boiler test now checks that a neighbour update, a burner change, and `updateShape` from a side, from above or from the tank's own block read no heat, and from below does; the reloaded boiler test, that a loaded boiler keeps its heat, a `/data` read with `Update` reads it, and a placed engine does). Both fail on the old code |
-| `create/` | `cargo clippy -p create-engine --all-targets -- -D warnings` | Pass |
-| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (667 glue tests, on main after #833, `809ec6d3`. New: a cell taken from under a boiler makes it read its heat, one beside, above or under no tank doesn't, by `remove_cells` (refused: no change) and by a carriage's `remove_car_cells` (refused: no change). The two removal tests fail without the call) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1534 + 1: an engine boiler test now checks that a neighbour update, a burner change, and `updateShape` from a side, from above or from the tank's own block read no heat, and from below does, a boiler told twice kept once; the reloaded boiler test, that a loaded boiler keeps its heat, a `/data` read with `Update` reads it, and a placed engine does). Both fail on the old code |
+| `create/src/engine/` | `cargo fmt --check` (as CI runs it), `cargo clippy --all-targets -- -D warnings` | Pass (the first push failed CI's engine `fmt --check` on one line, fixed) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
 In game, a probe mod (`boilerfix`, Create's and vanilla blocks only) with the rig of the boiler heater probe: a 2×2×3
@@ -50,6 +51,26 @@ every 100 ticks. Read: the tank's `BoilerState` (`/data get block`) and the engi
 | Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25592), the probe on the server, twice | The rows above, the same each time |
 | A separate client joined to it | `client::speed` of the engine's shaft 16 for a lit campfire, 0 for an unlit one, as the server |
 | Server restarted with a lit campfire under the boiler, nothing rebuilt, the client joined again | Passive and 16 rpm from the first read, on the server and the client |
+
+Review round (on `809ec6d3`), the probe run on to t=1980 with more rows, each read 80 ticks after its change:
+
+| Under the boiler | Main (`809ec6d3`) | Before the review (`0bec7de1`) | This branch |
+|---|---|---|---|
+| The rows above | As above | As above | As above |
+| `campfire[lit=true]`, then its `lit` set to `false` with `CLIENTS \| KNOWN_SHAPE` (no `updateShape` in Create either) | passive, 16 rpm | passive, 16 rpm | passive, 16 rpm |
+| Stone beside the tank and on it, the campfire still unlit unseen | **idle, 0** | passive, 16 rpm | passive, 16 rpm (Create reads only from below) |
+| `create:blaze_burner` fed (`BurnerState: {Fuel: 1, Remaining: 300}`): kindled, fading, then out | level 1 and 64 rpm, then passive and 16 | the same | the same: the burner's own write tells the tank at once |
+| `campfire[lit=true]`, then a mechanical bearing under it turned by a creative motor: the campfire rides off | idle, 0 | **passive, 16 rpm with air under it** | idle, 0 |
+| The motor taken away: the bearing stops and puts the campfire back | passive, 16 rpm | passive | passive, 16 rpm |
+
+| Run | Result |
+|---|---|
+| Single player, this branch, main and the branch before the review (`run-BA1` to `run-BA3`) | The rows above. Reopened (`APIPROBE_KEEP`), this branch reads passive and 16 rpm from the first read |
+| Dedicated server, this branch, port 25597, a separate client joined (`run-BA4`) | The same reads as single player. The client's `client::speed`: 64 while the burner burned, 16 after it, 0 with the campfire carried off, 16 once put back |
+| That server restarted, nothing rebuilt, the client joined again (`run-BA5`) | Passive and 16 rpm from the first read, on the server and the client |
+
+The port reads a burner's data as `BurnerState: {Fuel, Remaining}`, not Create's `fuelLevel` and `burnTimeRemaining`,
+so the probe feeds it by the port's names. That is so on main too and isn't this branch's.
 
 Another mod's heater whose heat changes with no state change shows the load rule in game; that runs with the boiler
 heater API (branch `addon-api-heaters`): reopened, the build before this fix asked it again, this one keeps the saved
