@@ -1,5 +1,6 @@
 use super::*;
 use crate::glue::entity_data::{self, join};
+use crate::glue::kinetics::{kind, register_kinetics};
 use crate::glue::trains::test_server::{TestServer, isolated_assembly};
 use crate::glue::world::{note_level, with_test_world};
 use crate::platform::BlockUpdateFlags;
@@ -17,7 +18,7 @@ const POS: [i32; 3] = [4, 64, 4];
 fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
     isolated_assembly(&format!("glue::stock::saved_link_tests::{test}"), || {
         let extra = [(LINK, 0), (REQUESTER, 0), (TICKER, 0), (GAUGE, 0)];
-        let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, register_kinetics);
         with_test_world(world, || {
             note_level(s.level().level, 0);
             run(&mut s);
@@ -270,6 +271,53 @@ fn a_block_placed_with_data_keeps_it() {
         }
         assert!(s.dropped_items.is_empty());
     });
+}
+
+/// `/clone` copies the game's own data of a block entity and asks no `saveAdditional`.
+#[test]
+fn the_game_s_own_data_of_a_block_follows_what_it_saves() {
+    in_world(
+        "the_game_s_own_data_of_a_block_follows_what_it_saves",
+        |s| {
+            let held = |s: &mut TestServer, pos, key: &str| {
+                let lv = s.level();
+                let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                entity.data(&*lv.host).unwrap().get(&key.into()).cloned()
+            };
+            for (x, (name, block)) in (0..).zip(ALL) {
+                let pos = [x, 64, 4];
+                let data = data(s, block, NET);
+                write(s, pos, AIR, name, COMMAND);
+                read(s, pos, block, &data);
+                tick(s);
+                s.set_entity_kind(pos, kind().unwrap());
+                s.entity_data.insert(pos, data.clone());
+                entity_data::save(&mut s.level(), [0, 0]);
+                let (_, key) = SAVED
+                    .into_iter()
+                    .find(|(_, k)| data.contains_key(&(*k).into()))
+                    .unwrap();
+                let before = held(s, pos, key);
+                assert!(before.is_some(), "{name}");
+                with(0, |n| {
+                    n.links.entry(pos).and_modify(|l| l.power = 3);
+                    n.tickers.entry(pos).and_modify(|t| t.payments.clear());
+                    n.requesters
+                        .entry(pos)
+                        .and_modify(|r| r.r.address = "new".into());
+                    for g in n.gauges.values_mut() {
+                        g.count += 1;
+                    }
+                });
+                entity_data::save(&mut s.level(), [0, 0]);
+                assert!(
+                    held(s, pos, key).is_some_and(|d| Some(d) != before),
+                    "{name}"
+                );
+                write(s, pos, name, AIR, COMMAND);
+            }
+        },
+    );
 }
 
 #[test]

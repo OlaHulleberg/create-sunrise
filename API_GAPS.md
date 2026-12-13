@@ -231,6 +231,12 @@ API, and remove it once the API has it and the port uses it.
   until it is next saved. Create returns no block entity for it
   ([`BlazeBurnerBlock.java:114`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/BlazeBurnerBlock.java#L114)),
   so the command answers that it is not a block entity. sunrise-org/sunrise#8322.
+- **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
+  mod's `block_entity_save_additional` adds (Dev `814d486`, seen on a dedicated server: a factory gauge placed by hand,
+  whose `/data` shows its panels, was cloned without them). Every block entity field the port saves goes through that
+  hook, so a copy of a block placed by hand can start empty, and one of a block placed with data or loaded from disk can
+  carry what it held then. Stock links, tickers, requesters and gauges keep the game's data up to date themselves
+  (`Subsystem::copied`), at the price of sending their clients each change. Not filed.
 
 ## Client
 

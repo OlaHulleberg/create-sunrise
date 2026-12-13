@@ -324,6 +324,17 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
             .is_some_and(|e| e.set_changed(&mut *lv.host).is_ok());
         if !marked {
             RECORDS.with_borrow_mut(|r| r.remove(&(lv.level, pos)));
+            continue;
+        }
+        let copied = RECORDS.with_borrow(|r| {
+            let record = r.get(&(lv.level, pos))?;
+            let copied = SUBSYSTEMS.iter().any(|s| s.copied(record.block));
+            copied.then(|| record.fields.clone())
+        });
+        if let Some(fields) = copied
+            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+        {
+            let _ = entity.merge_data(&mut *lv.host, fields);
         }
     }
 }

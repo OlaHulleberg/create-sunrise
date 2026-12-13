@@ -1346,6 +1346,13 @@ impl BlockEntitiesBackendMut for TestServer {
         Ok(true)
     }
 
+    fn block_entity_set_changed(
+        &mut self,
+        _: BlockEntityRef,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        Ok(true)
+    }
+
     fn block_entity_replace_data(
         &mut self,
         entity: BlockEntityRef,

@@ -219,6 +219,12 @@ pub trait Subsystem: Sync {
         &[]
     }
 
+    /// Whether what `block` saves is also kept in the game's own data of its block entity, which is
+    /// all `/clone` copies (it asks no `saveAdditional`). Each change is sent to its clients.
+    fn copied(&self, _block: create_engine::Block) -> bool {
+        false
+    }
+
     /// A moving structure is about to take the blocks at `positions` away, each then through
     /// [`carry_out`](Self::carry_out): what this subsystem keeps for one may depend on which of
     /// its neighbours ride with it.

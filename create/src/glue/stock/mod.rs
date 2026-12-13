@@ -1020,6 +1020,10 @@ impl Subsystem for Stock {
         &SAVED_KEYS
     }
 
+    fn copied(&self, block: create_engine::Block) -> bool {
+        ours(block)
+    }
+
     /// Every block's data as it stands, before the first one taken lets go of the others.
     fn carry_begin(
         &self,
