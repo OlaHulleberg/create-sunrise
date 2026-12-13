@@ -25,13 +25,10 @@ pub fn live_fields(w: &CreateWorld, p: Pos, now: u64, fields: &mut Compound) {
             None => {}
         },
         Some(Block::ItemDrain) => super::fluids::live_drain(w, p, fields),
-        // glue/processing/persist.rs `live_fields`: a burner's `Remaining`.
+        // glue/processing/persist.rs `live_fields`: a burner's `fuelLevel` and `burnTimeRemaining`.
         Some(Block::BlazeBurner) => {
-            if let Some(b) = w.dims[0].burners.get(&p)
-                && b.creative.is_none()
-                && let Some(Tag::Compound(c)) = fields.get_mut(BURNER)
-            {
-                c.insert("Remaining".into(), Tag::Int(b.remaining));
+            if let Some(b) = w.dims[0].burners.get(&p) {
+                write_burner(b, fields);
             }
         }
         // glue/processing/saw.rs `live_saw`, and `live_breaker` (`BlockBreakingKineticBlockEntity.write`).
@@ -430,9 +427,11 @@ pub fn load(w: &mut CreateWorld, p: Pos, block: Block, tag: &Compound, now: u64)
         }
         // glue/processing/persist.rs `load_entity`.
         Block::BlazeBurner => {
-            if let Some(Tag::Compound(c)) = tag.get(BURNER) {
-                w.read_burner(0, p, read_burner(c));
-            }
+            let shown = w
+                .state_at(0, p)
+                .and_then(|s| w.table.get(s))
+                .and_then(|(_, info)| info.heat);
+            w.read_burner(0, p, read_burner(tag, shown));
         }
         Block::MechanicalPress => w.read_press(0, p, read_press(tag)),
         Block::MechanicalMixer => w.read_mixer(0, p, read_mixer(tag)),
@@ -471,39 +470,76 @@ fn flag(c: &Compound, k: &str) -> bool {
     matches!(c.get(k), Some(Tag::Byte(b)) if *b != 0)
 }
 
-const BURNER: &str = "BurnerState";
+/// glue/processing/persist.rs: `BlazeBurnerBlockEntity.write`'s keys.
+const FUEL_LEVEL: &str = "fuelLevel";
+const BURN_TIME: &str = "burnTimeRemaining";
+const IS_CREATIVE: &str = "isCreative";
+/// The port's record of a burner before it took Create's keys.
+const OLD_BURNER: &str = "BurnerState";
 /// A saved burner's fuel type when it is creative: its heat follows (the glue's
 /// `CREATIVE_BURNER`).
 const CREATIVE_BURNER: i32 = 3;
 
-/// glue/processing/persist.rs `write_burner`: `BlazeBurnerBlockEntity.write`'s `FuelType` and
-/// `Remaining`.
+/// glue/processing/persist.rs `write_burner`: `BlazeBurnerBlockEntity.write`'s `fuelLevel` and
+/// `burnTimeRemaining`, or `isCreative`.
 fn write_burner(b: &create_engine::burner::Burner, out: &mut Compound) {
-    let (fuel, remaining) = match b.creative {
-        Some(h) => (CREATIVE_BURNER, h as i32),
-        None => (b.fuel.index(), b.remaining),
-    };
-    let tag = Compound::from([
-        ("Fuel".into(), Tag::Int(fuel)),
-        ("Remaining".into(), Tag::Int(remaining)),
-    ]);
-    out.insert(BURNER.into(), Tag::Compound(tag));
+    out.remove(OLD_BURNER);
+    if b.creative.is_some() {
+        out.remove(FUEL_LEVEL);
+        out.remove(BURN_TIME);
+        out.insert(IS_CREATIVE.into(), Tag::Byte(1));
+    } else {
+        out.remove(IS_CREATIVE);
+        out.insert(FUEL_LEVEL.into(), Tag::Int(b.fuel.index()));
+        out.insert(BURN_TIME.into(), Tag::Int(b.remaining));
+    }
 }
 
-/// The glue's `read_burner` of `BlazeBurnerBlockEntity.read`.
-fn read_burner(c: &Compound) -> create_engine::burner::Burner {
-    let (fuel, remaining) = (int(c, "Fuel"), int(c, "Remaining"));
-    if fuel == CREATIVE_BURNER {
-        create_engine::burner::Burner {
-            creative: Some(heat_of(remaining)),
+/// The glue's `read_burner` of `BlazeBurnerBlockEntity.read`, and of the port's older
+/// `BurnerState`.
+fn read_burner(
+    tag: &Compound,
+    shown: Option<create_engine::fan::Heat>,
+) -> create_engine::burner::Burner {
+    let create = [FUEL_LEVEL, BURN_TIME, IS_CREATIVE]
+        .iter()
+        .any(|k| tag.contains_key(*k));
+    if !create && let Some(Tag::Compound(c)) = tag.get(OLD_BURNER) {
+        let (fuel, remaining) = (int(c, "Fuel"), int(c, "Remaining"));
+        return if fuel == CREATIVE_BURNER {
+            create_engine::burner::Burner {
+                creative: Some(heat_of(remaining)),
+                ..Default::default()
+            }
+        } else {
+            create_engine::burner::Burner {
+                fuel: create_engine::burner::Fuel::from_index(fuel),
+                remaining: remaining.max(0),
+                ..Default::default()
+            }
+        };
+    }
+    if get_int(tag, IS_CREATIVE) & 0xFF != 0 {
+        return create_engine::burner::Burner {
+            creative: Some(shown.unwrap_or(create_engine::fan::Heat::Smouldering)),
             ..Default::default()
-        }
-    } else {
-        create_engine::burner::Burner {
-            fuel: create_engine::burner::Fuel::from_index(fuel),
-            remaining,
-            ..Default::default()
-        }
+        };
+    }
+    create_engine::burner::Burner {
+        fuel: create_engine::burner::Fuel::from_index(get_int(tag, FUEL_LEVEL)),
+        remaining: get_int(tag, BURN_TIME),
+        ..Default::default()
+    }
+}
+
+/// The glue's `get_int` (`CompoundTag.getInt`).
+fn get_int(c: &Compound, k: &str) -> i32 {
+    match c.get(k) {
+        Some(Tag::Byte(v)) => i32::from(*v),
+        Some(Tag::Int(v)) => *v,
+        Some(Tag::Long(v)) => *v as i32,
+        Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32,
+        _ => 0,
     }
 }
 

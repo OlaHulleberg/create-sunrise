@@ -852,23 +852,39 @@ fn write_applied(
     }
 }
 
-/// Burning blaze burners (`BlazeBurnerBlockEntity.tick`): the fuel burns down; a changed heat is
-/// written to the block (`blaze`), which fans and basins read.
+/// Blaze burners' ticks (`BlazeBurnerBlockEntity.tick`): the fuel burns down, and the heat a tick
+/// sets (`updateBlockState`) is written to the block (`blaze`) if it shows another, which fans
+/// and basins read.
 pub fn tick_burners(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    // `updateBlockState` of a burner whose block changed: a burner set by a command (or turned
-    // by a structure) takes the heat its fuel gives, smouldering without any, in its next tick.
+    let mut shown = Vec::new();
+    // A burner whose block changed (set by a command, turned by a structure) or that read new
+    // data: one without fuel calls `updateBlockState` in its next tick, so it smoulders. A
+    // creative one (`if (isCreative) return;`) keeps what its block shows, and so does one with
+    // special fuel until that ends; a burning one's heat comes from its tick below. An empty
+    // burner has no block entity to tick.
     let checks = with_world(|w| std::mem::take(&mut w.dims[dim].burner_checks)).unwrap_or_default();
     for pos in checks {
+        let burner = with_world(|w| w.dims[dim].burners.get(&pos).copied()).flatten();
+        if burner.is_some_and(|b| b.creative.is_none() && !b.burning()) {
+            shown.push((pos, Heat::Smouldering));
+        }
+    }
+    shown.extend(
+        with_world(|w| {
+            if w.dims[dim].burning.is_empty() {
+                Vec::new()
+            } else {
+                w.tick_burners(dim)
+            }
+        })
+        .unwrap_or_default(),
+    );
+    // `setBlockHeat`: only a block that shows another heat is set.
+    for (pos, heat) in shown {
         let Some((Block::BlazeBurner, info)) = lv.info(pos) else {
             continue;
         };
-        // `if (isCreative) return;`: a creative burner keeps whatever its block shows.
-        let burner = with_world(|w| w.dims[dim].burners.get(&pos).copied()).flatten();
-        if burner.is_some_and(|b| b.creative.is_some()) {
-            continue;
-        }
-        let heat = burner.map_or(Heat::Smouldering, |b| b.heat());
         if info.heat != Some(heat) {
             lv.set_property(
                 pos,
@@ -877,22 +893,6 @@ pub fn tick_burners(lv: &mut ServerLevel<'_>) {
                 crate::glue::server::update_all(),
             );
         }
-    }
-    let changed = with_world(|w| {
-        if w.dims[dim].burning.is_empty() {
-            Vec::new()
-        } else {
-            w.tick_burners(dim)
-        }
-    })
-    .unwrap_or_default();
-    for (pos, heat) in changed {
-        lv.set_property(
-            pos,
-            "blaze",
-            burner::heat_name(heat),
-            crate::glue::server::update_all(),
-        );
     }
 }
 

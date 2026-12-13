@@ -128,13 +128,16 @@ impl Burner {
     }
 
     /// `tick` on the server (not creative): the time burns down; special fuel ends in half a
-    /// capacity of normal fuel.
-    pub fn tick(&mut self) {
+    /// capacity of normal fuel. True when it calls `updateBlockState` (its block then shows
+    /// [`heat`](Self::heat)): every tick on normal fuel, and when the time runs out. Special
+    /// fuel, or a time left with none, leaves the block as it is.
+    pub fn tick(&mut self) -> bool {
         if self.remaining > 0 {
             self.remaining -= 1;
         }
+        let normal = self.fuel == Fuel::Normal;
         if self.remaining > 0 {
-            return;
+            return normal;
         }
         if self.fuel == Fuel::Special {
             self.fuel = Fuel::Normal;
@@ -142,6 +145,7 @@ impl Burner {
         } else {
             self.fuel = Fuel::None;
         }
+        true
     }
 }
 
@@ -273,6 +277,31 @@ mod tests {
         }
         assert_eq!((b.fuel, b.remaining), (Fuel::Normal, 5000));
         assert_eq!(head(b.heat()), "part_blaze_idle");
+    }
+
+    #[test]
+    fn a_tick_sets_the_block_s_heat_on_normal_fuel_and_when_it_runs_out() {
+        // `tick`: `updateBlockState` every tick of normal fuel.
+        let mut b = Burner::default();
+        assert!(b.try_fuel(Fuel::Normal, 2, true));
+        assert!(b.tick(), "normal fuel, time left");
+        assert!(b.tick(), "normal fuel ran out");
+        assert_eq!(b.fuel, Fuel::None);
+        // Special fuel leaves the block as it is until it ends in normal fuel.
+        let mut b = Burner::default();
+        assert!(b.try_fuel(Fuel::Special, 2, true));
+        assert!(!b.tick(), "special fuel, time left");
+        assert!(b.tick(), "special fuel ran out");
+        assert_eq!((b.fuel, b.remaining), (Fuel::Normal, 5000));
+        assert!(b.tick());
+        // A time left without fuel (`fuelLevel` 0 with `burnTimeRemaining`) burns down unseen.
+        let mut b = Burner {
+            remaining: 2,
+            ..Burner::default()
+        };
+        assert!(!b.tick());
+        assert!(b.tick(), "the time ran out");
+        assert!(!b.burning());
     }
 
     #[test]

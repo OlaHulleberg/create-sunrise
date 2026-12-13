@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A blaze burner's data in Create's keys (branch `fix/burner-data`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `BlazeBurnerBlockEntity.write`: `fuelLevel` (`FuelType.ordinal`) and `burnTimeRemaining`, or `isCreative` alone for a creative burner. `read`: `getInt` of each (floored, a long's low bits), `getBoolean("isCreative")` | The port saved and read its own `BurnerState: {Fuel, Remaining}`: `/setblock` or `/data` with Create's keys fed nothing, and `/data get` showed other keys | Create's keys, each 0 when missing. A creative burner holds the heat its block shows (`getHeatLevelFromBlock`). A fuel level past `FuelType` is none, where Java's `values()[i]` throws. The port's old `BurnerState` is read when none of Create's keys is there, and the next save leaves it out. The carry path keeps the port's own key, as the other machines' carried data does |
+| `tick`: `updateBlockState` (`setBlockHeat`, only on a change) every tick of normal fuel and when the time runs out; special fuel, or a time left without fuel, leaves the block as it is; a creative burner returns first | The engine reported a heat change only, and a burner whose block changed or whose data was read was set to its fuel's heat at once: a burner read with fuel before it was placed stayed smouldering, and one with special fuel turned seething where Create keeps what its block shows | `Burner::tick` says when Create calls `updateBlockState`; each such heat is written to a block that shows another. A burner whose block changed or that read data smoulders in its next tick only without fuel |
+| `BlazeBurnerBlock.newBlockEntity`: none for `blaze=none` (lit later, it gets one; put out, the block stays the same and keeps it) | Every burner had one, so an empty burner set by a command smouldered | The engine keeps no burner for an empty one and reads none of its data. The SDK's block entity types are per block, so `/data get block` still shows the `create:kinetic` block entity's data (API_GAPS.md) |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (673 glue tests, on main `816301e2`. New: a burner saves and reads Create's keys (getInt and getBoolean as Java reads them), a placed burner loads them, an older port's `BurnerState` reads back, the entity data keys are Create's, and a burner's tick after a read sets its block as Create's does: normal fuel kindled at once, special fuel keeps the block (also after a command sets it smouldering), no fuel smoulders, creative keeps the block, an empty burner reads nothing) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1536 + 1. New: a tick says when Create calls `updateBlockState`; an empty burner has no block entity, placed or loaded first, gets one lit and keeps it put out) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test` | Pass (173 + 1; the driver saves, reads and ticks burners as the glue does). `./run.sh fuzz check` against a Java server: not run |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (`burnerdata`, Create's blocks only) set eight burners with `/setblock` at t=60 and read each
+one's state and `/data get block` at t=61, 140, 200, 280 and 400:
+
+| `/setblock` (`create:blaze_burner`) | Create | Main (`816301e2`) | This branch |
+|---|---|---|---|
+| `[blaze=smouldering]{fuelLevel:1,burnTimeRemaining:300}` | kindled, fading under 125, then smouldering | smouldering, keys unread | kindled, fading at t=280, smouldering at t=400 |
+| `[blaze=kindled]{fuelLevel:2,burnTimeRemaining:200}` | kindled throughout; at the end normal fuel, 5000 | smouldering | kindled; at t=280 `fuelLevel: 1`, 4980 |
+| `[blaze=kindled]{isCreative:1b}` | kindled, kept | smouldering | kindled, kept |
+| `[blaze=kindled]`, then at t=130 `/data merge {fuelLevel:1,burnTimeRemaining:1000}` | smouldering, then kindled | smouldering, keys unread | smouldering, then kindled |
+| no state (`blaze=none`) | none, no block entity | smouldering | none, no burner data |
+| `[blaze=smouldering]{BurnerState:{Fuel:1,Remaining:3000}}` (the port's old key) | (not Create's) | kindled | kindled, saved as `fuelLevel` and `burnTimeRemaining` |
+| `[blaze=seething]{fuelLevel:0,burnTimeRemaining:100}` | seething until the time runs out, then smouldering | smouldering | seething, smouldering by t=200 |
+| `[blaze=none]{fuelLevel:1,burnTimeRemaining:500}` | none; the data isn't read | smouldering | none, not read; the keys stay in the block entity's data until it is saved (API_GAPS.md) |
+
+| Run | Result |
+|---|---|
+| Single player, this branch (`cargo sunrise-mod run --with`, headless), then reopened (`APIPROBE_KEEP`) | The rows above. Reopened, each burner goes on from its saved time |
+| Single player on main, reopened on this branch | Main: the rows above. Reopened, a burner main left with Create's keys unread reads them (kindled), a creative one keeps the smouldering block main gave it, special fuel keeps it until it ends; the empty ones main lit (smouldering) read the keys left on them, as Create reads a lit burner's |
+| Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25598), the probe on the server | The same reads as single player |
+| A separate client joined to it | Each burner's state (`sunrise-ctl block`) as the server's |
+| That server restarted, nothing rebuilt, the client joined again | The server's reads go on from the saved times; the client sees the same states |
+
 ## When a boiler reads its heat (branch `fix/boiler-heat-reads`), in game on Dev `814d486`
 
 Create reads a boiler's heat again in two places only, checked against its source at the pin, `b62e837`:

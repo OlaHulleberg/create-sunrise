@@ -471,6 +471,32 @@ mod tests {
         assert!(loaded(SUBSYSTEMS, Block::BrassFunnel, &marked, false).is_none());
     }
 
+    /// `BlazeBurnerBlockEntity.read`'s keys are a burner's own: a `/setblock` with them is read,
+    /// and so is the `BurnerState` an older port saved.
+    #[test]
+    fn a_burner_s_fields_are_create_s_keys() {
+        let placed = Compound::from([
+            ("fuelLevel".into(), Tag::Int(1)),
+            ("burnTimeRemaining".into(), Tag::Int(300)),
+            ("isCreative".into(), Tag::Byte(0)),
+            ("BurnerState".into(), Tag::Compound(Compound::new())),
+            ("Other".into(), Tag::Int(1)),
+        ]);
+        let (fields, sure) = loaded(SUBSYSTEMS, Block::BlazeBurner, &placed, false).unwrap();
+        assert!(!sure);
+        let mut keys: Vec<_> = fields.keys().map(|k| k.to_string_lossy()).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "BurnerState",
+                "burnTimeRemaining",
+                "fuelLevel",
+                "isCreative"
+            ]
+        );
+    }
+
     /// `MillstoneBlockEntity.write` saves its `Timer`, so a millstone's milling goes on after a
     /// reload: the field is its block entity's own, read back with the rest.
     #[test]

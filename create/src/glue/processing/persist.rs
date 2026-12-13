@@ -32,7 +32,15 @@ pub fn load(dim: usize, data: &Compound) {
 
 const DEPLOYER: &str = "DeployerState";
 const CRUSHER: &str = "CrusherState";
-const BURNER: &str = "BurnerState";
+/// `BlazeBurnerBlockEntity.write`: `fuelLevel` (`FuelType.ordinal`) and `burnTimeRemaining`, or
+/// `isCreative` for a creative burner.
+const FUEL_LEVEL: &str = "fuelLevel";
+const BURN_TIME: &str = "burnTimeRemaining";
+const IS_CREATIVE: &str = "isCreative";
+/// What the port saved a burner as before it took Create's keys: `BurnerState`, `Fuel` (a
+/// creative burner's [`CREATIVE_BURNER`]) and `Remaining` (its heat). Read when none of Create's
+/// keys is there; the next save leaves it out.
+const OLD_BURNER: &str = "BurnerState";
 const BASIN: &str = "BasinTanks";
 const INPUT: &str = "ConnectedInput";
 const COVER: &str = "Cover";
@@ -112,7 +120,7 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::Deployer => &[DEPLOYER],
         Block::CrushingWheelController => &[CRUSHER],
-        Block::BlazeBurner => &[BURNER],
+        Block::BlazeBurner => &[FUEL_LEVEL, BURN_TIME, IS_CREATIVE, OLD_BURNER],
         Block::Basin => &[BASIN],
         Block::MechanicalCrafter => &[INPUT, COVER],
         Block::MechanicalDrill => &[
@@ -177,7 +185,7 @@ fn fluid_of(t: &Tag) -> Option<(tank::Fluid, u32)> {
 
 /// What changes in [`save_entities`]' records, from the live block entity at `pos`: the deployer
 /// as it stands (`DeployerBlockEntity.write`), the crusher's `Remaining`
-/// (`ProcessingInventory.remainingTime`), burner's `Remaining` (`remainingBurnTime`), saw's
+/// (`ProcessingInventory.remainingTime`), a burner's `fuelLevel` and `burnTimeRemaining`, saw's
 /// `ProcessingTime`, a breaker's `Progress`, `NextTick` and `Breaking`, millstone's `Timer` or
 /// press's `Running`, `Mode`, `Finished` and `Ticks`.
 pub fn live_fields(dim: usize, pos: [i32; 3], block: Block, fields: &mut Compound) {
@@ -207,10 +215,8 @@ pub fn live_fields(dim: usize, pos: [i32; 3], block: Block, fields: &mut Compoun
                 }
             }
             Block::BlazeBurner => {
-                if let Some(b) = d.burners.get(&pos)
-                    && b.creative.is_none()
-                {
-                    patch(fields, BURNER, "Remaining", Tag::Int(b.remaining));
+                if let Some(b) = d.burners.get(&pos) {
+                    write_burner(b, fields);
                 }
             }
             Block::Millstone => {
@@ -270,17 +276,7 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
                 .insert(CRUSHER.into(), Tag::Compound(tag));
         }
         for (p, b) in w.column_burners(dim, cx, cz) {
-            let (fuel, remaining) = match b.creative {
-                Some(h) => (CREATIVE_BURNER, h as i32),
-                None => (b.fuel.index(), b.remaining),
-            };
-            let tag = Compound::from([
-                ("Fuel".into(), Tag::Int(fuel)),
-                ("Remaining".into(), Tag::Int(remaining)),
-            ]);
-            out.entry(p)
-                .or_default()
-                .insert(BURNER.into(), Tag::Compound(tag));
+            write_burner(&b, out.entry(p).or_default());
         }
         let d = &w.dims[dim];
         let basins = d.basin_fluids.keys().filter(|p| mine(p));
@@ -371,8 +367,12 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
             w.read_crusher(dim, pos, crusher);
         }
         Block::BlazeBurner => {
-            let Some(c) = compound(BURNER) else { return };
-            w.read_burner(dim, pos, burner_from(int(c, "Fuel"), int(c, "Remaining")));
+            // A creative burner's heat is its block's (`getHeatLevelFromBlock`).
+            let shown = w
+                .state_at(dim, pos)
+                .and_then(|s| w.table.get(s))
+                .and_then(|(_, info)| info.heat);
+            w.read_burner(dim, pos, read_burner(tag, shown));
         }
         Block::Basin => {
             let tanks = compound(BASIN).map(|c| {
@@ -649,9 +649,9 @@ pub(super) fn heat_of(i: i32) -> create_engine::fan::Heat {
     }
 }
 
-/// The burner every path reads (the save loader, the carry path, the older column) from its
-/// fuel type and `remaining`, a creative burner's heat in place of the burn time. The burn time
-/// counts down from zero, so it is never negative.
+/// The burner the port's own records give (its `BurnerState` before it took Create's keys, the
+/// carry path, the older column) from its fuel type and `remaining`, a creative burner's heat
+/// in place of the burn time. The burn time counts down from zero, so it is never negative.
 pub(super) fn burner_from(kind: i32, value: i32) -> burner::Burner {
     if kind == CREATIVE_BURNER {
         burner::Burner {
@@ -664,6 +664,61 @@ pub(super) fn burner_from(kind: i32, value: i32) -> burner::Burner {
             remaining: value.max(0),
             ..burner::Burner::default()
         }
+    }
+}
+
+/// `BlazeBurnerBlockEntity.write`: a burner's `fuelLevel` and `burnTimeRemaining`, or
+/// `isCreative` alone for a creative one, written for every burner. A `BurnerState` the port
+/// saved before it took Create's keys is left out.
+fn write_burner(b: &burner::Burner, out: &mut Compound) {
+    out.remove(&OLD_BURNER.into());
+    if b.creative.is_some() {
+        out.remove(&FUEL_LEVEL.into());
+        out.remove(&BURN_TIME.into());
+        out.insert(IS_CREATIVE.into(), Tag::Byte(1));
+    } else {
+        out.remove(&IS_CREATIVE.into());
+        out.insert(FUEL_LEVEL.into(), Tag::Int(b.fuel.index()));
+        out.insert(BURN_TIME.into(), Tag::Int(b.remaining));
+    }
+}
+
+/// `BlazeBurnerBlockEntity.read`: `fuelLevel`, `burnTimeRemaining` and `isCreative`, each 0 when
+/// it is missing (`CompoundTag.getInt`, `getBoolean`), a creative burner holding the heat its
+/// block shows (`shown`). A fuel level past the three `FuelType`s is none (Java's
+/// `FuelType.values()[i]` throws there). A tag with none of these keys but a `BurnerState` is
+/// one the port saved before it took Create's keys.
+fn read_burner(tag: &Compound, shown: Option<create_engine::fan::Heat>) -> burner::Burner {
+    let create = [FUEL_LEVEL, BURN_TIME, IS_CREATIVE]
+        .iter()
+        .any(|k| tag.contains_key(&(*k).into()));
+    if !create && let Some(Tag::Compound(c)) = tag.get(&OLD_BURNER.into()) {
+        return burner_from(int(c, "Fuel"), int(c, "Remaining"));
+    }
+    if get_int(tag, IS_CREATIVE) & 0xFF != 0 {
+        return burner::Burner {
+            creative: Some(shown.unwrap_or(create_engine::fan::Heat::Smouldering)),
+            ..burner::Burner::default()
+        };
+    }
+    burner::Burner {
+        fuel: burner::Fuel::from_index(get_int(tag, FUEL_LEVEL)),
+        remaining: get_int(tag, BURN_TIME),
+        ..burner::Burner::default()
+    }
+}
+
+/// `CompoundTag.getInt`: any number (`NumericTag.getAsInt`: a long's low bits, a float or double
+/// floored), else 0. `getBoolean` is its low byte not 0.
+fn get_int(c: &Compound, k: &str) -> i32 {
+    match c.get(&k.into()) {
+        Some(Tag::Byte(v)) => i32::from(*v),
+        Some(Tag::Short(v)) => i32::from(*v),
+        Some(Tag::Int(v)) => *v,
+        Some(Tag::Long(v)) => *v as i32,
+        Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32,
+        Some(Tag::Double(v)) => f64::from_bits(*v).floor() as i32,
+        _ => 0,
     }
 }
 
@@ -747,6 +802,220 @@ fn covers_from_nbt(data: &Compound) -> Vec<[i32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::fan::Heat;
+
+    fn tag(entries: &[(&str, Tag)]) -> Compound {
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).into(), v.clone()))
+            .collect()
+    }
+
+    /// `BlazeBurnerBlockEntity.write`: `fuelLevel` and `burnTimeRemaining` for every burner, one
+    /// without fuel too, or `isCreative` alone for a creative one; the port's old `BurnerState`
+    /// goes.
+    #[test]
+    fn a_burner_saves_create_s_keys() {
+        let fed = burner::Burner {
+            fuel: burner::Fuel::Normal,
+            remaining: 1553,
+            ..burner::Burner::default()
+        };
+        let mut out = tag(&[(OLD_BURNER, Tag::Compound(Compound::new()))]);
+        write_burner(&fed, &mut out);
+        assert_eq!(
+            out,
+            tag(&[(FUEL_LEVEL, Tag::Int(1)), (BURN_TIME, Tag::Int(1553))])
+        );
+        let mut out = Compound::new();
+        write_burner(&burner::Burner::default(), &mut out);
+        assert_eq!(
+            out,
+            tag(&[(FUEL_LEVEL, Tag::Int(0)), (BURN_TIME, Tag::Int(0))])
+        );
+        let creative = burner::Burner {
+            creative: Some(Heat::Seething),
+            ..burner::Burner::default()
+        };
+        write_burner(&creative, &mut out);
+        assert_eq!(out, tag(&[(IS_CREATIVE, Tag::Byte(1))]));
+        // Fed again (a `/data` read): the creative flag goes.
+        write_burner(&fed, &mut out);
+        assert!(!out.contains_key(&IS_CREATIVE.into()));
+    }
+
+    /// `BlazeBurnerBlockEntity.read`: what `/setblock` or `/data` gives in Create's keys, each 0
+    /// when missing and any number read as `CompoundTag.getInt` reads it; a creative burner holds
+    /// its block's heat, whatever fuel the tag also has.
+    #[test]
+    fn a_burner_reads_create_s_keys() {
+        let read = |entries: &[(&str, Tag)]| read_burner(&tag(entries), Some(Heat::Kindled));
+        let b = read(&[(FUEL_LEVEL, Tag::Int(1)), (BURN_TIME, Tag::Int(300))]);
+        assert_eq!(
+            (b.fuel, b.remaining, b.creative),
+            (burner::Fuel::Normal, 300, None)
+        );
+        let b = read(&[(FUEL_LEVEL, Tag::Byte(2)), (BURN_TIME, Tag::Short(40))]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::Special, 40));
+        // `getInt` floors a float or double and takes a long's low bits; a negative time stays.
+        let b = read(&[
+            (FUEL_LEVEL, Tag::Double(1.9f64.to_bits())),
+            (BURN_TIME, Tag::Float((-2.5f32).to_bits())),
+        ]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::Normal, -3));
+        let b = read(&[(BURN_TIME, Tag::Long((1 << 32) + 7))]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::None, 7));
+        // Not a number, or a fuel level past `FuelType`: none.
+        let b = read(&[
+            (FUEL_LEVEL, Tag::String("1".into())),
+            (BURN_TIME, Tag::Int(5)),
+        ]);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::None, 5));
+        assert_eq!(read(&[(FUEL_LEVEL, Tag::Int(3))]).fuel, burner::Fuel::None);
+        // `isCreative`: its block's heat, the fuel not kept; `getBoolean` reads the low byte.
+        let b = read(&[
+            (IS_CREATIVE, Tag::Byte(1)),
+            (FUEL_LEVEL, Tag::Int(1)),
+            (BURN_TIME, Tag::Int(300)),
+        ]);
+        assert_eq!(
+            (b.creative, b.fuel, b.remaining),
+            (Some(Heat::Kindled), burner::Fuel::None, 0)
+        );
+        assert_eq!(read(&[(IS_CREATIVE, Tag::Int(256))]).creative, None);
+        assert_eq!(
+            read_burner(&tag(&[(IS_CREATIVE, Tag::Byte(1))]), None).creative,
+            Some(Heat::Smouldering)
+        );
+    }
+
+    /// `load_entity` on a placed burner: Create's keys feed it (it burns), and a creative one
+    /// takes the heat its block shows.
+    #[test]
+    fn a_placed_burner_loads_create_s_keys() {
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        const SEETHING: &str = "create:blaze_burner[blaze=seething,facing=north]";
+        isolated_assembly(
+            "glue::processing::persist::tests::a_placed_burner_loads_create_s_keys",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SEETHING, 0)], |_| {});
+                with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let seething = s.state(SEETHING);
+                    assert!(s.level().set_state(pos, seething, update_all()));
+                    let fed = tag(&[(FUEL_LEVEL, Tag::Int(1)), (BURN_TIME, Tag::Int(300))]);
+                    load_entity(0, pos, Block::BlazeBurner, &fed);
+                    let (b, burning) =
+                        with_world(|w| (w.dims[0].burners[&pos], w.dims[0].burning.contains(&pos)))
+                            .unwrap();
+                    assert_eq!(
+                        (b.fuel, b.remaining, burning),
+                        (burner::Fuel::Normal, 300, true)
+                    );
+                    load_entity(
+                        0,
+                        pos,
+                        Block::BlazeBurner,
+                        &tag(&[(IS_CREATIVE, Tag::Byte(1))]),
+                    );
+                    let b = with_world(|w| w.dims[0].burners[&pos]).unwrap();
+                    assert_eq!(b.creative, Some(Heat::Seething));
+                    // Saved back as Create writes it.
+                    let mut out = Entities::default();
+                    save_entities(0, [0, 0], &mut out);
+                    assert_eq!(out[&pos], tag(&[(IS_CREATIVE, Tag::Byte(1))]));
+                });
+            },
+        );
+    }
+
+    /// `BlazeBurnerBlockEntity.tick` after a read: normal fuel shows its heat on the block at the
+    /// next tick, special fuel leaves the block until it ends, a burner without fuel smoulders,
+    /// a creative one keeps its block, and an empty one reads nothing.
+    #[test]
+    fn a_burner_s_tick_shows_what_it_read_as_create_s_does() {
+        use crate::glue::processing::basin::tick_burners;
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        const STATES: [(&str, u16); 5] = [
+            ("create:blaze_burner[blaze=none,facing=north]", 0),
+            ("create:blaze_burner[blaze=smouldering,facing=north]", 1),
+            ("create:blaze_burner[blaze=fading,facing=north]", 2),
+            ("create:blaze_burner[blaze=kindled,facing=north]", 3),
+            ("create:blaze_burner[blaze=seething,facing=north]", 4),
+        ];
+        isolated_assembly(
+            "glue::processing::persist::tests::a_burner_s_tick_shows_what_it_read_as_create_s_does",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &STATES, |_| {});
+                with_test_world(world, || {
+                    let heat =
+                        |s: &mut TestServer, pos| s.level().info(pos).and_then(|(_, i)| i.heat);
+                    let fed = |fuel: i32, time: i32| {
+                        tag(&[(FUEL_LEVEL, Tag::Int(fuel)), (BURN_TIME, Tag::Int(time))])
+                    };
+                    let cases = [
+                        (1, fed(1, 3000), Heat::Kindled, Heat::Kindled),
+                        (4, fed(2, 3000), Heat::Seething, Heat::Smouldering),
+                        (4, fed(0, 0), Heat::Smouldering, Heat::Smouldering),
+                        (
+                            3,
+                            tag(&[(IS_CREATIVE, Tag::Byte(1))]),
+                            Heat::Kindled,
+                            Heat::Kindled,
+                        ),
+                        (0, fed(1, 3000), Heat::None, Heat::None),
+                    ];
+                    let mut placed = Vec::new();
+                    for (x, (state, data, _, _)) in cases.iter().enumerate() {
+                        let pos = [2 * x as i32, 64, 0];
+                        let state = s.state(STATES[*state].0);
+                        assert!(s.level().set_state(pos, state, update_all()));
+                        load_entity(0, pos, Block::BlazeBurner, data);
+                        placed.push(pos);
+                    }
+                    // A command set them, and they read their data.
+                    tick_burners(&mut s.level());
+                    for (pos, (_, _, after, _)) in placed.iter().zip(&cases) {
+                        assert_eq!(heat(&mut s, *pos), Some(*after), "{pos:?}");
+                    }
+                    // The kindled block with special fuel set to smouldering stays so.
+                    let smouldering = s.state(STATES[1].0);
+                    assert!(s.level().set_state(placed[1], smouldering, update_all()));
+                    tick_burners(&mut s.level());
+                    assert_eq!(heat(&mut s, placed[1]), Some(Heat::Smouldering));
+                    for (pos, (_, _, _, later)) in placed.iter().zip(&cases) {
+                        assert_eq!(heat(&mut s, *pos), Some(*later), "{pos:?}");
+                    }
+                    assert!(with_world(|w| !w.dims[0].burners.contains_key(&placed[4])).unwrap());
+                });
+            },
+        );
+    }
+
+    /// A burner the port saved before it took Create's keys (`BurnerState`) reads as it was,
+    /// unless Create's keys are there too (a `/data merge` onto it).
+    #[test]
+    fn a_burner_saved_by_an_older_port_reads_back() {
+        let old = |fuel: i32, remaining: i32| {
+            (
+                OLD_BURNER,
+                Tag::Compound(tag(&[
+                    ("Fuel", Tag::Int(fuel)),
+                    ("Remaining", Tag::Int(remaining)),
+                ])),
+            )
+        };
+        let b = read_burner(&tag(&[old(1, 900)]), None);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::Normal, 900));
+        let b = read_burner(&tag(&[old(CREATIVE_BURNER, 4)]), Some(Heat::Kindled));
+        assert_eq!(b.creative, Some(Heat::Seething));
+        let b = read_burner(&tag(&[old(1, 900), (BURN_TIME, Tag::Int(20))]), None);
+        assert_eq!((b.fuel, b.remaining), (burner::Fuel::None, 20));
+    }
 
     /// A mixer mid-cycle reads back `Running`, `Ticks` and `NeedsUpdate`: what Create saves.
     /// Not saved: a reloaded mixer works its processing time out again, for a recipe it looks

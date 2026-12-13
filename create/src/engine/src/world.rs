@@ -347,11 +347,11 @@ pub struct Dimension {
     /// removal to spill (`CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`).
     pub removed_inventories: HashMap<[i32; 3], Vec<crate::processing::Slot>>,
     crusher_saved: HashMap<[i32; 3], crate::crusher::Crusher>,
-    /// Blaze burners' fuel, the burning ones (the only ones that tick), and fuel saved with a
-    /// column waiting for its burner.
+    /// Blaze burners' fuel (a lit one's block entity: an empty one has none), the burning ones
+    /// (the only ones that tick), and fuel saved with a column waiting for its burner.
     pub burners: HashMap<[i32; 3], crate::burner::Burner>,
     pub burning: Vec<[i32; 3]>,
-    /// Burners whose block changed: their heat is checked against their fuel's in the next tick
+    /// Burners whose block changed or that read data: one without fuel smoulders in the next tick
     /// (`BlazeBurnerBlockEntity.tick`'s `updateBlockState`, which a burner set by a command meets).
     pub burner_checks: Vec<[i32; 3]>,
     /// Straight tracks that were placed: they look for a portal beside them in the next tick
@@ -1736,7 +1736,12 @@ impl CreateWorld {
             d.mixers
                 .insert(pos, d.mixer_saved.remove(&pos).unwrap_or_default());
         }
-        if block == Block::BlazeBurner && !d.burners.contains_key(&pos) {
+        // `BlazeBurnerBlock.newBlockEntity`: an empty burner (`blaze=none`) has none, so what was
+        // saved with it is not read; one lit later gets a new one then. One put out keeps its
+        // own, as the block stays the same.
+        if block == Block::BlazeBurner && info.heat == Some(crate::fan::Heat::None) {
+            d.burner_saved.remove(&pos);
+        } else if block == Block::BlazeBurner && !d.burners.contains_key(&pos) {
             let b = d.burner_saved.remove(&pos).unwrap_or_default();
             if b.burning() {
                 d.burning.push(pos);
@@ -5178,12 +5183,22 @@ impl CreateWorld {
     }
 
     /// `BlazeBurnerBlockEntity.read`: a placed burner takes `fuelLevel`, `burnTimeRemaining` and
-    /// `isCreative` at once, keeping its lazy tick and `stockKeeper`, and its block shows the
-    /// heat it gives at its next tick (`tick` → `updateBlockState`).
+    /// `isCreative` at once, keeping its lazy tick and `stockKeeper`; its next tick shows its
+    /// heat on its block if Create's would (`tick` → `updateBlockState`).
     pub fn read_burner(&mut self, dim: usize, pos: [i32; 3], saved: crate::burner::Burner) {
+        let empty = self.dims[dim]
+            .states
+            .get(&pos)
+            .and_then(|s| self.table.get(*s))
+            .is_some_and(|(b, info)| {
+                b == Block::BlazeBurner && info.heat == Some(crate::fan::Heat::None)
+            });
         let d = &mut self.dims[dim];
         let Some(live) = d.burners.get_mut(&pos) else {
-            d.burner_saved.insert(pos, saved);
+            // An empty burner has no block entity to read it (`newBlockEntity`).
+            if !empty {
+                d.burner_saved.insert(pos, saved);
+            }
             return;
         };
         live.fuel = saved.fuel;
@@ -5529,10 +5544,12 @@ impl CreateWorld {
         true
     }
 
-    /// One tick of the burning burners: those whose heat changed, with the new heat. A burner
+    /// One tick of the burning burners: those whose tick sets their block's heat
+    /// (`updateBlockState`), with that heat, for their block to show if it doesn't. A burner
     /// whose fuel ran out leaves the list.
     pub fn tick_burners(&mut self, dim: usize) -> Vec<([i32; 3], crate::fan::Heat)> {
         let d = &mut self.dims[dim];
+        let mut shown = Vec::new();
         let mut changed = Vec::new();
         let burners = &mut d.burners;
         d.burning.retain(|pos| {
@@ -5540,16 +5557,16 @@ impl CreateWorld {
                 return false;
             };
             let before = b.heat();
-            b.tick();
+            if b.tick() {
+                shown.push((*pos, b.heat()));
+            }
             if b.heat() != before {
-                changed.push((*pos, b.heat()));
+                changed.push((pos[0] >> 4, pos[2] >> 4));
             }
             b.burning()
         });
-        for (p, _) in &changed {
-            d.unsaved.push((p[0] >> 4, p[2] >> 4));
-        }
-        changed
+        d.unsaved.extend(changed);
+        shown
     }
 
     /// The slots of the block at `pos` changed: the detectors looking at it (or at another
@@ -5916,7 +5933,8 @@ impl CreateWorld {
         self.dims[dim].burner_saved.extend(saved);
     }
 
-    /// The burners of a column with fuel or a creative heat, to save.
+    /// The burners of a column, to save: each writes its fuel or that it is creative
+    /// (`BlazeBurnerBlockEntity.write`), one without fuel too.
     pub fn column_burners(
         &self,
         dim: usize,
@@ -5926,7 +5944,7 @@ impl CreateWorld {
         let mut out: Vec<_> = self.dims[dim]
             .burners
             .iter()
-            .filter(|(p, b)| (p[0] >> 4, p[2] >> 4) == (cx, cz) && b.saved())
+            .filter(|(p, _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
             .map(|(p, b)| (*p, *b))
             .collect();
         out.sort_by_key(|(p, _)| *p);
@@ -16306,6 +16324,34 @@ mod tests {
         );
         assert!(live.stock_keeper);
         assert_eq!(live.lazy, lazy);
+    }
+
+    #[test]
+    fn an_empty_burner_has_no_block_entity_until_lit() {
+        let (at, mut w) = ([0, 8, 0], basin_world());
+        let fed = crate::burner::Burner {
+            fuel: crate::burner::Fuel::Normal,
+            remaining: 90,
+            ..Default::default()
+        };
+        // `newBlockEntity` is null for `blaze=none`: what was saved with it is not read, placed
+        // first or loaded first.
+        w.block_changed(0, at, 0, COLD_BURNER);
+        w.read_burner(0, at, fed);
+        assert!(!w.dims[0].burners.contains_key(&at));
+        assert!(w.dims[0].burning.is_empty());
+        let pending = [0, 8, 2];
+        w.read_burner(0, pending, fed);
+        w.block_changed(0, pending, 0, COLD_BURNER);
+        assert!(!w.dims[0].burners.contains_key(&pending));
+        assert!(!w.dims[0].burner_saved.contains_key(&pending));
+        // Lit, it gets a new block entity, without fuel.
+        w.block_changed(0, at, COLD_BURNER, BURNER);
+        assert_eq!(w.dims[0].burners[&at].fuel, crate::burner::Fuel::None);
+        // Put out, the block stays the same, so it keeps it.
+        w.dims[0].burners.get_mut(&at).unwrap().remaining = 7;
+        w.block_changed(0, at, BURNER, COLD_BURNER);
+        assert_eq!(w.dims[0].burners[&at].remaining, 7);
     }
 
     #[test]
