@@ -1,7 +1,7 @@
 //! Create's block shapes as colliders (`Level.clip` with `ClipContext.Block.COLLIDER`): the
-//! boxes a ray flies through, ported from `AllShapes` and the blocks' own `getShape` (no block
-//! of Create's overrides `getCollisionShape` but the belt, whose collision shape for an empty
-//! `CollisionContext` is its shape). Boxes are in block units; they may reach past the block
+//! boxes a ray flies through, ported from `AllShapes` and the blocks' own `getShape` (a belt's
+//! collision shape for an empty `CollisionContext` is its shape too; a track has its own,
+//! [`track_collision`]). Boxes are in block units; they may reach past the block
 //! they belong to, as Create's shapes do.
 //!
 //! The game reads the same boxes from its own level (`Level.getBlockCollisions`, the host's
@@ -12,6 +12,7 @@
 use crate::Block;
 use crate::kinetics::{Axis, Dir};
 use crate::parts::StateInfo;
+use crate::track::TrackShape;
 
 /// A box in block units.
 type Aabb = [f64; 6];
@@ -291,6 +292,127 @@ fn casing(seg: &crate::belt::Segment) -> Vec<Aabb> {
     }
 }
 
+/// `VoxelShaper.forHorizontal(SOUTH)`'s shape for `facing`.
+fn from_south(boxes: &[Aabb], facing: Dir) -> Vec<Aabb> {
+    let quarter = match facing {
+        Dir::East => 1,
+        Dir::North => 2,
+        Dir::West => 3,
+        _ => 0,
+    };
+    boxes.iter().map(|b| turned_y(*b, quarter)).collect()
+}
+
+/// `TrackVoxelShapes.orthogonal`.
+pub const TRACK_ORTHO: Aabb = px(-14.0, 0.0, 0.0, 30.0, 4.0, 16.0);
+
+/// `TrackVoxelShapes.diagonal`: Create's union of shifted squares, cut at both ends, as the
+/// boxes left of it.
+fn track_diagonal() -> Vec<Aabb> {
+    let square = |off: f64| px(off, 0.0, off, 16.0 + off, 4.0, 16.0 + off);
+    let mut boxes: Vec<Aabb> = (-4..=4).map(|i| square(f64::from(i) * 2.0)).collect();
+    for off in [10.0, 12.0] {
+        boxes.extend([
+            px(off, 0.0, off, 20.0, 4.0, 16.0 + off),
+            px(off, 0.0, off, 16.0 + off, 4.0, 20.0),
+            px(-4.0, 0.0, -off, 16.0 - off, 4.0, 16.0 - off),
+            px(-off, 0.0, -4.0, 16.0 - off, 4.0, 16.0 - off),
+        ]);
+    }
+    boxes
+}
+
+/// `TrackBlock.getFullShape`: a track's outline, also its `getInteractionShape`.
+pub fn track_outline(shape: TrackShape) -> Vec<Aabb> {
+    use TrackShape as T;
+    let ortho = |facing| from_south(&[TRACK_ORTHO], facing);
+    let long = |facing| from_south(&[px(-14.0, 0.0, 0.0, 30.0, 4.0, 24.0)], facing);
+    let diagonal = |facing| from_south(&track_diagonal(), facing);
+    // `TrackVoxelShapes.ascending`.
+    let ascending = |facing| {
+        let steps: Vec<Aabb> = (0..7)
+            .map(|i| f64::from(i) * 2.0)
+            .map(|off| px(-14.0, off, off, 30.0, 4.0 + off, 4.0 + off))
+            .collect();
+        from_south(&steps, facing)
+    };
+    match shape {
+        T::Ae => ascending(Dir::East),
+        T::Aw => ascending(Dir::West),
+        T::An => ascending(Dir::North),
+        T::As => ascending(Dir::South),
+        T::CrD => [diagonal(Dir::South), diagonal(Dir::East)].concat(),
+        T::CrNdx => [diagonal(Dir::South), ortho(Dir::East)].concat(),
+        T::CrNdz => [diagonal(Dir::South), ortho(Dir::South)].concat(),
+        T::CrO => [ortho(Dir::South), ortho(Dir::East)].concat(),
+        T::CrPdx => [diagonal(Dir::East), ortho(Dir::East)].concat(),
+        T::CrPdz => [diagonal(Dir::East), ortho(Dir::South)].concat(),
+        T::Nd => diagonal(Dir::South),
+        T::Pd => diagonal(Dir::East),
+        T::Xo => ortho(Dir::East),
+        T::Zo => ortho(Dir::South),
+        T::Te => long(Dir::East),
+        T::Tw => long(Dir::West),
+        T::Ts => long(Dir::South),
+        T::Tn => long(Dir::North),
+        T::None => vec![px(0.0, 0.0, 0.0, 16.0, 4.0, 16.0)],
+    }
+}
+
+/// `TrackBlock.getCollisionShape`: nothing on a ramp, else `TRACK_COLLISION`.
+pub fn track_collision(shape: TrackShape) -> Vec<Aabb> {
+    match shape {
+        TrackShape::Ae | TrackShape::Aw | TrackShape::An | TrackShape::As => Vec::new(),
+        _ => vec![px(0.0, 0.0, 0.0, 16.0, 2.0, 16.0)],
+    }
+}
+
+/// `Block.isFaceFull`: whether the part of `boxes` on the block's `face` is exactly the face.
+pub fn face_full(boxes: &[Aabb], face: Dir) -> bool {
+    let (axis, positive) = match face {
+        Dir::West => (0, false),
+        Dir::East => (0, true),
+        Dir::Down => (1, false),
+        Dir::Up => (1, true),
+        Dir::North => (2, false),
+        Dir::South => (2, true),
+    };
+    let plane = if positive { 1.0 - 1.0e-7 } else { 1.0e-7 };
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let on_face: Vec<[f64; 4]> = boxes
+        .iter()
+        .filter(|b| b[axis] <= plane && plane < b[axis + 3])
+        .map(|b| [b[u], b[v], b[u + 3], b[v + 3]])
+        .collect();
+    if on_face
+        .iter()
+        .any(|r| r[0] < -1.0e-7 || r[1] < -1.0e-7 || r[2] > 1.0 + 1.0e-7 || r[3] > 1.0 + 1.0e-7)
+    {
+        return false;
+    }
+    let cuts = |lo: usize| {
+        let mut c: Vec<f64> = on_face.iter().flat_map(|r| [r[lo], r[lo + 2]]).collect();
+        c.extend([0.0, 1.0]);
+        c.sort_by(f64::total_cmp);
+        c.dedup_by(|a, b| *a - *b <= 1.0e-7);
+        c
+    };
+    let (us, vs) = (cuts(0), cuts(1));
+    let middles = |c: &[f64]| {
+        c.windows(2)
+            .map(|w| (w[0] + w[1]) / 2.0)
+            .collect::<Vec<_>>()
+    };
+    let vs = middles(&vs);
+    middles(&us).iter().all(|x| {
+        vs.iter().all(|y| {
+            on_face
+                .iter()
+                .any(|r| r[0] < *x && *x < r[2] && r[1] < *y && *y < r[3])
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,5 +687,106 @@ mod tests {
                 [1.0, 8.0, 3.0, 15.0, 16.0, 13.0],
             ]
         );
+    }
+
+    /// Whether `boxes` hold the point, in pixels.
+    fn holds(boxes: &[Aabb], p: [f64; 3]) -> bool {
+        boxes
+            .iter()
+            .any(|b| (0..3).all(|i| b[i] < p[i] / 16.0 && p[i] / 16.0 < b[i + 3]))
+    }
+
+    #[test]
+    fn tracks_take_create_s_outlines() {
+        // `TrackVoxelShapes.diagonal`, operation by operation.
+        let diagonal = |x: f64, z: f64| {
+            let square = |off: f64| off < x && x < 16.0 + off && off < z && z < 16.0 + off;
+            let mut held = (-6..=6).any(|i| square(f64::from(i) * 2.0));
+            held &= !square(20.0) && !square(-20.0);
+            held || square(8.0) || square(-8.0)
+        };
+        let z_track = |x: f64, z: f64| -14.0 < x && x < 30.0 && 0.0 < z && z < 16.0;
+        let x_track = |x: f64, z: f64| z_track(z, x);
+        let nd = |x: f64, z: f64| diagonal(x, z);
+        let pd = |x: f64, z: f64| diagonal(16.0 - x, z);
+        let flat = |shape: TrackShape, x: f64, z: f64| match shape {
+            TrackShape::Zo => z_track(x, z),
+            TrackShape::Xo => x_track(x, z),
+            TrackShape::Nd => nd(x, z),
+            TrackShape::Pd => pd(x, z),
+            TrackShape::CrO => z_track(x, z) || x_track(x, z),
+            TrackShape::CrD => nd(x, z) || pd(x, z),
+            TrackShape::CrNdx => nd(x, z) || x_track(x, z),
+            TrackShape::CrNdz => nd(x, z) || z_track(x, z),
+            TrackShape::CrPdx => pd(x, z) || x_track(x, z),
+            TrackShape::CrPdz => pd(x, z) || z_track(x, z),
+            TrackShape::Ts => -14.0 < x && x < 30.0 && 0.0 < z && z < 24.0,
+            TrackShape::Tn => -14.0 < x && x < 30.0 && -8.0 < z && z < 16.0,
+            TrackShape::Te => -14.0 < z && z < 30.0 && 0.0 < x && x < 24.0,
+            TrackShape::Tw => -14.0 < z && z < 30.0 && -8.0 < x && x < 16.0,
+            TrackShape::None => 0.0 < x && x < 16.0 && 0.0 < z && z < 16.0,
+            TrackShape::Ae | TrackShape::Aw | TrackShape::An | TrackShape::As => false,
+        };
+        let cells = || (-16..32).map(|i| f64::from(i) + 0.5);
+        for shape in TrackShape::ALL {
+            let boxes = track_outline(shape);
+            let ramp = matches!(
+                shape,
+                TrackShape::Ae | TrackShape::Aw | TrackShape::An | TrackShape::As
+            );
+            assert_eq!(track_collision(shape).is_empty(), ramp, "{shape:?}");
+            for x in cells() {
+                for z in cells() {
+                    for y in cells() {
+                        // How far up the ramp, for a ramp.
+                        let (along, across) = match shape {
+                            TrackShape::As => (z, x),
+                            TrackShape::An => (16.0 - z, x),
+                            TrackShape::Ae => (x, z),
+                            _ => (16.0 - x, z),
+                        };
+                        let expected = if ramp {
+                            -14.0 < across
+                                && across < 30.0
+                                && (0..7).map(|i| f64::from(i) * 2.0).any(|off| {
+                                    off < along && along < off + 4.0 && off < y && y < off + 4.0
+                                })
+                        } else {
+                            0.0 < y && y < 4.0 && flat(shape, x, z)
+                        };
+                        assert_eq!(holds(&boxes, [x, y, z]), expected, "{shape:?} {x} {y} {z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_face_covered_exactly_is_full() {
+        let block = px(0.0, 0.0, 0.0, 16.0, 16.0, 16.0);
+        let halves = [
+            px(0.0, 0.0, 0.0, 8.0, 16.0, 16.0),
+            px(8.0, 4.0, 0.0, 16.0, 16.0, 16.0),
+        ];
+        for face in [
+            Dir::Up,
+            Dir::Down,
+            Dir::North,
+            Dir::South,
+            Dir::East,
+            Dir::West,
+        ] {
+            assert!(face_full(&[block], face), "{face:?}");
+            assert!(!face_full(&[], face), "{face:?}");
+        }
+        assert!(face_full(&halves, Dir::Up));
+        assert!(!face_full(&halves, Dir::Down));
+        let slab = [px(0.0, 0.0, 0.0, 16.0, 8.0, 16.0)];
+        assert!(face_full(&slab, Dir::Down) && !face_full(&slab, Dir::Up));
+        let wide = [px(-1.0, 0.0, 0.0, 16.0, 16.0, 16.0)];
+        assert!(!face_full(&wide, Dir::Up), "past the block is not the face");
+        for shape in TrackShape::ALL {
+            assert!(!face_full(&track_collision(shape), Dir::Up), "{shape:?}");
+        }
     }
 }

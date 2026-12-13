@@ -9,6 +9,7 @@ pub mod bearing;
 pub mod belt;
 pub mod belt_connector;
 pub mod bezier;
+pub mod big_outline;
 pub mod block_entity;
 mod block_entity_order;
 pub mod block_use;

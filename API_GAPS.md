@@ -237,6 +237,14 @@ API, and remove it once the API has it and the port uses it.
   hook, so a copy of a block placed by hand can start empty, and one of a block placed with data or loaded from disk can
   carry what it held then. Stock links, tickers, requesters and gauges keep the game's data up to date themselves
   (`Subsystem::copied`), at the price of sending their clients each change. sunrise-org/sunrise#8339.
+- **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
+  the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
+  depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision
+  shape instead. Still wrong: what vanilla itself puts on or against such a block (inferred from the same answer, not
+  tried), and the port's other callers that still take Sunrise's answer (pipes, girders, ladders, scaffolding, chutes,
+  tunnels, gauges and others).
+  Create uses: vanilla's `getBlockSupportShape`, the collision shape unless overridden
+  ([`TrackBlock.java:178-183`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/trains/track/TrackBlock.java#L178-L183)). sunrise-org/sunrise#5518.
 
 ## Client
 

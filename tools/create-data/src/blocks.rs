@@ -922,32 +922,17 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
             Some(by_facing(&[[0., 5., 0., 16., 10., 16.]])),
             own(&[("facing", facing)]),
         ),
-        // TrackBlock: its own shapes (TrackShape), drawn by its blockstate's models; collision
-        // as Create's (AllShapes.TRACK_COLLISION, none on a slope), used for the outline too.
-        "track" => {
-            let flat = json!([[0.0, 0.0, 0.0, 1.0, 0.125, 1.0]]);
-            // The default first (TrackBlock's default state is ZO).
-            let shapes = [
-                "zo", "none", "xo", "pd", "nd", "an", "as", "ae", "aw", "tn", "ts", "te", "tw",
-                "cr_o", "cr_d", "cr_pdx", "cr_pdz", "cr_ndx", "cr_ndz",
-            ];
-            let values: Map<String, Value> = shapes
-                .iter()
-                .map(|s| {
-                    let boxes = if matches!(*s, "an" | "as" | "ae" | "aw") {
-                        json!([])
-                    } else {
-                        flat.clone()
-                    };
-                    (s.to_string(), boxes)
-                })
-                .collect();
-            (
-                "minecraft:iron_block",
-                Some(json!({ "property": "shape", "values": values })),
-                own(&[("shape", &shapes), ("turn", bools), ("waterlogged", bools)]),
-            )
-        }
+        // TrackBlock: its own shapes (TrackShape), drawn by its blockstate's models;
+        // `getFullShape` for the outline, its collision below.
+        "track" => (
+            "minecraft:iron_block",
+            Some(track_shapes(&TRACK_SHAPES).0),
+            own(&[
+                ("shape", &TRACK_SHAPES),
+                ("turn", bools),
+                ("waterlogged", bools),
+            ]),
+        ),
         // FunnelBlock: facing (away from the inventory it is on), `extracting`, `powered`;
         // AllShapes.FUNNEL_FLOOR turned to its facing: the half against the inventory.
         "andesite_funnel" | "brass_funnel" => (
@@ -1335,6 +1320,12 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
         ),
     })
 }
+
+/// `TrackShape`'s names, the default state's (ZO) first.
+const TRACK_SHAPES: [&str; 19] = [
+    "zo", "none", "xo", "pd", "nd", "an", "as", "ae", "aw", "tn", "ts", "te", "tw", "cr_o", "cr_d",
+    "cr_pdx", "cr_pdz", "cr_ndx", "cr_ndz",
+];
 
 /// `DyeColor`'s names, in its order.
 pub const DYES: [&str; 16] = [
@@ -4052,6 +4043,14 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
         // not riding the belt; the glue answers the whole outline to no entity and passengers.
         doc.insert("collision_shapes".into(), crate::shapes::belt_shapes().1);
     }
+    if b.name == "track" {
+        // TrackBlock.getCollisionShape: TRACK_COLLISION, nothing on a ramp.
+        let collision = crate::shapes::track_shapes(&TRACK_SHAPES).1;
+        doc.insert(
+            "collision_shapes".into(),
+            fork_shapes(template, &default, &collision),
+        );
+    }
     if b.name == "factory_gauge" {
         // FactoryPanelBlockEntity.getShape publishes the active panels.
         doc.insert("shapes_from_block_entity".into(), json!(true));
@@ -4545,6 +4544,58 @@ mod tests {
                     .unwrap()
                     .contains("owner's template-data decision")
             }));
+        }
+    }
+
+    #[test]
+    fn only_blocks_create_gives_no_shape_have_no_outline() {
+        fn empty(shape: &Value) -> bool {
+            shape["default"].as_array().is_some_and(Vec::is_empty)
+                || shape["values"].as_object().is_some_and(|values| {
+                    values
+                        .values()
+                        .any(|boxes| boxes.as_array().is_some_and(Vec::is_empty))
+                })
+        }
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create/data/create/sunrise/block");
+        let mut without: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                empty(&doc["shapes"])
+            })
+            .map(|path| path.file_stem().unwrap().to_str().unwrap().to_string())
+            .collect();
+        without.sort();
+        // `FakeTrackBlock.getShape` and `MinecartAnchorBlock.getShape` are `Shapes.empty()`.
+        // `CrushingWheelControllerBlock` has no `getShape`, so its cube stops clicks in Create,
+        // undrawn (it is air); the port lets them through.
+        assert_eq!(
+            without,
+            ["crushing_wheel_controller", "fake_track", "minecart_anchor"]
+        );
+    }
+
+    #[test]
+    fn a_ramp_of_track_has_an_outline_and_no_collision() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../create/data/create/sunrise/block/track.json");
+        let doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        for shape in TRACK_SHAPES {
+            let outline = doc["shapes"]["values"][shape].as_array().unwrap();
+            let collision = &doc["collision_shapes"]["values"][shape];
+            assert!(!outline.is_empty(), "{shape}");
+            if ["an", "as", "ae", "aw"].contains(&shape) {
+                assert_eq!(*collision, json!([]), "{shape}");
+            } else {
+                assert_eq!(
+                    *collision,
+                    json!([[0.0, 0.0, 0.0, 1.0, 0.125, 1.0]]),
+                    "{shape}"
+                );
+            }
         }
     }
 

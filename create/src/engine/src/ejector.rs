@@ -658,7 +658,7 @@ pub fn clip(
 /// would only enter past its end. The entry is the last near plane crossed (the greatest per
 /// axis), its axis's face the one hit; ties keep the earliest axis, as `getDirection`'s
 /// insertion order (x, then y, then z) does. Axes within `1e-7` of zero never enter.
-fn box_clip(from: [f64; 3], d: [f64; 3], b: &[f64; 6]) -> Option<(f64, Dir)> {
+pub(crate) fn box_clip(from: [f64; 3], d: [f64; 3], b: &[f64; 6]) -> Option<(f64, Dir)> {
     const EPS: f64 = 1.0e-7;
     let mut entry = f64::NEG_INFINITY;
     let mut exit = f64::INFINITY;

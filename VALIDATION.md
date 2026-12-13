@@ -9,6 +9,64 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Tracks beside tracks, and ramps that can be picked (branch `fix/track-ramps`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Release `0.2.0` | Main (`3c737af1`) | Now |
+|---|---|---|---|
+| `AllBlocks.java` track, `noOcclusion` | The ground under a track is not drawn: a hole | Right since #834 | Right |
+| `TrackBlock.java:178-183`: a track ramps up to a neighbour whose top is sturdy, under no sturdy bottom | A track in front of or behind a track becomes a ramp | The same | It lies flat. The same function on both. Logged on main only: `block_face_sturdy` said the neighbouring track's top is sturdy, as it does for the iron block a track is declared from (API_GAPS.md). A mod's block is now judged by its collision shape |
+| `TrackBlock.getFullShape`, `getCollisionShape` (`:478-540`) | The collision shape was the outline too: the middle block of a flat track, and nothing on a ramp, so it could not be looked at, broken or wrenched | The same | Create's outline for each shape, and the collision apart |
+| `BigOutlines.pick`: an outline past its block's own cell is picked too | Only within the cell | The same | Ported for tracks |
+| `getStateForPlacement` runs on both sides | Server only, after the block was placed | The same | Both sides, by the same rule |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (690 glue tests. New: a track ramps up to a full block, vanilla or a mod's, on each of the four sides, and lies flat beside a track, a ramp and a depot. It fails when a mod's block takes Sunrise's answer) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1542 + 1. New: the track outlines against the Java's formulas, which face of a shape is full, `BigOutlines.pick`) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo-sunrise-mod-814d486 check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check`; `compile` leaves `create/data` as committed | Pass (69. New: a ramp has an outline and no collision, and only the listed blocks have no outline. Both fail with main's `track.json`) |
+
+In game, headless (`hz814.sh`, `HZ_ID=trackramp`), the mod staged by `cargo-sunrise-mod-814d486 run`. Tracks
+were placed, broken and wrenched with the mouse. Single player and the dedicated server (one player) gave the same.
+
+| Check | `0.2.0` and main, single player | This branch, single player and dedicated server |
+|---|---|---|
+| A track, then one in front and one behind, looking north, south, east and west | A ramp, all eight | Flat, all eight |
+| A click on the ground just beside a track | not compared | It meets the track's outline, as Create's is as wide, so it selects the track |
+| A track against a stone block on each of the four sides | not compared | A ramp to that side |
+| The crosshair on a ramp | `0.2.0`: goes through it | Meets it, at its rails outside its own block too |
+| That ramp broken by hand in creative and in survival, and taken with the wrench in both, on each side (16) | not possible by crosshair on `0.2.0` | Gone, all 16. By hand: no drop (in survival it needs a pickaxe). Wrench: the track back in survival, nothing in creative |
+| A ramp broken with an iron pickaxe in survival | not run | One track drops and is picked up |
+| A track beside brass casing, andesite casing, a fluid tank, soul sand | not run | A ramp (single player) |
+| Beside a depot, a ramp, a creative motor, and stone with a flat track or stone on top | not run | Flat (single player) |
+| A track selected, then a click beside a depot and beside nothing | not run | Joined by flat track. Beside stone or brass casing it isn't joined: the new end would be a ramp (single player) |
+| Placed and broken three times over at one spot | not run | A ramp each time |
+
+| Also | Result |
+|---|---|
+| The client's block from right after the click, and the server's | No other shape shows before the final one, flat and ramp; the server has the same (dedicated server) |
+| A station bound to a hand-placed ramp | `bound=true`, so the ramp is in the track graph; `false` once it is broken (single player). Its joins to other track were not checked |
+| Flat, diagonal, ramp and crossing tracks over grass, from above, after the chunk was unloaded and loaded (single player) | The grass is drawn under all of them, on main and on this branch |
+| A train from flat track straight onto a ramp, no curve between (single player) | It doesn't go, the same for a ramp set by command. Create's `TrackEdge.canTravelTo` refuses a turn that sharp. On flat track the same train runs |
+
+Other blocks whose declared outline is empty: `fake_track` and `minecart_anchor`, as in Create, and
+`crushing_wheel_controller`. Create gives the last no `getShape`, so there its undrawn cube stops clicks; here they go
+through. Not changed.
+
+Found beside it, the same on main from a copy of the same world, not changed here: a train whose track was removed stays
+in the railway without a place. When track is laid there again it is back on it, but not drawn, and right clicks through
+it do nothing with any item.
+
+Not tried: a train over a curve from a ramp; a second player watching; the other callers of `block_face_sturdy`, which
+still take Sunrise's answer (API_GAPS.md). `tools/create-fuzz` was not run. Not ported, so still different from
+Create: `TrackBlockOutline.drawCustomBlockSelection`, which draws a track's selection as one turned box, tinted while
+track is held (diagonal tracks and ramps show the outline of their many boxes instead), and `BigOutlines`
+for the sliding door, chain conveyor and table cloth.
+
 ## Deployers' clicks on the rest of Create's blocks (branch `fix/deployer-clicks`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`. Before, these handlers looked the clicker up among real players

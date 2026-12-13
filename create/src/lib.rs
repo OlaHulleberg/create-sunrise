@@ -348,6 +348,7 @@ impl Hooks for Create {
         event: &mut crate::platform::ClientPickEvent<'_>,
     ) {
         glue::equipment::grip_pick(host, event);
+        glue::trains::curve_pick::pick_outlines(host, event);
         glue::trains::curve_pick::pick(host, event);
     }
 
