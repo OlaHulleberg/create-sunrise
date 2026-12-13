@@ -32,8 +32,25 @@ use glue::{SUBSYSTEMS, persist, states, world};
 #[derive(Default)]
 struct Create;
 
+/// Each subsystem is told a player joined.
+fn joined(host: &mut dyn ServerHost, player: u128) {
+    glue::net::joined(player);
+    glue::clients::joined(&*host, player);
+    glue::schematics::player_logged_in(player);
+    if !world::is_open() {
+        return;
+    }
+    let Some(player) = host.player(player) else {
+        return;
+    };
+    for s in SUBSYSTEMS {
+        s.player_joined(host, player);
+    }
+}
+
 /// Each subsystem is told a player came into a level.
 fn entered_level(host: &mut dyn ServerHost, player: u128) {
+    glue::clients::entered_level(&*host, player);
     if !world::is_open() {
         return;
     }
@@ -109,6 +126,7 @@ impl Hooks for Create {
         persist::clear();
         glue::entity_data::clear();
         glue::net::clear();
+        glue::clients::clear();
         glue::forget_columns();
     }
 
@@ -272,16 +290,7 @@ impl Hooks for Create {
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
-        glue::schematics::player_logged_in(event.player);
-        if !world::is_open() {
-            return;
-        }
-        let Some(player) = host.player(event.player) else {
-            return;
-        };
-        for s in SUBSYSTEMS {
-            s.player_joined(host, player);
-        }
+        joined(host, event.player);
     }
 
     /// `PlayerChangedDimensionEvent`: a portal or a teleport landed the player in another level.

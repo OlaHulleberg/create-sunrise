@@ -885,6 +885,7 @@ impl Subsystem for Stock {
     fn world_closed(&self) {
         STOCK.with_borrow_mut(|s| *s = None);
         shop::reset();
+        keeper::world_closed();
         OWNERS.with_borrow_mut(HashMap::clear);
         DIRTY.set(false);
         LOADED.set(false);

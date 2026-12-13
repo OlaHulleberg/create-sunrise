@@ -29,6 +29,7 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -1123,8 +1124,14 @@ fn is_open(lv: &ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
         .is_some_and(|v| v.contains(&player))
 }
 
-pub(crate) fn player_joined(host: &mut dyn ServerHost, player: PlayerRef) {
-    if !equipped(&*host, player).is_empty() {
+thread_local! {
+    /// The players whose clients have their equipped slots, kept current by [`sync`].
+    static SENT: PerClient<()> = PerClient::default();
+}
+
+/// Sends the equipped slots to a player who joined or came into another level.
+pub(crate) fn player_entered_level(host: &mut dyn ServerHost, player: PlayerRef) {
+    if SENT.with(|s| s.tell(player, &())) && !equipped(&*host, player).is_empty() {
         sync(host, player);
     }
 }
@@ -2169,6 +2176,19 @@ mod tests {
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     const TOOLBOX_ID: &str = "create:toolbox";
+
+    #[test]
+    fn a_client_that_started_over_is_sent_its_equipped_slots_again() {
+        crate::glue::clients::tests::told_again(CHANNEL, |s, p| {
+            let equipped = Compound::from([
+                ("Slot".into(), Tag::Int(1)),
+                ("Pos".into(), Tag::IntArray(vec![4, 5, 6])),
+            ]);
+            let slots = Compound::from([("2".into(), Tag::Compound(equipped))]);
+            s.player_data = Compound::from([(DATA.into(), Tag::Compound(slots))]);
+            player_entered_level(s, p);
+        });
+    }
 
     #[test]
     fn seed_kinds_uses_the_first_occupied_slot_and_never_replaces_a_kind() {

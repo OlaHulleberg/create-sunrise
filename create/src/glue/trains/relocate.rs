@@ -10,6 +10,7 @@ use super::super::server::ServerLevel;
 use super::super::subsystem;
 use super::super::world::with_world;
 use super::railway::{railway_ready, send_trains};
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::platform::{PlayerRef, ServerHost, Text};
 use create_engine::network::Place;
@@ -30,9 +31,9 @@ type Looked = ([i32; 3], [i32; 2]);
 thread_local! {
     static PICKS: RefCell<HashMap<u128, Pick>> = RefCell::new(HashMap::new());
     /// What each picking player was last sent: the track looked at (and the way), or none.
-    static SENT: RefCell<HashMap<u128, Option<Looked>>> = RefCell::new(HashMap::new());
+    static SENT: PerClient<Option<Looked>> = PerClient::default();
     /// The track block each player's crosshair is on, as their client says (`H`).
-    static HOVERS: RefCell<HashMap<u128, [i32; 3]>> = RefCell::new(HashMap::new());
+    static HOVERS: PerClient<[i32; 3]> = PerClient::default();
     /// The client's: the track block it last told of.
     static TOLD: std::cell::Cell<Option<[i32; 3]>> = const { std::cell::Cell::new(None) };
     /// The client's preview: the wheels' places, front first, and whether the train fits.
@@ -44,8 +45,8 @@ pub const CHANNEL: &str = "create:train_relocation";
 
 pub fn forget() {
     PICKS.with_borrow_mut(HashMap::clear);
-    SENT.with_borrow_mut(HashMap::clear);
-    HOVERS.with_borrow_mut(HashMap::clear);
+    SENT.with(PerClient::clear);
+    HOVERS.with(PerClient::clear);
 }
 
 pub fn client_reset() {
@@ -92,13 +93,9 @@ pub fn client_message(player: PlayerRef, data: &[u8]) {
         .iter()
         .map(|c| i32::from_le_bytes(*c))
         .collect();
-    HOVERS.with_borrow_mut(|h| match ints[..] {
-        [x, y, z] => {
-            h.insert(player.uuid(), [x, y, z]);
-        }
-        _ => {
-            h.remove(&player.uuid());
-        }
+    HOVERS.with(|h| match ints[..] {
+        [x, y, z] => h.set(player, [x, y, z]),
+        _ => h.remove(player.uuid()),
     });
 }
 
@@ -107,14 +104,10 @@ pub fn client_message(player: PlayerRef, data: &[u8]) {
 /// given up stops the preview.
 pub fn preview(lv: &mut ServerLevel<'_>) {
     let picks: Vec<(u128, Pick)> = PICKS.with_borrow(|p| p.iter().map(|(k, v)| (*k, *v)).collect());
-    let gone: Vec<u128> = SENT.with_borrow(|s| {
-        s.keys()
-            .filter(|k| !picks.iter().any(|(p, _)| p == *k))
-            .copied()
-            .collect()
-    });
+    let mut gone = SENT.with(PerClient::players);
+    gone.retain(|k| !picks.iter().any(|(p, _)| p == k));
     for uuid in gone {
-        SENT.with_borrow_mut(|s| s.remove(&uuid));
+        SENT.with(|s| s.remove(uuid));
         if let Some(player) = lv.host.player(uuid) {
             crate::glue::net::send_to_player(lv.host, player, CHANNEL, &[]);
         }
@@ -130,7 +123,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         let wrench = crate::glue::items::held(host, player, crate::platform::Hand::Main)
             .is_some_and(|s| s.item().name(host) == "create:wrench");
         let entity = player.entity();
-        let hovered = HOVERS.with_borrow(|h| h.get(&uuid).copied());
+        let hovered = HOVERS.with(|h| h.get(player));
         let aimed = wrench
             .then(|| {
                 let block = hovered?;
@@ -144,10 +137,9 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
             })
             .flatten();
         let key = aimed.map(|(b, w)| (b, w.map(|v| v.signum() as i32)));
-        if SENT.with_borrow(|s| s.get(&uuid) == Some(&key)) {
+        if !SENT.with(|s| s.tell(player, &key)) {
             continue;
         }
-        SENT.with_borrow_mut(|s| s.insert(uuid, key));
         let dim = lv.dim;
         railway_ready();
         let shown = aimed.and_then(|(block, way)| {
@@ -396,4 +388,39 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::TestServer;
+    use super::*;
+    use crate::platform::prelude::*;
+
+    #[test]
+    fn a_client_that_started_over_is_told_its_preview_again() {
+        crate::glue::clients::tests::told_again(CHANNEL, |s, p| {
+            let pick = Pick {
+                dim: 0,
+                train: 1,
+                origin: [0.0; 3],
+            };
+            PICKS.with_borrow_mut(|picks| picks.insert(p.uuid(), pick));
+            preview(&mut s.level());
+        });
+    }
+
+    #[test]
+    fn a_client_that_started_over_looks_at_no_track_yet() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(1);
+        crate::joined(&mut s, 1);
+        let player = s.player(1).unwrap();
+        let message: Vec<u8> = std::iter::once(b'H')
+            .chain([1i32, 2, 3].into_iter().flat_map(i32::to_le_bytes))
+            .collect();
+        client_message(player, &message);
+        assert_eq!(HOVERS.with(|h| h.get(player)), Some([1, 2, 3]));
+        crate::joined(&mut s, 1);
+        assert_eq!(HOVERS.with(|h| h.get(player)), None);
+    }
 }

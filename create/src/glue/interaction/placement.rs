@@ -14,13 +14,13 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
+use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
     ClientHost, DrawContext, Hand, Host, HostBlockStates, ItemKey, PlayerRef, ServerHost,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 pub(super) const CHANNEL: &str = "create:placement";
 
@@ -45,7 +45,7 @@ type Sent = ([i32; 3], String);
 
 thread_local! {
     /// The target and ghost last sent to each player.
-    static SENT: RefCell<HashMap<u128, Option<Sent>>> = RefCell::new(HashMap::new());
+    static SENT: PerClient<Option<Sent>> = PerClient::default();
 }
 
 /// The ghost's state (`withGhostState(blockItem.getBlock().defaultBlockState())`, through the
@@ -102,11 +102,13 @@ fn target(host: &mut dyn ServerHost, player: PlayerRef) -> Option<Sent> {
 /// Each player's tick: their target, sent when it changed.
 pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let now = target(host, player);
-    let key = player.uuid();
-    if SENT.with_borrow(|s| s.get(&key).cloned().unwrap_or(None)) == now {
+    tell(host, player, now);
+}
+
+fn tell(host: &mut dyn ServerHost, player: PlayerRef, now: Option<Sent>) {
+    if !SENT.with(|s| s.tell(player, &now)) {
         return;
     }
-    SENT.with_borrow_mut(|s| s.insert(key, now.clone()));
     let mut out = vec![u8::from(now.is_some())];
     if let Some((at, ghost)) = now {
         for v in at {
@@ -118,7 +120,7 @@ pub(super) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
 }
 
 pub(super) fn world_closed() {
-    SENT.with_borrow_mut(HashMap::clear);
+    SENT.with(PerClient::clear);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -268,4 +270,15 @@ pub(super) fn draw_ghost(
             super::ghost::draw(host, event, g, target, progress);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_that_started_over_is_told_its_target_again() {
+        let now = Some(([1, 2, 3], "create:shaft[axis=x]".to_owned()));
+        crate::glue::clients::tests::told_again(CHANNEL, |s, p| tell(s, p, now.clone()));
+    }
 }

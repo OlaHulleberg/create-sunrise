@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A client that rejoins is told its Create state again (branch `fix/rejoin-client-state`), in game on Dev `814d486`
+
+The server kept what it last told each player until the world closed, but a client drops its copies when it leaves and
+when it changes dimension. What the server keeps per client now ends when the player joins or comes into another
+level (`glue::clients`).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (698 glue tests). New: the mirrors, the addresses nearby, the placement indicator, the train being relocated and the hovered rail, the station markers of maps and the slots equipped from a toolbox are each sent once, again to a player who rejoins within the tick, changes dimension or respawns in another one, not on a respawn in the same one, and never again to a second player who stayed; a new connection gets none of the old one's unsent messages. The tests fail without the fix |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1537 + 1) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (67) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass (173 + 1) |
+
+In game, headless, on a dedicated server: a player with a wand of symmetry in the hotbar and a shaft in hand looks at a
+shaft, beside a stock keeper and a placed clipboard with the address `#Base`. The client's state can't be read as text,
+so both builds had temporary debug lines where the client takes these messages, and screenshots were compared: the
+mirror and the indicator in the world, "Base" suggested at the stock keeper's address box.
+
+| What the client is sent | Main (`3c737af1`; the toolbox rows `18777dea`, a docs change later) | This branch |
+|---|---|---|
+| First join | Mirrors, address, indicator, map markers | The same, and first an empty list of mirrors: main sent none to a player without any |
+| Leaves and rejoins | Only the map markers: no mirror, indicator or "Base" on screen | All four, all on screen |
+| Client killed (`kill -9`), rejoins | Only the map markers | All four |
+| To the Nether | Nothing | Mirrors and map markers |
+| Back to the overworld | Address and indicator | All four |
+| Dies and respawns in the same level (the client keeps its state) | Nothing | Nothing |
+| A second player joins | Nothing to the first | Nothing to the first |
+| A slot equipped from a toolbox, to the Nether (2000 blocks off) and back | Nothing; the slot's frame in the hotbar is gone, though the server still has it equipped | The slots both times; the frame is there |
+| The same player rejoins | The slots | The slots |
+
+The messages dropped when a player joins are the old connection's only: none waited at any of four joins.
+
+Not tried in game: relocating a train; a map with station markers on it (the table sent was empty); rejoining while the
+old connection is still open; a client cut off for falling too far behind, so messages that do wait are dropped in
+unit tests only. `./run.sh fuzz check` was not run.
+
 ## Deployers with any owner, on Create's own blocks (branch `fix/deployer-fake-player`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`:

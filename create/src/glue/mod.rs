@@ -4,6 +4,7 @@
 pub mod addon_parts;
 pub(crate) mod advancements;
 pub mod blocks;
+pub(crate) mod clients;
 pub mod contraptions;
 pub mod copycat;
 pub mod cracks;
