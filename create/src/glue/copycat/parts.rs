@@ -177,7 +177,7 @@ impl BlockPart for CopycatBlock {
         };
         let click = event.click;
         let stack = click.stack?;
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(host, click)?;
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let pos = click.pos;

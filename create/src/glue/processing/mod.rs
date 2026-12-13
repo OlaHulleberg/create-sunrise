@@ -56,7 +56,10 @@ pub use containers::TOOLBOX_TYPE;
 // A deployer riding a contraption (`DeployerMovementBehaviour`) acts and is carried as one in
 // the world does.
 pub(crate) use crafter::crafter_handler_insert;
+pub(crate) use deployer::acting_for;
 pub(crate) use deployer::activate as activate_deployer;
+#[cfg(test)]
+pub(crate) use deployer::as_deployer;
 pub(crate) use deployer::held_stack as deployer_held_stack;
 pub(crate) use deployer::set_held_stack as set_deployer_held;
 pub(crate) use persist::{deployers_from_nbt, deployers_to_nbt};
@@ -996,61 +999,8 @@ fn use_block(
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return crate::platform::Flow::Continue;
     };
-    let Some(player) = lv.host.player(click.player) else {
+    let Some((block, used)) = clicked(&mut lv, click) else {
         return crate::platform::Flow::Continue;
-    };
-    if player.entity().spectator(&*lv.host) == Some(true) {
-        return crate::platform::Flow::Continue;
-    }
-    let pos = click.pos;
-    let Some((block, info)) = lv.info(pos) else {
-        return crate::platform::Flow::Continue;
-    };
-    let main = click.hand == crate::platform::Hand::Main;
-    // A filter slot takes the click first (`ValueSettingsInputHandler`).
-    if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer)
-        && filtering::click(&mut lv, pos, click)
-    {
-        *event.cancellation_result = crate::platform::InteractionResult::Success;
-        return crate::platform::Flow::Cancel;
-    }
-    // `DeployerBlock.useItemOn`: its placement helper first.
-    if block == Block::Deployer
-        && let Some(f) = info.facing
-        && deployer::place_beside(&mut lv, pos, f, click, player)
-    {
-        *event.cancellation_result = crate::platform::InteractionResult::Success;
-        return crate::platform::Flow::Cancel;
-    }
-    // The wrench (`WrenchItem.useOn`, not sneaking): a deployer's front half changes its mode
-    // (`onWrenched`), a crafter's edge joins or parts its input (`EdgeInteractionHandler`).
-    let wrench = click
-        .stack
-        .is_some_and(|s| stacks::id(&*lv.host, s) == "create:wrench");
-    let sneaking = player.entity().is_shift_key_down(&*lv.host) == Some(true);
-    if wrench && !sneaking {
-        let wrenched = match block {
-            Block::Deployer => deployer::wrench_deployer(&mut lv, pos, click.hit.point),
-            Block::MechanicalCrafter => Dir::from_offset(click.hit.face)
-                .is_some_and(|face| crafter::crafter_edge(&mut lv, pos, face, click.hit.point)),
-            _ => false,
-        };
-        if wrenched {
-            *event.cancellation_result = crate::platform::InteractionResult::Success;
-            return crate::platform::Flow::Cancel;
-        }
-    }
-    let used = match block {
-        Block::Millstone => millstone::use_millstone(&mut lv, pos, player, click.stack),
-        Block::Deployer => info
-            .facing
-            .is_some_and(|f| deployer::use_deployer(&mut lv, pos, f, click, player, main)),
-        Block::BlazeBurner => basin::use_burner(&mut lv, pos, player, click.hand, click.stack),
-        Block::LitBlazeBurner => {
-            basin::use_lit_burner(&mut lv, pos, player, click.hand, click.stack)
-        }
-        Block::Basin if main => basin::use_basin(&mut lv, pos, player, click.hand, click.stack),
-        _ => false,
     };
     if used {
         *event.cancellation_result = crate::platform::InteractionResult::Success;
@@ -1060,6 +1010,65 @@ fn use_block(
         *event.use_block = crate::platform::TriState::False;
     }
     crate::platform::Flow::Continue
+}
+
+/// The Create block clicked, and whether it took the click; None for a click on no Create block
+/// or by a spectator.
+pub(super) fn clicked(
+    lv: &mut ServerLevel<'_>,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<(Block, bool)> {
+    let player = super::clicker(&*lv.host, click)?;
+    if player.entity().spectator(&*lv.host) == Some(true) {
+        return None;
+    }
+    let pos = click.pos;
+    let (block, info) = lv.info(pos)?;
+    let main = click.hand == crate::platform::Hand::Main;
+    // A filter slot takes the click first (`ValueSettingsInputHandler`).
+    if matches!(block, Block::Basin | Block::MechanicalSaw | Block::Deployer)
+        && filtering::click(lv, pos, click)
+    {
+        return Some((block, true));
+    }
+    // `DeployerBlock.useItemOn`: its placement helper first.
+    if block == Block::Deployer
+        && let Some(f) = info.facing
+        && deployer::place_beside(lv, pos, f, click, player)
+    {
+        return Some((block, true));
+    }
+    // The wrench (`WrenchItem.useOn`, not sneaking): a deployer's front half changes its mode
+    // (`onWrenched`), a crafter's edge joins or parts its input (`EdgeInteractionHandler`).
+    let wrench = click
+        .stack
+        .is_some_and(|s| stacks::id(&*lv.host, s) == "create:wrench");
+    let sneaking = player.entity().is_shift_key_down(&*lv.host) == Some(true);
+    if wrench && !sneaking {
+        let wrenched = match block {
+            Block::Deployer => deployer::wrench_deployer(lv, pos, click.hit.point),
+            Block::MechanicalCrafter => Dir::from_offset(click.hit.face)
+                .is_some_and(|face| crafter::crafter_edge(lv, pos, face, click.hit.point)),
+            _ => false,
+        };
+        if wrenched {
+            return Some((block, true));
+        }
+    }
+    let used = match block {
+        Block::Millstone => millstone::use_millstone(lv, pos, player, click.stack),
+        Block::Deployer => info
+            .facing
+            .is_some_and(|f| deployer::use_deployer(lv, pos, f, click, player, main)),
+        Block::BlazeBurner => {
+            crate::glue::stock::keeper_burner(lv, pos, player, click.hand, click.stack)
+                || basin::use_burner(lv, pos, player, click.hand, click.stack)
+        }
+        Block::LitBlazeBurner => basin::use_lit_burner(lv, pos, player, click.hand, click.stack),
+        Block::Basin if main => basin::use_basin(lv, pos, player, click.hand, click.stack),
+        _ => false,
+    };
+    Some((block, used))
 }
 
 /// What the processing glue reads of one level.
@@ -1312,6 +1321,7 @@ pub(crate) fn step(pos: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use create_engine::world::{CreateWorld, StateTable};
 
     fn empty_world() -> CreateWorld {
@@ -1361,5 +1371,148 @@ mod tests {
             assert_eq!(removed_deployer(None, pos), None);
             assert_eq!(removed_inventory(None, pos), None);
         });
+    }
+
+    const PLAYER: u128 = 0xA11CE;
+    const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+    const POS: [i32; 3] = [0, 64, 0];
+
+    /// `player` clicks the side of the block at [`POS`] low on the face, off any filter slot.
+    fn click_side(
+        s: &mut TestServer,
+        player: u128,
+        stack: Option<&crate::platform::ItemStack>,
+    ) -> Option<bool> {
+        s.act(player, stack);
+        let click = crate::platform::__private::parts_installation::block_click(
+            crate::platform::LogicalSide::Server,
+            crate::platform::LevelDimension::Overworld,
+            POS,
+            crate::platform::BlockHit::new([0.05, 64.05, 0.0], [0, 0, -1], false),
+            crate::platform::Hand::Main,
+            stack,
+            (player, 100),
+        );
+        clicked(&mut s.level(), &click).map(|(_, used)| used)
+    }
+
+    fn join_both(s: &mut TestServer) {
+        s.join(PLAYER);
+        let lv = s.level();
+        lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+    }
+
+    /// `BlazeBurnerBlock.useItemOn`: a burner takes a deployer's fuel, but overflows for a real
+    /// player only (`forceOverflow = !(player instanceof FakePlayer)`).
+    #[test]
+    fn a_burner_takes_a_fake_player_s_fuel_without_overflow() {
+        use create_engine::burner::{Burner, Fuel};
+        const KINDLED: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+        isolated_assembly(
+            "glue::processing::tests::a_burner_takes_a_fake_player_s_fuel_without_overflow",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(KINDLED, 0)], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    join_both(&mut s);
+                    let kindled = s.state(KINDLED);
+                    let flags = crate::glue::server::update_all();
+                    assert!(s.level().set_state(POS, kindled, flags));
+                    let coal = s.stack("minecraft:coal", 2);
+                    for (player, before, used, after) in [
+                        (FAKE, 400, true, 2000),
+                        (FAKE, 600, false, 600),
+                        (PLAYER, 600, true, 2200),
+                    ] {
+                        let burner = Burner {
+                            fuel: Fuel::Normal,
+                            remaining: before,
+                            ..Default::default()
+                        };
+                        with_world(|w| w.dims[0].burners.insert(POS, burner));
+                        assert_eq!(
+                            click_side(&mut s, player, Some(&coal)),
+                            Some(used),
+                            "{player:x} at {before}"
+                        );
+                        let left = with_world(|w| w.dims[0].burners[&POS].remaining);
+                        assert_eq!(left, Some(after), "{player:x} at {before}");
+                    }
+                });
+            },
+        );
+    }
+
+    /// `ValueSettingsInputHandler`: a fake player's click on a side with a filter slot is the
+    /// slot's without `testHit`.
+    #[test]
+    fn a_fake_player_s_click_on_a_basin_s_side_sets_its_filter() {
+        isolated_assembly(
+            "glue::processing::tests::a_fake_player_s_click_on_a_basin_s_side_sets_its_filter",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    join_both(&mut s);
+                    let basin = s.state(crate::glue::trains::test_server::BASIN);
+                    let flags = crate::glue::server::update_all();
+                    assert!(s.level().set_state(POS, basin, flags));
+                    let coal = s.stack("minecraft:coal", 1);
+                    let filtered = || with_world(|w| w.dims[0].chute_filters.contains_key(&POS));
+                    click_side(&mut s, PLAYER, Some(&coal));
+                    assert_eq!(filtered(), Some(false));
+                    assert_eq!(click_side(&mut s, FAKE, Some(&coal)), Some(true));
+                    assert_eq!(filtered(), Some(true));
+                });
+            },
+        );
+    }
+
+    /// `DeployerBlock.setPlacedBy`: a deployer placed by a deployer is its owner's.
+    #[test]
+    fn a_deployer_a_deployer_places_has_its_owner() {
+        isolated_assembly(
+            "glue::processing::tests::a_deployer_a_deployer_places_has_its_owner",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    let state = s.state(crate::glue::trains::test_server::DEPLOYER);
+                    let flags = crate::glue::server::update_all();
+                    let mut place = |pos: [i32; 3]| {
+                        deployer::placed_by(0, pos, FAKE);
+                        assert!(s.level().set_state(pos, state, flags));
+                        deployer::placed(0, pos);
+                        with_world(|w| w.dims[0].deployers[&pos].owner).flatten()
+                    };
+                    assert_eq!(
+                        as_deployer(Some(PLAYER), || place([0, 64, 0])),
+                        Some(PLAYER)
+                    );
+                    assert_eq!(as_deployer(None, || place([2, 64, 0])), Some(FAKE));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_clicker_is_the_real_player_or_the_fake_one_acting() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        join_both(&mut s);
+        let clicker = |s: &mut TestServer, player, acting| {
+            s.act(acting, None);
+            let click = crate::platform::__private::parts_installation::block_click(
+                crate::platform::LogicalSide::Server,
+                crate::platform::LevelDimension::Overworld,
+                POS,
+                crate::platform::BlockHit::new([0.5, 65.0, 0.5], [0, 1, 0], false),
+                crate::platform::Hand::Main,
+                None,
+                (player, 100),
+            );
+            crate::glue::clicker(s, &click).map(crate::platform::PlayerRef::uuid)
+        };
+        assert_eq!(clicker(&mut s, PLAYER, PLAYER), Some(PLAYER));
+        assert_eq!(clicker(&mut s, FAKE, FAKE), Some(FAKE));
+        // A click of neither: nobody else's is taken for it.
+        assert_eq!(clicker(&mut s, FAKE, PLAYER), None);
+        assert_eq!(clicker(&mut s, PLAYER, FAKE), Some(PLAYER));
     }
 }

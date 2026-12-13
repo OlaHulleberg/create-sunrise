@@ -50,7 +50,7 @@ impl BlockPart for Clicks {
             HostSide::Client(host) => return predict(host, event.click),
         };
         let click = event.click;
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(host, click)?;
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let (block, _) = info_at(&lv, click.pos)?;
@@ -348,7 +348,8 @@ fn use_smart_pipe(
     let Some((_, info)) = info_at(lv, pos) else {
         return false;
     };
-    if !on_filter_slot(&info, pos, point) {
+    // A fake player's click is the slot's wherever it lands.
+    if player.is_fake(&*lv.host) != Some(true) && !on_filter_slot(&info, pos, point) {
         return false;
     }
     let id = held.map(|s| super::machines::item_name(&*lv.host, s));
@@ -485,4 +486,44 @@ fn is_block_item(host: &dyn crate::platform::Host, id: &str) -> bool {
         .ok()
         .and_then(|i| host.item_key(&i))
         .is_some_and(|k| host.item_block(k).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// `ValueSettingsInputHandler`: a fake player's click off the slot sets the filter, a real
+    /// one's doesn't.
+    #[test]
+    fn a_fake_player_s_click_anywhere_on_a_smart_pipe_sets_its_filter() {
+        const PIPE: &str = "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+        const PLAYER: u128 = 0xA11CE;
+        const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_fake_player_s_click_anywhere_on_a_smart_pipe_sets_its_filter",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(PIPE, 0)], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let pipe = s.state(PIPE);
+                    let flags = crate::glue::server::update_all();
+                    assert!(s.level().set_state(pos, pipe, flags));
+                    s.join(PLAYER);
+                    let lv = s.level();
+                    lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+                    let coal = s.stack("minecraft:coal", 1);
+                    for (uuid, sets) in [(PLAYER, false), (FAKE, true)] {
+                        s.act(uuid, Some(&coal));
+                        let mut lv = s.level();
+                        let player = lv.host.players().acting_player().unwrap();
+                        let low = [0.5, 64.0, 0.5];
+                        assert_eq!(use_smart_pipe(&mut lv, pos, player, Some(&coal), low), sets);
+                        let set = with_world(|w| w.dims[0].plumbing.filters.contains_key(&pos));
+                        assert_eq!(set, Some(sets));
+                    }
+                });
+            },
+        );
+    }
 }

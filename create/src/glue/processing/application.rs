@@ -27,7 +27,7 @@ pub fn apply_in_world(host: &mut dyn ServerHost, event: &mut RightClickBlockEven
     if lv.is_air(pos) {
         return false;
     }
-    let Some(player) = lv.host.player(click.player) else {
+    let Some(player) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
     let host = &*lv.host;

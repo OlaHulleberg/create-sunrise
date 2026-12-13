@@ -66,6 +66,8 @@ pub(super) const VILLAGER: &str = "minecraft:villager";
 pub(super) const ITEM_DISPLAY: &str = "minecraft:item_display";
 /// The first id of the seat tests' entities, past any cart's.
 const SEAT_KINDS_FROM: u32 = 900;
+/// The first id of the fake players' entities.
+const FAKE_PLAYERS_FROM: u32 = 5000;
 const DIAMOND: &str = "minecraft:diamond";
 pub(super) const COAL: &str = "minecraft:coal";
 const PACKAGE: &str = "create:cardboard_package_12x12";
@@ -331,6 +333,10 @@ pub(in crate::glue) struct TestServer {
     item_tags: HashMap<TagKey<ItemKey>, HashSet<ItemKey>>,
     /// The engine's index of the level the fake one stands for: where the mod is told of writes.
     dim: usize,
+    /// The fake players made, by UUID, and the name each was first made with.
+    fakes: HashMap<u128, String>,
+    /// The fake players told to act and who each acted for, in order.
+    pub(in crate::glue) acted: Vec<(u128, u128)>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -403,6 +409,8 @@ impl TestServer {
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
             dim: 0,
+            fakes: HashMap::new(),
+            acted: Vec::new(),
         }
     }
 
@@ -471,6 +479,7 @@ impl TestServer {
             "create:vertical_gearbox",
             "create:filter",
             "create:clipboard",
+            "create:goggles",
             STONE,
             PACKAGE,
         ]
@@ -649,6 +658,24 @@ impl TestServer {
         self.fake.join(uuid, 100);
     }
 
+    /// Player `uuid`'s action with `stack` in hand is under way (`Players::acting_player`).
+    pub(in crate::glue) fn act(&mut self, uuid: u128, stack: Option<&ItemStack>) {
+        self.fake.players.acting = Some(uuid);
+        if self.standing.iter().all(|(u, _)| *u != uuid) {
+            self.standing.push((uuid, [0.0; 3]));
+        }
+        let player = self
+            .player(uuid)
+            .or_else(|| self.fake.player(uuid))
+            .unwrap();
+        assert!(crate::glue::items::set_held(
+            self,
+            player,
+            Hand::Main,
+            stack.cloned()
+        ));
+    }
+
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
@@ -710,7 +737,10 @@ crate::platform::__mod_api_impl_host_areas!(
         tags
     )
 );
-crate::platform::__mod_api_impl_server_host_areas!(TestServer, except(minecarts, players));
+crate::platform::__mod_api_impl_server_host_areas!(
+    TestServer,
+    except(minecarts, players, services)
+);
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
     except(
@@ -721,6 +751,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_position,
         entity_riding,
         entity_sight,
+        entity_stance,
         items,
         keys,
         level_blocks,
@@ -732,6 +763,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_time,
         living,
         minecarts,
+        player_fakes,
         player_modes,
         player_world
     )
@@ -754,6 +786,8 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_entities,
         level_spawning,
         living,
+        player_fakes,
+        player_messages,
         player_progress
     )
 );
@@ -864,15 +898,48 @@ impl LivingHost for TestServer {
 
 impl PlayersHost for TestServer {
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
+        self.fake
+            .player(uuid)
+            .filter(|_| !self.fakes.contains_key(&uuid))
+    }
+}
+
+/// Refuses what the game refuses: an online player's UUID, and a second name for a UUID.
+impl PlayersServerHost for TestServer {
+    fn fake_player(&mut self, _: LevelRef, uuid: u128, name: &str) -> Option<PlayerRef> {
+        if let Some(first) = self.fakes.get(&uuid) {
+            return self.fake.player(uuid).filter(|_| first == name);
+        }
+        if self.fake.player(uuid).is_some() {
+            return None;
+        }
+        let entity = FAKE_PLAYERS_FROM + self.fakes.len() as u32;
+        self.fakes.insert(uuid, name.to_owned());
+        self.standing.push((uuid, [0.0; 3]));
+        self.fake.join(uuid, entity);
         self.fake.player(uuid)
     }
 }
 
-/// The fake level has no fake players to make: the deployer's fake player is declined, as a
-/// game that cannot make one answers, and the deployer acts with none.
-impl PlayersServerHost for TestServer {
-    fn fake_player(&mut self, _: LevelRef, _: u128, _: &str) -> Option<PlayerRef> {
-        None
+impl ServicesServerHost for TestServer {
+    fn players(&self) -> &dyn crate::platform::Players {
+        &self.fake.players
+    }
+}
+
+impl EntityStanceBackend for TestServer {
+    fn entity_spectator(&self, entity: EntityRef) -> Option<bool> {
+        Some(self.spectators.contains(&entity))
+    }
+
+    fn entity_is_shift_key_down(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+}
+
+impl PlayerFakesBackend for TestServer {
+    fn player_is_fake(&self, player: PlayerRef) -> Option<bool> {
+        Some(self.fakes.contains_key(&player.uuid()))
     }
 }
 
@@ -883,6 +950,31 @@ impl PlayerWorldBackend for TestServer {
 
     fn player_dimension(&self, player: PlayerRef) -> Option<Identifier> {
         PlayerWorldBackend::player_dimension(&self.fake, player)
+    }
+}
+
+/// The fake level runs no action: every one is refused, so a deployer acts on nothing.
+impl PlayerFakesBackendMut for TestServer {
+    fn player_perform_action_scoped(
+        &mut self,
+        player: PlayerRef,
+        _: crate::platform::PlayerAction,
+        _: crate::platform::PlayerActionSetup,
+    ) -> Result<crate::platform::ScopedActionResult, crate::platform::ActionRefused> {
+        let uuid = player.uuid();
+        self.acted
+            .push((uuid, crate::glue::processing::acting_for(uuid)));
+        Err(crate::platform::ActionRefused::OutOfReach)
+    }
+}
+
+impl PlayerMessagesBackendMut for TestServer {
+    fn player_action_bar(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::Text,
+    ) -> Result<bool, crate::platform::TextFormError> {
+        Ok(true)
     }
 }
 
@@ -901,6 +993,19 @@ impl PlayerProgressBackendMut for TestServer {
 
 /// A fake level has no clients to show a break to.
 impl LevelEffectsBackendMut for TestServer {
+    fn level_play_sound(
+        &mut self,
+        _: LevelRef,
+        _: &str,
+        _: [f64; 3],
+        _: crate::platform::SoundSource,
+        _: f32,
+        _: f32,
+        _: Option<PlayerRef>,
+    ) -> bool {
+        true
+    }
+
     fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
         true
     }
@@ -926,6 +1031,10 @@ impl ModStateHost for TestServer {
 }
 
 impl BlockStatesHost for TestServer {
+    fn item_crafting_remainder(&self, _: &ItemStack) -> Option<ItemStack> {
+        None
+    }
+
     fn block_state_id(&self, name: &str) -> Option<BlockState> {
         self.states
             .iter()
@@ -1110,6 +1219,10 @@ impl ItemsHost for TestServer {
 
     fn max_damage(&self, _: ItemKey) -> Option<u32> {
         None
+    }
+
+    fn item_burn_time(&self, item: ItemKey) -> Option<i32> {
+        (self.item_key_id(item) == Some(COAL)).then_some(1600)
     }
 
     fn max_stack_size(&self, item: ItemKey) -> Option<u32> {
@@ -1852,6 +1965,14 @@ impl EntitySightBackend for TestServer {
 impl PlayerModesBackend for TestServer {
     fn player_is_spectator(&self, player: PlayerRef) -> Option<bool> {
         Some(self.spectators.contains(&player.entity()))
+    }
+
+    fn player_is_creative(&self, _: PlayerRef) -> Option<bool> {
+        Some(false)
+    }
+
+    fn player_may_build(&self, _: PlayerRef) -> Option<bool> {
+        Some(true)
     }
 }
 

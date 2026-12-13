@@ -32,19 +32,60 @@ use create_engine::deployer::{self, Deployer};
 use create_engine::kinetics::Dir;
 use create_engine::{belt, processing};
 
-/// `DeployerGameProfile`'s fallback name.
+/// `DeployerGameProfile`'s fallback name. The game keeps the name a UUID's fake player was first
+/// made with and refuses it under any other.
 const FAKE_NAME: &str = "Deployer";
 
-/// The deployer `d`'s fake player (`DeployerFakePlayer`): its owner's UUID, the owner's name
-/// while they are online (Create: the last one known), else Create's fallback profile.
-fn fake_player(lv: &mut ServerLevel<'_>, d: &Deployer) -> Option<PlayerRef> {
-    let uuid = d.fake_uuid();
-    let name = d
-        .owner
-        .and_then(|o| lv.host.player(o))
-        .and_then(|p| p.name(&*lv.host).map(str::to_owned))
-        .unwrap_or_else(|| FAKE_NAME.to_owned());
-    lv.host.fake_player(lv.level, uuid, &name)
+/// The deployers' fake player (`DeployerFakePlayer`), under Create's fallback profile. Create
+/// uses the owner's, but the game refuses the UUID of an online player and saves the fake's
+/// empty statistics over those of an offline one (`API_GAPS.md`).
+fn fake_player(lv: &mut ServerLevel<'_>) -> Option<PlayerRef> {
+    lv.host
+        .fake_player(lv.level, deployer::FAKE_UUID, FAKE_NAME)
+}
+
+thread_local! {
+    /// The owners of the deployers whose fake player is acting, the innermost last.
+    static ACTING: std::cell::RefCell<Vec<Option<u128>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// While it lives, the deployers' fake player acts for one deployer's owner ([`acting_for`]).
+struct Acting;
+
+impl Acting {
+    fn of(d: &Deployer) -> Self {
+        ACTING.with_borrow_mut(|a| a.push(d.owner));
+        Self
+    }
+}
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        ACTING.with_borrow_mut(Vec::pop);
+    }
+}
+
+/// Who the player `uuid` acts for, where Create keeps or checks an owner: themselves, but the
+/// deployers' fake player for the owner of the deployer acting (`DeployerFakePlayer.getUUID`),
+/// or itself when that has none.
+pub(crate) fn acting_for(uuid: u128) -> u128 {
+    if uuid != deployer::FAKE_UUID {
+        return uuid;
+    }
+    ACTING
+        .with_borrow(|a| a.last().copied().flatten())
+        .unwrap_or(uuid)
+}
+
+/// `run` as a deployer of `owner` acts.
+#[cfg(test)]
+pub(crate) fn as_deployer<R>(owner: Option<u128>, run: impl FnOnce() -> R) -> R {
+    let _acting = Acting::of(&Deployer {
+        owner,
+        ..Deployer::default()
+    });
+    run()
 }
 
 /// `minecraft:item`, for the crumbs of what a deployer feeds.
@@ -593,7 +634,8 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Deploye
 /// `DeployerBlock.setPlacedBy`: a deployer a player placed (`entity_place`'s placer, a fake one
 /// too) is theirs, once its block is written.
 pub(crate) fn placed_by(dim: usize, pos: [i32; 3], player: u128) {
-    PLACED.with_borrow_mut(|p| p.push((dim, pos, player)));
+    let owner = acting_for(player);
+    PLACED.with_borrow_mut(|p| p.push((dim, pos, owner)));
 }
 
 /// The block at `pos` of level `dim` was written: a deployer [`placed_by`] a player takes them as
@@ -1215,10 +1257,9 @@ fn prepare_punch_player(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
-    d: &Deployer,
     stack: Option<ItemStack>,
 ) -> Option<PlayerRef> {
-    let fake = fake_player(lv, d)?;
+    let fake = fake_player(lv)?;
     let (eye, yaw, pitch) = fake_pose(pos, facing, false);
     let feet = [eye[0], eye[1] - 1.62, eye[2]];
     let host = &mut *lv.host;
@@ -1247,7 +1288,7 @@ fn attack(
     target: crate::platform::EntityRef,
 ) {
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
         return;
     };
     let host = &mut *lv.host;
@@ -1270,13 +1311,17 @@ fn act_with(
     d: &mut Deployer,
     action: PlayerAction,
 ) -> (Option<crate::platform::ActionOutcome>, Vec<ItemStack>) {
-    let Some(fake) = fake_player(lv, d) else {
+    let Some(fake) = fake_player(lv) else {
         return (None, Vec::new());
     };
     let stack = held_of(lv, d);
     let (eye, yaw, pitch) = fake_pose(pos, facing, matches!(action, PlayerAction::UseItem { .. }));
     let setup = PlayerActionSetup::new(stack, eye, yaw, pitch, false);
-    let Ok(result) = fake.perform_action_scoped(&mut *lv.host, action, setup) else {
+    let result = {
+        let _acting = Acting::of(d);
+        fake.perform_action_scoped(&mut *lv.host, action, setup)
+    };
+    let Ok(result) = result else {
         return (None, Vec::new());
     };
     set_held_stack(&*lv.host, d, result.held.as_ref());
@@ -1329,7 +1374,7 @@ fn punch(
     };
     // `DeployerHandler.activateInner`: `getDestroyProgress(player, ..)` of the fake player
     // holding the whole stack, its components and wear included.
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, Some(stack)) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, Some(stack)) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1385,7 +1430,7 @@ fn harvest(
 ) -> Vec<ItemStack> {
     use crate::glue::owned::OwnedInventory as _;
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, d, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1405,6 +1450,12 @@ fn harvest(
     other
 }
 
+/// `player instanceof DeployerFakePlayer` for the player behind `click`.
+fn is_deployer(host: &dyn ServerHost, click: &BlockClick<'_>) -> bool {
+    click.player == deployer::FAKE_UUID
+        && crate::glue::clicker(host, click).is_some_and(|p| p.is_fake(host) == Some(true))
+}
+
 /// `BeehiveBlockMixin`: a deployer harvesting a full beehive or bee nest (`honey_level` 5)
 /// counts as smoked — honey is taken, `honey_level` resets to 0 and the bees stay calm.
 /// Returns true when the event was handled and cancelled with `InteractionResult::Success`.
@@ -1413,22 +1464,7 @@ pub fn calm_hive_harvest(
     event: &mut crate::platform::RightClickBlockEvent<'_>,
 ) -> bool {
     let click = event.click;
-    if *event.use_block == crate::platform::TriState::False
-        || host
-            .players()
-            .acting_player()
-            .is_none_or(|p| p.is_fake(&*host) != Some(true))
-    {
-        return false;
-    }
-    let deployers = with_world(|w| {
-        w.dims.iter().any(|d| {
-            d.deployers
-                .values()
-                .any(|dp| dp.fake_uuid() == click.player)
-        })
-    });
-    if deployers != Some(true) {
+    if !is_deployer(&*host, click) || *event.use_block == crate::platform::TriState::False {
         return false;
     }
     let Some(stack) = click.stack else {
@@ -1687,5 +1723,76 @@ pub fn send_level_deployers(host: &mut dyn ServerHost, player: PlayerRef) {
         with_world(|w| w.dims[dim].deployers.keys().copied().collect()).unwrap_or_default();
     if !deployers.is_empty() {
         send_deployers(&mut lv, &[player], &deployers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::TestServer;
+
+    #[test]
+    fn a_deployer_acts_as_the_one_fake_player_whoever_owns_it() {
+        const ONLINE: u128 = 0xA11CE;
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(ONLINE);
+        for owner in [Some(ONLINE), Some(0xB0B), None] {
+            let mut d = Deployer {
+                owner,
+                ..Deployer::default()
+            };
+            let action = PlayerAction::UseItem { hand: Hand::Main };
+            act_with(&mut s.level(), [0; 3], Dir::Down, &mut d, action);
+        }
+        const FAKE: u128 = deployer::FAKE_UUID;
+        assert_eq!(s.acted, [(FAKE, ONLINE), (FAKE, 0xB0B), (FAKE, FAKE)]);
+        assert_eq!(acting_for(FAKE), FAKE);
+    }
+
+    #[test]
+    fn an_acting_owner_ends_with_the_action_and_is_nobody_else_s() {
+        const FAKE: u128 = deployer::FAKE_UUID;
+        as_deployer(Some(1), || {
+            assert_eq!((acting_for(FAKE), acting_for(2)), (1, 2));
+            as_deployer(None, || assert_eq!(acting_for(FAKE), FAKE));
+            as_deployer(Some(3), || assert_eq!(acting_for(FAKE), 3));
+            assert_eq!(acting_for(FAKE), 1);
+        });
+        assert_eq!(acting_for(FAKE), FAKE);
+        let panicked = std::panic::catch_unwind(|| as_deployer(Some(1), || panic!("an action")));
+        assert!(panicked.is_err());
+        assert_eq!(acting_for(FAKE), FAKE);
+    }
+
+    /// Any other fake player's shears anger the bees (`instanceof DeployerFakePlayer`).
+    #[test]
+    fn only_a_deployer_s_click_is_a_deployer_s() {
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(7);
+        let lv = s.level();
+        for uuid in [deployer::FAKE_UUID, 8] {
+            lv.host.fake_player(lv.level, uuid, FAKE_NAME).unwrap();
+        }
+        let click = |s: &mut TestServer, uuid| {
+            s.act(uuid, None);
+            let click = crate::platform::__private::parts_installation::block_click(
+                crate::platform::LogicalSide::Server,
+                crate::platform::LevelDimension::Overworld,
+                [0; 3],
+                BlockHit::new([0.5, 1.0, 0.5], [0, 1, 0], false),
+                Hand::Main,
+                None,
+                (uuid, 100),
+            );
+            is_deployer(&*s, &click)
+        };
+        assert_eq!(
+            [deployer::FAKE_UUID, 8, 7].map(|uuid| click(&mut s, uuid)),
+            [true, false, false]
+        );
+        // A real player who has the deployers' UUID.
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(deployer::FAKE_UUID);
+        assert!(!click(&mut s, deployer::FAKE_UUID));
     }
 }

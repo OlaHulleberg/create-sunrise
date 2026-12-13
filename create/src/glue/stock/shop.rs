@@ -506,6 +506,7 @@ pub(crate) fn hits_price(facing: Dir, occluded: bool, local: [f64; 3]) -> bool {
 
 /// `TableClothFilteringBehaviour.mayInteract`: no owner, or its owner.
 fn may_price(c: &Cloth, player: u128) -> bool {
+    let player = crate::glue::processing::acting_for(player);
     c.shop.as_ref().is_none_or(|s| s.owner == player)
 }
 
@@ -1119,7 +1120,7 @@ pub(super) fn placed(
                     address,
                     ticker,
                     dim,
-                    owner: player.uuid(),
+                    owner: crate::glue::processing::acting_for(player.uuid()),
                 }),
                 ..Cloth::default()
             },
@@ -1941,5 +1942,46 @@ fn checkout_overlay(
             draw.gui_draw_item_with(&st, [x + 3.0, y + 3.0], None);
         }
         x += 21.0;
+    }
+}
+
+#[cfg(test)]
+mod deployer_tests {
+    use super::*;
+    use crate::glue::processing::as_deployer;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// `TableClothBlock.setPlacedBy`: a cloth a deployer places is its owner's shop, whose price
+    /// they set and others don't (`TableClothFilteringBehaviour.mayInteract`).
+    #[test]
+    fn a_cloth_a_deployer_places_is_its_owner_s_shop() {
+        const OWNER: u128 = 0xA11CE;
+        const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+        isolated_assembly(
+            "glue::stock::shop::deployer_tests::a_cloth_a_deployer_places_is_its_owner_s_shop",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    let lv = s.level();
+                    let fake = lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+                    let mut cloth = s.stack("minecraft:stone", 1);
+                    let request =
+                        Compound::from([(TARGET_POS.into(), Tag::IntArray(vec![0, 64, 1]))]);
+                    items::set_custom(
+                        &mut cloth,
+                        &[(super::super::AUTO_REQUEST, Some(Tag::Compound(request)))],
+                    );
+                    let mut owner = |pos: [i32; 3], of| {
+                        as_deployer(of, || placed(&mut s.level(), fake, pos, &cloth));
+                        cloths(0, |m| m[&pos].shop.as_ref().unwrap().owner)
+                    };
+                    assert_eq!(owner([0, 64, 0], Some(OWNER)), OWNER);
+                    assert_eq!(owner([2, 64, 0], None), FAKE);
+                    assert!(may_paste(0, [0, 64, 0], OWNER));
+                    assert!(!may_paste(0, [0, 64, 0], 0xB0B));
+                    assert!(as_deployer(Some(OWNER), || may_paste(0, [0, 64, 0], FAKE)));
+                });
+            },
+        );
     }
 }

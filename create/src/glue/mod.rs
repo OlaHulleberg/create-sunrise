@@ -386,6 +386,18 @@ pub(crate) fn client_state(
     .flatten()
 }
 
+/// The player behind a click on the server: the one acting, a fake one (a deployer's) too, else
+/// the real player with its UUID (`ServerHost::player` finds no fake one).
+pub(crate) fn clicker(
+    host: &dyn ServerHost,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<crate::platform::PlayerRef> {
+    host.players()
+        .acting_player()
+        .filter(|p| p.uuid() == click.player)
+        .or_else(|| host.player(click.player))
+}
+
 /// A block's answer to a click (`create_engine::block_use`) as the hook's result.
 pub(crate) fn click_result(
     answer: create_engine::block_use::Answer,
