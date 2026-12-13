@@ -236,7 +236,7 @@ pub(super) fn look(lv: &mut ServerLevel<'_>, dim: usize, pp: PanelPos, now: u64)
     let unloaded = if panel.restocker {
         u32::from(packager.is_none())
     } else {
-        with(dim, |n| n.unloaded.get(&panel.network).map_or(0, Vec::len)) as u32
+        with(dim, |n| n.unloaded_links(panel.network)) as u32
     };
     let in_storage = if panel.restocker {
         packager.map_or(0, |p| packager_stock(lv, dim, p).0.count_of(&item))
@@ -1322,8 +1322,8 @@ pub(super) fn break_sub_panel(host: &mut dyn ServerHost, pos: [i32; 3]) -> bool 
 }
 
 /// `FactoryPanelBlockEntity.destroy`: a gauge broken with more than one panel drops the others.
-pub(super) fn extra_drops(dim: usize, pos: [i32; 3]) -> usize {
-    with(dim, |n| panels_at(n, pos).len().saturating_sub(1))
+pub(super) fn extra_drops(n: &Net, pos: [i32; 3]) -> usize {
+    panels_at(n, pos).len().saturating_sub(1)
 }
 
 // ---------------------------------------------------------------------------------------------

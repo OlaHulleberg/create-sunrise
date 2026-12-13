@@ -3709,7 +3709,7 @@ gauges tuned from it by item; the network locked from the keeper's screen; an an
 | Locked keeper after the restart | Not tried | Not tried | Another player is refused; the owner's screen opens, locked |
 | A world that lost its networks on main (server, single player) or 0.2.0 (server), opened with this branch, then once more | | | Links back on their networks each time, gauges stop waiting. The requester stays without network, order and address: place it again |
 | The same, started with the player far away, so the column loads later; then unloaded and loaded again | | | Links back both times |
-| The same, after a lost link was replaced on main and lost again | | | On the same network: back. On a new network: two networks name its position, so it joins neither; place it again. Both networks are kept, with owner and lock, until it is (unit tests; the run was before that change) |
+| The same, after a lost link was replaced on main and lost again | | | On the same network: back. On a new network: two networks name its position, so it joins neither; place it again. Run afterwards at `9e136723` on a dedicated server: through three openings of the world, saves, stops and a column reload both networks were kept, the new one with its owner, lock and promises (a second player was refused at the keeper). To repair it, tune a new link at the ticker first, then break the dead link and place the tuned one, without a restart in between: owner and lock stayed, also over the next restart. With a restart between the two they were lost, and whoever places the link owns the network, unlocked. The item the dead link drops is untuned, so by the code it would start another network (not tried) |
 
 Not tried: links in another dimension, links moved by a contraption, a lost link that was broken and not replaced before
 the update (unit test only: its stale entry is dropped).
@@ -5850,3 +5850,60 @@ remaining pending. Spout, turntable and frogport shapes are constant as their Ja
   hz_launch t17b` reached `screen=playing`, joined the local world and advanced to tick 19.
   No new crash report appeared during launch or after `hz_quit`. The tested declarations
   match the final generated declarations exactly.
+
+## Stock blocks placed or moved with their data keep it (branch `fix/stock-placed-data`)
+
+The stock subsystem handled a block change in the level's tick, after the game had already loaded the data of the block
+placed, and put an empty link, ticker or requester over it. On a dedicated server the order is: the block change's
+notice, at once; `load_additional`; at the end of the level's tick the fields are read, then the subsystem ticked. The
+mod's own writes (a moving structure's) are the exception, their notice comes near the level's tick, after the data.
+
+Now a change is applied when its notice comes: what was there goes, with any data loaded for it and not read yet, and the
+new block starts empty without replacing data it already has. A block taken with
+`BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS` (`/setblock`, `/clone … move`; `Clearable.tryClear`) drops nothing it
+held. A moving structure takes each block's data and puts it back; a link riding one stays in its network, unloaded
+(`LinkBehaviour.unload` without `destroy`), and `create:logistics_networks` names where it was taken from under `Riding`
+until it lands.
+
+In game on Dev `814d486` (`hz814.sh`, `HZ_ID=stockdata`): a dedicated server with a joined client, all blocks placed by
+command. The ticker holds seven diamonds as payments and a filter as category. Main was run with debug logs added.
+
+| Case | Main `3c737af1` | This branch |
+|---|---|---|
+| `/setblock` with data: link, ticker, requester | All empty | All kept |
+| `/clone` of the three | Copies empty | Copies like the originals; nothing dropped |
+| `/clone … move` of the ticker | Copy empty, diamonds and filter dropped | Copy holds them, nothing dropped |
+| A function: placed with data, `air`, placed plain | Empty | Empty |
+| A function: a link with data replaced by a plain one; a ticker with data by a plain link in two commands | Empty; not run | Empty; empty, nothing dropped |
+| A requester with data over a link | Not run | Its own data |
+| Ticker and requester on slime, turned by a bearing and put back | Both empty, diamonds and filter dropped at the pickup | Both kept, nothing dropped, twice in a row |
+| The same, server stopped and started while they ride | Not run | Both kept once put back, also after another restart |
+| A link placed with data, and one cloned, then `/save-all flush`, nothing else placed | Not run | Both are in the saved network, also after the restart |
+| Ticker with data broken by hand | Not run | Diamonds and filter drop once |
+| `/setblock … air destroy` on it | Not run | Diamonds, filter and the ticker drop once |
+
+A stock link doesn't ride at all yet, on main or here: its declaration uses the grindstone's template and takes its
+piston reaction, which refuses to be moved, so a moving structure leaves the link behind (Create's link is
+`PushReaction.NORMAL`). Not fixed here. To try a riding link, the run was repeated with `"push_reaction": "PUSH_PULL"`
+written into the staged copy of `stock_link.json`: the link rode, the saved network named it under `Riding`, also after a
+restart on the way, and once put back it had its network and stood under `Links`, also after another restart.
+
+Unit tests (`saved_link_tests`): placed with data, replaced within a tick, taken by a command or a player, and carried
+(link, ticker, requester and gauge). Each fails with its part of the fix taken out: changes handled in the tick as before,
+a new block replacing data already there, data of the block before kept, the command's flag ignored, the claim of a riding
+link not made or not ended, and the saved networks not marked as changed.
+
+Not tried in game: factory gauges (unit test only), single player, other dimensions, a structure that never lands, trains
+and carts, and a schematic printed over one of these blocks. A printed link, requester or ticker still starts without
+settings, as before. A `/setblock` of a ticker over a ticker keeps what it held, where Create's is emptied, also as
+before.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (693) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1538 + 1) |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (67) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass (173 + 1); the fuzzer itself was not run |

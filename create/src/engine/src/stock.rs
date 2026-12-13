@@ -1021,6 +1021,8 @@ pub struct SavedNetwork<K> {
     pub id: Network,
     /// Dimension index and position.
     pub links: Vec<(usize, [i32; 3])>,
+    /// Where its links riding a moving structure were taken from ([`LevelNetworks::riding`]).
+    pub riding: Vec<(usize, [i32; 3])>,
     pub promises: Vec<(K, u32, u64)>,
     pub ownership: Ownership,
 }
@@ -1030,6 +1032,9 @@ pub struct SavedNetwork<K> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelNetworks<K> {
     pub links: Vec<([i32; 3], Network)>,
+    /// Where links riding a moving structure were taken from: they left their level without
+    /// `linkRemoved`, so their network keeps counting them (`LogisticsNetwork.totalLinks`).
+    pub riding: Vec<([i32; 3], Network)>,
     pub promises: Vec<(Network, Promises<K>)>,
 }
 
@@ -1037,13 +1042,14 @@ impl<K> Default for LevelNetworks<K> {
     fn default() -> Self {
         LevelNetworks {
             links: Vec::new(),
+            riding: Vec::new(),
             promises: Vec::new(),
         }
     }
 }
 
-/// The networks to save at tick `now`: every network with a link in any level (Create drops
-/// one whose last link is gone, `linkRemoved`), by id, its links by level and position, its
+/// The networks to save at tick `now`: every network with a link in any level or riding (Create
+/// drops one whose last link is gone, `linkRemoved`), by id, its links by level and position, its
 /// promises from every level with their age.
 pub fn save_networks<K: Clone>(
     levels: &[LevelNetworks<K>],
@@ -1051,17 +1057,23 @@ pub fn save_networks<K: Clone>(
     now: u64,
 ) -> Vec<SavedNetwork<K>> {
     let mut by_id: HashMap<Network, SavedNetwork<K>> = HashMap::new();
+    let empty = |net: Network| SavedNetwork {
+        id: net,
+        links: Vec::new(),
+        riding: Vec::new(),
+        promises: Vec::new(),
+        ownership: owners.get(&net).copied().unwrap_or_default(),
+    };
     for (dim, level) in levels.iter().enumerate() {
         for (pos, net) in &level.links {
-            let n = by_id.entry(*net).or_insert_with(|| SavedNetwork {
-                id: *net,
-                links: Vec::new(),
-                promises: Vec::new(),
-                ownership: owners.get(net).copied().unwrap_or_default(),
-            });
+            let n = by_id.entry(*net).or_insert_with(|| empty(*net));
             if !n.links.contains(&(dim, *pos)) {
                 n.links.push((dim, *pos));
             }
+        }
+        for (pos, net) in &level.riding {
+            let n = by_id.entry(*net).or_insert_with(|| empty(*net));
+            n.riding.push((dim, *pos));
         }
     }
     for level in levels {
@@ -1079,6 +1091,7 @@ pub fn save_networks<K: Clone>(
     out.sort_by_key(|n| n.id);
     for n in &mut out {
         n.links.sort_unstable();
+        n.riding.sort_unstable();
     }
     out
 }
@@ -1099,6 +1112,11 @@ pub fn load_networks<K: Clone>(
                 level.links.push((*pos, n.id));
             }
         }
+        for (dim, pos) in &n.riding {
+            if let Some(level) = out.get_mut(*dim) {
+                level.riding.push((*pos, n.id));
+            }
+        }
         if n.ownership != Ownership::default() {
             owners.insert(n.id, n.ownership);
         }
@@ -1108,6 +1126,7 @@ pub fn load_networks<K: Clone>(
         let dim = n
             .links
             .first()
+            .or(n.riding.first())
             .map_or(0, |l| l.0)
             .min(levels.saturating_sub(1));
         let list = n
@@ -1615,10 +1634,12 @@ mod tests {
         let levels = vec![
             LevelNetworks {
                 links: vec![([1, 2, 3], a), ([0, 0, 0], a), ([1, 2, 3], a)],
+                riding: vec![],
                 promises: vec![(a, promises), (network_id("Gone"), Promises::default())],
             },
             LevelNetworks {
                 links: vec![([5, 5, 5], b)],
+                riding: vec![],
                 promises: vec![],
             },
             LevelNetworks::default(),
@@ -1649,6 +1670,31 @@ mod tests {
         // Ages count on from the save.
         let (later, _) = load_networks(&saved, 3, 5000);
         assert_eq!(later[0].promises[0].1.list[0].2, 4900);
+    }
+
+    #[test]
+    fn a_network_whose_last_link_rides_is_kept() {
+        let mut promises = Promises::default();
+        promises.add("iron", 10, 900);
+        let mut levels = vec![LevelNetworks::default(), LevelNetworks::default()];
+        levels[1].riding = vec![([1, 2, 3], 5)];
+        levels[0].promises = vec![(5, promises)];
+        let ownership = Ownership {
+            owner: Some(7),
+            locked: true,
+        };
+        let saved = save_networks(&levels, &HashMap::from([(5, ownership)]), 1000);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            (&saved[0].links, &saved[0].riding),
+            (&vec![], &vec![(1, [1, 2, 3])])
+        );
+        assert_eq!(saved[0].ownership, ownership);
+        let (back, owners) = load_networks(&saved, 2, 1000);
+        assert_eq!(back[1].riding, levels[1].riding);
+        assert!(back[1].links.is_empty());
+        assert_eq!(back[1].promises[0].1.list, [("iron", 10, 900)]);
+        assert_eq!(owners[&5], ownership);
     }
 
     #[test]

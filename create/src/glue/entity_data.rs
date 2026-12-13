@@ -249,6 +249,17 @@ pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound
     });
 }
 
+/// The `block` at `pos` of level `dim` is gone: what its block entity loaded and nothing read yet,
+/// and what it saved, are not the next one's there. The notice of a write of the mod's own comes
+/// after data its new block was given ([`merged`]), which another block's going leaves.
+pub fn gone(dim: usize, pos: [i32; 3], block: Block) {
+    let its = |l: LevelRef, q: [i32; 3], r: &Record| {
+        q == pos && r.block == block && super::world::level_of(l) == Some(dim)
+    };
+    PENDING.with_borrow_mut(|p| p.retain(|(l, q, r, _)| !its(*l, *q, r)));
+    RECORDS.with_borrow_mut(|r| r.retain(|(l, q), r| !its(*l, *q, r)));
+}
+
 /// Whether `key` is one the subsystems save for `block` or send its clients.
 pub fn owned_key(block: Block, key: &str) -> bool {
     keys(SUBSYSTEMS, block).any(|k| k == key)
