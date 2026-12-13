@@ -455,6 +455,17 @@ fn block_moved(
         _ => {}
     }
     if was == Some(Block::StockLink) || is == Some(Block::StockLink) {
+        // Networks that still name a link lost here (`stock::rejoin`) let it go.
+        with(dim, |n| {
+            n.unloaded.retain(|_, links| {
+                let before = links.len();
+                links.retain(|p| *p != pos);
+                if links.len() != before {
+                    mark_dirty();
+                }
+                !links.is_empty()
+            });
+        });
         for d in Dir::ALL {
             recheck_linked(lv, add(pos, d.offset()));
         }

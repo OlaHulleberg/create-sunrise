@@ -1125,8 +1125,10 @@ pub fn load_networks<K: Clone>(
 /// Settles the links a level's networks count as unloaded at positions whose columns are loaded.
 /// Versions up to 0.2.0 saved no `Freq` for a stock link, so its network is the only record of
 /// where it belongs: a link without a network (`link_at`: `Some(None)`) rejoins the one network
-/// that names its position, and is returned with it. Any other such entry is dropped, as the
-/// link it stood for went without `linkRemoved`; the flag says whether one was.
+/// that names its position, and is returned with it. If several name it (a lost link was replaced
+/// on a new network, and that one lost too), the link joins none and each keeps it, or a network
+/// left without links would lose its owner, lock and promises. Any other such entry is dropped, as
+/// the link it stood for went without `linkRemoved`; the flag says whether one was.
 pub fn rejoin(
     unloaded: &mut HashMap<Network, Vec<[i32; 3]>>,
     loaded: impl Fn([i32; 3]) -> bool,
@@ -1148,6 +1150,11 @@ pub fn rejoin(
     for (pos, nets) in found {
         match (link_at(pos), nets.as_slice()) {
             (Some(None), [net]) => back.push((pos, *net)),
+            (Some(None), nets) => {
+                for net in nets {
+                    unloaded.entry(*net).or_default().push(pos);
+                }
+            }
             _ => dropped = true,
         }
     }
@@ -1657,8 +1664,14 @@ mod tests {
         let (back, dropped) = rejoin(&mut unloaded, |p| p[0] < 100, at);
         assert_eq!(back, [(lost, a)]);
         assert!(dropped);
-        assert_eq!(unloaded, HashMap::from([(a, vec![far])]));
+        let kept_by_both = HashMap::from([(a, vec![far, both]), (b, vec![both])]);
+        assert_eq!(unloaded, kept_by_both);
         assert_eq!(rejoin(&mut unloaded, |_| true, at), (vec![(far, a)], false));
-        assert_eq!(rejoin(&mut unloaded, |_| true, at), (vec![], false));
+        let kept_by_both = HashMap::from([(a, vec![both]), (b, vec![both])]);
+        assert_eq!(unloaded, kept_by_both);
+        // Once it has a network, no other names it.
+        let tuned = |_| Some(Some(b));
+        assert_eq!(rejoin(&mut unloaded, |_| true, tuned), (vec![], true));
+        assert!(unloaded.is_empty());
     }
 }

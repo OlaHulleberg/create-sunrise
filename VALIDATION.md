@@ -3635,7 +3635,7 @@ gauges tuned from it by item; the network locked from the keeper's screen; an an
 | Locked keeper after the restart | Not tried | Not tried | Another player is refused; the owner's screen opens, locked |
 | A world that lost its networks on main (server, single player) or 0.2.0 (server), opened with this branch, then once more | | | Links back on their networks each time, gauges stop waiting. The requester stays without network, order and address: place it again |
 | The same, started with the player far away, so the column loads later; then unloaded and loaded again | | | Links back both times |
-| The same, after a lost link was replaced on main and lost again | | | On the same network: back. On a new network: two networks name its position, so it joins neither; place it again |
+| The same, after a lost link was replaced on main and lost again | | | On the same network: back. On a new network: two networks name its position, so it joins neither; place it again. Both networks are kept, with owner and lock, until it is (unit tests; the run was before that change) |
 
 Not tried: links in another dimension, links moved by a contraption, a lost link that was broken and not replaced before
 the update (unit test only: its stale entry is dropped).
@@ -3643,7 +3643,7 @@ the update (unit test only: its stale entry is dropped).
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `check --locked`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (676 glue tests, 3 new: `every_block_with_saved_fields_has_a_block_entity_type` fails without the fix, naming both blocks) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (677 glue tests, 4 new: `every_block_with_saved_fields_has_a_block_entity_type` fails without the fix, naming both blocks) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1537 + 1, 1 new) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `check`, `clippy --all-targets -- -D warnings` | Pass |
 | `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |

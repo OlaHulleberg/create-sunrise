@@ -83,3 +83,49 @@ fn a_link_saved_without_its_network_rejoins_it_when_its_column_loads() {
         },
     );
 }
+
+#[test]
+fn networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again() {
+    in_world(
+        "networks_that_both_name_a_lost_link_keep_their_owner_until_it_is_placed_again",
+        |s| {
+            const OTHER: Network = 6;
+            let link = [0, 64, 0];
+            s.place(link, LINK);
+            with(0, |n| {
+                n.unloaded.extend([(NET, vec![link]), (OTHER, vec![link])]);
+                n.rejoin = true;
+            });
+            let ownership = Ownership {
+                owner: Some(7),
+                locked: true,
+            };
+            OWNERS.with_borrow_mut(|o| o.insert(OTHER, ownership));
+            rejoin_links(&s.level());
+            assert_eq!(network_of(link), None);
+            let saved = || {
+                let links = with(0, |n| {
+                    let named = n.unloaded.iter();
+                    named
+                        .flat_map(|(net, l)| l.iter().map(|p| (*p, *net)))
+                        .collect()
+                });
+                let level: LevelNetworks<Key> = LevelNetworks {
+                    links,
+                    ..LevelNetworks::default()
+                };
+                st::save_networks(&[level], &OWNERS.with_borrow(Clone::clone), 0)
+            };
+            let kept = saved();
+            assert_eq!(kept.len(), 2);
+            assert!(
+                kept.iter()
+                    .any(|n| n.id == OTHER && n.ownership == ownership)
+            );
+            let is = Some(Block::StockLink);
+            block_moved(&mut s.level(), 0, link, is, None);
+            block_moved(&mut s.level(), 0, link, None, is);
+            assert!(saved().is_empty());
+        },
+    );
+}
