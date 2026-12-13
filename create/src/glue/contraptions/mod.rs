@@ -1105,7 +1105,8 @@ fn take_blocks(
 
 /// `removeBlocksFromWorld` for blocks at world positions: brittle ones first, each left as air
 /// with no drops and no neighbour updates (nothing hanging on them breaks off), then their
-/// neighbours hear of it. The cells in `standing` are not touched and count as refused.
+/// neighbours hear of it, and a tank over one reads its boiler's heat again. The cells in
+/// `standing` are not touched and count as refused.
 fn remove_cells(
     lv: &mut ServerLevel<'_>,
     cells: &[Cell],
@@ -1138,6 +1139,13 @@ fn remove_cells(
                 lv.update_signal_neighbors(p);
             }
         }
+        crate::glue::fluids::pipes::cells_taken_under_tanks(
+            lv,
+            cells
+                .iter()
+                .map(|&(p, _)| p)
+                .filter(|p| !refused.contains(p)),
+        );
     }
     refused
 }
@@ -1843,6 +1851,40 @@ mod tests {
                     put_back_blocks_with_flags(&mut s.level(), &cells, update_all());
                     assert_eq!(s.blocks[&away], s.state(SHAFT_DRY));
                     assert_eq!(s.blocks[&front], powered);
+                });
+            },
+        );
+    }
+
+    /// `Contraption.removeBlocksFromWorld`: a heater glued to a structure without the boiler
+    /// over it leaves the world, and the tank's shape is updated from below as `markAndNotifyBlock`
+    /// does: the boiler reads its heat again. A cell the world refused is no change.
+    #[test]
+    fn a_structure_taking_the_block_under_a_boiler_makes_it_read_its_heat() {
+        use crate::glue::fluids::pipes::tests::{TANK_AT, boiler_rig, build_boiler};
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::{with_test_world, with_world};
+        isolated_assembly(
+            "glue::contraptions::tests::a_structure_taking_the_block_under_a_boiler_makes_it_read_its_heat",
+            || {
+                let (mut s, world) = boiler_rig();
+                with_test_world(world, || {
+                    build_boiler(&mut s);
+                    let (air, stone) = (s.state("minecraft:air"), s.state("minecraft:stone"));
+                    let below = [TANK_AT[0], TANK_AT[1] - 1, TANK_AT[2]];
+                    let cells = [(below, num(stone))];
+                    s.refuse.insert(below);
+                    let refused = remove_cells(&mut s.level(), &cells, air, &HashSet::new());
+                    assert_eq!(refused, HashSet::from([below]));
+                    assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+                    s.refuse.clear();
+                    let refused = remove_cells(&mut s.level(), &cells, air, &HashSet::new());
+                    assert!(refused.is_empty());
+                    assert_eq!(s.blocks[&below], air);
+                    assert_eq!(
+                        with_world(|w| w.take_heat_checks(0)),
+                        Some(vec![(TANK_AT, 1)])
+                    );
                 });
             },
         );

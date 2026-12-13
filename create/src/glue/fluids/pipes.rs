@@ -530,6 +530,60 @@ pub(super) fn tick_boilers(lv: &mut ServerLevel<'_>) {
     crate::glue::advancements::boilers(lv);
 }
 
+/// The part on Create's tank blocks (`FluidTankBlock`, which the creative tank extends).
+pub(super) struct TankShape;
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for TankShape {
+    /// `FluidTankBlock.updateShape`: the block below changing to another than the tank's own
+    /// makes its boiler read its heat again at its next tick (the engine's `tank_shape_updated`).
+    fn update_shape(
+        &self,
+        _level: &mut dyn crate::platform::LevelTicksHost,
+        event: &mut crate::platform::UpdateShapeEvent,
+    ) -> Option<BlockState> {
+        let dim = super::super::world::level_index(event.dimension.key().id())?;
+        let tank = [event.pos.x, event.pos.y, event.pos.z];
+        let from = Dir::ALL[event.direction as usize];
+        let same_block = event.neighbour.block() == event.state.block();
+        with_world(|w| w.tank_shape_updated(dim, tank, from, same_block));
+        None
+    }
+}
+
+/// `Contraption.removeBlocksFromWorld`: a moving structure's cells leave the world with
+/// `UPDATE_KNOWN_SHAPE`, then `markAndNotifyBlock` updates their neighbours' shapes as air. The
+/// API can't update the shapes of a cell already written (API_GAPS.md), so a Create tank left
+/// standing over a cell that went is told here (`FluidTankBlock.updateShape` from below, by a
+/// block that isn't a tank): its boiler reads its heat again.
+pub(crate) fn cells_taken_under_tanks(
+    lv: &ServerLevel<'_>,
+    taken: impl IntoIterator<Item = [i32; 3]>,
+) {
+    let tanks: Vec<[i32; 3]> = taken
+        .into_iter()
+        .map(|p| [p[0], p[1] + 1, p[2]])
+        .filter(|&above| {
+            // Create's own tank: the part is on its blocks only, not on one acting as it.
+            matches!(
+                info_at(lv, above),
+                Some((Block::FluidTank | Block::CreativeFluidTank, _))
+            ) && lv
+                .block_state(above)
+                .is_some_and(|s| crate::glue::states::aliased(s).is_none())
+        })
+        .collect();
+    if tanks.is_empty() {
+        return;
+    }
+    let dim = lv.dim;
+    with_world(|w| {
+        for tank in tanks {
+            w.tank_shape_updated(dim, tank, Dir::Down, false);
+        }
+    });
+}
+
 /// `BoilerHeater.findHeat` under a boiler: a blaze burner by its heat (`BoilerHeaters
 /// .blazeBurner`), another block in `create:passive_boiler_heaters` passive unless it is out
 /// (`BoilerHeaters.passive`: an unlit campfire), anything else none.
@@ -624,7 +678,7 @@ fn liquid_block(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use crate::glue::server::update_all;
     use crate::glue::states;
     use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
@@ -678,6 +732,72 @@ mod tests {
         assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
         s.place(p, "mymod:campfire[lit=true]");
         assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
+    }
+
+    const TANK: &str = "create:fluid_tank[bottom=true,shape=window,top=true]";
+
+    /// A one-block boiler at `TANK_AT`, its engine on its south side and stone under it, whose
+    /// heat was read: no read pending.
+    pub(in crate::glue) const TANK_AT: [i32; 3] = [0, 64, 0];
+
+    pub(in crate::glue) fn boiler_rig() -> (TestServer, create_engine::world::CreateWorld) {
+        TestServer::with_extra_states(&[], &[(ENGINE, 0), (TANK, 0)], |_| {})
+    }
+
+    /// Builds the rig of [`boiler_rig`] in the open world.
+    pub(in crate::glue) fn build_boiler(s: &mut TestServer) {
+        let below = [TANK_AT[0], TANK_AT[1] - 1, TANK_AT[2]];
+        let stone = s.state("minecraft:stone");
+        assert!(s.level().set_state(below, stone, update_all()));
+        let tank = s.state(TANK);
+        assert!(s.level().set_state(TANK_AT, tank, update_all()));
+        let engine = s.state(ENGINE);
+        assert!(s.level().set_state([0, 64, 1], engine, update_all()));
+        super::tick_boilers(&mut s.level());
+        assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+        assert!(with_world(|w| w.dims[0].boilers.contains_key(&TANK_AT)) == Some(true));
+    }
+
+    /// `Contraption.removeBlocksFromWorld`'s `markAndNotifyBlock`: a cell taken from under a
+    /// Create tank updates the tank's shape from below (`FluidTankBlock.updateShape`), so the
+    /// boiler reads its heat again; one beside or above it, or under no tank, doesn't.
+    #[test]
+    fn a_cell_taken_from_under_a_boiler_makes_it_read_its_heat() {
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_cell_taken_from_under_a_boiler_makes_it_read_its_heat",
+            || {
+                let (mut s, world) = boiler_rig();
+                with_test_world(world, || {
+                    build_boiler(&mut s);
+                    let (air, stone) = (s.state(AIR), s.state("minecraft:stone"));
+                    let [x, y, z] = TANK_AT;
+                    let beside = [
+                        [x + 1, y, z],
+                        [x, y + 1, z],
+                        [x - 1, y - 1, z],
+                        [x, y - 2, z],
+                    ];
+                    for p in beside {
+                        assert!(s.level().set_state(p, stone, update_all()));
+                        assert!(s.level().set_state(p, air, update_all()));
+                    }
+                    super::cells_taken_under_tanks(&s.level(), beside);
+                    assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+                    // Twice under it before the boiler ticks: read once.
+                    let below = [x, y - 1, z];
+                    super::cells_taken_under_tanks(&s.level(), [below, below]);
+                    assert_eq!(
+                        with_world(|w| w.take_heat_checks(0)),
+                        Some(vec![(TANK_AT, 1)])
+                    );
+                    // The tank itself gone too (carried with the cell): nothing to tell.
+                    assert!(s.level().set_state(TANK_AT, air, update_all()));
+                    super::tick_boilers(&mut s.level());
+                    super::cells_taken_under_tanks(&s.level(), [below]);
+                    assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
+                });
+            },
+        );
     }
 
     /// `SteamEngineBlock.isShaftValid` takes Create's shaft only: an engine placed facing a

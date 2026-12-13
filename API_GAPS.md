@@ -112,7 +112,9 @@ API, and remove it once the API has it and the port uses it.
 - **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
   neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
   `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
-  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. The block-update area has
+  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. A boiler is the one
+  neighbour told by hand: for each cell taken from under a Create tank, the glue calls the engine's `tank_shape_updated`
+  from below (`FluidTankBlock.updateShape`), so the boiler reads its heat again as in Create. The block-update area has
   `send_block_updated`, `block_event`, `update_neighbors` and `neighbor_changed`; a write without `KNOWN_SHAPE` updates
   the shapes, but the cell is already air and an unchanged write is refused. The only other fit,
   `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
