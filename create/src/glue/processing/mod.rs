@@ -1055,6 +1055,15 @@ pub(super) fn clicked(
             return Some((block, true));
         }
     }
+    // The hook runs before the game skips a block's use for a sneaking player with a full hand.
+    let hands_empty = [crate::platform::Hand::Main, crate::platform::Hand::Off]
+        .into_iter()
+        .all(|h| crate::glue::items::held(&*lv.host, player, h).is_none());
+    if matches!(block, Block::BlazeBurner | Block::LitBlazeBurner)
+        && create_engine::block_use::skipped(sneaking, hands_empty)
+    {
+        return Some((block, false));
+    }
     let used = match block {
         Block::Millstone => millstone::use_millstone(lv, pos, player, click.stack),
         Block::Deployer => info

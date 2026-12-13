@@ -987,23 +987,26 @@ fn observer_powered(state: u32) -> Option<bool> {
     .flatten()
 }
 
-/// Whether `click` lands on a track observer's filter slot and is the slot's
-/// (`ValueSettingsInputHandler.onBlockActivated`).
-fn on_filter_slot(host: &dyn Host, player: PlayerRef, click: &BlockClick<'_>) -> bool {
-    if click.hit.face != [0, 1, 0]
+/// `click` on a track observer's filter slot (`ValueSettingsInputHandler.onBlockActivated`),
+/// which any face reaches.
+fn on_filter_slot(
+    host: &dyn Host,
+    player: PlayerRef,
+    click: &BlockClick<'_>,
+) -> create_engine::board::FilterClick {
+    use create_engine::board::{FilterClick, filter_click};
+    let at = crate::glue::aim(host, player, click);
+    if at.is_some() && click.hit.face != [0, 1, 0]
         || !crate::glue::interaction::values::may_use_value_box(host, player)
     {
-        return false;
+        return FilterClick::Miss;
     }
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i]));
-    if !create_engine::board::hits_box([0.5, 15.5 / 16.0, 0.5], local) {
-        return false;
-    }
-    // `canShortInteract`: a wrench or a mechanical arm is used on the block instead.
     let held = click.stack.map(|s| s.item().name(host));
-    !held
-        .as_deref()
-        .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"))
+    match filter_click(Some([0.5, 15.5 / 16.0, 0.5]), at, held.as_deref()) {
+        // `canShortInteract`: a player's wrench or mechanical arm is used on the block instead.
+        FilterClick::Keep if at.is_some() => FilterClick::Miss,
+        taken => taken,
+    }
 }
 
 /// The filter slot's click on the client: `ValueSettingsInputHandler` cancels it with SUCCESS.
@@ -1012,7 +1015,8 @@ fn predict_observer(
     click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
-    on_filter_slot(&*host, player, click).then_some(InteractionResult::Success)
+    (on_filter_slot(&*host, player, click) != create_engine::board::FilterClick::Miss)
+        .then_some(InteractionResult::Success)
 }
 
 /// A track observer's part: the click on its filter slot.
@@ -1064,11 +1068,17 @@ impl BlockPart for Observer {
 /// (a filter item taken from the hand, the one it held given back), an empty hand clears it
 /// (`onFilterChanged` → `setFilterAndNotify`). Trains carry no cargo in this port: a filtered
 /// observer sees none.
-fn use_observer(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
+pub(in crate::glue) fn use_observer(
+    host: &mut dyn ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
     use crate::glue::items::filters;
-    let player = host.player(click.player)?;
-    if !on_filter_slot(&*host, player, click) {
-        return None;
+    use create_engine::board::FilterClick;
+    let player = crate::glue::clicker(&*host, click)?;
+    match on_filter_slot(&*host, player, click) {
+        FilterClick::Miss => return None,
+        FilterClick::Keep => return Some(InteractionResult::Success),
+        FilterClick::Set => {}
     }
     let pos = click.pos;
     let dimension = click.dimension.key().id().to_owned();

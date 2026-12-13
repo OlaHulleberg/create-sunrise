@@ -316,11 +316,11 @@ pub(crate) fn option_icons(block: B) -> &'static [[f32; 2]] {
 
 /// `ValueSettingsInputHandler.onBlockActivated` on the server: a click on an active value box is
 /// taken (`setCanceled`, `SUCCESS`: the block does not use it) whatever the hand holds but a
-/// clipboard. The client holds it to open the board; a short click does no more
-/// (`ScrollValueBehaviour.onShortInteract` acts for fake players only).
+/// clipboard. The client holds it to open the board; a short click does no more. A fake player's
+/// needs no aim and is the block's own use ([`fake_interact`]).
 pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
     let click = event.click;
-    let Some(player) = host.player(click.player) else {
+    let Some(player) = crate::glue::clicker(&*host, click) else {
         return Flow::Continue;
     };
     let dimension = click.dimension.key().id();
@@ -334,7 +334,7 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         return Flow::Continue;
     };
     let pos = click.pos;
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
+    let aim = crate::glue::aim(&*lv.host, player, click);
     let dim = lv.dim;
     let charged_here = with_world(|w| {
         w.dims[dim]
@@ -348,23 +348,69 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         items::held(&*lv.host, player, Hand::Main).as_ref(),
         Item::Wrench,
     );
+    let state = lv.block(pos);
     let hit = with_world(|w| {
-        wrench_fits(&w.table, lv.block(pos), wrench)
-            && value_box_hit(
-                &w.table,
-                |p| lv.block(p),
-                charged,
-                pos,
-                side,
-                w.value_box_active(dim, pos),
-                local,
-            )
-    });
-    if hit != Some(true) {
+        let active = w.value_box_active(dim, pos);
+        let hit = wrench_fits(&w.table, state, wrench)
+            && match aim {
+                Some(local) => {
+                    value_box_hit(&w.table, |p| lv.block(p), charged, pos, side, active, local)
+                }
+                None => {
+                    value_box_slot(&w.table, |p| lv.block(p), charged, pos, side, active).is_some()
+                }
+            };
+        hit.then(|| w.table.get(state).map(|(b, _)| b)).flatten()
+    })
+    .flatten();
+    let Some(block) = hit else {
         return Flow::Continue;
+    };
+    if aim.is_none() {
+        // The roller's filter comes before its mode (`actors::MountedPart`), and a valve
+        // handle's `onShortInteract` is its `clicked` (`item_use_overrides`).
+        if block == B::MechanicalRoller || create_engine::dye::is_valve_handle(block) {
+            return Flow::Continue;
+        }
+        if let Some(state) = lv.block_state(pos) {
+            fake_interact(host, block, state, click);
+        }
     }
     *event.cancellation_result = InteractionResult::Success;
     Flow::Cancel
+}
+
+/// `ScrollValueBehaviour.onShortInteract` for a fake player: the block's `useItemOn`
+/// (`BrassDiodeScrollValueBehaviour`: the diode's `toggle`). The motor, speed controller, steam
+/// engine, pistons and brass tunnel have none here, and a chassis' takes no wrench.
+fn fake_interact(
+    host: &mut dyn ServerHost,
+    block: B,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) {
+    use crate::glue::{contraptions, logistics, redstone, trains};
+    match block {
+        B::PulseRepeater | B::PulseExtender | B::PulseTimer => {
+            redstone::parts::use_item_on(host, state, click);
+        }
+        B::MechanicalBearing => {
+            contraptions::bearings::use_bearing(host, click);
+        }
+        B::WindmillBearing => {
+            contraptions::bearings::use_windmill(host, click);
+        }
+        B::ClockworkBearing | B::RopePulley => {
+            contraptions::lifts::use_lift(host, block, click);
+        }
+        B::CartAssembler => {
+            trains::carts::swap_rail(host, state, click);
+        }
+        B::WeightedEjector | B::MechanicalArm => {
+            logistics::use_block(host, state, click);
+        }
+        _ => {}
+    }
 }
 
 /// The player who sent a message about the block at `pos`, checked as a client's packet is:

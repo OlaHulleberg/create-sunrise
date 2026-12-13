@@ -510,9 +510,20 @@ pub enum FilterClick {
     Set,
 }
 
-/// A click at `local` in the block, holding `held`, on a side whose filter slot is `slot`.
-pub fn filter_click(slot: Option<[f64; 3]>, local: [f64; 3], held: Option<&str>) -> FilterClick {
-    if !slot.is_some_and(|slot| hits_box(slot, local)) {
+/// Whether a click on a side whose value box is at `slot` is the box's: one at `local` in the
+/// block must hit it, a fake player's (None) needs no aim.
+pub fn reaches(slot: Option<[f64; 3]>, local: Option<[f64; 3]>) -> bool {
+    slot.is_some_and(|slot| local.is_none_or(|at| hits_box(slot, at)))
+}
+
+/// A click at `local` in the block (None: a fake player's, [`reaches`]), holding `held`, on a
+/// side whose filter slot is `slot`.
+pub fn filter_click(
+    slot: Option<[f64; 3]>,
+    local: Option<[f64; 3]>,
+    held: Option<&str>,
+) -> FilterClick {
+    if !reaches(slot, local) {
         return FilterClick::Miss;
     }
     if matches!(held, Some("create:wrench" | "create:mechanical_arm")) {
@@ -838,19 +849,19 @@ mod tests {
             (chute, [0.5, 0.6875, 0.96875]),
         ] {
             for held in ["create:wrench", "create:mechanical_arm"] {
-                assert_eq!(filter_click(slot, hit, Some(held)), FilterClick::Keep);
+                assert_eq!(filter_click(slot, Some(hit), Some(held)), FilterClick::Keep);
             }
             assert_eq!(
-                filter_click(slot, hit, Some("minecraft:diamond")),
+                filter_click(slot, Some(hit), Some("minecraft:diamond")),
                 FilterClick::Set
             );
             assert_eq!(
-                filter_click(slot, [0.5, 0.5, 0.5], Some("create:wrench")),
+                filter_click(slot, Some([0.5, 0.5, 0.5]), Some("create:wrench")),
                 FilterClick::Miss
             );
         }
         assert_eq!(
-            filter_click(None, [0.5, 0.125, 0.96875], None),
+            filter_click(None, Some([0.5, 0.125, 0.96875]), None),
             FilterClick::Miss
         );
     }

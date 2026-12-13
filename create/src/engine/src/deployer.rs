@@ -684,6 +684,16 @@ pub fn clicked_face(facing: Dir) -> Dir {
     facing.opposite()
 }
 
+/// `RaycastHelper.rayTraceRange(player, 10)` of the deployer's fake player clicking `face` of the
+/// block at `pos`: from 1/64 past that face's middle, where `activateInner` puts its eye, on
+/// through the block.
+pub fn look_ray(pos: [i32; 3], face: Dir) -> ([f64; 3], [f64; 3]) {
+    let o = face.offset();
+    let at = |out: f64| std::array::from_fn(|i| f64::from(pos[i]) + 0.5 + f64::from(o[i]) * out);
+    let from = 0.5 - 1.0 / 64.0;
+    (at(from), at(from - 10.0))
+}
+
 /// What `ItemStack.useOn` / `Item.use` does with a held item that is not a block, for the items
 /// the port knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

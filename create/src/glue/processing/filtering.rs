@@ -171,12 +171,8 @@ pub fn click(
         return false;
     };
     // A fake player's click is the slot's wherever it lands on a side that has one.
-    let taken = if p.is_fake(&*lv.host) == Some(true) {
-        slot_on(block, &info, flipped, face).is_some()
-    } else {
-        hit(block, &info, flipped, pos, face, click.hit.point)
-    };
-    if !taken {
+    let at = crate::glue::aim(&*lv.host, p, click);
+    if !create_engine::board::reaches(slot_on(block, &info, flipped, face), at) {
         return false;
     }
     if !crate::glue::interaction::values::may_use_value_box(&*lv.host, p) {

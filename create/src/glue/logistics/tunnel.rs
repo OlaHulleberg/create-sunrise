@@ -499,7 +499,7 @@ pub fn use_tunnel_filter(
     let Some((axis, shape)) = tunnel_state(lv, pos) else {
         return false;
     };
-    let Some(p) = lv.host.player(click.player) else {
+    let Some(p) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
     if !crate::glue::interaction::values::may_use_value_box(&*lv.host, p) {
@@ -509,7 +509,7 @@ pub fn use_tunnel_filter(
     let Some(side) = Dir::from_offset(click.hit.face) else {
         return false;
     };
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
+    let local = crate::glue::aim(&*lv.host, p, click);
     let slot = tunnel::filter_slot(axis, shape, side);
     match board::filter_click(slot, local, held.as_deref()) {
         FilterClick::Miss => return false,

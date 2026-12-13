@@ -685,8 +685,7 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
     let (is_clipboard, sneaking) = match &host {
         HostSide::Server(h) => (
             stack.item().id(&**h) == Some("create:clipboard"),
-            h.player(click.player)
-                .is_some_and(|p| items::sneaking(&**h, p)),
+            crate::glue::clicker(&**h, click).is_some_and(|p| items::sneaking(&**h, p)),
         ),
         HostSide::Client(h) => (
             stack.item().id(&**h) == Some("create:clipboard"),
@@ -710,7 +709,7 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         }
         return Flow::Continue;
     };
-    let Some(player) = host.player(click.player) else {
+    let Some(player) = crate::glue::clicker(&*host, click) else {
         return Flow::Continue;
     };
     if player.is_spectator(&*host) == Some(true) {

@@ -741,7 +741,7 @@ struct LogisticsBlock;
 
 /// A player's click on the logistics block `state` at `click.pos`, with or without an item
 /// (Create handles both in `useItemOn`).
-fn use_block(
+pub(super) fn use_block(
     host: &mut dyn ServerHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,

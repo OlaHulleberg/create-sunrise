@@ -11,6 +11,8 @@ pub mod cracks;
 mod data_dir;
 pub mod debug_info;
 pub mod decor;
+#[cfg(test)]
+mod deployer_clicks;
 pub mod display;
 pub(crate) mod drawn;
 pub mod entity_data;
@@ -393,10 +395,35 @@ pub(crate) fn clicker(
     host: &dyn ServerHost,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<crate::platform::PlayerRef> {
+    player_of(host, click.player)
+}
+
+/// [`clicker`] by its UUID.
+pub(crate) fn player_of(host: &dyn ServerHost, uuid: u128) -> Option<crate::platform::PlayerRef> {
     host.players()
         .acting_player()
-        .filter(|p| p.uuid() == click.player)
-        .or_else(|| host.player(click.player))
+        .filter(|p| p.uuid() == uuid)
+        .or_else(|| host.player(uuid))
+}
+
+/// Whether `player` is a fake one (a deployer's).
+pub(crate) fn is_fake(
+    host: &dyn crate::platform::Host,
+    player: crate::platform::PlayerRef,
+) -> bool {
+    player.is_fake(host) == Some(true)
+}
+
+/// Where in its block `player`'s click must land on a value box
+/// (`ValueSettingsInputHandler.onBlockActivated`): None for a fake player, whose click is the
+/// box's on any side that has it.
+pub(crate) fn aim(
+    host: &dyn crate::platform::Host,
+    player: crate::platform::PlayerRef,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<[f64; 3]> {
+    (!is_fake(host, player))
+        .then(|| [0, 1, 2].map(|i| click.hit.point[i] - f64::from(click.pos[i])))
 }
 
 /// A block's answer to a click (`create_engine::block_use`) as the hook's result.

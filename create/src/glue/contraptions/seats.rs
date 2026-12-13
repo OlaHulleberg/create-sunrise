@@ -541,9 +541,10 @@ struct SeatPart;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for SeatPart {
-    /// `SeatBlock.useItemOn` on the server: sneaking passes; a dye of another colour recolours
-    /// the seat (`BlockHelper.copyProperties`); a seat a player sits on passes; otherwise the
-    /// clicking player sits down (taking the seat from a mob on it), at the level's next tick.
+    /// `SeatBlock.useItemOn` on the server: sneaking passes, and a fake player; a dye of another
+    /// colour recolours the seat (`BlockHelper.copyProperties`); a seat a player sits on passes;
+    /// otherwise the clicking player sits down (taking the seat from a mob on it), at the
+    /// level's next tick.
     fn use_item_on(
         &self,
         host: crate::platform::HostSide<'_>,
@@ -553,34 +554,7 @@ impl BlockPart for SeatPart {
             crate::platform::HostSide::Server(host) => host,
             crate::platform::HostSide::Client(host) => return predict_seat(host, event),
         };
-        let c = clicker(&*host, event.click);
-        let pos = event.click.pos;
-        let player = event.click.player;
-        in_click_level(host, event.click, |lv| {
-            let block = lv.create_block(pos).filter(|b| dye::is_seat(*b))?;
-            let recolour = c
-                .held
-                .as_deref()
-                .and_then(DyeColor::of_item)
-                .and_then(|colour| dye::recoloured(block, colour));
-            let dim = lv.dim;
-            let seated = SEATS.with_borrow(|s| s.get(&(dim, pos)).is_some_and(|s| s.player));
-            block_use::seat(c.sneaking, recolour.is_some(), seated)?;
-            if let Some(to) = recolour {
-                let (_, props) = lv.name_props(pos)?;
-                let p: Vec<(&str, &str)> = props
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_str()))
-                    .collect();
-                if let Some(id) = super::state_with(&*lv.host, &format!("create:{}", to.name()), &p)
-                {
-                    lv.set_num(pos, id, update_all());
-                }
-                return Some(InteractionResult::Success);
-            }
-            SITS.with_borrow_mut(|s| s.push((dim, pos, player)));
-            Some(InteractionResult::Success)
-        })?
+        use_seat(host, event.click)
     }
 
     /// `SeatBlock.updateEntityAfterFallOn`: a player, an entity that can't sit (a shulker, a
@@ -627,4 +601,38 @@ impl BlockPart for SeatPart {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         INSIDE.with_borrow_mut(|i| i.push((dim, pos, event.entity as u32)));
     }
+}
+
+/// `SeatBlock.useItemOn` on the server.
+pub(in crate::glue) fn use_seat(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = clicker(&*host, click);
+    let pos = click.pos;
+    let player = click.player;
+    in_click_level(host, click, |lv| {
+        let block = lv.create_block(pos).filter(|b| dye::is_seat(*b))?;
+        let recolour = c
+            .held
+            .as_deref()
+            .and_then(DyeColor::of_item)
+            .and_then(|colour| dye::recoloured(block, colour));
+        let dim = lv.dim;
+        let seated = SEATS.with_borrow(|s| s.get(&(dim, pos)).is_some_and(|s| s.player));
+        block_use::seat(c.sneaking || c.fake, recolour.is_some(), seated)?;
+        if let Some(to) = recolour {
+            let (_, props) = lv.name_props(pos)?;
+            let p: Vec<(&str, &str)> = props
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            if let Some(id) = super::state_with(&*lv.host, &format!("create:{}", to.name()), &p) {
+                lv.set_num(pos, id, update_all());
+            }
+            return Some(InteractionResult::Success);
+        }
+        SITS.with_borrow_mut(|s| s.push((dim, pos, player)));
+        Some(InteractionResult::Success)
+    })?
 }

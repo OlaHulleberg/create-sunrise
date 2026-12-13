@@ -9,6 +9,73 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Deployers' clicks on the rest of Create's blocks (branch `fix/deployer-clicks`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`. Before, these handlers looked the clicker up among real players
+only, so a deployer's click did nothing there, or fell through to its item's own use:
+
+| Upstream (at `b62e837`) | Now |
+|---|---|
+| `ValueSettingsInputHandler.java:75`: a fake player's click takes a value box on an active side without `testHit`; `FilteringBehaviour.java:294`, `ScrollValueBehaviour.java:182` | Funnels, brass tunnels, smart chutes, smart and train observers, threshold switches, factory gauges and creative crates take the held item as their filter; a scroll value keeps its value and takes the click |
+| `LinkHandler.java:52` | A redstone link's frequency |
+| `PlacardBlock:122`, `DeskBellBlock:72`, `GirderBlock:100`, `NixieTubeBlock:66`, `FlapDisplayBlock:118`, `BrassDiodeBlock:44`, `ToggleLatchBlock:60`, `MetalLadderBlock:82`, `CartAssemblerBlock:169`, `TrackBlock:440`, `BracketBlockItem:26` | As a survival player's click |
+| `StockTickerBlock:61`, `LogisticallyLinkedBlockItem:91` | The payments go to the deployer; its linking items are tuned |
+| `StationBlock:106`, `ContraptionControlsBlock:35`, `ElevatorContactBlock:239`, `ThresholdSwitchBlock:84` | The click is taken. No screen opens for a fake player, and a block it holds is no longer placed in front |
+| `SeatBlock:133`, `ClipboardBlock.java:131`, `ItemHatchBlock:98` | Refused as in Create: a deployer neither sits nor dyes a seat, takes no clipboard and puts nothing in a hatch |
+| `DeployerHandler.java:133`, `DeployerBlockEntity.java:351` | A depot or belt under a deployer isn't clicked, as before |
+| `TableClothBlock`, `SailBlock` | Table cloths and sails take the click too: plain cloths were seen in game in review, sails and shop cloths were not |
+| `BlazeBurnerBlock:121`, not reached by a sneaking player holding an item | Sneaking with a hopper or a wrench on a stock keeper's burner places the hopper and picks the burner up, instead of opening the stock keeper |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (717 glue tests). With only real players looked up again, 33 fail; with no clicker counted as fake, 16; without the burner's sneaking rule, its test |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1538 + 1) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass |
+
+In game, headless, on a dedicated server with one survival player: `/setblock` deployers at 16 rpm fed by a hopper, read
+by `/data get block`. Main was not run for comparison.
+
+| Deployer's target and item | Result |
+|---|---|
+| Brass funnel, smart chute, smart observer, threshold switch, factory gauge, redstone link, creative crate, item hatch; 3 coal | Filter, frequency or supply is coal; the hatch takes none. 3 coal left |
+| Brass tunnel's side, 2 coal | That side's filter is coal, 2 left |
+| Train observer, a Filter item | Goes into the slot and comes back on alternate clicks, never lost |
+| Placard, 3 coal | One on it, 2 left; later clicks pulse it |
+| Nixie tube, display board, 3 red dye | Red, 3 left |
+| Cart assembler on a powered rail, 2 rails | Regular rail in it, 1 left, the powered rail with the deployer |
+| Track at a station assembling, 2 train casings | Small bogey, 1 left; later clicks change its size |
+| Girder, 3 shafts | Encased shaft, 2 left; the next click places a shaft in front, 1 left |
+| Shaft, 3 metal brackets | Bracket on it, 2 left |
+| Andesite ladder, 3 copper ladders | One below it, 2 left; with no room for another, the next goes in front. With 3 andesite ladders it waits, as `DeployerHandler.java:120` |
+| Pulse repeater, powered toggle latch, desk bell, 3 coal | Switches or rings each time, 3 left |
+| Stock ticker holding 5 emeralds (put there with `/data merge`), empty hand | 5 emeralds with the deployer, none in the ticker, none twice |
+| Stock link, 2 stock tickers | Both tuned, 2 left |
+| Seat with 2 red dye; placed clipboard, empty hand | Nothing changes |
+| Elevator contact, creative motor, contraption controls, station; 2 cobblestone | Nothing placed, 2 left |
+| Depot, deployer above with coal or empty | Untouched |
+
+| Player | Result |
+|---|---|
+| Brass funnel, redstone link, factory gauge | Nothing is set outside the slot; inside, the funnel's filter and each of the link's frequencies. A click on a gauge with a filter already set changed nothing |
+| Placard, girder, ladder, track | One item used each; coal on the track does nothing; a second click there changes the bogey's size, none used |
+| Cart assembler | Centre does nothing, off the box swaps the rail and gives the old one back |
+| Latch, repeater, ticker's 5 emeralds, nixie tube's dye | Switched, given once, red with no dye used |
+| Stock keeper's burner | Coal or empty hands open the stock keeper. Sneaking: coal isn't fed, a hopper is placed, a wrench picks the burner up, empty hands open the stock keeper |
+
+Once the player timed out on a busy machine, with the client some seconds behind. After rejoining in the same place it
+kept up, and the cause wasn't looked for.
+
+Not run: payments from a real sale, a station holding a schedule, a clipboard copying onto blocks (unit tested), a
+deployer on a contraption against these blocks, taking a bracket off with a wrench (unit tested), clearing a display
+board's line, single player. The lookups in the depot, belt and arm code have no unit test, as the test server can't
+write a container back. The player was not tried in game on a brass tunnel, smart chute, observers, threshold switch,
+station or display board; the tests click the filter slots and the board as one too. The bracket's placing code was
+split into a function after the in-game run.
+
 ## A client that rejoins is told its Create state again (branch `fix/rejoin-client-state`), in game on Dev `814d486`
 
 The server kept what it last told each player until the world closed, but a client drops its copies when it leaves and
@@ -55,7 +122,7 @@ Checked against Create's source at the pin, `b62e837`:
 | Upstream (at `b62e837`) | Before | Now |
 |---|---|---|
 | `DeployerFakePlayer.java:104`: the fake player acts under its owner's UUID, online or not, else the fallback's | The owner's UUID too, but the game refuses that of an online player, so a placed deployer did nothing while its owner was there. With the owner offline it worked, and the game saved the fake's empty statistics over the owner's | One fake player, Create's fallback profile, for every deployer. The owner is still saved; what other mods and the game can't see of them is in API_GAPS.md |
-| `DeployerBlock.java:89`, `TableClothBlock.java:81`, `PackagerLinkBlock.java:106`: what a deployer places is owned by the player it acts as, its owner; checked in `TableClothFilteringBehaviour.java:41`, `GlobalLogisticsManager.java:36` | The owner's, while they were offline | While a deployer acts, the port reads its fake player as its saved owner wherever it stores or checks one: a deployer, shop cloth or stock network it places is its owner's, and the price and locked-network checks would pass for it as for its owner. No deployer click that does anything reaches those two checks yet (unit tests only). An ownerless deployer keeps the fallback. Nobody else's UUID is read so, and it ends with the action |
+| `DeployerBlock.java:89`, `TableClothBlock.java:81`, `PackagerLinkBlock.java:106`: what a deployer places is owned by the player it acts as, its owner; checked in `TableClothFilteringBehaviour.java:41`, `GlobalLogisticsManager.java:36` | The owner's, while they were offline | While a deployer acts, the port reads its fake player as its saved owner wherever it stores or checks one: a deployer, shop cloth or stock network it places is its owner's, and the price and locked-network checks would pass for it as for its owner. An ownerless deployer keeps the fallback. Nobody else's UUID is read so, and it ends with the action |
 | `BlazeBurnerBlock.java:133-139`: a stock keeper's burner gives the click to its ticker before any fuel, whoever clicks; `DeployerFakePlayer.openMenu` (`:62`) opens nothing | The machines' click handler came first, so the burner took a player's fuel instead of opening the stock keeper | The ticker is asked first; only goggles go on before it. An empty burner has no block entity (`:114`), so it is no keeper. The client sends the off hand's click too, where Create's stops at the main hand's: it is taken and does nothing. For a deployer no screen opens |
 | `BlazeBurnerBlock.useItemOn` runs for a fake player, with `forceOverflow = !(player instanceof FakePlayer)` (`:164`) | The click handlers looked the clicker up among real players only, so a deployer's click on a burner was ignored | The clicker is the real player, or the fake one acting. A burner refuses a deployer's fuel while more than 500 ticks of the same remain, and overflows for a real player only |
 | The same for the other handlers that take any player | Ignored | Also the millstone, basin, deployer, lit burner, filter slots of the basin, saw and deployer, manual application, casings and girders, chutes, copycats, the fluid blocks' clicks, the hand crank, valve handles and analog lever. The rest are listed in the PR |

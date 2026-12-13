@@ -93,6 +93,12 @@ pub fn board(held: Option<&str>, named: bool, running: bool) -> Option<Answer> {
     taken.then_some(Answer::Success)
 }
 
+/// `ServerPlayerGameMode.useItemOn`: whether a click never reaches the block's own use, as a
+/// sneaking player's with something in either hand.
+pub fn skipped(sneaking: bool, hands_empty: bool) -> bool {
+    sneaking && !hands_empty
+}
+
 /// What `ContraptionControlsBlock.useWithoutItem` and the filter slot of the controls and the
 /// roller (`ValueSettingsInputHandler`, `FilteringBehaviour.onShortInteract`) do with a click:
 /// a wrench passes; a click on the slot of a player who does not sneak is the slot's; a roller

@@ -4510,10 +4510,7 @@ impl BlockPart for MountedPart {
             crate::platform::HostSide::Server(host) => host,
             crate::platform::HostSide::Client(host) => return predict_mounted(host, event),
         };
-        let c = super::clicker(&*host, event.click);
-        let pos = event.click.pos;
-        let point = event.click.hit.point;
-        super::in_click_level(host, event.click, |lv| use_mounted(lv, pos, point, &c))?
+        click_mounted(host, event.state, event.click)
     }
 }
 
@@ -4540,6 +4537,18 @@ fn predict_mounted(
     .map(crate::glue::click_result)
 }
 
+/// `MountedPart`'s click on the server.
+pub(in crate::glue) fn click_mounted(
+    host: &mut dyn crate::platform::ServerHost,
+    _: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = super::clicker(&*host, click);
+    super::in_click_level(host, click, |lv| {
+        use_mounted(lv, click.pos, click.hit.point, &c)
+    })?
+}
+
 /// Whether `point` is on the filter slot of the roller or the controls at `pos` facing `facing`.
 fn on_mounted_slot(roller: bool, facing: Dir, pos: [i32; 3], point: [f64; 3]) -> bool {
     let slot = if roller {
@@ -4563,7 +4572,17 @@ fn use_mounted(
     let (block, info) = create_info(lv.block(pos))?;
     let facing = info.facing?;
     let roller = block == Block::MechanicalRoller;
-    let on_slot = on_mounted_slot(roller, facing, pos, point);
+    // `ControlsSlot` and `RollerValueBox` have no inactive side: a fake player's click is always
+    // the filter's, where a wrench or an arm does nothing (`canShortInteract`).
+    if c.fake
+        && matches!(
+            c.held.as_deref(),
+            Some("create:wrench" | "create:mechanical_arm")
+        )
+    {
+        return Some(InteractionResult::Success);
+    }
+    let on_slot = c.fake || on_mounted_slot(roller, facing, pos, point);
     block_use::mounted(
         c.held.as_deref() == Some("create:wrench"),
         roller,

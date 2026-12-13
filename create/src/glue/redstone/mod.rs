@@ -32,7 +32,7 @@ mod carried;
 pub(crate) mod client;
 pub(crate) mod clipboard_values;
 pub(crate) mod detectors;
-mod parts;
+pub(super) mod parts;
 pub(crate) mod pose;
 mod saved;
 mod switch_screen;

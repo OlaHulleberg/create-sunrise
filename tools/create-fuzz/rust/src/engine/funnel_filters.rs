@@ -123,7 +123,7 @@ impl Run {
         }
         let held = (item != "minecraft:air").then_some(item);
         let slot = create_engine::funnel::filter_slot(facing, belt, face);
-        match board::filter_click(slot, hit, held) {
+        match board::filter_click(slot, Some(hit), held) {
             FilterClick::Miss => return false,
             FilterClick::Keep => return true,
             FilterClick::Set => {}

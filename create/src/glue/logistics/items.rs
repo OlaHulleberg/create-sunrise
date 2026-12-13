@@ -514,7 +514,7 @@ pub fn items_in(lv: &ServerLevel<'_>, min: [f64; 3], max: [f64; 3]) -> Vec<Entit
 /// Gives `stack` to player `player` (`Inventory.placeItemBackInInventory`: what does not fit
 /// drops at them).
 pub fn give(host: &mut dyn ServerHost, player: u128, stack: ItemStack) {
-    if let Some(p) = host.player(player) {
+    if let Some(p) = crate::glue::player_of(host, player) {
         let _ = p.give_stack(host, stack);
     }
 }

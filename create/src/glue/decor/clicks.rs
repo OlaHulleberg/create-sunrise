@@ -49,13 +49,13 @@ fn is_sail(block: Block) -> bool {
     block == Block::SailFrame || block.name().ends_with("_sail")
 }
 
-/// A click's player and level.
+/// A click's player ([`crate::glue::clicker`]) and level.
 fn clicked<'a>(
     host: &'a mut dyn ServerHost,
     click: &BlockClick<'_>,
     dimension: &'a mut String,
 ) -> Option<(PlayerRef, ServerLevel<'a>)> {
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
     *dimension = click.dimension.key().id().to_owned();
     Some((player, ServerLevel::new(host, dimension)?))
 }
@@ -80,60 +80,7 @@ impl crate::platform::BlockPart for DecorBlock {
             crate::platform::HostSide::Server(host) => host,
             crate::platform::HostSide::Client(host) => return predict_item_on(host, event),
         };
-        let click = event.click;
-        let mut dimension = String::new();
-        let (player, mut lv) = clicked(host, click, &mut dimension)?;
-        let (block, info) = block_of(states::id(event.state)?)?;
-        let back = sneaking(&*lv.host, player);
-        match block {
-            // `PlacardBlock.useItemOn`: sneaking passes; else the item goes on, or matches.
-            Block::Placard => {
-                if back {
-                    return Some(InteractionResult::TryWithEmptyHand);
-                }
-                Some(use_placard(&mut lv, player, click, info.powered))
-            }
-            // `ClipboardBlock.useItemOn`: `breakAndCollect` when sneaking; the pages' screen
-            // otherwise (the clipboard port's).
-            Block::Clipboard => {
-                if back {
-                    collect_clipboard(&mut lv, player, click.pos);
-                } else if click.hand == Hand::Main {
-                    // `useWithoutItem`: its pages' screen (the clipboard port's).
-                    let stack = with(lv.dim, |d| d.clipboards.get(&click.pos).cloned())
-                        .or_else(|| stack_of(&*lv.host, "create:clipboard", 1));
-                    if let Some(stack) = stack {
-                        crate::glue::display::clipboard::open(
-                            lv.host,
-                            player,
-                            Some(click.pos),
-                            &stack,
-                        );
-                    }
-                }
-                Some(InteractionResult::Success)
-            }
-            Block::CreativeCrate => use_crate(&mut lv, player, click),
-            Block::ItemHatch => use_hatch(&mut lv, player, click, info.facing?, back),
-            // `GirderBlock.useItemOn` with a shaft: an encased shaft.
-            Block::MetalGirder => {
-                let stack = click.stack?;
-                // The placement helper (`GirderPlacementHelper`).
-                if stack.item().name(&*lv.host) == "create:metal_girder" {
-                    return girders::helper(&mut lv, player, click);
-                }
-                if stack.item().name(&*lv.host) != "create:shaft" {
-                    return None;
-                }
-                let clicked = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
-                if !use_one(&mut *lv.host, player, click.hand) {
-                    return None;
-                }
-                girders::encase(&mut lv, click.pos, event.state, clicked);
-                Some(InteractionResult::Success)
-            }
-            _ => None,
-        }
+        use_item(host, event.state, event.click)
     }
 
     /// `DeskBellBlock.useWithoutItem`: its ding, `powered` for 20 ticks.
@@ -146,19 +93,7 @@ impl crate::platform::BlockPart for DecorBlock {
             crate::platform::HostSide::Server(host) => host,
             crate::platform::HostSide::Client(host) => return predict_without_item(host, event),
         };
-        let click = event.click;
-        let (block, _) = block_of(states::id(event.state)?)?;
-        let mut dimension = String::new();
-        let (_, mut lv) = clicked(host, click, &mut dimension)?;
-        match block {
-            Block::DeskBell => {
-                ring_desk_bell(&mut lv, click.pos);
-                Some(InteractionResult::Success)
-            }
-            // A sneaking click the placard or clipboard passed: the lever template must not flip.
-            Block::Placard | Block::Clipboard => Some(InteractionResult::Pass),
-            _ => None,
-        }
+        use_empty(host, event.state, event.click)
     }
 
     /// `DeskBellBlock.getDirectSignal` / `getSignal`: 15 while pressed, strong only into the block
@@ -186,6 +121,84 @@ impl crate::platform::BlockPart for DecorBlock {
         if states::id(event.state).and_then(block_of).map(|(b, _)| b) == Some(Block::DeskBell) {
             event.source = true;
         }
+    }
+}
+
+/// `DecorBlock`'s `useWithoutItem` on the server.
+pub(super) fn use_empty(
+    host: &mut dyn crate::platform::ServerHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let (block, _) = block_of(states::id(state)?)?;
+    let mut dimension = String::new();
+    let (_, mut lv) = clicked(host, click, &mut dimension)?;
+    match block {
+        Block::DeskBell => {
+            ring_desk_bell(&mut lv, click.pos);
+            Some(InteractionResult::Success)
+        }
+        // A sneaking click the placard or clipboard passed: the lever template must not flip.
+        Block::Placard | Block::Clipboard => Some(InteractionResult::Pass),
+        _ => None,
+    }
+}
+
+/// `DecorBlock`'s `useItemOn` on the server.
+pub(super) fn use_item(
+    host: &mut dyn crate::platform::ServerHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let mut dimension = String::new();
+    let (player, mut lv) = clicked(host, click, &mut dimension)?;
+    let (block, info) = block_of(states::id(state)?)?;
+    let back = sneaking(&*lv.host, player);
+    match block {
+        // `PlacardBlock.useItemOn`: sneaking passes; else the item goes on, or matches.
+        Block::Placard => {
+            if back {
+                return Some(InteractionResult::TryWithEmptyHand);
+            }
+            Some(use_placard(&mut lv, player, click, info.powered))
+        }
+        // `ClipboardBlock.useItemOn`: `breakAndCollect` when sneaking; the pages' screen
+        // otherwise (the clipboard port's). A fake player's click does neither
+        // (`breakAndCollect`, `DeployerFakePlayer`).
+        Block::Clipboard => {
+            if crate::glue::is_fake(&*lv.host, player) {
+            } else if back {
+                collect_clipboard(&mut lv, player, click.pos);
+            } else if click.hand == Hand::Main {
+                // `useWithoutItem`: its pages' screen (the clipboard port's).
+                let stack = with(lv.dim, |d| d.clipboards.get(&click.pos).cloned())
+                    .or_else(|| stack_of(&*lv.host, "create:clipboard", 1));
+                if let Some(stack) = stack {
+                    crate::glue::display::clipboard::open(lv.host, player, Some(click.pos), &stack);
+                }
+            }
+            Some(InteractionResult::Success)
+        }
+        Block::CreativeCrate => use_crate(&mut lv, player, click),
+        Block::ItemHatch => use_hatch(&mut lv, player, click, info.facing?, back),
+        // `GirderBlock.useItemOn` with a shaft: an encased shaft.
+        Block::MetalGirder => {
+            let stack = click.stack?;
+            // The placement helper (`GirderPlacementHelper`).
+            if stack.item().name(&*lv.host) == "create:metal_girder" {
+                return girders::helper(&mut lv, player, click);
+            }
+            if stack.item().name(&*lv.host) != "create:shaft" {
+                return None;
+            }
+            let clicked = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+            if !use_one(&mut *lv.host, player, click.hand) {
+                return None;
+            }
+            girders::encase(&mut lv, click.pos, state, clicked);
+            Some(InteractionResult::Success)
+        }
+        _ => None,
     }
 }
 
@@ -356,6 +369,12 @@ fn may_use_value_box(lv: &ServerLevel<'_>, player: PlayerRef, click: &BlockClick
             .is_none_or(|s| s.item().name(&*lv.host) != "create:clipboard")
 }
 
+/// `FilteringBehaviour.canShortInteract` refusing what is held: a fake player's click is the
+/// slot's all the same.
+fn keeps_filter(held: Option<&str>) -> bool {
+    matches!(held, Some("create:wrench" | "create:mechanical_arm"))
+}
+
 /// `FilteringBehaviour` on the creative crate's top: an item sets its supply, an empty hand
 /// clears it.
 fn use_crate(
@@ -363,12 +382,16 @@ fn use_crate(
     player: PlayerRef,
     click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
+    let at = crate::glue::aim(&*lv.host, player, click);
     if !may_use_value_box(lv, player, click)
-        || !create_engine::board::hits_box(decor::CRATE_SLOT, local(click))
+        || !create_engine::board::reaches(Some(decor::CRATE_SLOT), at)
     {
         return None;
     }
     let held = click.stack.map(|s| s.item().name(&*lv.host));
+    if at.is_none() && keeps_filter(held.as_deref()) {
+        return Some(InteractionResult::Success);
+    }
     if held.as_deref() == Some("create:wrench") {
         return None;
     }
@@ -384,7 +407,8 @@ fn use_crate(
 
 /// `ItemHatchBlock.useItemOn`: its filter slot takes the held item (`FilteringBehaviour`); else
 /// the held stack (sneaking: everything outside the hotbar) goes into the inventory it faces,
-/// as much as fits and the filter passes.
+/// as much as fits and the filter passes. A fake player's click is always the slot's
+/// (`HatchFilterSlot` is not sided).
 fn use_hatch(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -396,10 +420,14 @@ fn use_hatch(
     if back && held.as_deref() == Some("create:wrench") {
         return None;
     }
+    let fake = crate::glue::is_fake(&*lv.host, player);
+    if fake && keeps_filter(held.as_deref()) {
+        return Some(InteractionResult::Success);
+    }
     let pos = click.pos;
     let dim = lv.dim;
     if !back
-        && decor::hatch_filter_hit(facing, local(click))
+        && (fake || decor::hatch_filter_hit(facing, local(click)))
         && held.as_deref() != Some("create:wrench")
     {
         // The slot takes the main hand's click (`ValueSettingsInputHandler` takes the event);
@@ -806,5 +834,244 @@ impl crate::platform::BlockPart for Sail {
             lv.put(at, new_state);
         }
         Some(InteractionResult::Success)
+    }
+}
+
+#[cfg(test)]
+mod deployer_tests {
+    use super::*;
+    use crate::glue::deployer_clicks::{FAKE, PLAYER, POS, clear, coal, middle, place, run};
+    use crate::glue::trains::test_server::BlockUse;
+
+    const USES: &[BlockUse] = &[use_item, use_empty];
+    const COAL: &str = "minecraft:coal";
+
+    #[test]
+    fn a_ladder_goes_below_another() {
+        const ANDESITE: &str = "create:andesite_ladder[facing=north,waterlogged=false]";
+        const COPPER: &str = "create:copper_ladder[facing=north,waterlogged=false]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_ladder_goes_below_another",
+            &[(ANDESITE, 0), (COPPER, 0)],
+            &["create:copper_ladder"],
+            |s| {
+                let uses: &[BlockUse] = &[crate::glue::decor::ladders::use_ladder];
+                let held = s.stack("create:copper_ladder", 2);
+                let block = s.state(COPPER).block();
+                s.block_items.push((block, held.item()));
+                let below = [POS[0], POS[1] - 1, POS[2]];
+                place(s, POS, ANDESITE);
+                for uuid in [PLAYER, FAKE] {
+                    clear(s, below);
+                    assert!(
+                        s.click(uuid, Some(&held), middle(Dir::North), uses)
+                            .consumes_action()
+                    );
+                    assert_eq!(s.level().block_state(below), Some(s.state(COPPER)));
+                    assert_eq!(s.carried(uuid), [("create:copper_ladder".to_owned(), 1)]);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_shaft_takes_a_bracket() {
+        const SHAFT: &str = "create:shaft[axis=x,waterlogged=false]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_shaft_takes_a_bracket",
+            &[(SHAFT, 0)],
+            &[],
+            |s| {
+                place(s, POS, SHAFT);
+                let held = s.stack("create:metal_bracket", 2);
+                for uuid in [PLAYER, FAKE] {
+                    with(0, |d| d.brackets.clear());
+                    s.act(uuid, Some(&held));
+                    super::super::brackets::use_bracket(
+                        s,
+                        (uuid, crate::platform::Hand::Main),
+                        (POS, Dir::North.offset()),
+                        false,
+                    );
+                    assert!(with(0, |d| d.brackets.contains_key(&POS)));
+                    assert_eq!(s.carried(uuid), [("create:metal_bracket".to_owned(), 1)]);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_placard_takes_one_item() {
+        const PLACARD: &str = "create:placard[face=wall,facing=north,powered=false]";
+        const PULSED: &str = "create:placard[face=wall,facing=north,powered=true]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_placard_takes_one_item",
+            &[(PLACARD, 0), (PULSED, 1)],
+            &[],
+            |s| {
+                let held = s.stack(COAL, 3);
+                for uuid in [PLAYER, FAKE] {
+                    place(s, POS, PLACARD);
+                    with(0, |d| d.placards.clear());
+                    let click = |s: &mut crate::glue::trains::test_server::TestServer| {
+                        s.click(uuid, Some(&held), middle(Dir::North), USES)
+                            .consumes_action()
+                    };
+                    assert!(click(s));
+                    let shown = with(0, |d| d.placards.get(&POS).map(|s| s.count()));
+                    assert_eq!((shown, s.carried(uuid)), (Some(1), coal(2)));
+                    // The same item again pulses it and stays in hand.
+                    assert!(click(s));
+                    assert_eq!(s.level().block_state(POS), Some(s.state(PULSED)));
+                    assert_eq!(s.carried(uuid), coal(3));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_desk_bell_rings() {
+        const BELL: &str = "create:desk_bell[facing=up,powered=false]";
+        const RUNG: &str = "create:desk_bell[facing=up,powered=true]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_desk_bell_rings",
+            &[(BELL, 0), (RUNG, 1)],
+            &[],
+            |s| {
+                let held = s.stack(COAL, 2);
+                for uuid in [PLAYER, FAKE] {
+                    place(s, POS, BELL);
+                    s.click(uuid, Some(&held), middle(Dir::Up), USES);
+                    assert_eq!(s.level().block_state(POS), Some(s.state(RUNG)));
+                    assert_eq!(s.carried(uuid), coal(2));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_girder_takes_a_shaft() {
+        const GIRDER: &str =
+            "create:metal_girder[axis=y,bottom=false,top=false,waterlogged=false,x=false,z=false]";
+        const ENCASED: &str =
+            "create:metal_girder_encased_shaft[axis=z,bottom=false,top=false,waterlogged=false]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_girder_takes_a_shaft",
+            &[(GIRDER, 0), (ENCASED, 0)],
+            &[],
+            |s| {
+                let shafts = s.stack("create:shaft", 2);
+                for uuid in [PLAYER, FAKE] {
+                    place(s, POS, GIRDER);
+                    s.click(uuid, Some(&shafts), middle(Dir::North), USES);
+                    assert_eq!(s.level().block_state(POS), Some(s.state(ENCASED)));
+                    assert_eq!(s.carried(uuid), [("create:shaft".to_owned(), 1)]);
+                }
+            },
+        );
+    }
+
+    /// `ClipboardBlock.useItemOn`: `breakAndCollect` returns for a fake player, and only a real
+    /// one gets the screen; the click is taken all the same.
+    #[test]
+    fn a_clipboard_stays_on_its_wall() {
+        const BOARD: &str = "create:clipboard[face=wall,facing=north,written=true]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_clipboard_stays_on_its_wall",
+            &[(BOARD, 0)],
+            &[],
+            |s| {
+                let board = s.stack("create:clipboard", 1);
+                place(s, POS, BOARD);
+                for sneaking in [false, true] {
+                    s.sneaking = sneaking;
+                    with(0, |d| d.clipboards.insert(POS, board.clone()));
+                    assert!(
+                        s.click(FAKE, None, middle(Dir::North), USES)
+                            .consumes_action()
+                    );
+                    assert!(with(0, |d| d.clipboards.contains_key(&POS)));
+                    assert_eq!(s.carried(FAKE), []);
+                }
+                s.click(PLAYER, None, middle(Dir::North), USES);
+                assert!(with(0, |d| !d.clipboards.contains_key(&POS)));
+                assert_eq!(s.carried(PLAYER), [("create:clipboard".to_owned(), 1)]);
+            },
+        );
+    }
+
+    #[test]
+    fn a_crate_s_supply_and_a_hatch_s_filter() {
+        const CRATE: &str = "create:creative_crate";
+        const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_crate_s_supply_and_a_hatch_s_filter",
+            &[(CRATE, 0), (HATCH, 0)],
+            &[],
+            |s| {
+                let held = s.stack(COAL, 2);
+                let wrench = s.stack("create:wrench", 1);
+                let supply = || with(0, |d| d.supplies.contains_key(&POS));
+                place(s, POS, CRATE);
+                s.click(PLAYER, Some(&held), middle(Dir::North), USES);
+                assert!(!supply());
+                // Neither slot is sided: a deployer reaches it from any face.
+                for face in [Dir::North, Dir::Up] {
+                    assert!(
+                        s.click(FAKE, Some(&held), middle(face), USES)
+                            .consumes_action()
+                    );
+                    assert!(supply());
+                    assert!(
+                        s.click(FAKE, Some(&wrench), middle(face), USES)
+                            .consumes_action()
+                    );
+                    assert!(supply());
+                    s.click(FAKE, None, middle(face), USES);
+                    assert!(!supply());
+                }
+                let filter = || with(0, |d| d.hatch_filters.contains_key(&POS));
+                place(s, POS, HATCH);
+                assert!(
+                    s.click(FAKE, Some(&held), middle(Dir::South), USES)
+                        .consumes_action()
+                );
+                assert!(filter());
+                assert_eq!(s.carried(FAKE), coal(2));
+            },
+        );
+    }
+    /// `IWrenchableWithBracket.onWrenched`.
+    #[test]
+    fn a_wrench_takes_a_bracket_off() {
+        const SHAFT: &str = "create:shaft[axis=x,waterlogged=false]";
+        run(
+            "glue::decor::clicks::deployer_tests::a_wrench_takes_a_bracket_off",
+            &[(SHAFT, 0)],
+            &[],
+            |s| {
+                place(s, POS, SHAFT);
+                let wrench = s.stack("create:wrench", 1);
+                let uses: &[BlockUse] = &[|h, _, c| super::super::brackets::unbracket(h, c)];
+                for uuid in [PLAYER, FAKE] {
+                    let b = decor::Bracket {
+                        wooden: true,
+                        facing: Dir::Up,
+                        along_first: true,
+                        kind: decor::BracketKind::Shaft,
+                    };
+                    with(0, |d| d.brackets.insert(POS, b));
+                    s.click(uuid, Some(&wrench), middle(Dir::Up), uses);
+                    assert!(with(0, |d| d.brackets.is_empty()));
+                    assert_eq!(
+                        s.carried(uuid),
+                        [
+                            ("create:wrench".to_owned(), 1),
+                            ("create:wooden_bracket".to_owned(), 1)
+                        ]
+                    );
+                }
+            },
+        );
     }
 }

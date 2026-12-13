@@ -1,0 +1,590 @@
+//! Clicks on Create's blocks, a deployer's beside a player's.
+
+use crate::glue::trains::test_server::{BlockUse, TestServer, isolated_assembly};
+use crate::glue::world::{with_test_world, with_world};
+use create_engine::kinetics::Dir;
+
+pub(super) const PLAYER: u128 = 0xA11CE;
+pub(super) const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+pub(super) const POS: [i32; 3] = [0, 64, 0];
+const COAL: &str = "minecraft:coal";
+const WRENCH: &str = "create:wrench";
+
+/// Runs `f` as the test `test` (its path) with the whole mod, a player and a deployer.
+pub(super) fn run(
+    test: &str,
+    states: &'static [(&'static str, u16)],
+    items: &'static [&'static str],
+    f: impl FnOnce(&mut TestServer),
+) {
+    isolated_assembly(test, || {
+        let (mut s, world) = TestServer::with_create(states, items);
+        with_test_world(world, || {
+            s.join(PLAYER);
+            let lv = s.level();
+            lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+            f(&mut s);
+        });
+    });
+}
+
+pub(super) fn place(s: &mut TestServer, pos: [i32; 3], name: &str) {
+    let state = s.state(name);
+    let flags = crate::glue::server::update_all();
+    assert!(s.level().set_state(pos, state, flags));
+}
+
+pub(super) fn clear(s: &mut TestServer, pos: [i32; 3]) {
+    let air = s.state("minecraft:air");
+    s.level()
+        .set_state(pos, air, crate::glue::server::update_all());
+}
+
+/// The middle of `face` of [`POS`], where a deployer clicks.
+pub(super) fn middle(face: Dir) -> ([i32; 3], Dir, [f64; 3]) {
+    let n = face.offset();
+    let at = [0, 1, 2].map(|i| f64::from(POS[i]) + 0.5 + f64::from(n[i]) / 2.0);
+    (POS, face, at)
+}
+
+/// `at` in [`POS`], on `face`.
+fn at(face: Dir, at: [f64; 3]) -> ([i32; 3], Dir, [f64; 3]) {
+    (POS, face, [0, 1, 2].map(|i| f64::from(POS[i]) + at[i]))
+}
+
+pub(super) fn coal(n: u32) -> Vec<(String, u32)> {
+    vec![(COAL.to_owned(), n)]
+}
+
+/// A filter slot of the block at [`POS`], on `face` at `slot`: a player's click sets it there
+/// only, a deployer's from anywhere on the face, a deployer's wrench leaves it, and no coal is
+/// spent.
+fn filter_slot(
+    s: &mut TestServer,
+    face: Dir,
+    slot: [f64; 3],
+    uses: &[BlockUse],
+    filled: fn() -> bool,
+) {
+    let held = s.stack(COAL, 2);
+    let wrench = s.stack(WRENCH, 1);
+    let corner = {
+        let n = face.offset();
+        at(face, [0, 1, 2].map(|i| if n[i] > 0 { 1.0 } else { 0.02 }))
+    };
+    s.click(PLAYER, Some(&held), corner, uses);
+    assert!(!filled(), "a player's click off the slot");
+    let on = s.click(PLAYER, Some(&held), at(face, slot), uses);
+    assert!(on.consumes_action() && filled(), "a player's click on it");
+    assert_eq!(s.carried(PLAYER), coal(2));
+    s.click(PLAYER, None, at(face, slot), uses);
+    assert!(!filled(), "a player's empty hand");
+    assert!(
+        s.click(FAKE, Some(&wrench), middle(face), uses)
+            .consumes_action()
+    );
+    assert!(!filled(), "a deployer's wrench");
+    for to in [corner, middle(face)] {
+        assert!(s.click(FAKE, Some(&held), to, uses).consumes_action());
+        assert!(filled(), "a deployer's click");
+        assert_eq!(s.carried(FAKE), coal(2));
+        assert!(s.click(FAKE, None, to, uses).consumes_action());
+        assert!(!filled(), "a deployer's empty hand");
+    }
+}
+
+const LOGISTICS: &[BlockUse] = &[crate::glue::logistics::use_block];
+const REDSTONE: &[BlockUse] = &[
+    crate::glue::redstone::parts::use_item_on,
+    |host, state, click| crate::glue::redstone::parts::use_block(host, state, click, None, false),
+];
+
+#[test]
+fn a_brass_funnel_s_filter() {
+    const FUNNEL: &str =
+        "create:brass_funnel[extracting=false,facing=north,powered=false,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::a_brass_funnel_s_filter",
+        &[(FUNNEL, 0)],
+        &[],
+        |s| {
+            place(s, POS, FUNNEL);
+            let slot = create_engine::funnel::filter_slot(Dir::North, None, Dir::North).unwrap();
+            filter_slot(s, Dir::North, slot, LOGISTICS, || {
+                with_world(|w| w.dims[0].chute_filters.contains_key(&POS)).unwrap()
+            });
+            // Its back has no slot, for a deployer either.
+            let held = s.stack(COAL, 2);
+            s.click(FAKE, Some(&held), middle(Dir::East), LOGISTICS);
+            assert!(with_world(|w| w.dims[0].chute_filters.is_empty()).unwrap());
+        },
+    );
+}
+
+#[test]
+fn a_smart_chute_s_filter() {
+    const CHUTE: &str = "create:smart_chute[powered=false]";
+    run(
+        "glue::deployer_clicks::a_smart_chute_s_filter",
+        &[(CHUTE, 0)],
+        &[],
+        |s| {
+            place(s, POS, CHUTE);
+            let slot = create_engine::chute::filter_slot(Dir::North).unwrap();
+            filter_slot(s, Dir::North, slot, LOGISTICS, || {
+                with_world(|w| w.dims[0].chute_filters.contains_key(&POS)).unwrap()
+            });
+        },
+    );
+}
+
+#[test]
+fn a_smart_observer_s_filter() {
+    const OBSERVER: &str = "create:content_observer[facing=north,powered=false,target=wall]";
+    run(
+        "glue::deployer_clicks::a_smart_observer_s_filter",
+        &[(OBSERVER, 0)],
+        &[],
+        |s| {
+            place(s, POS, OBSERVER);
+            let slot = create_engine::observe::filter_slot(Dir::Up);
+            filter_slot(s, Dir::Up, slot, REDSTONE, || {
+                with_world(|w| {
+                    let d = &w.dims[0].detectors;
+                    d.observers.get(&POS).is_some_and(|o| o.filter.is_some())
+                })
+                .unwrap()
+            });
+        },
+    );
+}
+
+#[test]
+fn a_track_observer_s_filter() {
+    const OBSERVER: &str = "create:track_observer[powered=false,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::a_track_observer_s_filter",
+        &[(OBSERVER, 0)],
+        &[],
+        |s| {
+            place(s, POS, OBSERVER);
+            let uses: &[BlockUse] = &[|h, _, c| crate::glue::trains::railway::use_observer(h, c)];
+            filter_slot(s, Dir::Up, [0.5, 15.5 / 16.0, 0.5], uses, || {
+                with_world(|w| w.dims[0].observer_filters.contains_key(&POS)).unwrap()
+            });
+            // `ValueBoxTransform` (not sided): a deployer at its side sets it too.
+            let held = s.stack(COAL, 2);
+            s.click(FAKE, Some(&held), middle(Dir::North), uses);
+            assert!(with_world(|w| w.dims[0].observer_filters.contains_key(&POS)).unwrap());
+        },
+    );
+}
+
+#[test]
+fn a_threshold_switch_s_filter() {
+    const SWITCH: &str = "create:stockpile_switch[facing=north,target=wall]";
+    run(
+        "glue::deployer_clicks::a_threshold_switch_s_filter",
+        &[(SWITCH, 0)],
+        &[],
+        |s| {
+            place(s, POS, SWITCH);
+            let held = s.stack(COAL, 2);
+            let filled = || {
+                with_world(|w| {
+                    let d = &w.dims[0].detectors;
+                    d.switches.get(&POS).is_some_and(|o| o.filter.is_some())
+                })
+                .unwrap()
+            };
+            assert!(
+                s.click(FAKE, Some(&held), middle(Dir::Up), REDSTONE)
+                    .consumes_action()
+            );
+            assert!(filled());
+            assert_eq!(s.carried(FAKE), coal(2));
+            // Off its slots `ThresholdSwitchBlock.useItemOn` takes the click, and only a real
+            // player gets the screen.
+            assert!(
+                s.click(FAKE, Some(&held), middle(Dir::North), REDSTONE)
+                    .consumes_action()
+            );
+        },
+    );
+}
+
+#[test]
+fn a_brass_tunnel_s_filter_and_its_stacks() {
+    const TUNNEL: &str = "create:brass_tunnel[axis=z,shape=straight]";
+    run(
+        "glue::deployer_clicks::a_brass_tunnel_s_filter_and_its_stacks",
+        &[(TUNNEL, 0)],
+        &[],
+        |s| {
+            place(s, POS, TUNNEL);
+            let (axis, shape) = (
+                create_engine::kinetics::Axis::Z,
+                create_engine::tunnel::Shape::Straight,
+            );
+            let slot = create_engine::tunnel::filter_slot(axis, shape, Dir::North).unwrap();
+            filter_slot(s, Dir::North, slot, LOGISTICS, || {
+                with_world(|w| w.dims[0].tunnel_filters.contains_key(&(POS, Dir::North))).unwrap()
+            });
+            // `BrassTunnelBlock.useWithoutItem`: the stacks it holds go to who clicks a side
+            // without a slot.
+            for uuid in [PLAYER, FAKE] {
+                with_world(|w| {
+                    w.dims[0].brass.entry(POS).or_default().stack = Some((COAL.to_owned(), 5));
+                });
+                assert!(
+                    s.click(uuid, None, middle(Dir::East), LOGISTICS)
+                        .consumes_action()
+                );
+                assert_eq!(s.carried(uuid), coal(5));
+                assert!(with_world(|w| w.dims[0].brass[&POS].stack.is_none()).unwrap());
+            }
+        },
+    );
+}
+
+#[test]
+fn a_redstone_link_s_frequency() {
+    const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+    run(
+        "glue::deployer_clicks::a_redstone_link_s_frequency",
+        &[(LINK, 0)],
+        &[],
+        |s| {
+            place(s, POS, LINK);
+            s.clip = Some(crate::platform::ClipOutcome::Miss);
+            let key = || with_world(|w| w.dims[0].links.links[&POS].key.clone()).unwrap();
+            let held = s.stack(COAL, 2);
+            s.click(PLAYER, Some(&held), middle(Dir::Up), REDSTONE);
+            assert_eq!(key(), Default::default());
+            let first = create_engine::link::slot_offset(Dir::Up, true);
+            let on = at(Dir::Up, first);
+            assert!(s.click(PLAYER, Some(&held), on, REDSTONE).consumes_action());
+            assert_eq!(key(), (COAL.to_owned(), String::new()));
+            s.click(PLAYER, None, on, REDSTONE);
+            assert_eq!(key(), Default::default());
+            // `LinkHandler.onBlockActivated` picks the slot for a fake player.
+            assert!(
+                s.click(FAKE, Some(&held), middle(Dir::Up), REDSTONE)
+                    .consumes_action()
+            );
+            assert_eq!(key(), (String::new(), COAL.to_owned()));
+            assert_eq!(s.carried(FAKE), coal(2));
+        },
+    );
+}
+
+#[test]
+fn a_pulse_repeater_and_a_latch() {
+    const REPEATER: &str =
+        "create:pulse_repeater[facing=north,inverted=false,powered=false,powering=false]";
+    const INVERTED: &str =
+        "create:pulse_repeater[facing=north,inverted=true,powered=false,powering=false]";
+    const LATCH: &str = "create:powered_toggle_latch[facing=north,powered=false,powering=false]";
+    const ON: &str = "create:powered_toggle_latch[facing=north,powered=false,powering=true]";
+    run(
+        "glue::deployer_clicks::a_pulse_repeater_and_a_latch",
+        &[(REPEATER, 0), (INVERTED, 1), (LATCH, 0), (ON, 1)],
+        &[],
+        |s| {
+            let held = s.stack(COAL, 2);
+            for (off, on, point) in [
+                (REPEATER, INVERTED, middle(Dir::Up)),
+                // On its value box a player's press is held for the board.
+                (REPEATER, INVERTED, at(Dir::Up, create_engine::diode::SLOT)),
+                (LATCH, ON, middle(Dir::Up)),
+            ] {
+                for uuid in [FAKE, PLAYER] {
+                    place(s, POS, off);
+                    assert!(
+                        s.click(uuid, Some(&held), point, REDSTONE)
+                            .consumes_action()
+                    );
+                    let turned = uuid == FAKE || point == middle(Dir::Up);
+                    let want = s.state(if turned { on } else { off });
+                    assert_eq!(s.level().block_state(POS), Some(want), "{off} {uuid:x}");
+                    assert_eq!(s.carried(uuid), coal(2));
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn an_assembler_s_rail() {
+    const POWERED: &str = "create:cart_assembler[backwards=false,powered=false,rail_type=powered_rail,shape=north_south]";
+    const PLAIN: &str = crate::glue::trains::test_server::ASSEMBLER_NORTH_SOUTH;
+    run(
+        "glue::deployer_clicks::an_assembler_s_rail",
+        &[(POWERED, 4)],
+        &["minecraft:rail", "minecraft:powered_rail"],
+        |s| {
+            let uses: &[BlockUse] = &[crate::glue::trains::carts::swap_rail];
+            let rails = s.stack("minecraft:rail", 2);
+            for (uuid, point) in [
+                (PLAYER, at(Dir::North, [0.02, 0.02, 0.0])),
+                (FAKE, at(Dir::North, [0.02, 0.02, 0.0])),
+                // On its value box too (`ScrollValueBehaviour.onShortInteract`).
+                (FAKE, middle(Dir::North)),
+                (FAKE, middle(Dir::Up)),
+            ] {
+                place(s, POS, POWERED);
+                let r = s.click(uuid, Some(&rails), point, uses);
+                assert!(r.consumes_action(), "{r:?} {uuid:x} {point:?}");
+                assert_eq!(s.level().block_state(POS), Some(s.state(PLAIN)));
+                assert_eq!(
+                    s.carried(uuid),
+                    [
+                        ("minecraft:rail".to_owned(), 1),
+                        ("minecraft:powered_rail".to_owned(), 1)
+                    ]
+                );
+                s.empty(uuid);
+            }
+        },
+    );
+}
+
+#[test]
+fn value_boxes_take_a_deployer_s_click() {
+    const MOTOR: &str = crate::glue::trains::test_server::MOTOR;
+    const BEARING: &str = crate::glue::trains::test_server::BEARING_UP;
+    run(
+        "glue::deployer_clicks::value_boxes_take_a_deployer_s_click",
+        &[],
+        &[],
+        |s| {
+            let held = s.stack(COAL, 2);
+            place(s, POS, MOTOR);
+            // Nothing follows on the motor's box; its other sides have none.
+            assert!(
+                s.click(FAKE, Some(&held), middle(Dir::Up), &[])
+                    .consumes_action()
+            );
+            assert!(
+                !s.click(FAKE, Some(&held), middle(Dir::West), &[])
+                    .consumes_action()
+            );
+            assert_eq!(s.carried(FAKE), coal(2));
+            // A bearing's box runs its `useItemOn`: an empty hand assembles it.
+            place(s, POS, BEARING);
+            for (uuid, checked) in [(FAKE, true), (PLAYER, false)] {
+                with_world(|w| w.dims[0].bearing_checks.clear());
+                s.click(uuid, None, middle(Dir::North), &[]);
+                let now = with_world(|w| w.dims[0].bearing_checks.contains(&POS)).unwrap();
+                assert_eq!(now, checked);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_nixie_tube_s_text() {
+    const NIXIE: &str = "create:nixie_tube[face=floor,facing=north,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::a_nixie_tube_s_text",
+        &[(NIXIE, 0)],
+        &[],
+        |s| {
+            place(s, POS, NIXIE);
+            let uses: &[BlockUse] = &[|h, _, c| crate::glue::display::use_nixie(h, c, c.stack)];
+            for uuid in [PLAYER, FAKE] {
+                with_world(|w| {
+                    let tubes = &mut w.dims[0].displays.nixies;
+                    tubes.entry(POS).or_default().display_custom_text("7", 0);
+                });
+                assert!(s.click(uuid, None, middle(Dir::Up), uses).consumes_action());
+                let text = with_world(|w| w.dims[0].displays.nixies[&POS].custom.clone());
+                assert_eq!(text, Some(None));
+            }
+        },
+    );
+}
+
+/// `ControlsSlot` has no inactive side: a deployer's click sets what the controls switch, and
+/// never turns them.
+#[test]
+fn contraption_controls_take_a_deployer_s_item() {
+    const STATE: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::contraption_controls_take_a_deployer_s_item",
+        &[(STATE, 1)],
+        &[],
+        |s| {
+            place(s, POS, STATE);
+            let uses: &[BlockUse] = &[crate::glue::contraptions::actors::click_mounted];
+            let controls = || {
+                with_world(|w| {
+                    let c = w.dims[0].controls.get(&POS).cloned().unwrap_or_default();
+                    (c.filter, c.disabled)
+                })
+                .unwrap()
+            };
+            let wrench = s.stack(WRENCH, 1);
+            let off = at(Dir::Up, [0.05, 1.0, 0.95]);
+            let before = controls();
+            for held in [None, Some(&wrench)] {
+                assert!(s.click(FAKE, held, off, uses).consumes_action());
+                assert_eq!(controls(), before);
+            }
+            s.click(PLAYER, None, off, uses);
+            assert_ne!(controls(), before);
+        },
+    );
+}
+
+/// `SeatBlock.useItemOn` passes a fake player's click; `ElevatorContactBlock.useItemOn` takes
+/// it, and only a client opens the screen.
+#[test]
+fn a_seat_and_an_elevator_contact() {
+    const SEAT: &str = "create:white_seat[waterlogged=false]";
+    const RED: &str = "create:red_seat[waterlogged=false]";
+    const CONTACT: &str =
+        "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]";
+    run(
+        "glue::deployer_clicks::a_seat_and_an_elevator_contact",
+        &[(SEAT, 0), (RED, 0), (CONTACT, 0)],
+        &["minecraft:red_dye"],
+        |s| {
+            let seat: &[BlockUse] = &[|h, _, c| crate::glue::contraptions::seats::use_seat(h, c)];
+            let dye = s.stack("minecraft:red_dye", 2);
+            place(s, POS, SEAT);
+            for held in [None, Some(&dye)] {
+                assert!(!s.click(FAKE, held, middle(Dir::Up), seat).consumes_action());
+                assert_eq!(s.level().block_state(POS), Some(s.state(SEAT)));
+            }
+            assert!(
+                s.click(PLAYER, Some(&dye), middle(Dir::Up), seat)
+                    .consumes_action()
+            );
+            assert_eq!(s.level().block_state(POS), Some(s.state(RED)));
+            place(s, POS, CONTACT);
+            let contact: &[BlockUse] = &[crate::glue::contraptions::lifts::use_contact];
+            let coal = s.stack(COAL, 2);
+            assert!(
+                s.click(FAKE, Some(&coal), middle(Dir::North), contact)
+                    .consumes_action()
+            );
+        },
+    );
+}
+
+/// `ClipboardValueSettingsHandler.rightClickToCopy`.
+#[test]
+fn a_deployer_s_clipboard_copies_a_block_s_settings() {
+    const CHUTE: &str = "create:smart_chute[powered=false]";
+    run(
+        "glue::deployer_clicks::a_deployer_s_clipboard_copies_a_block_s_settings",
+        &[(CHUTE, 0)],
+        &[],
+        |s| {
+            place(s, POS, CHUTE);
+            let held = s.stack(COAL, 1);
+            s.click(FAKE, Some(&held), middle(Dir::North), LOGISTICS);
+            let clipboard = s.stack("create:clipboard", 1);
+            let mut copies = Vec::new();
+            for uuid in [PLAYER, FAKE] {
+                assert!(
+                    s.click(uuid, Some(&clipboard), middle(Dir::North), LOGISTICS)
+                        .consumes_action()
+                );
+                let player = crate::glue::player_of(s, uuid).unwrap();
+                let now = crate::glue::items::held(s, player, crate::platform::Hand::Main);
+                assert_ne!(now.as_ref(), Some(&clipboard));
+                copies.push(now);
+            }
+            assert_eq!(copies[0], copies[1]);
+        },
+    );
+}
+
+#[test]
+fn a_display_board_takes_a_dye() {
+    const BOARD: &str = "create:display_board[down=false,facing=north,up=false,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::a_display_board_takes_a_dye",
+        &[(BOARD, 0)],
+        &["minecraft:red_dye"],
+        |s| {
+            place(s, POS, BOARD);
+            let uses: &[BlockUse] = &[|h, _, c| crate::glue::display::use_board(h, c)];
+            let dye = s.stack("minecraft:red_dye", 2);
+            for uuid in [PLAYER, FAKE] {
+                with_world(|w| {
+                    let boards = &mut w.dims[0].displays.boards;
+                    let board = create_engine::display::Board {
+                        controller: true,
+                        ..Default::default()
+                    };
+                    boards.insert(POS, board);
+                });
+                s.click(uuid, Some(&dye), middle(Dir::North), uses);
+                let colours = with_world(|w| w.dims[0].displays.boards[&POS].colour.clone());
+                assert_eq!(colours.unwrap(), [None, Some(14)]);
+                assert_eq!(s.carried(uuid), [("minecraft:red_dye".to_owned(), 2)]);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_station_and_its_assembling_track() {
+    use crate::glue::trains::assembly;
+    use create_engine::network::Place;
+    const STATION: &str = "create:track_station";
+    const TRACK: &str = "create:track[shape=xo,turn=false,waterlogged=false]";
+    const BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
+    run(
+        "glue::deployer_clicks::a_station_and_its_assembling_track",
+        &[(STATION, 0), (TRACK, 0), (BOGEY, 0)],
+        &["create:railway_casing"],
+        |s| {
+            let station = [0, 64, 3];
+            place(s, station, STATION);
+            for x in -1..4 {
+                place(s, [x, 64, 0], TRACK);
+            }
+            crate::glue::trains::railway::railway_ready();
+            with_world(|w| {
+                let at = Place {
+                    dim: 0,
+                    pos: station,
+                };
+                let target = create_engine::network::Target {
+                    track: [-1, 64, 0],
+                    front: true,
+                    bezier: None,
+                };
+                w.railway.net.bound.insert(at, target);
+                w.railway.assembling.insert(at, [1, 0, 0]);
+            });
+            let up = [0, 65, 0];
+            let track: &[BlockUse] = &[|h, _, c| assembly::click_track(h, c)];
+            let casing = s.stack("create:railway_casing", 2);
+            for uuid in [PLAYER, FAKE] {
+                clear(s, up);
+                let held = s.stack(COAL, 2);
+                assert!(
+                    !s.click(uuid, Some(&held), middle(Dir::Up), track)
+                        .consumes_action()
+                );
+                assert!(
+                    s.click(uuid, Some(&casing), middle(Dir::Up), track)
+                        .consumes_action()
+                );
+                assert_eq!(s.level().block_state(up), Some(s.state(BOGEY)));
+                assert_eq!(s.carried(uuid), [("create:railway_casing".to_owned(), 1)]);
+            }
+            let uses: &[BlockUse] = &[|h, _, c| assembly::click_station(h, c)];
+            let held = s.stack(COAL, 2);
+            let at = (station, Dir::Up, [0.5, 65.0, 3.5]);
+            assert!(s.click(FAKE, Some(&held), at, uses).consumes_action());
+            assert_eq!(s.carried(FAKE), coal(2));
+        },
+    );
+}

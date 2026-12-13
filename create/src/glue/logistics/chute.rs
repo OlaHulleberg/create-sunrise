@@ -891,7 +891,7 @@ fn lift_from_below(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, powere
 /// becomes its filter (a filter item taken from the hand, the one it held given back), an empty
 /// hand clears it. True when the click was the slot's.
 pub fn use_smart_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockClick<'_>) -> bool {
-    let Some(p) = lv.host.player(click.player) else {
+    let Some(p) = crate::glue::clicker(&*lv.host, click) else {
         return false;
     };
     // `ValueSettingsInputHandler.canInteract`: may build, not sneaking, no clipboard in hand.
@@ -906,7 +906,7 @@ pub fn use_smart_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockCli
     let Some(side) = Dir::from_offset(click.hit.face) else {
         return false;
     };
-    let local = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]));
+    let local = crate::glue::aim(&*lv.host, p, click);
     let slot = create_engine::chute::filter_slot(side);
     match board::filter_click(slot, local, held_id.as_deref()) {
         FilterClick::Miss => return false,
@@ -914,8 +914,9 @@ pub fn use_smart_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockCli
         FilterClick::Set => {}
     }
     // With its amount board (`acceptsValueSettings`), the client holds the press: its release
-    // (a short click) or the board comes on `create:value_settings` (`amount`).
-    if super::amount::shown(lv, pos).is_some() {
+    // (a short click) or the board comes on `create:value_settings` (`amount`). A fake player's
+    // click is a short one at once.
+    if local.is_some() && super::amount::shown(lv, pos).is_some() {
         return true;
     }
     set_smart_chute_filter(lv, pos, p, click.hand);

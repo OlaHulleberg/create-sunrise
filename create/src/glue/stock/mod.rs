@@ -1643,29 +1643,7 @@ impl BlockPart for StockBlock {
                 return predict_stock(host, event.state, event.click, true);
             }
         };
-        if states::id(event.state).and_then(block_of) == Some(Block::FactoryGauge) {
-            return gauge::use_item_on(host, event.click);
-        }
-        let linking = event.click.stack.is_some_and(|s| {
-            matches!(
-                s.item().name(&*host).as_str(),
-                "create:stock_link"
-                    | "create:stock_ticker"
-                    | "create:factory_gauge"
-                    | "create:redstone_requester"
-            )
-        });
-        if linking {
-            // `LogisticallyLinkedBlockItem.useOn` (the block has no use of its own).
-            let player = host.player(event.click.player)?;
-            if player.entity().is_shift_key_down(&*host) == Some(true) {
-                return None;
-            }
-            let stack = event.click.stack?.clone();
-            tune(host, player, event.click.hand, stack, event.click.pos);
-            return Some(InteractionResult::Success);
-        }
-        own_use(host, event.state, event.click)
+        use_linked(host, event.state, event.click)
     }
 
     fn use_without_item(
@@ -1704,6 +1682,37 @@ impl BlockPart for StockBlock {
             event.output = if lit { 15 } else { 0 };
         }
     }
+}
+
+/// A click with an item on a link, gauge, requester or ticker.
+fn use_linked(
+    host: &mut dyn crate::platform::ServerHost,
+    state: crate::platform::BlockState,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    if states::id(state).and_then(block_of) == Some(Block::FactoryGauge) {
+        return gauge::use_item_on(host, click);
+    }
+    let linking = click.stack.is_some_and(|s| {
+        matches!(
+            s.item().name(&*host).as_str(),
+            "create:stock_link"
+                | "create:stock_ticker"
+                | "create:factory_gauge"
+                | "create:redstone_requester"
+        )
+    });
+    if linking {
+        // `LogisticallyLinkedBlockItem.useOn` (the block has no use of its own).
+        let player = crate::glue::clicker(&*host, click)?;
+        if player.entity().is_shift_key_down(&*host) == Some(true) {
+            return None;
+        }
+        let stack = click.stack?.clone();
+        tune(host, player, click.hand, stack, click.pos);
+        return Some(InteractionResult::Success);
+    }
+    own_use(host, state, click)
 }
 
 /// The same clicks on the client, from what Create's client answers: `FactoryPanelBlock`,
@@ -1751,7 +1760,12 @@ fn own_use(
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let b = block_of(states::id(state)?)?;
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
+    let fake = crate::glue::is_fake(&*host, player);
+    // `RedstoneRequesterBlockEntity.use` passes a fake player's click, and a link has no use.
+    if fake && b != Block::StockTicker {
+        return None;
+    }
     if b == Block::RedstoneRequester {
         if player.entity().is_shift_key_down(&*host) == Some(true) {
             return None;
@@ -1798,6 +1812,10 @@ fn own_use(
                 pitch,
                 None,
             );
+            return Some(InteractionResult::Success);
+        }
+        // `DeployerFakePlayer.openMenu` opens nothing.
+        if fake {
             return Some(InteractionResult::Success);
         }
         if keeper::keeper_present(&lv, click.pos) {
@@ -2124,7 +2142,7 @@ impl ItemPart for StockItem {
                 .then_some(InteractionResult::Fail)
             }
             crate::platform::HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 if player.entity().is_shift_key_down(&*host) == Some(true) {
                     return None;
                 }
@@ -2153,7 +2171,7 @@ impl ItemPart for StockItem {
     ) -> Option<InteractionResult> {
         tuned(event.stack)?;
         if let crate::platform::HostSide::Server(host) = host
-            && let Some(player) = host.player(event.player)
+            && let Some(player) = crate::glue::player_of(&*host, event.player)
         {
             let mut stack = event.stack.clone();
             super::items::set_custom(&mut stack, &[(FREQ, None)]);
@@ -3094,6 +3112,128 @@ mod deployer_tests {
                         );
                     }
                 });
+            },
+        );
+    }
+
+    const TICKER: &str = "create:stock_ticker[facing=north]";
+    const LINK: &str = "create:stock_link[face=floor,facing=north,powered=false,waterlogged=false]";
+    const USES: &[crate::glue::trains::test_server::BlockUse] = &[use_linked, own_use];
+
+    /// `ServerPlayerGameMode.useItemOn` skips a sneaking player's click on the block while an
+    /// item is in hand: the item is used, whatever it is.
+    #[test]
+    fn a_sneaking_player_s_item_goes_past_a_keeper_s_burner() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, middle, place, run};
+        const BURNER: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
+        run(
+            "glue::stock::deployer_tests::a_sneaking_player_s_item_goes_past_a_keeper_s_burner",
+            &[(BURNER, 0), (TICKER, 0)],
+            &["minecraft:hopper"],
+            |s| {
+                place(s, POS, BURNER);
+                place(s, [1, 64, 0], TICKER);
+                with(0, |n| n.tickers.insert([1, 64, 0], Ticker::default()));
+                let up = middle(create_engine::kinetics::Dir::Up);
+                for id in ["minecraft:hopper", "create:wrench", "minecraft:coal"] {
+                    let held = s.stack(id, 2);
+                    for uuid in [PLAYER, FAKE] {
+                        s.sneaking = true;
+                        let r = s.click(uuid, Some(&held), up, &[]);
+                        assert_eq!(r, InteractionResult::Pass, "sneaking with {id}");
+                        assert_eq!(s.carried(uuid), [(id.to_owned(), 2)]);
+                    }
+                    s.sneaking = false;
+                    let r = s.click(FAKE, Some(&held), up, &[]);
+                    assert!(r.consumes_action(), "with {id}");
+                    assert_eq!(s.carried(FAKE), [(id.to_owned(), 2)]);
+                }
+                // With empty hands the sneaking click is still the keeper's.
+                s.sneaking = true;
+                s.empty(FAKE);
+                assert!(s.click(FAKE, None, up, &[]).consumes_action());
+            },
+        );
+    }
+
+    /// `StockTickerBlock.useItemOn`: `receivedPayments` go to who clicks, once.
+    #[test]
+    fn a_deployer_collects_a_ticker_s_payments() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, coal, middle, place, run};
+        run(
+            "glue::stock::deployer_tests::a_deployer_collects_a_ticker_s_payments",
+            &[(TICKER, 0)],
+            &[],
+            |s| {
+                place(s, POS, TICKER);
+                let up = middle(create_engine::kinetics::Dir::Up);
+                for uuid in [PLAYER, FAKE] {
+                    let t = Ticker {
+                        payments: vec![s.stack("minecraft:coal", 5)],
+                        ..Ticker::default()
+                    };
+                    with(0, |n| n.tickers.insert(POS, t));
+                    assert!(s.click(uuid, None, up, USES).consumes_action());
+                    assert_eq!(s.carried(uuid), coal(5));
+                    assert!(with(0, |n| n.tickers[&POS].payments.is_empty()));
+                }
+                // With nothing to collect the click is taken, and no screen opens for a deployer.
+                let held = s.stack("minecraft:coal", 2);
+                assert!(s.click(FAKE, Some(&held), up, USES).consumes_action());
+                assert_eq!(s.carried(FAKE), coal(2));
+            },
+        );
+    }
+
+    /// `ValueSettingsInputHandler` on a gauge: a deployer's click is a short one
+    /// (`FactoryPanelBehaviour.onShortInteract`), and an empty hand opens it no screen.
+    #[test]
+    fn a_deployer_sets_a_gauge_s_item() {
+        use crate::glue::deployer_clicks::{FAKE, coal, middle, place, run};
+        const GAUGE: &str =
+            "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+        run(
+            "glue::stock::deployer_tests::a_deployer_sets_a_gauge_s_item",
+            &[(GAUGE, 0)],
+            &[],
+            |s| {
+                place(s, POS, GAUGE);
+                with(0, |n| n.gauges.insert((POS, 2), Panel::new(5)));
+                let filled = || with(0, |n| n.gauges[&(POS, 2)].filter.is_some());
+                let front = middle(create_engine::kinetics::Dir::North);
+                assert!(s.click(FAKE, None, front, &[]).consumes_action());
+                assert!(!filled());
+                let held = s.stack("minecraft:coal", 2);
+                assert!(s.click(FAKE, Some(&held), front, &[]).consumes_action());
+                assert!(filled());
+                assert_eq!(s.carried(FAKE), coal(2));
+            },
+        );
+    }
+
+    /// `LogisticallyLinkedBlockItem.useOn`.
+    #[test]
+    fn a_deployer_tunes_a_linking_item() {
+        use crate::glue::deployer_clicks::{FAKE, PLAYER, middle, place, run};
+        run(
+            "glue::stock::deployer_tests::a_deployer_tunes_a_linking_item",
+            &[(TICKER, 0), (LINK, 0)],
+            &[],
+            |s| {
+                place(s, POS, TICKER);
+                let t = Ticker {
+                    network: Some(5),
+                    ..Ticker::default()
+                };
+                with(0, |n| n.tickers.insert(POS, t));
+                let link = s.stack("create:stock_link", 2);
+                let up = middle(create_engine::kinetics::Dir::Up);
+                for uuid in [PLAYER, FAKE] {
+                    assert!(s.click(uuid, Some(&link), up, USES).consumes_action());
+                    let player = crate::glue::player_of(s, uuid).unwrap();
+                    let held = super::super::items::held(s, player, Hand::Main).unwrap();
+                    assert_eq!((tuned(&held), held.count()), (Some(5), 2));
+                }
             },
         );
     }

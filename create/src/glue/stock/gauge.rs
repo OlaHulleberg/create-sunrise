@@ -693,17 +693,18 @@ pub(super) fn use_item_on(
     Some(InteractionResult::Success)
 }
 
-/// The active panel whose value box a hit at `point` on the gauge at `pos` lands on.
+/// The active panel whose value box a hit at `local` in the gauge at `pos` lands on (None, a fake
+/// player's: the first one).
 pub(super) fn hit_panel(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
-    point: [f64; 3],
+    local: Option<[f64; 3]>,
 ) -> Option<(PanelPos, Face, Dir)> {
     let (face, facing) = orientation(lv, pos)?;
-    let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
     let dim = lv.dim;
     let slot = SLOTS.into_iter().find(|s| {
-        fx::hits_slot(face, facing, *s, local) && with(dim, |n| n.gauges.contains_key(&(pos, *s)))
+        local.is_none_or(|at| fx::hits_slot(face, facing, *s, at))
+            && with(dim, |n| n.gauges.contains_key(&(pos, *s)))
     })?;
     Some(((pos, slot), face, facing))
 }
@@ -711,13 +712,13 @@ pub(super) fn hit_panel(
 /// `ValueSettingsInputHandler.onBlockActivated` on a panel's value box (the server's side): the
 /// click is taken; a panel with no item takes one at once (`onShortInteract`: the set-item
 /// screen with an empty hand, else the held stack), one with an item waits for the client's
-/// hold (the board) or short click (`short_click`).
+/// hold (the board) or short click (`short_click`). A fake player's click is a short one.
 pub(super) fn right_click(
     host: &mut dyn ServerHost,
     event: &mut crate::platform::RightClickBlockEvent<'_>,
 ) -> crate::platform::Flow {
     let click = event.click;
-    let Some(player) = host.player(click.player) else {
+    let Some(player) = crate::glue::clicker(&*host, click) else {
         return crate::platform::Flow::Continue;
     };
     let dimension = click.dimension.key().id().to_string();
@@ -729,14 +730,20 @@ pub(super) fn right_click(
     {
         return crate::platform::Flow::Continue;
     }
-    let Some((pp, _, _)) = hit_panel(&lv, click.pos, click.hit.point) else {
+    let at = crate::glue::aim(&*lv.host, player, click);
+    let Some((pp, _, _)) = hit_panel(&lv, click.pos, at) else {
         return crate::platform::Flow::Continue;
     };
     *event.cancellation_result = InteractionResult::Success;
     let empty = with(lv.dim, |n| {
         n.gauges.get(&pp).is_some_and(|g| g.filter.is_none())
     });
-    if empty && click.hand == Hand::Main {
+    if at.is_none() {
+        let wrench = click
+            .stack
+            .is_some_and(|s| s.item().name(&*lv.host) == "create:wrench");
+        short_interact(&mut lv, player, click.hand, pp, wrench);
+    } else if empty && click.hand == Hand::Main {
         short_interact(&mut lv, player, click.hand, pp, false);
     }
     crate::platform::Flow::Cancel
@@ -817,8 +824,11 @@ pub(super) fn short_interact(
     }
     if panel.filter.is_none() {
         let Some(stack) = held else {
-            // The set-item screen (`FactoryPanelSetItemMenu`).
-            super::gauge_screen::open_set_item(lv, player, pp);
+            // The set-item screen (`FactoryPanelSetItemMenu`); `DeployerFakePlayer.openMenu`
+            // opens none.
+            if !crate::glue::is_fake(&*lv.host, player) {
+                super::gauge_screen::open_set_item(lv, player, pp);
+            }
             return;
         };
         // `FilteringBehaviour.onShortInteract` (`canShortInteract`: anything) and `setFilter`.

@@ -98,7 +98,7 @@
 
 pub mod actor_draw;
 pub mod actors;
-mod bearings;
+pub(super) mod bearings;
 pub mod colliders;
 pub mod contacts;
 use crate::glue::names::Named as _;
@@ -112,7 +112,7 @@ pub(crate) fn draw_key() -> &'static str {
 mod blast;
 pub mod controller;
 pub mod draw;
-mod lifts;
+pub(super) mod lifts;
 mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
@@ -1647,21 +1647,25 @@ fn set_prop(props: &mut [(String, String)], key: &str, value: &str) {
     }
 }
 
-/// The player clicking, sneaking (`isShiftKeyDown`), and what their hand holds.
+/// The player clicking, whether it is a fake one (a deployer's), sneaking (`isShiftKeyDown`),
+/// and what their hand holds.
 struct Clicker {
     player: Option<PlayerRef>,
+    fake: bool,
     sneaking: bool,
     held: Option<String>,
 }
 
 fn clicker(host: &dyn ServerHost, click: &BlockClick<'_>) -> Clicker {
-    let player = host.player(click.player);
+    let player = crate::glue::clicker(host, click);
+    let fake = player.is_some_and(|p| crate::glue::is_fake(host, p));
     let sneaking = player
         .and_then(|p| p.entity().is_shift_key_down(host))
         .unwrap_or(false);
     let held = click.stack.map(|s| s.item().name(host));
     Clicker {
         player,
+        fake,
         sneaking,
         held,
     }
