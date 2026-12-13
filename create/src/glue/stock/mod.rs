@@ -1830,19 +1830,22 @@ impl BlockPart for RequesterPlacement {
 
 /// `BlazeBurnerBlock.useItemOn` for a stock keeper: a burner with a ticker on one of its sides
 /// (`getStockTicker`) gives the click to the ticker, and takes no fuel from anyone; goggles still
-/// go on its blaze. An empty burner has no block entity, so it is no keeper. Whether it took the
-/// click.
+/// go on its blaze. An empty burner has no block entity, so it is no keeper. Create's client
+/// stops at the main hand's click, where this one sends the off hand's too: that one is taken
+/// and does nothing. Whether it took the click.
 pub(super) fn keeper_burner(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
+    hand: crate::platform::Hand,
     stack: Option<&ItemStack>,
 ) -> bool {
+    let main = hand == crate::platform::Hand::Main;
     let lit = lv
         .info(pos)
         .and_then(|(_, i)| i.heat)
         .is_some_and(|h| h != create_engine::fan::Heat::None);
-    if !lit || stack.is_some_and(|s| s.item().name(&*lv.host) == "create:goggles") {
+    if !lit || main && stack.is_some_and(|s| s.item().name(&*lv.host) == "create:goggles") {
         return false;
     }
     let ticker = Dir::ALL
@@ -1853,7 +1856,9 @@ pub(super) fn keeper_burner(
     let Some(ticker) = ticker else {
         return false;
     };
-    keeper::interact(lv, player, ticker);
+    if main {
+        keeper::interact(lv, player, ticker);
+    }
     true
 }
 
@@ -2806,6 +2811,7 @@ mod deployer_tests {
     use crate::glue::processing::as_deployer;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
+    use crate::platform::Hand;
 
     const OWNER: u128 = 0xA11CE;
     const OTHER: u128 = 0xB0B;
@@ -2846,14 +2852,14 @@ mod deployer_tests {
                     s.join(OTHER);
                     let coal = s.stack("minecraft:coal", 4);
                     // Whether the burner took the click, and the coal left in hand.
-                    let click = |s: &mut TestServer, uuid: u128| {
+                    let click = |s: &mut TestServer, uuid: u128, hand| {
                         s.act(uuid, Some(&coal));
                         let click = crate::platform::__private::parts_installation::block_click(
                             crate::platform::LogicalSide::Server,
                             crate::platform::LevelDimension::Overworld,
                             POS,
                             crate::platform::BlockHit::new([0.5, 65.0, 0.5], [0, 1, 0], false),
-                            crate::platform::Hand::Main,
+                            hand,
                             Some(&coal),
                             (uuid, 100),
                         );
@@ -2875,16 +2881,32 @@ mod deployer_tests {
                             ..Ticker::default()
                         };
                         with(0, |n| n.tickers.insert([1, 64, 0], t));
-                        // The test host has no menus: the real player is kept out by a lock.
+                        // Opening the keeper's menu panics in the test host.
+                        assert_eq!(click(&mut s, uuid, Hand::Off), (true, 4), "the off hand");
+                        let goggles = s.stack("create:goggles", 1);
+                        let mut lv = s.level();
+                        let player = lv.host.players().acting_player().unwrap();
+                        let worn = [Hand::Main, Hand::Off]
+                            .map(|h| !keeper_burner(&mut lv, POS, player, h, Some(&goggles)));
+                        assert_eq!(worn, [true, false], "goggles go on from the main hand");
+                        // So a lock keeps the real player out of it.
                         if uuid == OTHER {
                             lock_to_owner();
                         }
-                        assert_eq!(click(&mut s, uuid), (true, 4), "a stock keeper's");
+                        assert_eq!(
+                            click(&mut s, uuid, Hand::Main),
+                            (true, 4),
+                            "a stock keeper's"
+                        );
                         s.level().set_state(POS, empty, update_all());
-                        assert_eq!(click(&mut s, uuid), (false, 4), "an empty one");
+                        assert_eq!(click(&mut s, uuid, Hand::Main), (false, 4), "an empty one");
                         s.level().set_state(POS, burner, update_all());
                         s.level().set_state([1, 64, 0], air, update_all());
-                        assert_eq!(click(&mut s, uuid), (true, 3), "an ordinary burner");
+                        assert_eq!(
+                            click(&mut s, uuid, Hand::Main),
+                            (true, 3),
+                            "an ordinary burner"
+                        );
                     }
                 });
             },

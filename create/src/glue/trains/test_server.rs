@@ -479,6 +479,7 @@ impl TestServer {
             "create:vertical_gearbox",
             "create:filter",
             "create:clipboard",
+            "create:goggles",
             STONE,
             PACKAGE,
         ]

@@ -1061,7 +1061,7 @@ pub(super) fn clicked(
             .facing
             .is_some_and(|f| deployer::use_deployer(lv, pos, f, click, player, main)),
         Block::BlazeBurner => {
-            crate::glue::stock::keeper_burner(lv, pos, player, click.stack)
+            crate::glue::stock::keeper_burner(lv, pos, player, click.hand, click.stack)
                 || basin::use_burner(lv, pos, player, click.hand, click.stack)
         }
         Block::LitBlazeBurner => basin::use_lit_burner(lv, pos, player, click.hand, click.stack),

@@ -1773,7 +1773,7 @@ mod tests {
         for uuid in [deployer::FAKE_UUID, 8] {
             lv.host.fake_player(lv.level, uuid, FAKE_NAME).unwrap();
         }
-        let mut click = |uuid| {
+        let click = |s: &mut TestServer, uuid| {
             s.act(uuid, None);
             let click = crate::platform::__private::parts_installation::block_click(
                 crate::platform::LogicalSide::Server,
@@ -1784,11 +1784,15 @@ mod tests {
                 None,
                 (uuid, 100),
             );
-            is_deployer(&s, &click)
+            is_deployer(&*s, &click)
         };
         assert_eq!(
-            [deployer::FAKE_UUID, 8, 7].map(&mut click),
+            [deployer::FAKE_UUID, 8, 7].map(|uuid| click(&mut s, uuid)),
             [true, false, false]
         );
+        // A real player who has the deployers' UUID.
+        let mut s = TestServer::with_states(&[("minecraft:air", 0)]);
+        s.join(deployer::FAKE_UUID);
+        assert!(!click(&mut s, deployer::FAKE_UUID));
     }
 }
