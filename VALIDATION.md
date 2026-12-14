@@ -30,10 +30,19 @@ on the ground.
 | Server: `/clone`, 10 packages set with data | The copy holds 10 too | The same |
 | Server: `/clone .. replace move` | The copy holds 10, and 7 drop at the source | The same: #863's second point, left |
 
-Not played: pistons, gantries, pulleys and carts (they take and land blocks through the same code), moving conveyors, a
-frogport aimed at a chain, a postbox joined to a station, a package halfway through a frogport's animation, and `/clone` of
-a postbox filled by hand. The unit tests (`packages/carried_tests.rs`) cover the targets, the animation, a postbox's station, chains to a
-conveyor left behind, and notices that come late.
+In the review, on a dedicated server with counted contents: piston, sticky piston, gantry, rope pulley and cart; blocks
+taken in the middle of packing, unpacking and a frogport's animation; a turning conveyor with two frogports aimed at it; a
+postbox joined to a station with a hopper feeding it; two clients, one with the postbox's screen open. All kept.
+
+It found two faults, both fixed here and run again:
+
+| Case | Before | Now |
+|---|---|---|
+| A conveyor turning backwards (-16, -64 rpm) is put back, its chain led to one left behind, a package on it | The package was gone with its 9 coal (new on this branch) | It drops; all 24 items there. The same at 16 rpm |
+| A conveyor holding a package of 5 diamonds replaced by air or stone, or destroyed | 2 packages, 10 diamonds (on main and in 0.2.0 too) | 1 package, 5 diamonds, 9 of 9 |
+| TNT on the six blocks as they land; `/fill .. destroy` and `/setblock` right after | - | 8 of 8 rounds exact; 50 of 50 diamonds each |
+
+So the 10 packages on the ground in main's rows above are 8, two of them twice.
 
 ## Standing, walking and jumping on moving structures (branch `fix/ride-contraptions`, #872), in game on Dev `814d486`
 

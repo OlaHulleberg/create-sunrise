@@ -273,7 +273,9 @@ pub fn spawn(
         })
         .ok()
         .flatten()?;
-    e.added_to_level(&*host).then_some(e)
+    // Stale when a mod kept it out. Within the level's tick it joins only after it, so
+    // `added_to_level` is no answer.
+    e.position(&*host).map(|_| e)
 }
 
 /// `PackageEntity.fromItemStack`: a package set down at `at`, still.
