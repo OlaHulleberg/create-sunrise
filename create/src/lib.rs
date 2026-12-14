@@ -164,6 +164,7 @@ impl Hooks for Create {
                 }
             }
             crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
+                glue::processing::toolbelt::inventories_sent(host);
                 glue::trains::portal::resolve(host);
                 glue::packages::riding::server_tick(host);
                 glue::packages::drop_spilled(host);

@@ -7,7 +7,6 @@ use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::items;
 use super::{info_at, mark_touched};
-use crate::glue::contraptions::actors;
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
 use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
@@ -390,9 +389,8 @@ fn rise(
     let dim = lv.dim;
     let above = [pos[0], pos[1] + 1, pos[2]];
     let above_chute = chute_at(lv, above);
-    let container = above_chute.is_none()
-        && (items::items_at(lv, above, Some(Direction::Down)).is_some()
-            || actors::is_item_interface(lv, above));
+    let container =
+        above_chute.is_none() && items::items_at(lv, above, Some(Direction::Down)).is_some();
     let can = if !active {
         false
     } else if let Some((b, powered)) = above_chute {
@@ -502,9 +500,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
         let belt_below = chute_at(lv, below).is_none()
             && super::belt::belt_segment(lv, below).is_some_and(|(_, _, s)| s.transports());
         let container = chute_at(lv, below).is_none()
-            && (belt_below
-                || items::items_at(lv, below, Some(Direction::Up)).is_some()
-                || actors::is_item_interface(lv, below));
+            && (belt_below || items::items_at(lv, below, Some(Direction::Up)).is_some());
         let target_takes = |lv: &ServerLevel<'_>| {
             target_chute.is_some_and(|(b, powered)| {
                 chute_stack(lv, target).is_none() && chute_accepts(lv, target, b, powered, &stack)
@@ -702,28 +698,23 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         if chute_at(lv, above).is_some() {
             continue;
         }
-        // A portable storage interface hands down its contraption's storage while connected;
-        // it wakes the chute when it connects.
-        let psi = actors::is_item_interface(lv, above);
-        let from = items::items_at(lv, above, Some(from_side));
-        if from.is_none() && !psi {
+        let Some(from) = items::items_at(lv, above, Some(from_side)) else {
             // A chute in a fan's column looks again later: something may drift into the
             // current, or the fan may start pulling it up.
             if rising || fan_on_column(lv, pos) {
                 with_world(|w| w.dims[dim].chute_pulls.retry(pos, time));
             }
             continue;
-        }
+        };
         // Create's own containers say when they change; any other is watched
         // (`VersionedInventoryTrackerBehaviour` looks, a version at a time).
-        let tells = psi
-            || matches!(
-                info_at(lv, above),
-                Some((
-                    Block::Depot | Block::WeightedEjector | Block::ItemVault | Block::Chute,
-                    _
-                )) | Some((Block::SmartChute, _))
-            );
+        let tells = matches!(
+            info_at(lv, above),
+            Some((
+                Block::Depot | Block::WeightedEjector | Block::ItemVault | Block::Chute,
+                _
+            )) | Some((Block::SmartChute, _))
+        );
         let watched = !tells && watch_above(lv, pos);
         let smart = block == Block::SmartChute;
         let filter = smart
@@ -736,27 +727,13 @@ fn tick_chute_pulls(lv: &mut ServerLevel<'_>) {
         } else {
             (create_engine::chute::CHUTE_AMOUNT, false)
         };
-        let taken = match from {
-            _ if psi => {
-                let host = &*lv.host;
-                actors::psi_extract(
-                    lv,
-                    above,
-                    |s| filters::passes(host, filter.as_ref(), s),
-                    amount,
-                )
-                .ok()
-                .flatten()
-            }
-            Some(from) => items::extract_matching(
-                lv,
-                &from,
-                |host, r| filters::passes(&*host, filter.as_ref(), r.as_stack()),
-                amount,
-                exact,
-            ),
-            None => None,
-        };
+        let taken = items::extract_matching(
+            lv,
+            &from,
+            |host, r| filters::passes(&*host, filter.as_ref(), r.as_stack()),
+            amount,
+            exact,
+        );
         match taken {
             Some(stack) => {
                 set_chute_stack(lv, pos, Some(stack));

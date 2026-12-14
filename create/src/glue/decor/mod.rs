@@ -166,7 +166,7 @@ fn block_of(id: u32) -> Option<(Block, StateInfo)> {
 }
 
 /// The Create block `state` is, from its key alone (either side).
-fn create_block(host: &dyn Host, state: BlockState) -> Option<Block> {
+pub(in crate::glue) fn create_block(host: &dyn Host, state: BlockState) -> Option<Block> {
     state
         .block()
         .name(host)

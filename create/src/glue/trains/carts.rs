@@ -614,9 +614,72 @@ pub(crate) fn cart_structure(
     Some(payload(host, rider)?.m.blocks.clone())
 }
 
-/// The storage blocks' items of the contraption `rider` carries.
-pub(crate) fn cart_storage(host: &mut dyn ServerHost, rider: EntityRef) -> Option<CarriedStorage> {
-    Some(payload(host, rider)?.storage.clone())
+/// `f` on the storage blocks' items of the contraption `rider` carries.
+pub(crate) fn with_cart_storage<R>(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+    f: impl FnOnce(&CarriedStorage) -> R,
+) -> Option<R> {
+    Some(f(&payload(host, rider)?.storage))
+}
+
+/// The tanks of the contraption `rider` carries, controller by controller.
+pub(crate) fn cart_tanks(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+) -> Option<Vec<create_engine::tank::Multi>> {
+    let on = payload(host, rider)?;
+    Some(crate::glue::contraptions::actors::held_tanks(
+        on.held.as_ref(),
+    ))
+}
+
+/// Those tanks written ([`with_cart_held`]).
+pub(crate) fn set_cart_tanks(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+    tanks: &[create_engine::tank::Multi],
+) {
+    let dim = CARTS.with_borrow(|c| {
+        c.known
+            .values()
+            .find(|known| known.rider == Some(rider))
+            .map(|known| known.dim)
+    });
+    let Some(dimension) = dim.and_then(super::super::world::level_id) else {
+        return;
+    };
+    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        with_cart_held(&mut lv, rider, |lv, key| {
+            crate::glue::contraptions::actors::set_carried_tanks(lv.dim, key, tanks);
+        });
+    }
+}
+
+/// The key the contraption of `rider` is lent under to this tick's logistics
+/// (`lend_to_interfaces`), while it is.
+pub(crate) fn cart_lent(rider: EntityRef) -> Option<(usize, [i32; 3])> {
+    CARTS.with_borrow(|c| {
+        c.lent
+            .iter()
+            .find(|(.., r)| *r == rider)
+            .map(|&(dim, cart, _)| (dim, held_key(cart)))
+    })
+}
+
+/// Whether a contraption's key is one of a cart's ([`held_key`]).
+pub(crate) fn is_cart_key(key: [i32; 3]) -> bool {
+    key[0] == CART_KEY
+}
+
+/// The rider carrying the cart's contraption `key` ([`held_key`]) names in level `dim`.
+pub(crate) fn cart_rider(dim: usize, key: [i32; 3]) -> Option<EntityRef> {
+    CARTS.with_borrow(|c| {
+        c.known
+            .iter()
+            .find(|(uuid, known)| known.dim == dim && held_key(**uuid) == key)
+            .and_then(|(_, known)| known.rider)
+    })
 }
 
 /// The storage blocks' items of the contraption `rider` carries, kept on it.
@@ -647,9 +710,12 @@ pub(crate) fn put_cart_carried(
     }
 }
 
+/// The x of every [`held_key`].
+const CART_KEY: i32 = i32::MIN + 2;
+
 /// The key a cart's contraption's block data is carried under while it is put back.
 fn held_key(uuid: u128) -> [i32; 3] {
-    [i32::MIN + 2, (uuid >> 32) as i32, uuid as i32]
+    [CART_KEY, (uuid >> 32) as i32, uuid as i32]
 }
 
 /// A cart assembler's block entity: its cooldown, its mode (`movementMode`) and the cart that
@@ -5286,7 +5352,8 @@ mod tests {
         isolated_assembly(
             "glue::trains::carts::tests::a_carts_containers_are_read_as_the_blocks_they_are",
             || {
-                use crate::glue::contraptions::mounted_menu::{Source, read};
+                use crate::glue::contraptions::carried::Source;
+                use crate::glue::contraptions::mounted_menu::read;
                 let (mut s, world) =
                     TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
                 let nc = cart(&s, 0);
@@ -5299,6 +5366,120 @@ mod tests {
                     let rider = s.rider.expect("assembly must spawn a rider");
                     let (blocks, _) = read(&mut s, Source::Cart { rider }).unwrap();
                     assert!(blocks.contains(&([0, 1, 0], Some(barrel))), "{blocks:?}");
+                });
+            },
+        );
+    }
+
+    /// A hopper ticks before the cart's storage is lent to the tick's logistics, a chute after:
+    /// both reach the cart's own items and tanks, and an abort undoes every write.
+    #[test]
+    fn a_fixed_interface_reaches_a_carts_storage_lent_or_not() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_fixed_interface_reaches_a_carts_storage_lent_or_not",
+            || {
+                use crate::glue::contraptions::interface;
+                use crate::glue::trains::test_server::{
+                    PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE,
+                };
+                use crate::platform::ItemResource;
+                use create_engine::tank::{Fluid, Multi, Tank};
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
+                let (items_at, fluids_at) = ([9, 64, 9], [9, 64, 5]);
+                s.place(items_at, PORTABLE_STORAGE_INTERFACE);
+                s.place(fluids_at, PORTABLE_FLUID_INTERFACE);
+                let diamond = s
+                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+                    .unwrap();
+                let key = held_key(nc.uuid);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    let five = ItemStack::new(diamond, 5);
+                    on.storage = vec![([0, 2, 0], vec![five.clone(), five, None].into())];
+                    let tank = Multi {
+                        width: 1,
+                        height: 1,
+                        window: false,
+                        tank: Tank {
+                            fluid: Some(Fluid::Water),
+                            amount: 900,
+                        },
+                    };
+                    on.held = Some(crate::glue::contraptions::actors::saved_test_tank(tank));
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    for at in [items_at, fluids_at] {
+                        let mut connected = create_engine::psi::Stationary::default();
+                        connected.start_transferring_to(key, 1.0);
+                        with_world(|w| w.dims[0].psis.insert(at, connected));
+                    }
+                    let level = s.level().level;
+                    let items = interface::items(level, 0, items_at);
+                    let fluids = interface::fluids(level, 0, fluids_at);
+                    let r = ItemResource::of(&ItemStack::new(diamond, 1).unwrap());
+                    let counts = |s: &mut TestServer| {
+                        [0, 1, 2]
+                            .map(|i| items.amount(s, i))
+                            .into_iter()
+                            .chain([fluids.amount(s, 0)])
+                            .collect::<Vec<_>>()
+                    };
+                    for lent in [false, true] {
+                        if lent {
+                            let on = payload(&mut s, rider).unwrap();
+                            lend_to_interfaces(&mut s.level(), &[on]);
+                            assert!(cart_lent(rider).is_some());
+                        }
+                        let before = counts(&mut s);
+                        let shared = |s: &TestServer, pos, kind| {
+                            let at = interface::At { level, dim: 0, pos };
+                            at.connected(s, kind).unwrap()
+                        };
+                        let x = shared(&s, items_at, Block::PortableStorageInterface);
+                        let y = shared(&s, fluids_at, Block::PortableFluidInterface);
+                        for keep in [false, true] {
+                            let _ = s.transaction(|host, tx| {
+                                assert_eq!(x.extract(host, tx, 0, &r, 1).unwrap(), 1);
+                                assert_eq!(x.extract(host, tx, 1, &r, 2).unwrap(), 2);
+                                assert_eq!(x.insert(host, tx, 2, &r, 3).unwrap(), 3);
+                                assert_eq!(y.drain(host, tx, 0, Fluid::Water, 200).unwrap(), 200);
+                                assert_eq!(y.drain(host, tx, 0, Fluid::Water, 100).unwrap(), 100);
+                                if keep { Ok(()) } else { Err(()) }
+                            });
+                            let now = counts(&mut s);
+                            if keep {
+                                assert_eq!(
+                                    now,
+                                    [before[0] - 1, before[1] - 2, before[2] + 3, before[3] - 300],
+                                    "lent {lent}"
+                                );
+                            } else {
+                                assert_eq!(now, before, "lent {lent}");
+                            }
+                        }
+                        if lent {
+                            use crate::glue::contraptions::actors;
+                            let held = actors::storage_stacks(0, key);
+                            let held = held.iter().map(ItemStack::count).collect::<Vec<_>>();
+                            assert_eq!(held, [3, 1, 6], "the lent storage took the writes");
+                            assert_eq!(actors::carried_tanks(0, key)[0].tank.amount, 300);
+                            Carts.write_entities(&mut s.level());
+                        }
+                    }
+                    let on = payload(&mut s, rider).unwrap();
+                    let left: Vec<_> = on.storage[0]
+                        .1
+                        .iter()
+                        .map(|s| s.as_ref().map(ItemStack::count))
+                        .collect();
+                    assert_eq!(left, [Some(3), Some(1), Some(6)]);
+                    let tanks = cart_tanks(&mut s, rider).unwrap();
+                    assert_eq!(tanks[0].tank.amount, 300);
                 });
             },
         );

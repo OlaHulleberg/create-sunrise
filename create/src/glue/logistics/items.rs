@@ -2,7 +2,6 @@
 //! game holds `ItemStack`s in block entity slots and in other mods' and vanilla's containers,
 //! reached through the `ITEMS` capability in transactions.
 
-use super::super::contraptions::actors;
 use super::super::server::ServerLevel;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -324,19 +323,13 @@ fn insert_stacked(
 
 /// Puts `stack` into the container at `pos` through its side `side`
 /// (`ItemHandlerHelper.insertItemStacked`, as Create's chutes and funnels insert). What did not
-/// fit; all of it when nothing there takes items. A portable storage interface puts it into its
-/// contraption's storage while connected (`InterfaceItemHandler`, contraptions' `psi_insert`:
-/// that storage is no journaled container).
+/// fit; all of it when nothing there takes items.
 pub fn insert_item(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     side: Direction,
     stack: ItemStack,
 ) -> Option<ItemStack> {
-    let stack = match actors::psi_insert(lv, pos, stack) {
-        Ok(left) => return left,
-        Err(stack) => stack,
-    };
     let Some(to) = items_at(lv, pos, Some(side)) else {
         return Some(stack);
     };
@@ -358,9 +351,6 @@ pub fn insert_room(
     side: Direction,
     stack: &ItemStack,
 ) -> Option<u32> {
-    if let Some(room) = actors::psi_room(lv, pos, stack) {
-        return Some(room);
-    }
     // A belt's handler (or a non-distributing brass tunnel delegating to the belt below)
     // answers from the engine's own simulated insert (`ItemHandlerBeltSegment.insertItem` with
     // `simulate`), as Create does, rather than from a write to this transaction's journal.
@@ -448,8 +438,7 @@ pub fn extract_matching(
 
 /// Up to `max` of the first item `test` passes the container at `pos` gives through `side`
 /// (exactly `max` or nothing with `exact`); None when there is no container or nothing to
-/// take. A connected portable storage interface gives from its contraption's storage
-/// (contraptions' `psi_extract`, up to `max`).
+/// take.
 pub fn take_from(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -458,9 +447,6 @@ pub fn take_from(
     max: u32,
     exact: bool,
 ) -> Option<ItemStack> {
-    if let Ok(taken) = actors::psi_extract(lv, pos, &test, max) {
-        return taken;
-    }
     let from = items_at(lv, pos, Some(side))?;
     extract_matching(lv, &from, |_, r| test(r.as_stack()), max, exact)
 }

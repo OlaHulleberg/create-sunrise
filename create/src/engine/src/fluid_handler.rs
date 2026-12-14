@@ -28,7 +28,10 @@ pub fn boiler_takes(fluid: Fluid) -> bool {
 /// pulley's only through its pipe side (`hasPipeTowards`, `pipe` the side its pipe joins).
 pub fn answers(block: Block, side: Option<Dir>, pipe: Option<Dir>) -> bool {
     match block {
-        Block::FluidTank | Block::CreativeFluidTank | Block::Basin => true,
+        Block::FluidTank
+        | Block::CreativeFluidTank
+        | Block::Basin
+        | Block::PortableFluidInterface => true,
         Block::Spout => side != Some(Dir::Down),
         Block::ItemDrain => side != Some(Dir::Up),
         Block::HosePulley => side.is_none() || side == pipe,
@@ -529,6 +532,8 @@ mod tests {
         assert!(!answers(Block::Spout, Some(Dir::Down), None));
         assert!(!answers(Block::ItemDrain, Some(Dir::Up), None));
         assert!(answers(Block::ItemDrain, Some(Dir::Down), None));
+        assert!(answers(Block::PortableFluidInterface, Some(Dir::Up), None));
+        assert!(answers(Block::PortableFluidInterface, None, None));
         assert!(!answers(Block::Depot, None, None));
     }
 }

@@ -28,6 +28,7 @@
 //! contents only in the toolbox item, and replacement without drops loses them as in Create.
 
 use super::super::net;
+use super::super::packages::body::with_count;
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
@@ -42,6 +43,7 @@ use crate::platform::{
 use create_engine::toolbox::{self as tb, STACKS_PER_COMPARTMENT};
 use create_engine::{Block, dye};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 pub(crate) const CHANNEL: &str = "create:toolbelt";
 /// The player's persistent data key (`CreateToolboxData`).
@@ -313,29 +315,41 @@ fn max_stack(lv: &ServerLevel<'_>, s: &ItemStack) -> u32 {
     lv.host.max_stack_size(s.item()).unwrap_or(64).max(1)
 }
 
-/// `settle`'s packing: a compartment's stacks to the front, full ones first.
-fn packed(lv: &ServerLevel<'_>, mut stacks: Vec<Option<ItemStack>>) -> Vec<Option<ItemStack>> {
+/// `settle`'s packing: a compartment's stacks (`max` to one) to the front, full ones first.
+pub(crate) fn pack(stacks: &mut [Option<ItemStack>], max: u32) {
     let Some(sample) = stacks.iter().flatten().next().cloned() else {
-        return stacks;
+        return;
     };
-    let max = max_stack(lv, &sample);
     if max == 1 {
         stacks.sort_by_key(Option::is_none);
     } else {
         let mut total: u32 = stacks.iter().flatten().map(ItemStack::count).sum();
-        for s in &mut stacks {
+        for s in stacks {
             let n = total.min(max);
             total -= n;
-            *s = super::super::packages::body::with_count(&sample, n);
+            *s = with_count(&sample, n);
         }
+    }
+}
+
+fn packed(lv: &ServerLevel<'_>, mut stacks: Vec<Option<ItemStack>>) -> Vec<Option<ItemStack>> {
+    if let Some(max) = stacks.iter().flatten().next().map(|s| max_stack(lv, s)) {
+        pack(&mut stacks, max);
     }
     stacks
 }
 
-/// `settle`: a compartment's stacks packed to the front, full ones first.
-fn settle(lv: &mut ServerLevel<'_>, pos: [i32; 3], c: usize, stacks: Vec<Option<ItemStack>>) {
+/// `settle`: a compartment's stacks packed to the front, full ones first; false when the
+/// toolbox didn't take them.
+#[must_use]
+fn settle(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    c: usize,
+    stacks: Vec<Option<ItemStack>>,
+) -> bool {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
-        return;
+        return false;
     };
     let stacks = packed(lv, stacks);
     let sample = stacks.iter().flatten().next().cloned();
@@ -350,22 +364,24 @@ fn settle(lv: &mut ServerLevel<'_>, pos: [i32; 3], c: usize, stacks: Vec<Option<
                 kinds[c] = Some(kind);
                 true
             });
-    let _ = lv.host.transaction(|host, tx| {
-        for (i, stack) in stacks.into_iter().enumerate() {
-            entity
-                .set_item_slot(host, tx, (first + i) as u32, stack)
-                .map_err(|_| ())?;
-        }
-        if seed {
-            entity
-                .merge_data(
-                    host,
-                    Compound::from([("Compartments".into(), write_kinds(&kinds))]),
-                )
-                .map_err(|_| ())?;
-        }
-        Ok::<(), ()>(())
-    });
+    lv.host
+        .transaction(|host, tx| {
+            for (i, stack) in stacks.into_iter().enumerate() {
+                entity
+                    .set_item_slot(host, tx, (first + i) as u32, stack)
+                    .map_err(|_| ())?;
+            }
+            if seed {
+                entity
+                    .merge_data(
+                        host,
+                        Compound::from([("Compartments".into(), write_kinds(&kinds))]),
+                    )
+                    .map_err(|_| ())?;
+            }
+            Ok::<(), ()>(())
+        })
+        .is_ok()
 }
 
 /// `ToolboxBlockEntity.registerCapabilities`: the toolbox's `ToolboxInventory`, for hoppers,
@@ -606,8 +622,8 @@ fn take(
     if got == 0 {
         return None;
     }
-    if !simulate {
-        settle(lv, pos, c, stacks);
+    if !simulate && !settle(lv, pos, c, stacks) {
+        return None;
     }
     let mut out = last?;
     let _ = out.set_count(got);
@@ -623,7 +639,9 @@ fn distribute(
     simulate: bool,
 ) -> Option<ItemStack> {
     let f = filters(lv, pos);
-    let kind = filter_stack(lv, &f[c])?;
+    let Some(kind) = filter_stack(lv, &f[c]) else {
+        return Some(stack);
+    };
     if !same_kind(&*lv.host, &kind, &stack) {
         return Some(stack);
     }
@@ -650,8 +668,8 @@ fn distribute(
             _ => {}
         }
     }
-    if !simulate && left != stack.count() {
-        settle(lv, pos, c, stacks);
+    if !simulate && left != stack.count() && !settle(lv, pos, c, stacks) {
+        return Some(stack);
     }
     (left > 0).then(|| {
         let mut r = stack;
@@ -681,25 +699,71 @@ fn insert_limited(
     left
 }
 
-/// Moves the stack in inventory `slot` into a compartment store: `put(lv, stack, simulate)` puts
-/// it in and returns what is left. The slot is written first and the store takes its share only
-/// when the slot took the write, so a refused write neither loses nor duplicates items.
+/// `f` in one transaction: what it wrote to toolboxes and inventories stays only if it says so.
+fn together(lv: &mut ServerLevel<'_>, f: impl FnOnce(&mut ServerLevel<'_>) -> bool) -> bool {
+    let (level, dim, dimension) = (lv.level, lv.dim, lv.dimension);
+    lv.host
+        .transaction(|host, _| {
+            let mut lv = ServerLevel {
+                host,
+                level,
+                dim,
+                dimension,
+            };
+            if f(&mut lv) { Ok(()) } else { Err(()) }
+        })
+        .is_ok()
+}
+
+/// Moves `amount` of `stack`, which is in inventory `slot`, into a compartment store: `put` puts
+/// them in and returns what is left. Both change or neither does.
 fn deposit(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     slot: usize,
-    stack: ItemStack,
-    put: impl Fn(&mut ServerLevel<'_>, ItemStack, bool) -> Option<ItemStack>,
+    stack: &ItemStack,
+    amount: u32,
+    put: impl FnOnce(&mut ServerLevel<'_>, ItemStack) -> Option<ItemStack>,
 ) {
-    let before = stack.count();
-    let left = put(lv, stack.clone(), true);
-    if left.as_ref().map_or(0, ItemStack::count) != before
-        && player
-            .set_inventory_slot(lv.host, slot as u32, left)
+    let Some(moved) = with_count(stack, amount) else {
+        return;
+    };
+    together(lv, |lv| {
+        let left = put(lv, moved).map_or(0, |l| l.count());
+        left < amount
+            && player
+                .set_inventory_slot(
+                    lv.host,
+                    slot as u32,
+                    with_count(stack, stack.count() - amount + left),
+                )
+                .is_ok()
+    });
+}
+
+/// Takes up to `amount` out of compartment `c` onto `held`, what inventory `slot` holds. Both
+/// change or neither does.
+fn refill(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    slot: usize,
+    held: Option<&ItemStack>,
+    (pos, c): ([i32; 3], usize),
+    amount: u32,
+) {
+    together(lv, |lv| {
+        let Some(got) = take(lv, pos, c, amount, false) else {
+            return false;
+        };
+        let count = held.map_or(0, ItemStack::count) + got.count();
+        player
+            .set_inventory_slot(
+                lv.host,
+                slot as u32,
+                with_count(held.unwrap_or(&got), count),
+            )
             .is_ok()
-    {
-        put(lv, stack, false);
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -792,8 +856,8 @@ fn unequip(lv: &mut ServerLevel<'_>, player: PlayerRef, hotbar: usize, keep: boo
         && is_toolbox(lv, pos)
         && let Some(stack) = hotbar_stack(&*lv.host, player, hotbar)
     {
-        deposit(lv, player, hotbar, stack, |lv, s, simulate| {
-            distribute(lv, pos, slot, s, simulate)
+        deposit(lv, player, hotbar, &stack, stack.count(), |lv, s| {
+            distribute(lv, pos, slot, s, false)
         });
     }
     set_equipped(lv.host, player, &list);
@@ -937,8 +1001,8 @@ fn dispose_all(host: &mut dyn ServerHost, player: PlayerRef, pos: [i32; 3]) {
         let Some(stack) = hotbar_stack(&*lv.host, player, i) else {
             continue;
         };
-        deposit(&mut lv, player, i, stack, |lv, s, simulate| {
-            insert_limited(lv, pos, s, simulate)
+        deposit(&mut lv, player, i, &stack, stack.count(), |lv, s| {
+            insert_limited(lv, pos, s, false)
         });
     }
     if changed {
@@ -946,9 +1010,29 @@ fn dispose_all(host: &mut dyn ServerHost, player: PlayerRef, pos: [i32; 3]) {
     }
 }
 
-/// A player's tick: their equipped slots whose toolbox is gone stop (`entityTick`'s check), and
-/// the others are kept at half a stack from their compartment while in reach (`tickPlayers`).
+thread_local! {
+    /// How many items each player was last sent in their equipped hotbar slots.
+    static TOLD: RefCell<HashMap<(u128, usize), u32>> = RefCell::default();
+}
+
+/// The players have just been sent their inventories.
+pub(crate) fn inventories_sent(host: &dyn ServerHost) {
+    let mut told = HashMap::new();
+    for player in host.players().server_players() {
+        for (hotbar, ..) in equipped(host, player) {
+            let count = hotbar_stack(host, player, hotbar).map_or(0, |s| s.count());
+            told.insert((player.uuid(), hotbar), count);
+        }
+    }
+    TOLD.set(told);
+}
+
+/// `player`'s equipped slots whose toolbox is gone stop (`entityTick`'s check), and the others are
+/// kept at half a stack from their compartment while in reach (`tickPlayers`).
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
+    if !super::super::world::running() {
+        return;
+    }
     let list = equipped(&*host, player);
     if list.is_empty() {
         return;
@@ -1003,35 +1087,32 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
                 continue;
             }
         }
-        if count < target {
-            if let Some(got) = take(&mut lv, pos, slot, target - count, true) {
-                let mut s = stack.clone().unwrap_or(got.clone());
-                let _ = s.set_count(count + got.count());
-                if player
-                    .set_inventory_slot(lv.host, hotbar as u32, Some(s))
-                    .is_ok()
-                {
-                    take(&mut lv, pos, slot, target - count, false);
-                }
-            }
-        } else if count > target
-            && let Some(s) = stack
-        {
-            let mut extra = s.clone();
-            let _ = extra.set_count(count - target);
-            let left = distribute(&mut lv, pos, slot, extra.clone(), true);
-            let deposited = count - target - left.map_or(0, |l| l.count());
-            if deposited > 0 {
-                let mut s = s;
-                let _ = s.set_count(count - deposited);
-                if player
-                    .set_inventory_slot(lv.host, hotbar as u32, Some(s))
-                    .is_ok()
-                {
-                    distribute(&mut lv, pos, slot, extra, false);
-                }
-            }
+        if count == target {
+            continue;
         }
+        // A client takes an item off on its own when it places or drops one, and is sent the slot
+        // only when it no longer holds what was sent last. So a write that would put that back
+        // waits a tick, until the change itself was sent, as Create's comes after
+        // `ServerPlayer.tick` sent it.
+        let told = TOLD.with_borrow(|t| t.get(&(player.uuid(), hotbar)).copied());
+        together(&mut lv, |lv| {
+            if count < target {
+                refill(
+                    lv,
+                    player,
+                    hotbar,
+                    stack.as_ref(),
+                    (pos, slot),
+                    target - count,
+                );
+            } else if let Some(stack) = &stack {
+                deposit(lv, player, hotbar, stack, count - target, |lv, s| {
+                    distribute(lv, pos, slot, s, false)
+                });
+            }
+            let now = hotbar_stack(&*lv.host, player, hotbar).map_or(0, |s| s.count());
+            told.is_some_and(|told| told != now)
+        });
     }
     for (hotbar, keep) in &unequipped {
         unequip(&mut lv, player, *hotbar, *keep);
@@ -2185,6 +2266,173 @@ mod tests {
             s.player_data = Compound::from([(DATA.into(), Tag::Compound(slots))]);
             player_entered_level(s, p);
         });
+    }
+
+    const BOX: [i32; 3] = [4, 64, 4];
+
+    /// A toolbox with `stored` diamonds in its first compartment, from which the players'
+    /// hotbar slots 0 are equipped, each near it with the stack given.
+    fn equipped_rig(
+        test: &str,
+        stored: u32,
+        hands: &'static [(u128, u32)],
+        f: impl FnOnce(&mut crate::glue::trains::test_server::TestServer, ItemStack),
+    ) {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(test, || {
+            const TOOLBOX: &str = "create:brown_toolbox[facing=north,waterlogged=false]";
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(TOOLBOX, 0)], |_| {});
+            crate::glue::world::with_test_world(world, || {
+                crate::glue::world::set_running(true);
+                s.whole_transactions = true;
+                s.container(BOX, TOOLBOX, tb::STORED);
+                let one = s.stack("minecraft:diamond", 1);
+                s.put_slot(BOX, 0, with_count(&one, stored));
+                s.entity_data.insert(
+                    BOX,
+                    Compound::from([(
+                        "Compartments".into(),
+                        Tag::List(vec![Tag::Compound(one.to_nbt(&s).unwrap())]),
+                    )]),
+                );
+                let slot = Compound::from([
+                    ("Slot".into(), Tag::Int(0)),
+                    ("Pos".into(), Tag::IntArray(BOX.to_vec())),
+                ]);
+                let slots = Compound::from([("0".into(), Tag::Compound(slot))]);
+                s.player_data = Compound::from([(DATA.into(), Tag::Compound(slots))]);
+                for &(uuid, held) in hands {
+                    s.join(uuid);
+                    s.standing.push((uuid, [4.5, 64.0, 6.5]));
+                    hold(&mut s, uuid, with_count(&one, held));
+                }
+                f(&mut s, one);
+            });
+        });
+    }
+
+    fn hold(
+        s: &mut crate::glue::trains::test_server::TestServer,
+        uuid: u128,
+        stack: Option<ItemStack>,
+    ) {
+        let p = crate::glue::player_of(s, uuid).unwrap();
+        p.set_inventory_slot(s, 0, stack).unwrap();
+    }
+
+    fn held(s: &crate::glue::trains::test_server::TestServer, uuid: u128) -> u32 {
+        let p = crate::glue::player_of(s, uuid).unwrap();
+        hotbar_stack(s, p, 0).map_or(0, |s| s.count())
+    }
+
+    fn boxed(s: &mut crate::glue::trains::test_server::TestServer) -> u32 {
+        let lv = s.level();
+        stored(&lv, BOX)
+            .iter()
+            .flatten()
+            .map(ItemStack::count)
+            .sum()
+    }
+
+    /// The players' turn in a server tick, then the sync of their inventories.
+    fn tick(s: &mut crate::glue::trains::test_server::TestServer) {
+        for uuid in [1, 2] {
+            if let Some(player) = crate::glue::player_of(s, uuid) {
+                player_tick(s, player);
+            }
+        }
+        inventories_sent(s);
+    }
+
+    #[test]
+    fn a_slot_is_refilled_once_its_client_was_sent_the_change() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_slot_is_refilled_once_its_client_was_sent_the_change",
+            50,
+            &[(1, 32)],
+            |s, one| {
+                tick(s);
+                // A block placed, which the client took off on its own.
+                hold(s, 1, with_count(&one, 31));
+                tick(s);
+                assert_eq!((held(s, 1), boxed(s)), (31, 50), "32 would not be sent");
+                tick(s);
+                assert_eq!((held(s, 1), boxed(s)), (32, 49));
+                // With one more placed every tick, what is written still differs from the 31 sent.
+                hold(s, 1, with_count(&one, 31));
+                tick(s);
+                hold(s, 1, with_count(&one, 30));
+                tick(s);
+                assert_eq!((held(s, 1), boxed(s)), (32, 47));
+            },
+        );
+    }
+
+    #[test]
+    fn two_players_at_one_compartment_share_what_it_holds() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::two_players_at_one_compartment_share_what_it_holds",
+            20,
+            &[(1, 0), (2, 0)],
+            |s, _| {
+                tick(s);
+                tick(s);
+                let mut hands = [held(s, 1), held(s, 2)];
+                hands.sort_unstable();
+                assert_eq!((hands, boxed(s)), ([0, 20], 0));
+            },
+        );
+    }
+
+    /// An item dropped, then the hands swapped: what the slot holds now isn't the box's.
+    #[test]
+    fn a_slot_that_holds_another_item_by_now_is_let_go() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_slot_that_holds_another_item_by_now_is_let_go",
+            20,
+            &[(1, 32)],
+            |s, one| {
+                tick(s);
+                hold(s, 1, with_count(&one, 31));
+                tick(s);
+                let other = s.stack("minecraft:coal", 7);
+                hold(s, 1, Some(other.clone()));
+                tick(s);
+                tick(s);
+                let player = crate::glue::player_of(s, 1).unwrap();
+                assert_eq!(hotbar_stack(s, player, 0), Some(other));
+                assert_eq!(boxed(s), 20);
+                assert!(equipped(s, player).is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn a_refill_or_a_deposit_changes_both_sides_or_neither() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_refill_or_a_deposit_changes_both_sides_or_neither",
+            20,
+            &[(1, 40)],
+            |s, one| {
+                let player = crate::glue::player_of(s, 1).unwrap();
+                tick(s);
+                tick(s);
+                assert_eq!((held(s, 1), boxed(s)), (32, 28), "what is over goes back");
+                // Inventory slot 99 refuses any stack.
+                refill(&mut s.level(), player, 99, None, (BOX, 0), 5);
+                assert_eq!(boxed(s), 28);
+                let five = with_count(&one, 5).unwrap();
+                deposit(&mut s.level(), player, 99, &five, 5, |lv, s| {
+                    distribute(lv, BOX, 0, s, false)
+                });
+                assert_eq!(boxed(s), 28);
+                // A compartment that has no kind any more takes nothing.
+                deposit(&mut s.level(), player, 0, &five, 5, |lv, s| {
+                    distribute(lv, BOX, 3, s, false)
+                });
+                assert_eq!((held(s, 1), boxed(s)), (32, 28));
+            },
+        );
     }
 
     #[test]

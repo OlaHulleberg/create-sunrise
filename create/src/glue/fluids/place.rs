@@ -77,6 +77,7 @@ fn cell(level: &dyn LevelHost, p: [i32; 3], toward: Dir) -> Cell {
         | Block::CreativeFluidTank
         | Block::Spout
         | Block::ItemDrain
+        | Block::PortableFluidInterface
         | Block::Basin => {
             if create_engine::fluid_handler::answers(block, Some(toward.opposite()), None) {
                 Cell::Tank
@@ -425,5 +426,29 @@ pub(super) fn tick_layers(lv: &mut super::ServerLevel<'_>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `FluidPipeBlock.canConnectTo`: a block with a fluid capability on that face.
+    #[test]
+    fn a_pipe_joins_a_portable_fluid_interface() {
+        use crate::glue::trains::test_server::{
+            PORTABLE_FLUID_INTERFACE, TestServer, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::fluids::place::tests::a_pipe_joins_a_portable_fluid_interface",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place([5, 64, 5], PORTABLE_FLUID_INTERFACE);
+                crate::glue::world::with_test_world(world, || {
+                    let cell = cell(&s.level_view(), [5, 64, 5], Dir::East);
+                    assert!(matches!(cell, Cell::Tank));
+                });
+            },
+        );
     }
 }

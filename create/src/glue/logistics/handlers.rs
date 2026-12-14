@@ -79,6 +79,9 @@ fn provide(
             Some(Box::new(VaultItems { at, parts }))
         }
         Block::Chute | Block::SmartChute => Some(Box::new(ChuteItems(at))),
+        Block::PortableStorageInterface => Some(crate::glue::contraptions::interface::items(
+            at.level, dim, at.pos,
+        )),
         Block::BrassTunnel => Some(Box::new(TunnelItems(at))),
         Block::Packager | Block::Repackager | Block::PackageFrogport => {
             crate::glue::packages::packager_items(side, dim)
@@ -1237,5 +1240,35 @@ mod depot_tests {
                 assert_eq!(w.dims[0].depot_drops, [(DEPOT, IRON.to_owned(), 2)]);
             });
         });
+    }
+
+    #[test]
+    fn a_stationary_item_interface_offers_an_items_handler() {
+        use crate::glue::trains::test_server::{
+            PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
+        };
+        use crate::platform::Direction;
+
+        isolated_assembly(
+            "glue::logistics::handlers::depot_tests::a_stationary_item_interface_offers_an_items_handler",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                let pos = [9, 64, 9];
+                s.place(pos, PORTABLE_STORAGE_INTERFACE);
+                with_test_world(world, || {
+                    let (state, level) = {
+                        let lv = s.level();
+                        (lv.block_state(pos).unwrap(), lv.level)
+                    };
+                    crate::glue::world::note_level(level, 0);
+                    let side = BlockSide {
+                        level,
+                        pos,
+                        side: Some(Direction::Down),
+                    };
+                    assert!(provide(side, state).is_some());
+                });
+            },
+        );
     }
 }
