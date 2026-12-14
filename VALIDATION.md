@@ -875,6 +875,77 @@ and a frogport at each end, all set by hand through the screens:
 Most of the single player checks ran on main `18777dea` with this fix and #911's. On `df4afbf4` the server run was repeated: frogport
 address and "only send", an order arriving, and the schedule.
 
+## Addon API: fluid pipes, the pump and the valve for `acts_as` (branch `addon-api-fluids`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes six more Create blocks: `create:fluid_pipe`, `encased_fluid_pipe`,
+`glass_fluid_pipe`, `smart_fluid_pipe`, `mechanical_pump` and `fluid_valve` (another mod's block as a subclass of
+`FluidPipeBlock`, `EncasedPipeBlock`, `GlassFluidPipeBlock`, `SmartFluidPipeBlock`, `PumpBlock`, `FluidValveBlock`).
+The pipe rules ask what a block is (`instanceof`, in the engine as the alias's Create block), so connections, flows,
+pressure, open ends, filters, valves and pumps take the alias with no change. Where Create asks for its own block,
+checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `EncasingRegistry.addVariant(AllBlocks.FLUID_PIPE, …)`: copper casing encases Create's pipe only (`EncasableBlock.tryEncase` looks the block up exactly) | Create's pipe only: on another mod's pipe the click goes on (`PASS`) and places the casing as a block. Before: any block reading as the pipe was encased into `create:encased_fluid_pipe`, on the server and in the client's prediction |
+| `AxisPipeBlock.useItemOn` (`GlassFluidPipeBlock` inherits it): copper casing on any glass pipe writes `AllBlocks.ENCASED_FLUID_PIPE`, with no sound | The same for another mod's glass pipe. Before: encasing any glass pipe, Create's included, played `block.copper.place`, which only `EncasableBlock.tryEncase` (the straight pipe) plays |
+| `PumpBlock.getRotatedBlockState`: the wrench turns a pump around, whichever face is clicked | The same for another mod's pump, its block and own properties kept. Before: an alias pump turned about the clicked face, as a plain `DirectionalKineticBlock` |
+| `FluidPipeBlock.onWrenched` → `AllBlocks.GLASS_FLUID_PIPE`; `GlassFluidPipeBlock.onWrenched` → `AllBlocks.FLUID_PIPE`; `EncasedPipeBlock.onWrenched` → `AllBlocks.FLUID_PIPE` | The same: Create's blocks are written over the alias, as for any other alias Create replaces |
+| `FluidPipeBlock.updateShape`'s rim, `AllBlocks.ENCASED_FLUID_PIPE.has` | Unchanged: an alias encased pipe reads as the encased pipe in the engine, which gives Create's own result here |
+| `GlassFluidPipeBlock`/`EncasedPipeBlock.getCloneItemStack` → `AllBlocks.FLUID_PIPE` | Another mod's block picks its own item, as an aliased horizontal gearbox does since #818 (Create's own glass and encased pipes' pick isn't ported: an older gap) |
+| A block entity of another type, or none | The block works (it connects, and fluids flow through it), and the game warns once. What Create would draw from the block entity (flows, rims, the filter, the cog and the pointer) isn't drawn from another mod's block entity: before, rims and flows were read from whatever block entity was there, and a filter could be shown from another type's data |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5f815daf` (749 glue tests, 745 on main. New: copper casing encases Create's pipe and any glass pipe but not another mod's straight pipe, with the sound only on Create's straight pipe; the wrench turns a pump, Create's and another mod's, around from every face; a pipe's filter is shown only from the block entity type given to `acts_as`; the six blocks read as Create's and stay themselves when Create writes them; `acts_as` refuses the fluid tank (`Unsupported`) and the six blocks before Create's are registered (`NoCreate`)) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1577 + 1; the engine is unchanged) |
+| `create/` | `cargo +1.99.1 clippy -p create-engine --all-targets --locked -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+Each fix's test fails with the fix reverted alone: `SUPPORTED` without the six blocks, the casing check, the sound,
+the pump's reversal and the block entity guard. The mapping test of the six blocks' states passes on the old code
+too: it covers the table above.
+
+In game, a probe mod (`fluids`) with seven blocks, each with an `oxidation` property of its own and drawn as glass (the
+encased pipe as a copper block) so what Create draws inside shows: `copper_pipe`, `copper_encased_pipe`,
+`copper_glass_pipe`, `copper_smart_pipe`, `copper_pump`, `copper_valve` acting as Create's, of a block entity type that
+lists them, and `loose_pipe` acting as the pipe with no block entity. The rig: two lines along x, the probe's and
+Create's, each from a roofed pool through an open pipe end, a pump at 64 rpm, an open valve, a smart pipe, a glass
+pipe, an encased pipe and a pipe into Create's fluid tank; a row of blocks to click; bearings carrying a smart pipe and
+a pump.
+
+| Tried | Probe's blocks | Create's |
+|---|---|---|
+| `acts_as` for the seven; for `create:fluid_tank` | `Ok`; `Unsupported` | |
+| The line filling its tank | 6064 mB at t=300; every block entity's data the same as Create's line apart from `id` | 6064 mB |
+| Drawn | Rims, the flow in the glass pipe, the pump's cog, the valve's pointer, the smart pipe's filter item | The same |
+| Smart pipe filter: lava bucket, then water bucket | Lava: the tank stays empty; water: it fills | The same |
+| Wrench on the straight pipe | `create:glass_fluid_pipe[axis=x]` | |
+| Wrench on the encased pipe | `create:fluid_pipe` | |
+| Wrench on the pump facing north | Facing south, still `apiprobe:copper_pump`, `oxidation` kept | Facing south |
+| Copper casing on the straight pipe | Unchanged, a copper casing placed on top of it | `create:encased_fluid_pipe` |
+| Copper casing on the glass pipe | `create:encased_fluid_pipe[east,west]` | |
+| `loose_pipe` beside a pipe | Connects; the warning logged once | |
+| A bearing turning the smart pipe (water filter) and the pump half a turn and putting them back | Put back turned, `apiprobe:copper_smart_pipe` and `copper_pump` with `oxidation`, the filter and the block entity type kept | The same |
+| The line's last pipe broken while fluid flows, then put back | The flow stops, then goes on (4895 mB, 10 s later) | 4991 mB |
+
+| Run | Result |
+|---|---|
+| Single player (`cargo sunrise-mod run --with` this branch, on main `d26f39ca`, headless) | Every row above (`run-FL1`, `run-FL3`) |
+| Reopened, nothing rebuilt | The blocks, filters and flows as left; the tanks went on to 8000 mB; drawn the same (`run-FL2`) |
+| Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25581), the probe run on the server, with a separate client joined | Every row above but the contraption, the clicks made by the client (its prediction the same as the server's result); the lava filters kept both tanks empty, the water filters filled them (`run-FL4`) |
+| Server restarted, nothing rebuilt, the client joined again | Tanks at 8000 mB and the water filters kept (`SmartPipe` in both smart pipes' data, the probe's block entity `apiprobe:fluids`); both tanks replaced by new ones refilled to 6256 mB in 10 s; drawn the same (`run-FL5`) |
+| Rebased onto main `5f815daf` (#837 and #934; the wrench's bogey sizes from #934 kept beside the pump), single player again | Every block entity's data at t=300 the same as the first run's, line for line; the tanks at 6064 mB; the `loose_pipe` warning once (`run-FL6`) |
+
+No errors in the logs apart from the headless machine's (no sound card).
+
+Not tried in game: survival placement of the probe's blocks, and a mechanical piston carrying them. In these worlds no
+mechanical piston moved, Create's own with plain stone included, while a bearing did; the contraption row above used
+bearings. The wrench on a glass pipe wasn't tried (the engine gives it Create's glass pipe's rule, as it gives the straight
+pipe the straight pipe's); the missing sound on a glass pipe is checked by the unit test only. Of Create's own blocks
+only its pump and straight pipe were clicked beside the probe's. `./run.sh fuzz check` wasn't run.
+
 ## Cross signals, bogey sizes and fluid conditions (branch `fix/chain-signals-fluid-condition`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`:
