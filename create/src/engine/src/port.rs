@@ -500,6 +500,12 @@ impl<P: Clone> Packaging<P> {
         }
     }
 
+    /// The packager at `pos` is gone, with what it held.
+    pub fn remove_packager(&mut self, pos: [i32; 3]) -> Option<Packager<Parcel<P>>> {
+        self.active.retain(|x| *x != pos);
+        self.packagers.remove(&pos)
+    }
+
     /// The port at `pos` is gone or unloaded: off its conveyor. Its packages, when it was
     /// broken.
     pub fn remove_port(&mut self, pos: [i32; 3]) -> Vec<Parcel<P>> {

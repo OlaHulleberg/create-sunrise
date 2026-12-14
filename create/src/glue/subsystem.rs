@@ -282,6 +282,16 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// The stacks in what [`carry_out`](Self::carry_out) wrote, for a block that could not go back:
+    /// they drop where it would have stood.
+    fn carry_drops(
+        &self,
+        _lv: &ServerLevel<'_>,
+        _data: &Compound,
+    ) -> Vec<crate::platform::ItemStack> {
+        Vec::new()
+    }
+
     /// The part at `pos` of `lv` turns at a new speed (`KineticBlockEntity.onSpeedChanged`), in
     /// this tick's solve.
     fn speed_changed(&self, _lv: &mut ServerLevel<'_>, _pos: [i32; 3], _speed: f32) {}

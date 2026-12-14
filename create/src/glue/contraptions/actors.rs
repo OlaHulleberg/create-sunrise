@@ -1698,27 +1698,34 @@ pub(crate) fn expect_back(
 }
 
 /// What the engine kept for each block goes to the subsystems (`Subsystem::carry_in`), into the
-/// live entries of a cell written back (`placed`) and still holding that Create block.
+/// live entries of a cell written back (`placed`) and still holding that Create block. Returns
+/// the stacks of those that don't, and where they drop.
 fn restore_engine_data(
     lv: &mut ServerLevel<'_>,
     list: &[([i32; 3], BlockData)],
     place: impl Fn([i32; 3]) -> [i32; 3],
     turn: create_engine::contraption::Transform,
     placed: impl Fn([i32; 3]) -> bool,
-) {
+) -> Vec<([i32; 3], ItemStack)> {
     let dim = lv.dim;
+    let mut drops = Vec::new();
     for (o, data) in list {
         let p = place(*o);
-        if placed(p)
-            && let (Some(engine), Some(b)) = (&data.engine, data.block)
-            && lv.create_block(p) == Some(b)
-        {
+        let (Some(engine), Some(b)) = (&data.engine, data.block) else {
+            continue;
+        };
+        if placed(p) && lv.create_block(p) == Some(b) {
             for s in super::super::SUBSYSTEMS {
                 s.carry_in(lv, p, b, engine, turn);
             }
             mark_pos_unsaved(dim, p);
+        } else {
+            for s in super::super::SUBSYSTEMS {
+                drops.extend(s.carry_drops(lv, engine).into_iter().map(|i| (p, i)));
+            }
         }
     }
+    drops
 }
 
 /// Tank blocks put back in an earlier tick whose notice did not take what they held: a tank
@@ -1993,7 +2000,7 @@ fn held_list_drops(
     back: Back,
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
-    restore_engine_data(lv, &list, &place, turn, &placed);
+    let mut drops = restore_engine_data(lv, &list, &place, turn, &placed);
     let belts: Vec<crate::glue::logistics::carried::CarriedBelt<'_>> = list
         .iter()
         .filter(|(_, d)| d.block == Some(Block::Belt))
@@ -2004,10 +2011,10 @@ fn held_list_drops(
             })
         })
         .collect();
-    let mut drops = match back {
+    drops.extend(match back {
         Back::Landed => crate::glue::logistics::carried::land_belts(lv, &belts, turn, &placed),
         Back::Standing => crate::glue::logistics::carried::dropped_belt_items(lv, &belts, turn),
-    };
+    });
     drops.extend(release_held_data(&mut ServerHeld(lv), list, place, placed));
     drops
 }

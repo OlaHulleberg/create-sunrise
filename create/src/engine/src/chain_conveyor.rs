@@ -441,6 +441,55 @@ impl<P: Clone> Chains<P> {
         }
     }
 
+    /// A moving structure takes the conveyor with its packages: the conveyors it joined let go of
+    /// it, dropping what travelled to it, but for those that `ride` along. Returns them.
+    pub fn leave(
+        &mut self,
+        pos: [i32; 3],
+        rides: impl Fn([i32; 3]) -> bool,
+        drops: &mut Vec<Event<P>>,
+    ) -> Vec<[i32; 3]> {
+        let mut left: Vec<[i32; 3]> = self.conveyors.get(&pos).map_or_else(Vec::new, |c| {
+            c.connections.iter().map(|k| offset(pos, *k)).collect()
+        });
+        left.retain(|p| !rides(*p));
+        for p in &left {
+            self.disconnect_one(*p, pos, drops);
+        }
+        self.unload(pos);
+        left
+    }
+
+    /// `removeInvalidConnections`: the chains of the conveyor at `pos` to a `loaded` place
+    /// without a conveyor joined back to it go, dropping what hung on them. Whether any did.
+    pub fn check(
+        &mut self,
+        pos: [i32; 3],
+        loaded: impl Fn([i32; 3]) -> bool,
+        drops: &mut Vec<Event<P>>,
+    ) -> bool {
+        let Some(c) = self.conveyors.get(&pos) else {
+            return false;
+        };
+        let invalid: Vec<[i32; 3]> = c
+            .connections
+            .iter()
+            .map(|k| (offset(pos, *k), neg(*k)))
+            .filter(|(p, back)| {
+                let joined = self
+                    .conveyors
+                    .get(p)
+                    .is_some_and(|c| c.connections.contains(back));
+                loaded(*p) && !joined
+            })
+            .map(|(p, _)| p)
+            .collect();
+        for p in &invalid {
+            self.disconnect_one(pos, *p, drops);
+        }
+        !invalid.is_empty()
+    }
+
     /// `ChainConveyorConnectionPacket` / `addConnectionTo` on both: a chain between `a` and `b`.
     /// False when either is not a conveyor or they are the same.
     pub fn connect(&mut self, a: [i32; 3], b: [i32; 3]) -> bool {
@@ -509,9 +558,17 @@ impl<P: Clone> Chains<P> {
         if reversed != c.reversed {
             c.reversed = reversed;
             Self::prepare(pos, c);
+            let mut joined: Vec<[i32; 3]> = c.travelling.iter().map(|(k, _)| *k).collect();
+            joined.retain(|&k| {
+                let other = self.conveyors.get(&offset(pos, k));
+                other.is_some_and(|o| o.connections.contains(&neg(k)))
+            });
+            let Some(c) = self.conveyors.get_mut(&pos) else {
+                return;
+            };
             // Packages travelling toward another conveyor now travel from it.
             let mut moved = Vec::new();
-            for (k, list) in c.travelling.iter_mut() {
+            for (k, list) in c.travelling.iter_mut().filter(|(k, _)| joined.contains(k)) {
                 let length = (k
                     .iter()
                     .map(|&v| f64::from(v) * f64::from(v))
@@ -530,9 +587,7 @@ impl<P: Clone> Chains<P> {
             }
             for (k, b) in moved {
                 let other = offset(pos, k);
-                if let Some(o) = self.conveyors.get_mut(&other)
-                    && o.connections.contains(&neg(k))
-                {
+                if let Some(o) = self.conveyors.get_mut(&other) {
                     push_travelling(o, neg(k), b);
                     self.changed.push(other);
                     if !self.moving.contains(&other) {
@@ -1530,5 +1585,23 @@ mod tests {
         let b = &ch.conveyors[&[4, 0, 0]].travelling[0];
         assert_eq!(b.0, [-4, 0, 0]);
         assert!((b.1[0].position - (4.0 - 22.0 / 16.0 - 1.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn reversing_keeps_packages_whose_other_end_is_not_joined() {
+        let mut ch = line();
+        ch.insert([0, 0, 0], 1.0, Some([4, 0, 0]), parcel("x"))
+            .unwrap();
+        ch.conveyors
+            .get_mut(&[4, 0, 0])
+            .unwrap()
+            .connections
+            .clear();
+        ch.set_speed([0, 0, 0], -32.0);
+        let (k, list) = &ch.conveyors[&[0, 0, 0]].travelling[0];
+        assert_eq!((*k, list[0].position), ([4, 0, 0], 1.0));
+        ch.conveyors.remove(&[4, 0, 0]);
+        ch.set_speed([0, 0, 0], 32.0);
+        assert_eq!(ch.conveyors[&[0, 0, 0]].travelling[0].1.len(), 1);
     }
 }

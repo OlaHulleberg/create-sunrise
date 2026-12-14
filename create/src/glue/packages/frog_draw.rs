@@ -77,6 +77,11 @@ thread_local! {
     static MODEL_REFS: RefCell<HashMap<&'static str, crate::platform::ModelRef>> = RefCell::new(HashMap::new());
 }
 
+/// The port at `pos` came or went with a moving structure: its clients are told afresh.
+pub(super) fn forget(dim: usize, pos: [i32; 3]) {
+    SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
+}
+
 pub(super) fn reset() {
     SENT.with_borrow_mut(HashMap::clear);
     KEPT.with_borrow_mut(HashMap::clear);

@@ -1,0 +1,336 @@
+use super::*;
+use crate::glue::contraptions::actors;
+use crate::glue::kinetics::register_kinetics;
+use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+use crate::glue::world::{note_level, with_test_world};
+use crate::platform::BlockUpdateFlags;
+use create_engine::contraption::{Transform, rotate};
+use create_engine::kinetics::Axis;
+
+const PACKAGER: &str = "create:packager[facing=north,linked=false,powered=false]";
+const REPACKAGER: &str = "create:repackager[facing=north,linked=false,powered=false]";
+const POSTBOX: &str = "create:white_postbox[facing=north,open=false]";
+const FROGPORT: &str = "create:package_frogport";
+const CONVEYOR: &str = "create:chain_conveyor";
+const BLOCKS: [(&str, Block); 5] = [
+    (POSTBOX, Block::WhitePostbox),
+    (FROGPORT, Block::PackageFrogport),
+    (PACKAGER, Block::Packager),
+    (REPACKAGER, Block::Repackager),
+    (CONVEYOR, Block::ChainConveyor),
+];
+const A: [i32; 3] = [4, 64, 4];
+const B: [i32; 3] = [9, 64, 4];
+const KEY: [i32; 3] = [1, 70, 1];
+const FLAGS: BlockUpdateFlags = BlockUpdateFlags::NEIGHBORS;
+
+fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
+    isolated_assembly(&format!("glue::packages::carried_tests::{test}"), || {
+        let extra = BLOCKS.map(|(name, _)| (name, 0));
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, register_kinetics);
+        with_test_world(world, || {
+            note_level(s.level().level, 0);
+            run(&mut s);
+        });
+    });
+}
+
+fn notice(s: &TestServer, pos: [i32; 3], was: &str, is: &str) {
+    let [was, is] = [was, is].map(|n| states::id_or_none(s.state(n)));
+    Packages.block_changed(0, pos, was, is, FLAGS);
+}
+
+fn write(s: &mut TestServer, pos: [i32; 3], was: &str, is: &str) {
+    s.place(pos, is);
+    notice(s, pos, was, is);
+}
+
+fn tick(s: &mut TestServer) {
+    level_tick(&mut s.level());
+}
+
+fn boxed(s: &TestServer, address: &str) -> Parcel<ItemStack> {
+    let mut stack = s.package();
+    body::set_address(&mut stack, Some(address));
+    parcel(stack)
+}
+
+/// Every package the block at `pos` can hold, in it; how many those are.
+fn fill(s: &TestServer, pos: [i32; 3], block: Block) -> usize {
+    let p = boxed(s, "far");
+    with(0, |pk| {
+        if is_packager(block) {
+            let k = pk.packager(pos);
+            k.address = "sign".into();
+            k.held = Some(p.clone());
+            k.sliding = Some(p.clone());
+            k.queue.push_back((p, 2));
+            4
+        } else if is_port(block) {
+            let port = pk.port(pos, block == Block::PackageFrogport);
+            port.filter = "home".into();
+            port.accepts = false;
+            port.items[3] = Some(p.clone());
+            port.items[17] = Some(p.clone());
+            if block != Block::PackageFrogport {
+                return 2;
+            }
+            pk.start(pos, p, false);
+            3
+        } else {
+            pk.chains.load_packages(pos, vec![(10.0, p)], Vec::new());
+            1
+        }
+    })
+}
+
+fn held(pos: [i32; 3]) -> usize {
+    with(0, |pk| {
+        let packager = pk.packagers.get(&pos).map_or(0, |k| {
+            let queued: u32 = k.queue.iter().map(|q| q.1).sum();
+            usize::from(k.held.is_some()) + usize::from(k.sliding.is_some()) + queued as usize
+        });
+        let port = pk.ports.get(&pos).map_or(0, |p| {
+            p.items.iter().flatten().count() + usize::from(p.animated.is_some())
+        });
+        let conveyor = pk.chains.conveyors.get(&pos).map_or(0, |c| {
+            c.looping.len() + c.travelling.iter().map(|t| t.1.len()).sum::<usize>()
+        });
+        packager + port + conveyor
+    })
+}
+
+fn settings(pos: [i32; 3]) -> (String, bool) {
+    with(0, |pk| {
+        let packager = pk.packagers.get(&pos);
+        let port = pk.ports.get(&pos);
+        let named = packager
+            .map(|k| k.address.clone())
+            .or_else(|| port.map(|p| p.filter.clone()));
+        (named.unwrap_or_default(), port.is_none_or(|p| p.accepts))
+    })
+}
+
+fn placed_full(s: &mut TestServer, pos: [i32; 3], name: &str, block: Block) -> usize {
+    write(s, pos, AIR, name);
+    tick(s);
+    let n = fill(s, pos, block);
+    assert_eq!(held(pos), n, "{name}");
+    s.dropped.clear();
+    n
+}
+
+/// The structure of the block at `from` alone takes it; the mod is told after.
+fn take(s: &mut TestServer, from: [i32; 3]) {
+    actors::carry_storage(&mut s.level(), KEY, from, &[([0; 3], 0)]);
+    s.place(from, AIR);
+}
+
+fn land(s: &mut TestServer, to: [i32; 3], placed: bool) {
+    actors::release_storage(&mut s.level(), KEY, |o| add(to, o), |_| placed);
+}
+
+#[test]
+fn every_block_rides_with_its_packages() {
+    in_world("every_block_rides_with_its_packages", |s| {
+        for (name, block) in BLOCKS {
+            let n = placed_full(s, A, name, block);
+            let set_up = settings(A);
+            take(s, A);
+            notice(s, A, name, AIR);
+            assert_eq!(held(A), 0, "{name}");
+            tick(s);
+            assert!(s.dropped.is_empty(), "{name}: nothing drops as it leaves");
+            // Saved with the structure and read back.
+            let saved = actors::storage_to_nbt(&s.level(), KEY);
+            actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+            s.place(B, name);
+            land(s, B, true);
+            tick(s);
+            notice(s, B, AIR, name);
+            tick(s);
+            assert_eq!((held(B), settings(B)), (n, set_up), "{name}");
+            assert!(s.dropped.is_empty(), "{name}");
+            write(s, B, name, AIR);
+            tick(s);
+            assert_eq!((held(B), s.dropped.len()), (0, n), "{name} broken");
+            s.dropped.clear();
+        }
+    });
+}
+
+#[test]
+fn a_removal_heard_of_late_empties_no_block_put_back() {
+    in_world("a_removal_heard_of_late_empties_no_block_put_back", |s| {
+        for (name, block) in BLOCKS {
+            let n = placed_full(s, A, name, block);
+            // Heard of before the next tick, in which it lands first.
+            take(s, A);
+            notice(s, A, name, AIR);
+            s.place(A, name);
+            land(s, A, true);
+            tick(s);
+            notice(s, A, AIR, name);
+            tick(s);
+            assert_eq!((held(A), s.dropped.len()), (n, 0), "{name}");
+            // Taken and put back in one tick, all of it heard of after.
+            take(s, A);
+            s.place(A, name);
+            land(s, A, true);
+            tick(s);
+            notice(s, A, name, AIR);
+            notice(s, A, AIR, name);
+            tick(s);
+            assert_eq!((held(A), s.dropped.len()), (n, 0), "{name}");
+            // One that refused to leave stands unwritten: breaking it is heard of at once.
+            take(s, A);
+            s.place(A, name);
+            land(s, A, true);
+            tick(s);
+            write(s, A, name, AIR);
+            tick(s);
+            assert_eq!((held(A), s.dropped.len()), (0, n), "{name}");
+        }
+    });
+}
+
+#[test]
+fn landing_on_a_full_block_drops_that_one_s_packages_once() {
+    in_world(
+        "landing_on_a_full_block_drops_that_one_s_packages_once",
+        |s| {
+            for (name, block) in BLOCKS {
+                let n = placed_full(s, A, name, block);
+                let other = placed_full(s, B, name, block);
+                take(s, A);
+                notice(s, A, name, AIR);
+                tick(s);
+                s.place(B, name);
+                land(s, B, true);
+                tick(s);
+                notice(s, B, name, AIR);
+                notice(s, B, AIR, name);
+                tick(s);
+                assert_eq!((held(B), s.dropped.len()), (n, other), "{name}");
+                write(s, B, name, AIR);
+                tick(s);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_block_without_a_landing_place_drops_its_packages() {
+    in_world("a_block_without_a_landing_place_drops_its_packages", |s| {
+        for (name, block) in BLOCKS {
+            let n = placed_full(s, A, name, block);
+            take(s, A);
+            notice(s, A, name, AIR);
+            tick(s);
+            land(s, B, false);
+            assert_eq!((held(B), s.dropped.len()), (0, n), "{name}");
+        }
+    });
+}
+
+#[test]
+fn what_a_port_points_at_is_as_far_from_it_where_it_lands() {
+    in_world(
+        "what_a_port_points_at_is_as_far_from_it_where_it_lands",
+        |s| {
+            placed_full(s, A, FROGPORT, Block::PackageFrogport);
+            let target = |conveyor| Target {
+                conveyor,
+                chain_pos: 1.5,
+                connection: Some([0, 2, 8]),
+                flipped: false,
+            };
+            with(0, |pk| {
+                let port = pk.ports.get_mut(&A).unwrap();
+                port.target = Some(target(add(A, [1, 3, 0])));
+                port.station = Some(add(A, [0, 0, 4]));
+            });
+            let mut data = Compound::new();
+            let block = Block::PackageFrogport;
+            Packages.carry_out(&mut s.level(), A, block, &mut data);
+            let quarter = Transform::from_place(|o| add(B, rotate(o, 90, Axis::Y)));
+            Packages.carry_in(&mut s.level(), B, block, &data, quarter);
+            with(0, |pk| {
+                let port = &pk.ports[&B];
+                assert_eq!(port.target, Some(target(add(B, [1, 3, 0]))));
+                assert_eq!(port.station, Some(add(B, [0, 0, 4])));
+            });
+        },
+    );
+}
+
+#[test]
+fn conveyors_riding_together_keep_their_chain() {
+    in_world("conveyors_riding_together_keep_their_chain", |s| {
+        let (near, far) = ([6, 0, 0], [0, 0, 7]);
+        let (other, stays) = (add(A, near), add(A, far));
+        for pos in [A, other, stays] {
+            write(s, pos, AIR, CONVEYOR);
+        }
+        tick(s);
+        let p = boxed(s, "far");
+        with(0, |pk| {
+            assert!(pk.chains.connect(A, other) && pk.chains.connect(A, stays));
+            let on = |k| (k, vec![(2.0, p.clone())]);
+            pk.chains
+                .load_packages(A, Vec::new(), vec![on(near), on(far)]);
+            pk.chains
+                .load_packages(stays, Vec::new(), vec![on([0, 0, -7])]);
+        });
+        s.dropped.clear();
+        let blocks = [([0; 3], 0), (near, 0)];
+        actors::carry_storage(&mut s.level(), KEY, A, &blocks);
+        for pos in [A, other] {
+            s.place(pos, AIR);
+            notice(s, pos, CONVEYOR, AIR);
+        }
+        tick(s);
+        // What was on its way to the one that left.
+        assert_eq!(s.dropped.len(), 1);
+        assert!(with(0, |pk| pk.chains.conveyors[&stays]
+            .connections
+            .is_empty()));
+        let place = |o| add(B, rotate(o, 90, Axis::Y));
+        let turned = rotate(near, 90, Axis::Y);
+        for o in [[0; 3], near] {
+            s.place(place(o), CONVEYOR);
+        }
+        actors::release_storage(&mut s.level(), KEY, place, |_| true);
+        tick(s);
+        // What was on its way to the one that stayed.
+        assert_eq!(s.dropped.len(), 2);
+        with(0, |pk| {
+            let c = &pk.chains.conveyors[&B];
+            assert_eq!(c.connections, [turned]);
+            assert_eq!(
+                c.travelling.iter().map(|t| t.0).collect::<Vec<_>>(),
+                [turned]
+            );
+            let c = &pk.chains.conveyors[&place(near)];
+            assert_eq!(c.connections, [turned.map(|v| -v)]);
+        });
+        assert_eq!(held(B), 1);
+    });
+}
+
+/// `/clone`, and a structure an older version saved with a port's packages in its slots.
+#[test]
+fn a_new_port_keeps_what_its_slots_came_with() {
+    in_world("a_new_port_keeps_what_its_slots_came_with", |s| {
+        let p = boxed(s, "far").stack;
+        for name in [POSTBOX, FROGPORT] {
+            s.container(A, name, 18);
+            s.put_slot(A, 5, Some(p.clone()));
+            notice(s, A, AIR, name);
+            carried::settle(&mut s.level(), None);
+            assert_eq!(held(A), 1, "{name}");
+            notice(s, A, name, AIR);
+            carried::settle(&mut s.level(), None);
+        }
+    });
+}

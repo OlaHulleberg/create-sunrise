@@ -25,6 +25,9 @@
 mod automation;
 pub mod body;
 mod box_draw;
+mod carried;
+#[cfg(test)]
+mod carried_tests;
 mod clicks;
 pub mod entity;
 mod frog_draw;
@@ -417,6 +420,7 @@ impl Subsystem for Packages {
         PACKAGES.with_borrow_mut(|p| *p = None);
         CHANGES.with_borrow_mut(Vec::clear);
         GONE.with_borrow_mut(Vec::clear);
+        carried::reset();
         MAXES.with_borrow_mut(HashMap::clear);
         CHAINS_SENT.with_borrow_mut(HashMap::clear);
     }
@@ -500,10 +504,8 @@ impl Subsystem for Packages {
         chunk: [i32; 2],
         out: &mut super::entity_data::Entities,
     ) {
-        let mut data = Compound::new();
-        column_data(lv, chunk, &mut data);
-        if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
-            super::entity_data::split(own, "Pos", &SAVED, out);
+        if let Some(own) = own_data(lv, &|p| [p[0] >> 4, p[2] >> 4] == chunk) {
+            super::entity_data::split(&own, "Pos", &SAVED, out);
         }
     }
 
@@ -521,6 +523,33 @@ impl Subsystem for Packages {
             b if b == Block::PackageFrogport || create_engine::dye::is_postbox(b) => &[SAVED[1].1],
             _ => &[],
         }
+    }
+
+    fn carry_begin(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        positions: &std::collections::HashSet<[i32; 3]>,
+    ) {
+        carried::begin(lv.dim, positions);
+    }
+
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
+        carried::take(lv, pos, block, out);
+    }
+
+    fn carry_in(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        data: &Compound,
+        turn: create_engine::contraption::Transform,
+    ) {
+        carried::land(lv, pos, block, data, turn);
+    }
+
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        carried::packages(&*lv.host, data)
     }
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
@@ -870,14 +899,8 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     if !present() && CHANGES.with_borrow(Vec::is_empty) {
         return;
     }
-    let changes: Vec<Change> = CHANGES.with_borrow_mut(|c| {
-        let mine = c.iter().filter(|x| x.0 == dim).copied().collect();
-        c.retain(|x| x.0 != dim);
-        mine
-    });
-    for (_, pos, was, is) in changes {
-        block_moved(lv, dim, pos, was, is);
-    }
+    carried::settle(lv, None);
+    carried::check_chains(lv);
     automation::reconcile(lv);
     // What comparators read of packagers and ports that changed (since the last tick too: a
     // menu took or gave a package) is looked at after this tick.
@@ -1036,7 +1059,7 @@ fn block_moved(
     match was {
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
-            if let Some(p) = pk.packagers.remove(&pos) {
+            if let Some(p) = pk.remove_packager(pos) {
                 for b in p.held.into_iter().chain(p.sliding) {
                     drops.push((center(pos), b.stack));
                 }
@@ -1046,7 +1069,6 @@ fn block_moved(
                     }
                 }
             }
-            pk.active.retain(|x| *x != pos);
         }),
         // `ChainConveyorBlockEntity.destroy`: its packages drop, the conveyors it joined let go.
         Some(Block::ChainConveyor) => {
@@ -1104,15 +1126,20 @@ fn block_moved(
                 pk.touch(pos);
             });
         }
-        Some(Block::PackageFrogport) => with(dim, |pk| {
-            pk.port(pos, true);
-            pk.touch(pos);
-            pk.wake(pos);
-        }),
-        Some(_) => with(dim, |pk| {
-            pk.port(pos, false);
-            pk.touch(pos);
-        }),
+        Some(b) => {
+            let new = with(dim, |pk| {
+                let new = !pk.ports.contains_key(&pos);
+                pk.port(pos, b == Block::PackageFrogport);
+                new
+            });
+            if new {
+                automation::adopt(lv, pos);
+            }
+            with(dim, |pk| {
+                pk.touch(pos);
+                pk.wake(pos);
+            });
+        }
         None => {}
     }
     for (at, s) in drops {
@@ -2886,14 +2913,13 @@ impl BlockEntityPart for ConveyorDraw {
     }
 }
 
-/// Packagers, ports and conveyors of a column (`write`), as an older version saved them under
-/// `create_packages`: what [`SAVED`]'s block entities keep.
-fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+/// The packagers, ports and conveyors `inside` (`write`), as an older version saved a column's
+/// under `create_packages`: what [`SAVED`]'s block entities keep.
+fn own_data(lv: &ServerLevel<'_>, inside: &dyn Fn(&[i32; 3]) -> bool) -> Option<Compound> {
     if !present() {
-        return;
+        return None;
     }
     let host: &dyn crate::platform::Host = &*lv.host;
-    let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let parcel_tag = |p: &Parcel<ItemStack>| {
         Tag::compound([
             ("Item", body::to_nbt(host, &p.stack)),
@@ -3048,17 +3074,13 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
     });
     let (packagers, ports, conveyors) = own;
     if packagers.is_empty() && ports.is_empty() && conveyors.is_empty() {
-        data.remove(&KEY.into());
-        return;
+        return None;
     }
-    data.insert(
-        KEY.into(),
-        Tag::compound([
-            ("packagers", Tag::List(packagers)),
-            ("ports", Tag::List(ports)),
-            ("conveyors", Tag::List(conveyors)),
-        ]),
-    );
+    Some(Compound::from([
+        ("packagers".into(), Tag::List(packagers)),
+        ("ports".into(), Tag::List(ports)),
+        ("conveyors".into(), Tag::List(conveyors)),
+    ]))
 }
 
 pub fn ints(t: Option<&Tag>) -> Vec<i32> {
