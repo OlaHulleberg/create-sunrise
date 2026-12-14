@@ -53,6 +53,7 @@ pub mod world;
 #[cfg(test)]
 #[path = "../test_support/temp_dir.rs"]
 mod temp_dir;
+mod world_data;
 
 use crate::platform::text::TextContent;
 use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Text};

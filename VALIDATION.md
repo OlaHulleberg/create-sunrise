@@ -9,6 +9,23 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## World data saved with everyone in the Nether (branch `fix/world-data`, #981), in game on Dev `814d486`
+
+A train of three carriages (a chest with 10 diamonds and a damaged sword, a barrel with 5 emeralds, a chest with 21 apples,
+a villager on a seat) assembled in the overworld after a save, nothing force-loaded; then every player to the Nether.
+
+| Case | Main | This branch |
+|---|---|---|
+| Dedicated server, two players: `/save-all` and a restart from the Nether | No train, cargo or villager | Train at its station, the villager on it; taken apart, all items |
+| Single player: quit in the Nether and open the world again | not run | The same |
+| A world main saved from the overworld, opened on this branch | - | The same: read from the overworld's attachment |
+
+A temporary DEBUG log showed that the overworld ticks at least once when a world opens (dedicated server and single player,
+its player in the Nether), which is when the data is read, and that it stops ticking while every player is in the Nether.
+The stock network's file was written in the first case; stock was not counted again after the restart. Station ports and cart
+couplings are saved the same way and were not tried in game. What 0.2.0 saved into the Nether is not brought back: nothing
+says which of the two is newer.
+
 ## Packages in blocks a moving structure takes (branch `fix/carried-packages`, #863's third point), in game on Dev `814d486`
 
 A white postbox and a frogport (2 packages in the slots of each), a packager and a re-packager (a held box and 2 queued

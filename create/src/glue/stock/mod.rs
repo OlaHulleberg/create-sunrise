@@ -3,8 +3,7 @@
 //! and send what is ordered); the rules are `create_engine::stock`'s. State is typed, per
 //! level, on the server thread and saved with their block entities; the networks
 //! themselves (their links loaded or not, promises and owners: Create's
-//! `LogisticsNetworkSavedData`) in an attachment of the overworld (`create:logistics_networks`,
-//! the level's saved data), written when they changed. Nothing here ticks: a network's stock is
+//! `LogisticsNetworkSavedData`) in the world's folder (`world_data`), written when they changed. Nothing here ticks: a network's stock is
 //! summed when something asks for it (a ticker's dump, an order, a requester's pulse, a gauge's
 //! look) and kept for Create's cache times (one tick for orders, 20 for gauges); gauges are
 //! looked at on their interval only.
@@ -17,8 +16,7 @@
 //! keeper's screen by its owner) is used by its owner only: keepers, tickers, requesters and
 //! linking items say so to anyone else.
 //!
-//! The overworld's saved networks are read at its first tick (an attachment is reached through
-//! a level's own host): a link whose column loaded before then is not counted as unloaded.
+//! The saved networks are read at the overworld's first tick: a link whose column loaded before then is not counted as unloaded.
 
 mod categories;
 mod gauge;
@@ -42,11 +40,12 @@ use super::world::{level_id, level_index, with_world};
 use super::{kinetics, persist};
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
+use crate::glue::world_data::WorldData;
 use crate::platform::{
-    AnalogOutputEvent, AttachmentCodec, AttachmentDescriptor, AttachmentKey, BlockPart, Command,
-    CommandArgumentValue, Compound, Flow, HasAnalogOutputEvent, Holder, HostBlockStates,
-    InteractionResult, ItemPart, ItemStack, LevelHost, OnBlockPlacedByEvent, PlayerRef, Registrar,
-    RegistrationContext, ServerHost, SetPlacedByEvent, Tag, UseItemOnEvent,
+    AnalogOutputEvent, BlockPart, Command, CommandArgumentValue, Compound, Flow,
+    HasAnalogOutputEvent, HostBlockStates, InteractionResult, ItemPart, ItemStack, LevelHost,
+    OnBlockPlacedByEvent, PlayerRef, Registrar, RegistrationContext, ServerHost, SetPlacedByEvent,
+    Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -58,7 +57,6 @@ use create_engine::stock::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::RwLock;
 
 /// `FactoryPanelSupportBehaviour.notifyPanels` of the redstone link at `link` (its signal
 /// changed, or it is gone).
@@ -336,14 +334,8 @@ fn sync_ticker_network(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     );
 }
 
-/// The overworld's saved networks (`data/create/logistics_networks.dat` in Create; here the
-/// level's attachments' saved data).
-static NETWORKS: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
-
-/// The issued networks key, once the mod has registered.
-fn networks_key() -> Option<AttachmentKey<Compound>> {
-    NETWORKS.read().ok().and_then(|slot| slot.clone())
-}
+/// The saved networks (`data/create/logistics_networks.dat` in Create).
+static NETWORKS: WorldData = WorldData::new("create:logistics_networks", "logistics_networks.nbt");
 
 thread_local! {
     static STOCK: RefCell<Option<Vec<Net>>> = const { RefCell::new(None) };
@@ -596,21 +588,7 @@ impl Subsystem for Stock {
         {
             crate::create_log!("[create] the stock keeper screen was refused: {e}");
         }
-        let networks = AttachmentDescriptor::new("create:logistics_networks", Compound::new)
-            .serialize(AttachmentCodec {
-                encode: |data, _| Ok(Some(data.clone())),
-                decode: |data, _| Ok(data.clone()),
-            });
-        match r.register_attachment_type(networks) {
-            Ok(key) => {
-                if let Ok(mut slot) = NETWORKS.write() {
-                    *slot = Some(key);
-                }
-            }
-            Err(e) => {
-                crate::create_log!("[create] the logistics networks attachment was refused: {e:?}")
-            }
-        }
+        NETWORKS.register(r);
         super::kinetics::on_kind(r, |r, kind| {
             if let Err(e) = r.block_entity_part(kind, gauge_client::GaugeDraw) {
                 crate::create_log!("[create] the factory gauge's drawing part was refused: {e:?}");
@@ -972,8 +950,7 @@ impl Subsystem for Stock {
         keeper::advertise_clipboards(lv);
         keeper::check_viewers(lv);
         if lv.dimension == "minecraft:overworld" && !LOADED.get() {
-            LOADED.set(true);
-            level_load(lv);
+            LOADED.set(level_load(lv));
         }
         level_tick(lv);
     }
@@ -2792,18 +2769,13 @@ fn uuid_tag(id: u128) -> Tag {
 
 /// `GlobalLogisticsManager.levelLoaded`: the networks back from the overworld's saved data.
 /// Their links count as unloaded until their columns load (a link already loaded is not).
-fn level_load(lv: &mut ServerLevel<'_>) {
+/// False while they can't be read.
+fn level_load(lv: &mut ServerLevel<'_>) -> bool {
     let now = now(lv);
-    let Some(key) = networks_key() else {
-        return;
-    };
-    let data = match key.get_existing(&mut *lv.host, Holder::Level, |data| data.cloned()) {
-        Ok(Some(data)) => data,
-        Ok(None) => return,
-        Err(e) => {
-            crate::create_log!("[create] the logistics networks of {}: {e:?}", lv.dimension);
-            return;
-        }
+    let data = match NETWORKS.load(lv) {
+        Some(Some(data)) => data,
+        Some(None) => return true,
+        None => return false,
     };
     let host: &dyn crate::platform::Host = &*lv.host;
     let mut saved: Vec<SavedNetwork<Key>> = Vec::new();
@@ -2875,6 +2847,7 @@ fn level_load(lv: &mut ServerLevel<'_>) {
         });
     }
     OWNERS.with_borrow_mut(|o| *o = owners);
+    true
 }
 
 /// The networks as `LogisticsNetworkSavedData.save` writes them, every level's links (loaded
@@ -2953,17 +2926,13 @@ fn networks_tag(host: &dyn crate::platform::Host, now: u64) -> Tag {
     Tag::List(list)
 }
 
-/// The networks into the overworld's saved data, when they changed (`setDirty`).
+/// The networks into the world's saved data, when they changed (`setDirty`).
 fn level_save(lv: &mut ServerLevel<'_>) {
     let now = now(lv);
     let networks = networks_tag(&*lv.host, now);
     let data = Compound::from([("LogisticsNetworks".into(), networks)]);
-    let Some(key) = networks_key() else {
-        return;
-    };
-    match key.set(&mut *lv.host, Holder::Level, data) {
-        Ok(()) => DIRTY.set(false),
-        Err(e) => crate::create_log!("[create] saving the logistics networks: {e:?}"),
+    if NETWORKS.save(&*lv.host, data) {
+        DIRTY.set(false);
     }
 }
 

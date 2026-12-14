@@ -33,7 +33,8 @@ Core glue modules:
 | `glue/world.rs` | The engine's `CreateWorld` (`with_world`) and level indices. |
 | `glue/server.rs` | `ServerLevel`: a server level in engine terms (blocks as engine ids, redstone, set/destroy). |
 | `glue/persist.rs` | Per-column saved data that belongs to no block entity (superglue...), in one chunk attachment. |
-| `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), in one attachment on the overworld that loads with the world and ticks whether or not its columns are loaded. |
+| `glue/world_data.rs` | What Create keeps as the overworld's `SavedData`: a file each in `<world>/sunrise-mod-data/create/`. Worlds from before 0.2.1 keep it in the overworld's attachment, read when there is no file. |
+| `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), which loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
@@ -75,7 +76,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    attachment is read (`chunk_load`, which also reads what older versions kept there for block
    entities). Accepted value settings and handle interactions run the same publication and column
    flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
-   the logistics networks) is written, when it changed, as the server starts a world save (`world_save_start`).
+   the logistics networks, the station ports, the cart couplings) is written to files in the world's folder
+   (`glue/world_data.rs`), when it changed, as the server starts a world save (`world_save_start`).
 
 ## Adding a block
 
