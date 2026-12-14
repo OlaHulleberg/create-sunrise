@@ -3,7 +3,8 @@
 //! (`ScheduleItem.handScheduleTo`, `ScheduleItemEntityInteraction`); or a station holding a
 //! schedule (`StationBlockEntity.applyAutoSchedule`): one dropped on it, given to each train
 //! that arrives there, taken back by a click. A blaze burner holding a blaze beside controls
-//! conducts too (`CarriageContraption.blockConductors`). Create's train status messages
+//! conducts too (`CarriageContraption.blockConductors`), and takes and gives the schedule by a click
+//! of its own (`ConductorBlockInteractionBehavior`). Create's train status messages
 //! (`TrainStatus.missingConductor`) are not shown: the port keeps no train owner to send them
 //! to.
 
@@ -18,7 +19,8 @@ use crate::platform::{
 };
 use create_engine::network::Place;
 use create_engine::schedule::{Runtime, Schedule};
-use create_engine::trains::TrainOnTrack;
+use create_engine::train_controls::Target;
+use create_engine::trains::{ConductorClick, InHand, OnTrain, TrainOnTrack, conductor_click};
 
 /// A sound at the player (`AllSoundEvents.CONFIRM` / `DENY`, `playOnServer`).
 fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32, pitch: f32) {
@@ -32,6 +34,11 @@ fn sound_at(host: &mut dyn ServerHost, player: PlayerRef, id: &str, volume: f32,
 
 fn say(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     super::action_bar(host, player, Text::translate(key, Vec::new()));
+}
+
+fn deny(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
+    sound_at(host, player, "create:deny", 1.0, 1.0);
+    say(host, player, key);
 }
 
 /// `ScheduleRuntime.setSchedule`: the train runs `schedule` from its saved progress; a station's
@@ -122,6 +129,13 @@ fn conductor_seat(train: u32, car: usize, local: [i32; 3], host: &dyn ServerHost
         .any(|c| c)
 }
 
+/// `ConductorBlockInteractionBehavior.BlazeBurner.isValidConductor`: a burner holding a blaze.
+fn conducts(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> bool {
+    super::super::states::key_of(create_engine::Block::BlazeBurner)
+        .is_some_and(|burner| state.block() == burner)
+        && super::property(host, state, "blaze").as_deref() != Some("none")
+}
+
 /// The conductors a carriage's blocks give, per carriage: a blaze burner with a blaze beside
 /// controls, on the side the controls face (`CarriageContraption.assemble` counts them once).
 pub(super) fn block_conductors(
@@ -129,18 +143,11 @@ pub(super) fn block_conductors(
     cars: &[Vec<([i32; 3], u32)>],
     heading: [i32; 2],
 ) -> Vec<[bool; 2]> {
-    let Some(burner) = super::super::states::key_of(create_engine::Block::BlazeBurner) else {
-        return vec![[false, false]; cars.len()];
-    };
     cars.iter()
         .map(|car| {
             let mut flags = [false, false];
             for (at, state) in car {
-                let lit = super::car_state(*state).is_some_and(|st| {
-                    st.block() == burner
-                        && super::property(host, st, "blaze").as_deref() != Some("none")
-                });
-                if lit {
+                if super::car_state(*state).is_some_and(|st| conducts(host, st)) {
                     let sides = conductor_sides(host, car, heading, *at);
                     flags[0] |= sides[0];
                     flags[1] |= sides[1];
@@ -228,33 +235,21 @@ pub fn interact(
     if let Some(stack) = holding {
         let schedule = schedule_of(&stack)?;
         if !conductor {
-            say(host, player, "create.schedule.non_controlling_seat");
-            sound_at(host, player, "create:deny", 1.0, 1.0);
+            deny(host, player, "create.schedule.non_controlling_seat");
             return Some(InteractionResult::SuccessServer);
         }
         if has_schedule.0 {
-            sound_at(host, player, "create:deny", 1.0, 1.0);
-            say(host, player, "create.schedule.remove_with_empty_hand");
+            deny(host, player, "create.schedule.remove_with_empty_hand");
             return Some(InteractionResult::SuccessServer);
         }
         if schedule.entries.is_empty() {
-            sound_at(host, player, "create:deny", 1.0, 1.0);
-            say(host, player, "create.schedule.no_stops");
+            deny(host, player, "create.schedule.no_stops");
             return Some(InteractionResult::SuccessServer);
         }
         if !items::shrink_held(host, player, event.hand, 1) {
             return Some(InteractionResult::SuccessServer);
         }
-        set_schedule(seat.train, schedule, false);
-        crate::glue::advancements::award(host, player, "conductor");
-        sound_at(host, player, "create:confirm", 1.0, 1.0);
-        let mut style = crate::platform::text::TextStyle::default();
-        style.color = Some("green".to_owned());
-        super::action_bar(
-            host,
-            player,
-            Text::translate("create.schedule.applied_to_train", Vec::new()).with_style(style),
-        );
+        hand_over(host, player, seat.train, schedule);
         return Some(InteractionResult::SuccessServer);
     }
     if event.hand == Hand::Off || !has_schedule.0 || !conductor {
@@ -262,52 +257,149 @@ pub fn interact(
     }
     let (_, paused, completed) = has_schedule;
     if paused && !completed {
-        with_world(|w| {
-            if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == seat.train) {
-                t.runtime.paused = false;
-            }
-        });
-        sound_at(host, player, "create:confirm", 1.0, 1.0);
-        say(host, player, "create.schedule.continued");
+        run_on(host, player, seat.train);
         return Some(InteractionResult::SuccessServer);
     }
     if event.stack.is_some_and(|s| s.count() > 0) {
-        sound_at(host, player, "create:deny", 1.0, 1.0);
-        say(host, player, "create.schedule.remove_with_empty_hand");
+        deny(host, player, "create.schedule.remove_with_empty_hand");
         return Some(InteractionResult::SuccessServer);
     }
+    let removed = removed_message(seat.train);
+    give_back_schedule(host, player, seat.train);
+    say(host, player, removed);
+    Some(InteractionResult::SuccessServer)
+}
+
+/// The player hands `schedule` to the train.
+fn hand_over(host: &mut dyn ServerHost, player: PlayerRef, train: u32, schedule: Schedule) {
+    set_schedule(train, schedule, false);
+    crate::glue::advancements::award(host, player, "conductor");
+    sound_at(host, player, "create:confirm", 1.0, 1.0);
+    let mut style = crate::platform::text::TextStyle::default();
+    style.color = Some("green".to_owned());
+    super::action_bar(
+        host,
+        player,
+        Text::translate("create.schedule.applied_to_train", Vec::new()).with_style(style),
+    );
+}
+
+/// A train its driver paused goes on with its schedule.
+fn run_on(host: &mut dyn ServerHost, player: PlayerRef, train: u32) {
+    with_world(|w| {
+        if let Some(t) = w.railway.trains.iter_mut().find(|t| t.id == train) {
+            t.runtime.paused = false;
+        }
+    });
+    sound_at(host, player, "create:confirm", 1.0, 1.0);
+    say(host, player, "create.schedule.continued");
+}
+
+/// What a player is told who takes the schedule the train has now.
+fn removed_message(train: u32) -> &'static str {
     let auto = with_world(|w| {
         w.railway
             .trains
             .iter()
-            .find(|t| t.id == seat.train)
+            .find(|t| t.id == train)
             .is_some_and(|t| t.runtime.auto)
     })
     .unwrap_or(false);
-    give_back_schedule(host, player, seat.train);
-    say(
-        host,
-        player,
-        if auto {
-            "create.schedule.auto_removed_from_train"
-        } else {
-            "create.schedule.removed_from_train"
-        },
-    );
-    Some(InteractionResult::SuccessServer)
+    if auto {
+        "create.schedule.auto_removed_from_train"
+    } else {
+        "create.schedule.removed_from_train"
+    }
+}
+
+/// `ConductorBlockInteractionBehavior.handlePlayerInteraction`: a click with the main hand on
+/// the carriage block `at` of state `state`. None when the block conducts no train, else
+/// whether the click was taken.
+pub(super) fn click_block(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    at: Target,
+    state: crate::platform::BlockState,
+) -> Option<bool> {
+    if !conducts(&*host, state) {
+        return None;
+    }
+    let in_control = conductor_seat(at.train, usize::from(at.car), at.local, &*host);
+    let on_train = with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
+        Some(t.schedule.is_some().then_some(OnTrain {
+            paused: t.runtime.paused,
+            completed: t.runtime.completed,
+        }))
+    })
+    .flatten()?;
+    let held = items::held(&*host, player, Hand::Main).filter(|s| s.count() > 0);
+    let is_schedule = held
+        .as_ref()
+        .is_some_and(|s| s.item().name(&*host) == "create:schedule");
+    let schedule = held.as_ref().filter(|_| is_schedule).and_then(schedule_of);
+    let hand = match &held {
+        None => InHand::Nothing,
+        Some(_) if is_schedule => InHand::Schedule(schedule.as_ref().map(|s| s.entries.len())),
+        Some(_) => InHand::Other,
+    };
+    match conductor_click(in_control, on_train, hand) {
+        ConductorClick::NotInControl => {
+            deny(host, player, "create.schedule.non_controlling_seat");
+        }
+        ConductorClick::Continue => run_on(host, player, at.train),
+        ConductorClick::RemoveWithEmptyHand => {
+            deny(host, player, "create.schedule.remove_with_empty_hand");
+        }
+        ConductorClick::TakeBack => {
+            say(host, player, removed_message(at.train));
+            let stack = take_schedule(at.train)
+                .flatten()
+                .and_then(|s| schedule_stack(&*host, &s));
+            if let Some(stack) = stack
+                && !items::set_held(host, player, Hand::Main, Some(stack.clone()))
+            {
+                items::give_back(host, player, stack);
+            }
+            pickup_sound(host, player);
+        }
+        ConductorClick::NoStops => deny(host, player, "create.schedule.no_stops"),
+        ConductorClick::HandOver => {
+            if let Some(schedule) = schedule
+                && items::shrink_held(host, player, Hand::Main, 1)
+            {
+                hand_over(host, player, at.train, schedule);
+            }
+        }
+        ConductorClick::Nothing => {}
+        ConductorClick::Pass => return Some(false),
+    }
+    Some(true)
+}
+
+/// A schedule item holding `s`.
+fn schedule_stack(
+    host: &dyn crate::platform::Host,
+    s: &Schedule,
+) -> Option<crate::platform::ItemStack> {
+    let key = crate::platform::Identifier::parse("create:schedule")
+        .ok()
+        .and_then(|i| host.item_key(&i))?;
+    Some(with_schedule(&crate::platform::ItemStack::of(key), s))
+}
+
+/// `AllSoundEvents.playItemPickup`.
+fn pickup_sound(host: &mut dyn ServerHost, player: PlayerRef) {
+    sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5);
 }
 
 /// A schedule item holding `s` into `player`'s inventory (`placeItemBackInInventory`), with
 /// `playItemPickup`'s sound.
 pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
-    if let Some(key) = crate::platform::Identifier::parse("create:schedule")
-        .ok()
-        .and_then(|i| host.item_key(&i))
-    {
-        let stack = with_schedule(&crate::platform::ItemStack::of(key), s);
+    if let Some(stack) = schedule_stack(&*host, s) {
         items::give_back(host, player, stack);
     }
-    sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5);
+    pickup_sound(host, player);
 }
 
 static HAPPY_VILLAGER: std::sync::OnceLock<crate::platform::ParticleKey> =
@@ -448,7 +540,7 @@ pub fn give_back_schedule(host: &mut dyn ServerHost, player: PlayerRef, train: u
     };
     match taken {
         Some(s) => give_schedule(host, player, &s),
-        None => sound_at(host, player, "minecraft:entity.item.pickup", 0.2, 1.5),
+        None => pickup_sound(host, player),
     }
 }
 
@@ -702,6 +794,276 @@ mod tests {
                     with_world(|w| {
                         assert_eq!(w.railway.trains[0].conductors, [[true, true]]);
                     });
+                });
+            },
+        );
+    }
+
+    const LIT: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+    const OUT: &str = "create:blaze_burner[blaze=none,facing=north]";
+    const CONTROLS: [&str; 4] = [
+        "create:controls[facing=west,open=false,virtual=false,waterlogged=false]",
+        "create:controls[facing=east,open=false,virtual=false,waterlogged=false]",
+        "create:controls[facing=north,open=false,virtual=false,waterlogged=false]",
+        "create:controls[facing=south,open=false,virtual=false,waterlogged=false]",
+    ];
+
+    fn server() -> (TestServer, create_engine::world::CreateWorld) {
+        TestServer::with_create(
+            &[
+                (CONTROLS[0], 0),
+                (CONTROLS[1], 1),
+                (CONTROLS[2], 2),
+                (CONTROLS[3], 3),
+                (LIT, 0),
+                (OUT, 1),
+            ],
+            &["create:schedule", "create:wrench"],
+        )
+    }
+
+    fn burner_train(
+        s: &TestServer,
+        world: &mut create_engine::world::CreateWorld,
+        car: &[([i32; 3], &str)],
+    ) {
+        for x in 0..3 {
+            world.railway.set_track(
+                Place {
+                    dim: 0,
+                    pos: [x, 64, 0],
+                },
+                TrackShape::Xo,
+            );
+        }
+        world.ensure_railway();
+        let train = Train::on_bogeys(
+            &world.railway.net,
+            &[Place {
+                dim: 0,
+                pos: [1, 64, 0],
+            }],
+            [1.0, 0.0, 0.0],
+        )
+        .unwrap();
+        let mut train = TrainOnTrack::new(3, train);
+        train.heading = [1, 0];
+        train.cars = vec![
+            car.iter()
+                .map(|(at, text)| (*at, super::super::car_id(s.state(text))))
+                .collect(),
+        ];
+        world.railway.trains.push(train);
+    }
+
+    fn two_stops() -> Schedule {
+        use create_engine::schedule::{Entry, Instruction};
+        let stop = |name: &str| Entry {
+            instruction: Instruction::Destination(name.to_owned()),
+            conditions: Vec::new(),
+        };
+        Schedule {
+            entries: vec![stop("Alpha"), stop("Omega")],
+            ..Schedule::default()
+        }
+    }
+
+    #[test]
+    fn a_burner_beside_one_controls_drives_the_way_they_face() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_burner_beside_one_controls_drives_the_way_they_face",
+            || {
+                let (s, world) = server();
+                let id = |text: &str| super::super::car_id(s.state(text));
+                with_test_world(world, || {
+                    // Where the controls stand, what they face, and the heading they are in
+                    // front for: `direction != assemblyDirection`, the heading's opposite.
+                    for (off, facing, front) in [
+                        ([1, 0, 0], CONTROLS[0], [1, 0]),
+                        ([-1, 0, 0], CONTROLS[1], [-1, 0]),
+                        ([0, 0, 1], CONTROLS[2], [0, 1]),
+                        ([0, 0, -1], CONTROLS[3], [0, -1]),
+                    ] {
+                        let car = vec![([0, 0, 0], id(LIT)), (off, id(facing))];
+                        let counted =
+                            |heading| block_conductors(&s, std::slice::from_ref(&car), heading);
+                        assert_eq!(counted(front), [[true, false]], "{facing} {front:?}");
+                        let back = front.map(|v: i32| -v);
+                        assert_eq!(counted(back), [[false, true]], "{facing} {back:?}");
+                        let unlit = vec![([0, 0, 0], id(OUT)), (off, id(facing))];
+                        assert_eq!(block_conductors(&s, &[unlit], front), [[false, false]]);
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_trains_burner_hands_it_the_schedule_and_takes_it_back() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_click_on_a_trains_burner_hands_it_the_schedule_and_takes_it_back",
+            || {
+                let (mut s, mut world) = server();
+                // One burner beside controls, one away from them, one gone out beside them.
+                burner_train(
+                    &s,
+                    &mut world,
+                    &[
+                        ([0, 0, 0], LIT),
+                        ([1, 0, 0], CONTROLS[0]),
+                        ([0, 1, 0], LIT),
+                        ([0, 2, 0], OUT),
+                        ([1, 2, 0], CONTROLS[0]),
+                    ],
+                );
+                s.join(7);
+                s.standing.push((7, [1.0, 64.0, 2.0]));
+                let blank = s.stack_of("create:schedule", 1);
+                let full = with_schedule(&s.stack_of("create:schedule", 2), &two_stops());
+                let empty = with_schedule(&blank, &Schedule::default());
+                let shaft = s.stack_of("create:shaft", 1);
+                let wrench = s.stack_of("create:wrench", 1);
+                with_test_world(world, || {
+                    // What the player was told, the last sound, and what is in hand after.
+                    let mut click = |local, stack: Option<&crate::platform::ItemStack>| {
+                        s.act(7, stack);
+                        s.action_bars.clear();
+                        s.sounds.clear();
+                        let at = Target {
+                            train: 3,
+                            car: 0,
+                            local,
+                        };
+                        let wrench = stack.is_some_and(|k| k.item().name(&s) == "create:wrench");
+                        super::super::controls::click(&mut s.level(), 7, at, wrench);
+                        let player = s.fake.players.get(7).unwrap();
+                        let said = format!("{:?}", s.action_bars);
+                        let key = said
+                            .split("create.schedule.")
+                            .nth(1)
+                            .map_or("", |k| k.split('"').next().unwrap())
+                            .to_owned();
+                        let sound = s.sounds.last().cloned();
+                        let hand = player.slots.get(&(player.selected_slot as i32));
+                        (key, sound.unwrap_or_default(), hand.cloned())
+                    };
+                    let train = || {
+                        with_world(|w| {
+                            let t = &w.railway.trains[0];
+                            (t.schedule.clone(), t.runtime.paused, t.runtime.current)
+                        })
+                        .unwrap()
+                    };
+                    let set = |f: &dyn Fn(&mut Runtime)| {
+                        with_world(|w| f(&mut w.railway.trains[0].runtime));
+                    };
+                    let told =
+                        |key: &str, sound: &str, hand: Option<&crate::platform::ItemStack>| {
+                            (key.to_owned(), sound.to_owned(), hand.cloned())
+                        };
+                    let deny = "create:deny";
+                    let confirm = "create:confirm";
+                    let b = [0, 0, 0];
+                    assert_eq!(
+                        click([0, 1, 0], Some(&full)),
+                        told("non_controlling_seat", deny, Some(&full))
+                    );
+                    assert_eq!(click([0, 2, 0], Some(&full)), told("", "", Some(&full)));
+                    assert_eq!(click(b, None), told("", "", None));
+                    assert_eq!(click(b, Some(&shaft)), told("", "", Some(&shaft)));
+                    assert_eq!(click(b, Some(&blank)), told("", "", Some(&blank)));
+                    assert_eq!(click(b, Some(&empty)), told("no_stops", deny, Some(&empty)));
+                    assert_eq!(train().0, None);
+
+                    let one = full.clone().shrink(1);
+                    assert_eq!(
+                        click(b, Some(&full)),
+                        told("applied_to_train", confirm, one.as_ref())
+                    );
+                    assert_eq!(train(), (Some(two_stops()), false, 0));
+                    for held in [&shaft, &full, &wrench] {
+                        assert_eq!(
+                            click(b, Some(held)),
+                            told("remove_with_empty_hand", deny, Some(held))
+                        );
+                    }
+                    // Paused by a driver at its second stop: on it goes, whatever is in hand.
+                    set(&|r| (r.paused, r.current) = (true, 1));
+                    assert_eq!(
+                        click(b, Some(&shaft)),
+                        told("continued", confirm, Some(&shaft))
+                    );
+                    assert_eq!(train(), (Some(two_stops()), false, 1));
+
+                    let mut second = two_stops();
+                    second.saved_progress = 1;
+                    let (key, sound, hand) = click(b, None);
+                    assert_eq!(key, "removed_from_train");
+                    assert_eq!(sound, "minecraft:entity.item.pickup");
+                    let hand = hand.expect("the schedule is in the hand");
+                    assert_eq!(schedule_of(&hand), Some(second.clone()));
+                    assert_eq!(train().0, None);
+                    // Handed over again, it goes on from that stop.
+                    assert_eq!(
+                        click(b, Some(&hand)),
+                        told("applied_to_train", confirm, None)
+                    );
+                    assert_eq!(train(), (Some(second), false, 1));
+
+                    set(&|r| r.auto = true);
+                    assert_eq!(
+                        click(b, None),
+                        told(
+                            "auto_removed_from_train",
+                            "minecraft:entity.item.pickup",
+                            None
+                        )
+                    );
+                    assert_eq!(train().0, None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_conducted_by_a_burner_is_read_back_conducted_and_on_its_way() {
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_train_conducted_by_a_burner_is_read_back_conducted_and_on_its_way",
+            || {
+                let (s, mut world) = server();
+                burner_train(
+                    &s,
+                    &mut world,
+                    &[([0, 0, 0], LIT), ([1, 0, 0], CONTROLS[0])],
+                );
+                with_test_world(world, || {
+                    assert!(set_schedule(3, two_stops(), false));
+                    refresh(&s);
+                    let saved = with_world(|w| {
+                        let t = &mut w.railway.trains[0];
+                        t.runtime.current = 1;
+                        super::super::saved::trains_to_nbt(
+                            &s,
+                            std::slice::from_ref(t),
+                            &mut |_| Vec::new(),
+                            &|_| None,
+                        )
+                    })
+                    .unwrap();
+                    let saved = crate::platform::Compound::from([("trains".into(), saved)]);
+                    let (mut read, _, _) =
+                        super::super::saved::trains_from_nbt(&s, 0, &saved).remove(0);
+                    read.id = 4;
+                    with_world(|w| w.railway.trains = vec![read]);
+                    for _ in 0..2 {
+                        with_world(|w| {
+                            let t = &w.railway.trains[0];
+                            assert_eq!(t.conductors, [[true, false]]);
+                            assert_eq!(t.schedule, Some(two_stops()));
+                            assert_eq!((t.runtime.paused, t.runtime.current), (false, 1));
+                        });
+                        refresh(&s);
+                    }
                 });
             },
         );

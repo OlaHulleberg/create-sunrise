@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A blaze burner conducts a train (branch `fix/burner-conductor`), in game on Dev `814d486`
+
+#963, checked against Create's source at the pin, `b62e837` (`ConductorBlockInteractionBehavior.handlePlayerInteraction`,
+`CarriageContraption.inControl`, `ScheduleRuntime.returnSchedule`): a click on a lit burner beside a train's controls now
+hands it a schedule or takes it back. Burners already counted as conductors; only the click was missing.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (776 glue tests). Three new: the clicks fail without the hook; the side a burner drives and a saved train fail with the sides swapped or burners not counted |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1596 + 1): new, the click's order of decisions |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `test --locked`, `registry --out ../../create --check` | Pass |
+
+In game, headless, single player, a train with a burner beside the controls at each end and nobody aboard:
+
+| Click on the burner | Result |
+|---|---|
+| A schedule without stops; a blank one; a pickaxe | "does not have any Stops yet"; nothing; nothing |
+| A written schedule, two in hand | The train follows it, one is left. In creative it is used up too, as in Create |
+| A schedule, a pickaxe or a wrench while the train has one | "Remove current Schedule with an Empty Hand" |
+| An empty hand | The schedule is in the hand, at the stop the train was at; handed back, the train goes on from there |
+| An empty hand, the schedule from a station | "Auto-Schedule discarded", nothing in hand |
+| After driving the train by hand, with a pickaxe | "Schedule resumed" |
+| A burner away from the controls; one without a blaze; as a spectator | "Conductor needs to sit in front of a Controls block"; nothing; nothing |
+
+| Check | Result |
+|---|---|
+| "Skip current Stop" pressed in the schedule's screen, then handed to the burner | The train goes to the second stop first |
+| "Schedule resumed" | The train waits its time out and leaves |
+| The world left and opened again with the train under way | It keeps running, three more stops watched |
+| The train taken apart at a station | The schedule is in the empty hand, the burners are back as they were, one of them fuelled |
+
+Not run: a dedicated server, a train with controls at one end only in game (the glue test has it). Not done: the
+conductor's hat on a burner.
+
 ## World data saved with everyone in the Nether (branch `fix/world-data`, #981), in game on Dev `814d486`
 
 A train of three carriages (a chest with 10 diamonds and a damaged sword, a barrel with 5 emeralds, a chest with 21 apples,
