@@ -193,7 +193,7 @@ impl Train {
                     position: p.position,
                     blocked: false,
                 }),
-                None => net.locate(
+                None => net.migrate(
                     p.from.dim,
                     p.at,
                     sub(key_position(p.to.key), key_position(p.from.key)),

@@ -596,4 +596,78 @@ mod tests {
         assert_eq!(r.partners_gone, [b, a]);
         assert!(r.portals.is_empty());
     }
+
+    const CROSSED: [(TrackShape, TrackShape); 4] = [
+        (TrackShape::Xo, TrackShape::Zo),
+        (TrackShape::Zo, TrackShape::Xo),
+        (TrackShape::Zo, TrackShape::Pd),
+        (TrackShape::Pd, TrackShape::Nd),
+    ];
+
+    /// A railway with a straight line of `shape` through [8, 64, 8], and that line's step.
+    fn line_of(shape: TrackShape) -> (Railway, impl Fn(i32) -> [i32; 3]) {
+        let mut r = Railway::default();
+        let a = shape.axes()[0].map(|v| v as i32);
+        let cell = move |n: i32| [8 + a[0] * n, 64, 8 + a[2] * n];
+        for n in -20..=20 {
+            r.set_track(at(cell(n)), shape);
+        }
+        (r, cell)
+    }
+
+    #[test]
+    fn a_parked_trains_wheels_stay_on_their_line_when_another_crosses_it() {
+        for (own, over) in CROSSED {
+            let (mut r, cell) = line_of(own);
+            let curves = Curves::default();
+            r.ensure(std::iter::once((0, &curves)));
+            // Wheels at the centres of the cells beside the bogey's.
+            let i = assemble(&mut r, &[cell(1)], own.axes()[0]);
+            let stood = |r: &Railway| -> Vec<_> {
+                let g = &r.net.graph;
+                let points = r.trains[i].train.points.iter();
+                points
+                    .map(|p| (p.at(g), g.direction(p.edge, true)))
+                    .collect()
+            };
+            let before = stood(&r);
+            r.set_track(at(cell(0)), own.overlay(over));
+            r.ensure(std::iter::once((0, &curves)));
+            assert!(r.trains[i].train.bound, "{own:?} {over:?}");
+            for (was, is) in before.iter().zip(stood(&r)) {
+                assert!(
+                    length(sub(was.0, is.0)) < 1.0e-3 && length(sub(was.1, is.1)) < 1.0e-3,
+                    "{own:?} {over:?}: {was:?} {is:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_station_on_a_crossing_serves_the_line_of_its_first_axis() {
+        for (own, over) in CROSSED {
+            let crossing = own.overlay(over);
+            let (mut r, cell) = line_of(own);
+            r.set_track(at(cell(0)), crossing);
+            let station = at([100, 64, 100]);
+            r.add_station(station);
+            r.set_target(
+                station,
+                Some(crate::network::Target {
+                    track: cell(0),
+                    front: false,
+                    bezier: None,
+                }),
+            );
+            r.ensure(std::iter::once((0, &Curves::default())));
+            let s = r.station_index(station).expect("bound to the crossing");
+            let i = assemble(&mut r, &[cell(-12)], own.axes()[0]);
+            let first = crossing.axes()[0] == own.axes()[0];
+            assert_eq!(r.navigate(i, &[s]), first, "{own:?} {over:?}");
+            for _ in 0..400 {
+                r.tick(&mut Vec::new());
+            }
+            assert_eq!(r.trains[i].train.at_station.is_some(), first);
+        }
+    }
 }

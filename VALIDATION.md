@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Tracks cross, and a curve's end stays a turn (branch `fix/track-crossings`), in game on Dev `814d486`
+
+#962, checked against Create's source at the pin, `b62e837` (`TrackPlacement.placeTracks`, `TrackBlock.overlay`,
+`ProperWaterloggedBlock.withWater`): track laid through other track now puts the crossing there, and laying on from a
+curve's end leaves that end a turn. The graph already knew the crossing shapes.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (775 glue tests). Both new ones fail without the overlay; the curve's also without its water handling |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1597 + 1): new, every pair of shapes overlaid, and a train straight over both lines of all six crossings |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | `fmt --check`, `test --locked`, `registry --out ../../create --check` | Pass |
+
+In game, headless, single player in survival, tracks laid by clicks and looked at from above:
+
+| Check | Result |
+|---|---|
+| A line laid through another, all six crossings (`cr_o`, `cr_d`, `cr_pdx`, `cr_pdz`, `cr_ndx`, `cr_ndz`) | The crossing is there and looks right, the preview says "Can Connect", the crossed cell costs no track, its neighbours are unchanged |
+| A crossing broken with a pickaxe; another taken with a sneaking wrench | One track back, air left, both lines otherwise as they were |
+| The gap laid over again, one line and then the other | One track for the first, none for the second, the crossing is back |
+| A curve, then straight track laid on from its end | The end keeps `turn=true` and its curve |
+| A scheduled train on a loop that crosses itself at `cr_o`, between stations on either line, 150 seconds | Eleven trips, over both lines, both ways |
+
+On a dedicated server, in review: all six crossings laid by clicks, also through water, and a train ten legs both ways
+over all five diagonal shapes.
+
+The review found two older faults that crossings make easy to meet. Both are fixed, each with an engine test that fails
+without it; not yet run in game:
+
+- A line laid through the cell beside a parked train's bogey put that wheel on the crossing line, and the train came
+  apart when it left. A wheel now only moves to straight track that runs its own way (`TrainMigration.tryMigratingTo`).
+- A station, signal or observer lost its place when its track became a crossing. It now stands on the crossing's first
+  axis (`TrackTargetingBehaviour.determineGraphLocation`).
+
 ## The block sweep's data faults (#941, branch `fix/block-sweep`), in game on Dev `814d486`
 
 `tools/create-data` now emits what Create declares at `b62e837` for four of the five faults of #941:
