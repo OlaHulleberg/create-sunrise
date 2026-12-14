@@ -349,11 +349,20 @@ impl Subsystem for Fluids {
         &self,
         dim: usize,
         pos: [i32; 3],
-        _old: u32,
+        old: u32,
         new: u32,
         _: crate::platform::BlockUpdateFlags,
     ) {
         flows::forget(dim, pos);
+        if old != 0 && super::states::any_alias() {
+            SHOWN.with_borrow_mut(|shown| {
+                if !shown.is_empty() {
+                    shown.remove(&(dim, pos, TANK));
+                    shown.remove(&(dim, pos, SPOUT_START));
+                }
+            });
+            drawn::forget(dim, pos);
+        }
         engine::changed(dim, pos, new);
         rims::changed(dim, pos);
     }
@@ -570,7 +579,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
         if key == TANK {
             with_world(|w| w.mark_unsaved(dim, pos));
         }
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = shown_entity(lv, pos) else {
             continue;
         };
         let mut data = Compound::from([(key.into(), Tag::IntArray(v))]);
@@ -939,4 +948,92 @@ fn all() -> BlockUpdateFlags {
 /// Deliver committed shape updates before the level starts scheduled ticks.
 pub(crate) fn tick_pipe_shapes(lv: &mut ServerLevel<'_>) {
     pipes::tick_pipe_shapes(lv);
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::BlockEntityTypeKey;
+    use std::sync::OnceLock;
+
+    static KINDS: OnceLock<[BlockEntityTypeKey; 2]> = OnceLock::new();
+
+    fn register(registrar: &mut dyn Registrar) {
+        let names = ["addon:spout", "addon:drain"];
+        let kinds = ["addon:store", "addon:other"]
+            .map(|name| registrar.block_entity_type(name).blocks(&names).build());
+        crate::glue::kinetics::attach_to_alias(registrar, &kinds[0]);
+        KINDS.set(kinds).unwrap();
+        for (name, block) in names.into_iter().zip([Block::Spout, Block::ItemDrain]) {
+            crate::glue::states::add_alias(registrar, name, block).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_replacement_store_gets_its_contents_but_an_unrelated_entity_does_not() {
+        isolated_assembly(
+            "glue::fluids::store_tests::a_replacement_store_gets_its_contents_but_an_unrelated_entity_does_not",
+            || {
+                let extra = [
+                    ("create:spout", 0),
+                    ("create:item_drain", 0),
+                    ("addon:spout", 0),
+                    ("addon:drain", 0),
+                ];
+                let (mut server, mut world) = TestServer::with_extra_states(&[], &extra, register);
+                let [store, other] = *KINDS.get().unwrap();
+                let spout = [0, 64, 0];
+                let drain = [1, 64, 0];
+                let fluid = Some((Fluid::Water, 250));
+                world.dims[0].spouts.entry(spout).or_default().fluid = fluid;
+                let contents = world.dims[0].drains.entry(drain).or_default();
+                contents.fluid = fluid;
+                contents.held = Some(create_engine::drain::Held {
+                    item: "minecraft:bucket".into(),
+                    count: 1,
+                    position: 0.5,
+                    prev: 0.4,
+                    from: create_engine::kinetics::Dir::East,
+                });
+                with_test_world(world, || {
+                    for (pos, name) in [(spout, "addon:spout"), (drain, "addon:drain")] {
+                        server.place(pos, name);
+                        server.set_entity_kind(pos, other);
+                        server.entity_data.insert(pos, Compound::new());
+                    }
+                    send_shown(&mut server.level());
+                    drawn::send(&mut server.level());
+                    for pos in [spout, drain] {
+                        assert!(server.entity_data[&pos].is_empty());
+                        let old = server.level().block(pos);
+                        Fluids.block_changed(0, pos, old, 0, all());
+                        server.set_entity_kind(pos, store);
+                    }
+                    send_shown(&mut server.level());
+                    drawn::send(&mut server.level());
+                    for pos in [spout, drain] {
+                        assert!(
+                            matches!(server.entity_data[&pos].get(&TANK.into()), Some(Tag::IntArray(values)) if values[1] == 250)
+                        );
+                    }
+                    use create_engine::fluids::Piped;
+                    use create_engine::kinetics::Dir;
+                    for (pos, closed) in [(spout, Dir::Down), (drain, Dir::Up)] {
+                        for side in Dir::ALL {
+                            assert_eq!(
+                                rims::piped(&server.level(), pos, Some(side)),
+                                Piped::Other {
+                                    fluid: side != closed,
+                                    hose: false
+                                }
+                            );
+                        }
+                    }
+                    assert!(server.entity_data[&drain].contains_key(&drawn::DRAIN_ITEM.into()));
+                });
+            },
+        );
+    }
 }

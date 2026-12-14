@@ -28,6 +28,12 @@ pub(super) fn reset() {
     SHOWN.with_borrow_mut(HashMap::clear);
 }
 
+pub(super) fn forget(dim: usize, pos: [i32; 3]) {
+    SHOWN.with_borrow_mut(|shown| {
+        shown.remove(&(dim, pos));
+    });
+}
+
 /// Drains whose stack moved or changed show it again.
 pub(super) fn send(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -63,7 +69,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
         changed
     });
     for (pos, c) in changed {
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let data = Compound::from([(DRAIN_ITEM.into(), Tag::List(c))]);

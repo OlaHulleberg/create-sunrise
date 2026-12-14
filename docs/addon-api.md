@@ -293,7 +293,7 @@ What `acts_as` gives your block automatically:
 
 ### Supported Create blocks
 
-`acts_as` currently accepts these 23 Create blocks (others return `ActsAsError::Unsupported`):
+`acts_as` accepts the following Create blocks (others return `ActsAsError::Unsupported`):
 
 | Create block(s) | Required block-state properties |
 |---|---|
@@ -311,11 +311,12 @@ What `acts_as` gives your block automatically:
 | `create:smart_fluid_pipe` | `face` (`floor`, `wall`, `ceiling`), `facing` (`north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
 | `create:mechanical_pump` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
 | `create:fluid_valve` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `axis_along_first` (`true`, `false`), `enabled` (`true`, `false`), `waterlogged` (`true`, `false`) |
+| `create:spout`, `create:item_drain` | none |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
-but keep none in an inventory of their own. The machines that hold items or fluids (the deployer, the saw, the depot, tanks, the spout,
-the item drain and the hose pulley) come in later families.
+but keep none in an inventory of their own. The deployer, the saw, the depot, tanks and the hose pulley come in later
+families.
 
 ### Contracts and constraints
 
@@ -361,6 +362,9 @@ the item drain and the hose pulley) come in later families.
   - the wrench on your encased pipe takes the casing off, leaving `create:fluid_pipe`;
   - copper casing on your glass pipe leaves `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`), with no sound,
     as on Create's own.
+- **Spouts and item drains:** Create provides the tank and the drain's travelling stack, not item slots. A spout
+  fills items and accepts fluid except from below. A drain empties items and offers fluid for extraction except from
+  above. As in Java, an ordinary block item doesn't inherit the spout item's two-block placement helper.
 
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 

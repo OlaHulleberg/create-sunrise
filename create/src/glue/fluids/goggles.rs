@@ -11,7 +11,14 @@ use create_engine::tank::{MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 /// The block entity data of the block at `pos` this client has.
 fn data_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Compound> {
     let level = host.level(host.dimension())?;
-    host.block_entity(level, pos)?.data(host)
+    let entity = host.block_entity(level, pos)?;
+    if crate::glue::states::any_alias()
+        && crate::glue::states::aliased(level.block_state(host, pos)?).is_some()
+        && !crate::glue::kinetics::is_kind(entity.kind(host))
+    {
+        return None;
+    }
+    entity.data(host)
 }
 
 /// The tank a block entity's data shows.
