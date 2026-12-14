@@ -814,6 +814,7 @@ pub(super) fn shown_entity(
     }
     entity
 }
+
 /// The Create block at `pos` and its state's facts.
 fn info_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Block, StateInfo)> {
     let state = lv.block(pos);

@@ -940,11 +940,17 @@ a pump.
 
 No errors in the logs apart from the headless machine's (no sound card).
 
-Not tried in game: survival placement of the probe's blocks, and a mechanical piston carrying them. In these worlds no
-mechanical piston moved, Create's own with plain stone included, while a bearing did; the contraption row above used
-bearings. The wrench on a glass pipe wasn't tried (the engine gives it Create's glass pipe's rule, as it gives the straight
-pipe the straight pipe's); the missing sound on a glass pipe is checked by the unit test only. Of Create's own blocks
-only its pump and straight pipe were clicked beside the probe's. `./run.sh fuzz check` wasn't run.
+Piston recheck (single player, `53bee6fd`, a copy of `run-FL1`): the pistons at (20, 200, 20/22/24) and the three
+poles behind each faced east, placed by command. The pistons had `axis_along_first=true`, with creative motors above
+facing down. The saved stone test had `ScrollValue:-32`, giving the retracted piston +32 rpm (retraction). With
+`ScrollValue:32` (−32 rpm), it pushed the stone from x=21 to x=24. Neither piston pushed a floor-mounted smart pipe
+directly (`gather_piston` stops at a brittle block). With each smart pipe on top of its pump instead, both pistons
+pushed the pump and pipe from x=21 to x=24. Both kept the water bucket filter and block entity types, and the probe's
+blocks kept `oxidation=weathered`.
+
+Not tried in game: survival placement of the probe's blocks or the wrench on a glass pipe. The missing sound on a
+glass pipe is checked by the unit test only. Of Create's own blocks only its pump and straight pipe were clicked
+beside the probe's. `./run.sh fuzz check` wasn't run.
 
 ## Cross signals, bogey sizes and fluid conditions (branch `fix/chain-signals-fluid-condition`), in game on Dev `814d486`
 

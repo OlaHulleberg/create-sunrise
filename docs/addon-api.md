@@ -313,8 +313,8 @@ What `acts_as` gives your block automatically:
 | `create:fluid_valve` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `axis_along_first` (`true`, `false`), `enabled` (`true`, `false`), `waterlogged` (`true`, `false`) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
-Create never writes another block over them. The pipes, the pump and the valve move fluids but keep none in an
-inventory of their own. The machines that hold items or fluids (the deployer, the saw, the depot, tanks, the spout,
+Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
+but keep none in an inventory of their own. The machines that hold items or fluids (the deployer, the saw, the depot, tanks, the spout,
 the item drain and the hose pulley) come in later families.
 
 ### Contracts and constraints
@@ -329,10 +329,12 @@ the item drain and the hose pulley) come in later families.
 - **Where Create asks for its own block:** as for a subclass upstream, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than
-  `create:vertical_gearbox` (your glass or encased pipe, likewise, rather than `create:fluid_pipe`). A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
+  `create:vertical_gearbox`. A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
   shaft in front of one stays your block and isn't driven by it. Copper casing encases only Create's own fluid pipe
   (`EncasingRegistry` lists casings for `AllBlocks.FLUID_PIPE` alone): a click on your pipe places the casing as a
   block, as on any other block.
+- **Picking pipes:** middle-clicking your glass or encased pipe picks your own item. This is a choice of the port:
+  a Java subclass would inherit `getCloneItemStack` and give `create:fluid_pipe`.
 - **Placement helper:** your shaft or cog item extends a line of shafts, as Create's do (`ShaftBlock.PlacementHelper`
   takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
   its line too, but the placement preview shows only on Create's own shafts, as upstream.
