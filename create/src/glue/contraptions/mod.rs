@@ -737,6 +737,36 @@ fn center(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
+/// `AllSoundEvents.CONTRAPTION_ASSEMBLE` or `CONTRAPTION_DISASSEMBLE` as `playOnServer` plays
+/// them: at the block, volume 1, pitch 1, to everyone near it (the source is blocks).
+pub(super) fn contraption_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], assembling: bool) {
+    contraption_sound_v(lv, pos, assembling, 1.0, 1.0);
+}
+
+/// [`contraption_sound`] at another volume and pitch, as Create plays one at an elevator floor
+/// (`.75` and `.8`).
+pub(super) fn contraption_sound_v(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    assembling: bool,
+    volume: f32,
+    pitch: f32,
+) {
+    lv.level.play_sound(
+        &mut *lv.host,
+        if assembling {
+            "create:contraption_assemble"
+        } else {
+            "create:contraption_disassemble"
+        },
+        center(pos),
+        crate::platform::SoundSource::Blocks,
+        volume,
+        pitch,
+        None,
+    );
+}
+
 fn is_passable_name(name: Option<&str>) -> bool {
     name.is_some_and(|name| {
         crate::glue::is_air(name) || matches!(name, "minecraft:water" | "minecraft:lava")

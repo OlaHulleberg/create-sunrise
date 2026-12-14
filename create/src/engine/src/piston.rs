@@ -3,7 +3,7 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
-use crate::contraption::{Found, Refused, search};
+use crate::contraption::{Found, Refused, search, search_loaded};
 use crate::kinetics::{Axis, Dir};
 use std::collections::HashSet;
 
@@ -39,13 +39,14 @@ fn add(a: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
 }
 
 /// `PistonContraption.collectExtensions` for the piston at `pos` facing `facing`, `extended` when
-/// its state is `EXTENDED`. None without poles (`noPistonPoles`) or with too many.
+/// its state is `EXTENDED`. `Err(NoPistonPoles)` without poles (`noPistonPoles`) and
+/// `Err(TooManyPistonPoles)` with too many.
 pub fn collect(
     pos: [i32; 3],
     facing: Dir,
     extended: bool,
     cell: impl Fn([i32; 3]) -> PoleCell,
-) -> Option<Collected> {
+) -> Result<Collected, Refused> {
     let mut poles: Vec<([i32; 3], bool)> = Vec::new();
     let mut front = 0;
     if extended {
@@ -66,7 +67,7 @@ pub fn collect(
                 _ => break,
             }
             if front > MAX_POLES {
-                return None;
+                return Err(Refused::TooManyPistonPoles);
             }
         }
     }
@@ -82,12 +83,12 @@ pub fn collect(
         poles.push((end, false));
         back += 1;
         if front + back > MAX_POLES {
-            return None;
+            return Err(Refused::TooManyPistonPoles);
         }
     }
     let range = front + back;
     if range == 0 {
-        return None;
+        return Err(Refused::NoPistonPoles);
     }
     let anchor = add(pos, facing, front + 1);
     let poles = poles
@@ -100,7 +101,7 @@ pub fn collect(
             )
         })
         .collect();
-    Some(Collected {
+    Ok(Collected {
         anchor,
         poles,
         range,
@@ -223,6 +224,20 @@ pub fn gather_piston(
     exclude: &[[i32; 3]],
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
+    gather_piston_loaded(start, facing, retracting, sticky, exclude, |_| true, at)
+}
+
+/// [`gather_piston`] with `loaded` saying whether a cell's chunk is loaded, as
+/// `PistonContraption.addToInitialFrontier` asks before it reads a block.
+pub fn gather_piston_loaded(
+    start: [i32; 3],
+    facing: Dir,
+    retracting: bool,
+    sticky: bool,
+    exclude: &[[i32; 3]],
+    loaded: impl Fn([i32; 3]) -> bool,
+    at: impl Fn([i32; 3]) -> Option<Found>,
+) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let mut frontier = Vec::new();
     if retracting && !sticky {
         return Ok(Vec::new());
@@ -232,6 +247,9 @@ pub fn gather_piston(
             break;
         }
         let p = add(start, facing, offset);
+        if !loaded(p) {
+            return Err(Refused::Unloaded(p));
+        }
         let Some(f) = at(p) else {
             break;
         };
@@ -253,12 +271,13 @@ pub fn gather_piston(
             break;
         }
     }
-    search(
+    search_loaded(
         frontier,
         start,
         (!retracting).then_some(facing),
         true,
         |p| exclude.contains(&p),
+        loaded,
         at,
     )
     .map(|(blocks, _)| blocks)
@@ -358,7 +377,26 @@ mod tests {
         assert_eq!((c.anchor, c.range, c.progress), ([1, 0, 0], 3, 0));
         assert_eq!(c.poles[0], ([-1, 0, 0], true), "the head, in the piston");
         assert_eq!(c.poles.last(), Some(&([-4, 0, 0], false)));
-        assert!(collect([0, 0, 0], Dir::East, false, |_| PoleCell::Other).is_none());
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, false, |_| PoleCell::Other),
+            Err(Refused::NoPistonPoles)
+        );
+    }
+
+    #[test]
+    fn a_piston_refuses_more_poles_than_the_limit() {
+        // Every cell behind (and in front) is a pole of the piston's axis.
+        let cell = |p: [i32; 3]| {
+            if p[1] == 0 && p[2] == 0 && p[0] != 0 {
+                PoleCell::Pole(Axis::X)
+            } else {
+                PoleCell::Other
+            }
+        };
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, false, cell),
+            Err(Refused::TooManyPistonPoles)
+        );
     }
 
     #[test]

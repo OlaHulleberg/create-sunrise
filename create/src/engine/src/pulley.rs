@@ -3,7 +3,7 @@
 //! tick, and goes back into the world at a whole block where it stops, with rope and a magnet
 //! between it and the pulley.
 
-use crate::contraption::{Found, Refused, gather_from};
+use crate::contraption::{Found, Refused, gather_from_loaded};
 use std::collections::HashSet;
 
 /// `kinetics.maxRopeLength`.
@@ -32,13 +32,23 @@ pub fn gather(
     initial: i32,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
+    gather_loaded(anchor, initial, |_| true, at)
+}
+
+/// [`gather`] with `loaded` saying whether a cell's chunk is loaded.
+pub fn gather_loaded(
+    anchor: [i32; 3],
+    initial: i32,
+    loaded: impl Fn([i32; 3]) -> bool,
+    at: impl Fn([i32; 3]) -> Option<Found>,
+) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let rope = |p: [i32; 3]| {
         p[0] == anchor[0]
             && p[2] == anchor[2]
             && p[1] > anchor[1]
             && p[1] <= anchor[1] + initial + 1
     };
-    Ok(gather_from(anchor, anchor, rope, at)?.0)
+    Ok(gather_from_loaded(anchor, anchor, rope, loaded, at)?.0)
 }
 
 /// `getOrCreateColliders`: the blocks of a structure with no block of it next to them in a

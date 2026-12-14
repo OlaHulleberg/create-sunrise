@@ -4,6 +4,7 @@
 //! and a contact given a redstone signal calls it there. It speeds up and slows down on its
 //! own, at most twice a rope pulley's speed, and settles level with the floor.
 
+use crate::contraption::Refused;
 use crate::kinetics::Dir;
 
 /// An elevator column (`ColumnCoords`): the x and z the contraption's contact faces into, and
@@ -66,6 +67,18 @@ pub fn contraption_column(anchor: [i32; 3], local: [i32; 3], facing: Dir) -> (Co
         },
         front[1],
     )
+}
+
+/// `ElevatorContraption.assemble`'s checks once its structure is gathered: exactly one
+/// horizontal redstone contact on it, and no elevator already active in its column. None when
+/// it may start.
+pub fn assemble_refused(contacts: usize, column_active: bool) -> Option<Refused> {
+    match contacts {
+        0 => Some(Refused::NoContacts),
+        1 if column_active => Some(Refused::ColumnConflict),
+        1 => None,
+        _ => Some(Refused::TooManyContacts),
+    }
 }
 
 /// `RedstoneContactBlock.hasValidContact`: the block a contact faces is a contact facing back.
@@ -511,6 +524,16 @@ impl ControlsAnim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_elevator_needs_one_contact_and_an_inactive_column() {
+        assert_eq!(assemble_refused(0, false), Some(Refused::NoContacts));
+        assert_eq!(assemble_refused(0, true), Some(Refused::NoContacts));
+        assert_eq!(assemble_refused(2, false), Some(Refused::TooManyContacts));
+        assert_eq!(assemble_refused(2, true), Some(Refused::TooManyContacts));
+        assert_eq!(assemble_refused(1, true), Some(Refused::ColumnConflict));
+        assert_eq!(assemble_refused(1, false), None);
+    }
 
     fn elevator() -> Elevator {
         // A pulley at y 20; the car's top under 4 free blocks (anchor y 15), its contact one

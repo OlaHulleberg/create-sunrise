@@ -9,6 +9,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Structures say why they won't start, and sound as they start and stop (#886, branch `fix/structure-messages`), in game on Dev `814d486`
+
+Create's `AssemblyException` at `b62e837` is now what a failed start says for the elevator (no horizontal contact,
+too many, another elevator in the column), the piston (no poles, too many) and a structure reaching into an unloaded
+chunk, as well as the existing unmovable block, too large and too few sails reasons. They use the same `LastException`
+data, wrench/goggle overlay and clearing (`AssemblyException.write`; `LinearActuatorBlockEntity.tick`,
+`MechanicalBearingBlockEntity.assemble`, `GantryCarriageBlockEntity.tryAssemble`, `MechanicalPistonBlock.tick`), with
+Create's keys and arguments and the exception's position where Create keeps one (no `/create highlight` exists in the
+port yet). Bearings, pistons, gantries, pulleys, elevators and clockwork bearings play `CONTRAPTION_ASSEMBLE` and
+`CONTRAPTION_DISASSEMBLE` as `playOnServer` does (volume 1, pitch 1, to everyone near), once per start or stop; a rope
+pulley, elevator and clockwork bearing start silently in Create and so here, and an elevator arriving at a floor also
+sounds at `.75`/`.8`. A chassis glued or unglued with a slime ball, a sticker attached to a block extending or pulling
+back, and a piston made sticky play `SLIME_ADDED` at Create's volume and pitch (once per chassis side changed, `.35`
+volume on the sticker).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (846 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1640 + 1) |
+| `create/` | `cargo-sunrise-mod-814d486 sunrise-mod check` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+
+The new tests fail without the change: the piston and elevator reasons, the clearing on a pole and on a successful
+start, the unloaded-chunk position, the assemble and disassemble sounds for a bearing, piston, gantry, pulley, elevator,
+elevator floor arrival and clockwork bearing, and the slime sounds for a chassis, sticker and sticky piston.
+
+In game, headless, single player and a dedicated server with a client; the text was read with a temporary WARN line in
+the client's overlay and the sound calls with one in the sound helper, both removed before this commit:
+
+| Check | Result |
+|---|---|
+| Single player, a retracted piston with no pole behind it, driven: the client overlay and `/data get` read "The Piston is missing some extension Poles" | The reason is there; a pole placed behind it cleared it at once, before the next start |
+| The same piston clicked after the pole: it extended, the sound log showed one assemble and one disassemble at the piston, 1.0/1.0, and no reason was left in the data or on the client | Pass |
+| Saved, quit and reopened: the reason of a second piston was still in `/data get` and on the client | Pass |
+| Dedicated server with a client: the same piston's reason reached the client and `/data get`; after `save-all`, a server stop/start and a rejoin, both still had it; a pole and a click cleared it and one assemble and one disassemble were logged | Pass |
+| A bearing with a motor placed after it: one assemble at the bearing; the motor removed: one disassemble, at the same place | Pass |
+
+Not tried in game: the gantry, rope pulley and elevator sounds and the elevator floor arrival, the slime sounds, and
+whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
+logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
+after the run.
+
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
 `create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's
