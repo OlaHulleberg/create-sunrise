@@ -23,6 +23,57 @@ thread_local! {
     /// Whether this server tick advances the world (`TickRateManager.runsNormally`): false
     /// under `/tick freeze`, except for a `/tick step`.
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static TICKS: RefCell<Ticks> = const { RefCell::new(Ticks::NONE) };
+}
+
+/// The levels that had their turn in this server tick, those of them the game ticked, and those
+/// it ticked in the last one.
+struct Ticks {
+    seen: Vec<usize>,
+    ticked: Vec<usize>,
+    before: Vec<usize>,
+}
+
+impl Ticks {
+    const NONE: Self = Self {
+        seen: Vec::new(),
+        ticked: Vec::new(),
+        before: Vec::new(),
+    };
+}
+
+/// A server tick starts.
+pub fn begin_tick() {
+    TICKS.with_borrow_mut(|t| {
+        t.seen.clear();
+        std::mem::swap(&mut t.before, &mut t.ticked);
+        t.ticked.clear();
+    });
+}
+
+/// The game ticks level `dim`.
+pub fn note_ticked(dim: usize) {
+    TICKS.with_borrow_mut(|t| {
+        t.seen.push(dim);
+        t.ticked.push(dim);
+    });
+}
+
+/// Whether level `dim` has not had its turn in this server tick, which it has then.
+pub fn take_turn(dim: usize) -> bool {
+    TICKS.with_borrow_mut(|t| {
+        let due = !t.seen.contains(&dim);
+        if due {
+            t.seen.push(dim);
+        }
+        due
+    })
+}
+
+/// Whether the game ticks level `dim`: it doesn't while nobody is there and no chunk is
+/// force-loaded, and keeps the level's chunks as they were.
+pub fn ticking(dim: usize) -> bool {
+    TICKS.with_borrow(|t| t.ticked.contains(&dim) || t.before.contains(&dim))
 }
 
 /// The server tick starts: whether it advances the world (`ServerTickStart`'s `world_running`).
@@ -67,6 +118,7 @@ pub fn open(host: &dyn Host) -> bool {
 /// The world closed (or failed to open): forget all of it.
 pub fn close() {
     RUNNING.set(true);
+    TICKS.set(Ticks::NONE);
     super::kinetics::forget_freeze();
     WORLD.with_borrow_mut(|w| *w = None);
     LEVELS.with_borrow_mut(Vec::clear);

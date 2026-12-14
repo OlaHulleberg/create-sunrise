@@ -123,6 +123,9 @@ pub(crate) fn railway_loaded() -> bool {
     railway_data::loaded()
 }
 
+#[cfg(test)]
+pub(in crate::glue) use railway_data::tests::straight as test_train;
+
 /// A test world has no attachment to read: its railway counts as loaded.
 #[cfg(test)]
 pub(crate) fn mark_railway_loaded() {

@@ -309,6 +309,16 @@ fn diving_boots(host: &mut dyn crate::platform::ClientHost, player: PlayerRef) {
     let _ = e.set_delta_movement(&mut *host, v);
 }
 
+/// A hitter not found by its player tick within two ticks was no player (a mob's hit).
+fn age_hitters() {
+    HITTERS.with_borrow_mut(|h| {
+        h.retain_mut(|(_, age)| {
+            *age += 1;
+            *age <= 2
+        })
+    });
+}
+
 impl Subsystem for Equipment {
     /// `BacktankBlock.useItemOn`: a player not sneaking, with no block in the main hand and
     /// nothing worn on the chest, puts a placed backtank on (`getCloneItemStack`: its air and
@@ -514,16 +524,16 @@ impl Subsystem for Equipment {
         }
     }
 
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        if lv.dim == 0 {
+            age_hitters();
+        }
+    }
+
     /// Before the solve: backtanks with something to do fill (`BacktankBlockEntity.tick`).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        // A hitter not found by its player tick within two ticks was no player (a mob's hit).
         if lv.dim == 0 {
-            HITTERS.with_borrow_mut(|h| {
-                h.retain_mut(|(_, age)| {
-                    *age += 1;
-                    *age <= 2
-                })
-            });
+            age_hitters();
         }
         let dim = lv.dim;
         for (pos, speed) in with_world(|w| w.filling_backtanks(dim)).unwrap_or_default() {
