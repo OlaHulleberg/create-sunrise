@@ -98,6 +98,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:special/thin_checkerboard"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:special/glue"
     },
     {

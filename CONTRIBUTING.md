@@ -25,7 +25,7 @@ and record it in [API_GAPS.md](API_GAPS.md). Create's English UI text
 (`src/generated/resources/assets/create/lang/en_us.json`) is MIT and may be used.
 
 A test in `tools/create-data` (`committed_assets`) allows generated block states and models, item definitions
-that name models by id, the port's connected-texture rules, atlas declarations and shader, and Catnip's placement indicator under
+that name models by id, the port's connected-texture rules, atlas declarations and shaders, and Catnip's placement indicator under
 `create/assets`. When Create's jar is at hand
 (`$CREATE_JAR` or the download cache), it refuses any file under `create/assets` or `create/data` that copies one of
 the jar's assets, byte for byte or as JSON. Code that copies a model's numbers is for review to catch.
@@ -47,7 +47,7 @@ from their sources.
 From `tools/create-data/`, run `cargo run --locked -- registry --out ../../create`. This downloads the pinned jar
 and the pinned `src/generated` tree metadata. The generator matches data to MIT source blobs and writes the converted data and
 omissions, and item definitions naming models the jar has. It also writes the reference-only
-coupling, block atlas, animated tool and connected-texture declarations and the port-owned chain models and shader. `--check`
+coupling, block atlas, animated tool and connected-texture declarations and the port-owned chain models and shaders. `--check`
 compares without writing; `--audit <file>` records the evidence for each item definition accepted or refused.
 For an offline run, supply
 `--jar <pinned jar>` and `--tree <saved GitHub tree JSON>`. `compile` still owns the startup declarations and top-level advancements.

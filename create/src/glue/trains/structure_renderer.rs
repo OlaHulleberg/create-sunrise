@@ -20,7 +20,7 @@
 //! Their display boards' text is drawn in the world each frame, in its alpha
 //! (`submit_carried_boards`).
 
-use super::super::contraptions::actor_draw::{self, Drawing, Motion, Parts, View};
+use super::super::contraptions::actor_draw::{self, Drawing, Motion, View};
 use super::super::contraptions::actors;
 use super::super::contraptions::colliders::{self, Owner};
 use super::super::contraptions::draw::{self, Drawn, Lighting, WorldPose};
@@ -35,7 +35,7 @@ use crate::platform::{
 };
 use create_engine::math::{Mat4, Vec3};
 use create_engine::mounted::{self, Orientation, StorageSync};
-use create_engine::trains::{BogeySize, LocalRange, Slice, block_coord};
+use create_engine::trains::{LocalRange, Slice, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -619,8 +619,17 @@ pub fn client_tick(host: &dyn ClientHost) {
                 }
             };
             if p.range != Some(range) {
+                let carriage = matches!(p.shown.subject, Subject::Carriage { .. });
                 p.blocks = draw::drawn_blocks(host, &p.shown.data, "")
                     .into_iter()
+                    .map(|mut b| {
+                        if carriage && b.create.is_some_and(|(b, _)| super::bogey::is_bogey(b)) {
+                            // `AbstractBogeyBlock.captureBlockEntityForTrain`: the carriage draws
+                            // its bogeys.
+                            b.entity = None;
+                        }
+                        b
+                    })
                     .filter_map(|b| {
                         match range.slice(block_coord(heading, b.at.map(|v| v as i32))) {
                             Slice::Shown => Some(b),
@@ -846,60 +855,8 @@ fn draw_bogey(draw: &mut dyn BlockEntityDrawContext, position: [f64; 3], b: &cli
         .to_degrees();
     draw.rotate_about(UP, quarter as f32, [0.0; 3]);
     draw.level_light();
-    bogey_parts(&mut Drawing(draw), b.size, b.wheel as f32);
+    super::bogey::parts(&mut Drawing(draw), b.size, b.wheel as f32);
     draw.pop();
-}
-
-/// `StandardBogeyRenderer` (`Small`, `Large`): a bogey's parts with its wheels turned `angle`
-/// degrees, posed from its anchor (Create's partials' origin): the two shafts along it, then a
-/// small bogey's frame and wheels a block before and behind, or a large one's two shafts across,
-/// drive, belt, pistons sliding with the wheels, wheels a block up and pins going round on
-/// them. The large bogey's belt texture does not scroll (`shiftUVScrolling`).
-fn bogey_parts(p: &mut dyn Parts, size: BogeySize, angle: f32) {
-    const X: [f32; 3] = [1.0, 0.0, 0.0];
-    const Z: [f32; 3] = [0.0, 0.0, 1.0];
-    for i in [0.0, 1.0] {
-        p.push();
-        p.translate([-0.5, 0.25, -i]);
-        p.rotate_about(Z, angle, [0.5; 3]);
-        p.part("part_shaft", "south");
-        p.pop();
-    }
-    match size {
-        BogeySize::Small => {
-            p.part("part_bogey_frame", "up");
-            for side in [1.0, -1.0] {
-                p.push();
-                p.translate([0.0, 12.0 / 16.0, side]);
-                p.rotate_about(X, angle, [0.0; 3]);
-                p.part("part_bogey_wheel", "up");
-                p.pop();
-            }
-        }
-        BogeySize::Large => {
-            for z in [0.5, -1.5] {
-                p.push();
-                p.translate([-0.5, 0.25, z]);
-                p.rotate_about(X, angle, [0.5; 3]);
-                p.part("part_shaft", "east");
-                p.pop();
-            }
-            p.part("part_bogey_drive", "up");
-            p.part("part_bogey_drive_belt", "up");
-            p.push();
-            p.translate([0.0, 0.0, 0.25 * angle.to_radians().sin()]);
-            p.part("part_bogey_piston", "up");
-            p.pop();
-            p.push();
-            p.translate([0.0, 1.0, 0.0]);
-            p.rotate_about(X, angle, [0.0; 3]);
-            p.part("part_bogey_drive_wheel", "up");
-            p.translate([0.0, 0.25, 0.0]);
-            p.rotate_about(X, -angle, [0.0; 3]);
-            p.part("part_bogey_pin", "up");
-            p.pop();
-        }
-    }
 }
 
 struct Renderer;
@@ -989,8 +946,10 @@ impl EntityRenderer for Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::contraptions::actor_draw::Parts;
     use crate::platform::testing::FakeHost;
     use create_engine::train_controls::Frame;
+    use create_engine::trains::BogeySize;
 
     fn standing(frame: Frame) -> Standing {
         Standing {

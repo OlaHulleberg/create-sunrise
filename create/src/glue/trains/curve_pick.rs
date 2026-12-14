@@ -103,7 +103,7 @@ pub fn chunk_unloaded(chunk: [i32; 2]) {
 
 /// The local player's look (`getViewVector`), from its rotation: the client has no view vector
 /// of its own.
-fn look(host: &dyn ClientHost, entity: crate::platform::EntityRef) -> Option<[f64; 3]> {
+pub(super) fn look(host: &dyn ClientHost, entity: crate::platform::EntityRef) -> Option<[f64; 3]> {
     let [yaw, pitch] = entity.rotation(host)?;
     Some(create_engine::place::look_angle(yaw, pitch))
 }

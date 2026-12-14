@@ -1637,6 +1637,27 @@ fn client_bake(host: &dyn ClientHost, list: &List) -> (Counted, Counted) {
 // ---------------------------------------------------------------------------------------------
 // The overlay
 
+/// A slot of `BlueprintOverlayRenderer.renderOverlay` with its stack (`HOTSLOT_ACTIVE` when
+/// `lit`, else `HOTSLOT`), `count` in place of the stack's own.
+pub(crate) fn overlay_slot(
+    draw: &mut dyn crate::platform::DrawContext,
+    [x, y]: [f32; 2],
+    lit: bool,
+    stack: Option<&ItemStack>,
+    count: Option<&str>,
+) {
+    let v = if lit { 46.0 } else { 68.0 };
+    draw.sprite(
+        "create:gui/widgets",
+        [0.0, v, 22.0, 22.0],
+        [x, y, 22.0, 22.0],
+        None,
+    );
+    if let Some(s) = stack {
+        draw.gui_draw_item_with(s, [x + 3.0, y + 3.0], count);
+    }
+}
+
 /// `TableClothOverlayRenderer.tick` and `BlueprintOverlayRenderer.displayClothShop` /
 /// `renderOverlay`: looking at a shop (not with a clipboard, not at its price tag), the HUD
 /// shows the price (lit while it is set and stock is left beyond the purchases on the list in
@@ -1737,22 +1758,7 @@ pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn crate::platfo
     }
     // The price.
     let affordable = price.is_some() && stock_level > purchases;
-    let slot = |active: bool| {
-        if active {
-            [0.0, 46.0, 22.0, 22.0]
-        } else {
-            [0.0, 68.0, 22.0, 22.0]
-        }
-    };
-    draw.sprite(
-        "create:gui/widgets",
-        slot(affordable),
-        [x, y, 22.0, 22.0],
-        None,
-    );
-    if let Some(p) = &price {
-        draw.gui_draw_item_with(p, [x + 3.0, y + 3.0], None);
-    }
+    overlay_slot(draw, [x, y], affordable, price.as_ref(), None);
     x += 21.0 + 5.0;
     // The arrow.
     if invalid {
@@ -1775,11 +1781,8 @@ pub(super) fn render_overlay(host: &dyn ClientHost, draw: &mut dyn crate::platfo
     let mut results = Vec::new();
     for (k, n) in &shop.order {
         let lit = !invalid && stock_level > purchases;
-        draw.sprite("create:gui/widgets", slot(lit), [x, y, 22.0, 22.0], None);
         let stack = body::with_count(&k.0, *n);
-        if let Some(s) = &stack {
-            draw.gui_draw_item_with(s, [x + 3.0, y + 3.0], None);
-        }
+        overlay_slot(draw, [x, y], lit, stack.as_ref(), None);
         results.push(stack);
         x += 21.0;
     }
@@ -1891,13 +1894,6 @@ fn checkout_overlay(
         [mid - 48.0, y - 19.0, 96.0, 46.0],
         None,
     );
-    let slot = |active: bool| {
-        if active {
-            [0.0, 46.0, 22.0, 22.0]
-        } else {
-            [0.0, 68.0, 22.0, 22.0]
-        }
-    };
     for (s, n) in &cost {
         // `canAfford`: the same item and components, enough of it in the inventory.
         let have: i32 = inventory
@@ -1906,11 +1902,9 @@ fn checkout_overlay(
             .map(|i| i.count() as i32)
             .sum();
         let afford = have >= *n;
-        draw.sprite("create:gui/widgets", slot(afford), [x, y, 22.0, 22.0], None);
-        if let Some(st) = body::with_count(s, (*n).max(1) as u32) {
-            let count = (!afford).then(|| format!("\u{a7}6{n}"));
-            draw.gui_draw_item_with(&st, [x + 3.0, y + 3.0], count.as_deref());
-        }
+        let count = (!afford).then(|| format!("\u{a7}6{n}"));
+        let stack = body::with_count(s, (*n).max(1) as u32);
+        overlay_slot(draw, [x, y], afford, stack.as_ref(), count.as_deref());
         x += 21.0;
     }
     x += 5.0;
@@ -1932,15 +1926,8 @@ fn checkout_overlay(
     }
     x += 25.0;
     for (s, n) in &order {
-        draw.sprite(
-            "create:gui/widgets",
-            slot(!invalid),
-            [x, y, 22.0, 22.0],
-            None,
-        );
-        if let Some(st) = body::with_count(s, (*n).max(1) as u32) {
-            draw.gui_draw_item_with(&st, [x + 3.0, y + 3.0], None);
-        }
+        let stack = body::with_count(s, (*n).max(1) as u32);
+        overlay_slot(draw, [x, y], !invalid, stack.as_ref(), None);
         x += 21.0;
     }
 }

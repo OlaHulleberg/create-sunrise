@@ -15,6 +15,8 @@ use crate::platform::{
 pub enum Textured {
     /// `AllSpecialTextures.CHECKERED`: the worldshaper's and other outlines' faces.
     Checkered,
+    /// `AllSpecialTextures.THIN_CHECKERED`: the ground a track's second end could go on.
+    ThinCheckered,
     /// `AllSpecialTextures.GLUE`: super glue areas' faces.
     Glue,
     /// `AllIcons.ICON_ATLAS` (`textures/gui/icons.png`): value boxes' frames and icons.
@@ -30,8 +32,9 @@ pub enum Textured {
 }
 
 impl Textured {
-    const ALL: [Textured; 7] = [
+    const ALL: [Textured; 8] = [
         Textured::Checkered,
+        Textured::ThinCheckered,
         Textured::Glue,
         Textured::Icons,
         Textured::LinkGlow,
@@ -43,6 +46,7 @@ impl Textured {
     fn id(self) -> &'static str {
         match self {
             Textured::Checkered => "create:checkered",
+            Textured::ThinCheckered => "create:thin_checkered",
             Textured::Glue => "create:glue",
             Textured::Icons => "create:icons",
             Textured::LinkGlow => "create:link_glow",
@@ -55,6 +59,7 @@ impl Textured {
     fn sprite(self) -> &'static str {
         match self {
             Textured::Checkered => "create:special/checkerboard",
+            Textured::ThinCheckered => "create:special/thin_checkerboard",
             Textured::Glue => "create:special/glue",
             Textured::Icons => "create:gui/icons",
             Textured::LinkGlow => "create:block/link_details",
@@ -72,6 +77,16 @@ impl Textured {
             _ => PipelineBlend::Translucent,
         }
     }
+}
+
+/// Untextured quads in their own colour (`PonderRenderTypes.outlineSolid`), drawn in the order they
+/// are submitted in with the textured ones.
+const SOLID: &str = "create:solid";
+
+/// The pipeline of untextured quads, None when the current resources couldn't build it.
+pub fn solid(host: &dyn ClientHost) -> Option<RenderPipelineRef> {
+    let id = Identifier::parse(SOLID).ok()?;
+    host.render_assets().render_pipeline(&id).ok()
 }
 
 /// The sprite count in Create's `steam_jet` particle, which the registry's block atlas stitches.
@@ -114,6 +129,16 @@ pub fn register(event: &mut RegisterRenderPipelinesEvent<'_>) {
             RenderPipeline::new(id, shader.clone(), t.blend(), WorldDepth::Tested)
                 .vertex_shader(vertex.clone())
                 .textured(PipelineTexture::Sprite(sprite))
+                .optional(),
+        );
+    }
+    if let (Ok(id), Ok(fragment)) = (
+        Identifier::parse(SOLID),
+        Identifier::parse("create:core/solid"),
+    ) {
+        event.register(
+            RenderPipeline::new(id, fragment, PipelineBlend::Translucent, WorldDepth::Tested)
+                .vertex_shader(vertex.clone())
                 .optional(),
         );
     }

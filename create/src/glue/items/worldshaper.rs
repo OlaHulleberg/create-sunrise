@@ -583,7 +583,7 @@ type Corners = [[f64; 3]; 4];
 /// The faces between a member and a non-member, and the edges of those faces that don't run on
 /// into a flat continuation of the same face; each face's corners with their texture
 /// coordinates (`(0, 0)` at the face's first corner).
-fn cluster(cells: &[[i32; 3]]) -> (Vec<WorldLine>, Vec<Corners>, Vec<[[f32; 2]; 4]>) {
+pub(crate) fn cluster(cells: &[[i32; 3]]) -> (Vec<WorldLine>, Vec<Corners>, Vec<[[f32; 2]; 4]>) {
     let set: HashSet<[i32; 3]> = cells.iter().copied().collect();
     let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     let exposed = |p: [i32; 3], d: Dir| set.contains(&p) && !set.contains(&add(p, d.offset()));

@@ -64,6 +64,8 @@ pub trait Parts {
     /// Turns what comes next `degrees` about `axis` through `pivot` (counterclockwise seen from
     /// the axis' positive end).
     fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, pivot: [f32; 3]);
+    /// Scales what comes next about the pose's origin.
+    fn scale(&mut self, by: f32);
     /// Partial `name` (`part_*`) in its state facing `facing`.
     fn part(&mut self, name: &str, facing: &'static str);
 }
@@ -83,6 +85,9 @@ impl Parts for Drawing<'_> {
     }
     fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, pivot: [f32; 3]) {
         self.0.rotate_about(axis, degrees, pivot);
+    }
+    fn scale(&mut self, by: f32) {
+        self.0.scale([by; 3]);
     }
     fn part(&mut self, name: &str, facing: &'static str) {
         if let Some(key) = states::partial(name) {
@@ -174,6 +179,8 @@ impl Parts for Poses {
             t: [0, 1, 2].map(|i| p.t[i] + d[i]),
         });
     }
+    /// A [`Pose`] is rigid: only how parts are turned and placed is recorded.
+    fn scale(&mut self, _: f32) {}
     fn part(&mut self, name: &str, facing: &'static str) {
         let now = self.now();
         self.out.push((name.to_owned(), facing, now));

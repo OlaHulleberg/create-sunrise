@@ -36,7 +36,7 @@ mod symmetry;
 pub(crate) use symmetry::obstructed;
 mod symmetry_screen;
 mod tooltip;
-mod worldshaper;
+pub(crate) mod worldshaper;
 mod worldshaper_screen;
 pub(crate) mod wrench;
 
