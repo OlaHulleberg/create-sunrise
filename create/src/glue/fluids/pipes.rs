@@ -520,7 +520,7 @@ pub(super) fn tick_boilers(lv: &mut ServerLevel<'_>) {
     for (tank, width) in with_world(|w| w.take_heat_checks(dim)).unwrap_or_default() {
         // `updateTemperature`: every block under the tank's bottom layer.
         let w = i32::from(width);
-        let heats: Vec<i32> = (0..w)
+        let heats: Vec<f32> = (0..w)
             .flat_map(|x| (0..w).map(move |z| (x, z)))
             .map(|(x, z)| boiler_heater(lv, [tank[0] + x, tank[1] - 1, tank[2] + z]))
             .collect();
@@ -584,16 +584,21 @@ pub(crate) fn cells_taken_under_tanks(
     });
 }
 
-/// `BoilerHeater.findHeat` under a boiler: a blaze burner by its heat (`BoilerHeaters
-/// .blazeBurner`), another block in `create:passive_boiler_heaters` passive unless it is out
-/// (`BoilerHeaters.passive`: an unlit campfire), anything else none.
-fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> i32 {
+/// `BoilerHeater.findHeat` under a boiler (`SimpleRegistry.get`: a block's own registration,
+/// then the providers): a block another mod registered as a heater by what it says, Create's
+/// blaze burner by its heat (`BoilerHeaters.blazeBurner`), another block in
+/// `create:passive_boiler_heaters` passive unless it is out (`BoilerHeaters.passive`: an unlit
+/// campfire), anything else none.
+fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> f32 {
     use create_engine::steam;
+    if let Some(heat) = super::heaters::registered_heat(lv, p) {
+        return heat;
+    }
     if let Some((Block::BlazeBurner, info)) = info_at(lv, p) {
-        return info.heat.map_or(steam::NO_HEAT, steam::blaze_burner_heat);
+        return info.heat.map_or(steam::NO_HEAT, steam::blaze_burner_heat) as f32;
     }
     let Some(state) = lv.block_state(p) else {
-        return steam::NO_HEAT;
+        return steam::NO_HEAT as f32;
     };
     if crate::glue::block_in_tag(
         lv.host.tags(),
@@ -601,7 +606,7 @@ fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> i32 {
         "create:passive_boiler_heaters",
     ) != Some(true)
     {
-        return steam::NO_HEAT;
+        return steam::NO_HEAT as f32;
     }
     // `BlockHelper.isNotUnheated`: an unlit campfire, or a `blaze` property of `none`, is no
     // heater.
@@ -616,7 +621,7 @@ fn boiler_heater(lv: &ServerLevel<'_>, p: [i32; 3]) -> i32 {
         } else {
             None
         };
-    steam::passive_heat(create_engine::basin::not_unheated(campfire_lit, blaze))
+    steam::passive_heat(create_engine::basin::not_unheated(campfire_lit, blaze)) as f32
 }
 
 /// Tank blocks whose tank formed, split or became a boiler take its `top`, `bottom` and window
@@ -712,26 +717,32 @@ pub(in crate::glue) mod tests {
         ]);
         let p = [0, 64, 0];
         s.place(p, "mymod:heater[blaze=kindled]");
-        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT as f32);
         s.tag_block(
             "create:passive_boiler_heaters",
             "mymod:heater[blaze=kindled]",
         );
-        assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
+        assert_eq!(
+            super::boiler_heater(&s.level(), p),
+            steam::PASSIVE_HEAT as f32
+        );
         s.place(p, "mymod:heater[blaze=none]");
-        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT as f32);
 
         s.place(p, "mymod:campfire[lit=false]");
         s.tag_block("create:passive_boiler_heaters", "mymod:campfire[lit=false]");
         assert_eq!(
             super::boiler_heater(&s.level(), p),
-            steam::PASSIVE_HEAT,
+            steam::PASSIVE_HEAT as f32,
             "lit is read only on a campfire"
         );
         s.tag_block("minecraft:campfires", "mymod:campfire[lit=false]");
-        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT);
+        assert_eq!(super::boiler_heater(&s.level(), p), steam::NO_HEAT as f32);
         s.place(p, "mymod:campfire[lit=true]");
-        assert_eq!(super::boiler_heater(&s.level(), p), steam::PASSIVE_HEAT);
+        assert_eq!(
+            super::boiler_heater(&s.level(), p),
+            steam::PASSIVE_HEAT as f32
+        );
     }
 
     const TANK: &str = "create:fluid_tank[bottom=true,shape=window,top=true]";
@@ -835,6 +846,70 @@ pub(in crate::glue) mod tests {
                     assert_eq!(asked, Some(true));
                     super::tick_boilers(&mut s.level());
                     assert_eq!(s.blocks[&copper_at], copper);
+                });
+            },
+        );
+    }
+
+    const HEATER_LIT: &str = "mymod:test_heater[blaze=seething,lit=true]";
+    const HEATER_OUT: &str = "mymod:test_heater[blaze=none,lit=false]";
+    const TAGGED: &str = "mymod:test_hot_plate[lit=true]";
+    const TAGGED_OUT: &str = "mymod:test_hot_plate[lit=false]";
+
+    /// The game's own blocks the test places.
+    fn heater_blocks(r: &mut dyn crate::platform::Registrar) {
+        r.block_key("mymod:test_heater");
+        r.block_key("mymod:test_hot_plate");
+    }
+
+    /// Reads its position too: 3 at the first block, else what Create's burner rule gives.
+    fn test_heater(q: &crate::api::boiler::HeaterQuery<'_>) -> f32 {
+        if q.pos() == [0, 63, 0] {
+            return 3.0;
+        }
+        crate::api::boiler::blaze_burner(q)
+    }
+
+    /// `BoilerHeater.findHeat`: a block another mod registered is asked with its state and
+    /// position, before the `create:passive_boiler_heaters` tag it is also in, and a tagged block
+    /// nobody registered stays passive unless it is out (`BlockHelper.isNotUnheated`).
+    #[test]
+    fn a_registered_heater_is_asked_before_the_passive_tag() {
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_registered_heater_is_asked_before_the_passive_tag",
+            || {
+                let extra = [
+                    (HEATER_LIT, 0),
+                    (HEATER_OUT, 1),
+                    (TAGGED, 0),
+                    (TAGGED_OUT, 1),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, heater_blocks);
+                s.tag_block("create:passive_boiler_heaters", HEATER_LIT);
+                s.tag_block("create:passive_boiler_heaters", TAGGED);
+                with_test_world(world, || {
+                    let heat = |s: &mut TestServer, at: [i32; 3], state: &str| {
+                        let state = s.state(state);
+                        assert!(s.level().set_state(at, state, update_all()));
+                        super::boiler_heater(&s.level(), at)
+                    };
+                    // Tagged and not registered: passive while lit, none once out.
+                    assert_eq!(heat(&mut s, [1, 63, 0], HEATER_LIT), 0.0);
+                    assert_eq!(heat(&mut s, [1, 63, 0], HEATER_OUT), -1.0);
+                    crate::api::boiler::register_heater("mymod:test_heater", test_heater).unwrap();
+                    assert_eq!(heat(&mut s, [0, 63, 0], HEATER_LIT), 3.0);
+                    assert_eq!(heat(&mut s, [1, 63, 0], HEATER_LIT), 2.0, "seething");
+                    assert_eq!(heat(&mut s, [1, 63, 0], HEATER_OUT), -1.0, "no blaze");
+                    assert_eq!(heat(&mut s, [2, 63, 0], TAGGED), 0.0);
+                    assert_eq!(
+                        heat(&mut s, [2, 63, 0], TAGGED_OUT),
+                        0.0,
+                        "lit is read only on a campfire"
+                    );
+                    s.tag_block("minecraft:campfires", TAGGED_OUT);
+                    assert_eq!(heat(&mut s, [4, 63, 0], TAGGED_OUT), -1.0);
+                    // Air, the fill of the test level, is no heater.
+                    assert_eq!(super::boiler_heater(&s.level(), [3, 63, 0]), -1.0);
                 });
             },
         );
