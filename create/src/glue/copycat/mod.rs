@@ -105,6 +105,11 @@ fn with<R>(dim: usize, f: impl FnOnce(&mut Dim) -> R) -> R {
     COPYCATS.with_borrow_mut(|d| f(d.entry(dim).or_default()))
 }
 
+/// `CopycatBlockEntity.getMaterial` of the copycat at `pos`; None for the copycat base.
+pub(crate) fn material_at(dim: usize, pos: [i32; 3]) -> Option<BlockState> {
+    with(dim, |d| d.copycats.get(&pos).and_then(|c| c.material))
+}
+
 fn shown(dim: usize, pos: [i32; 3]) {
     with(dim, |d| d.shown.push(pos));
 }
@@ -497,7 +502,7 @@ fn tick(lv: &mut ServerLevel<'_>) {
 
 /// The `CopycatSpecialCases` of the copycat material at `pos`, if it holds one.
 fn special_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Special> {
-    let material = with(lv.dim, |d| d.copycats.get(&pos).and_then(|c| c.material))?;
+    let material = material_at(lv.dim, pos)?;
     body::candidate(&*lv.host, lv.level, material, pos)
         .as_ref()
         .map(Special::of)
@@ -536,7 +541,7 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let material = with(lv.dim, |d| d.copycats.get(&pos).and_then(|c| c.material));
+    let material = material_at(lv.dim, pos);
     let special = special_at(lv, pos);
     let text = material
         .and_then(|m| lv.host.block_state_string(m))
@@ -564,10 +569,10 @@ fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// `CopycatBlockEntity.setMaterial`: a new block takes the orientation of a neighbour copycat
 /// of the same state already showing that block; then clients are told.
-fn set_material(lv: &mut ServerLevel<'_>, pos: [i32; 3], material: BlockState) {
+pub(crate) fn set_material(lv: &mut ServerLevel<'_>, pos: [i32; 3], material: BlockState) {
     let dim = lv.dim;
     let own = lv.block_state(pos);
-    let current = with(dim, |d| d.copycats.get(&pos).and_then(|c| c.material));
+    let current = material_at(dim, pos);
     let mut material = material;
     if current.map(BlockState::block) != Some(material.block()) {
         for side in Dir::ALL {
@@ -576,7 +581,7 @@ fn set_material(lv: &mut ServerLevel<'_>, pos: [i32; 3], material: BlockState) {
             if lv.block_state(n) != own {
                 continue;
             }
-            let other = with(dim, |d| d.copycats.get(&n).and_then(|c| c.material));
+            let other = material_at(dim, n);
             if let Some(other) = other
                 && other.block() == material.block()
             {

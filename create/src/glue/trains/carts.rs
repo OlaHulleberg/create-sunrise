@@ -36,12 +36,12 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
-    BlockPart, BlockState, ClientHost, CodecContext, Compound, EntityInteractEvent,
-    EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid, Flow,
-    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
-    HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, MinecartPassEvent, Registrar,
-    RegistrationContext, RemovalReason, ServerHost, SoundSource, SpawnBody,
-    SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
+    BlockPart, BlockState, CanFitInsideContainerItemsEvent, ClientHost, CodecContext, Compound,
+    EntityInteractEvent, EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid,
+    Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
+    HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext,
+    MinecartPassEvent, Registrar, RegistrationContext, RemovalReason, ServerHost, SoundSource,
+    SpawnBody, SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::cart::{self, Assembler, RailType};
@@ -2576,6 +2576,15 @@ struct ContraptionItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for ContraptionItem {
+    /// `canFitInsideContainerItems`: `minecartContraptionInContainers`, false by default.
+    fn can_fit_inside_container_items(
+        &self,
+        _: &dyn LoopContext,
+        event: &mut CanFitInsideContainerItemsEvent<'_>,
+    ) {
+        event.fits = false;
+    }
+
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
             return None;
@@ -2592,6 +2601,16 @@ impl ItemPart for ContraptionItem {
         let Some((shape, ..)) = rail_at(&lv, event.pos) else {
             return Some(InteractionResult::Fail);
         };
+        let on = match item_contraption(event.stack) {
+            Some(c) => Some(contraption_of(&*lv.host, &c, |name| {
+                super::car_of_text(&*lv.host, name)
+            })),
+            None => None,
+        };
+        if matches!(on, Some(None)) {
+            return Some(InteractionResult::Fail);
+        }
+        let on = on.flatten();
         let yaw = player.entity().rotation(&*lv.host).map_or(0.0, |r| r[0]);
         let facing = create_engine::place::horizontal_direction(yaw);
         let at = mounted::placed_cart(event.pos, Some(shape));
@@ -2604,11 +2623,11 @@ impl ItemPart for ContraptionItem {
             ]),
         );
         let entity = lv.level.summon(&mut *lv.host, kind, at, nbt).ok()??;
+        if let Ok(Some(name)) = event.stack.custom_name(&*lv.host) {
+            let _ = entity.set_custom_name(lv.host, Some(name));
+        }
         let nc = Cart::read(lv.host, entity)?;
         let dim = lv.dim;
-        let on = item_contraption(event.stack).and_then(|c| {
-            contraption_of(&*lv.host, &c, |name| super::car_of_text(&*lv.host, name))
-        });
         let rider = if let Some(mut on) = on {
             let Some(rider) = board_contraption(&mut lv, &nc) else {
                 entity.discard(lv.host);
@@ -2651,8 +2670,132 @@ impl ItemPart for ContraptionItem {
     }
 }
 
-/// A coupling on a cart (`MinecartCouplingItem`), or a wrench removing both links in
-/// `onWrenchInteractOnMinecart`. Packing a rider into an item needs a checked inventory give.
+/// `MinecartContraptionItem.create`: `item` holding the structure `on`, named as its cart is.
+fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Option<ItemStack> {
+    let mut data = encode_payload(
+        on,
+        |id| super::car_text(host, id),
+        |item| Some(item.name(host)),
+    );
+    data.remove(&"Cart".into());
+    let mut stack = item_stack(host, item, 1)?;
+    let entry = (mounted::DATA_KEY, Some(Tag::Compound(data)));
+    crate::glue::items::set_custom(&mut stack, &[entry]);
+    stack.set_custom_name(host, name.as_ref()).ok()?;
+    Some(stack)
+}
+
+/// `ContraptionPickupLimiting.isTooLargeForPickup`: whether a client would refuse to read `stack`.
+fn too_large(host: &dyn Host, stack: &ItemStack) -> bool {
+    stack
+        .to_nbt(host)
+        .and_then(|nbt| Tag::Compound(nbt).to_network_bytes().ok())
+        .is_none_or(|bytes| {
+            Tag::from_network_bytes(&bytes, Some(mounted::PICKUP_NBT_LIMIT)).is_err()
+        })
+}
+
+/// The structure leaves `rider` as `give` hands over its item: both, or neither.
+fn hand_over(
+    host: &mut dyn ServerHost,
+    rider: EntityRef,
+    give: impl FnOnce(&mut dyn ServerHost) -> bool,
+) -> bool {
+    let Some(keys) = keys() else {
+        return false;
+    };
+    let holder = Holder::Entity(rider.id());
+    let result = host.transaction(|host, _| {
+        let payload = keys.payload.remove(host, holder).map_err(|_| ())?;
+        keys.motion.remove(host, holder).map_err(|_| ())?;
+        // Last: a stack thrown at the player can't be taken back.
+        (payload.is_some() && give(host)).then_some(()).ok_or(())
+    });
+    result.is_ok()
+}
+
+/// `wrenchCanBeUsedToPickUpMinecartContraptions`: an uncoupled cart and its contraption become
+/// its item. None when nothing was picked up, and the click goes on.
+fn pick_up(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    nc: &Cart,
+) -> Option<InteractionResult> {
+    match take_up(lv, nc, |host, stack| {
+        crate::glue::items::place_back(host, player, stack)
+    }) {
+        Ok(blocks) => {
+            if mounted::pickup_awards(blocks) {
+                crate::glue::advancements::award(lv.host, player, "cart_pickup");
+            }
+            Some(InteractionResult::SuccessServer)
+        }
+        Err(message) => {
+            if let Some(key) = message {
+                let mut red = crate::platform::text::TextStyle::default();
+                red.color = Some("red".into());
+                let line = Text::translate(key, Vec::new()).with_style(red);
+                super::action_bar(lv.host, player, line);
+            }
+            None
+        }
+    }
+}
+
+/// The contraption of `nc` as an item to `give`, its cart and rider gone, and how many blocks it
+/// has; or the message it is refused with, if any, the cart left as it was.
+fn take_up(
+    lv: &mut ServerLevel<'_>,
+    nc: &Cart,
+    give: impl FnOnce(&mut dyn ServerHost, ItemStack) -> bool,
+) -> Result<usize, Option<&'static str>> {
+    use crate::glue::contraptions::{actors, moving_seats};
+    let item = cart::contraption_item(&nc.kind).ok_or(None)?;
+    if nc.entity.is_alive(&*lv.host) != Some(true) || actors::on_minecart() {
+        return Err(None);
+    }
+    let rider = rider_of(lv, nc).ok_or(None)?;
+    let before = payload(lv.host, rider)
+        .filter(|on| on.cart == nc.uuid && on.link.is_none())
+        .ok_or(None)?;
+    if before.m.blocks.iter().any(|(_, state)| {
+        super::car_text(&*lv.host, *state)
+            .is_some_and(|s| create_engine::movement_checks::no_pickup(states::split(&s).0))
+    }) {
+        return Err(Some(mounted::ILLEGAL_PICKUP));
+    }
+    let mut on = (*before).clone();
+    reclaim_lent(lv, &mut on);
+    let key = held_key(on.cart);
+    actors::lend_storage(lv.dim, key, on.storage);
+    actors::storage_from_nbt(lv, key, on.held.as_ref());
+    actors::stop(lv, key, &mut on.carried);
+    on.storage = actors::lent_back(lv.dim, key);
+    on.held = actors::held_to_nbt(lv, key);
+    let on = Arc::new(on);
+    if !save_rider(lv.host, rider, on.clone()) {
+        return Err(None);
+    }
+    let name = nc.entity.custom_name(&*lv.host).ok().flatten();
+    let stack = packed(&*lv.host, item, &on, name).ok_or(None)?;
+    if too_large(&*lv.host, &stack) {
+        return Err(Some(mounted::TOO_BIG));
+    }
+    if !hand_over(lv.host, rider, |host| give(host, stack)) {
+        return Err(None);
+    }
+    CARTS.with_borrow_mut(|c| {
+        c.known.remove(&nc.uuid);
+    });
+    moving_seats::gone(lv, colliders::Owner::Cart(nc.entity.id()));
+    rider.stop_riding(lv.host);
+    rider.remove(lv.host, RemovalReason::Discarded);
+    nc.entity.discard(lv.host);
+    Ok(on.m.blocks.len())
+}
+
+/// A coupling on a cart (`MinecartCouplingItem`), or a wrench on one: both links go
+/// (`onWrenchInteractOnMinecart`), or an uncoupled cart is picked up with its contraption.
 fn interact_entity(
     host: &mut dyn ServerHost,
     event: &mut EntityInteractEvent<'_>,
@@ -2693,7 +2836,7 @@ fn interact_entity(
         false
     };
     if ordinary.is_none() && !contraption {
-        return None;
+        return pick_up(&mut lv, player, &nc);
     }
     status(lv.host, Some(player), coupling::REMOVED);
     if let Some(items) = ordinary.filter(|&items| items > 0)
@@ -3554,7 +3697,7 @@ mod tests {
     use super::super::test_server::{
         AIR, ASSEMBLER, ASSEMBLER_EAST_WEST, ASSEMBLER_EAST_WEST_BACKWARDS, ASSEMBLER_NORTH_SOUTH,
         BARREL, BELT, COAL, CONTROLLER_RAIL, CONTROLLER_RAIL_TURNED, DEPLOYER, MINECART, ROLLER,
-        STONE, TestServer, isolated_assembly,
+        SPAWNER, STONE, TestServer, isolated_assembly,
     };
     use create_engine::actors::{Kind, RollerSettings, RollingMode};
 
@@ -4772,6 +4915,179 @@ mod tests {
                     assert_eq!(s.removed, [(rider, RemovalReason::Discarded)]);
                     assert_eq!(s.mounted, None);
                 });
+            },
+        );
+    }
+
+    const ITEM: &str = "create:minecart_contraption";
+
+    /// A cart on a contraption of one block (`block`) with three diamonds, glue and a kind of
+    /// actor turned off, then `then` with the cart and its rider.
+    fn riding(block: &'static str, then: impl FnOnce(&mut TestServer, Cart, EntityRef)) {
+        let extra = [(SPAWNER, 0)];
+        let (mut s, world) =
+            TestServer::with_extra_states(&[[0.5, 64.0, 0.5]], &extra, register_attachments);
+        let nc = cart(&s, 0);
+        s.place(ASSEMBLER_POS, ASSEMBLER);
+        s.place([0, 65, 0], block);
+        let diamond = s
+            .item_key(&Identifier::parse("minecraft:diamond").unwrap())
+            .unwrap();
+        with_test_world(world, || {
+            assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+            let rider = s.rider.expect("assembly must spawn a rider");
+            let mut on = (*payload(&mut s, rider).unwrap()).clone();
+            on.storage = vec![(
+                [0, 1, 0],
+                vec![None, Some(ItemStack::new(diamond, 3).unwrap())].into(),
+            )];
+            on.glue = vec![Glue::span([0, 1, 0], [1, 2, 3])];
+            on.carried.disabled = vec![Some("create:mechanical_drill".into())];
+            assert!(save_rider(&mut s, rider, Arc::new(on)));
+            then(&mut s, nc, rider);
+        });
+    }
+
+    #[test]
+    fn a_picked_up_cart_is_one_item_holding_what_it_carried() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_picked_up_cart_is_one_item_holding_what_it_carried",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let on = payload(s, rider).unwrap();
+                    let mut got = Vec::new();
+                    let taken = take_up(&mut s.level(), &nc, |_, stack| {
+                        got.push(stack);
+                        true
+                    });
+                    assert_eq!(taken, Ok(on.m.blocks.len()));
+                    assert!(payload(s, rider).is_none(), "no second copy");
+                    let gone = s.removed.iter().map(|(e, _)| *e).collect::<Vec<_>>();
+                    assert_eq!(gone, [rider, nc.entity]);
+                    assert!(s.dropped.is_empty());
+                    // A second click, or a second player's: the record of the cart is still at
+                    // hand, and nothing is given.
+                    let again = take_up(&mut s.level(), &nc, |_, _| panic!("given twice"));
+                    assert_eq!(again, Err(None));
+                    assert!(!hand_over(s, rider, |_| panic!("given twice")));
+
+                    let [stack] = &got[..] else { panic!("{got:?}") };
+                    assert_eq!((stack.item().name(s), stack.count()), (ITEM.into(), 1));
+                    let data = item_contraption(stack).unwrap();
+                    for key in ["Cart", "Main", "Connected", "Length"] {
+                        assert!(get(&data, key).is_none(), "{key}");
+                    }
+                    let back =
+                        contraption_of(s, &data, |n| super::super::car_of_text(s, n)).unwrap();
+                    assert_eq!(back.m.blocks, on.m.blocks);
+                    assert_eq!((back.m.mode, back.m.initial), (on.m.mode, on.m.initial));
+                    assert_eq!(back.storage, on.storage);
+                    assert_eq!(back.glue, on.glue);
+                    assert_eq!(back.held, on.held);
+                    assert_eq!(back.carried.disabled, on.carried.disabled);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_whose_item_is_not_taken_keeps_everything() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_whose_item_is_not_taken_keeps_everything",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let on = payload(s, rider).unwrap();
+                    assert_eq!(take_up(&mut s.level(), &nc, |_, _| false), Err(None));
+                    assert_eq!(payload(s, rider).as_deref(), Some(&*on));
+                    assert!(s.removed.is_empty() && s.mounted.is_some());
+                    assert_eq!(rider_of(&s.level(), &nc), Some(rider));
+                    assert!(take_up(&mut s.level(), &nc, |_, _| true).is_ok());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_carrying_a_spawner_is_not_picked_up() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_carrying_a_spawner_is_not_picked_up",
+            || {
+                riding(SPAWNER, |s, nc, rider| {
+                    let refused = take_up(&mut s.level(), &nc, |_, _| panic!("given"));
+                    assert_eq!(refused, Err(Some(mounted::ILLEGAL_PICKUP)));
+                    assert!(payload(s, rider).is_some() && s.removed.is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_coupled_cart_is_not_picked_up() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_coupled_cart_is_not_picked_up",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    let mut on = (*payload(s, rider).unwrap()).clone();
+                    on.link = Some(coupling::Link {
+                        main: nc.uuid,
+                        connected: 21,
+                        length: 2.0,
+                        contraption: true,
+                    });
+                    assert!(save_rider(s, rider, Arc::new(on)));
+                    let refused = take_up(&mut s.level(), &nc, |_, _| panic!("given"));
+                    assert_eq!(refused, Err(None));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_a_client_could_not_read_is_not_made() {
+        isolated_assembly(
+            "glue::trains::carts::tests::an_item_a_client_could_not_read_is_not_made",
+            || {
+                riding(STONE, |s, nc, rider| {
+                    for (bytes, fits) in [(2_100_000, false), (2_000_000, true)] {
+                        let mut on = (*payload(s, rider).unwrap()).clone();
+                        let stack = on.storage[0].1[1].as_mut().unwrap();
+                        let big = Tag::ByteArray(vec![0; bytes]);
+                        crate::glue::items::set_custom(stack, &[("big", Some(big))]);
+                        let on = Arc::new(on);
+                        assert!(save_rider(s, rider, on.clone()));
+                        let taken = take_up(&mut s.level(), &nc, |_, _| fits);
+                        if fits {
+                            assert_eq!(taken, Ok(on.m.blocks.len()));
+                        } else {
+                            assert_eq!(taken, Err(Some(mounted::TOO_BIG)));
+                            assert_eq!(payload(s, rider), Some(on));
+                            assert!(s.removed.is_empty());
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_item_with_no_room_for_it_is_thrown_at_the_player() {
+        isolated_assembly(
+            "glue::trains::carts::tests::an_item_with_no_room_for_it_is_thrown_at_the_player",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                s.fake.join(7, 70);
+                let player = PlayersHost::player(&s, 7).unwrap();
+                let item = s.stack_of(ITEM, 1);
+                assert!(crate::glue::items::place_back(&mut s, player, item.clone()));
+                let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
+                assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 1);
+                let diamond = s.stack_of("minecraft:diamond", 64);
+                let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
+                *slots = (0..36).map(|i| (i, diamond.clone())).collect();
+                assert!(crate::glue::items::place_back(&mut s, player, item));
+                assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [1]);
+                let slots = &s.fake.players.get_mut(7).unwrap().slots;
+                assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 36 * 64);
             },
         );
     }

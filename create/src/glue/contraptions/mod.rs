@@ -141,6 +141,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 pub use super::kinetics::dir_name;
+pub(crate) use bearings::bearing_wrenched;
 pub(crate) use lifts::{contact_floor, contact_wrenched};
 
 pub struct Contraptions;
@@ -1281,10 +1282,22 @@ fn sail_facing(name: &str, props: &[(String, String)]) -> Option<Dir> {
         .flatten()
 }
 
-pub(super) fn count_sails(host: &dyn Host, blocks: &[Cell]) -> u32 {
-    let sails = blocks.iter().filter(|(_, state)| {
-        name_props(host, *state).is_some_and(|(name, props)| sail_facing(&name, &props).is_some())
-    });
+/// `BearingContraption.addBlock`: whether the block `state` at `p` counts as a sail
+/// (`create:windmill_sails`), a copycat panel by its material (`getSailBlock`).
+fn is_sail(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> bool {
+    let sail = if state.block() == states::key(Block::CopycatPanel) {
+        crate::glue::copycat::material_at(lv.dim, p)
+    } else {
+        Some(state)
+    };
+    sail.is_some_and(|s| in_tag(&*lv.host, s, "create:windmill_sails"))
+}
+
+/// How many of the cells `refused`, which stayed standing, are sails.
+pub(super) fn sails_standing(lv: &ServerLevel<'_>, refused: &HashSet<[i32; 3]>) -> u32 {
+    let sails = refused
+        .iter()
+        .filter(|p| lv.block_state(**p).is_some_and(|s| is_sail(lv, **p, s)));
     sails.count() as u32
 }
 
@@ -1392,6 +1405,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     let chassis = chassis::chassis_of(&name, &props, || chassis::range_at(lv.dim, p));
     Some(Found {
         state: num(captured(&*lv.host, state)),
+        sail: is_sail(lv, p, state),
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
@@ -2278,6 +2292,38 @@ mod tests {
                     assert_eq!(blocks, [([0, 0, 0], stone)]);
                     assert_eq!(lv.block_name(stone_at).as_deref(), Some(AIR));
                     assert_eq!(lv.block_name(barrel_at).as_deref(), Some(BARREL));
+                });
+            },
+        );
+    }
+
+    /// `BearingContraption.addBlock`: the tag decides, a copycat panel's material for the panel.
+    #[test]
+    fn wool_and_a_panel_holding_wool_count_as_sails() {
+        use crate::glue::trains::test_server::{STONE, TestServer, WOOL, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const PANEL: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+
+        isolated_assembly(
+            "glue::contraptions::tests::wool_and_a_panel_holding_wool_count_as_sails",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(WOOL, 0), (PANEL, 0)], |_| {});
+                s.tag_block("create:windmill_sails", WOOL);
+                let [wool, held, empty, stone] = [0, 1, 2, 3].map(|x| [10 + x, 64, 20]);
+                for (p, name) in [(wool, WOOL), (held, PANEL), (empty, PANEL), (stone, STONE)] {
+                    s.place(p, name);
+                }
+                let material = s.state(WOOL);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    crate::glue::copycat::set_material(&mut lv, held, material);
+                    for (p, sail) in [(wool, true), (held, true), (empty, false), (stone, false)] {
+                        let f = found(&lv, p).unwrap();
+                        assert_eq!((f.sail, f.sail_facing), (sail, None), "{p:?}");
+                    }
+                    let refused = HashSet::from([held, stone]);
+                    assert_eq!(sails_standing(&lv, &refused), 1);
                 });
             },
         );

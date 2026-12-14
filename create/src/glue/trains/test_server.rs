@@ -30,6 +30,8 @@ pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
 pub(in crate::glue) const DISPENSER: &str = "minecraft:dispenser";
 pub(in crate::glue) const STONE: &str = "minecraft:stone";
 pub(in crate::glue) const SLIME: &str = "minecraft:slime_block";
+pub(in crate::glue) const WOOL: &str = "minecraft:red_wool";
+pub(in crate::glue) const SPAWNER: &str = "minecraft:spawner";
 pub(super) const ASSEMBLER: &str = "create:cart_assembler";
 /// Assemblers on a regular rail: along x, along z, and along x pointing the other way.
 pub(super) const ASSEMBLER_EAST_WEST: &str =
@@ -208,6 +210,8 @@ fn plain_blocks(r: &mut dyn Registrar) {
         BARREL,
         STONE,
         SLIME,
+        WOOL,
+        SPAWNER,
         GRASS,
         DISPENSER,
         "minecraft:nether_portal",
@@ -576,6 +580,7 @@ impl TestServer {
             "minecraft:water_bucket",
             "minecraft:lava_bucket",
             "create:minecart_coupling",
+            "create:minecart_contraption",
             "minecraft:slime_ball",
             STONE,
             PACKAGE,
@@ -946,6 +951,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         block_entities,
         block_states,
         entity_identity,
+        entity_lifetime,
         entity_physics,
         entity_position,
         entity_riding,
@@ -2235,6 +2241,13 @@ impl EntityPhysicsBackend for TestServer {
 }
 
 impl EntityIdentityBackend for TestServer {
+    fn entity_custom_name(
+        &self,
+        _: EntityRef,
+    ) -> Result<Option<crate::platform::Text>, crate::platform::TextFormError> {
+        Ok(None)
+    }
+
     /// No monster is in the fake level.
     fn entity_classification(&self, _: EntityRef) -> Option<crate::platform::MobCategory> {
         None
@@ -2431,6 +2444,16 @@ impl PlayerInventoryBackend for TestServer {
 
 /// The main slots only, where a given stack joins one like it or takes an empty one.
 impl PlayerInventoryBackendMut for TestServer {
+    fn player_drop_stack(
+        &mut self,
+        _: PlayerRef,
+        stack: ItemStack,
+        _: bool,
+    ) -> Result<Option<ItemStack>, crate::platform::StackWriteError> {
+        self.dropped.push(([0.0; 3], stack.count()));
+        Ok(None)
+    }
+
     fn player_set_inventory_slot(
         &mut self,
         player: PlayerRef,
@@ -2596,6 +2619,12 @@ impl EntityRidingBackendMut for TestServer {
     }
 }
 
+impl EntityLifetimeBackend for TestServer {
+    fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
+        Some(self.carts.iter().any(|c| c.entity == entity))
+    }
+}
+
 impl EntityLifetimeBackendMut for TestServer {
     fn entity_discard(&mut self, entity: EntityRef) -> bool {
         if let Some(m) = self.mobs.iter_mut().find(|m| m.entity == entity && !m.gone) {
@@ -2624,6 +2653,11 @@ impl EntityLifetimeBackendMut for TestServer {
     }
 
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool {
+        if let Some(i) = self.carts.iter().position(|c| c.entity == entity) {
+            self.carts.remove(i);
+            self.removed.push((entity, reason));
+            return true;
+        }
         assert_eq!(self.rider, Some(entity));
         if self.mounted.is_some_and(|(rider, _)| rider == entity) {
             self.mounted = None;

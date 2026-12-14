@@ -142,6 +142,11 @@ pub fn turns(name: &str) -> bool {
     !matches!(name, "large_water_wheel" | "water_wheel_structure")
 }
 
+/// `MechanicalPistonBlock.onWrenched`: PASS for a piston whose `state` is not `retracted`.
+pub fn held_by_head(name: &str, state: Option<&str>) -> bool {
+    matches!(name, "mechanical_piston" | "sticky_mechanical_piston") && state != Some("retracted")
+}
+
 /// `PumpBlock.getRotatedBlockState`: the state's `facing` turned around.
 pub fn reversed(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut out = props.clone();

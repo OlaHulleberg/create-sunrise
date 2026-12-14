@@ -194,6 +194,28 @@ pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: Ite
     let _ = player.give_stack(host, stack);
 }
 
+/// [`give_back`] of one item, checked: false when they got nothing. It is thrown at a player with
+/// no room, in creative too, where `give_stack` (as `/give`) would delete it.
+pub(crate) fn place_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) -> bool {
+    let max = host.max_stack_size(stack.item()).unwrap_or(1);
+    let room = player.with_inventory(&*host, |view| {
+        let mut held = 0;
+        let like = view
+            .iter()
+            .take_while(|(slot, _)| *slot < 36)
+            .inspect(|_| held += 1)
+            .filter_map(|(_, s)| s.project())
+            .any(|s| s.is_stackable_with(&stack) && s.count() < max);
+        like || held < 36
+    });
+    let left = match room {
+        Some(true) => player.give_stack(host, stack).ok(),
+        Some(false) => player.drop_stack(host, stack, false).ok(),
+        None => None,
+    };
+    left == Some(None)
+}
+
 /// `Player.isShiftKeyDown`.
 pub(crate) fn sneaking(host: &dyn Host, player: PlayerRef) -> bool {
     player.entity().is_shift_key_down(host) == Some(true)
