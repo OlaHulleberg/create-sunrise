@@ -2414,6 +2414,17 @@ pub(crate) fn storage_stacks(dim: usize, key: [i32; 3]) -> Vec<ItemStack> {
     })
 }
 
+/// What each fluid tank contraption `key` carries holds (`MountedStorageManager.getFluids`).
+pub(crate) fn storage_fluids(dim: usize, key: [i32; 3]) -> Vec<(create_engine::tank::Fluid, u32)> {
+    with_carried_tanks(dim, key, |tanks| {
+        tanks
+            .iter()
+            .filter_map(|m| Some((m.tank.fluid?, m.tank.amount)))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// What contraptions no longer kept (`keep(key)` false) carried is forgotten: their mounted
 /// storage and the other block entities' data ([`HELD`]) alike.
 pub(crate) fn retain_storage(dim: usize, keep: impl Fn([i32; 3]) -> bool) {

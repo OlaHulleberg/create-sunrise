@@ -545,6 +545,8 @@ impl TestServer {
             "create:filter",
             "create:clipboard",
             "create:goggles",
+            "minecraft:water_bucket",
+            "minecraft:lava_bucket",
             STONE,
             PACKAGE,
         ]

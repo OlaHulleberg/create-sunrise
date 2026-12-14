@@ -9,6 +9,75 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Cross signals, bogey sizes and fluid conditions (branch `fix/chain-signals-fluid-condition`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `SignalBlock.java:113`, `SignalBoundary.java:335`: a wrench switches the signal between entry and cross and says which, or that it can't | Nothing happened; a cross signal only came from a save | The same, with both messages |
+| `SignalBoundary.java:101`, `SignalBlockEntity.java:139`: the type is the boundary side's, and every signal block on it follows | Each block had its own, and the first by position set the side's | The side's. A signal that joins a side takes its type |
+| `SignalPropagator.java:110`: a cross signal looks at the first signal on each way a train can take (`canTravelTo`) | At every way out of the section, also one only reached by turning round | The same as Create |
+| `Navigation.java:292`, `Train.java:523`: a train holds the sections past a cross signal until it enters them | Until it had passed the cross signal, so another train could take its way out | Until it enters them, also when track elsewhere changes |
+| A cross signal's light follows its chain every tick | Could stay as it was with no train about | Follows |
+| `AbstractBogeyBlock.java:242`: a wrench changes a bogey's size, whichever face is clicked, keeping its axis and water | It turned the axis | The same as Create |
+| `FluidThresholdCondition.java:43`: every tank of every carriage, through the filter | Always 0 | The same as Create |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (734 glue tests. New: the wrench switches a signal, its block follows, and one off the track can't; a wrenched bogey changes size and keeps axis and water, from every face; a fluid condition adds up two carriages' tanks with no filter, a water and a lava one) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1545 + 1. New: a switched signal holds the next train and lets it go on when switched back; all signals of a side have its type; a train holds its way out until it enters it; a cross signal looks only where a train can go; its light follows its chain with no train; redstone on a chain frees what the train held) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (67) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass (173 + 1) |
+
+Each new test fails with the code it covers taken out. Not covered: a fluid threshold too large for a bucket count in
+millibuckets.
+
+The checks ran on main `43e54b88`. The game ran on the same change over `18777dea`, and once more over `43e54b88` for a
+shorter round: a train waits at the cross signal, goes on when the wrench makes it an entry signal, a bogey changes size
+from a side, and the filled train leaves and then waits while full.
+
+In game, headless, single player, creative. Trains were assembled with `/create_debug station`, read with
+`/create_debug railway`; signals and bogeys were placed with `/setblock` and wrenched by the player.
+
+| Check | Main (`18777dea`) | This branch |
+|---|---|---|
+| Wrench on a signal by a track, three times | stays an entry signal | entry, cross, entry, with "Allow passage if section unoccupied" and "Allow passage if section fully traversable". Screenshots: grey trim for entry, brass for cross |
+| Wrench on a signal away from any track | not run | "Unable to switch mode of this Signal" |
+| Wrench on a bogey | the top turns `axis=x` to `axis=z`, a side does nothing | small to large from a side, large to small from the top, on both axes, one of them waterlogged; axis and water stay. Sneaking still picks it up |
+| A train filled through a portable fluid interface, waiting for more than 4 buckets | the tank is full, it never leaves | leaves |
+| The same train waiting at the other end for less than 2 buckets | not reached | stays while full, leaves with about 1.8 buckets left, then waits at the first end until it has more than 4 again |
+
+A crossing with a signal on each way in and out, a parked train in the section past the eastern way out, one train
+coming from the west and one from the north:
+
+| Check | Result |
+|---|---|
+| Entry signal before the crossing | The western train stops on the crossing's section, the northern one waits before it. Once the parked train's section is free both go on |
+| Switched to a cross signal with the wrench, then the game quit and the world opened again | Still a cross signal. The western train stops before the crossing, the northern one goes through |
+| Quit and opened again with the western train waiting | Still waits. Once the parked train is gone it goes through |
+
+Over `35276fc3` (with #910 in), on a dedicated server with a joined client:
+
+| Check | Result |
+|---|---|
+| A second signal placed by the player on the same side | Takes the side's type; one wrench changes both; both kept over a restart |
+| Another train wants the way out a train holds | Waits at its signal while the first is still about 80 blocks away, goes once that has left |
+| Redstone on the way out | The cross signal turns red and the train waits before it. Switched on once the train is past the cross signal, it stops at the way out and goes on later |
+| Server restarted while the train waits | Still waits |
+| A bogey wrenched, then assembled, driven and taken apart | The wheels change size, and stay right while driving and after |
+| Adventure mode | Neither a bogey nor a signal changes |
+| Tanks with 3 buckets of water and 2 of lava | "exactly 5" of anything and "exactly 2" of lava: leaves. "More than 2" of lava: stays |
+
+After that, engine only: a train lets go of a signal on an edge it crosses within one tick, and of the old way out when
+its route changes; a new trip frees what the last one held. Each has a test; none was tried in game.
+
+Not tried in game: a world from 0.2.0 or from Create, a chain through a portal, several carriages with tanks, a filter
+item.
+
 ## Addon API: boiler heaters (branch `addon-api-heaters`), in game on Dev `814d486`
 
 `create::api::boiler` lets another mod's block heat Create's boilers by a level of its own

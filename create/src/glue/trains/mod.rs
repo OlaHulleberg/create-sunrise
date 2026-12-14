@@ -44,6 +44,7 @@
 //! - `portal`: a straight track placed beside a nether portal is joined to a track beside the portal
 //!   in the other level (`TrackBlock.connectToPortal`), and removing one end removes the other
 //!   (`TrackBlockEntity.remove`).
+//! - `signal`: the wrench on a signal.
 //! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
 //!   carriages connecting to the stationary ones at a station.
 //!
@@ -51,8 +52,7 @@
 //! where they met until the wrench puts them back; a train hurts the grounded mobs it meets
 //! (`handleDamageFromTrain`).
 //!
-//! Every schedule instruction and condition is offered and run; carriages carry no fluid (a
-//! tank keeps only its block when moved), so a fluid threshold reads none. The package
+//! Every schedule instruction and condition is offered and run. The package
 //! instructions go to the stations whose postboxes (`GlobalPackagePort`, the packages'
 //! `station_ports`) take the packages aboard or hold packages to fetch, and a train standing at
 //! a station trades packages with its postboxes.
@@ -83,6 +83,7 @@ mod relocate;
 pub(crate) mod riding;
 mod saved;
 mod schedule_screen;
+mod signal;
 mod station_draw;
 pub(super) mod station_map;
 mod station_screen;
