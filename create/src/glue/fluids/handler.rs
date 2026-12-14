@@ -52,7 +52,9 @@ pub(crate) fn offer(
         return;
     };
     let (level, pos) = (side.level, side.pos);
-    if block == Block::HosePulley {
+    if block == Block::PortableFluidInterface {
+        offer.offer(move || crate::glue::contraptions::interface::fluids(level, dim, pos));
+    } else if block == Block::HosePulley {
         offer.offer(move || Box::new(super::plumbing::HoseFluids { level, dim, pos }));
     } else {
         offer.offer(move || Box::new(StoreFluids { dim, pos }));

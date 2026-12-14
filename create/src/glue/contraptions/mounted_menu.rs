@@ -8,17 +8,16 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
+use super::carried::{self, Source};
 use super::colliders::{self, Owner};
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockState, EntityRef, ItemResource, ItemStack, MenuRef, MenuSlotPlace, Overanswered,
-    PlayerRef, Registrar, ResourceHandler, ServerHost, SnapshotJournal, Text, TransactionContext,
-    TransactionError,
+    PlayerRef, Registrar, ResourceHandler, ServerHost, Text, TransactionContext, TransactionError,
 };
 use create_engine::kinetics::Dir;
 use create_engine::mounted_menu::{self as mm, Carried, ChestType, Menu, Storage as Kind};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A carried storage block's slots.
@@ -36,15 +35,6 @@ const MENUS: [(Menu, &str); 3] = [
     (Menu::Rows(6), "create:moving_container_6"),
     (Menu::Dispenser, "create:moving_container_3x3"),
 ];
-
-/// Where a structure keeps its carried storage: with its anchor in the level, on its cart's
-/// rider, or with its train (one storage per carriage, whichever levels it is in).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Source {
-    Anchored { dim: usize, key: [i32; 3] },
-    Cart { rider: EntityRef },
-    Carriage { train: u32, car: usize },
-}
 
 /// A carried container a player opens: what its menu shows and where.
 #[derive(Clone)]
@@ -71,17 +61,11 @@ thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     /// Openings whose menu installs when the transaction they were asked in commits.
     static OPENING: RefCell<Vec<Opening>> = const { RefCell::new(Vec::new()) };
-    /// A cart's storage as a transaction left it, until the outermost one commits it to the
-    /// rider.
-    static PENDING: RefCell<HashMap<EntityRef, Storage>> = RefCell::new(HashMap::new());
-    static JOURNALS: RefCell<HashMap<Source, Arc<StorageJournal>>> = RefCell::new(HashMap::new());
 }
 
 pub(super) fn forget() {
     OPEN.with_borrow_mut(Vec::clear);
     OPENING.with_borrow_mut(Vec::clear);
-    PENDING.with_borrow_mut(HashMap::clear);
-    JOURNALS.with_borrow_mut(HashMap::clear);
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -121,36 +105,25 @@ fn source_of(entity: EntityRef) -> Option<Source> {
     }
 }
 
-/// The mounted storage key a carriage's items are kept under (no level: one for the train).
-fn carriage_key(train: u32, car: usize) -> [i32; 3] {
-    crate::glue::trains::cargo_key(train, car)
-}
-
 /// The structure's blocks (offsets and states) and its carried storage now.
 pub(crate) fn read(host: &mut dyn ServerHost, source: Source) -> Option<(Blocks, Storage)> {
     let decode = |blocks: Vec<([i32; 3], u32)>, state: fn(u32) -> Option<BlockState>| {
         blocks.into_iter().map(|(o, s)| (o, state(s))).collect()
     };
-    match source {
-        Source::Anchored { dim, key } => Some((
-            decode(super::actors::structure_blocks(dim, key)?, super::unnum),
-            super::actors::carried_storage(dim, key)?,
-        )),
-        Source::Cart { rider } => {
-            let blocks = crate::glue::trains::cart_structure(host, rider)?;
-            let storage = crate::glue::trains::cart_storage(host, rider)?;
-            let pending = PENDING.with_borrow(|p| p.get(&rider).cloned());
-            let blocks = decode(blocks, crate::glue::trains::car_state);
-            Some((blocks, pending.unwrap_or(storage)))
+    let blocks = match source {
+        Source::Anchored { dim, key } => {
+            decode(super::actors::structure_blocks(dim, key)?, super::unnum)
         }
-        Source::Carriage { train, car } => Some((
-            decode(
-                crate::glue::trains::carriage_blocks(train, car)?,
-                crate::glue::trains::car_state,
-            ),
-            super::actors::carried_storage(0, carriage_key(train, car))?,
-        )),
-    }
+        Source::Cart { rider } => decode(
+            crate::glue::trains::cart_structure(host, rider)?,
+            crate::glue::trains::car_state,
+        ),
+        Source::Carriage { train, car } => decode(
+            crate::glue::trains::carriage_blocks(train, car)?,
+            crate::glue::trains::car_state,
+        ),
+    };
+    Some((blocks, carried::with_items(host, source, Storage::clone)?))
 }
 
 /// The storage blocks a menu opens (a chest's, a barrel's, a dispenser's...), in the order the
@@ -207,24 +180,15 @@ impl CarriedItems {
         index: usize,
         stack: Option<ItemStack>,
     ) -> Result<bool, TransactionError<Overanswered>> {
-        let Some((exposed, mut storage)) = self.view(host) else {
+        let Some((exposed, storage)) = self.view(host) else {
             return Ok(false);
         };
         let Some((b, s)) = locate(&exposed, &storage, index) else {
             return Ok(false);
         };
-        StorageJournal::of(self.source).update_snapshots(host, tx)?;
-        storage[b].1[s] = stack;
-        match self.source {
-            Source::Anchored { dim, key } => super::actors::set_carried_storage(dim, key, storage),
-            Source::Cart { rider } => PENDING.with_borrow_mut(|p| {
-                p.insert(rider, storage);
-            }),
-            Source::Carriage { train, car } => {
-                super::actors::set_carried_storage(0, carriage_key(train, car), storage);
-            }
-        }
-        Ok(true)
+        let wrote =
+            carried::change_items(host, tx, self.source, |storage| storage[b].1[s] = stack)?;
+        Ok(wrote.is_some())
     }
 }
 
@@ -318,71 +282,6 @@ impl ResourceHandler<ItemResource> for CarriedItems {
         } else {
             0
         })
-    }
-}
-
-/// A structure's carried storage in the host's transactions: an aborted one puts it back; the
-/// outermost commit saves it (an anchored structure's with its anchor's column, a cart's on its
-/// rider, a carriage's with the railway).
-struct StorageJournal {
-    source: Source,
-}
-
-impl StorageJournal {
-    fn of(source: Source) -> Arc<StorageJournal> {
-        JOURNALS.with_borrow_mut(|m| {
-            m.retain(|_, j| Arc::strong_count(j) > 1);
-            Arc::clone(
-                m.entry(source)
-                    .or_insert_with(|| Arc::new(StorageJournal { source })),
-            )
-        })
-    }
-}
-
-impl SnapshotJournal for StorageJournal {
-    type Snapshot = Option<Storage>;
-
-    fn create_snapshot(&self) -> Option<Storage> {
-        match self.source {
-            Source::Anchored { dim, key } => super::actors::carried_storage(dim, key),
-            Source::Cart { rider } => PENDING.with_borrow(|p| p.get(&rider).cloned()),
-            Source::Carriage { train, car } => {
-                super::actors::carried_storage(0, carriage_key(train, car))
-            }
-        }
-    }
-
-    fn revert_to_snapshot(&self, snapshot: Option<Storage>) {
-        match (self.source, snapshot) {
-            (Source::Anchored { dim, key }, Some(s)) => {
-                super::actors::set_carried_storage(dim, key, s);
-            }
-            (Source::Carriage { train, car }, Some(s)) => {
-                super::actors::set_carried_storage(0, carriage_key(train, car), s);
-            }
-            (Source::Anchored { .. } | Source::Carriage { .. }, None) => {}
-            (Source::Cart { rider }, s) => PENDING.with_borrow_mut(|p| match s {
-                Some(s) => {
-                    p.insert(rider, s);
-                }
-                None => {
-                    p.remove(&rider);
-                }
-            }),
-        }
-    }
-
-    fn on_root_commit(&self, _original: Option<Storage>, host: &mut dyn ServerHost) {
-        match self.source {
-            Source::Anchored { dim, key } => crate::glue::persist::mark_pos_unsaved(dim, key),
-            Source::Carriage { .. } => crate::glue::trains::mark_railway_unsaved(),
-            Source::Cart { rider } => {
-                if let Some(s) = PENDING.with_borrow_mut(|p| p.remove(&rider)) {
-                    crate::glue::trains::set_cart_storage(host, rider, s);
-                }
-            }
-        }
     }
 }
 
@@ -801,16 +700,20 @@ mod tests {
                         },
                         [3, 64, 3],
                     ),
-                    (Source::Carriage { train: 4, car: 1 }, carriage_key(4, 1)),
+                    (
+                        Source::Carriage { train: 4, car: 1 },
+                        crate::glue::trains::cargo_key(4, 1),
+                    ),
                 ];
                 for (source, key) in sources {
                     super::super::actors::set_carried_storage(0, key, before.clone());
-                    let journal = StorageJournal::of(source);
                     let write = |host: &mut dyn ServerHost, tx: &TransactionContext, keep: bool| {
-                        journal.update_snapshots(host, tx).map_err(|_| ())?;
-                        let mut changed = before.clone();
-                        changed[0].1.slots[0] = Some(diamond.clone());
-                        super::super::actors::set_carried_storage(0, key, changed);
+                        for slot in 0..2 {
+                            carried::change_items(host, tx, source, |s| {
+                                s[0].1.slots[slot] = Some(diamond.clone());
+                            })
+                            .map_err(|_| ())?;
+                        }
                         if keep { Ok(()) } else { Err(()) }
                     };
                     let _ = s.transaction(|host, tx| write(host, tx, false));

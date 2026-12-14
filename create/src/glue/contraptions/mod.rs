@@ -110,10 +110,12 @@ pub(crate) fn draw_key() -> &'static str {
     draw::KEY
 }
 mod blast;
+pub(crate) mod carried;
 pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
 mod footing;
+pub(crate) mod interface;
 pub(super) mod lifts;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
@@ -188,6 +190,7 @@ impl Subsystem for Contraptions {
         actors::forget();
         superglue::forget();
         mounted_menu::forget();
+        carried::forget();
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {

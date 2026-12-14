@@ -384,7 +384,10 @@ fn seen_at(
                 Some(_) => crate::glue::fluids::fluid_handler_tanks(lv, target),
                 None => capability_tanks(lv, target),
             };
-            let watch = if other.is_some() && seen.tanks.is_some() {
+            // What a portable interface hands on changes with its contraption, unannounced.
+            let watch = if other == Some(Block::PortableStorageInterface)
+                || other.is_some() && seen.tanks.is_some()
+            {
                 Watch::Tick
             } else if (seen.inventory.is_some() || seen.tanks.is_some()) && other.is_none() {
                 Watch::Lazy
@@ -501,6 +504,13 @@ pub(crate) fn switch_seen(lv: &mut ServerLevel<'_>, target: [i32; 3]) -> (Seen, 
         }
         _ => {
             let (seen, watch) = seen_at(lv, target, false);
+            // `lazyTick`: what a portable interface hands on can be a whole vault.
+            let watch = match lv.create_block(target) {
+                Some(Block::PortableStorageInterface | Block::PortableFluidInterface) => {
+                    Watch::Lazy
+                }
+                _ => watch,
+            };
             (seen.map_inventory(|stack| item_id(lv, &stack)), watch)
         }
     }
@@ -921,5 +931,28 @@ mod tests {
             );
         }
         assert_eq!(lever_use_item_on(None), None);
+    }
+
+    /// Nothing tells a detector when the contraption behind an interface changes.
+    #[test]
+    fn an_observer_looks_at_a_portable_interface_every_tick_and_a_switch_every_lazy_tick() {
+        use crate::glue::trains::test_server::{
+            PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::redstone::detectors::tests::an_observer_looks_at_a_portable_interface_every_tick_and_a_switch_every_lazy_tick",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    for interface in [PORTABLE_STORAGE_INTERFACE, PORTABLE_FLUID_INTERFACE] {
+                        s.place([5, 64, 5], interface);
+                        let (_, watch) = seen_at(&mut s.level(), [5, 64, 5], false);
+                        assert!(matches!(watch, Watch::Tick), "{interface}");
+                        let (_, watch) = switch_seen(&mut s.level(), [5, 64, 5]);
+                        assert!(matches!(watch, Watch::Lazy), "{interface}");
+                    }
+                });
+            },
+        );
     }
 }

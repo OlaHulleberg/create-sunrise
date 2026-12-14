@@ -6,7 +6,7 @@ use crate::glue::{server::ServerLevel, states, temp_dir::TempDir, world::with_wo
 use crate::platform::__private::game::Fields as _;
 use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
 use crate::platform::prelude::*;
-use crate::platform::testing::FakeHost;
+use crate::platform::testing::{FakeHost, FakeJournal};
 use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
@@ -356,6 +356,9 @@ pub(in crate::glue) struct TestServer {
     entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
+    /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
+    /// players, level and attachments and [`Self::entity_data`] when it aborts.
+    pub(in crate::glue) whole_transactions: bool,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -462,6 +465,7 @@ impl TestServer {
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
+            whole_transactions: false,
             held_notices: None,
             standing: Vec::new(),
             in_reach: Vec::new(),
@@ -999,6 +1003,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
     TestServer,
     except(
         level_dimension,
+        player_session,
         block_entities,
         level_chunks,
         level_datapacks,
@@ -1088,9 +1093,38 @@ impl ServerHost for TestServer {
             &'loan TransactionContext,
         ) -> bool,
     ) -> Result<bool, TransactionScopeError> {
+        if self.whole_transactions {
+            let data = self.entity_data.clone();
+            let done = FakeJournal::with_scope(
+                self,
+                |s| &mut s.fake.journal,
+                |s| {
+                    let fake = &s.fake;
+                    (
+                        fake.players.clone(),
+                        fake.level.clone(),
+                        fake.attachments.clone(),
+                    )
+                },
+                |s, (players, level, attachments)| {
+                    s.fake.players = players;
+                    s.fake.level = level;
+                    s.fake.attachments = attachments;
+                },
+                callback,
+            )?;
+            if !done {
+                self.entity_data = data;
+            }
+            return Ok(done);
+        }
         // Assembly's transactions only move container slots or save rider attachments, both
         // owned by the SDK fake. Give the callback that host and its matching journal.
         self.fake.with_transaction_scope(callback)
+    }
+
+    fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
+        self.fake.transaction_matches(tx)
     }
 }
 
@@ -1184,6 +1218,21 @@ impl EntityStanceBackend for TestServer {
 impl PlayerSessionBackend for TestServer {
     fn player_persistent_data(&self, _: PlayerRef) -> Option<&Compound> {
         Some(&self.player_data)
+    }
+}
+
+impl PlayerSessionBackendMut for TestServer {
+    fn player_set_persistent_data_key(
+        &mut self,
+        _: PlayerRef,
+        key: &crate::platform::JavaString,
+        value: Option<&crate::platform::Tag>,
+    ) -> Result<(), crate::platform::PlayerPersistentDataError> {
+        match value {
+            Some(value) => self.player_data.insert(key.clone(), value.clone()),
+            None => self.player_data.remove(key),
+        };
+        Ok(())
     }
 }
 
@@ -1367,6 +1416,10 @@ impl ModStateHost for TestServer {
 }
 
 impl BlockStatesHost for TestServer {
+    fn fluid_key(&self, id: &str) -> Option<FluidKey> {
+        self.fake.fluid_key(id)
+    }
+
     fn item_crafting_remainder(&self, _: &ItemStack) -> Option<ItemStack> {
         None
     }
@@ -1666,6 +1719,11 @@ impl BlockEntitiesBackend for TestServer {
         Some(entity.fields().position)
     }
 
+    /// Nobody has a menu open.
+    fn block_entity_viewers(&self, _: BlockEntityRef) -> Option<Vec<PlayerRef>> {
+        Some(Vec::new())
+    }
+
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
         self.entity_data.get(&entity.fields().position).cloned()
     }
@@ -1721,6 +1779,18 @@ impl LevelDatapacksBackendMut for TestServer {
 }
 
 impl BlockEntitiesBackendMut for TestServer {
+    fn block_entity_set_item_slot(
+        &mut self,
+        entity: BlockEntityRef,
+        _: &TransactionContext,
+        slot: u32,
+        stack: Option<ItemStack>,
+    ) -> Result<bool, crate::platform::BlockEntityItemError> {
+        let changed = self.block_entity_item_slot(entity, slot)? != stack;
+        self.put_slot(entity.fields().position, slot as usize, stack);
+        Ok(changed)
+    }
+
     /// Merges `data` into the Create block entity's and loads it as the game does
     /// (`loadWithComponents`, the mod's `block_entity_on_load`).
     fn block_entity_merge_data(
@@ -1883,7 +1953,21 @@ impl LevelBlocksBackend for TestServer {
         at: BlockSide,
         visit: &mut dyn FnMut(&dyn LevelHost, BlockCapabilitySite),
     ) -> Result<(), LevelReadError> {
-        self.fake.level_with_capability_site(at, visit)
+        // A block entity a test gave a kind answers with that kind's providers.
+        let Some(&kind) = self.entity_kinds.get(&at.pos) else {
+            return self.fake.level_with_capability_site(at, visit);
+        };
+        let state = self
+            .level_block_state(at.level, at.pos)
+            .ok_or(LevelReadError::Unavailable)?;
+        let resident = self
+            .block_entity(at.level, at.pos)
+            .map(|entity| (entity, Some(kind)));
+        visit(
+            &self.level_view(),
+            BlockCapabilitySite::new(at, state, resident, false),
+        );
+        Ok(())
     }
 }
 
@@ -2483,6 +2567,9 @@ impl PlayerInventoryBackendMut for TestServer {
         slot: u32,
         stack: Option<ItemStack>,
     ) -> Result<(), crate::platform::PlayerDataRefusal> {
+        if slot > 42 {
+            return Err(crate::platform::PlayerDataRefusal::SlotOutOfRange { slot, last: 42 });
+        }
         let slots = &mut self.fake.players.get_mut(player.uuid()).unwrap().slots;
         match stack {
             Some(stack) => slots.insert(slot as i32, stack),

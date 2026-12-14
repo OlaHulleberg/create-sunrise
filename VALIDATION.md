@@ -9,6 +9,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A fixed portable interface answers hoppers and pipes (branch `fix/interface-hopper-toolbox-count`, #964), in game on Dev `814d486`
+
+Single player, headless. A vault (64 and 10 gold ingots) or a fluid tank (4 buckets of lava) glued to an interface on a
+sticky piston passes a fixed interface. Every item was counted before and after: vault, hoppers, barrels, ground.
+Run before the rebase onto #969.
+
+| Check | Here |
+|---|---|
+| A hopper under the fixed interface, into a barrel; then five more passes, with 20 and 21 ingots added | 74, 94 and 115 in the barrel, nothing left over |
+| A second hopper pushing 40 ingots in at the same time | 114 before, 114 after |
+| Two interfaces on one structure, a hopper under each | 74: 37 in each barrel |
+| The fixed interface powered, or broken, in the middle | 74: 6 in the barrel, 68 in the vault |
+| The piston broken, or reversed, in the middle | 74 |
+| Quit and reopened in the middle, pulling and pushing | 114 before, 114 after |
+| A pump at a fixed fluid interface, out and back in; the piston broken while it drains | 4000 mB each way; 3904 and 96 |
+| A cart with a vault, and one with a tank, stopped at a fixed interface with a hopper or a pump | 74 of 74 ingots; 4000 of 4000 mB |
+| A packager with a fixed interface behind it, given a package by a hopper | The package stays whole in the hopper, the vault empty |
+
+On a dedicated server, the structure saved while a pump works at the fixed interface (4000 mB, then left to finish). Before,
+the saved tank was up to 10 ticks behind what the pump had moved, on main too.
+
+| Check | Before | Here |
+|---|---|---|
+| Pumping out, server stopped and started | 4000 to 4040 | 4000, twice |
+| Pumping out, saved and then `kill -9` | 4000 to 4072 | 4000, twice |
+| Pumping out, its chunks unloaded and loaded | 4040 | 4000 |
+| Pumping in, server stopped and started | 3944 | 4000, twice |
+
+A smart observer and a threshold switch on an interface read what it hands on (103641 ingots in a full 3x3x9 vault). The
+switch looks every 10 ticks, as `lazyTick` does. The review also played a train at a station and a carried toolbox.
+
+## Toolbox refills on the player's screen, and the chain in the hand (branch `fix/interface-hopper-toolbox-count`, #965), in game on Dev `814d486`
+
+Headless, survival, a brown toolbox with 256 cobblestone (512 for the drops) and one slot equipped. Hand, box, ground and
+placed blocks were counted on the server, and the hand on the client too. Run before the rebase onto #969.
+
+A temporary DEBUG log showed why the client kept the old count: the game sends inventories after the players' ticks, and
+only the slots that differ from what it sent last. A refill in the player's tick put the old count back first, so nothing
+was sent. One that would do so now waits a tick. Refilling after the send instead left a toolbox in the Nether unused in
+single player: its slots can't be written then (`BlockEntityItemError::Stale`).
+
+| Check | Before | Here |
+|---|---|---|
+| 5 blocks placed, Overworld, single player | Client 27, server 32, box 5 fewer | Client 32, server 32, box 5 fewer |
+| The same in the Nether; on a dedicated server in the Overworld and the Nether, two players | Not run | The same, 256 in all |
+| 120 fast drops | Not run | 513 before, 513 after |
+| Q, then F a tick later, 7 emeralds in the off hand (6 times) | Not run | 7 emeralds and 64 cobblestone each time |
+| Q and F in one tick (6 times) | Not run | The game swaps first: 6 emeralds in hand, 1 on the ground, 64 cobblestone. The client's hand can stay wrong, as it does with no toolbox about |
+| Two players at one box of 20, 40 and 100, both hands emptied at once (dedicated) | Not run | 20, 40 and 100 in all |
+| One player in the Nether and one in the Overworld, each at a box at the same position, the first losing 10 at a time (dedicated) | Not run | The Nether box pays 10 each time, the Overworld player's hand stays 32 (the Overworld box was not read meanwhile) |
+| A chain conveyor clicked with 16 chains, its side and its top (dedicated) | Client 15, server 16 (from the review) | Client 16, nothing placed |
+| A lava bucket on a survival player's own fluid tank | Not run; the code of the click is the same | Poured out beside it, tank empty, as `FluidTankBlock.useItemOn` passes on for a player not in creative |
+
 ## What trains carry, and clicks on them (branch `fix/train-cargo-blocks`, #908, #956), in game on Dev `814d486`
 
 A train with a sign written on both sides, copycat panel and step, placard, item hatch, chest, barrel, comparator, furnace,

@@ -65,6 +65,11 @@ pub fn train_of(key: [i32; 3]) -> Option<u32> {
     (key[0] == i32::MIN).then(|| key[1].cast_unsigned())
 }
 
+/// The train and carriage [`key`] made this mounted storage key of.
+pub fn carriage_of(key: [i32; 3]) -> Option<(u32, usize)> {
+    Some((train_of(key)?, usize::try_from(key[2]).ok()?))
+}
+
 /// Takes a carriage's cargo and extras before assembly (block offsets from `origin`), and
 /// returns what an assembly that clears nothing puts back: the tank blocks taken, for
 /// `drop_refused`, the storage blocks that kept their items (left standing), and the original

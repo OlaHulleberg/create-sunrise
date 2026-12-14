@@ -292,6 +292,15 @@ pub(crate) fn carried_storage(dim: usize, key: [i32; 3]) -> Option<Mounted> {
     STORAGE.with_borrow(|m| m.get(&home(dim, key)).cloned())
 }
 
+/// `f` on the storage blocks' items contraption `key` carries, if it carries any.
+pub(crate) fn with_carried_storage<R>(
+    dim: usize,
+    key: [i32; 3],
+    f: impl FnOnce(&mut Mounted) -> R,
+) -> Option<R> {
+    STORAGE.with_borrow_mut(|m| m.get_mut(&home(dim, key)).map(f))
+}
+
 /// Contraption `key`'s storage blocks' items, written.
 pub(crate) fn set_carried_storage(dim: usize, key: [i32; 3], storage: Mounted) {
     STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), storage));
@@ -1491,6 +1500,32 @@ pub(crate) fn held_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag> {
     tag
 }
 
+/// One tank as [`storage_to_nbt`] saves it.
+#[cfg(test)]
+pub(crate) fn saved_test_tank(t: create_engine::tank::Multi) -> Tag {
+    let mut codes = create_engine::tank::Codes::default();
+    let fluid = codes.code(t.tank.fluid);
+    let mut held = Compound::from([
+        ("block".into(), Tag::String("fluid_tank".into())),
+        (
+            "tank".into(),
+            Tag::IntArray(vec![
+                i32::from(t.width),
+                i32::from(t.height),
+                i32::from(t.window),
+                fluid,
+                t.tank.amount as i32,
+            ]),
+        ),
+    ]);
+    crate::glue::fluids::put_fluid_keys(&mut held, "tank", codes);
+    Tag::List(vec![Tag::Compound(Compound::from([
+        ("pos".into(), Tag::IntArray(vec![0, 0, 0])),
+        ("items".into(), Tag::List(Vec::new())),
+        ("held".into(), Tag::Compound(held)),
+    ]))])
+}
+
 #[cfg(test)]
 pub(crate) fn has_test_held(dim: usize, key: [i32; 3]) -> bool {
     HELD.with_borrow(|m| m.contains_key(&home(dim, key)))
@@ -2439,6 +2474,14 @@ pub(crate) fn mark_dirty(dim: usize, key: [i32; 3]) {
     DIRTY.with_borrow_mut(|m| m.insert(home(dim, key), serial));
 }
 
+/// `mark_dirty`, and the structure is saved with what its tanks hold now.
+fn tanks_changed(dim: usize, key: [i32; 3]) {
+    mark_dirty(dim, key);
+    if let Some(source) = super::carried::Source::of(dim, key) {
+        super::carried::mark_unsaved(source);
+    }
+}
+
 /// When contraption `key`'s carried tanks last changed, 0 if they have not: compared with what
 /// an entity last sent, it is `SyncedMountedStorage.isDirty` for that entity.
 pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
@@ -2537,6 +2580,44 @@ pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag>
     (!blocks.is_empty()).then_some(Tag::List(blocks))
 }
 
+/// The tank of a saved `held` block ([`storage_to_nbt`]).
+fn tank_from_nbt(h: &Compound) -> Option<create_engine::tank::Multi> {
+    let Some(Tag::IntArray(t)) = h.get(&"tank".into()) else {
+        return None;
+    };
+    let [w, hh, win, f, n] = t[..] else {
+        return None;
+    };
+    Some(create_engine::tank::Multi {
+        width: w.clamp(1, 3) as u8,
+        height: hh.clamp(1, 32) as u8,
+        window: win != 0,
+        tank: create_engine::tank::Tank {
+            fluid: create_engine::tank::Codes::fluid(
+                &crate::glue::fluids::fluid_keys(h, "tank"),
+                f,
+            ),
+            amount: n.max(0) as u32,
+        },
+    })
+}
+
+/// The tanks among what [`storage_to_nbt`] saved.
+pub(crate) fn held_tanks(tag: Option<&Tag>) -> Vec<create_engine::tank::Multi> {
+    let Some(Tag::List(list)) = tag else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|b| match b {
+            Tag::Compound(b) => match b.get(&"held".into()) {
+                Some(Tag::Compound(h)) => tank_from_nbt(h),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// What [`storage_to_nbt`] saved, carried again by contraption `key`.
 pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<&Tag>) {
     let Some(Tag::List(list)) = tag else {
@@ -2612,22 +2693,7 @@ pub(crate) fn storage_from_nbt(lv: &ServerLevel<'_>, key: [i32; 3], tag: Option<
                 crate::glue::finite_f32(f32::from_bits(*progress)),
             ));
         }
-        if let Some(Tag::IntArray(t)) = h.get(&"tank".into())
-            && let [w, hh, win, f, n] = t[..]
-        {
-            d.tank = Some(create_engine::tank::Multi {
-                width: w.clamp(1, 3) as u8,
-                height: hh.clamp(1, 32) as u8,
-                window: win != 0,
-                tank: create_engine::tank::Tank {
-                    fluid: create_engine::tank::Codes::fluid(
-                        &crate::glue::fluids::fluid_keys(h, "tank"),
-                        f,
-                    ),
-                    amount: n.max(0) as u32,
-                },
-            });
-        }
+        d.tank = tank_from_nbt(h);
         held.push(([x, y, z], d));
     }
     if !stored.is_empty() {
@@ -3929,25 +3995,13 @@ fn tick_interface(
     stalled
 }
 
-/// The contraption an item interface at `pos` hands its storage to now (`canTransfer`), if
-/// any: whatever reaches the interface reaches that storage.
-fn psi_connected(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<[i32; 3]> {
-    interface_connected(lv, pos, Block::PortableStorageInterface)
-}
-
-/// The contraption an interface of kind `kind` at `pos` hands its storage to now.
+/// The contraption an interface of kind `kind` at `pos` hands its storage to now
+/// (`canTransfer`), if any: whatever reaches the interface reaches that storage.
 fn interface_connected(lv: &ServerLevel<'_>, pos: [i32; 3], kind: Block) -> Option<[i32; 3]> {
-    let state = lv.block(pos);
-    create_engine::states::index(state)?;
-    let dim = lv.dim;
-    with_world(|w| {
-        let (b, _) = w.table.get(state)?;
-        if b != kind {
-            return None;
-        }
-        w.dims[dim].psis.get(&pos)?.can_transfer()
-    })
-    .flatten()
+    if lv.create_block(pos) != Some(kind) {
+        return None;
+    }
+    with_world(|w| w.dims[lv.dim].psis.get(&pos)?.can_transfer()).flatten()
 }
 
 /// The fluid tanks contraption `key` carries (`MountedStorageManager.getFluids`: its tanks'
@@ -3965,6 +4019,20 @@ fn with_carried_tanks<R>(
             .collect();
         Some(f(&mut tanks))
     })
+}
+
+/// The tanks contraption `key` carries, copied.
+pub(crate) fn carried_tanks(dim: usize, key: [i32; 3]) -> Vec<create_engine::tank::Multi> {
+    with_carried_tanks(dim, key, |tanks| tanks.iter().map(|t| **t).collect()).unwrap_or_default()
+}
+
+/// The tanks contraption `key` carries, written.
+pub(crate) fn set_carried_tanks(dim: usize, key: [i32; 3], to: &[create_engine::tank::Multi]) {
+    with_carried_tanks(dim, key, |tanks| {
+        for (tank, to) in tanks.iter_mut().zip(to) {
+            **tank = *to;
+        }
+    });
 }
 
 /// A portable fluid interface at `pos` as a smart observer's or threshold switch's fluid handler
@@ -4050,7 +4118,7 @@ pub fn pfi_drain(
         }
     });
     if left < amount {
-        mark_dirty(lv.dim, key);
+        tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
     amount - left
@@ -4098,47 +4166,23 @@ pub fn pfi_fill_action(
     })
     .unwrap_or(0);
     if execute && took > 0 {
-        mark_dirty(lv.dim, key);
+        tanks_changed(lv.dim, key);
         psi_transferred(lv.dim, pos);
     }
     Some(took)
 }
 
-/// Whether an item interface stands at `pos` (connected or not).
-pub fn is_item_interface(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    lv.create_block(pos) == Some(Block::PortableStorageInterface)
-}
-
-/// How much of `stack` `psi_insert` would put in (simulated); None when no connected item
-/// interface is at `pos`.
-pub fn psi_room(lv: &ServerLevel<'_>, pos: [i32; 3], stack: &ItemStack) -> Option<u32> {
-    let key = psi_connected(lv, pos)?;
-    let limit = slot_limit(lv, stack);
-    let dim = lv.dim;
-    Some(STORAGE.with_borrow(|m| {
-        m.get(&home(dim, key))
-            .map_or(0, |list| room_in(list, stack, limit))
-    }))
-}
-
-/// How much of `stack` the storage blocks of `list` that take any item have room for, up to its
-/// count (what `psi_insert` fills).
-fn room_in(list: &[([i32; 3], Stored)], stack: &ItemStack, limit: u32) -> u32 {
-    let mut room = 0u32;
-    for (_, s) in list.iter().filter(|(_, s)| takes_any(s)) {
-        for slot in s.iter() {
-            room = room.saturating_add(match slot {
-                Some(s) if same_stack(s, stack) => limit.saturating_sub(s.count()),
-                Some(_) => 0,
-                None => limit,
-            });
-        }
-    }
-    room.min(stack.count())
+/// Whether a fixed portable interface, for items or fluids, stands at `pos`
+/// (`PortableStorageInterfaceBlockEntity`).
+pub fn is_interface(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    matches!(
+        lv.create_block(pos),
+        Some(Block::PortableStorageInterface | Block::PortableFluidInterface)
+    )
 }
 
 /// `onContentTransferred`: the connection holds `getTransferTimeout` ticks more.
-fn psi_transferred(dim: usize, pos: [i32; 3]) {
+pub(super) fn psi_transferred(dim: usize, pos: [i32; 3]) {
     crate::glue::advancements::award_later(dim, pos, "portable_storage_interface");
     with_world(|w| {
         let d = &mut w.dims[dim];
@@ -4149,120 +4193,6 @@ fn psi_transferred(dim: usize, pos: [i32; 3]) {
             d.psi_running.push(pos);
         }
     });
-}
-
-/// `InterfaceItemHandler.insertItem` (`ItemHandlerHelper.insertItemStacked` as Create's chutes
-/// and funnels put items in): into the storage of the contraption the interface at `pos` is
-/// connected to, onto the same items first. Err(stack) when no connected item interface is
-/// there; Ok(what did not fit).
-pub fn psi_insert(
-    lv: &ServerLevel<'_>,
-    pos: [i32; 3],
-    stack: ItemStack,
-) -> Result<Option<ItemStack>, ItemStack> {
-    let Some(key) = psi_connected(lv, pos) else {
-        return Err(stack);
-    };
-    let limit = slot_limit(lv, &stack);
-    let before = stack.count();
-    let dim = lv.dim;
-    let left = STORAGE.with_borrow_mut(|m| {
-        let Some(list) = m.get_mut(&home(dim, key)) else {
-            return Some(stack);
-        };
-        let mut left = stack.count();
-        // Same items first, then empty slots, storage block by storage block.
-        for empty in [false, true] {
-            for (_, s) in list.iter_mut().filter(|(_, s)| takes_any(s)) {
-                for slot in s.iter_mut() {
-                    if left == 0 {
-                        return None;
-                    }
-                    match slot {
-                        Some(s) if !empty && same_stack(s, &stack) => {
-                            let put = left.min(limit.saturating_sub(s.count()));
-                            let _ = s.set_count(s.count() + put);
-                            left -= put;
-                        }
-                        None if empty => {
-                            let put = left.min(limit);
-                            let mut s = stack.clone();
-                            let _ = s.set_count(put);
-                            *slot = Some(s);
-                            left -= put;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        (left > 0).then(|| {
-            let mut s = stack;
-            let _ = s.set_count(left);
-            s
-        })
-    });
-    if left.as_ref().map_or(0, ItemStack::count) != before {
-        psi_transferred(dim, pos);
-        crate::glue::trains::cargo_moved(key);
-    }
-    Ok(left)
-}
-
-/// `InterfaceItemHandler.extractItem` through `ItemHelper.extract` (up to `amount` of the first
-/// item `test` passes, gathered from the slots in order) from the storage of the contraption the
-/// interface at `pos` is connected to. Err(()) when no connected item interface is there.
-pub fn psi_extract(
-    lv: &ServerLevel<'_>,
-    pos: [i32; 3],
-    test: impl Fn(&ItemStack) -> bool,
-    amount: u32,
-) -> Result<Option<ItemStack>, ()> {
-    let key = psi_connected(lv, pos).ok_or(())?;
-    if amount == 0 {
-        return Ok(None);
-    }
-    let dim = lv.dim;
-    let taken = STORAGE.with_borrow_mut(|m| {
-        let list = m.get_mut(&home(dim, key))?;
-        let mut out: Option<ItemStack> = None;
-        for (_, s) in list.iter_mut().filter(|(_, s)| s.exposed()) {
-            for slot in s.iter_mut() {
-                let want = amount.saturating_sub(out.as_ref().map_or(0, ItemStack::count));
-                if want == 0 {
-                    return out;
-                }
-                let Some(stack) = slot.as_ref() else {
-                    continue;
-                };
-                let fits = match &out {
-                    Some(o) => same_stack(o, stack),
-                    None => test(stack),
-                };
-                if !fits {
-                    continue;
-                }
-                let n = want.min(stack.count());
-                match &mut out {
-                    Some(o) => {
-                        let _ = o.set_count(o.count().saturating_add(n));
-                    }
-                    None => {
-                        let mut o = stack.clone();
-                        let _ = o.set_count(n);
-                        out = Some(o);
-                    }
-                }
-                *slot = slot.take().and_then(|s| s.shrink(n));
-            }
-        }
-        out
-    });
-    if taken.is_some() {
-        psi_transferred(dim, pos);
-        crate::glue::trains::cargo_moved(key);
-    }
-    Ok(taken)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6555,25 +6485,6 @@ mod tests {
     }
 
     #[test]
-    fn a_toolbox_gives_a_portable_storage_interface_no_room() {
-        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-
-        isolated_assembly(
-            "glue::contraptions::actors::tests::a_toolbox_gives_a_portable_storage_interface_no_room",
-            || {
-                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
-                let mut stack = s.barrel([5, 64, 5], 3);
-                let _ = stack.set_count(200);
-                let storage = vec![
-                    ([0, 0, 0], vec![None; create_engine::toolbox::SLOTS].into()),
-                    ([1, 0, 0], vec![None; 2].into()),
-                ];
-                assert_eq!(room_in(&storage, &stack, 64), 2 * 64);
-            },
-        );
-    }
-
-    #[test]
     fn the_breaker_ids_wrap_as_a_java_int_does() {
         NEXT_BREAKER.set(0);
         assert_eq!(next_breaker(), -1);
@@ -7148,7 +7059,6 @@ mod tests {
                 let list = vec![([0, 0, 0], internal), ([1, 0, 0], barrel)];
                 assert!(!list[0].1.exposed() && !takes_any(&list[0].1));
                 assert!(list[1].1.exposed() && takes_any(&list[1].1));
-                assert_eq!(room_in(&list, &diamond, 64), 1);
                 let key = [9, 9, 9];
                 lend_storage(0, key, list);
                 assert!(storage_stacks(0, key).is_empty());

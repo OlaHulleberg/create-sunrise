@@ -176,6 +176,11 @@ pub fn block_of(state: u32) -> Option<Block> {
     with_world(|w| w.table.get(state).map(|(b, _)| b)).flatten()
 }
 
+/// On either side: a client may have no server world to ask.
+fn is_chain_conveyor(host: &dyn crate::platform::Host, state: crate::platform::BlockState) -> bool {
+    crate::glue::decor::create_block(host, state) == Some(Block::ChainConveyor)
+}
+
 fn center(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
@@ -368,9 +373,7 @@ impl Subsystem for Packages {
                 };
                 let conveyor = level
                     .block_state(&*host, click.pos)
-                    .and_then(states::id)
-                    .and_then(block_of)
-                    == Some(Block::ChainConveyor);
+                    .is_some_and(|state| is_chain_conveyor(&*host, state));
                 let may = host
                     .player(click.player)
                     .is_some_and(|p| p.may_build(&*host) == Some(true));
@@ -1166,9 +1169,13 @@ fn behind(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<([i32; 3], Direction)> 
     ))
 }
 
-/// The inventory behind the packager at `pos`, when there is one.
+/// The inventory behind the packager at `pos`, when there is one it works with: not a portable
+/// interface's (`PackagerBlockEntity.supportsBlockEntity`).
 fn behind_inv(lv: &mut ServerLevel<'_>, dim: usize, pos: [i32; 3]) -> Option<([i32; 3], Inv)> {
     let (at, face) = behind(lv, pos)?;
+    if crate::glue::contraptions::actors::is_interface(lv, at) {
+        return None;
+    }
     Some((at, inv::at(lv, dim, at, face)?))
 }
 
@@ -3297,5 +3304,54 @@ fn chunk_unload(dim: usize, chunk: [i32; 2]) {
     });
     for p in conveyors {
         with_world(|w| w.dims[dim].kinetics.set_far(p, Vec::new()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{
+        PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_chain_conveyor_is_known_on_a_client_without_a_server_world() {
+        isolated_assembly(
+            "glue::packages::tests::a_chain_conveyor_is_known_on_a_client_without_a_server_world",
+            || {
+                let conveyor = "create:chain_conveyor";
+                let (mut s, _) = TestServer::with_create(&[(conveyor, 0)], &[]);
+                s.place([5, 64, 5], conveyor);
+                s.place([5, 64, 6], PORTABLE_STORAGE_INTERFACE);
+                assert!(is_chain_conveyor(&s, s.blocks[&[5, 64, 5]]));
+                assert!(!is_chain_conveyor(&s, s.blocks[&[5, 64, 6]]));
+            },
+        );
+    }
+
+    #[test]
+    fn a_packager_refuses_a_portable_interface_behind_it() {
+        isolated_assembly(
+            "glue::packages::tests::a_packager_refuses_a_portable_interface_behind_it",
+            || {
+                let packager = "create:packager[facing=east,linked=false,powered=false]";
+                let (mut s, world) = TestServer::with_create(&[(packager, 0)], &[]);
+                s.place([6, 64, 5], packager);
+                with_test_world(world, || {
+                    for interface in [PORTABLE_STORAGE_INTERFACE, PORTABLE_FLUID_INTERFACE] {
+                        s.place([5, 64, 5], interface);
+                        s.set_entity_kind([5, 64, 5], crate::glue::kinetics::kind().unwrap());
+                        let mut lv = s.level();
+                        crate::glue::world::note_level(lv.level, 0);
+                        assert_eq!(behind(&lv, [6, 64, 5]).map(|b| b.0), Some([5, 64, 5]));
+                        if interface == PORTABLE_STORAGE_INTERFACE {
+                            assert!(inv::at(&mut lv, 0, [5, 64, 5], Direction::East).is_some());
+                        }
+                        assert!(behind_inv(&mut lv, 0, [6, 64, 5]).is_none());
+                    }
+                });
+            },
+        );
     }
 }

@@ -95,14 +95,15 @@ pub(in crate::glue) mod test_server;
 mod track_preview;
 mod tracks;
 
-pub(crate) use cargo::key as cargo_key;
+pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 
 pub(crate) use carts::rider_logged_out;
 pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{
-    cart_blocks, cart_key_of, cart_states, cart_storage, cart_structure, put_cart_carried,
-    set_cart_states, set_cart_storage, take_cart_carried, with_cart_held,
+    cart_blocks, cart_key_of, cart_lent, cart_rider, cart_states, cart_structure, cart_tanks,
+    is_cart_key, put_cart_carried, set_cart_states, set_cart_storage, set_cart_tanks,
+    take_cart_carried, with_cart_held, with_cart_storage,
 };
 pub(crate) use client::standing as carriage_standing;
 pub use controls::TrainControls;

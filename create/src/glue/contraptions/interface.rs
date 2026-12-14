@@ -1,0 +1,561 @@
+//! A fixed portable interface's capability (`PortableItemInterfaceBlockEntity`,
+//! `PortableFluidInterfaceBlockEntity`): the shared storage of the contraption it is connected
+//! to, as the hoppers, chutes, funnels and pipes round it reach it.
+
+use super::actors::{self, Mounted, Stored};
+use super::carried::{self, Source};
+use crate::glue::fluids::handler::{fluid_of, stack_of};
+use crate::glue::world::with_world;
+use crate::platform::{
+    FluidResource, Host, ItemResource, ItemStack, LevelRef, Overanswered, ResourceHandler,
+    RootCommitJournal, ServerHost, SnapshotJournal as _, TransactionContext, TransactionError,
+};
+use create_engine::Block;
+use create_engine::tank::{Fluid, Multi};
+use create_engine::toolbox;
+
+/// Where a fixed interface is.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct At {
+    pub level: LevelRef,
+    pub dim: usize,
+    pub pos: [i32; 3],
+}
+
+impl At {
+    /// What the interface (one of kind `kind`) hands on now (`canTransfer`).
+    pub(crate) fn connected(self, host: &dyn Host, kind: Block) -> Option<Shared> {
+        let id = crate::glue::states::id(self.level.block_state(host, self.pos)?)?;
+        let key = with_world(|w| {
+            if w.table.get(id)?.0 != kind {
+                return None;
+            }
+            w.dims[self.dim].psis.get(&self.pos)?.can_transfer()
+        })
+        .flatten()?;
+        let source = Source::of(self.dim, key)?;
+        Some(Shared {
+            dim: self.dim,
+            pos: self.pos,
+            key,
+            source,
+        })
+    }
+}
+
+/// The item handler of the fixed interface at `pos`.
+pub(crate) fn items(
+    level: LevelRef,
+    dim: usize,
+    pos: [i32; 3],
+) -> Box<dyn ResourceHandler<ItemResource>> {
+    Box::new(InterfaceItems(At { level, dim, pos }))
+}
+
+/// The fluid handler of the fixed interface at `pos`.
+pub(crate) fn fluids(
+    level: LevelRef,
+    dim: usize,
+    pos: [i32; 3],
+) -> Box<dyn ResourceHandler<FluidResource>> {
+    Box::new(InterfaceFluids(At { level, dim, pos }))
+}
+
+/// The slots of a carried storage block the contraption's shared inventory has
+/// (`MountedStorageManager.getAllItems`): none of an internal one, a toolbox's own 32.
+fn reached(stored: &Stored) -> usize {
+    if !stored.exposed() {
+        0
+    } else if actors::takes_any(stored) {
+        stored.len()
+    } else {
+        stored.len().min(toolbox::STORED)
+    }
+}
+
+/// Slot `index` of the shared inventory: its storage block and the slot in it.
+fn locate(storage: &Mounted, mut index: usize) -> Option<(usize, usize)> {
+    for (b, (_, stored)) in storage.iter().enumerate() {
+        let n = reached(stored);
+        if index < n {
+            return Some((b, index));
+        }
+        index -= n;
+    }
+    None
+}
+
+/// A slot of the shared inventory: what it holds, and whether it takes items
+/// (a carried toolbox's don't).
+fn slot(storage: &Mounted, index: usize) -> Option<(Option<ItemStack>, bool)> {
+    let (b, s) = locate(storage, index)?;
+    let stored = &storage[b].1;
+    Some((stored[s].clone(), actors::takes_any(stored)))
+}
+
+fn max_stack(host: &dyn Host, stack: &ItemStack) -> u32 {
+    host.max_stack_size(stack.item()).unwrap_or(64).clamp(1, 64)
+}
+
+/// The storage of contraption `key`, as the interface at `pos` shares it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shared {
+    dim: usize,
+    pos: [i32; 3],
+    key: [i32; 3],
+    source: Source,
+}
+
+type Moved = Result<u32, TransactionError<Overanswered>>;
+
+impl Shared {
+    /// `onContentTransferred` at the outermost commit of `tx`.
+    fn transferred(self, host: &mut dyn ServerHost, tx: &TransactionContext, n: u32) -> Moved {
+        if n > 0 {
+            RootCommitJournal::new(move |_: &mut dyn ServerHost| {
+                actors::psi_transferred(self.dim, self.pos);
+                crate::glue::trains::cargo_moved(self.key);
+            })
+            .update_snapshots(host, tx)?;
+        }
+        Ok(n)
+    }
+
+    fn slots(self, host: &mut dyn ServerHost) -> usize {
+        carried::with_items(host, self.source, |s| {
+            s.iter().map(|(_, b)| reached(b)).sum()
+        })
+        .unwrap_or(0)
+    }
+
+    fn slot(self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
+        carried::with_items(host, self.source, |s| slot(s, index)).flatten()
+    }
+
+    /// `ItemStackHandler.insertItem`: how much of `amount` of `resource` went into slot `index`.
+    pub(crate) fn insert(
+        self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Moved {
+        let Some((held, true)) = self.slot(host, index) else {
+            return Ok(0);
+        };
+        if held
+            .as_ref()
+            .is_some_and(|h| !h.is_stackable_with(resource.as_stack()))
+        {
+            return Ok(0);
+        }
+        let have = held.as_ref().map_or(0, ItemStack::count);
+        let n = amount.min(max_stack(&*host, resource.as_stack()).saturating_sub(have));
+        let Some(stack) = resource.to_stack(have + n).filter(|_| n > 0) else {
+            return Ok(0);
+        };
+        let wrote = carried::change_items(host, tx, self.source, |storage| {
+            let (b, s) = locate(storage, index)?;
+            storage[b].1[s] = Some(stack);
+            Some(n)
+        })?;
+        self.transferred(host, tx, wrote.flatten().unwrap_or(0))
+    }
+
+    /// `ItemStackHandler.extractItem`: how much of `amount` of `resource` came out of slot
+    /// `index`.
+    pub(crate) fn extract(
+        self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Moved {
+        let Some((Some(held), _)) = self.slot(host, index) else {
+            return Ok(0);
+        };
+        let n = amount.min(held.count());
+        if n == 0 || !resource.matches(&held) {
+            return Ok(0);
+        }
+        let max = max_stack(&*host, &held);
+        let wrote = carried::change_items(host, tx, self.source, |storage| {
+            let (b, s) = locate(storage, index)?;
+            let stored = &mut storage[b].1;
+            stored[s] = held.shrink(n);
+            if !actors::takes_any(stored) {
+                // `ToolboxInventory.settle`.
+                let first = s - s % toolbox::STACKS_PER_COMPARTMENT;
+                let compartment = &mut stored[first..first + toolbox::STACKS_PER_COMPARTMENT];
+                crate::glue::processing::toolbelt::pack(compartment, max);
+            }
+            Some(n)
+        })?;
+        self.transferred(host, tx, wrote.flatten().unwrap_or(0))
+    }
+
+    /// `FluidTank.fill`: how much of `amount` of `fluid` went into tank `index`.
+    pub(crate) fn fill(
+        self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        fluid: Fluid,
+        amount: u32,
+    ) -> Moved {
+        let filled = carried::change_tank(host, tx, self.source, index, |t| {
+            let capacity = t.capacity();
+            t.tank.fill_amount(fluid, amount, capacity)
+        })?;
+        self.transferred(host, tx, filled.unwrap_or(0))
+    }
+
+    /// `FluidTank.drain`: how much of `amount` of `fluid` came out of tank `index`.
+    pub(crate) fn drain(
+        self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        fluid: Fluid,
+        amount: u32,
+    ) -> Moved {
+        let drained = carried::change_tank(host, tx, self.source, index, |t| {
+            if t.tank.fluid != Some(fluid) {
+                return 0;
+            }
+            t.tank.drain_amount(amount).map_or(0, |d| d.1)
+        })?;
+        self.transferred(host, tx, drained.unwrap_or(0))
+    }
+}
+
+struct InterfaceItems(At);
+
+impl InterfaceItems {
+    fn shared(&self, host: &dyn Host) -> Option<Shared> {
+        self.0.connected(host, Block::PortableStorageInterface)
+    }
+
+    fn slot(&self, host: &mut dyn ServerHost, index: usize) -> Option<(Option<ItemStack>, bool)> {
+        self.shared(&*host)?.slot(host, index)
+    }
+}
+
+impl ResourceHandler<ItemResource> for InterfaceItems {
+    fn size(&self, host: &mut dyn ServerHost) -> usize {
+        self.shared(&*host).map_or(0, |s| s.slots(host))
+    }
+    fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
+        Some(ItemResource::of(&self.slot(host, index)?.0?))
+    }
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        self.slot(host, index)
+            .and_then(|(held, _)| held)
+            .map_or(0, |s| s.count())
+    }
+    fn capacity(
+        &self,
+        host: &mut dyn ServerHost,
+        index: usize,
+        resource: Option<&ItemResource>,
+    ) -> u32 {
+        let Some((held, _)) = self.slot(host, index) else {
+            return 0;
+        };
+        resource
+            .map(ItemResource::as_stack)
+            .or(held.as_ref())
+            .map_or(64, |s| max_stack(&*host, s))
+    }
+    fn is_valid(&self, host: &mut dyn ServerHost, index: usize, _: &ItemResource) -> bool {
+        self.slot(host, index).is_some_and(|(_, takes)| takes)
+    }
+    fn insert_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Moved {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        self.shared(&*host)
+            .map_or(Ok(0), |s| s.insert(host, tx, index, resource, amount))
+    }
+    fn extract_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Moved {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        self.shared(&*host)
+            .map_or(Ok(0), |s| s.extract(host, tx, index, resource, amount))
+    }
+}
+
+struct InterfaceFluids(At);
+
+impl InterfaceFluids {
+    fn shared(&self, host: &dyn Host) -> Option<Shared> {
+        self.0.connected(host, Block::PortableFluidInterface)
+    }
+
+    fn tanks(&self, host: &mut dyn ServerHost) -> Option<Vec<Multi>> {
+        let shared = self.shared(&*host)?;
+        Some(carried::tanks(host, shared.source))
+    }
+
+    fn tank(&self, host: &mut dyn ServerHost, index: usize) -> Option<Multi> {
+        self.tanks(host)?.get(index).copied()
+    }
+}
+
+impl ResourceHandler<FluidResource> for InterfaceFluids {
+    /// One tank of no capacity while it is connected to nothing (`createEmptyHandler`).
+    fn size(&self, host: &mut dyn ServerHost) -> usize {
+        self.tanks(host).map_or(1, |t| t.len())
+    }
+    fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<FluidResource> {
+        let t = self.tank(host, index)?.tank;
+        Some(FluidResource::of(&stack_of(&*host, t.fluid?, t.amount)?))
+    }
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        self.tank(host, index)
+            .filter(|t| t.tank.fluid.is_some())
+            .map_or(0, |t| t.tank.amount)
+    }
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> u32 {
+        self.tank(host, index).map_or(0, |t| t.capacity())
+    }
+    fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &FluidResource) -> bool {
+        index < self.size(host) && fluid_of(&*host, resource).is_some()
+    }
+    fn insert_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> Moved {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        match (self.shared(&*host), fluid_of(&*host, resource)) {
+            (Some(s), Some(fluid)) if amount > 0 => s.fill(host, tx, index, fluid, amount),
+            _ => Ok(0),
+        }
+    }
+    fn extract_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> Moved {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        match (self.shared(&*host), fluid_of(&*host, resource)) {
+            (Some(s), Some(fluid)) if amount > 0 => s.drain(host, tx, index, fluid, amount),
+            _ => Ok(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{
+        PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+    use crate::platform::HostTransaction as _;
+    use create_engine::psi::Stationary;
+    use create_engine::tank::Tank;
+
+    const ITEMS: [i32; 3] = [9, 64, 9];
+    const OTHER: [i32; 3] = [9, 64, 5];
+
+    /// An interface connected to contraption `key` some ticks ago: a transfer changes its timer.
+    fn connect(at: [i32; 3], key: [i32; 3]) -> Stationary {
+        let mut s = Stationary::default();
+        s.start_transferring_to(key, 1.0);
+        s.timer = create_engine::psi::ANIMATION + 1;
+        assert!(s.is_connected());
+        with_world(|w| w.dims[0].psis.insert(at, s));
+        s
+    }
+
+    fn interface_now(at: [i32; 3]) -> Stationary {
+        with_world(|w| w.dims[0].psis[&at]).unwrap()
+    }
+
+    #[test]
+    fn an_abort_undoes_every_item_write_through_any_interface() {
+        isolated_assembly(
+            "glue::contraptions::interface::tests::an_abort_undoes_every_item_write_through_any_interface",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(ITEMS, PORTABLE_STORAGE_INTERFACE);
+                s.place(OTHER, PORTABLE_STORAGE_INTERFACE);
+                with_test_world(world, || {
+                    let five = s.barrel([20, 64, 20], 5);
+                    let r = ItemResource::of(&five);
+                    let level = s.level().level;
+                    let a = items(level, 0, ITEMS);
+                    assert_eq!(a.size(&mut s), 0);
+                    let internal = Stored {
+                        slots: vec![Some(five.clone())],
+                        internal: true,
+                    };
+                    let before: Mounted = vec![
+                        ([0, 0, 0], internal),
+                        ([1, 0, 0], vec![Some(five.clone()), Some(five), None].into()),
+                    ];
+                    for key in [[3, 64, 3], crate::glue::trains::cargo_key(7, 0)] {
+                        actors::set_carried_storage(0, key, before.clone());
+                        let was = (connect(ITEMS, key), connect(OTHER, key));
+                        assert_eq!(a.size(&mut s), 3);
+                        let source = Source::of(0, key).unwrap();
+                        let shared = |s: &TestServer, pos| {
+                            let at = At { level, dim: 0, pos };
+                            at.connected(s, Block::PortableStorageInterface).unwrap()
+                        };
+                        let (x, y) = (shared(&s, ITEMS), shared(&s, OTHER));
+                        for keep in [false, true] {
+                            let _ = s.transaction(|host, tx| {
+                                assert_eq!(x.extract(host, tx, 0, &r, 1).unwrap(), 1);
+                                let nested = host.transaction(|host, tx| {
+                                    assert_eq!(y.extract(host, tx, 0, &r, 4).unwrap(), 4);
+                                    Err::<(), ()>(())
+                                });
+                                assert!(nested.is_err());
+                                assert_eq!(y.extract(host, tx, 1, &r, 2).unwrap(), 2);
+                                carried::change_items(host, tx, source, |s| s[0].1[0] = None)
+                                    .unwrap();
+                                assert_eq!(x.insert(host, tx, 2, &r, 3).unwrap(), 3);
+                                if keep { Ok(()) } else { Err(()) }
+                            });
+                            let now = actors::carried_storage(0, key).unwrap();
+                            let told = (interface_now(ITEMS), interface_now(OTHER));
+                            if keep {
+                                assert_eq!([0, 1, 2].map(|i| a.amount(&mut s, i)), [4, 3, 3]);
+                                assert_eq!(now[0].1[0], None);
+                                assert!(told.0 != was.0 && told.1 != was.1);
+                            } else {
+                                assert_eq!(now, before, "{key:?}");
+                                assert_eq!(told, was, "an abort tells nobody");
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_abort_undoes_every_fluid_write() {
+        isolated_assembly(
+            "glue::contraptions::interface::tests::an_abort_undoes_every_fluid_write",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(OTHER, PORTABLE_FLUID_INTERFACE);
+                with_test_world(world, || {
+                    let level = s.level().level;
+                    let f = fluids(level, 0, OTHER);
+                    assert_eq!((f.size(&mut s), f.capacity(&mut s, 0, None)), (1, 0));
+                    let key = [3, 64, 3];
+                    let tank = Multi {
+                        width: 1,
+                        height: 1,
+                        window: false,
+                        tank: Tank {
+                            fluid: Some(Fluid::Water),
+                            amount: 900,
+                        },
+                    };
+                    let saved = actors::saved_test_tank(tank);
+                    actors::storage_from_nbt(&s.level(), key, Some(&saved));
+                    let was = connect(OTHER, key);
+                    let dirty = actors::dirty_serial(0, key);
+                    let at = At {
+                        level,
+                        dim: 0,
+                        pos: OTHER,
+                    };
+                    let x = at.connected(&s, Block::PortableFluidInterface).unwrap();
+                    let w = Fluid::Water;
+                    for keep in [false, true] {
+                        let _ = s.transaction(|host, tx| {
+                            assert_eq!(x.drain(host, tx, 0, w, 200).unwrap(), 200);
+                            assert_eq!(x.drain(host, tx, 0, w, 300).unwrap(), 300);
+                            assert_eq!(x.fill(host, tx, 0, w, 50).unwrap(), 50);
+                            if keep { Ok(()) } else { Err(()) }
+                        });
+                        assert_eq!(f.amount(&mut s, 0), if keep { 450 } else { 900 });
+                        assert_eq!(interface_now(OTHER) != was, keep);
+                        assert_eq!(actors::dirty_serial(0, key) != dirty, keep);
+                    }
+                    // What a pump moves is saved with the structure, not at its next save.
+                    use crate::glue::persist;
+                    persist::clear();
+                    assert_eq!(actors::pfi_drain(&s.level(), OTHER, 50, w), 50);
+                    assert!(persist::marked(0, key));
+                    persist::clear();
+                    assert_eq!(actors::pfi_fill(&s.level(), OTHER, w, 50), Some(50));
+                    assert!(persist::marked(0, key));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_carried_toolbox_gives_its_items_and_takes_none() {
+        isolated_assembly(
+            "glue::contraptions::interface::tests::a_carried_toolbox_gives_its_items_and_takes_none",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                s.place(ITEMS, PORTABLE_STORAGE_INTERFACE);
+                with_test_world(world, || {
+                    let five = s.barrel([20, 64, 20], 5);
+                    let r = ItemResource::of(&five);
+                    let mut toolbox: Stored = vec![None; create_engine::toolbox::SLOTS].into();
+                    toolbox[4] = Some(five.clone());
+                    toolbox[5] = Some(five);
+                    let key = [3, 64, 3];
+                    let storage = vec![([0, 0, 0], toolbox), ([1, 0, 0], vec![None; 2].into())];
+                    actors::set_carried_storage(0, key, storage);
+                    connect(ITEMS, key);
+                    let level = s.level().level;
+                    let h = items(level, 0, ITEMS);
+                    assert_eq!(h.size(&mut s), create_engine::toolbox::STORED + 2);
+                    let at = At {
+                        level,
+                        dim: 0,
+                        pos: ITEMS,
+                    };
+                    let x = at.connected(&s, Block::PortableStorageInterface).unwrap();
+                    let _ = s.transaction(|host, tx| {
+                        assert_eq!(x.insert(host, tx, 0, &r, 1).unwrap(), 0);
+                        assert_eq!(x.insert(host, tx, 5, &r, 1).unwrap(), 0);
+                        assert_eq!(x.insert(host, tx, 32, &r, 1).unwrap(), 1);
+                        assert_eq!(x.extract(host, tx, 4, &r, 5).unwrap(), 5);
+                        Ok::<(), ()>(())
+                    });
+                    assert_eq!([4, 5, 32].map(|i| h.amount(&mut s, i)), [5, 0, 1]);
+                });
+            },
+        );
+    }
+}
