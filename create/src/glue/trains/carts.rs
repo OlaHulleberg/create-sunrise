@@ -24,6 +24,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::super::subsystem::Subsystem;
 use super::super::world::{level_id, level_index, with_world};
+use super::super::world_data::WorldData;
 use super::coupling_draw;
 use super::structure::turned_state;
 use crate::glue::contraptions::actors::{
@@ -54,11 +55,9 @@ use std::sync::{Arc, RwLock};
 
 pub const CONTRAPTION: &str = "create:contraption";
 
-/// The issued attachment keys: the overworld's ordinary couplings and assembler modes (`saved`),
-/// and the rider's structure, motion and pending drops.
+/// The issued attachment keys of the rider's structure, motion and pending drops.
 #[derive(Clone)]
 struct Keys {
-    saved: AttachmentKey<Compound>,
     payload: AttachmentKey<RiderPayload>,
     motion: AttachmentKey<RiderMotion>,
     drops: AttachmentKey<Vec<PendingDrop>>,
@@ -70,10 +69,8 @@ fn keys() -> Option<Keys> {
     KEYS.read().ok()?.clone()
 }
 
-const COMPOUND_CODEC: AttachmentCodec<Compound> = AttachmentCodec {
-    encode: |data, _| Ok(Some(data.clone())),
-    decode: |data, _| Ok(data.clone()),
-};
+/// Ordinary couplings and assembler settings.
+static SAVED: WorldData = WorldData::new("create:minecart_contraptions", "minecarts.nbt");
 
 /// The rider's structure: as loaded, until a tick decodes it, then the live one, encoded when
 /// the rider is saved (`writeAdditional`).
@@ -181,12 +178,9 @@ fn decode_drops(
         .collect())
 }
 
-/// Declare the four attachments once and keep their issued keys.
+/// Declare the attachments once and keep their issued keys.
 fn register_attachments(r: &mut dyn Registrar) {
-    let saved = r.register_attachment_type(
-        AttachmentDescriptor::new("create:minecart_contraptions", Compound::new)
-            .serialize(COMPOUND_CODEC),
-    );
+    SAVED.register(r);
     let payload = r.register_attachment_type(
         AttachmentDescriptor::new("create:cart_rider", || RiderPayload::Saved(Compound::new()))
             .serialize(AttachmentCodec {
@@ -207,26 +201,20 @@ fn register_attachments(r: &mut dyn Registrar) {
             decode: decode_drops,
         }),
     );
-    match (saved, payload, motion, drops) {
-        (Ok(saved), Ok(payload), Ok(motion), Ok(drops)) => {
+    match (payload, motion, drops) {
+        (Ok(payload), Ok(motion), Ok(drops)) => {
             if let Ok(mut keys) = KEYS.write() {
                 *keys = Some(Keys {
-                    saved,
                     payload,
                     motion,
                     drops,
                 });
             }
         }
-        (saved, payload, motion, drops) => {
+        (payload, motion, drops) => {
             crate::create_log!(
                 "[create] declaring cart attachments: {:?}",
-                [
-                    saved.err(),
-                    payload.err(),
-                    motion.err(),
-                    drops.map(|_| ()).err()
-                ]
+                [payload.err(), motion.err(), drops.map(|_| ()).err()]
             );
         }
     }
@@ -767,6 +755,16 @@ impl Subsystem for Carts {
     fn world_closed(&self) {
         CARTS.with_borrow_mut(|c| *c = State::default());
         RAILS.with_borrow_mut(HashMap::clear);
+    }
+
+    /// Nothing is saved over data that was not read yet.
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        if !CARTS.with_borrow(|c| c.loaded) {
+            load(overworld);
+        }
+        if CARTS.with_borrow(|c| c.dirty && c.loaded) {
+            save(overworld);
+        }
     }
 
     fn server_stopping(&self) {
@@ -2878,7 +2876,7 @@ fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart
 
 /// After a level's tick: carts not found yet are looked for
 /// (every second), exact mounted riders advance their contraptions, and coupled carts keep their
-/// length. The overworld saves only ordinary couplings and assembler settings.
+/// length.
 fn level_tick(lv: &mut ServerLevel<'_>) {
     CARTS.with_borrow_mut(|c| c.leaving.clear());
     let overworld = lv.dimension == "minecraft:overworld";
@@ -2922,10 +2920,6 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         show_cart(lv, rider, nc, on);
     }
     super::structure_renderer::prune_carts(lv.dim, lv.game_time());
-    // Nothing is saved over data that was not read yet.
-    if overworld && CARTS.with_borrow(|c| c.dirty && c.loaded) {
-        save(lv);
-    }
 }
 
 /// Carts of saved contraptions and couplings not followed yet, found by UUID.
@@ -3423,7 +3417,7 @@ fn uuid_of(v: &[i32]) -> Option<u128> {
 
 /// Save ordinary links from their leading cart and assembler modes that aren't the default.
 /// The state stays dirty until the write is accepted, so a refused one is tried again.
-fn save(lv: &mut ServerLevel<'_>) {
+fn save(lv: &ServerLevel<'_>) {
     let (couplings, stations) = CARTS.with_borrow(|c| {
         let mut couplings: Vec<coupling::Link> = c
             .couplings
@@ -3468,16 +3462,8 @@ fn save(lv: &mut ServerLevel<'_>) {
         ("Couplings".into(), Tag::List(links)),
         ("Assemblers".into(), Tag::List(stations)),
     ]);
-    let Some(keys) = keys() else {
-        return;
-    };
-    match keys.saved.set(&mut *lv.host, Holder::Level, data) {
-        Ok(_) => CARTS.with_borrow_mut(|c| c.dirty = false),
-        Err(e) => {
-            crate::create_log!(
-                "[create] saving ordinary cart couplings and assembler modes: {e:?}"
-            );
-        }
+    if SAVED.save(&*lv.host, data) {
+        CARTS.with_borrow_mut(|c| c.dirty = false);
     }
 }
 
@@ -3490,27 +3476,12 @@ fn old_contraption_link(tag: &Compound) -> bool {
 /// counts as read only once the read answered (even with nothing saved): after a refused read
 /// the next tick reads again, and nothing is saved over what was not read.
 fn load(lv: &mut ServerLevel<'_>) {
-    let Some(keys) = keys() else {
+    let Some(data) = SAVED.load(lv) else {
         return;
     };
-    let data = match keys
-        .saved
-        .get_existing(&mut *lv.host, Holder::Level, |v| v.cloned())
-    {
-        Ok(Some(data)) => {
-            CARTS.with_borrow_mut(|c| c.loaded = true);
-            data
-        }
-        Ok(None) => {
-            CARTS.with_borrow_mut(|c| c.loaded = true);
-            return;
-        }
-        Err(e) => {
-            crate::create_log!(
-                "[create] reading ordinary cart couplings and assembler modes: {e:?}"
-            );
-            return;
-        }
+    CARTS.with_borrow_mut(|c| c.loaded = true);
+    let Some(data) = data else {
+        return;
     };
     let list = |key: &str| -> Vec<Compound> {
         match get(&data, key) {
@@ -4744,25 +4715,24 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_marked_saved_or_read_while_the_attachments_are_unavailable() {
+    fn nothing_is_marked_saved_or_read_while_the_world_s_folder_is_unavailable() {
         isolated_assembly(
-            "glue::trains::carts::tests::nothing_is_marked_saved_or_read_while_the_attachments_are_unavailable",
+            "glue::trains::carts::tests::nothing_is_marked_saved_or_read_while_the_world_s_folder_is_unavailable",
             || {
                 let (mut s, world) = TestServer::with_carts(&[], register_attachments);
                 with_test_world(world, || {
-                    let keys = keys().unwrap();
                     CARTS.with_borrow_mut(|c| c.dirty = true);
-                    *KEYS.write().unwrap() = None;
+                    let folder = s.world.take();
                     load(&mut s.level());
-                    save(&mut s.level());
+                    save(&s.level());
                     CARTS.with_borrow(|c| {
                         assert!(!c.loaded, "an unread level must be read again");
                         assert!(c.dirty, "an unsaved level must be saved again");
                     });
-                    *KEYS.write().unwrap() = Some(keys.clone());
-                    save(&mut s.level());
+                    s.world = folder;
+                    save(&s.level());
                     CARTS.with_borrow(|c| assert!(!c.dirty));
-                    assert_eq!(keys.saved.has(&mut s, Holder::Level), Ok(true));
+                    assert!(SAVED.load(&mut s.level()).unwrap().is_some());
                     load(&mut s.level());
                     CARTS.with_borrow(|c| assert!(c.loaded));
                 });

@@ -19,15 +19,12 @@
 use super::{body, parcel, with};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, ItemStack, PlayerRef,
-    Registrar, Tag,
-};
+use crate::glue::world_data::WorldData;
+use crate::platform::{Compound, ItemStack, PlayerRef, Registrar, Tag};
 use create_engine::network::Place;
 use create_engine::package;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::RwLock;
 
 const SLOTS: usize = create_engine::port::SLOTS;
 
@@ -57,20 +54,10 @@ thread_local! {
     static DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The key of the overworld's `create:station_ports` attachment, issued at registration.
-static SAVED: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
+static SAVED: WorldData = WorldData::new("create:station_ports", "station_ports.nbt");
 
-/// Registers the attachment the joins are kept in.
 pub(super) fn register(r: &mut dyn Registrar) {
-    let descriptor = AttachmentDescriptor::new("create:station_ports", Compound::new).serialize(
-        AttachmentCodec {
-            encode: |data, _| Ok(Some(data.clone())),
-            decode: |data, _| Ok(data.clone()),
-        },
-    );
-    if let Ok(key) = r.register_attachment_type(descriptor) {
-        *SAVED.write().unwrap() = Some(key);
-    }
+    SAVED.register(r);
 }
 
 pub(super) fn reset() {
@@ -388,15 +375,20 @@ fn spawn_particles(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .send_particles(&mut *lv.host, &options, None, at, [0.3; 3], 0.0, 5);
 }
 
-/// The level's tick: the joins load with the overworld; each train standing at a station with
+/// Reads the joins once, as the world opens: before the postboxes' columns load, which take what
+/// was delivered meanwhile (`attach`).
+fn open(lv: &mut ServerLevel<'_>) {
+    if lv.dimension == "minecraft:overworld" && !LOADED.get() {
+        LOADED.set(load(lv));
+    }
+}
+
+/// The level's tick: each train standing at a station with
 /// postboxes trades with them on arrival and every 21 ticks after (`ticksSinceLastMailTransfer
 /// > 20`); every second the loaded postboxes' buffers follow them.
 pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    if lv.dimension == "minecraft:overworld" && !LOADED.get() {
-        LOADED.set(true);
-        load(lv);
-    }
+    open(lv);
     if PORTS.with_borrow(|m| m.keys().any(|k| k.0 == dim)) {
         let standing: Vec<(u32, usize, [i32; 3])> = with_world(|w| {
             w.railway
@@ -459,7 +451,12 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
             }
         }
     }
-    if lv.dimension == "minecraft:overworld" && DIRTY.get() {
+}
+
+/// The joins are written when they changed, as the server starts a world save.
+pub(super) fn world_save_start(lv: &mut ServerLevel<'_>) {
+    open(lv);
+    if LOADED.get() && DIRTY.get() {
         save(lv);
     }
 }
@@ -533,7 +530,7 @@ fn stack_tag(lv: &ServerLevel<'_>, s: &ItemStack) -> Option<Tag> {
     s.to_nbt(&*lv.host).map(Tag::Compound)
 }
 
-fn save(lv: &mut ServerLevel<'_>) {
+fn save(lv: &ServerLevel<'_>) {
     let list: Vec<Tag> = PORTS.with_borrow(|m| {
         m.iter()
             .flat_map(|(k, l)| l.iter().map(move |p| (k, p)))
@@ -563,25 +560,20 @@ fn save(lv: &mut ServerLevel<'_>) {
             .collect()
     });
     let data = Compound::from([("Ports".into(), Tag::List(list))]);
-    let Some(key) = SAVED.read().unwrap().clone() else {
-        return;
-    };
-    match key.set(&mut *lv.host, Holder::Level, data) {
-        Ok(()) => DIRTY.set(false),
-        Err(e) => crate::create_log!("[create] saving the station ports: {e:?}"),
+    if SAVED.save(&*lv.host, data) {
+        DIRTY.set(false);
     }
 }
 
-fn load(lv: &mut ServerLevel<'_>) {
-    let Some(key) = SAVED.read().unwrap().clone() else {
-        return;
-    };
-    let data = match key.get_existing(&mut *lv.host, Holder::Level, |v| v.cloned()) {
-        Ok(Some(d)) => d,
-        _ => return,
+/// False while the joins can't be read.
+fn load(lv: &mut ServerLevel<'_>) -> bool {
+    let data = match SAVED.load(lv) {
+        Some(Some(data)) => data,
+        Some(None) => return true,
+        None => return false,
     };
     let Some(Tag::List(list)) = data.get(&"Ports".into()) else {
-        return;
+        return true;
     };
     let ints = |c: &Compound, k: &str| -> Option<[i32; 3]> {
         match c.get(&k.into()) {
@@ -630,6 +622,7 @@ fn load(lv: &mut ServerLevel<'_>) {
             });
         }
     });
+    true
 }
 
 #[cfg(test)]

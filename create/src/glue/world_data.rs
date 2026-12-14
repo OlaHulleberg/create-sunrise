@@ -1,0 +1,218 @@
+//! What Create keeps as the overworld's `SavedData` (the railway, the logistics networks, the
+//! station ports, the cart couplings): one gzip NBT file each in the world's own folder
+//! (`<world>/sunrise-mod-data/create/`), written as the server starts a world save, and read at
+//! the first one, which opens the world before any level ticks or a column loads. A level's
+//! attachments can only be written while the server is in that level, and a save can start in any
+//! of them; the overworld doesn't tick while every player is elsewhere. Worlds saved before 6.0.11-0.2.1 hold the data in the overworld's attachment, which
+//! is read when there is no file.
+
+use super::server::ServerLevel;
+use crate::platform::{
+    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar, ServerHost,
+    Tag,
+};
+use create_engine::gzip;
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+/// How long a file that can't be read is left alone before it is read again.
+const RETRY: Duration = Duration::from_secs(60);
+
+pub(super) struct WorldData {
+    /// The attachment older versions kept it in.
+    id: &'static str,
+    file: &'static str,
+    key: RwLock<Option<AttachmentKey<Compound>>>,
+    /// The file that couldn't be read, and when.
+    unread: Mutex<Option<(PathBuf, Instant)>>,
+}
+
+impl WorldData {
+    pub(super) const fn new(id: &'static str, file: &'static str) -> Self {
+        Self {
+            id,
+            file,
+            key: RwLock::new(None),
+            unread: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn register(&self, r: &mut dyn Registrar) {
+        let descriptor =
+            AttachmentDescriptor::new(self.id, Compound::new).serialize(AttachmentCodec {
+                encode: |data, _| Ok(Some(data.clone())),
+                decode: |data, _| Ok(data.clone()),
+            });
+        match r.register_attachment_type(descriptor) {
+            Ok(key) => {
+                if let Ok(mut slot) = self.key.write() {
+                    *slot = Some(key);
+                }
+            }
+            Err(e) => crate::create_log!("[create] the attachment {} was refused: {e:?}", self.id),
+        }
+    }
+
+    /// What the world holds. `None` while it can't be read: nothing may be saved over it then, and
+    /// the caller asks again.
+    pub(super) fn load(&self, lv: &mut ServerLevel<'_>) -> Option<Option<Compound>> {
+        let dir = folder(&*lv.host)?;
+        let path = dir.join(self.file);
+        let mut unread = self.unread.lock().ok()?;
+        if unread
+            .as_ref()
+            .is_some_and(|(p, at)| *p == path && at.elapsed() < RETRY)
+        {
+            return None;
+        }
+        match read(&dir, self.file) {
+            Ok(Some(data)) => return Some(Some(data)),
+            Ok(None) => (),
+            Err(e) => {
+                log::error!(
+                    "create: {} can't be read, so what it holds is missing and not saved: {e}",
+                    path.display()
+                );
+                *unread = Some((path, Instant::now()));
+                return None;
+            }
+        }
+        // `Holder::Level` is the level the server is in.
+        if !lv.level.in_place(&*lv.host) {
+            return None;
+        }
+        let key = self.key.read().ok()?.clone()?;
+        match key.get_existing(&mut *lv.host, Holder::Level, |data| data.cloned()) {
+            Ok(data) => Some(data),
+            Err(e) => {
+                log::error!("create: the saved {} can't be read: {e:?}", self.id);
+                *unread = Some((path, Instant::now()));
+                None
+            }
+        }
+    }
+
+    /// Writes it from whichever level the server is in. False when it was not written: what the
+    /// file held stays, and the caller saves again.
+    pub(super) fn save(&self, host: &dyn ServerHost, data: Compound) -> bool {
+        let Some(dir) = folder(host) else {
+            return false;
+        };
+        write(&dir, self.file, data)
+            .inspect_err(|e| {
+                log::error!(
+                    "create: {} can't be saved: {e}",
+                    dir.join(self.file).display()
+                );
+            })
+            .is_ok()
+    }
+}
+
+fn folder(host: &dyn ServerHost) -> Option<PathBuf> {
+    Some(host.world_dir()?.join("sunrise-mod-data").join("create"))
+}
+
+fn invalid(e: impl std::fmt::Debug) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"))
+}
+
+fn read(dir: &Path, file: &str) -> io::Result<Option<Compound>> {
+    let bytes = match fs::read(dir.join(file)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let raw = gzip::decode(&bytes, usize::MAX).map_err(invalid)?;
+    match Tag::from_network_bytes(&raw, Some(u64::MAX)).map_err(invalid)? {
+        (Tag::Compound(data), _) => Ok(Some(data)),
+        _ => Err(invalid("not a compound")),
+    }
+}
+
+/// The new file takes the old one's place only once all of it is on the disk.
+fn write(dir: &Path, file: &str, data: Compound) -> io::Result<()> {
+    let raw = Tag::Compound(data).to_network_bytes().map_err(invalid)?;
+    let bytes = gzip::encode(&raw)?;
+    fs::create_dir_all(dir)?;
+    let staged = dir.join(format!("{file}.new"));
+    let mut out = fs::File::create(&staged)?;
+    out.write_all(&bytes)?;
+    out.sync_all()?;
+    drop(out);
+    fs::rename(staged, dir.join(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::temp_dir::TempDir;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    fn data(n: i32) -> Compound {
+        Compound::from([("n".into(), Tag::Int(n))])
+    }
+
+    #[test]
+    fn a_file_is_read_back_and_replaced() {
+        let world = TempDir::new("create-world");
+        let dir = world.path().join("sunrise-mod-data").join("create");
+        assert!(read(&dir, "a.nbt").unwrap().is_none());
+        write(&dir, "a.nbt", data(1)).unwrap();
+        // A backup made of hard links keeps what it had.
+        fs::hard_link(dir.join("a.nbt"), dir.join("backup.nbt")).unwrap();
+        write(&dir, "a.nbt", data(2)).unwrap();
+        assert!(read(&dir, "a.nbt").unwrap() == Some(data(2)));
+        assert!(read(&dir, "backup.nbt").unwrap() == Some(data(1)));
+    }
+
+    #[test]
+    fn more_than_the_network_quota_is_read_back() {
+        let world = TempDir::new("create-world");
+        let many = Compound::from([(
+            "l".into(),
+            Tag::List((0..200_000).map(|n| Tag::Compound(data(n))).collect()),
+        )]);
+        write(world.path(), "a.nbt", many.clone()).unwrap();
+        assert!(read(world.path(), "a.nbt").unwrap() == Some(many));
+    }
+
+    #[test]
+    fn a_damaged_file_is_an_error_not_an_empty_world() {
+        let world = TempDir::new("create-world");
+        write(world.path(), "a.nbt", data(1)).unwrap();
+        let whole = fs::read(world.path().join("a.nbt")).unwrap();
+        for bytes in [&whole[..whole.len() / 2], &[][..]] {
+            fs::write(world.path().join("a.nbt"), bytes).unwrap();
+            assert!(read(world.path(), "a.nbt").is_err());
+        }
+    }
+
+    #[test]
+    fn an_older_world_s_attachment_is_read_until_a_file_is_written() {
+        isolated_assembly(
+            "glue::world_data::tests::an_older_world_s_attachment_is_read_until_a_file_is_written",
+            || {
+                static DATA: WorldData = WorldData::new("create:test_data", "test.nbt");
+                let (mut s, _) = TestServer::with_carts(&[], |r| DATA.register(r));
+                assert!(DATA.load(&mut s.level()) == Some(None));
+                let key = DATA.key.read().unwrap().clone().unwrap();
+                key.set(&mut s, Holder::Level, data(1)).unwrap();
+                assert!(DATA.load(&mut s.level()) == Some(Some(data(1))));
+                // The server is in another level, whose attachments these are not.
+                s.parked = true;
+                assert!(DATA.load(&mut s.level()).is_none());
+                assert!(DATA.save(&s, data(2)));
+                assert!(DATA.load(&mut s.level()) == Some(Some(data(2))));
+                s.parked = false;
+                // A damaged file is not passed over for the attachment, which is older.
+                let file = folder(&s).unwrap().join("test.nbt");
+                fs::write(file, b"damaged").unwrap();
+                assert!(DATA.load(&mut s.level()).is_none());
+            },
+        );
+    }
+}

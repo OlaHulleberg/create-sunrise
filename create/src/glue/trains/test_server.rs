@@ -2,7 +2,7 @@
 //! the SDK fake's; this adapter supplies the level's block reads and writes, and, for the cart
 //! assembly tests, the carts and the rider's lifecycle.
 
-use crate::glue::{server::ServerLevel, states, world::with_world};
+use crate::glue::{server::ServerLevel, states, temp_dir::TempDir, world::with_world};
 use crate::platform::__private::game::Fields as _;
 use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
 use crate::platform::prelude::*;
@@ -277,6 +277,8 @@ pub(super) struct FakeCart {
 type Teleport = (EntityRef, String, [f64; 3], Option<[f32; 2]>);
 
 pub(in crate::glue) struct TestServer {
+    /// The world's folder; `None`: no world is open.
+    pub(in crate::glue) world: Option<TempDir>,
     pub(in crate::glue) fake: FakeHost,
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
@@ -324,7 +326,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) refuse_persistent: bool,
     /// The level is parked while another is in place, as every level but the overworld is at a
     /// world save: it is not in place, and its entities' passengers and data cannot be read.
-    pub(super) parked: bool,
+    pub(in crate::glue) parked: bool,
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
     /// The level's game time.
@@ -408,6 +410,7 @@ pub(in crate::glue) fn isolated_assembly(test: &str, run: impl FnOnce()) {
 impl TestServer {
     fn blank(fake: FakeHost, states: Vec<(&'static str, BlockState)>) -> Self {
         Self {
+            world: Some(TempDir::new("create-world")),
             fake,
             states,
             fill: None,
@@ -929,7 +932,7 @@ crate::platform::__mod_api_impl_host_areas!(
 );
 crate::platform::__mod_api_impl_server_host_areas!(
     TestServer,
-    except(minecarts, players, services)
+    except(config, minecarts, players, services)
 );
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
@@ -1122,6 +1125,12 @@ impl PlayersServerHost for TestServer {
         self.standing.push((uuid, [0.0; 3]));
         self.fake.join(uuid, entity);
         self.fake.player(uuid)
+    }
+}
+
+impl ConfigServerHost for TestServer {
+    fn world_dir(&self) -> Option<std::path::PathBuf> {
+        self.world.as_ref().map(|dir| dir.path().to_owned())
     }
 }
 

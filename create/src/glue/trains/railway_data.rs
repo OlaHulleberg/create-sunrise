@@ -1,7 +1,7 @@
 //! The railway kept with the world (`RailwaySavedData`, `create_tracks` on the overworld's data
 //! storage; `GlobalRailwayManager.loadTrackData` and `saveTrackData`): its trains and the track,
 //! signals, stations and curves they run on are read when the world loads, tick whether or not
-//! their columns are, and are saved in the overworld's attachment. Only a carriage's entities and
+//! their columns are, and are saved in the world's folder (`world_data`). Only a carriage's entities and
 //! a block's reads need a loaded column.
 //!
 //! Create encodes the data when the level saves (`RailwaySavedData.java:33`; `markTracksDirty`,
@@ -10,43 +10,26 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
+use super::super::world_data::WorldData;
 use super::{cargo, riding, saved};
-use crate::platform::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentKey, Compound, Holder, Registrar, Tag,
-};
+use crate::platform::{Compound, Registrar, Tag};
 use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
-use std::sync::RwLock;
 
-/// The overworld's railway. Saved under `create:railway`; the key is issued when the mod
-/// registers.
-static RAILWAY: RwLock<Option<AttachmentKey<Compound>>> = RwLock::new(None);
+static RAILWAY: WorldData = WorldData::new("create:railway", "railway.nbt");
 
 thread_local! {
-    /// The railway was read from the attachment; nothing is written before.
+    /// The railway was read from the world; nothing is written before.
     static LOADED: Cell<bool> = const { Cell::new(false) };
     /// Something changed since the last write.
     static DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Declares the railway attachment and keeps its key.
 pub fn register(r: &mut dyn Registrar) {
-    let descriptor =
-        AttachmentDescriptor::new("create:railway", Compound::new).serialize(AttachmentCodec {
-            encode: |data, _| Ok(Some(data.clone())),
-            decode: |data, _| Ok(data.clone()),
-        });
-    match r.register_attachment_type(descriptor) {
-        Ok(key) => {
-            if let Ok(mut slot) = RAILWAY.write() {
-                *slot = Some(key);
-            }
-        }
-        Err(e) => crate::create_log!("[create] the railway attachment was refused: {e:?}"),
-    }
+    RAILWAY.register(r);
 }
 
-/// Whether the railway was read from the attachment.
+/// Whether the railway was read from the world.
 pub fn loaded() -> bool {
     LOADED.get()
 }
@@ -85,24 +68,19 @@ pub(crate) fn take_unsaved() -> bool {
     DIRTY.replace(false)
 }
 
-/// `GlobalRailwayManager.loadTrackData`, once from the overworld's first tick: puts the saved
+/// `GlobalRailwayManager.loadTrackData`, once as the world opens (its first save, else the
+/// overworld's first tick): puts the saved
 /// railway into the world and sits the trains' riders. Without a saved railway nothing is put;
-/// the attachment being unreadable leaves the next tick to ask again. True when it loaded, for
+/// its file being unreadable leaves the next tick to ask again. True when it loaded, for
 /// the clients to be sent what a player who joined earlier missed.
 pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     if LOADED.get() || lv.dimension != "minecraft:overworld" || !crate::glue::world::is_open() {
         return false;
     }
-    let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
+    let Some(data) = RAILWAY.load(lv) else {
         return false;
     };
-    let data = match key.get_existing(&mut *lv.host, Holder::Level, |data| data.cloned()) {
-        Ok(data) => data.unwrap_or_default(),
-        Err(e) => {
-            crate::create_log!("[create] reading the railway: {e:?}");
-            return false;
-        }
-    };
+    let data = data.unwrap_or_default();
     LOADED.set(true);
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let levels = saved::structure_levels(&data);
@@ -149,9 +127,6 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
     if !dirty || !LOADED.get() || lv.dimension != "minecraft:overworld" {
         return;
     }
-    let Some(key) = RAILWAY.read().ok().and_then(|slot| slot.clone()) else {
-        return;
-    };
     // `Carriage.write` saves its seated mobs' data as it is now.
     let ids: Vec<u32> = with_world(|w| w.railway.trains_to_save().iter().map(|t| t.id).collect())
         .unwrap_or_default();
@@ -177,9 +152,8 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
         ),
     );
     super::station_map::to_nbt(&mut data);
-    match key.set(&mut *lv.host, Holder::Level, data) {
-        Ok(_) => DIRTY.set(false),
-        Err(e) => crate::create_log!("[create] saving the railway: {e:?}"),
+    if RAILWAY.save(&*lv.host, data) {
+        DIRTY.set(false);
     }
 }
 
@@ -367,19 +341,16 @@ mod tests {
                         super::super::railway::tick_trains(&mut lv);
                     }
                     let moved = with_world(|w| front(w)).unwrap();
-                    let key = super::RAILWAY.read().unwrap().clone().expect("registered");
                     let stored = |lv: &mut super::ServerLevel<'_>| {
-                        key.get_existing(&mut *lv.host, crate::platform::Holder::Level, |d| {
-                            d.cloned()
-                        })
-                        .expect("readable")
+                        super::RAILWAY.load(lv).expect("readable")
                     };
                     assert!(stored(&mut lv).is_none(), "written before the save");
                     Trains.world_save_start(&mut lv);
                     assert!(stored(&mut lv).is_some(), "not written at the save");
                     with_world(|w| w.railway = Railway::default());
                     forget();
-                    open(&mut lv);
+                    // The save a world opens with comes before any tick.
+                    Trains.world_save_start(&mut lv);
                     let loaded = with_world(|w| {
                         w.ensure_railway();
                         let Railway { trains, net, .. } = &mut w.railway;

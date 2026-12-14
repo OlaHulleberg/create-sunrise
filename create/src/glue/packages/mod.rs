@@ -468,6 +468,10 @@ impl Subsystem for Packages {
         });
     }
 
+    fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        station_ports::world_save_start(overworld);
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         level_tick(lv);
         let dim = lv.dim;

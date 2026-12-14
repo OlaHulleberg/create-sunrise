@@ -272,6 +272,7 @@ impl Subsystem for Trains {
     }
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        railway_data::open(overworld);
         railway_data::flush(overworld);
     }
 
