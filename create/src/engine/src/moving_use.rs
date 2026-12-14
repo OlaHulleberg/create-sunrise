@@ -549,6 +549,28 @@ mod tests {
     }
 }
 
+/// `ContraptionHandlerClient.getRayInputs`: where a use click from `eye` along `look` (yaw and
+/// pitch, degrees) ends: at `reach`, or as far off as what the crosshair is on (`hit`), a block or
+/// an entity. A structure's block before that entity is clicked, one behind it is not.
+pub fn ray_target(
+    eye: [f64; 3],
+    (yaw, pitch): (f32, f32),
+    reach: f64,
+    hit: Option<[f64; 3]>,
+) -> [f64; 3] {
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    let look = [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ];
+    let reach = hit.map_or(reach, |p| {
+        let d: f64 = (0..3).map(|i| (p[i] - eye[i]).powi(2)).sum();
+        d.sqrt().min(reach)
+    });
+    std::array::from_fn(|i| eye[i] + f64::from(look[i]) * reach)
+}
+
 /// `handlePlayerInteraction`: a click on one of the structure's seats (`Contraption.seats`) is the
 /// seat's, unless the hand holds a wrench; then the block's behaviour and storage take it.
 pub fn seat_takes(seat: bool, wrench: bool) -> bool {
@@ -579,6 +601,15 @@ pub fn seat_click(rides: bool, occupant: Option<bool>) -> SeatClick {
 #[cfg(test)]
 mod seat_tests {
     use super::*;
+
+    #[test]
+    fn a_click_reaches_as_far_as_what_the_crosshair_is_on() {
+        let eye = [1.0, 2.0, 3.0];
+        let z = |hit| ray_target(eye, (0.0, 0.0), 4.5, hit)[2];
+        assert_eq!(z(None), 7.5);
+        assert_eq!(z(Some([1.0, 2.0, 5.0])), 5.0);
+        assert_eq!(z(Some([1.0, 2.0, 9.0])), 7.5);
+    }
 
     #[test]
     fn a_wrench_passes_a_seat_click_on_to_the_block() {

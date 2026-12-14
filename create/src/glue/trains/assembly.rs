@@ -1417,6 +1417,198 @@ mod tests {
         });
     }
 
+    const BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
+    const TRAIN_CONTROLS: &str =
+        "create:controls[facing=east,open=false,virtual=false,waterlogged=false]";
+    const SIGN: &str = "minecraft:oak_sign";
+    const PLACARD: &str = "create:placard";
+    const HATCH: &str = "create:item_hatch";
+    const COPYCAT: &str = "create:copycat_panel";
+    const SIGN_AT: [i32; 3] = [15, 67, 0];
+    const KEPT: [([i32; 3], &str, Block); 3] = [
+        ([16, 66, 0], PLACARD, Block::Placard),
+        ([17, 66, 0], HATCH, Block::ItemHatch),
+        ([18, 66, 0], COPYCAT, Block::CopycatPanel),
+    ];
+    static SIGN_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+    static OWN_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+
+    fn sign_text() -> Compound {
+        Compound::from([("front_text".into(), Tag::String("Platform 9".into()))])
+    }
+
+    /// What the subsystems keep for each block of [`KEPT`], as a structure takes it.
+    fn kept(i: usize) -> Compound {
+        let stack = || Tag::Compound(diamonds(1));
+        match i {
+            0 => Compound::from([("PlacardItem".into(), stack())]),
+            1 => Compound::from([("HatchFilter".into(), stack())]),
+            _ => Compound::from([
+                (
+                    "CopycatMaterial".into(),
+                    Tag::String("minecraft:stone".into()),
+                ),
+                ("CopycatItem".into(), stack()),
+            ]),
+        }
+    }
+
+    fn give_kept(lv: &mut ServerLevel<'_>) {
+        for (i, (p, _, block)) in KEPT.into_iter().enumerate() {
+            for s in crate::glue::SUBSYSTEMS {
+                let turn = create_engine::contraption::Transform::NONE;
+                s.carry_in(lv, p, block, &kept(i), turn);
+            }
+        }
+    }
+
+    fn take_kept(lv: &mut ServerLevel<'_>) -> Vec<Compound> {
+        KEPT.into_iter()
+            .map(|(p, _, block)| {
+                let mut out = Compound::new();
+                for s in crate::glue::SUBSYSTEMS {
+                    s.carry_out(lv, p, block, &mut out);
+                }
+                out
+            })
+            .collect()
+    }
+
+    /// A station in assembly mode, and on its track a carriage of a bogey, controls, a written
+    /// sign and the blocks of [`KEPT`] with what they hold.
+    fn kept_rig() -> (TestServer, CreateWorld) {
+        let (mut s, mut world) = TestServer::with_extra_states(
+            &[],
+            &[
+                (BOGEY, 0),
+                (TRAIN_CONTROLS, 0),
+                (SIGN, 0),
+                (PLACARD, 0),
+                (HATCH, 0),
+                (COPYCAT, 0),
+            ],
+            |r| {
+                r.block_key(SIGN);
+                let _ = SIGN_KIND.set(r.block_entity_type("mymod:sign").blocks(&[SIGN]).build());
+                let own = r
+                    .block_entity_type("create:placard")
+                    .blocks(&[PLACARD, HATCH, COPYCAT])
+                    .build();
+                let _ = OWN_KIND.set(own);
+            },
+        );
+        for x in 10..=26 {
+            world.railway.set_track(at([x, 64, 0]), TrackShape::Xo);
+        }
+        let station = at(TARGET.station);
+        world.railway.add_station(station);
+        world.railway.set_target(
+            station,
+            Some(create_engine::network::Target {
+                track: TARGET.track,
+                front: true,
+                bezier: None,
+            }),
+        );
+        world.ensure_railway();
+        world.railway.assembling.insert(station, TARGET.direction);
+        world.dims[0]
+            .glue
+            .push(Glue::span([15, 65, 0], [18, 67, 0]));
+        s.place([15, 65, 0], BOGEY);
+        s.place([15, 66, 0], TRAIN_CONTROLS);
+        s.with_entity(SIGN_AT, SIGN, *SIGN_KIND.get().unwrap(), sign_text());
+        for (p, name, _) in KEPT {
+            s.with_entity(p, name, *OWN_KIND.get().unwrap(), Compound::new());
+        }
+        (s, world)
+    }
+
+    #[test]
+    fn a_train_keeps_what_its_signs_placards_hatches_and_copycats_hold() {
+        use crate::glue::contraptions::actors;
+        use crate::glue::trains::test_server::{AIR, isolated_assembly};
+        isolated_assembly(
+            "glue::trains::assembly::tests::a_train_keeps_what_its_signs_placards_hatches_and_copycats_hold",
+            || {
+                let (mut s, world) = kept_rig();
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    give_kept(&mut lv);
+                    assert!(assemble(&mut lv, TARGET.station));
+                    for p in KEPT.map(|k| k.0).into_iter().chain([SIGN_AT]) {
+                        assert_eq!(lv.block_name(p).as_deref(), Some(AIR), "{p:?}");
+                    }
+                    assert!(take_kept(&mut lv).iter().all(Compound::is_empty));
+                    let id = with_world(|w| w.railway.trains[0].id).unwrap();
+
+                    // Saved, and read again by the next run of the server.
+                    let saved = cargo::to_nbt(&lv, id, 1);
+                    actors::retain_storage(0, |_| false);
+                    cargo::forget();
+                    cargo::from_nbt(&lv, id, saved.as_ref());
+                    assert_eq!(cargo::to_nbt(&lv, id, 1), saved);
+
+                    // Both levels a train in a portal stands in show the same.
+                    let shown = actors::shown_entities(&lv, cargo::key(id, 0));
+                    assert_eq!(
+                        shown[&[0, 2, 0]].get(&"front_text".into()),
+                        sign_text().get(&"front_text".into())
+                    );
+                    for i in 0..KEPT.len() {
+                        let at = [i as i32 + 1, 1, 0];
+                        let carried = shown[&at].get(&actors::SHOWN_CARRIED.into());
+                        assert_eq!(carried, Some(&Tag::Compound(kept(i))), "{at:?}");
+                    }
+
+                    assert!(disassemble(&mut lv, TARGET.station, None));
+                    for (i, (p, name, _)) in KEPT.into_iter().enumerate() {
+                        assert_eq!(lv.block_name(p).as_deref(), Some(name));
+                        assert_eq!(take_kept(&mut lv)[i], kept(i), "{name}");
+                        give_kept(&mut lv);
+                    }
+                    assert!(actors::shown_entities(&lv, cargo::key(id, 0)).is_empty());
+                });
+                assert_eq!(s.entity_data[&SIGN_AT], sign_text());
+                assert!(s.dropped.is_empty());
+                assert!(s.dropped_items.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn blocks_a_train_could_not_take_keep_what_they_hold() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::assembly::tests::blocks_a_train_could_not_take_keep_what_they_hold",
+            || {
+                let (mut s, world) = kept_rig();
+                s.refuse
+                    .extend(KEPT.map(|k| k.0).into_iter().chain([SIGN_AT]));
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    give_kept(&mut lv);
+                    assert!(assemble(&mut lv, TARGET.station));
+                    assert_eq!(
+                        take_kept(&mut lv),
+                        (0..KEPT.len()).map(kept).collect::<Vec<_>>()
+                    );
+                    let id = with_world(|w| w.railway.trains[0].id).unwrap();
+                    let held =
+                        crate::glue::contraptions::actors::shown_entities(&lv, cargo::key(id, 0));
+                    assert!(
+                        held.keys().all(|o| *o == [0, 0, 0] || *o == [0, 1, 0]),
+                        "{held:?}"
+                    );
+                });
+                assert_eq!(s.entity_data[&SIGN_AT], sign_text());
+                assert!(s.dropped.is_empty());
+            },
+        );
+    }
+
     fn preflight(server: &mut TestServer, cells: &[[i32; 3]]) -> Option<BlockState> {
         let lv = server.level();
         crate::glue::contraptions::preflight_cells(&lv, cells.iter().copied())

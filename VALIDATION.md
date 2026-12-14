@@ -9,6 +9,28 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What trains carry, and clicks on them (branch `fix/train-cargo-blocks`, #908, #956), in game on Dev `814d486`
+
+A train with a sign written on both sides, copycat panel and step, placard, item hatch, chest, barrel, comparator, furnace,
+jukebox, lectern and hopper. `data get block` of each before assembling and after taking apart. The second row below is compared
+field by field; the others compare the same values without their place (an item in another slot would not show).
+
+| Run | Main | This branch |
+|---|---|---|
+| Blocks left standing when it assembles | 9 of 12 | 0 |
+| Server: 100 blocks, apart, field by field | not run | 12 of 12 the same |
+| Server: 100 blocks, restart, save, `kill -9`, reload, apart | not run | 12 of 12 the same |
+| Server: `kill -9` at a portal, reload, crossed, apart in the Nether | not run | 12 of 12 the same |
+| Server: two carriages, 100 blocks | not run | 17 of 17 the same |
+| Single player: 100 blocks, quit on the way, reopened | not run | 12 of 12 the same |
+| Server: chest and barrel open, only the overworld loaded | 8 of 8 clicks | 8 of 8 |
+| Same, the Nether or the End loaded too | 0 of 16 | 16 of 16 |
+| Barrel opens with a player standing behind it | 0 of 4 | 4 of 4 |
+| Same, a chest on a cart | 0 of 4 | 4 of 4 |
+
+A player who joined on the way saw the sign's text, the copycats' materials, the sword and the book. After a crash and two
+reloads the save held each item and text once. Not run: taking a derailed train apart, a real network.
+
 ## Wool sails, the wrench on bearings and pistons, and picking up a cart contraption (branch `fix/sails-wrench-carts`, #943, #912, #875), in game on Dev `814d486`
 
 Single player; the windmill, bearing and piston rows, the cart's save and reload (the server stopped and started), the
