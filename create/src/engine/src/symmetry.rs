@@ -255,6 +255,28 @@ impl Wand {
     }
 }
 
+/// `BlockHelper.findAndRemoveInInventory`: how many of its item a player holding `held` pays for a
+/// block of this state; none when it can't be paid. A player short of the full amount pays what
+/// they have, a double slab in pairs.
+pub fn payment(name: &str, props: &BTreeMap<String, String>, held: u32) -> u32 {
+    let count = |key: &str| props.get(key).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let double = props.get("type").is_some_and(|t| t == "double");
+    let mut amount: u32 = if double { 2 } else { 1 };
+    for key in ["eggs", "pickles", "candles"] {
+        amount *= count(key);
+    }
+    if matches!(name, "minecraft:vine" | "minecraft:glow_lichen") {
+        let sides = ["up", "north", "east", "south", "west", "down"];
+        let grown = sides
+            .iter()
+            .filter(|s| props.get(**s).is_some_and(|v| v == "true"))
+            .count() as u32;
+        amount = (amount + grown).saturating_sub(1);
+    }
+    let taken = held.min(amount);
+    if double { taken - taken % 2 } else { taken }
+}
+
 /// `Entity.getDirection` along z (north or south) from a yaw in degrees.
 pub fn faces_z(yaw: f32) -> bool {
     // `Direction.fromYRot`: floor(yaw / 90 + 0.5) & 3 → 0 south, 1 west, 2 north, 3 east.
@@ -371,6 +393,23 @@ mod tests {
         let mut s = props(&[("facing", "east"), ("lit", "false")]);
         Turn::D2.apply("minecraft:furnace", &mut s);
         assert_eq!(s["facing"], "south");
+    }
+
+    #[test]
+    fn a_mirrored_block_costs_what_it_is_made_of() {
+        let stone = props(&[]);
+        assert_eq!(payment("minecraft:stone", &stone, 20), 1);
+        assert_eq!(payment("minecraft:stone", &stone, 0), 0);
+        let slab = props(&[("type", "double"), ("waterlogged", "false")]);
+        assert_eq!(payment("minecraft:oak_slab", &slab, 20), 2);
+        assert_eq!(payment("minecraft:oak_slab", &slab, 1), 0);
+        let slab = props(&[("type", "top"), ("waterlogged", "false")]);
+        assert_eq!(payment("minecraft:oak_slab", &slab, 20), 1);
+        let candles = props(&[("candles", "3"), ("lit", "false")]);
+        assert_eq!(payment("minecraft:candle", &candles, 20), 3);
+        assert_eq!(payment("minecraft:candle", &candles, 2), 2);
+        let vine = props(&[("north", "true"), ("east", "true"), ("up", "false")]);
+        assert_eq!(payment("minecraft:vine", &vine, 20), 2);
     }
 
     #[test]

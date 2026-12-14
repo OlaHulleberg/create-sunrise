@@ -84,6 +84,10 @@ pub(crate) enum Item {
 
 static KEYS: OnceLock<Vec<ItemKey>> = OnceLock::new();
 
+fn resolve_keys(r: &mut dyn Registrar) {
+    let _ = KEYS.set(IDS.iter().map(|id| r.item_key(id)).collect());
+}
+
 /// The key of `item`, once registration asked for it.
 /// The data reload listeners of the items (the item tags `in_tag` offers).
 pub(crate) fn add_reload_listeners(listeners: &mut dyn crate::platform::ServerReloadListeners) {
@@ -279,8 +283,7 @@ impl Subsystem for Items {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         symmetry::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
-        let keys: Vec<ItemKey> = IDS.iter().map(|id| r.item_key(id)).collect();
-        let _ = KEYS.set(keys);
+        resolve_keys(r);
         let Some(k) = KEYS.get() else {
             return;
         };
@@ -377,8 +380,16 @@ impl Subsystem for Items {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        filters::level_tick(lv);
-        symmetry::level_tick(lv);
+        symmetry::settle(lv);
+        if crate::glue::world::running() {
+            filters::level_tick(lv);
+            symmetry::level_tick(lv);
+        }
+    }
+
+    /// A placed block's mirror images (`SymmetryHandler`) don't wait for a frozen server.
+    fn runs_frozen(&self) -> bool {
+        true
     }
 
     fn world_closed(&self) {

@@ -291,6 +291,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
     /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
     pub(in crate::glue) block_items: Vec<(BlockKey, ItemKey)>,
+    /// What a state becomes beside its neighbours; one not listed fits as it is.
+    pub(in crate::glue) fitted: Vec<(BlockState, BlockState)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
     /// The blocks broken with `destroy_block`, in order: where, and whether it dropped.
     pub(in crate::glue) destroyed: Vec<([i32; 3], bool)>,
@@ -405,6 +407,7 @@ impl TestServer {
             unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
+            fitted: Vec::new(),
             writes: Vec::new(),
             destroyed: Vec::new(),
             hollow: HashSet::new(),
@@ -734,6 +737,10 @@ impl TestServer {
     /// Player `uuid` online in the level.
     pub(in crate::glue) fn join(&mut self, uuid: u128) {
         self.fake.join(uuid, 100);
+    }
+
+    pub(in crate::glue) fn set_game_mode(&mut self, uuid: u128, mode: crate::platform::GameMode) {
+        self.fake.players.get_mut(uuid).unwrap().set_game_mode(mode);
     }
 
     /// Player `uuid`'s action with `stack` in hand is under way (`Players::acting_player`).
@@ -1696,14 +1703,15 @@ impl LevelBlocksBackend for TestServer {
 }
 
 impl LevelBlocksBackendMut for TestServer {
-    /// The test level has no block shapes: every state already fits.
+    /// The test level has no block shapes: a state fits unless a test says otherwise (`fitted`).
     fn level_update_from_neighbour_shapes(
         &mut self,
         _: LevelRef,
         _: [i32; 3],
         state: BlockState,
     ) -> Result<BlockState, LevelWriteError> {
-        Ok(state)
+        let becomes = self.fitted.iter().find(|(from, _)| *from == state);
+        Ok(becomes.map_or(state, |&(_, to)| to))
     }
 
     /// Breaks what is at `pos` into air, as `Level.destroyBlock` does; nothing breaks where
@@ -2058,6 +2066,7 @@ impl EntityIdentityBackendMut for TestServer {
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.uuid)
             .or_else(|| self.live_mob(entity).map(|m| m.uuid))
+            .or_else(|| self.standing(entity).map(|(uuid, _)| uuid))
     }
 }
 
@@ -2195,8 +2204,8 @@ impl PlayerModesBackend for TestServer {
         Some(self.spectators.contains(&player.entity()))
     }
 
-    fn player_is_creative(&self, _: PlayerRef) -> Option<bool> {
-        Some(false)
+    fn player_is_creative(&self, player: PlayerRef) -> Option<bool> {
+        PlayerModesBackend::player_is_creative(&self.fake, player)
     }
 
     fn player_may_build(&self, _: PlayerRef) -> Option<bool> {
