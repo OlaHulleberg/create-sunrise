@@ -288,6 +288,21 @@ impl TrackShape {
         }
     }
 
+    /// `TrackBlock.overlay`: what a track of this shape becomes as one of shape `placed` is laid
+    /// over it: the crossing of two straight or diagonal lines, else itself.
+    pub fn overlay(self, placed: TrackShape) -> TrackShape {
+        let of = |s1, s2| match (s1, s2) {
+            (TrackShape::Xo, TrackShape::Zo) => Some(TrackShape::CrO),
+            (TrackShape::Pd, TrackShape::Nd) => Some(TrackShape::CrD),
+            (TrackShape::Xo, TrackShape::Pd) => Some(TrackShape::CrPdx),
+            (TrackShape::Zo, TrackShape::Pd) => Some(TrackShape::CrPdz),
+            (TrackShape::Xo, TrackShape::Nd) => Some(TrackShape::CrNdx),
+            (TrackShape::Zo, TrackShape::Nd) => Some(TrackShape::CrNdz),
+            _ => None,
+        };
+        of(self, placed).or(of(placed, self)).unwrap_or(self)
+    }
+
     /// `zMirror`.
     fn z_mirror(self) -> TrackShape {
         match self {
@@ -915,6 +930,34 @@ mod tests {
     }
     fn close(a: Vec3, b: Vec3) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn two_lines_over_each_other_make_a_crossing_and_any_other_track_stays() {
+        let crossings = [
+            ("xo", "zo", "cr_o"),
+            ("pd", "nd", "cr_d"),
+            ("xo", "pd", "cr_pdx"),
+            ("zo", "pd", "cr_pdz"),
+            ("xo", "nd", "cr_ndx"),
+            ("zo", "nd", "cr_ndz"),
+        ];
+        for existing in TrackShape::ALL {
+            for placed in TrackShape::ALL {
+                let pair = (existing.name(), placed.name());
+                let expected = crossings
+                    .iter()
+                    .find(|(a, b, _)| pair == (*a, *b) || pair == (*b, *a))
+                    .map_or(existing.name(), |(_, _, c)| *c);
+                let over = existing.overlay(placed);
+                assert_eq!(over.name(), expected, "{placed:?} over {existing:?}");
+                if over != existing {
+                    for axis in [existing.axes()[0], placed.axes()[0]] {
+                        assert!(over.axes().contains(&axis), "{over:?} runs along {axis:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

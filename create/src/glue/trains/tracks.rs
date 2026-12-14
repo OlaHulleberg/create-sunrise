@@ -527,6 +527,24 @@ pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>)
     Some(out)
 }
 
+/// `ProperWaterloggedBlock.withWater` for `state` put where `at` is.
+fn wet(host: &dyn Host, state: BlockState, at: Option<BlockState>) -> BlockState {
+    with_waterlogged(host, state, at.is_some_and(|s| is_water_source(host, s)))
+}
+
+/// What `placeTracks` puts at `p` of a straight run of `place`: a track there stays, crossed by
+/// the run where the two can cross (`TrackBlock.overlay`).
+fn laid_over(lv: &ServerLevel<'_>, p: [i32; 3], place: BlockState) -> Option<BlockState> {
+    let (host, at) = (&*lv.host, lv.block_state(p)?);
+    match shape_of(host, at) {
+        Some(existing) => {
+            let over = existing.overlay(shape_of(host, place)?);
+            super::with_props(host, at, &[("shape", over.name())])
+        }
+        None => Some(wet(host, place, Some(at))),
+    }
+}
+
 /// `placeTracks` from end `from` to the track (or the track state to place) `to`: the straight
 /// runs and the curve between them laid, paid for in the track in the player's main hand. Ok
 /// with Create's message, if any; Err with the failure's message when they can't be joined (None
@@ -571,19 +589,19 @@ fn lay_track(
     }
     // `placeTracks`: each end's state (a T junction's straight part) along its run.
     for (i, state) in [state1, state2].into_iter().enumerate() {
-        let shape = match shape_of(&*lv.host, state).map(TrackShape::name) {
-            Some("te" | "tw") => "xo",
-            Some("tn" | "ts") => "zo",
-            Some(other) => other,
-            None => continue,
+        let Some(shape) = shape_of(&*lv.host, state) else {
+            continue;
         };
+        let shape = shape.without_portal().name();
         let Some(place) =
             super::with_props(&*lv.host, state, &[("shape", shape), ("turn", "false")])
         else {
             continue;
         };
         for &(p, _) in &runs[i] {
-            place_state(lv, p, place);
+            if let Some(laid) = laid_over(lv, p, place) {
+                place_state(lv, p, laid);
+            }
         }
     }
     let Some(curve) = info.curve.as_ref() else {
@@ -593,7 +611,7 @@ fn lay_track(
     for (t, state) in info.targets.into_iter().zip([state1, state2]) {
         let base = match lv.block_state(t) {
             Some(at) if shape_of(&*lv.host, at).is_some() => at,
-            _ => state,
+            at => wet(&*lv.host, state, at),
         };
         let written = super::with_props(&*lv.host, base, &[("turn", "true")])
             .is_some_and(|s| place_state(lv, t, s));
@@ -2414,7 +2432,11 @@ mod tests {
         expand_curve_bounds, plan_debit, ramp_neighbour, straight_cost, target_data, within_reach,
     };
     use super::{decode_curve_pick, encode_curve_pick};
-    use crate::platform::{BlockState, LevelHost};
+    use crate::glue::deployer_clicks::{PLAYER, clear, place, run};
+    use crate::glue::trains::test_server::TestServer;
+    use crate::glue::world::with_world;
+    use crate::platform::{BlockState, LevelHost, prelude::PlayersHost as _};
+    use create_engine::network::Place;
 
     #[test]
     fn paving_costs_what_creates_track_paver_charges() {
@@ -2721,5 +2743,159 @@ mod tests {
                 assert!((want[i] - got[i]).abs() < 1e-4, "{want:?} {got:?}");
             }
         }
+    }
+
+    const TRACK: &str = "create:track";
+    /// The states the test server does not have already.
+    const TRACKS: &[(&str, u16)] = &[
+        ("create:track[shape=cr_o,turn=false,waterlogged=false]", 12),
+        ("create:track[shape=pd,turn=false,waterlogged=false]", 13),
+        (
+            "create:track[shape=cr_pdx,turn=false,waterlogged=false]",
+            14,
+        ),
+        ("create:track[shape=xo,turn=false,waterlogged=true]", 15),
+    ];
+
+    fn track(shape: &str, turn: bool) -> String {
+        format!("create:track[shape={shape},turn={turn},waterlogged=false]")
+    }
+
+    /// Track laid with the item from the track at `from` to one of `shape` at `to`, looking
+    /// along `look`: the tracks asked for (`requiredTracks`) and the tracks paid.
+    fn lay(
+        s: &mut TestServer,
+        (from, from_shape): ([i32; 3], TrackShape),
+        (to, to_state): ([i32; 3], &str),
+        look: [f64; 3],
+    ) -> (i32, u32) {
+        let held = s.stack(TRACK, 64);
+        s.act(PLAYER, Some(&held));
+        let (state, player) = (s.state(to_state), s.player(PLAYER).unwrap());
+        let mut lv = s.level();
+        let second = super::Second {
+            pos: to,
+            state,
+            look,
+            player,
+            item: held.item(),
+            extended: false,
+            preview: false,
+            joined: &|_, _| false,
+        };
+        let from = End::select(from, from_shape, look);
+        let asked = super::join(&*lv.host, lv.level, from, &second).unwrap();
+        assert_eq!(super::lay_track(&mut lv, from, &second), Ok(None));
+        (asked.tracks, 64 - s.carried(PLAYER)[0].1)
+    }
+
+    fn shape_at(s: &TestServer, pos: [i32; 3]) -> Option<TrackShape> {
+        let place = Place { dim: 0, pos };
+        let known = with_world(|w| w.railway.tracks.get(&place).copied()).unwrap();
+        let state = s.blocks.get(&pos).and_then(|b| super::shape_of(s, *b));
+        assert_eq!(known, state, "the railway knows the track at {pos:?}");
+        known
+    }
+
+    #[test]
+    fn a_line_laid_over_another_crosses_it_for_the_tracks_it_adds() {
+        run(
+            "glue::trains::tracks::tests::a_line_laid_over_another_crosses_it_for_the_tracks_it_adds",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                let (xo, zo) = (track("xo", false), track("zo", false));
+                for (line, look, over, crossing) in [
+                    (0, [0.0, 0.0, 1.0], TrackShape::Zo, "cr_o"),
+                    (20, [0.7, 0.0, 0.7], TrackShape::Pd, "cr_pdx"),
+                ] {
+                    let at = |x, z| [line + x, 64, z];
+                    for x in -4..=4 {
+                        place(s, at(x, 0), &xo);
+                    }
+                    let d = over.axes()[0].map(|v| v as i32);
+                    let along = |n: i32| at(d[0] * n, d[2] * n);
+                    place(s, along(-3), &track(over.name(), false));
+                    let paid = lay(
+                        s,
+                        (along(-3), over),
+                        (along(3), &track(over.name(), false)),
+                        look,
+                    );
+                    // Seven blocks long, one of them there already and one the other line's.
+                    assert_eq!(paid, (5, 5), "{crossing}");
+                    for n in [-3, -2, -1, 1, 2, 3] {
+                        assert_eq!(shape_at(s, along(n)), Some(over));
+                        assert_eq!(shape_at(s, at(n, 0)), Some(TrackShape::Xo));
+                    }
+                    assert_eq!(shape_at(s, at(0, 0)), TrackShape::read(crossing));
+                }
+                // A third line leaves a crossing as it is.
+                place(s, [-2, 64, -2], &track("pd", false));
+                lay(
+                    s,
+                    ([-2, 64, -2], TrackShape::Pd),
+                    ([2, 64, 2], &track("pd", false)),
+                    [0.7, 0.0, 0.7],
+                );
+                assert_eq!(shape_at(s, [0, 64, 0]), Some(TrackShape::CrO));
+                // Broken, the crossing leaves both lines without their middle.
+                clear(s, [0, 64, 0]);
+                assert_eq!(shape_at(s, [0, 64, 0]), None);
+                assert_eq!(shape_at(s, [1, 64, 0]), Some(TrackShape::Xo));
+                assert_eq!(shape_at(s, [0, 64, 1]), Some(TrackShape::Zo));
+                assert_eq!(s.blocks[&[0, 64, 1]], s.state(&zo));
+            },
+        );
+    }
+
+    #[test]
+    fn track_laid_on_from_a_curve_leaves_its_end_a_turn_and_takes_no_water_along() {
+        run(
+            "glue::trains::tracks::tests::track_laid_on_from_a_curve_leaves_its_end_a_turn_and_takes_no_water_along",
+            TRACKS,
+            &[TRACK],
+            |s| {
+                place(s, [0, 64, 0], &track("xo", false));
+                lay(
+                    s,
+                    ([0, 64, 0], TrackShape::Xo),
+                    ([8, 64, 8], &track("zo", false)),
+                    [0.7, 0.0, 0.7],
+                );
+                let ends = [[0, 64, 0], [8, 64, 8]];
+                let joined =
+                    || with_world(|w| w.dims[0].track_curves.connected(ends[0], ends[1])).unwrap();
+                assert!(joined());
+                let end = s.state(&track("zo", true));
+                assert_eq!(s.blocks[&ends[1]], end);
+                s.writes.clear();
+                let paid = lay(
+                    s,
+                    (ends[1], TrackShape::Zo),
+                    ([8, 64, 12], &track("zo", false)),
+                    [0.0, 0.0, 1.0],
+                );
+                assert_eq!(paid, (4, 4));
+                assert!(s.writes.iter().all(|w| w.0 != ends[1] || w.1 == end));
+                assert_eq!(s.blocks[&ends[1]], end);
+                assert!(joined());
+
+                place(
+                    s,
+                    [0, 64, 20],
+                    "create:track[shape=xo,turn=false,waterlogged=true]",
+                );
+                lay(
+                    s,
+                    ([0, 64, 20], TrackShape::Xo),
+                    ([3, 64, 20], &track("xo", false)),
+                    [1.0, 0.0, 0.0],
+                );
+                let wet = s.state("create:track[shape=xo,turn=false,waterlogged=true]");
+                assert_eq!(s.blocks[&[0, 64, 20]], wet);
+                assert_eq!(s.blocks[&[1, 64, 20]], s.state(&track("xo", false)));
+            },
+        );
     }
 }

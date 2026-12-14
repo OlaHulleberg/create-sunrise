@@ -624,11 +624,10 @@ impl Network {
         Some((target, loc))
     }
 
-    /// `TrackGraphHelper.getGraphLocationAt` (straight track, any single axis) or
+    /// `TrackGraphHelper.getGraphLocationAt` (straight track, along its first axis) or
     /// `getBezierGraphLocationAt` (a curve point) for `target` in level `dim`: the edge the point
     /// lies on, running from its back node to its front node (the way the trains it faces run),
-    /// and how far along it. None off the graph, on a junction, or for a curve point off its
-    /// curve.
+    /// and how far along it. None off the graph or for a curve point off its curve.
     pub fn target_location(
         &self,
         tracks: &HashMap<Place, TrackShape>,
@@ -657,13 +656,26 @@ impl Network {
                 Location { edge: e, position }
             });
         }
-        let [axis] = shape.axes() else {
-            return None;
-        };
-        let loc = *self.blocks.get(&track)?;
+        let axis = shape.axes()[0];
         // Toward the front node: against the axis by the step.
         let s = -target.step();
         let toward = [axis[0] * s, 0.0, axis[2] * s];
+        if shape.axes().len() > 1 {
+            // A crossing's centre is a node ("Case 1"): the way out of it along its first axis.
+            let centre = *self.nodes.get(&NodeKey {
+                dim,
+                key: key(centre(track, shape)),
+            })?;
+            let toward = normalize(toward);
+            let edge = *self.graph.out[centre]
+                .iter()
+                .find(|&&e| length(sub(self.graph.direction(e, true), toward)) < 1.0 / 64.0)?;
+            return Some(Location {
+                edge,
+                position: 0.0,
+            });
+        }
+        let loc = *self.blocks.get(&track)?;
         let d = self.graph.direction(loc.edge, true);
         Some(if d[0] * toward[0] + d[2] * toward[2] > 0.0 {
             loc
@@ -973,6 +985,31 @@ impl Network {
         chain
     }
 
+    /// `TrainMigration.tryMigratingTo` once the old edge is gone: the place `at` of level `dim`
+    /// on a straight track running along `direction`. None where only another line crosses it.
+    pub fn migrate(&self, dim: usize, at: Vec3, direction: Vec3) -> Option<Point> {
+        const RADIUS: f64 = 1.0 / 64.0;
+        let g = &self.graph;
+        let along = normalize(direction);
+        (0..g.edges.len())
+            .filter(|&e| g.edges[e].turn.is_none() && !g.edges[e].interdimensional)
+            .filter(|&e| self.keys[g.edges[e].from].dim == dim)
+            .find_map(|e| {
+                let from = g.nodes[g.edges[e].from];
+                let way = normalize(sub(g.nodes[g.edges[e].to], from));
+                let position = dot(sub(at, from), way);
+                let off = length(sub(at, add(from, scale(way, position))));
+                (dot(way, along) > 1.0 - 1.0e-5
+                    && off < RADIUS
+                    && (-RADIUS..=g.length(e) + RADIUS).contains(&position))
+                .then(|| Point {
+                    edge: e,
+                    position: position.clamp(0.0, g.length(e)),
+                    blocked: false,
+                })
+            })
+    }
+
     /// The point on the track of level `dim` nearest `at` (within half a block) facing along
     /// `direction`, on either way of its edge.
     pub fn locate(&self, dim: usize, at: Vec3, direction: Vec3) -> Option<Point> {
@@ -1188,6 +1225,38 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(n.graph.onward(into).len(), 1, "straight across only");
+    }
+
+    #[test]
+    fn a_train_runs_straight_over_both_lines_of_every_crossing() {
+        use TrackShape::{Nd, Pd, Xo, Zo};
+        for lines in [(Xo, Zo), (Pd, Nd), (Xo, Pd), (Zo, Pd), (Xo, Nd), (Zo, Nd)] {
+            let at = |s: TrackShape, n: i32| {
+                let a = s.axes()[0];
+                place([8 + a[0] as i32 * n, 64, 8 + a[2] as i32 * n])
+            };
+            let mut t = HashMap::from([(at(lines.0, 0), lines.0.overlay(lines.1))]);
+            for shape in [lines.0, lines.1] {
+                t.extend([-3, -2, -1, 1, 2, 3].map(|n| (at(shape, n), shape)));
+            }
+            let n = build(&t, &Curves::default(), &[], &[]);
+            let centre = n.nodes[&node(key([8.5, 64.0, 8.5]))];
+            assert_eq!(n.graph.out[centre].len(), 4, "{lines:?}");
+            let arm = |s, side| n.blocks[&at(s, side)].edge;
+            for (shape, side) in [(lines.0, 1), (lines.0, -1), (lines.1, 1), (lines.1, -1)] {
+                let mut into = arm(shape, side);
+                if n.graph.edges[into].to != centre {
+                    into = Graph::reverse(into);
+                }
+                let on = n.graph.onward(into);
+                assert_eq!(on.len(), 1, "{lines:?}: no train turns on it");
+                assert_eq!(
+                    on[0] / 2,
+                    arm(shape, -side) / 2,
+                    "{lines:?} along {shape:?}"
+                );
+            }
+        }
     }
 
     #[test]
