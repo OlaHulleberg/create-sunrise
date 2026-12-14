@@ -40,7 +40,7 @@ const MENUS: [(Menu, &str); 3] = [
 /// Where a structure keeps its carried storage: with its anchor in the level, on its cart's
 /// rider, or with its train (one storage per carriage, whichever levels it is in).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Source {
+pub(crate) enum Source {
     Anchored { dim: usize, key: [i32; 3] },
     Cart { rider: EntityRef },
     Carriage { train: u32, car: usize },
@@ -127,7 +127,7 @@ fn carriage_key(train: u32, car: usize) -> [i32; 3] {
 }
 
 /// The structure's blocks (offsets and states) and its carried storage now.
-fn read(host: &mut dyn ServerHost, source: Source) -> Option<(Blocks, Storage)> {
+pub(crate) fn read(host: &mut dyn ServerHost, source: Source) -> Option<(Blocks, Storage)> {
     let decode = |blocks: Vec<([i32; 3], u32)>, state: fn(u32) -> Option<BlockState>| {
         blocks.into_iter().map(|(o, s)| (o, state(s))).collect()
     };
@@ -140,7 +140,8 @@ fn read(host: &mut dyn ServerHost, source: Source) -> Option<(Blocks, Storage)> 
             let blocks = crate::glue::trains::cart_structure(host, rider)?;
             let storage = crate::glue::trains::cart_storage(host, rider)?;
             let pending = PENDING.with_borrow(|p| p.get(&rider).cloned());
-            Some((decode(blocks, super::unnum), pending.unwrap_or(storage)))
+            let blocks = decode(blocks, crate::glue::trains::car_state);
+            Some((blocks, pending.unwrap_or(storage)))
         }
         Source::Carriage { train, car } => Some((
             decode(

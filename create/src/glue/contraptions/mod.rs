@@ -114,7 +114,7 @@ pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
 pub(super) mod lifts;
-mod mounted_menu;
+pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;

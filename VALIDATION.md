@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Using moving structures, and breaking them (branch `t3/fix-contraption-interaction-cleanup`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837` (#868, #870):
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `ContraptionInteractionPacket.handle`: any contraption in reach | The server's reach check did not know where an elevator's car is, so it refused every click on one, since `eca21348` | `lifts::take_lift` answers for elevators |
+| `AbstractContraptionEntity.remove`: the structure goes with its entity | The client dropped a structure only when its anchor was drawn without one, which a broken anchor never is; since `eca21348` every click meeting it was cancelled | `draw::forget_gone` each tick, and `draw::pick` skips one whose anchor holds nothing |
+| `MountedStorageManager.handlePlayerStorageInteraction` on a minecart contraption | The cart's block numbers were looked up in the wrong table, so a chest did not open, since `dc37a08f` | `mounted_menu::read` uses the cart's own |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (738 + 2) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1551 + 1) |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (69) |
+
+Each of the three new tests fails with its fix taken out.
+
+In game, headless. "Both" is single player and a dedicated server with a joined survival client.
+
+| Check | Result |
+|---|---|
+| Elevator: a floor picked on the car at the bottom, middle and top floor, while moving, changed on the way, and from its seat | The car goes there; both |
+| Elevator: sit, ride, stand up; open and fill the chest, reload (server: restart) | Works, items kept; both. The chest opened while moving: server |
+| Anchor removed by command: bearing, windmill, clock, piston, gantry, rope pulley, elevator | Blocks can be placed where the structure was; both |
+| Anchor blown up with TNT (gone before the spot was cleared): all seven | The same; server |
+| Anchor dug: bearing, windmill, clock, piston, gantry, elevator; a gantry's first shaft removed under way | The same; single player. Bearing, elevator and rope pulley on the server |
+| Anchor removed while the player is 900 blocks away; a rope pulley's load landing out of sight | The same; server |
+| A new bearing in the same spot | Its seat works, and nothing is left when it is broken; server |
+| Seats on a moving piston, gantry, clock, rope pulley and windmill, on a standing train and cart | Sit and ride; single player |
+| Chests on a standing train and cart; a trapped chest and a barrel on a cart; the cart's chest filled and opened again | Open, items kept; single player |
+| A chest and a barrel on a cart at full speed, clicked from the cart's seat | Open and take items; server. Some clicks missed |
+
 ## When contraptions assemble and move (#663, #665, branch `fix/assembly-timing`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`. In Java the contraption entity's actors run first, then each
