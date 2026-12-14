@@ -937,6 +937,7 @@ a pump.
 | Dedicated server (`native-build --server-output`, `sunrise-server`, offline, port 25581), the probe run on the server, with a separate client joined | Every row above but the contraption, the clicks made by the client (its prediction the same as the server's result); the lava filters kept both tanks empty, the water filters filled them (`run-FL4`) |
 | Server restarted, nothing rebuilt, the client joined again | Tanks at 8000 mB and the water filters kept (`SmartPipe` in both smart pipes' data, the probe's block entity `apiprobe:fluids`); both tanks replaced by new ones refilled to 6256 mB in 10 s; drawn the same (`run-FL5`) |
 | Rebased onto main `5f815daf` (#837 and #934; the wrench's bogey sizes from #934 kept beside the pump), single player again | Every block entity's data at t=300 the same as the first run's, line for line; the tanks at 6064 mB; the `loose_pipe` warning once (`run-FL6`) |
+| Rebased onto main `f3377e16` (#987), after 0.2.1; conflicts in `VALIDATION.md`, `create/src/glue/items/wrench.rs` and `create/src/glue/trains/test_server.rs` resolved keeping both sides (main's held-by-head guard, bearing tests and `action_bars` beside the pump's turn). Checks rerun, not in game: | fmt and clippy pass for `create/`, the engine and `tools/create-fuzz/rust`; glue tests 831 pass, engine 1637 + 1, fuzz 173 + 1; `cargo sunrise-mod check` passes |
 
 No errors in the logs apart from the headless machine's (no sound card).
 
