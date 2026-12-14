@@ -307,6 +307,7 @@ impl Subsystem for Logistics {
         arms::turn_placed_ejectors(lv);
         arms::ejector_signals(lv);
         placement::tick_vault_layers(lv);
+        placement::tick_refused(lv);
         chute::tick_vaults(lv);
         chute::tick_chute_shapes(lv);
         chute::tick_chutes(lv);

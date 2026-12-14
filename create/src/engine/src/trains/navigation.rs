@@ -100,10 +100,17 @@ pub(super) fn follow(g: &Graph, target: usize, candidates: &[usize]) -> usize {
 }
 
 /// `TravellingPoint.steer(direction, up)`: at a junction, the way whose start lies closest to
-/// the side asked for (`targetDot`: -1 left, 0 straight on, 1 right) of the edge it leaves.
-fn steer(g: &Graph, from: usize, steer: i8, candidates: &[usize]) -> usize {
+/// the side asked for (`targetDot`: -1 left, 0 straight on, 1 right) of the edge it leaves,
+/// `from` in the way it goes. Create reads that edge the train's way round, also running
+/// `backwards`, when the controls at its back have turned the steering round too.
+fn steer(g: &Graph, from: usize, steer: i8, candidates: &[usize], backwards: bool) -> usize {
     let target = -f64::from(steer.signum());
-    let t = g.direction(from, false);
+    let edge = if backwards {
+        Graph::reverse(from)
+    } else {
+        from
+    };
+    let t = g.direction(edge, false);
     // `trajectory.cross(up)` with up = (0, 1, 0).
     let normal = [-t[2], 0.0, t[0]];
     let mut best = 0;
@@ -129,7 +136,7 @@ pub enum Control<'a> {
 }
 
 impl Control<'_> {
-    pub(super) fn select(&mut self, g: &Graph, from: usize, c: &[usize]) -> usize {
+    pub(super) fn select(&mut self, g: &Graph, from: usize, c: &[usize], backwards: bool) -> usize {
         match self {
             Control::Path(path) => {
                 if let Some(&want) = path.first()
@@ -140,7 +147,7 @@ impl Control<'_> {
                 }
                 0
             }
-            Control::Steer(s) => steer(g, from, *s, c),
+            Control::Steer(s) => steer(g, from, *s, c, backwards),
         }
     }
 }

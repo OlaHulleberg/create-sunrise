@@ -125,11 +125,15 @@ pub fn horizontal_direction(yaw: f32) -> Dir {
 /// neighbour has a shaft toward the block, none when neighbours on two axes have one.
 /// `shaft(side)` says whether the neighbour at `side` has a shaft facing back.
 pub fn preferred(horizontal: bool, shaft: impl Fn(Dir) -> bool) -> Option<Dir> {
+    // `Iterate.horizontalDirections`' order: of two sides on one axis, the last one counts.
+    const HORIZONTAL: [Dir; 4] = [Dir::South, Dir::West, Dir::North, Dir::East];
+    let sides = if horizontal {
+        &HORIZONTAL[..]
+    } else {
+        &Dir::ALL[..]
+    };
     let mut preferred: Option<Dir> = None;
-    for side in Dir::ALL {
-        if horizontal && side.axis() == crate::kinetics::Axis::Y {
-            continue;
-        }
+    for &side in sides {
         if shaft(side) {
             if preferred.is_some_and(|p| p.axis() != side.axis()) {
                 return None;
@@ -155,13 +159,26 @@ pub fn facing(block: Block, ctx: Context, shaft: impl Fn(Dir) -> bool) -> Option
         | Block::WaterWheel
         | Block::MechanicalBearing
         | Block::ClockworkBearing
-        | Block::MechanicalDrill => directional(preferred(false, shaft)),
+        | Block::MechanicalDrill
+        | Block::GantryShaft => directional(preferred(false, shaft)),
         // DeployerBlock.getFacingForPlacement: down onto what it works on.
         Block::Deployer if ctx.operator => Dir::Down,
-        // DirectionalAxisKineticBlock.getFacingForPlacement (deployer, saw): away from the
-        // player's view; sneaking, toward it.
-        Block::Deployer | Block::MechanicalSaw if ctx.sneaking => nearest,
-        Block::Deployer | Block::MechanicalSaw => nearest.opposite(),
+        // DirectionalAxisKineticBlock.getFacingForPlacement (deployer, saw, pistons): away from
+        // the player's view; sneaking, toward it.
+        Block::Deployer
+        | Block::MechanicalSaw
+        | Block::MechanicalPiston
+        | Block::StickyMechanicalPiston => {
+            if ctx.sneaking {
+                nearest
+            } else {
+                nearest.opposite()
+            }
+        }
+        // GantryCarriageBlock.getFacingForPlacement: on the clicked face.
+        Block::GantryCarriage => ctx.clicked_face,
+        // PistonExtensionPoleBlock: into the clicked face.
+        Block::PistonExtensionPole => ctx.clicked_face.opposite(),
         // HorizontalKineticBlock (the mechanical crafter, when not placed against another):
         // facing the player.
         Block::MechanicalCrafter => horizontal_direction(ctx.yaw).opposite(),
@@ -169,8 +186,11 @@ pub fn facing(block: Block, ctx: Context, shaft: impl Fn(Dir) -> bool) -> Option
         Block::Basin => Dir::Down,
         // HorizontalKineticBlock (the elevator pulley): facing the player.
         Block::ElevatorPulley => horizontal_direction(ctx.yaw).opposite(),
-        // WrenchableDirectionalBlock (the elevator contact): toward the player's view.
-        Block::ElevatorContact => nearest,
+        // WrenchableDirectionalBlock (the elevator contact, the creative crate, a piston's
+        // head): toward the player's view.
+        Block::ElevatorContact | Block::CreativeCrate | Block::MechanicalPistonHead => nearest,
+        // SchematicTableBlock: facing the player.
+        Block::SchematicTable => horizontal_direction(ctx.yaw).opposite(),
         // CreativeMotorBlock: toward the shaft it found, not away.
         Block::CreativeMotor => match preferred(false, shaft) {
             Some(p) if !ctx.sneaking => p,
@@ -218,9 +238,11 @@ pub fn facing(block: Block, ctx: Context, shaft: impl Fn(Dir) -> bool) -> Option
         Block::Sticker => nearest.opposite(),
         // RollerBlock.getStateForPlacement: facing the player.
         Block::MechanicalRoller => horizontal_direction(ctx.yaw).opposite(),
-        // ControlsBlock (contraption controls): facing the player; sneaking, away.
-        Block::ContraptionControls if ctx.sneaking => horizontal_direction(ctx.yaw),
-        Block::ContraptionControls => horizontal_direction(ctx.yaw).opposite(),
+        // ControlsBlock and ContraptionControlsBlock: facing the player; sneaking, away.
+        Block::Controls | Block::ContraptionControls if ctx.sneaking => {
+            horizontal_direction(ctx.yaw)
+        }
+        Block::Controls | Block::ContraptionControls => horizontal_direction(ctx.yaw).opposite(),
         // PortableStorageInterfaceBlock: against the player's view; sneaking, along it.
         Block::PortableStorageInterface | Block::PortableFluidInterface if ctx.sneaking => nearest,
         Block::PortableStorageInterface | Block::PortableFluidInterface => nearest.opposite(),
@@ -237,11 +259,98 @@ pub fn facing(block: Block, ctx: Context, shaft: impl Fn(Dir) -> bool) -> Option
     })
 }
 
+/// The facing `block`, placed at `pos` facing `facing` by its own rule ([`facing`]), takes from
+/// the blocks beside it instead.
+pub fn facing_among(
+    block: Block,
+    facing: Dir,
+    ctx: Context,
+    pos: [i32; 3],
+    neighbours: &Neighbours<'_>,
+) -> Dir {
+    let clicked = ctx.clicked_face;
+    let beside = |d: Dir| neighbours.at(add(pos, d));
+    match block {
+        // EncasedFanBlock.getStateForPlacement: into the chute it was placed on, or away from
+        // one on the other side.
+        Block::EncasedFan => {
+            let chute = |d| beside(d).is_some_and(|(b, _)| is_chute(b));
+            if chute(clicked.opposite()) {
+                clicked.opposite()
+            } else if chute(clicked) {
+                clicked
+            } else {
+                facing
+            }
+        }
+        // AttachedActorBlock.getStateForPlacement: on the side of another one, as that one.
+        Block::MechanicalHarvester | Block::MechanicalPlough if clicked.axis() != Axis::Y => {
+            beside(clicked.opposite())
+                .filter(|(b, _)| is_attached_actor(*b))
+                .and_then(|(_, i)| i.facing)
+                .unwrap_or(facing)
+        }
+        // GantryShaftBlock.getStateForPlacement: the way of the gantry shaft behind it, else of
+        // the one it was placed on, when that is in line with it; sneaking, the other way.
+        Block::GantryShaft => {
+            let shaft = |d| {
+                beside(d)
+                    .filter(|(b, _)| *b == Block::GantryShaft)
+                    .and_then(|(_, i)| i.facing)
+            };
+            match shaft(facing.opposite()).or_else(|| shaft(clicked.opposite())) {
+                Some(f) if f.axis() == facing.axis() => {
+                    if ctx.sneaking {
+                        f.opposite()
+                    } else {
+                        f
+                    }
+                }
+                _ => facing,
+            }
+        }
+        _ => facing,
+    }
+}
+
+/// `AbstractChuteBlock.isChute`.
+fn is_chute(block: Block) -> bool {
+    matches!(block, Block::Chute | Block::SmartChute)
+}
+
+/// Create's `AttachedActorBlock`s.
+fn is_attached_actor(block: Block) -> bool {
+    matches!(
+        block,
+        Block::MechanicalHarvester | Block::MechanicalPlough | Block::MechanicalRoller
+    )
+}
+
+/// `PackagerBlock.getStateForPlacement`: its back to the first of the player's looking
+/// directions with an `inventory` there (the clicked block first, [`nearest_looking_directions`]),
+/// else away from the player's view; sneaking, toward it.
+pub fn packager(ctx: Context, replace_clicked: bool, inventory: impl Fn(Dir) -> bool) -> Dir {
+    let nearest = ordered_by_nearest(ctx.yaw, ctx.pitch)[0];
+    nearest_looking_directions(ctx, replace_clicked)
+        .into_iter()
+        .find(|d| inventory(*d))
+        .map_or(
+            if ctx.sneaking {
+                nearest
+            } else {
+                nearest.opposite()
+            },
+            Dir::opposite,
+        )
+}
+
 /// What a placement sees around the block besides shafts: the axis of a large cog right above
-/// it, of a small cog it was placed against (behind the clicked face), and of a rotation speed
-/// controller right below it.
+/// it, of a small cog it was placed against (behind the clicked face), of a rotation speed
+/// controller right below it, and of the linear chassis or the same palette pillar it was placed
+/// against.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Nearby {
+    pub alike_clicked: Option<Axis>,
     pub large_cog_above: Option<Axis>,
     pub small_cog_clicked: Option<Axis>,
     pub controller_below: Option<Axis>,
@@ -302,6 +411,13 @@ pub fn crafter(ctx: Context, against: Option<Dir>) -> (Dir, &'static str) {
             )
         }
     }
+}
+
+/// Whether `block` placed on `on` takes its axis ([`Nearby::alike_clicked`]):
+/// `LinearChassisBlock.isChassis`, and `LayeredBlock` on itself.
+pub fn alike(block: Block, on: Block) -> bool {
+    let linear = |b| matches!(b, Block::LinearChassis | Block::SecondaryLinearChassis);
+    linear(block) && linear(on) || block == on && crate::pillar::is_pillar(block)
 }
 
 /// The axis Create gives `block` placed in `ctx`, and whether it stands `vertical` (a block with
@@ -405,6 +521,24 @@ pub fn axis(
                 (axis, false)
             })
         }
+        // LinearChassisBlock: the axis of a chassis it was placed on, else the view's; sneaking,
+        // the clicked face's.
+        Block::LinearChassis | Block::SecondaryLinearChassis => Some((
+            if ctx.sneaking {
+                ctx.clicked_face.axis()
+            } else {
+                near.alike_clicked.unwrap_or(nearest)
+            },
+            false,
+        )),
+        // ConnectedPillarBlock (LayeredBlock): the axis of the same block it was placed on unless
+        // sneaking, else the clicked face's.
+        b if crate::pillar::is_pillar(b) => Some((
+            near.alike_clicked
+                .filter(|_| !ctx.sneaking)
+                .unwrap_or(ctx.clicked_face.axis()),
+            false,
+        )),
         // RedstoneRequesterBlock: the axis of the player's horizontal facing.
         Block::RedstoneRequester => Some((facing, false)),
         _ => None,
@@ -809,6 +943,154 @@ mod tests {
             facing(Block::WhitePostbox, ctx(0.0, 30.0, false), none),
             Some(Dir::North)
         );
+    }
+
+    /// `ctx` with a click on `face`.
+    fn on(face: Dir, ctx: Context) -> Context {
+        Context {
+            clicked_face: face,
+            ..ctx
+        }
+    }
+
+    /// Issue #852: each of these faced one way however the player stood.
+    #[test]
+    fn pistons_poles_gantries_controls_and_crates_turn_as_create_places_them() {
+        let none = |_: Dir| false;
+        let north = ctx(180.0, 0.0, false);
+        let down = ctx(90.0, 80.0, false);
+        let sneaking = |c: Context| Context {
+            sneaking: true,
+            ..c
+        };
+        for piston in [Block::MechanicalPiston, Block::StickyMechanicalPiston] {
+            assert_eq!(facing(piston, north, none), Some(Dir::South));
+            assert_eq!(facing(piston, sneaking(north), none), Some(Dir::North));
+            assert_eq!(facing(piston, down, none), Some(Dir::Up));
+            assert_eq!(facing(piston, sneaking(down), none), Some(Dir::Down));
+            // Shafts beside it turn its shaft, not it.
+            assert_eq!(facing(piston, north, |_| true), Some(Dir::South));
+        }
+        let shaft = Block::GantryShaft;
+        assert_eq!(facing(shaft, north, none), Some(Dir::South));
+        assert_eq!(facing(shaft, sneaking(down), none), Some(Dir::Down));
+        assert_eq!(facing(shaft, north, |d| d == Dir::West), Some(Dir::East));
+        for f in Dir::ALL {
+            let pole = facing(Block::PistonExtensionPole, on(f, north), none);
+            assert_eq!(pole, Some(f.opposite()));
+            let carriage = facing(Block::GantryCarriage, on(f, north), none);
+            assert_eq!(carriage, Some(f));
+        }
+        for controls in [Block::Controls, Block::ContraptionControls] {
+            assert_eq!(facing(controls, down, none), Some(Dir::East));
+            assert_eq!(facing(controls, sneaking(down), none), Some(Dir::West));
+        }
+        // The crate looks the way the player does, sneaking or not.
+        assert_eq!(facing(Block::CreativeCrate, north, none), Some(Dir::North));
+        assert_eq!(
+            facing(Block::CreativeCrate, sneaking(down), none),
+            Some(Dir::Down)
+        );
+        assert_eq!(facing(Block::SchematicTable, down, none), Some(Dir::East));
+    }
+
+    #[test]
+    fn packagers_turn_their_back_to_an_inventory() {
+        // Looking north and a little down at the top of a block.
+        let c = ctx(180.0, 20.0, false);
+        let none = |_: Dir| false;
+        assert_eq!(packager(c, false, none), Dir::South);
+        let back = Context {
+            sneaking: true,
+            ..c
+        };
+        assert_eq!(packager(back, false, none), Dir::North);
+        // The clicked block first, then the nearest to the view; sneaking changes nothing.
+        let chests = |d: Dir| d == Dir::Down || d == Dir::North;
+        assert_eq!(packager(c, false, chests), Dir::Up);
+        assert_eq!(packager(back, false, chests), Dir::Up);
+        assert_eq!(packager(c, true, chests), Dir::South);
+        assert_eq!(packager(c, false, |d| d == Dir::West), Dir::East);
+    }
+
+    #[test]
+    fn blocks_take_their_facing_from_those_beside_them() {
+        let world = |list: Vec<([i32; 3], Block, &'static str)>| {
+            move |p: [i32; 3]| {
+                list.iter()
+                    .find(|(at, ..)| *at == p)
+                    .map(|(_, b, f)| (*b, StateInfo::read([("facing", *f)].into_iter())))
+            }
+        };
+        let among = |block, c: Context, list: Vec<([i32; 3], Block, &'static str)>| {
+            let own = facing(block, c, |_| false).unwrap();
+            facing_among(block, own, c, [0, 0, 0], &Neighbours(&world(list)))
+        };
+        let north = ctx(180.0, 0.0, false);
+        let sneaking = ctx(180.0, 0.0, true);
+        // A fan on a chute blows into it; with one on the other side, away from it.
+        let chute = |p| vec![(p, Block::Chute, "down")];
+        let fan = Block::EncasedFan;
+        assert_eq!(among(fan, north, chute([0, -1, 0])), Dir::Down);
+        assert_eq!(
+            among(fan, sneaking, vec![([0, 1, 0], Block::SmartChute, "down")]),
+            Dir::Up
+        );
+        assert_eq!(among(fan, north, chute([1, 0, 0])), Dir::South);
+        // A harvester on the side of a plough faces its way; on top of one, the player.
+        let plough = |p| vec![(p, Block::MechanicalPlough, "west")];
+        let harvester = Block::MechanicalHarvester;
+        let side = on(Dir::East, north);
+        assert_eq!(among(harvester, side, plough([-1, 0, 0])), Dir::West);
+        assert_eq!(among(harvester, side, vec![]), Dir::East);
+        assert_eq!(among(harvester, north, plough([0, -1, 0])), Dir::South);
+        // A gantry shaft goes on the line behind it or the one it is placed on.
+        let shaft = Block::GantryShaft;
+        let line = |p, f| vec![(p, shaft, f)];
+        let front = on(Dir::South, north);
+        assert_eq!(among(shaft, front, line([0, 0, -1], "north")), Dir::North);
+        assert_eq!(
+            among(shaft, on(Dir::South, sneaking), line([0, 0, -1], "north")),
+            Dir::South
+        );
+        assert_eq!(among(shaft, front, line([0, 0, -1], "up")), Dir::South);
+        let end = on(Dir::North, north);
+        assert_eq!(among(shaft, end, line([0, 0, 1], "north")), Dir::North);
+    }
+
+    #[test]
+    fn chassis_and_pillars_take_the_axis_they_are_placed_on() {
+        let north = ctx(180.0, 0.0, false);
+        let sneaking = ctx(180.0, 0.0, true);
+        let near = |a| Nearby {
+            alike_clicked: a,
+            ..Nearby::default()
+        };
+        let lies = |b, c, a| axis(b, c, |_| false, near(a)).map(|(a, _)| a);
+        for chassis in [Block::LinearChassis, Block::SecondaryLinearChassis] {
+            assert_eq!(lies(chassis, north, None), Some(Axis::Z));
+            assert_eq!(lies(chassis, north, Some(Axis::X)), Some(Axis::X));
+            assert_eq!(lies(chassis, sneaking, Some(Axis::X)), Some(Axis::Y));
+        }
+        for stone in [Block::TuffPillar, Block::AndesitePillar] {
+            assert_eq!(lies(stone, north, None), Some(Axis::Y));
+            assert_eq!(lies(stone, north, Some(Axis::X)), Some(Axis::X));
+            assert_eq!(lies(stone, sneaking, Some(Axis::X)), Some(Axis::Y));
+        }
+        assert!(alike(Block::LinearChassis, Block::SecondaryLinearChassis));
+        assert!(!alike(Block::LinearChassis, Block::RadialChassis));
+        assert!(alike(Block::TuffPillar, Block::TuffPillar));
+        assert!(!alike(Block::TuffPillar, Block::AndesitePillar));
+        assert!(!alike(Block::Shaft, Block::Shaft));
+    }
+
+    #[test]
+    fn a_press_between_two_shafts_takes_creates_last_side() {
+        let z = |d: Dir| d.axis() == Axis::Z;
+        let x = |d: Dir| d.axis() == Axis::X;
+        assert_eq!(preferred(true, z), Some(Dir::North));
+        assert_eq!(preferred(true, x), Some(Dir::East));
+        assert_eq!(preferred(false, z), Some(Dir::South));
     }
 
     #[test]

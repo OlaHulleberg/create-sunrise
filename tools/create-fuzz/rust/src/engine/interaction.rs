@@ -879,6 +879,12 @@ impl Run {
             return;
         }
         let near = place::Nearby {
+            alike_clicked: self
+                .w
+                .table
+                .get(self.at(add(p, face.opposite().offset())))
+                .filter(|(on, _)| place::alike(b, *on))
+                .and_then(|(_, info)| info.axis),
             large_cog_above: self
                 .w
                 .cog_at(0, add(p, [0, 1, 0]))

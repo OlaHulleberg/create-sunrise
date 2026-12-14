@@ -15,12 +15,12 @@ use super::server::ServerLevel;
 use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, EntityInteractEvent,
     EntityJoinLevelEvent, EntityMountEvent, Flow, HostSide, InputKeyEvent,
-    InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent, PlayerRef,
-    PlayerTickPostEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
-    RightClickItemEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, LeftClickBlockEvent, LevelSaveEvent,
+    ModContainerViewersEvent, MouseScrollingEvent, PlayerRef, PlayerTickPostEvent, Registrar,
+    RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost,
 };
 use std::cell::RefCell;
 
@@ -658,15 +658,6 @@ pub trait Subsystem: Sync {
         _input: &mut crate::platform::MovementInput,
     ) {
     }
-    /// `Hooks::key_mapping_pre`, on the client: `Flow::Cancel` keeps the key from the game.
-    fn key_mapping_pre(
-        &self,
-        _host: &mut dyn ClientHost,
-        _event: &mut KeyMappingPreEvent<'_>,
-    ) -> Flow {
-        Flow::Continue
-    }
-
     /// `Hooks::render_gui_post`: draw on the HUD.
     fn render_gui_post(&self, _host: &dyn ClientHost, _event: &mut RenderGuiPostEvent<'_>) {}
 

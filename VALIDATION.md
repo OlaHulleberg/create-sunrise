@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Directional blocks face as Create places them, and held keys drive a train (branch `fix/placement-facing`), in game on Dev `814d486`
+
+#852: `create_engine::place::facing` had no case for mechanical pistons, extension poles, gantry shafts, controls and
+the creative crate, and nothing placed a packager, so they kept their default facing. Every Create block with a facing
+or an axis was then held against its `getStateForPlacement` at `b62e837`; also corrected: fans on chutes, harvesters
+and ploughs on the side of another, chassis and palette pillars on their own kind, gantry carriages, schematic tables,
+smart pipes, observers, threshold switches, steam engines and a large water wheel in front of another. The test
+`every_directional_block_is_placed_by_a_known_rule` fails for a directional block without a rule.
+
+#853: the port cancelled the press of a movement key at the controls, so the game never held the key until it repeated.
+The press now goes through, and what it would move is taken out of the movement input instead. Found on the way: with
+the train running tail first, left and right were swapped at a junction.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (751 glue tests). Without the input taken out, its test fails |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1585 + 1). With the new facings, the packager's inventory, the neighbours or the steering taken out, one to two fail each |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass |
+
+In game, headless. Expected states were written by reading Create's Java, apart from the port's code; Create itself was not run. Each block was placed
+on a floor from four sides and steeply from above, on three walls and under ceilings, and sneaking for five of these.
+
+| Check | Main `18777dea` | Here |
+|---|---|---|
+| Both pistons, pole, gantry shaft, packager, repackager, controls, creative crate (16 placements each) | 25 of 128 right | 128 of 128 |
+| Speedometer, stressometer (as #914 describes) | 32 of 32 right | 32 of 32 |
+| About 70 blocks, 1243 placements, before the last rebase | Not run | Right, after blocks placed wrongly by the script were tried again |
+| 64 cases beside shafts, chutes, inventories, gantries and the like; casings put on shafts; 16 deployer placements | Not run | 63. A gantry shaft added to a powered line was unpowered a few ticks later (#913); with #950 under this branch it stays powered (review) |
+| Ten of these blocks saved as a schematic and printed, straight and turned a quarter | Not run | As saved; turned, they match `rotate` |
+| A packager against a portable storage interface | Not run | Refused with Create's message, nothing used |
+| `W` held at the controls, no repeats | Stands still | Drives |
+| A train with plain held keys: `W`, `S`, the other key to brake, `D` and `A` at a junction, Space into a station, Shift to get off, then walking | Not run | Each does what Create's code says. Space does nothing on a standing train that faces away from the station, as `CarriageContraptionEntity.control` only looks ahead |
+| A linked controller in use, `W` `A` `S` `D` Space Shift held | Not run | The player stays put, and walks after putting it away |
+
+The floor, wall and ceiling placements of twelve blocks (132, not sneaking), the 64 cases, the drive and the linked
+controller gave the same on a dedicated server with one joined client. On the final code (rebased onto
+`18fe8076`) the blocks of #852 (88 of 88, not sneaking) and the drive, Space included, were run again in single player.
+
+Twice in about fifteen approaches with Space, in single player with the machine overloaded, the train ran past the station
+and its route was gone. It looked like the keys timing out while the server caught up, as `ControlsServerHandler.TIMEOUT`
+lets them, but that wasn't proven, and main wasn't tried with Space repeating, so whether it is new isn't known. It did not happen in three approaches on the server.
+
+Not run: a second player watching, a real keyboard, sliding doors placed beside a signal, trains with more than one
+carriage, schematics of the other blocks. The glue that hands the packager and the gantry shaft their surroundings has no
+unit test.
+
 ## Gantry power, piston clicks, placards, packages and basins (#913, #903, #915), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837` (`GantryShaftBlock.neighborChanged` and `shouldBePowered`, `MechanicalPistonBlock.useItemOn`,

@@ -284,11 +284,22 @@ impl BlockPart for RedstoneBlock {
             // The server selects the first adjacent inventory it can watch after placing.
             Block::ContentObserver | Block::StockpileSwitch if server => {
                 let pos = [c.pos.x, c.pos.y, c.pos.z];
+                let ctx = create_engine::place::Context {
+                    yaw,
+                    pitch,
+                    sneaking,
+                    clicked_face: Dir::ALL[c.face as usize],
+                    operator: false,
+                };
                 PLACING.with_borrow_mut(|p| {
                     p.push(Placing {
                         dimension: event.dimension.key().id().to_owned(),
                         pos,
-                        nearest: create_engine::place::ordered_by_nearest(yaw, pitch),
+                        looking: create_engine::place::nearest_looking_directions(
+                            ctx,
+                            c.replace_clicked,
+                        ),
+                        nearest: create_engine::place::ordered_by_nearest(yaw, pitch)[0],
                         horizontal: create_engine::place::horizontal_direction(yaw),
                         sneaking,
                         switch: block == Block::StockpileSwitch,
@@ -320,7 +331,8 @@ pub(crate) fn with_properties(
 struct Placing {
     dimension: String,
     pos: [i32; 3],
-    nearest: [Dir; 6],
+    looking: [Dir; 6],
+    nearest: Dir,
     horizontal: Dir,
     sneaking: bool,
     switch: bool,
@@ -336,8 +348,8 @@ pub(super) fn forget() {
 }
 
 /// `SmartObserverBlock.getStateForPlacement` / `ThresholdSwitchBlock`'s for the detectors placed
-/// in `lv` since its last tick: the first side, nearest the placer's look first, with something
-/// to watch, and the facing (`target`, `facing`) set at once. The game's placement reads no
+/// in `lv` since its last tick: the first side, the clicked one and then the nearest the
+/// placer's look first, with something to watch, and the facing (`target`, `facing`) set at once. The game's placement reads no
 /// item handlers, so it is set here, after placing.
 pub(super) fn place_detectors(lv: &mut ServerLevel<'_>) {
     if PLACING.with_borrow(Vec::is_empty) {
@@ -366,10 +378,13 @@ pub(super) fn place_detectors(lv: &mut ServerLevel<'_>) {
             .into_iter()
             .filter(|&d| detectors::detects(lv, offset(p.pos, d), !p.switch))
             .collect();
-        let (target, facing) =
-            create_engine::observe::placement(p.nearest, p.horizontal, p.sneaking, |d| {
-                found.contains(&d)
-            });
+        let (target, facing) = create_engine::observe::placement(
+            p.looking,
+            p.nearest,
+            p.horizontal,
+            p.sneaking,
+            |d| found.contains(&d),
+        );
         let Some(state) = lv.block_state(p.pos) else {
             continue;
         };

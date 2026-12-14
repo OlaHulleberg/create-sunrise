@@ -92,6 +92,29 @@ pub fn carriage_survives(facing: Dir, shaft: Option<Dir>) -> bool {
     shaft.is_some_and(|s| s.axis() != facing.axis())
 }
 
+/// `GantryCarriageBlock.cycleAxisIfNecessary`: a carriage's `AXIS_ALONG_FIRST_COORDINATE`, from
+/// `along`, turned when its pinion does not mesh with the gantry shaft behind it, of which
+/// `shaft` is the facing.
+pub fn carriage_along_first(facing: Dir, along: bool, shaft: Option<Dir>) -> bool {
+    let turns = shaft.is_some_and(|s| {
+        s.axis() != facing.axis() && s.axis() == crate::parts::directional_axis(facing, along)
+    });
+    along != turns
+}
+
+/// `GantryShaftBlock.shouldBePowered`: by a signal, or by a powered shaft ahead or behind facing
+/// the same way. `shaft` gives the facing and power of a gantry shaft beside it.
+pub fn shaft_powered(
+    facing: Dir,
+    signal: bool,
+    shaft: impl Fn(Dir) -> Option<(Dir, bool)>,
+) -> bool {
+    signal
+        || [facing, facing.opposite()]
+            .into_iter()
+            .any(|d| shaft(d) == Some((facing, true)))
+}
+
 /// A moving gantry: where its carriage started, the shaft line's facing, how far along it has
 /// gone and how fast, and its blocks (offsets from the start, states).
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +240,29 @@ mod tests {
             |_| false,
         );
         assert_eq!(line, [[0, 0, 0], [1, 0, 0]]);
+    }
+
+    #[test]
+    fn a_carriage_turns_its_pinion_to_the_shaft_and_a_shaft_takes_its_lines_power() {
+        for facing in Dir::ALL {
+            for shaft in Dir::ALL.into_iter().filter(|s| s.axis() != facing.axis()) {
+                for along in [true, false] {
+                    let a = carriage_along_first(facing, along, Some(shaft));
+                    let pinion = crate::parts::directional_axis(facing, a);
+                    assert!(pinion != shaft.axis() && pinion != facing.axis());
+                }
+            }
+            assert!(carriage_along_first(facing, true, None));
+            assert!(!carriage_along_first(facing, false, Some(facing)));
+        }
+        let ahead = |d: Dir| (d == Dir::East).then_some((Dir::East, true));
+        assert!(shaft_powered(Dir::East, false, ahead));
+        assert!(shaft_powered(Dir::North, true, |_| None));
+        assert!(!shaft_powered(Dir::North, false, ahead));
+        assert!(!shaft_powered(Dir::East, false, |_| Some((
+            Dir::West,
+            true
+        ))));
     }
 
     #[test]

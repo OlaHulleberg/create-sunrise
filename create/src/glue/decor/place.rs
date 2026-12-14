@@ -195,12 +195,9 @@ impl ItemPart for Placed {
                         lv.block_state(p)
                             .is_some_and(|s| facts.replaceable(s) == Some(true))
                     };
-                    let behind = add(at, Dir::from_axis(axis, false));
                     create_engine::waterwheel::plane(axis)
                         .into_iter()
                         .all(|o| free([at[0] + o[0], at[1] + o[1], at[2] + o[2]]))
-                        && block_of(lv.block(behind))
-                            .is_none_or(|(b, _)| b != Block::LargeWaterWheel)
                 };
                 if !fits(&lv, pos) {
                     // `LargeWaterWheelBlockItem.place`: refused against a face across its axis,

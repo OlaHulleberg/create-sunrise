@@ -42,6 +42,10 @@ pub fn register(r: &mut dyn Registrar) {
     }
     let vault = r.item_key("create:item_vault");
     r.item_part(vault, VaultItem);
+    for packager in ["create:packager", "create:repackager"] {
+        let item = r.item_key(packager);
+        r.item_part(item, PackagerItem);
+    }
 }
 
 fn axis_name(a: Axis) -> &'static str {
@@ -230,6 +234,12 @@ impl BlockPart for Placement {
                     flag(clicked_face == Dir::Down),
                 )));
             }
+            Block::Packager | Block::Repackager => {
+                let f = packager_facing(level, ctx, c);
+                let powered = level.has_neighbor_signal(pos).unwrap_or_default();
+                let s = set(default, "facing", super::super::kinetics::dir_name(f));
+                return Some(Some(set(s, "powered", flag(powered))));
+            }
             _ => {}
         }
         // `GearshiftBlock.getStateForPlacement` (inherited by ClutchBlock), and the same read in
@@ -249,6 +259,16 @@ impl BlockPart for Placement {
             default
         };
         let placement = placed_state(block, default, water, pos, ctx, &set, &neighbours);
+        if let (Block::GantryShaft, Some(Some(state))) = (block, placement)
+            && let Some(facing) = states::level_info(level, state).and_then(|(_, i)| i.facing)
+        {
+            let signal = level.has_neighbor_signal(pos).unwrap_or_default();
+            let powered = create_engine::gantry::shaft_powered(facing, signal, |d| {
+                let (b, i) = info_at(beside(d))?;
+                (b == Block::GantryShaft).then_some((i.facing?, i.powered))
+            });
+            return Some(Some(set(state, "powered", flag(powered))));
+        }
         // `ShaftBlock.pickCorrectShaftType`; another mod's shaft acting as Create's is placed
         // as itself.
         if let (Block::Shaft, Some(Some(shaft))) = (block, placement)
@@ -296,14 +316,29 @@ pub(crate) fn placed_state(
     let facing = create_engine::place::facing(block, ctx, shaft);
     // Set even when it is the default state's: a template's own placement (the basin's
     // barrel) would otherwise turn it.
+    let facing = facing.map(|f| create_engine::place::facing_among(block, f, ctx, pos, neighbours));
     if let Some(f) = facing {
         state = set(state, "facing", super::super::kinetics::dir_name(f));
         changed = true;
     }
     if let Some(f) = facing
-        && matches!(block, Block::Deployer | Block::MechanicalSaw)
+        && matches!(
+            block,
+            Block::Deployer
+                | Block::MechanicalSaw
+                | Block::MechanicalPiston
+                | Block::StickyMechanicalPiston
+                | Block::GantryCarriage
+        )
     {
-        let along = create_engine::place::along_first(f, ctx, shaft);
+        let mut along = create_engine::place::along_first(f, ctx, shaft);
+        if block == Block::GantryCarriage {
+            let gantry = neighbours
+                .at(beside(f.opposite()))
+                .filter(|(b, _)| *b == Block::GantryShaft)
+                .and_then(|(_, i)| i.facing);
+            along = create_engine::gantry::carriage_along_first(f, along, gantry);
+        }
         state = set(state, "axis_along_first", flag(along));
         if block == Block::MechanicalSaw {
             state = set(
@@ -326,8 +361,12 @@ pub(crate) fn placed_state(
         changed = true;
     }
     // Create's axis blocks: shafts, cogs, casings, gearboxes, chain drives, the speed
-    // controller, the sequenced gearshift.
+    // controller, the sequenced gearshift, chassis and the palettes' pillars.
     let near = create_engine::place::Nearby {
+        alike_clicked: neighbours
+            .at(beside(clicked_face.opposite()))
+            .filter(|(b, _)| create_engine::place::alike(block, *b))
+            .and_then(|(_, i)| i.axis),
         large_cog_above: neighbours
             .cog_at(beside(Dir::Up))
             .filter(|(large, _)| *large)
@@ -360,6 +399,76 @@ pub(crate) fn placed_state(
         changed = true;
     }
     changed.then_some(Some(state))
+}
+
+/// The facing a packager or repackager takes placed in `context` (`engine::place::packager`),
+/// from the inventories around it that aren't packagers'.
+fn packager_facing(
+    level: &dyn LevelHost,
+    ctx: create_engine::place::Context,
+    context: &crate::platform::world::snapshots::PlacementContext,
+) -> Dir {
+    let pos = [context.pos.x, context.pos.y, context.pos.z];
+    create_engine::place::packager(ctx, context.replace_clicked, |d| {
+        let o = d.offset();
+        let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+        let block = states::level_info_at(level, at).map(|(b, _)| b);
+        !matches!(block, Some(Block::Packager | Block::Repackager))
+            && level.block_entity(at).is_some()
+            && level.has_item_capability(at, None) == Some(true)
+    })
+}
+
+/// `PackagerBlock.getStateForPlacement`'s refusal: a player may not place one with its back to a
+/// portable storage interface; a deployer may.
+struct PackagerItem;
+
+thread_local! {
+    /// The players refused a packager since the last level tick.
+    static REFUSED: std::cell::RefCell<Vec<crate::platform::PlayerRef>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[crate::platform::sunrise_part]
+impl crate::platform::ItemPart for PackagerItem {
+    fn placement_context(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::PlacementContextEvent<'_>,
+    ) -> Option<Option<crate::platform::world::snapshots::PlacementContext>> {
+        let player = event.placer?.player();
+        if player.uuid() == create_engine::deployer::FAKE_UUID {
+            return None;
+        }
+        let (level, server) = states::level_view(level);
+        let c = event.context;
+        let (yaw, pitch, sneaking) = states::placement_view(c.source);
+        let ctx = create_engine::place::Context {
+            yaw,
+            pitch,
+            sneaking,
+            clicked_face: dir_of(c.face),
+            operator: false,
+        };
+        let o = packager_facing(level, ctx, c).opposite().offset();
+        let behind = [c.pos.x + o[0], c.pos.y + o[1], c.pos.z + o[2]];
+        let (block, _) = states::level_info_at(level, behind)?;
+        if block != Block::PortableStorageInterface {
+            return None;
+        }
+        if server {
+            REFUSED.with_borrow_mut(|r| r.push(player));
+        }
+        Some(None)
+    }
+}
+
+/// Tells the players refused a packager why.
+pub fn tick_refused(lv: &mut super::super::server::ServerLevel<'_>) {
+    for player in REFUSED.with_borrow_mut(std::mem::take) {
+        let line = crate::platform::Text::translate("create.packager.no_portable_storage", vec![]);
+        let _ = player.action_bar(&mut *lv.host, line);
+    }
 }
 
 /// `ItemVaultItem.tryMultiPlace`: a vault placed by a player (not sneaking) on the end face of a
@@ -541,5 +650,147 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use create_engine::place::{Context, Nearby};
+
+    /// Vanilla blocks whose own placement turns them: a Create block made from one turns with it
+    /// unless the port places it.
+    const TURNING_TEMPLATES: [&str; 12] = [
+        "barrel",
+        "bell",
+        "grindstone",
+        "iron_chain",
+        "iron_door",
+        "iron_trapdoor",
+        "ladder",
+        "lever",
+        "powered_rail",
+        "quartz_pillar",
+        "repeater",
+        "stripped_spruce_wood",
+    ];
+
+    /// Placed by `Placement` beyond `engine::place::facing` and `axis`, or by the module named.
+    const PLACED: [&str; 30] = [
+        "andesite_funnel",
+        "andesite_tunnel",
+        "brass_funnel",
+        "brass_tunnel",
+        "chute",
+        "item_vault",
+        "mechanical_arm",
+        "nixie_tube",
+        "packager",
+        "repackager",
+        "speedometer",
+        "stressometer",
+        "weighted_ejector",
+        // processing
+        "blaze_burner",
+        // decor::place
+        "bound_cardboard_block",
+        "cardboard_block",
+        "clipboard",
+        "desk_bell",
+        "item_hatch",
+        "metal_girder",
+        "nozzle",
+        "peculiar_bell",
+        "placard",
+        // decor::brackets
+        "metal_bracket",
+        "wooden_bracket",
+        // trains::carts
+        "cart_assembler",
+        // copycat
+        "copycat_panel",
+        "copycat_step",
+        // stock
+        "factory_gauge",
+        "stock_link",
+    ];
+
+    /// Create has the vanilla rule of the block it is made from.
+    const VANILLA: [&str; 19] = [
+        "analog_lever",
+        "andesite_door",
+        "andesite_ladder",
+        "brass_door",
+        "brass_ladder",
+        "copper_door",
+        "copper_ladder",
+        "framed_glass_door",
+        "framed_glass_trapdoor",
+        "haunted_bell",
+        "powered_latch",
+        "powered_toggle_latch",
+        "pulse_extender",
+        "pulse_repeater",
+        "pulse_timer",
+        "radial_chassis",
+        "rose_quartz_block",
+        "train_door",
+        "train_trapdoor",
+    ];
+
+    /// Create turns none of these; the direction is a leftover of the block it is made from, or
+    /// the bogey's default axis.
+    const UNTURNED: [&str; 7] = [
+        "depot",
+        "large_bogey",
+        "millstone",
+        "package_frogport",
+        "schematicannon",
+        "small_bogey",
+        "smart_chute",
+    ];
+
+    /// Every directional block with an item and no placement of the port's.
+    fn unanswered() -> Vec<String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/data/create/sunrise/block");
+        let context = Context {
+            yaw: 100.0,
+            pitch: 10.0,
+            sneaking: false,
+            clicked_face: Dir::Up,
+            operator: false,
+        };
+        let mut out: Vec<String> = Block::ALL
+            .iter()
+            .filter(|&&block| {
+                let path = format!("{dir}/{}.json", block.name());
+                // Create's fluids have no block file.
+                let Ok(json) = std::fs::read_to_string(path) else {
+                    return false;
+                };
+                let turning = TURNING_TEMPLATES
+                    .iter()
+                    .any(|t| json.contains(&format!("\"template\": \"minecraft:{t}\"")));
+                let property = ["axis", "facing", "face", "ceiling"]
+                    .iter()
+                    .any(|p| json.contains(&format!("\"{p}\": {{")));
+                json.contains("\"item\": true")
+                    && (turning || property)
+                    && !placed_elsewhere(block)
+                    && create_engine::place::facing(block, context, |_| false).is_none()
+                    && create_engine::place::axis(block, context, |_| false, Nearby::default())
+                        .is_none()
+            })
+            .map(|b| b.name().to_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn every_directional_block_is_placed_by_a_known_rule() {
+        let mut known = [&PLACED[..], &VANILLA[..], &UNTURNED[..]].concat();
+        known.sort();
+        assert_eq!(unanswered(), known);
     }
 }
