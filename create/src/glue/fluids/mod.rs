@@ -354,7 +354,8 @@ impl Subsystem for Fluids {
         _: crate::platform::BlockUpdateFlags,
     ) {
         flows::forget(dim, pos);
-        if old != 0 && super::states::any_alias() {
+        let block = |id| super::states::state(id).map(BlockState::block);
+        if old != 0 && block(old) != block(new) {
             SHOWN.with_borrow_mut(|shown| {
                 if !shown.is_empty() {
                     shown.remove(&(dim, pos, TANK));
@@ -1032,6 +1033,14 @@ mod store_tests {
                         }
                     }
                     assert!(server.entity_data[&drain].contains_key(&drawn::DRAIN_ITEM.into()));
+                    let old = server.level().block(drain);
+                    Fluids.block_changed(0, drain, old, old, all());
+                    with_world(|w| w.dims[0].drains.get_mut(&drain).unwrap().held = None);
+                    drawn::send(&mut server.level());
+                    let left = server.entity_data[&drain]
+                        .get(&drawn::DRAIN_ITEM.into())
+                        .cloned();
+                    assert!(matches!(&left, Some(Tag::List(l)) if l.is_empty()));
                 });
             },
         );
